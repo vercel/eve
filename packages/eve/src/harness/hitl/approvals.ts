@@ -6,7 +6,7 @@ import {
 } from "./interaction-ledger.js";
 
 export { openLimit, requestLimit, settleLimit } from "./limits.js";
-export { requireSignIn, withdrawSignIns } from "./sign-in-requests.js";
+export { requireSignIn, expireSignIns, withdrawSignIns } from "./sign-in-requests.js";
 export type { RunnableCall } from "./interaction-ledger.js";
 
 import { transition } from "#harness/session-machine/commit.js";
@@ -19,7 +19,7 @@ import {
 } from "#approval/evaluation.js";
 
 import { pendingApprovals } from "./approval-prompt.js";
-import { approvalExpiries } from "./deadlines.js";
+import { isInteractionExpired } from "./deadlines.js";
 import type { ResponderCheck } from "./responders.js";
 
 import {
@@ -32,7 +32,11 @@ import {
 
 import type { HarnessToolLookup } from "#harness/types.js";
 import { callSettledFrom } from "#harness/call-facts.js";
-import { approvalOpened, interactionSettled } from "#harness/interaction-facts.js";
+import {
+  approvalOpened,
+  interactionSettled,
+  signInInteractionId,
+} from "#harness/interaction-facts.js";
 
 import { SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
 import type { InteractionOutcome } from "#protocol/session-events/families/interaction.js";
@@ -68,6 +72,7 @@ export function askApprovals(
     readonly requests: readonly ApprovalAsk[];
     readonly tasks: readonly RuntimeWorkflowTaskRequest[];
     readonly endsTurn?: Batch["endsTurn"];
+    readonly expiresAt?: string;
     readonly program?: { readonly callId: string };
     readonly responseAuthRequiredRequestIds?: readonly string[];
     readonly requester?: Batch["requester"];
@@ -89,7 +94,9 @@ export function askApprovals(
   });
   return transition({
     history: { append: committed },
-    events: hasRuntimeWork(batch) ? [] : input.requests.map((ask) => approvalOpened(ask)),
+    events: hasRuntimeWork(batch)
+      ? []
+      : input.requests.map((ask) => approvalOpened(ask, input.expiresAt)),
     turn: addBatch(view.turn, batch),
   });
 }
@@ -97,6 +104,7 @@ export function askApprovals(
 export function askRecheckedApprovals(
   view: SessionView,
   input: {
+    readonly expiresAt?: string;
     readonly requests: readonly ApprovalAsk[];
     readonly responseAuthRequiredRequestIds: readonly string[];
   },
@@ -106,7 +114,8 @@ export function askRecheckedApprovals(
   const batches = view.turn.batches.map((batch) => {
     const asks = input.requests.filter((ask) => Object.hasOwn(batch.work, ask.call.callId));
     if (asks.length === 0) return batch;
-    if (!hasRuntimeWork(batch)) events.push(...asks.map(approvalOpened));
+    if (!hasRuntimeWork(batch))
+      events.push(...asks.map((ask) => approvalOpened(ask, input.expiresAt)));
     let next = batch;
     for (const ask of asks) {
       const { callId, ...call } = ask.call;
@@ -141,14 +150,14 @@ export function responsePolicyRequestIds(
     .map((ask) => ask.interactionId);
 }
 
-export function openDeferredApprovals(view: SessionView): Transition {
+export function openDeferredApprovals(view: SessionView, expiresAt?: string): Transition {
   const tables = view.projection.view;
   const events = view.turn.batches.flatMap((batch) =>
     hasRuntimeWork(batch)
       ? []
       : batchApprovalAsks(batch)
           .filter((request) => tables.interactions[request.interactionId] === undefined)
-          .map(approvalOpened),
+          .map((request) => approvalOpened(request, expiresAt)),
   );
   return transition({ events, turn: view.turn });
 }
@@ -318,30 +327,37 @@ function closeApprovals(
     }
     return next;
   });
+  const withdrawnSignIns = new Set<string>();
   if (closed.size > 0) {
     for (const { interactionId, request, status, subject } of Object.values(tables.interactions)) {
       if (status !== "open" || request.kind !== "sign-in" || !("responseId" in subject)) continue;
       const approval = tables.responses[subject.responseId];
       const reason = approval === undefined ? undefined : closed.get(approval.interactionId);
-      if (reason !== undefined)
+      if (reason !== undefined) {
+        withdrawnSignIns.add(interactionId);
         events.push(interactionSettled(interactionId, "withdrawn", { reason }));
+      }
     }
   }
+  const signIns =
+    withdrawnSignIns.size === 0
+      ? undefined
+      : view.signIns.filter((challenge) => !withdrawnSignIns.has(signInInteractionId(challenge)));
   return transition({
     events: [...responses.facts(), ...events],
+    ...(signIns !== undefined && { signIns }),
     turn: { ...view.turn, batches },
   });
 }
 
 export function expireApprovals(view: SessionView, now: number): Transition {
-  const expired = new Set(
-    approvalExpiries(view).flatMap(({ expiresAt, request }) =>
-      expiresAt > now ? [] : [request.interactionId],
-    ),
-  );
+  const tables = view.projection.view;
+  const admitted = standingAnswers(tables);
   const reason = APPROVAL_EXPIRED_MESSAGE;
   return closeApprovals(view, (request) => {
-    if (!expired.has(request.interactionId)) return undefined;
+    if (admitted.has(request.interactionId)) return undefined;
+    const row = tables.interactions[request.interactionId];
+    if (row === undefined || !isInteractionExpired(row, now)) return undefined;
     const output = approvalDenial(request.interactionId, "expired", reason);
     return {
       outcome: "expired",

@@ -1,6 +1,7 @@
 import { enforceDurableContinuationStepLimit } from "#execution/core/max-steps-harness.js";
 
 import { stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
+import { agentSettings } from "#execution/core/effective-agent-config.js";
 import {
   findContinuation,
   replaceContinuation,
@@ -35,6 +36,7 @@ import type { StepResult } from "#harness/types.js";
 import {
   answerOf,
   asksAbout,
+  expireAsks,
   inspectHooked,
   openAsks,
   settleAsks,
@@ -42,6 +44,7 @@ import {
   withdrawAsks,
   type AskAnswer,
 } from "#hosts/fenced/asks.js";
+import { interactionExpiresAt, isInteractionExpired } from "#harness/hitl/index.js";
 import type {
   ContinuationSteerPolicy,
   ContinuationWait,
@@ -604,11 +607,16 @@ export function createBuiltinDurableDriver(
               throw new HitlHandlersRequiredError("interactive questions");
             }
             const { allowFreeform, options, prompt } = question;
+            const expiresAt = interactionExpiresAt(
+              now(),
+              agentSettings(runtime).interactionTimeoutMs,
+            );
             await openAsks(store, [
               {
                 interactionId,
                 request: {
                   allowFreeform: allowFreeform ?? options === undefined,
+                  ...(expiresAt !== undefined && { expiresAt }),
                   kind: "question",
                   prompt,
                   ...(options !== undefined && { display: "select", options }),
@@ -617,9 +625,19 @@ export function createBuiltinDurableDriver(
               },
             ]);
           } else if (row.status !== "open") {
+            if (row.outcome === "expired") {
+              answers[index] = { expired: true };
+              await persistDuringBody();
+              return answers[index];
+            }
             throw new Error(
               `The question "${question.prompt}" was withdrawn before it was answered.`,
             );
+          } else if (isInteractionExpired(row, now())) {
+            await expireAsks(store, [interactionId], "The question expired.");
+            answers[index] = { expired: true };
+            await persistDuringBody();
+            return answers[index];
           }
           asking.push(interactionId);
           return suspend();

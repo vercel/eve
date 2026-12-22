@@ -21,7 +21,6 @@ export interface StepCoordinates {
 
 export interface ApprovalAsk {
   readonly callerOnly?: true;
-  readonly expiresAfterMs?: number;
   readonly remember?: RememberRequest;
   readonly interactionId: string;
   readonly call: {
@@ -42,7 +41,6 @@ export interface ApprovedCall {
 
 export interface ApprovalHold {
   readonly interactionId: string;
-  readonly expiresAfterMs?: number;
   readonly remember?: RememberRequest;
   readonly callerOnly?: true;
   readonly responseAuth?: true;

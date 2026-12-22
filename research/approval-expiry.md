@@ -1,106 +1,98 @@
 ---
 issue: https://github.com/vercel/eve/issues/7595
 status: implemented
-last_updated: "2026-12-10"
+last_updated: "2026-12-22"
 ---
 
-# Approval expiry
+# Interaction expiry (`limits.interactionTimeoutMs`)
 
 > **AI status:** Written entirely by AI; human review pending.
 
 ## Summary
 
-A tool approval nobody answers keeps its turn paused for as long as the session lives. A session
-never expires while a turn is open, and the only HITL timer, `RESPONSE_TTL_MS`, covers a response
-that was already submitted and is waiting on its responder policy. Apps that need stale approvals
-to settle on their own have to run their own timer and answer the request themselves.
+An unanswered human-in-the-loop prompt—a tool approval, `ask_question` / `ctx.ask()` question,
+session usage budget prompt, or OAuth sign-in—keeps its turn paused for as long as the session
+lives. `limits.sessionTimeoutMs` does not fire while a turn is open, so apps that need stale
+prompts to settle on their own previously had to run external timers.
 
-This plan adds an opt-in deadline to an approval request. When it passes with no accepted answer,
-eve settles the request as `expired`, denies the call, and continues the turn. The default stays
-"no expiry".
+This plan introduces an interaction-wide expiry primitive: an opt-in agent default
+`limits.interactionTimeoutMs` and a protocol-level `InteractionRequest.expiresAt` timestamp on
+`interaction.opened`. When the deadline passes with no admitted answer, eve settles the
+interaction as `expired` and resumes or ends the turn cleanly. The default remains no expiry.
 
 ## Authoring API
 
-`ApprovalConfiguration` gains one optional field:
+`AgentLimitsDefinition` gains one optional field alongside `sessionTimeoutMs`:
 
 ```ts
-export default defineTool({
-  approval: {
-    request: always(),
-    expiresAfterMs: 15 * 60_000,
+import { defineAgent } from "eve";
+
+export default defineAgent({
+  model: "anthropic/claude-opus-5.5",
+  limits: {
+    sessionTimeoutMs: 7 * 24 * 60 * 60_000,
+    interactionTimeoutMs: 15 * 60_000,
   },
-  // ...
 });
 ```
 
-- `expiresAfterMs` is a positive integer number of milliseconds. Load-time validation rejects any
-  other value with a message that names the field.
-- It applies to every request the tool's policy asks for. Connection tools accept the same field on
-  their `approval` object.
-- The function shorthand (`approval: always()`) has no expiry. A per-request override returned by
-  the `request` policy is out of scope; the static field covers the reported need without widening
-  `ApprovalStatus`.
+- `interactionTimeoutMs` is a positive integer number of milliseconds, or `false` to disable
+  expiry (same validation as `sessionTimeoutMs`). Omitting it disables expiry.
+- One setting covers every HITL interaction opened by the agent: `defineAgent({ approval })`,
+  authored, built-in, extension, and connection tool approvals, `ask_question` / `ctx.ask()`,
+  `budget` prompts, and `sign-in` requests.
+- `InteractionRequest` exposes `readonly expiresAt?: string` (ISO-8601 timestamp) on
+  `interaction.opened` so channels and custom frontends can render deadlines or countdowns.
+- `ToolAnswer` and `AskQuestionOutput` add `{ status: "expired" }`.
 
 ## Observable semantics
 
-| Moment                                  | Facts                                                                                                                                |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Request opens                           | `interaction.opened`, unchanged. The deadline is its line time plus `expiresAfterMs`.                                                |
-| Deadline passes with no accepted answer | `interaction.settled` with `outcome: "expired"`, then `call.settled` `rejected` with `cause.interactionId`. Pending responses close. |
-| Model reads the call                    | A `TOOL_EXECUTION_DENIED` result whose `approval.status` is `"expired"`.                                                             |
-| Turn                                    | Continues in the same `turnId`, exactly as after a denial.                                                                           |
-| Channels                                | Settled cards read `Expired` instead of `No longer needed`.                                                                          |
+| Kind       | When `now >= expiresAt` with no admitted answer                                                                                                                                                  | Turn behavior                                                                                                                                                                  |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `approval` | `interaction.settled` (`outcome: "expired"`), `call.settled` (`rejected`), pending responses and responder sign-ins closed; model sees `TOOL_EXECUTION_DENIED` with `approval.status: "expired"` | Continues in the same turn                                                                                                                                                     |
+| `question` | `interaction.settled` (`outcome: "expired"`); `ctx.ask()` and `ask_question` resolve with `{ status: "expired" }`                                                                                | Continues in the same turn                                                                                                                                                     |
+| `budget`   | `interaction.settled` (`outcome: "expired"`), pending responses closed                                                                                                                           | Turn ends via `SessionLimitDeclinedError`                                                                                                                                      |
+| `sign-in`  | `interaction.settled` (`outcome: "expired"`); honors earlier provider `signIn.expiresAt` if still in the future                                                                                  | Tool sign-ins fail waiting calls and continue; model sign-ins fail the turn without re-prompting and ask again next turn; responder sign-ins expire only that pending response |
 
-- An answer eve has already admitted wins over the deadline, even when the step that would expire
-  the request runs late. A response still waiting on an `approval.response` policy does not hold
-  the request open; it closes as `withdrawn` when the request expires.
-- Each call has its own deadline. A batch can expire some approvals and keep waiting on others.
+- Channels render `outcome: "expired"` as `Expired` instead of `No longer needed`.
+- An answer admitted before expiry always wins.
+- Deferred approvals (waiting on sibling runtime work) stamp `expiresAt` when they actually open,
+  not when the model emitted the call.
 - Expiry is never remembered by `once()`.
-- Deferred approvals (asked after a sibling workflow tool finishes) count from when they open, not
-  from when the model called the tool.
 
 ## Boundaries and data flow
 
 ```
-approvalRequest()            ApprovalAsk.expiresAfterMs ──► ApprovalHold.expiresAfterMs (turn state)
-                                                                    │
-interaction row.startedAt ──────────────────────────────────────────┤
-                                                                    ▼
-                                    approvalDeadline(view) = min(startedAt + expiresAfterMs)
-                                       │                                   │
-                     WaitFacts.requestDeadline                   TurnPause.wakeAt
-                     sessionWait() → wakeAt                      host.until(wakeAt)
-                     (fenced / core hosts park with it)          (Workflow and local hosts)
-                                       │                                   │
-                                       └──────────── next step ────────────┘
-                                                        │
-                                   settleHumanInput: expireApprovals(view, now)
-                                   before settleApprovals
+limits.interactionTimeoutMs ──► stamped as request.expiresAt on interaction.opened
+                                                │
+                         tables.interactions[id].request.expiresAt
+                                     │                     │
+                  kernel/wait.ts: sessionWait()     SessionExecution.resume()
+                  earliestInteractionDeadline()     races host.until(wakeAt) on both
+                  (pure kernel + fenced hosts)      "interaction" AND "calls" pauses
+                                     │                     │
+                                     └───── next wake ─────┘
+                                               │
+            approval / budget / sign-in: settled in HITL intake / calls expiry step
+            question: settled in fenced durable-tools or Workflow control hook
 ```
 
-- **One home for the deadline.** It is derived from the hold's `expiresAfterMs` and the open
-  interaction row's `startedAt`; nothing stores an absolute expiry separately.
-- **Kernel stays pure.** `sessionWait()` only folds the precomputed `requestDeadline` into its
-  `wakeAt`; the execution layer computes it from the view.
-- **Durable wake.** Fenced and `@eve/core` hosts already persist `wakeAt` from a waiting outcome
-  and wake the session when it is due. The Workflow and local hosts hold paused turns in
-  `SessionExecution.resume()`, which now races the inbox against `host.until(wakeAt)` (a durable
-  Workflow `sleep` in production) and runs one more step when it fires.
-- **Settlement reuses existing facts.** The `expired` interaction outcome already exists in the
-  protocol. The rejected `call.settled` fact and the model-facing tool result carry the same structured denial payload.
+- **One home for the deadline.** `InteractionRequest.expiresAt` on `interaction.opened` is the
+  single source of truth for channels, `sessionWait()`, `inspectHooked()`, and host timers. No
+  duplicate expiry fields live on `ApprovalAsk`, `ApprovalHold`, or `WaitFacts`.
+- **Kernel stays pure.** `kernel/wait.ts` reads `tables.interactions` and `tables.responses`
+  directly and folds the earliest open, unanswered deadline into `wakeAt` (or marks the session
+  `runnable` once due).
+- **Concurrent `CallWait` progress.** When open expiring interactions coexist with unfinished
+  runtime work (e.g. a workflow tool asking `ctx.ask()` or a mixed step with both a running
+  workflow call and an open approval), `SessionExecution.resume()` stays in `paused.on === "calls"`,
+  keeps `CallWait` active, and races the interaction expiry timer alongside `CallWait` timers.
 
 ## Invariants
 
-- A request with an admitted answer never expires, and is excluded from the deadline so the
-  Workflow host cannot spin on a past `wakeAt`.
-- Only open requests count; a settled or not-yet-opened request has no deadline.
-- Expiry happens at most once per request because it settles the interaction.
-- Sessions without `expiresAfterMs` see no change in facts, waits, or wakes.
-
-## Not covered
-
-- Subscription-action approvals built by connection event gates do not carry an expiry.
-- Requests do not expose their deadline on `interaction.opened`, so channels cannot show a
-  countdown. Adding `expiresAt` to `InteractionRequest` is an additive follow-up if needed.
-- Relayed requests from subagents are owned by the child session, so the child's tool decides the
-  expiry. This change adds no parent-side deadline and no relay-specific coverage.
+- An interaction with an admitted response never expires and is excluded from `wakeAt` so durable
+  hosts never spin on a past timestamp.
+- Only open interactions owned by the session (or its `workflowAsk` tool runs) contribute to its
+  deadline; relayed subagent interactions expire in their owning child session.
+- Sessions without `limits.interactionTimeoutMs` see no `expiresAt` stamped and no change in
+  waits or wakes.

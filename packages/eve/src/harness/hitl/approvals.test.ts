@@ -11,13 +11,16 @@ import { settle } from "#harness/session-machine/transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
 import { withOpenTurn, withParkedStep, withPublished } from "#testing/session-machine.js";
-import { approvalDeadline } from "./deadlines.js";
+import { interactionDeadline } from "./deadlines.js";
 import {
   askApprovals,
   askRecheckedApprovals,
   expireApprovals,
+  expireSignIns,
   openDeferredApprovals,
   requireSignIn,
+  requestLimit,
+  settleLimit,
 } from "./approvals.js";
 
 const batchCall = (callId: string, toolName: string, input: unknown): ToolCallPart => ({
@@ -137,10 +140,22 @@ it.each([false, true])(
   },
 );
 
-it("expires only open, unanswered approvals whose deadline passed, as denied calls", () => {
+it("expires only open, unanswered approvals whose expiresAt passed, as denied calls", () => {
   const openedAt = Date.parse("2026-01-01T00:00:00.000Z");
-  const refund = { ...ask("refund"), expiresAfterMs: 60_000 };
-  const deploy = { ...ask("deploy"), expiresAfterMs: 30_000 };
+  const refund: ApprovalAsk = {
+    ...ask("refund"),
+    request: {
+      ...ask("refund").request,
+      expiresAt: new Date(openedAt + 60_000).toISOString(),
+    },
+  };
+  const deploy: ApprovalAsk = {
+    ...ask("deploy"),
+    request: {
+      ...ask("deploy").request,
+      expiresAt: new Date(openedAt + 30_000).toISOString(),
+    },
+  };
   const lookup = ask("lookup");
   const asks = [refund, deploy, lookup];
   const event = { sequence: 1, stepIndex: 0, turnId: "turn-1" };
@@ -175,7 +190,7 @@ it("expires only open, unanswered approvals whose deadline passed, as denied cal
     responseAdmitted("response-1"),
   ]);
 
-  expect(approvalDeadline(viewOf(session))).toBe(openedAt + 60_000);
+  expect(interactionDeadline(viewOf(session))).toBe(openedAt + 60_000);
   expect(expireApprovals(viewOf(session), openedAt + 59_999).events).toEqual([]);
 
   const expired = expireApprovals(viewOf(session), openedAt + 60_000);
@@ -197,11 +212,11 @@ it("expires only open, unanswered approvals whose deadline passed, as denied cal
   expect(viewOf(session).projection.view.interactions[refund.interactionId]?.outcome).toBe(
     "expired",
   );
-  expect(approvalDeadline(viewOf(session))).toBeUndefined();
+  expect(interactionDeadline(viewOf(session))).toBeUndefined();
 });
 
 it("defers opening an expiring approval until a sibling eve__task_wait settles", () => {
-  const refund = { ...ask("refund"), expiresAfterMs: 60_000 };
+  const refund = ask("refund");
   const event = { sequence: 1, stepIndex: 0, turnId: "turn-1" };
   let session = withPublished(withOpenTurn(BASE, event), [
     {
@@ -223,6 +238,7 @@ it("defers opening an expiring approval until a sibling eve__task_wait settles",
   ]);
   const asked = askApprovals(viewOf(session), {
     event,
+    expiresAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + 60_000).toISOString(),
     messages: batchMessages([
       batchCall("refund", "refund", {}),
       batchCall("wait-1", TASK_WAIT_TOOL_NAME, {}),
@@ -232,7 +248,7 @@ it("defers opening an expiring approval until a sibling eve__task_wait settles",
   });
   expect(asked.events).toEqual([]);
   session = apply(session, asked);
-  expect(approvalDeadline(viewOf(session))).toBeUndefined();
+  expect(interactionDeadline(viewOf(session))).toBeUndefined();
   expect(openDeferredApprovals(viewOf(session)).events).toEqual([]);
 
   session = apply(
@@ -250,10 +266,67 @@ it("defers opening an expiring approval until a sibling eve__task_wait settles",
       ],
     }),
   );
-  const opened = openDeferredApprovals(viewOf(session));
+  const laterDeadline = Date.parse("2026-01-01T00:02:00.000Z");
+  const opened = openDeferredApprovals(viewOf(session), new Date(laterDeadline).toISOString());
   expect(opened.events.map((entry) => entry.data)).toMatchObject([
-    { interactionId: refund.interactionId },
+    {
+      interactionId: refund.interactionId,
+      request: { expiresAt: new Date(laterDeadline).toISOString() },
+    },
   ]);
   session = apply(session, opened);
-  expect(approvalDeadline(viewOf(session))).toBe(Date.parse("2026-01-01T00:00:00.000Z") + 60_000);
+  expect(interactionDeadline(viewOf(session))).toBe(laterDeadline);
+});
+
+it("expires unanswered budget and sign-in interactions using request.expiresAt", () => {
+  const openedAt = Date.parse("2026-01-01T00:00:00.000Z");
+  const event = { sequence: 1, stepIndex: 0, turnId: "turn-1" };
+  let session = withOpenTurn(BASE, event);
+
+  const budgetExpiresAt = new Date(openedAt + 15_000).toISOString();
+  session = apply(
+    session,
+    requestLimit(
+      viewOf(session),
+      {
+        interactionId: "budget-1",
+        request: { kind: "budget", prompt: "Continue?" },
+      },
+      budgetExpiresAt,
+    ),
+  );
+  expect(interactionDeadline(viewOf(session))).toBe(openedAt + 15_000);
+  expect(settleLimit(viewOf(session), openedAt + 14_999).events).toEqual([]);
+  const budgetExpired = settleLimit(viewOf(session), openedAt + 15_000);
+  expect(budgetExpired.limit).toEqual({ granted: false });
+  expect(budgetExpired.events).toMatchObject([
+    { data: { interactionId: "budget-1", outcome: "expired" }, type: "interaction.settled" },
+  ]);
+  session = apply(session, budgetExpired);
+  expect(interactionDeadline(viewOf(session))).toBeUndefined();
+
+  const signInExpiresAt = new Date(openedAt + 20_000).toISOString();
+  session = apply(
+    session,
+    requireSignIn(viewOf(session), {
+      challenges: [
+        {
+          attemptId: "sign-in-1",
+          challenge: { url: "https://example.test/auth" },
+          hookUrl: "https://example.test/cb",
+          name: "github",
+        },
+      ],
+      expiresAt: () => signInExpiresAt,
+    }),
+  );
+  expect(interactionDeadline(viewOf(session))).toBe(openedAt + 20_000);
+  expect(expireSignIns(viewOf(session), openedAt + 19_999).events).toEqual([]);
+  const signInExpired = expireSignIns(viewOf(session), openedAt + 20_000);
+  expect(signInExpired.events).toMatchObject([
+    { data: { interactionId: "sign-in-1", outcome: "expired" }, type: "interaction.settled" },
+  ]);
+  session = apply(session, signInExpired);
+  expect(viewOf(session).signIns).toEqual([]);
+  expect(interactionDeadline(viewOf(session))).toBeUndefined();
 });

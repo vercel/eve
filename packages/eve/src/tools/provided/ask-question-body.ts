@@ -29,6 +29,8 @@ export function toAskQuestionOutput(answer: ToolAnswer): AskQuestionOutput {
       return { answer: answer.optionId ?? answer.text ?? "", status: "answered" };
     case "cancelled":
       return { interrupted: true };
+    case "expired":
+      return { status: "expired" };
     case "unavailable":
       return { status: "unavailable" };
   }

@@ -28,10 +28,10 @@ export function interactionOpened(input: {
   return fact("interaction.opened", { audience, interactionId, origin, request, subject });
 }
 
-export function approvalOpened(ask: ApprovalAsk): FactOf<"interaction.opened"> {
+export function approvalOpened(ask: ApprovalAsk, expiresAt?: string): FactOf<"interaction.opened"> {
   return interactionOpened({
     interactionId: ask.interactionId,
-    request: ask.request,
+    request: expiresAt === undefined ? ask.request : { ...ask.request, expiresAt },
     subject: { callId: ask.call.callId },
   });
 }
@@ -48,6 +48,7 @@ export function signInOpened(
     readonly subject: InteractionSubject;
     readonly origin?: InteractionOpenedData["origin"];
     readonly prompt?: string;
+    readonly expiresAt?: string;
   },
 ): FactOf<"interaction.opened"> {
   return fact("interaction.opened", signInRequest(challenge, input));
@@ -59,6 +60,7 @@ export function signInRequest(
     readonly subject: InteractionSubject;
     readonly origin?: InteractionOpenedData["origin"];
     readonly prompt?: string;
+    readonly expiresAt?: string;
   },
 ): InteractionOpenedData {
   const details = challenge.challenge;
@@ -74,6 +76,7 @@ export function signInRequest(
     userCode: details.userCode,
   });
   const request: InteractionRequest = defined({
+    expiresAt: input.expiresAt,
     kind: "sign-in",
     link: details.url === undefined ? undefined : { url: details.url },
     prompt: input.prompt ?? details.instructions ?? `Authorization required for ${challenge.name}`,

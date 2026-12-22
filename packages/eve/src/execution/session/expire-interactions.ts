@@ -1,0 +1,104 @@
+import { readDurableSession } from "#execution/durable-session-store.js";
+import {
+  commitSessionStep,
+  type Entered,
+  type PublishedSessionEvents,
+  type SessionStepInput,
+  type SessionStepState,
+} from "#execution/publish-session-events.js";
+import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
+import type { SessionStateTransition } from "#execution/session/state-delta.js";
+import type { WorkflowToolRunControlMessage } from "#execution/tools/workflow/messages.js";
+import { resumeRoutedHook, sessionSignInCallbacks, signInDelivery } from "#execution/hosts.js";
+import { ownCallbacks, settleSignIns, signInsEnded } from "#execution/hitl/sign-in-callbacks.js";
+import {
+  expireApprovals,
+  expireSignIns,
+  isInteractionExpired,
+  readHitlState,
+} from "#harness/hitl/index.js";
+import { sessionView } from "#harness/session-machine/commit.js";
+import { withdrawInteractions } from "#harness/session-machine/transitions.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+
+export const QUESTION_EXPIRED_MESSAGE = "The question expired.";
+
+export async function expireInteractionsDuringCalls(
+  input: SessionStepInput & { readonly now?: number },
+): Promise<SessionStateTransition> {
+  return await withSessionStateDelta(input, runExpireInteractionsDuringCalls);
+}
+
+async function runExpireInteractionsDuringCalls(
+  input: Entered<SessionStepInput & { readonly now?: number }>,
+): Promise<PublishedSessionEvents> {
+  const now = input.now ?? Date.now();
+  const { sessionId, state } = readDurableSession(input.sessionState);
+  const projection = storedProjection(state);
+  const tables = projection.view;
+  const admitted = new Set(
+    Object.values(tables.responses)
+      .filter((response) => response.status === "admitted")
+      .map((response) => response.interactionId),
+  );
+  const expiredAsks: { readonly control: string; readonly requestId: string }[] = [];
+  for (const [requestId, route] of readHitlState(state).relays) {
+    if (route.workflowAsk === undefined || admitted.has(requestId)) continue;
+    const row = tables.interactions[requestId];
+    if (row !== undefined && isInteractionExpired(row, now)) {
+      expiredAsks.push({ control: route.workflowAsk.control, requestId });
+    }
+  }
+  for (const { control, requestId } of expiredAsks) {
+    const decision: WorkflowToolRunControlMessage = { kind: "expired", requestId };
+    await resumeRoutedHook(control, decision).catch(() => undefined);
+  }
+  const initialView = sessionView(projection, state);
+  const previewSignIns = expireSignIns(initialView, now);
+  const previewApprovals = expireApprovals(initialView, now);
+  const endingEvents = [...previewSignIns.events, ...previewApprovals.events];
+  if (endingEvents.length > 0) {
+    const callbacks = sessionSignInCallbacks(sessionId);
+    const own =
+      callbacks === undefined ? undefined : ownCallbacks(sessionId, callbacks.callbackBaseUrl);
+    if (callbacks !== undefined && own !== undefined) {
+      const endings = endingEvents.flatMap((event) => {
+        if (event.type !== "interaction.settled") return [];
+        const row = tables.interactions[event.data.interactionId];
+        if (row?.status !== "open" || row.request.signIn === undefined) return [];
+        return signInsEnded(
+          tables,
+          {
+            interactionId: event.data.interactionId,
+            reason: event.data.reason ?? event.data.outcome,
+          },
+          own,
+        );
+      });
+      if (endings.length > 0) await settleSignIns(signInDelivery(callbacks.deliver), endings);
+    }
+  }
+  let current: SessionStepState = input;
+  if (expiredAsks.length > 0) {
+    const published = await commitSessionStep(
+      current,
+      (view) => [
+        withdrawInteractions(
+          view,
+          expiredAsks.map((entry) => entry.requestId),
+          QUESTION_EXPIRED_MESSAGE,
+          "expired",
+        ),
+      ],
+      { origin: "relayed" },
+    );
+    current = { ...current, ...published };
+  }
+  const afterSignIns = await commitSessionStep(current, (view) => [expireSignIns(view, now)], {
+    origin: "own",
+  });
+  current = { ...current, ...afterSignIns };
+  return await commitSessionStep(current, (view) => [expireApprovals(view, now)], {
+    origin: "own",
+  });
+}

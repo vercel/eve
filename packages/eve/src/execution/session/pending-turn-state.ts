@@ -1,5 +1,5 @@
 import { sessionView } from "#harness/session-machine/commit.js";
-import { approvalDeadline } from "#harness/hitl/view.js";
+import { interactionDeadline } from "#harness/hitl/view.js";
 import { runtimeWait, ownOpenRequestIds } from "#harness/session-machine/view.js";
 import type { TaskToolCall } from "#protocol/task-calls.js";
 import type { HarnessSession } from "#harness/types.js";
@@ -25,7 +25,7 @@ export function pausedOnInteraction(
   projection: SessionProjection,
 ): TurnPause {
   const view = sessionView(projection, session.state);
-  const wakeAt = approvalDeadline(view);
+  const wakeAt = interactionDeadline(view);
   return {
     attemptIds: view.signIns.flatMap((challenge) =>
       challenge.attemptId === undefined ? [] : [challenge.attemptId],

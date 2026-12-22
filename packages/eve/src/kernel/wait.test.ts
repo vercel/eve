@@ -29,18 +29,71 @@ describe("sessionWait", () => {
     expect(dueContinuations([nap], 4_999)).toEqual([nap]);
   });
 
-  it("wakes a person wait at the earlier of an approval deadline and a continuation", () => {
-    const asked = { ...facts, ownOpenRequestIds: new Set(["approval-1"]) };
-    expect(sessionWait({ ...asked, requestDeadline: 3_000 }, 1_000, [nap])).toEqual({
+  it("wakes a person wait at the earlier of an interaction expiresAt and a continuation", () => {
+    const tablesWith = (expiresAt: string) => {
+      const tables = emptySessionView();
+      foldLines(
+        tables,
+        [
+          {
+            at: "2026-12-06T00:00:00Z",
+            facts: [
+              {
+                data: {
+                  interactionId: "approval-1",
+                  request: { expiresAt, kind: "approval", prompt: "Approve?" },
+                  subject: { callId: "call-1" },
+                },
+                type: "interaction.opened",
+              },
+            ],
+          },
+        ],
+        0,
+      );
+      return tables;
+    };
+    expect(
+      sessionWait(
+        {
+          ...facts,
+          ownOpenRequestIds: new Set(["approval-1"]),
+          tables: tablesWith(new Date(3_000).toISOString()),
+        },
+        1_000,
+        [nap],
+      ),
+    ).toEqual({
       kind: "waiting",
       reasons: ["continuation", "person"],
       wakeAt: 3_000,
     });
-    expect(sessionWait({ ...asked, requestDeadline: 9_000 }, 1_000, [])).toEqual({
+    expect(
+      sessionWait(
+        {
+          ...facts,
+          ownOpenRequestIds: new Set(["approval-1"]),
+          tables: tablesWith(new Date(9_000).toISOString()),
+        },
+        1_000,
+        [],
+      ),
+    ).toEqual({
       kind: "waiting",
       reasons: ["person"],
       wakeAt: 9_000,
     });
+    expect(
+      sessionWait(
+        {
+          ...facts,
+          ownOpenRequestIds: new Set(["approval-1"]),
+          tables: tablesWith(new Date(3_000).toISOString()),
+        },
+        3_000,
+        [],
+      ),
+    ).toEqual({ kind: "runnable" });
   });
 
   it("parks a hook wait without scheduling a timer", () => {

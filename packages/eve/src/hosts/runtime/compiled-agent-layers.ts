@@ -86,6 +86,7 @@ async function lowerCompiledNode(
 
   const resolvedNodeId = bundle.nodeId ?? ROOT_RUNTIME_AGENT_NODE_ID;
   const limits = definedFields({
+    interactionTimeoutMs: config?.limits?.interactionTimeoutMs,
     sessionTimeoutMs: config?.limits?.sessionTimeoutMs,
     sessionUsage:
       config?.limits?.sessionUsage ??

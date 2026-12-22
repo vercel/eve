@@ -150,6 +150,9 @@ export async function compileAgentConfig(
     }),
     ...(def.limits !== undefined && {
       limits: {
+        ...(def.limits.interactionTimeoutMs !== undefined && {
+          interactionTimeoutMs: def.limits.interactionTimeoutMs,
+        }),
         ...(def.limits.sessionTimeoutMs !== undefined && {
           sessionTimeoutMs: def.limits.sessionTimeoutMs,
         }),

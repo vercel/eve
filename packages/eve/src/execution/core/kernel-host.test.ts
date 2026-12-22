@@ -72,22 +72,28 @@ describe("kernel continuation dispatch", () => {
     });
   });
 
-  it("expires due open approvals before yielding to sibling runtime work without dropping remaining timers", async () => {
+  it("expires due open approvals while preserving calls-pause idle outcome for sibling runtime work", async () => {
     const { model } = createScriptedModel([]);
     const core = createCoreAgent({ model });
     const openedAt = Date.parse("2026-01-01T00:00:00.000Z");
     const key = { sequence: 1, stepIndex: 0, turnId: "turn-1" };
     const first = {
       call: { callId: "refund-1", input: {}, toolName: "refund" },
-      expiresAfterMs: 30_000,
       interactionId: "approval-refund-1",
-      request: { kind: "approval" as const, prompt: "Approve first refund?" },
+      request: {
+        expiresAt: new Date(openedAt + 30_000).toISOString(),
+        kind: "approval" as const,
+        prompt: "Approve first refund?",
+      },
     };
     const second = {
       call: { callId: "refund-2", input: {}, toolName: "refund" },
-      expiresAfterMs: 60_000,
       interactionId: "approval-refund-2",
-      request: { kind: "approval" as const, prompt: "Approve second refund?" },
+      request: {
+        expiresAt: new Date(openedAt + 60_000).toISOString(),
+        kind: "approval" as const,
+        prompt: "Approve second refund?",
+      },
     };
     const base = withPublished(
       withOpenTurn(
@@ -146,11 +152,7 @@ describe("kernel continuation dispatch", () => {
       resolveModel: core.resolveModel,
       session,
     });
-    expect(early.outcome).toEqual({
-      hold: { kind: "request" },
-      kind: "waiting",
-      wakeAt: openedAt + 30_000,
-    });
+    expect(early.outcome).toEqual({ kind: "idle" });
     session = early.session;
 
     clock = openedAt + 30_000;
@@ -160,11 +162,7 @@ describe("kernel continuation dispatch", () => {
       resolveModel: core.resolveModel,
       session,
     });
-    expect(firstExpired.outcome).toEqual({
-      hold: { kind: "request" },
-      kind: "waiting",
-      wakeAt: openedAt + 60_000,
-    });
+    expect(firstExpired.outcome).toEqual({ kind: "idle" });
     const midway = storedProjection(firstExpired.session.state).view;
     expect(midway.interactions[first.interactionId]).toMatchObject({
       outcome: "expired",

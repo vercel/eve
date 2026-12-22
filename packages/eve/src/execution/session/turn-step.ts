@@ -754,6 +754,7 @@ async function runSessionStepBody(
         ctx,
         defaultSettings: {
           compactionModel: agent.settings.compaction?.model,
+          interactionTimeoutMs: agent.settings.limits?.interactionTimeoutMs,
           reasoning: agent.settings.reasoning,
           thresholdPercent: agent.settings.compaction?.thresholdPercent,
         },

@@ -494,6 +494,7 @@ function lowerInlineNode(
   }
 
   const limits = definedFields({
+    interactionTimeoutMs: def.limits?.interactionTimeoutMs,
     sessionTimeoutMs: def.limits?.sessionTimeoutMs,
     sessionUsage: effectiveSessionUsage,
   });

@@ -94,9 +94,16 @@ export default defineAgent({
       window.outputTokens >= 20_000 ||
       (window.costUsd ?? 0) >= 1.5,
     sessionTimeoutMs: 7 * 24 * 60 * 60 * 1_000,
+    interactionTimeoutMs: 15 * 60 * 1_000,
   },
 });
 ```
+
+`interactionTimeoutMs` sets how long any unanswered human-in-the-loop interaction
+(tool approval, `ask_question` / `ctx.ask()`, budget continuation prompt, or
+sign-in) stays open before eve settles it as `expired`. Omit it or set it to
+`false` to wait indefinitely. Each opened interaction carries its ISO deadline in
+`request.expiresAt`, and an admitted answer always wins over expiry.
 
 `sessionTimeoutMs` sets how long any session, including a delegated session,
 may sit idle before eve completes it. Omit it for 30 days, or set it to `false`

@@ -4,7 +4,7 @@ export type ContinuationSteerPolicy = "cancel" | "keep";
 
 export type ContinuationWait =
   | { readonly wakeAt: number; readonly hookTokens?: never }
-  | { readonly hookTokens: readonly [string, ...string[]]; readonly wakeAt?: never };
+  | { readonly hookTokens: readonly [string, ...string[]]; readonly wakeAt?: number };
 
 export interface ContinuationSummary {
   readonly callId: string;
@@ -45,7 +45,7 @@ export function nextContinuationForStep(
 }
 
 export function continuationWakeAt({ waiting }: ContinuationSummary): number | undefined {
-  return (waiting?.hookTokens?.length ?? 0) > 0 ? undefined : waiting?.wakeAt;
+  return waiting?.wakeAt;
 }
 
 export function earliestWakeAt(continuations: readonly ContinuationSummary[]): number | undefined {

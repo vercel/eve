@@ -201,6 +201,16 @@ export interface PublicAgentCompactionDefinition {
  */
 export interface AgentLimitsDefinition {
   /**
+   * Maximum time in milliseconds an unanswered human-in-the-loop interaction
+   * (approval, question, budget prompt, or sign-in) stays open before expiring.
+   * When the deadline passes with no admitted answer, eve settles the request
+   * as `expired` so the turn can continue instead of remaining parked
+   * indefinitely.
+   *
+   * Omit or set to `false` for no expiry.
+   */
+  readonly interactionTimeoutMs?: number | false;
+  /**
    * How long a session may sit idle before eve completes it, in milliseconds.
    *
    * The idle window starts at creation and restarts each time a turn settles.
@@ -456,6 +466,7 @@ export type InternalAgentDefinition = {
 };
 
 export interface CompiledAgentLimitsDefinition {
+  readonly interactionTimeoutMs?: number | false;
   readonly sessionTimeoutMs?: number | false;
   readonly sessionUsage?: boolean;
 }

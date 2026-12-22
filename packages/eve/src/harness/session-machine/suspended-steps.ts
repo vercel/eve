@@ -87,7 +87,7 @@ export function batchContinuations(batches: readonly Batch[]): readonly ToolCont
 
 export function workApprovalAsk(callId: string, work: Work): ApprovalAsk | undefined {
   if (!inWorkPhase(work, "awaiting_approval")) return undefined;
-  const { callerOnly, expiresAfterMs, interactionId, remember, request } = work.phase.approval;
+  const { callerOnly, interactionId, remember, request } = work.phase.approval;
   return definedFields({
     call: definedFields({
       callId,
@@ -96,7 +96,6 @@ export function workApprovalAsk(callId: string, work: Work): ApprovalAsk | undef
       version: work.call.version,
     }),
     callerOnly: callerOnly === true ? (true as const) : undefined,
-    expiresAfterMs,
     interactionId,
     remember,
     request,
@@ -116,7 +115,6 @@ export function approvalHold(
 ): PhaseOf<"awaiting_approval"> {
   const approval: ApprovalHold = definedFields({
     callerOnly: ask.callerOnly === true ? (true as const) : undefined,
-    expiresAfterMs: ask.expiresAfterMs,
     interactionId: ask.interactionId,
     remember: ask.remember,
     request: ask.request,

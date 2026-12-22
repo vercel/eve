@@ -5,7 +5,9 @@ import { z } from "zod";
 import { Conversation } from "#client/conversation.js";
 import type { AuthorizationPort } from "#context/core-host.js";
 import { createCoreSession, memory, type CoreSessionHandle } from "#embed/core-session.js";
-import { coreTestSession, ofType } from "#testing/core-session.js";
+import { ALICE, coreTestSession, ofType, withAuthPorts } from "#testing/core-session.js";
+import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
+import type { AuthorizationDefinition } from "#shared/connection-types.js";
 import {
   defineBuiltinDurableTool,
   type BuiltinDurableContext,
@@ -37,6 +39,7 @@ import { defineState } from "#definitions/authoring/state.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { defineTool } from "#tools/definition.js";
+import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 
 describe("createCoreSession", () => {
   it.each([
@@ -1915,11 +1918,12 @@ describe("createCoreSession unified session surface", () => {
     ]);
     const session = createCoreSession({
       agent: {
+        limits: { interactionTimeoutMs: 60_000 },
         model: scripted.model,
         modelContextWindowTokens: 128_000,
         tools: {
           refund: defineTool({
-            approval: { expiresAfterMs: 60_000, request: () => "user-approval" },
+            approval: () => "user-approval",
             description: "Refund a charge.",
             execute: async ({ chargeId }) => {
               refunds += 1;
@@ -1937,6 +1941,7 @@ describe("createCoreSession unified session surface", () => {
       expect(parked.status).toBe("parked");
       expect(parked.wakeAt).toBe(askedAt + 60_000);
       const [open] = await session.pending();
+      expect(open?.request.expiresAt).toBe(new Date(askedAt + 60_000).toISOString());
 
       clock = askedAt + 59_999;
       expect(await session.scanDueAlarms()).toEqual([]);
@@ -1986,14 +1991,13 @@ describe("createCoreSession unified session surface", () => {
     }
   });
 
-  it("withdraws only the responder sign-ins for expired approvals and resumes after the last expiry", async () => {
+  it("withdraws responder sign-ins when approvals expire and resumes the turn", async () => {
     const askedAt = Date.now() + 86_400_000;
     let clock = askedAt;
     const execute = vi.fn(() => "done");
-    const approvalTool = (expiresAfterMs: number) =>
+    const approvalTool = () =>
       defineTool({
         approval: {
-          expiresAfterMs,
           request: () => "user-approval",
           response: ({ auth }) =>
             auth.requireAuth({
@@ -2016,9 +2020,10 @@ describe("createCoreSession unified session surface", () => {
     ]);
     const session = createCoreSession({
       agent: {
+        limits: { interactionTimeoutMs: 60_000 },
         model: scripted.model,
         modelContextWindowTokens: 128_000,
-        tools: { refund: approvalTool(30_000), secondRefund: approvalTool(60_000) },
+        tools: { refund: approvalTool(), secondRefund: approvalTool() },
       },
       hostPorts: {
         auth: {
@@ -2079,12 +2084,6 @@ describe("createCoreSession unified session surface", () => {
       expect(opened.interactions[first]?.status).toBe("open");
       expect(opened.interactions[second]?.status).toBe("open");
 
-      clock = askedAt + 30_000;
-      expect(await session.wake()).toMatchObject({ status: "parked", wakeAt: askedAt + 60_000 });
-      const midway = await tables();
-      expect(midway.interactions[first]?.outcome).toBe("withdrawn");
-      expect(midway.interactions[second]?.status).toBe("open");
-
       clock = askedAt + 60_000;
       expect((await session.wake())?.settledTurn?.output).toBe(
         "Neither refund was approved in time.",
@@ -2092,11 +2091,184 @@ describe("createCoreSession unified session surface", () => {
       expect(execute).not.toHaveBeenCalled();
       expect(await session.pending()).toEqual([]);
       const finished = await tables();
-      expect(finished.interactions[second]?.outcome).toBe("withdrawn");
+      expect(finished.interactions[first]?.outcome).toBe("expired");
+      expect(finished.interactions[second]?.outcome).toBe("expired");
       expect(finished.calls["refund-1"]?.outcome).toBe("rejected");
       expect(finished.calls["refund-2"]?.outcome).toBe("rejected");
     } finally {
       session.close();
+    }
+  });
+
+  it("expires unanswered questions, budget prompts, and tool sign-ins via limits.interactionTimeoutMs", async () => {
+    const askedAt = Date.now() + 86_400_000;
+    let clock = askedAt;
+    const questionScript = createScriptedModel([
+      {
+        toolCall: {
+          id: "ask-1",
+          input: { question: "Deploy to production?" },
+          name: "ask_question",
+        },
+      },
+      "No answer arrived in time, so I stopped.",
+    ]);
+    const questionSession = createCoreSession({
+      agent: {
+        limits: { interactionTimeoutMs: 45_000 },
+        model: questionScript.model,
+        modelContextWindowTokens: 128_000,
+        tools: { ask_question: DEFAULT_ASK_QUESTION },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+    try {
+      const parked = await questionSession.send("Ask before deploying.");
+      expect(parked.status).toBe("parked");
+      expect(parked.wakeAt).toBe(askedAt + 45_000);
+      const [question] = await questionSession.pending();
+      expect(question?.request.kind).toBe("question");
+      expect(question?.request.expiresAt).toBe(new Date(askedAt + 45_000).toISOString());
+
+      clock = askedAt + 45_000;
+      const woke = await questionSession.wake();
+      expect(woke?.settledTurn?.output).toBe("No answer arrived in time, so I stopped.");
+      const tables = storedProjection(
+        (await questionSession.runtime.getRecord(questionSession.sessionId))?.state,
+      ).view;
+      expect(tables.interactions[question!.interactionId]).toMatchObject({
+        outcome: "expired",
+        status: "settled",
+      });
+      expect(questionScript.calls[1]?.prompt).toContainEqual(
+        expect.objectContaining({
+          role: "tool",
+          content: expect.arrayContaining([
+            expect.objectContaining({
+              toolCallId: "ask-1",
+              output: { type: "json", value: { status: "expired" } },
+            }),
+          ]),
+        }),
+      );
+    } finally {
+      questionSession.close();
+    }
+
+    clock = askedAt;
+    const budgetScript = createScriptedModel([
+      { toolCall: { id: "step-1", input: {}, name: "ping" } },
+      "Should not run after expired budget prompt.",
+    ]);
+    const budgetSession = createCoreSession({
+      agent: {
+        limits: { interactionTimeoutMs: 20_000, sessionUsage: () => true },
+        model: budgetScript.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          ping: defineTool({
+            description: "Ping.",
+            execute: async () => "pong",
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+    try {
+      const parked = await budgetSession.send("Run with a tight budget.");
+      expect(parked.status).toBe("parked");
+      expect(parked.wakeAt).toBe(askedAt + 20_000);
+      const [budgetPrompt] = await budgetSession.pending();
+      expect(budgetPrompt?.request.kind).toBe("budget");
+      expect(budgetPrompt?.request.expiresAt).toBe(new Date(askedAt + 20_000).toISOString());
+
+      clock = askedAt + 20_000;
+      const woke = await budgetSession.wake();
+      expect(woke?.status).toBe("idle");
+      expect(await budgetSession.pending()).toEqual([]);
+      const tables = storedProjection(
+        (await budgetSession.runtime.getRecord(budgetSession.sessionId))?.state,
+      ).view;
+      expect(tables.interactions[budgetPrompt!.interactionId]).toMatchObject({
+        outcome: "expired",
+        status: "settled",
+      });
+    } finally {
+      budgetSession.close();
+    }
+
+    clock = askedAt;
+    const signInScript = createScriptedModel([
+      { toolCall: { id: "auth-1", input: {}, name: "secure" } },
+      "Sign-in expired before completing.",
+    ]);
+    const githubAuth: AuthorizationDefinition<{ nonce: string }> = {
+      principalType: "user",
+      async getToken() {
+        throw new ConnectionAuthorizationRequiredError("github");
+      },
+      async startAuthorization({ callbackUrl }) {
+        return {
+          challenge: {
+            displayName: "GitHub",
+            expiresAt: new Date(askedAt + 15_000).toISOString(),
+            instructions: "Sign in to GitHub.",
+            url: `https://example.test/oauth?callback=${encodeURIComponent(callbackUrl)}`,
+          },
+          resume: { nonce: "n1" },
+        };
+      },
+      async completeAuthorization() {
+        return { token: "unused" };
+      },
+    };
+    const signInSession = createCoreSession({
+      agent: {
+        limits: { interactionTimeoutMs: 30_000 },
+        model: signInScript.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          secure: defineTool({
+            description: "Needs sign-in.",
+            execute: async (_input, ctx) => {
+              await ctx.requireAuth(githubAuth);
+              return "done";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      hostPorts: withAuthPorts(),
+      now: () => clock,
+      storage: memory(),
+    });
+    try {
+      const parked = await signInSession.send("Run the gated tool.", { auth: ALICE });
+      expect(parked.status).toBe("parked");
+      expect(parked.wakeAt).toBe(askedAt + 15_000);
+      const tablesBefore = storedProjection(
+        (await signInSession.runtime.getRecord(signInSession.sessionId))?.state,
+      ).view;
+      const signInRow = Object.values(tablesBefore.interactions).find(
+        (row) => row.request.kind === "sign-in",
+      );
+      expect(signInRow?.request.expiresAt).toBe(new Date(askedAt + 15_000).toISOString());
+
+      clock = askedAt + 15_000;
+      const woke = await signInSession.wake();
+      expect(woke?.settledTurn?.output).toBe("Sign-in expired before completing.");
+      const tablesAfter = storedProjection(
+        (await signInSession.runtime.getRecord(signInSession.sessionId))?.state,
+      ).view;
+      expect(tablesAfter.interactions[signInRow!.interactionId]).toMatchObject({
+        outcome: "expired",
+        status: "settled",
+      });
+    } finally {
+      signInSession.close();
     }
   });
 

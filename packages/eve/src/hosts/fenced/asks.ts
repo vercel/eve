@@ -6,11 +6,16 @@ import {
   refuseAnswers,
   withdrawInteractions,
 } from "#harness/session-machine/transitions.js";
+import { earliestInteractionDeadline } from "#kernel/wait.js";
 import type { ContinuationSummary } from "#kernel/continuation.js";
 import type { InteractionOpenedData } from "#protocol/session-events/families/interaction.js";
 import type { InteractionRow, ResponseRow } from "#protocol/session-projection/tables.js";
 
-export type AskAnswer = { readonly optionId?: string; readonly text?: string };
+export type AskAnswer = {
+  readonly expired?: true;
+  readonly optionId?: string;
+  readonly text?: string;
+};
 
 const tablesOf = (store: SessionStore) => store.view().projection.view;
 
@@ -34,12 +39,20 @@ export function answerOf(row: ResponseRow): AskAnswer {
 export function inspectHooked(store: SessionStore, kind: string): ContinuationSummary[] {
   const tables = tablesOf(store);
   return continuationsOfKind(store, kind).map((summary) => {
-    const ready = summary.waiting?.hookTokens?.some(
+    const tokens = summary.waiting?.hookTokens;
+    const ready = tokens?.some(
       (id) => tables.interactions[id]?.status !== "open" || standingAnswer(store, id) !== undefined,
     );
-    if (ready !== true) return summary;
-    const { waiting: _waiting, ...runnable } = summary;
-    return runnable;
+    if (ready === true) {
+      const { waiting: _waiting, ...runnable } = summary;
+      return runnable;
+    }
+    if (tokens === undefined || tokens.length === 0) return summary;
+    const deadline = earliestInteractionDeadline(tables, new Set(tokens));
+    if (deadline === undefined) return summary;
+    const currentWake = summary.waiting?.wakeAt;
+    const wakeAt = currentWake === undefined ? deadline : Math.min(currentWake, deadline);
+    return { ...summary, waiting: { hookTokens: tokens, wakeAt } };
   });
 }
 
@@ -73,3 +86,9 @@ export const withdrawAsks = (
       reason,
     ),
   );
+
+export const expireAsks = (
+  store: SessionStore,
+  interactionIds: readonly string[],
+  reason: string,
+) => store.apply(withdrawInteractions(store.view(), interactionIds, reason, "expired"));

@@ -5,17 +5,23 @@ import { formatEarlierRemoteCallerInputError } from "#protocol/remote-agent-prot
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 
 import type { SessionCapabilities, TurnCaller } from "#channel/types.js";
-import type { DurableSessionState } from "#execution/durable-session-store.js";
+import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
 import { publishDispatchedCallsStep } from "#hosts/workflow/runtime/coordination-dispatch-step.js";
 import type {
   CoordinationDispatchInput,
   CoordinationDispatchResult,
 } from "#execution/coordination-dispatch-shared.js";
-import type { WithSessionStateDelta } from "#execution/session/state-delta.js";
+import type { SessionStepInput } from "#execution/publish-session-events.js";
+import type {
+  SessionStateTransition,
+  WithSessionStateDelta,
+} from "#execution/session/state-delta.js";
 import type { SessionInputQueue } from "#execution/session/input-queue.js";
 import { taskToolResult, type TaskToolCall } from "#protocol/task-calls.js";
 import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { resolveTurnPrincipal } from "#execution/session/principal.js";
+import { interactionDeadline, readHitlState } from "#harness/hitl/index.js";
+import { sessionView } from "#harness/session-machine/commit.js";
 import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
 import { renderTaskWaitResult } from "#execution/tasks/render.js";
 import { answerTaskCancel, cancelWorkingTasks } from "#execution/session/task-steps.js";
@@ -80,7 +86,7 @@ function earlierRemoteCaller(serializedContext: Record<string, unknown>): number
   return typeof version === "number" ? version : undefined;
 }
 
-const APPROVAL_EXPIRY_TIMER = "eve:approval-expiry";
+const INTERACTION_EXPIRY_TIMER = "eve:interaction-expiry";
 
 const NO_INPUT_CAPABILITY_ERROR_MESSAGE =
   "This session cannot request human input, so it cannot wait for a tool approval or question. " +
@@ -95,7 +101,11 @@ export interface SessionTurnHost {
   refreshChannelStatus?(
     input: RefreshChannelStatusInput,
   ): Promise<WithSessionStateDelta<RefreshChannelStatusResult>>;
+  expireInteractions?(
+    input: SessionStepInput & { readonly now?: number },
+  ): Promise<SessionStateTransition>;
   until(at: number, signal?: AbortSignal): Promise<void>;
+  now?(): number;
 }
 
 const STATUS_KEEPALIVE_TIMER_ID = "__eve_status_keepalive__";
@@ -326,15 +336,29 @@ export class SessionExecution {
         ? { attemptIds: new Set(paused.attemptIds), requestIds: new Set(paused.requestIds) }
         : undefined;
     const pauseAbort = new AbortController();
+    let expiryTarget: number | undefined;
+    let expiryAbort: AbortController | undefined;
+    let expiryTimer: Promise<string> | undefined;
+    const clearExpiryTimer = () => {
+      expiryAbort?.abort();
+      expiryAbort = undefined;
+      expiryTarget = undefined;
+      expiryTimer = undefined;
+    };
+    const currentInteractionWakeAt = (): number | undefined => {
+      if (paused.on === "interaction") return paused.wakeAt;
+      if (paused.on !== "calls" || this.input.host.expireInteractions === undefined)
+        return undefined;
+      const { state } = readDurableSession(this.input.cursor.sessionState);
+      const view = sessionView(storedProjection(state), state);
+      const workflowAskIds = [...readHitlState(state).relays]
+        .filter(([, route]) => route.workflowAsk !== undefined)
+        .map(([requestId]) => requestId);
+      return interactionDeadline(view, workflowAskIds);
+    };
     try {
       const calls =
         paused.on === "calls" ? await this.startCallWait(paused, pauseAbort.signal) : undefined;
-      const expiry =
-        paused.on === "interaction" && paused.wakeAt !== undefined
-          ? this.input.host
-              .until(paused.wakeAt, pauseAbort.signal)
-              .then(() => APPROVAL_EXPIRY_TIMER)
-          : undefined;
       const keepalive =
         (paused.on === "tasks" || paused.on === "calls") &&
         paused.statusKeepalive !== undefined &&
@@ -371,6 +395,18 @@ export class SessionExecution {
         const runtimeResults = await calls?.ready(interrupted);
         if (runtimeResults !== undefined) return this.withSteering(turn, { runtimeResults });
 
+        const wakeAt = currentInteractionWakeAt();
+        if (wakeAt === undefined) {
+          clearExpiryTimer();
+        } else if (wakeAt !== expiryTarget) {
+          clearExpiryTimer();
+          expiryTarget = wakeAt;
+          expiryAbort = new AbortController();
+          expiryTimer = this.input.host
+            .until(wakeAt, expiryAbort.signal)
+            .then(() => INTERACTION_EXPIRY_TIMER);
+        }
+
         if (keepalive !== undefined) {
           if (turn.awaitsPerson || keepaliveRefreshes >= keepalive.maxRefreshes) {
             keepaliveTimer = undefined;
@@ -383,7 +419,7 @@ export class SessionExecution {
         }
         const timers = [
           ...(calls?.timers() ?? []),
-          ...(expiry === undefined ? [] : [expiry]),
+          ...(expiryTimer === undefined ? [] : [expiryTimer]),
           ...(keepaliveTimer === undefined ? [] : [keepaliveTimer]),
         ];
         const next = await turn.nextRuntimeEvent(timers);
@@ -394,7 +430,19 @@ export class SessionExecution {
             interrupted = true;
             continue;
           case "timeout":
-            if (next.callId === APPROVAL_EXPIRY_TIMER) return this.withSteering(turn, {});
+            if (next.callId === INTERACTION_EXPIRY_TIMER) {
+              const firedAt = expiryTarget;
+              clearExpiryTimer();
+              if (paused.on === "interaction") return this.withSteering(turn, {});
+              const now = Math.max(
+                (this.input.host.now ?? Date.now)(),
+                firedAt ?? Number.NEGATIVE_INFINITY,
+              );
+              await this.input.cursor.advance((state) =>
+                this.input.host.expireInteractions!({ ...state, now }),
+              );
+              continue;
+            }
             if (next.callId === STATUS_KEEPALIVE_TIMER_ID) {
               keepaliveTimer = undefined;
               keepaliveRefreshes += 1;
@@ -423,6 +471,7 @@ export class SessionExecution {
         }
       }
     } finally {
+      clearExpiryTimer();
       pauseAbort.abort();
     }
   }

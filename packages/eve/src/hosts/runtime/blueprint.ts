@@ -319,7 +319,9 @@ export function toCoreAgentInput(
             ? { replace: defineHarness([rawHarness.replace, userInstructionHarness]) }
             : defineHarness([rawHarness, userInstructionHarness]);
   const hasLimits =
-    def.limits?.sessionTimeoutMs !== undefined || effectiveSessionUsage !== undefined;
+    def.limits?.interactionTimeoutMs !== undefined ||
+    def.limits?.sessionTimeoutMs !== undefined ||
+    effectiveSessionUsage !== undefined;
   return {
     ...(def.compaction?.threshold !== undefined && {
       compaction: { threshold: def.compaction.threshold },
@@ -330,6 +332,9 @@ export function toCoreAgentInput(
     ...(instructions !== undefined && { instructions }),
     ...(hasLimits && {
       limits: {
+        ...(def.limits?.interactionTimeoutMs !== undefined && {
+          interactionTimeoutMs: def.limits.interactionTimeoutMs,
+        }),
         ...(def.limits?.sessionTimeoutMs !== undefined && {
           sessionTimeoutMs: def.limits.sessionTimeoutMs,
         }),

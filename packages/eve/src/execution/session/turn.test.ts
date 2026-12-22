@@ -3,7 +3,13 @@ import type { TurnPause } from "#execution/session/pending-turn-state.js";
 import { createTestSessionState } from "#testing/session-state.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
-import type { SessionView } from "#harness/session-machine/view.js";
+import {
+  SESSION_PROJECTION_STATE_KEY,
+  storedProjection,
+  type SessionView,
+} from "#harness/session-machine/view.js";
+import { writeHitlState } from "#harness/hitl/requests.js";
+import { expireInteractionsDuringCallsStep } from "#hosts/workflow/tools/withdraw-step.js";
 import type { SessionInbox, SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import { SessionInputQueue } from "#execution/session/input-queue.js";
 import { SessionExecution, type SessionTurnHost } from "#execution/session/turn.js";
@@ -52,6 +58,7 @@ import type { TokenUsage } from "#shared/token-usage.js";
 const WORKFLOW_TURN_HOST: SessionTurnHost = {
   applyRunMessages: (input) => applyRunMessagesStep(input),
   dispatchRuns: (input) => dispatchCoordinationStep(input),
+  expireInteractions: (input) => expireInteractionsDuringCallsStep(input),
   runTurnStep: (input) => turnStep(input),
   until: (at) => sleep(new Date(at)),
 };
@@ -1298,6 +1305,161 @@ describe("SessionExecution checkpoints", () => {
     });
     expect(capturedSignal?.aborted).toBe(true);
     expect(resumedWith?.input?.delivery).toMatchObject({ payloads: answer.payloads });
+  });
+
+  it("races open interaction expiry concurrently while paused on calls without starving CallWait", async () => {
+    const deadline = Date.parse("2026-01-01T00:01:00.000Z");
+    let clock = deadline - 30_000;
+    let elapse!: () => void;
+    const waited: number[] = [];
+    const baseState = stateWithBlockingRun();
+    const proj = storedProjection(baseState.snapshot.session.state);
+    const interactionId = "run-ask-1";
+    const withRelay = writeHitlState(baseState.snapshot.session, {
+      relays: {
+        [interactionId]: {
+          childContinuationToken: interactionId,
+          runId: "hold-run",
+          workflowAsk: { control: "hold-control" },
+        },
+      },
+    });
+    const openAskState: DurableSessionState = {
+      ...baseState,
+      hasProxyInputRequests: true,
+      snapshot: {
+        session: {
+          ...withRelay,
+          state: {
+            ...withRelay.state,
+            [SESSION_PROJECTION_STATE_KEY]: {
+              ...proj,
+              view: {
+                ...proj.view,
+                interactions: {
+                  ...proj.view.interactions,
+                  [interactionId]: {
+                    interactionId,
+                    introducedAt: 1,
+                    request: {
+                      expiresAt: new Date(deadline).toISOString(),
+                      kind: "question",
+                      prompt: "Proceed with rollout?",
+                    },
+                    startedAt: deadline - 60_000,
+                    status: "open",
+                    subject: { callId: "hold-call" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    let notifyPending: () => void = () => {};
+    const pending: SessionInboxPayload[] = [];
+    const inbox: SessionInbox = {
+      claimedTokens: [],
+      ownerRunId: () => "run_owner",
+      takeLeading: () => [],
+      claimSessionHook: vi.fn(),
+      claimSessionHooks: vi.fn(),
+      drain: () => [],
+      hasPending: () => pending.length > 0,
+      whenPending: () =>
+        pending.length > 0
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => {
+              notifyPending = resolve;
+            }),
+      next: async () => pending.shift(),
+      onDelivery: () => () => {},
+      onInterrupt: () => () => {},
+      restore: vi.fn(),
+    };
+    const host: SessionTurnHost = {
+      ...WORKFLOW_TURN_HOST,
+      now: () => clock,
+      until: (at) => {
+        waited.push(at);
+        return new Promise<void>((resolve) => {
+          elapse = resolve;
+        });
+      },
+    };
+    vi.mocked(dispatchCoordinationStep).mockImplementation(
+      dispatchWork(async (input) => ({
+        results: [],
+        serializedContext: input.serializedContext,
+        sessionState: input.sessionState,
+      })),
+    );
+    let resumedWith: TurnStepInput | undefined;
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "paused",
+          ...callsPause({ callIds: ["hold-call"] }),
+          serializedContext: input.serializedContext,
+          sessionState: openAskState,
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          resumedWith = input;
+          return {
+            action: "done",
+            output: "Question expired and tool finished.",
+            serializedContext: input.serializedContext,
+            sessionState: input.sessionState,
+          };
+        }),
+      );
+
+    committed.length = 0;
+    const running = createExecution({ host, inbox, sessionState: openAskState }).runTurn(undefined);
+    await vi.waitFor(() => expect(waited).toEqual([deadline]));
+
+    clock = deadline;
+    elapse();
+    await vi.waitFor(() =>
+      expect(committed).toContainEqual(
+        expect.objectContaining({
+          data: expect.objectContaining({ interactionId, outcome: "expired" }),
+          type: "interaction.settled",
+        }),
+      ),
+    );
+
+    pending.push({
+      from: {
+        callId: "hold-call",
+        input: {},
+        runId: "hold-run",
+        sequence: 0,
+        stepIndex: 0,
+        toolName: "hold",
+        turnId: "turn_0",
+      },
+      kind: "outcome",
+      result: { output: { status: "expired" }, status: "completed" },
+    });
+    notifyPending();
+
+    await expect(running).resolves.toMatchObject({
+      kind: "done",
+      output: "Question expired and tool finished.",
+    });
+    expect(resumedWith?.input?.runtimeResults?.results).toEqual([
+      {
+        callId: "hold-call",
+        kind: "tool-result",
+        output: { status: "expired" },
+        toolName: "hold",
+      },
+    ]);
   });
 
   it.each([
