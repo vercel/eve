@@ -510,7 +510,7 @@ The actual MCP connectors are configured in `agent/connections/*.ts`. For
 example, Notion is configured in `agent/connections/notion.ts`:
 
 ```ts
-const notionConnector = process.env.NOTION_CONNECTOR ?? "notion";
+const notionConnector = process.env.NOTION_CONNECTOR?.trim() || "notion";
 
 export default defineMcpClientConnection({
   url: "https://mcp.notion.com/mcp",
@@ -519,7 +519,7 @@ export default defineMcpClientConnection({
 });
 ```
 
-For production, set `NOTION_CONNECTOR`, `LINEAR_CONNECTOR`, and
+For production, opt in during **Deploy with Vercel** or set `NOTION_CONNECTOR`, `LINEAR_CONNECTOR`, and
 `SENTRY_CONNECTOR` to the returned Vercel Connect connector UIDs. For local
 development, connectors created with `--name notion`, `--name linear`, and
 `--name sentry` match the fallback names.
@@ -786,7 +786,7 @@ To add another Vercel Connect-backed MCP connection:
 
 1. Add `agent/connections/<name>.ts`.
 2. Use `defineMcpClientConnection`.
-3. Use `connect(process.env.<ENV_NAME> ?? "<local-name>")`.
+3. Use `connect(process.env.<ENV_NAME>?.trim() || "<local-name>")`.
 4. Add deploy/docs instructions for provisioning that connector.
 5. Extend `EnabledConnections` in `chat-shell-context.tsx`.
 6. Add a toggle in `IntegrationsMenu`.
