@@ -7,6 +7,7 @@ import { hostOf } from "#context/core-host.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
 import { clearTurnSteeredBy } from "#context/turn-authority.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
+import { agentSettings } from "#execution/core/effective-agent-config.js";
 import { recordAnswerResponders } from "#execution/core/core-step.js";
 import {
   attemptTelemetryOf,
@@ -21,6 +22,7 @@ import {
   type SignInInterruptInput,
 } from "#execution/core/hitl-handlers.js";
 import {
+  nowOf,
   parkSession,
   stepSourceOf,
   type SessionStore,
@@ -47,6 +49,9 @@ import {
   clearQueuedInput,
   compactInput,
   dispatch,
+  expireApprovals,
+  expireSignIns,
+  interactionExpiresAt,
   isEmptyInput,
   openDeferredApprovals,
   openLimit,
@@ -105,6 +110,9 @@ export {
 const authPort = (r: Pick<StepRuntime, "ctx" | "hostPorts">) =>
   r.hostPorts?.auth?.authorization ?? hostOf(r.ctx).auth?.authorization;
 
+const expiresAtOf = (runtime: Pick<StepRuntime, "config" | "ctx">, existing?: string) =>
+  interactionExpiresAt(nowOf(runtime), agentSettings(runtime).interactionTimeoutMs, existing);
+
 async function applyEndingSignIns(
   runtime: Pick<StepRuntime, "ctx" | "hostPorts">,
   store: SessionStore,
@@ -131,6 +139,7 @@ async function parkForSignIn(
     store,
     requireSignIn(store.view(), {
       ...options,
+      expiresAt: (challenge) => expiresAtOf(runtime, challenge.challenge.expiresAt),
       waitOn: authPort(runtime)?.stepSignInWaiter(runtime.ctx, store.session().sessionId),
     }),
     history,
@@ -158,7 +167,7 @@ export async function admitHumanInput(
   }
   const weighed = await weighResponders(view(), {
     ctx,
-    now: Date.now(),
+    now: nowOf(runtime),
     tools: () => toolsOf(runtime, store),
   });
   await apply(weighed);
@@ -201,7 +210,7 @@ export async function admitHumanInput(
   const answered = steer
     ? await withdrawSteeredSignIns(runtime, store, intake.input)
     : intake.input;
-  const check = checkResponders(view(), answered, Date.now(), ctx);
+  const check = checkResponders(view(), answered, nowOf(runtime), ctx);
   const consumedMessage = answered?.messageConsumed === true;
   const answerOnly =
     input !== undefined &&
@@ -268,13 +277,27 @@ export async function settleHumanInput(
   store: SessionStore,
   intake: Extract<HumanInputIntake, { readonly kind: "run" }>,
 ): Promise<HumanDecisions> {
-  const limit = settleLimit(store.view());
+  const now = nowOf(runtime);
+  const limit = settleLimit(store.view(), now);
   if (limit.events.length) await store.apply(limit);
+  const expiredSignIns = expireSignIns(store.view(), now, runtime.config.continuations);
+  if (expiredSignIns.events.length > 0) await applyEndingSignIns(runtime, store, expiredSignIns);
   const priorBatches = store.view().turn.batches;
   const tools = priorBatches.length ? await toolsOf(runtime, store) : undefined;
+  const expired = expireApprovals(store.view(), now);
+  if (expired.events.length > 0) {
+    await applyEndingSignIns(
+      runtime,
+      store,
+      tools ? await projectSettledDenials(runtime, store, priorBatches, expired, tools) : expired,
+    );
+  }
+  const afterExpiryBatches = store.view().turn.batches;
   const settled = settleApprovals(store.view(), { steer: intake.steer });
   await store.apply(
-    tools ? await projectSettledDenials(runtime, store, priorBatches, settled, tools) : settled,
+    tools
+      ? await projectSettledDenials(runtime, store, afterExpiryBatches, settled, tools)
+      : settled,
   );
   const view = store.view();
   const approved = view.turn.batches.flatMap((batch) =>
@@ -455,6 +478,7 @@ async function runApproved(
   if (asks.length) {
     await store.apply(
       askRecheckedApprovals(view(), {
+        expiresAt: expiresAtOf(runtime),
         requests: asks,
         responseAuthRequiredRequestIds: fulfilled.flatMap((r) =>
           responsePolicyRequestIds(r.tools, r.approvals),
@@ -629,6 +653,7 @@ export async function parkBatch(
           store.view(),
           definedFields({
             ...parked,
+            expiresAt: expiresAtOf(runtime),
             requester: currentRequester(runtime),
             requests: asks,
             responseAuthRequiredRequestIds: responsePolicyRequestIds(step.tools, asks),
@@ -695,7 +720,10 @@ export async function requestBudgetContinuation(
 ): Promise<StepResult> {
   store.setSession(changeHistory(store.session(), { extend: messages }));
   if (openLimit(store.view())?.row.interactionId !== ask.interactionId) {
-    await store.apply(requestLimit(store.view(), ask), store.session().history);
+    await store.apply(
+      requestLimit(store.view(), ask, expiresAtOf(runtime)),
+      store.session().history,
+    );
   }
   return parkSession(runtime, store);
 }
@@ -708,10 +736,25 @@ export const humanInputContext = (
 
 export const defaultHitlHandlers: HitlExecutionHandlers = {
   admitHumanInput: async (runtime, store, input, options) => {
-    await store.apply(openDeferredApprovals(store.view()));
+    await store.apply(openDeferredApprovals(store.view(), expiresAtOf(runtime)));
     return await admitHumanInput(runtime, store, input, options);
   },
   applyHumanDecisions,
+  expireInteractions: async (runtime, store) => {
+    const now = nowOf(runtime);
+    const expiredSignIns = expireSignIns(store.view(), now, runtime.config.continuations);
+    if (expiredSignIns.events.length > 0) await applyEndingSignIns(runtime, store, expiredSignIns);
+    const priorBatches = store.view().turn.batches;
+    const expired = expireApprovals(store.view(), now);
+    if (expired.events.length > 0) {
+      const tools = priorBatches.length ? await toolsOf(runtime, store) : undefined;
+      await applyEndingSignIns(
+        runtime,
+        store,
+        tools ? await projectSettledDenials(runtime, store, priorBatches, expired, tools) : expired,
+      );
+    }
+  },
   humanInputContext,
   parkBatch,
   requestBudgetContinuation,

@@ -193,6 +193,7 @@ describe("normalizeAgentDefinition", () => {
       {
         model: "openai/gpt-5.5",
         limits: {
+          interactionTimeoutMs: 900_000,
           sessionTimeoutMs: 86_400_000,
           sessionUsage,
         },
@@ -201,6 +202,7 @@ describe("normalizeAgentDefinition", () => {
     );
 
     expect(definition.limits).toEqual({
+      interactionTimeoutMs: 900_000,
       sessionTimeoutMs: 86_400_000,
       sessionUsage,
     });
@@ -229,17 +231,20 @@ describe("normalizeAgentDefinition", () => {
     ).toEqual({ sessionUsage: { limit, onExceed: "fail" } });
   });
 
-  it.each(["sessionTimeoutMs", "sessionUsage"])("accepts false to disable %s", (limit) => {
-    const definition = normalizeAgentDefinition(
-      {
-        model: "openai/gpt-5.5",
-        limits: { [limit]: false },
-      },
-      FAILURE_MESSAGE,
-    );
+  it.each(["interactionTimeoutMs", "sessionTimeoutMs", "sessionUsage"])(
+    "accepts false to disable %s",
+    (limit) => {
+      const definition = normalizeAgentDefinition(
+        {
+          model: "openai/gpt-5.5",
+          limits: { [limit]: false },
+        },
+        FAILURE_MESSAGE,
+      );
 
-    expect(definition.limits).toEqual({ [limit]: false });
-  });
+      expect(definition.limits).toEqual({ [limit]: false });
+    },
+  );
 
   it.each([
     ["maxInputTokensPerSession", 200_000],
@@ -283,6 +288,10 @@ describe("normalizeAgentDefinition", () => {
   });
 
   it.each([
+    ["interactionTimeoutMs", 0],
+    ["interactionTimeoutMs", 1.5],
+    ["interactionTimeoutMs", -1],
+    ["interactionTimeoutMs", "15m"],
     ["sessionTimeoutMs", 0],
     ["sessionTimeoutMs", 1.5],
     ["sessionTimeoutMs", -1],

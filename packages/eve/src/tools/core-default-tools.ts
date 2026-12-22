@@ -51,6 +51,7 @@ export const DEFAULT_ASK_QUESTION = /*#__PURE__*/ defineBuiltinDurableTool<{
       prompt: question,
     });
     if (a.unavailable === true) return { status: "unavailable" };
+    if (a.expired === true) return { status: "expired" };
     const chosen = options?.find((o) => (o.id ?? o.label) === a.optionId);
     return {
       answer: a.text ?? (chosen !== undefined ? (chosen.id ?? chosen.label) : a.optionId) ?? "",

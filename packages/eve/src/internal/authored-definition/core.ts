@@ -195,9 +195,19 @@ function normalizeAgentLimitsDefinition(
   message: string,
 ): NonNullable<NormalizedAgentDefinition["limits"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["sessionTimeoutMs", "sessionUsage"], message);
+  expectOnlyKnownKeys(
+    record,
+    ["interactionTimeoutMs", "sessionTimeoutMs", "sessionUsage"],
+    message,
+  );
   const normalizedDefinition: Mutable<NonNullable<NormalizedAgentDefinition["limits"]>> = {};
 
+  if (record.interactionTimeoutMs !== undefined) {
+    normalizedDefinition.interactionTimeoutMs = expectPositiveIntegerOrFalse(
+      record.interactionTimeoutMs,
+      message,
+    );
+  }
   if (record.sessionTimeoutMs !== undefined) {
     normalizedDefinition.sessionTimeoutMs = expectPositiveIntegerOrFalse(
       record.sessionTimeoutMs,

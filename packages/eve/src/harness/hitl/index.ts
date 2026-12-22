@@ -9,6 +9,7 @@ export {
   askApprovals,
   askRecheckedApprovals,
   dispatch,
+  expireApprovals,
   openDeferredApprovals,
   responsePolicyRequestIds,
   settleApprovals,
@@ -17,7 +18,13 @@ export {
 } from "./approvals.js";
 export { clearQueuedInput, queueInput } from "./input-queue.js";
 export { openLimit, requestLimit, settleLimit } from "./limits.js";
-export { requireSignIn, withdrawSignIns } from "./sign-in-requests.js";
+export { expireSignIns, requireSignIn, withdrawSignIns } from "./sign-in-requests.js";
+export {
+  interactionDeadline,
+  interactionExpiresAt,
+  isInteractionExpired,
+  withInteractionExpiresAt,
+} from "./deadlines.js";
 export {
   checkSessionUsageLimit,
   DEFAULT_SESSION_USAGE_LIMIT,

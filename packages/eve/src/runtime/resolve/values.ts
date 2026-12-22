@@ -139,7 +139,11 @@ export type StaticAgentConfigFacts = Omit<
     readonly eagerToolExecution?: boolean;
     readonly workflow?: AgentWorkflowDefinition;
   };
-  readonly limits?: { readonly sessionTimeoutMs?: number | false; readonly sessionUsage?: false };
+  readonly limits?: {
+    readonly interactionTimeoutMs?: number | false;
+    readonly sessionTimeoutMs?: number | false;
+    readonly sessionUsage?: false;
+  };
   readonly model?: InternalAgentModelDefinition;
   readonly source: ModuleSourceRef;
 };

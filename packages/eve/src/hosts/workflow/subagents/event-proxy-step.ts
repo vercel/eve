@@ -1,3 +1,4 @@
+import { agentLimits } from "#execution/core/effective-agent-config.js";
 import {
   callsBackFor,
   ownCallbacks,
@@ -17,12 +18,13 @@ import {
 } from "#execution/publish-session-events.js";
 import { type SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { readHitlState } from "#harness/hitl/index.js";
+import { readHitlState, withInteractionExpiresAt } from "#harness/hitl/index.js";
 import type { WorkflowAskRoute } from "#harness/hitl/relays.js";
 import { relay, relayedMirror } from "#harness/session-machine/host-transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { sessionSignInCallbacks, signInDelivery } from "#execution/hosts.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 
 export async function runProxySubagentEventStep(
   input: SessionStepInput & {
@@ -64,12 +66,32 @@ export async function emitProxiedSubagentEvent(
       ...relayedEndings(tables, hookPayload).flatMap((ending) => signInsEnded(tables, ending, own)),
     ]);
   }
+  const agent = workflowAsk === undefined ? undefined : input.ctx.get(SessionAgentKey);
+  const timeoutMs =
+    agent === undefined ? undefined : agentLimits(agent, input.ctx)?.interactionTimeoutMs;
+  const payload: SubagentInteractionHookPayload =
+    typeof timeoutMs !== "number"
+      ? hookPayload
+      : {
+          ...hookPayload,
+          events: hookPayload.events.map((event) =>
+            event.type === "interaction.opened"
+              ? {
+                  ...event,
+                  data: {
+                    ...event.data,
+                    request: withInteractionExpiresAt(event.data.request, Date.now(), timeoutMs),
+                  },
+                }
+              : event,
+          ),
+        };
   return await commitSessionStep(
     input,
     (view) => [
       relay(view, {
         callsBack: own === undefined ? undefined : callsBackFor(own),
-        payload: hookPayload,
+        payload,
         relays: readHitlState(input.durableSession.state).relays,
         runId,
         workflowAsk,

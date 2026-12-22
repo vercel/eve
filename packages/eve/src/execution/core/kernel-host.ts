@@ -21,6 +21,7 @@ import {
   createStepRuntimeAndStore,
   failTurnForEffect,
   hasQueuedTurnInput,
+  nowOf,
   openTurn,
   parkSession,
   type SessionStore,
@@ -123,7 +124,7 @@ export function createKernel(inputConfig: KernelConfig): StepFn {
       const executeStep = async (instrumentation?: StepInstrumentation) => {
         const current = instrumentation?.session ?? initialSession;
         const ctx: AlsContext = config.ctx;
-        const live = stepProjection(ctx, current.state);
+        const live = stepProjection(ctx, current.state, config.now);
         const generation = new GenerationSteering({
           abortSignal: config.abortSignal,
           steeringSignal: config.steeringSignal,
@@ -198,7 +199,7 @@ async function driveKernel(
       blocked: waitOf(runtime, store, { hasQueuedTurnInput: hasQueued }).kind === "waiting",
       continuations: dueContinuations(
         inspectContinuations(runtime, store, activeTurnId),
-        runtime.config.now?.() ?? Date.now(),
+        nowOf(runtime),
       ),
       endingStepCommitted: committedEndingStep(view, ending),
       hasQueuedClientContext: hasEphemeralClientContext(view.turn.queued),
@@ -210,8 +211,11 @@ async function driveKernel(
   const idle = (): StepResult => ({ outcome: { kind: "idle" }, session: store.session() });
 
   const runtimeWork = await settleRuntimeWork(runtime, store, input);
-  if (runtimeWork === undefined) return idle();
   const hitl = resolveHitlHandlers(runtime.config);
+  if (runtimeWork === undefined) {
+    await hitl?.expireInteractions?.(runtime, store);
+    return idle();
+  }
   const intake =
     hitl !== undefined
       ? await hitl.admitHumanInput(runtime, store, runtimeWork.input, {

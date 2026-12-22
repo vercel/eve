@@ -22,11 +22,13 @@ export interface AskQuestionInput {
 
 /**
  * Result of the `ask_question` tool: the answer, an interruption when a new message arrived first,
- * or `unavailable` when no one can answer in the session.
+ * `expired` when `limits.interactionTimeoutMs` elapsed without an answer, or `unavailable` when no
+ * one can answer in the session.
  */
 export type AskQuestionOutput =
   | { answer: string; status: "answered" }
   | InterruptedOutput
+  | { status: "expired" }
   | { status: "unavailable" };
 
 export const ASK_QUESTION_INPUT_SCHEMA = defineJsonSchema<AskQuestionInput>(

@@ -244,6 +244,7 @@ export interface AgentSettingsFields {
   readonly compactionModel?: RuntimeModelReference;
   readonly compactionThresholdPercent?: number;
   readonly eagerToolExecution?: boolean;
+  readonly interactionTimeoutMs?: number | false;
   readonly sessionTimeoutMs?: number | false;
   readonly sessionUsage?: () => SessionUsageLimitSetting | false | undefined;
   readonly modelCallsPerStep?: number;
@@ -261,6 +262,7 @@ export function settingsOf(fields: AgentSettingsFields): SessionAgentSettings {
     },
     eagerToolExecution: fields.eagerToolExecution,
     limits: {
+      interactionTimeoutMs: fields.interactionTimeoutMs,
       sessionTimeoutMs: fields.sessionTimeoutMs,
       get sessionUsage() {
         if (sessionUsage === undefined) {

@@ -103,6 +103,30 @@ export default defineTool({
 
 Channels show this prompt in their approval UI. Slack shows it as the title of one approval card that also lists the tool input, one field per line and shortened to a fixed size, above the **Approve** and **Deny** buttons.
 
+### Expire unanswered interactions
+
+By default an approval, question, budget prompt, or sign-in waits as long as the session lives, and its turn stays paused. Set `limits.interactionTimeoutMs` on the agent so unanswered interactions settle on their own:
+
+```ts title="agent/agent.ts"
+import { defineAgent } from "eve";
+
+export default defineAgent({
+  model: "anthropic/claude-opus-5.5",
+  limits: {
+    interactionTimeoutMs: 15 * 60_000,
+  },
+});
+```
+
+Each `interaction.opened` event carries its deadline in `request.expiresAt`, so channels and frontends can show when a prompt will expire. When the deadline passes with no admitted answer, eve emits `interaction.settled` with `outcome: "expired"` and channels mark the request `Expired`:
+
+- **Approvals** deny the call (`TOOL_EXECUTION_DENIED` with `approval.status: "expired"`), withdraw pending responses and responder sign-ins, and continue the turn.
+- **Questions** (`ask_question` and `ctx.ask()`) resolve with `{ status: "expired" }` so the tool or model can continue.
+- **Budget prompts** settle as `expired` and end the turn instead of staying paused.
+- **Sign-ins** settle as `expired` (honoring any earlier provider `signIn.expiresAt`), fail waiting tool calls or end a model sign-in turn without re-prompting in the same turn, and ask again on the next turn.
+
+An answer eve admits before the deadline still wins. Omit `limits.interactionTimeoutMs` or set it to `false` to wait indefinitely.
+
 ### Write your own policy
 
 When the decision depends on the input, pass a function. It receives `session`, the same as `ctx.session` in `execute`, plus `{ toolName, toolInput, callId, abortSignal }`. Connection tools also get `toolAnnotations`.

@@ -1,10 +1,10 @@
 import { isHookConflictError } from "#hosts/workflow/runtime/hook-ownership.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { SessionCommand } from "#channel/types.js";
 import { createSessionInbox, type SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import { batchedDeliveries } from "#testing/session-host/in-process-host.js";
-import { createActorMailbox } from "./actor.js";
+import { createActorMailbox, createActorTimers } from "./actor.js";
 
 const cross = async <T>(value: T): Promise<T> => structuredClone(value);
 
@@ -76,5 +76,39 @@ describe("the actor mailbox", () => {
     const next = inbox.next();
     registry.closeAll();
     await expect(next).resolves.toBeUndefined();
+  });
+});
+
+describe("actor timers", () => {
+  it("clears scheduled until timers when their AbortSignal aborts", async () => {
+    vi.useFakeTimers();
+    try {
+      const timers = createActorTimers();
+      const abort = new AbortController();
+      let resolved = false;
+      void timers.until(Date.now() + 60_000, abort.signal).then(() => {
+        resolved = true;
+      });
+      expect(vi.getTimerCount()).toBe(1);
+
+      abort.abort();
+      expect(vi.getTimerCount()).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(resolved).toBe(false);
+
+      const active = new AbortController();
+      let fired = false;
+      void timers.until(Date.now() + 5_000, active.signal).then(() => {
+        fired = true;
+      });
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fired).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      timers.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

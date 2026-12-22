@@ -8,6 +8,7 @@ import type {
 
 export interface AgentSettings {
   readonly compactionModel?: RuntimeModelReference;
+  readonly interactionTimeoutMs?: number | false;
   readonly reasoning?: AgentReasoningDefinition;
   readonly thresholdPercent?: number;
 }
@@ -20,6 +21,7 @@ export function agentSettings(step: {
   if (config !== undefined) {
     return {
       compactionModel: config.compaction?.model,
+      interactionTimeoutMs: config.limits?.interactionTimeoutMs,
       reasoning: config.reasoning,
       thresholdPercent: config.compaction?.thresholdPercent,
     };
@@ -29,10 +31,12 @@ export function agentSettings(step: {
 
 export function agentLimits(
   agent: {
-    readonly settings: { readonly limits?: Pick<AgentLimitsDefinition, "sessionTimeoutMs"> };
+    readonly settings: {
+      readonly limits?: Pick<AgentLimitsDefinition, "interactionTimeoutMs" | "sessionTimeoutMs">;
+    };
   },
   ctx: Pick<ContextReader, "get">,
-): Pick<AgentLimitsDefinition, "sessionTimeoutMs"> | undefined {
+): Pick<AgentLimitsDefinition, "interactionTimeoutMs" | "sessionTimeoutMs"> | undefined {
   const config = ctx.get(DynamicSubagentAgentConfigKey);
   return config === undefined ? agent.settings.limits : config.limits;
 }

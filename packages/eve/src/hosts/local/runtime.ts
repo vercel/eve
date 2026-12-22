@@ -48,6 +48,7 @@ import { bootInitialOwner } from "#execution/session/owner-boot.js";
 import { runPreparedSession, type SessionHost } from "#execution/session/program.js";
 import { refreshChannelStatus } from "#execution/session/status-keepalive-step.js";
 import { turnStepOn } from "#execution/session/turn-step.js";
+import { expireInteractionsDuringCalls } from "#execution/session/expire-interactions.js";
 import { applyRunMessagesOn } from "#hosts/workflow/tools/apply-run-messages.js";
 import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
 import type { WorkflowToolRunMessageBatch } from "#execution/tools/workflow/messages.js";
@@ -223,6 +224,7 @@ export function createLocalRuntime(
     toolStubs,
     applyRunMessages: (i) => actor.working(() => applyMessages(i)),
     dispatchRuns: (i) => actor.working(() => dispatchRuns(i)),
+    expireInteractions: (i) => actor.working(() => expireInteractionsDuringCalls(i)),
     refreshChannelStatus: (i) => actor.working(() => refreshChannelStatus(i)),
     runTurnStep: ({ abortSignal, sessionWritable, steeringSignal, ...data }) =>
       actor.working(async () => {
@@ -245,6 +247,7 @@ export function createLocalRuntime(
         }
       }),
     until: timers.until,
+    now: timers.now,
   };
 
   actor.onDispose(

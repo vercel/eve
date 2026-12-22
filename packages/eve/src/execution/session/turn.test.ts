@@ -3,7 +3,13 @@ import type { TurnPause } from "#execution/session/pending-turn-state.js";
 import { createTestSessionState } from "#testing/session-state.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
-import type { SessionView } from "#harness/session-machine/view.js";
+import {
+  SESSION_PROJECTION_STATE_KEY,
+  storedProjection,
+  type SessionView,
+} from "#harness/session-machine/view.js";
+import { writeHitlState } from "#harness/hitl/requests.js";
+import { expireInteractionsDuringCallsStep } from "#hosts/workflow/tools/withdraw-step.js";
 import type { SessionInbox, SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import { SessionInputQueue } from "#execution/session/input-queue.js";
 import { SessionExecution, type SessionTurnHost } from "#execution/session/turn.js";
@@ -52,6 +58,7 @@ import type { TokenUsage } from "#shared/token-usage.js";
 const WORKFLOW_TURN_HOST: SessionTurnHost = {
   applyRunMessages: (input) => applyRunMessagesStep(input),
   dispatchRuns: (input) => dispatchCoordinationStep(input),
+  expireInteractions: (input) => expireInteractionsDuringCallsStep(input),
   runTurnStep: (input) => turnStep(input),
   until: (at) => sleep(new Date(at)),
 };
@@ -1140,6 +1147,443 @@ describe("SessionExecution checkpoints", () => {
       }
     },
   );
+
+  it("runs another step when a held approval reaches its deadline", async () => {
+    const inbox: SessionInbox = {
+      claimedTokens: [],
+      ownerRunId: () => "run_owner",
+      takeLeading: () => [],
+      claimSessionHook: vi.fn(),
+      claimSessionHooks: vi.fn(),
+      drain: vi.fn(() => []),
+      hasPending: vi.fn(() => false),
+      whenPending: () => new Promise<void>(() => {}),
+      next: vi.fn(() => new Promise<never>(() => {})),
+      onDelivery: vi.fn(() => () => {}),
+      onInterrupt: vi.fn(() => () => {}),
+      restore: vi.fn(),
+    };
+    const deadlines: number[] = [];
+    let elapse: () => void = () => {};
+    const host: SessionTurnHost = {
+      ...WORKFLOW_TURN_HOST,
+      until: (at) => {
+        deadlines.push(at);
+        return new Promise<void>((resolve) => {
+          elapse = resolve;
+        });
+      },
+    };
+    let woke: TurnStepInput | undefined;
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "paused",
+          ...({
+            attemptIds: [],
+            on: "interaction",
+            requestIds: ["approval_1"],
+            wakeAt: 1_060_000,
+          } satisfies TurnPause),
+          serializedContext: input.serializedContext,
+          sessionState: input.sessionState,
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          woke = input;
+          return {
+            action: "done",
+            output: "The refund approval expired.",
+            serializedContext: input.serializedContext,
+            sessionState: input.sessionState,
+          };
+        }),
+      );
+
+    const running = createExecution({
+      capabilities: { requestInput: true },
+      host,
+      inbox,
+      sessionState: state(""),
+    }).runTurn({ delivery: { kind: "deliver", payloads: [{ message: "Refund ch_1." }] } });
+    await vi.waitFor(() => expect(deadlines).toEqual([1_060_000]));
+    expect(turnStep).toHaveBeenCalledTimes(1);
+    elapse();
+
+    await expect(running).resolves.toMatchObject({
+      kind: "done",
+      output: "The refund approval expired.",
+    });
+    expect(woke?.input).toBeUndefined();
+  });
+
+  it("aborts the approval expiry timer signal when an answer arrives before the deadline", async () => {
+    const pending: SessionInboxPayload[] = [];
+    let notifyPending: () => void = () => {};
+    let waitingPending: Promise<void> | undefined;
+    const inbox: SessionInbox = {
+      claimedTokens: [],
+      ownerRunId: () => "run_owner",
+      takeLeading: () => [],
+      claimSessionHook: vi.fn(),
+      claimSessionHooks: vi.fn(),
+      drain: () => pending.splice(0),
+      hasPending: () => pending.length > 0,
+      whenPending: () => {
+        if (pending.length > 0) return Promise.resolve();
+        waitingPending ??= new Promise<void>((resolve) => {
+          notifyPending = resolve;
+        });
+        return waitingPending;
+      },
+      next: vi.fn(async () => {
+        if (pending.length > 0) return pending.shift();
+        await inbox.whenPending();
+        return pending.shift();
+      }),
+      onDelivery: vi.fn(() => () => {}),
+      onInterrupt: vi.fn(() => () => {}),
+      restore: vi.fn(),
+    };
+    let capturedSignal: AbortSignal | undefined;
+    const host: SessionTurnHost = {
+      ...WORKFLOW_TURN_HOST,
+      until: (_at, signal) => {
+        capturedSignal = signal;
+        return new Promise<void>(() => {});
+      },
+    };
+    const answer: DeliverHookPayload = {
+      kind: "deliver",
+      payloads: [{ answers: [{ interactionId: "approval_1", optionId: "approve" }] }],
+    };
+    let resumedWith: TurnStepInput | undefined;
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "paused",
+          ...({
+            attemptIds: [],
+            on: "interaction",
+            requestIds: ["approval_1"],
+            wakeAt: 1_060_000,
+          } satisfies TurnPause),
+          serializedContext: input.serializedContext,
+          sessionState: input.sessionState,
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          resumedWith = input;
+          return {
+            action: "done",
+            output: "Refund issued.",
+            serializedContext: input.serializedContext,
+            sessionState: input.sessionState,
+          };
+        }),
+      );
+
+    const running = createExecution({
+      capabilities: { requestInput: true },
+      host,
+      inbox,
+      sessionState: state(""),
+    }).runTurn({ delivery: { kind: "deliver", payloads: [{ message: "Refund ch_1." }] } });
+    await vi.waitFor(() => expect(capturedSignal).toBeDefined());
+    expect(capturedSignal?.aborted).toBe(false);
+
+    pending.push(answer);
+    notifyPending();
+
+    await expect(running).resolves.toMatchObject({
+      kind: "done",
+      output: "Refund issued.",
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(resumedWith?.input?.delivery).toMatchObject({ payloads: answer.payloads });
+  });
+
+  it("races open interaction expiry concurrently while paused on calls without starving CallWait", async () => {
+    const deadline = Date.parse("2026-01-01T00:01:00.000Z");
+    let clock = deadline - 30_000;
+    let elapse!: () => void;
+    const waited: number[] = [];
+    const baseState = stateWithBlockingRun();
+    const proj = storedProjection(baseState.snapshot.session.state);
+    const interactionId = "run-ask-1";
+    const withRelay = writeHitlState(baseState.snapshot.session, {
+      relays: {
+        [interactionId]: {
+          childContinuationToken: interactionId,
+          runId: "hold-run",
+          workflowAsk: { control: "hold-control" },
+        },
+      },
+    });
+    const openAskState: DurableSessionState = {
+      ...baseState,
+      hasProxyInputRequests: true,
+      snapshot: {
+        session: {
+          ...withRelay,
+          state: {
+            ...withRelay.state,
+            [SESSION_PROJECTION_STATE_KEY]: {
+              ...proj,
+              view: {
+                ...proj.view,
+                interactions: {
+                  ...proj.view.interactions,
+                  [interactionId]: {
+                    interactionId,
+                    introducedAt: 1,
+                    request: {
+                      expiresAt: new Date(deadline).toISOString(),
+                      kind: "question",
+                      prompt: "Proceed with rollout?",
+                    },
+                    startedAt: deadline - 60_000,
+                    status: "open",
+                    subject: { callId: "hold-call" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    let notifyPending: () => void = () => {};
+    const pending: SessionInboxPayload[] = [];
+    const inbox: SessionInbox = {
+      claimedTokens: [],
+      ownerRunId: () => "run_owner",
+      takeLeading: () => [],
+      claimSessionHook: vi.fn(),
+      claimSessionHooks: vi.fn(),
+      drain: () => [],
+      hasPending: () => pending.length > 0,
+      whenPending: () =>
+        pending.length > 0
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => {
+              notifyPending = resolve;
+            }),
+      next: async () => pending.shift(),
+      onDelivery: () => () => {},
+      onInterrupt: () => () => {},
+      restore: vi.fn(),
+    };
+    const host: SessionTurnHost = {
+      ...WORKFLOW_TURN_HOST,
+      now: () => clock,
+      until: (at) => {
+        waited.push(at);
+        return new Promise<void>((resolve) => {
+          elapse = resolve;
+        });
+      },
+    };
+    vi.mocked(dispatchCoordinationStep).mockImplementation(
+      dispatchWork(async (input) => ({
+        results: [],
+        serializedContext: input.serializedContext,
+        sessionState: input.sessionState,
+      })),
+    );
+    let resumedWith: TurnStepInput | undefined;
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "paused",
+          ...callsPause({ callIds: ["hold-call"] }),
+          serializedContext: input.serializedContext,
+          sessionState: openAskState,
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          resumedWith = input;
+          return {
+            action: "done",
+            output: "Question expired and tool finished.",
+            serializedContext: input.serializedContext,
+            sessionState: input.sessionState,
+          };
+        }),
+      );
+
+    committed.length = 0;
+    const running = createExecution({ host, inbox, sessionState: openAskState }).runTurn(undefined);
+    await vi.waitFor(() => expect(waited).toEqual([deadline]));
+
+    clock = deadline;
+    elapse();
+    await vi.waitFor(() =>
+      expect(committed).toContainEqual(
+        expect.objectContaining({
+          data: expect.objectContaining({ interactionId, outcome: "expired" }),
+          type: "interaction.settled",
+        }),
+      ),
+    );
+
+    pending.push({
+      from: {
+        callId: "hold-call",
+        input: {},
+        runId: "hold-run",
+        sequence: 0,
+        stepIndex: 0,
+        toolName: "hold",
+        turnId: "turn_0",
+      },
+      kind: "outcome",
+      result: { output: { status: "expired" }, status: "completed" },
+    });
+    notifyPending();
+
+    await expect(running).resolves.toMatchObject({
+      kind: "done",
+      output: "Question expired and tool finished.",
+    });
+    expect(resumedWith?.input?.runtimeResults?.results).toEqual([
+      {
+        callId: "hold-call",
+        kind: "tool-result",
+        output: { status: "expired" },
+        toolName: "hold",
+      },
+    ]);
+  });
+
+  it("arms interaction expiry timers while paused on background tasks", async () => {
+    const deadline = Date.parse("2026-01-01T00:01:00.000Z");
+    let clock = deadline - 30_000;
+    let elapse!: () => void;
+    const waited: number[] = [];
+    const { table, taskId } = workingResearchTask();
+    const baseState = stateWithTasks(table);
+    const proj = storedProjection(baseState.snapshot.session.state);
+    const interactionId = "task-ask-1";
+    const withRelay = writeHitlState(baseState.snapshot.session, {
+      relays: {
+        [interactionId]: {
+          childContinuationToken: interactionId,
+          runId: "research-run",
+          workflowAsk: { control: "research-control" },
+        },
+      },
+    });
+    const openAskState: DurableSessionState = {
+      ...baseState,
+      hasProxyInputRequests: true,
+      snapshot: {
+        session: {
+          ...withRelay,
+          state: {
+            ...withRelay.state,
+            [SESSION_PROJECTION_STATE_KEY]: {
+              ...proj,
+              view: {
+                ...proj.view,
+                interactions: {
+                  ...proj.view.interactions,
+                  [interactionId]: {
+                    interactionId,
+                    introducedAt: 1,
+                    request: {
+                      expiresAt: new Date(deadline).toISOString(),
+                      kind: "question",
+                      prompt: "Continue background task?",
+                    },
+                    startedAt: deadline - 60_000,
+                    status: "open",
+                    subject: { taskId },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const expiredCalls: number[] = [];
+    const settledState = stateWithTasks(
+      settleTaskCalls(table, {
+        callIds: ["research-call"],
+        outcome: { output: "done", status: "completed" },
+        taskId,
+      }).table,
+    );
+    const inbox: SessionInbox = {
+      claimedTokens: [],
+      ownerRunId: () => "run_owner",
+      takeLeading: () => [],
+      claimSessionHook: vi.fn(),
+      claimSessionHooks: vi.fn(),
+      drain: () => [],
+      hasPending: () => false,
+      whenPending: () => new Promise<void>(() => {}),
+      next: () => new Promise<never>(() => {}),
+      onDelivery: () => () => {},
+      onInterrupt: () => () => {},
+      restore: vi.fn(),
+    };
+    const host: SessionTurnHost = {
+      ...WORKFLOW_TURN_HOST,
+      expireInteractions: (input) =>
+        withSessionStateDelta(input, async () => {
+          expiredCalls.push(input.now ?? 0);
+          return {
+            serializedContext: input.serializedContext,
+            sessionState: settledState,
+          };
+        }),
+      now: () => clock,
+      until: (at) => {
+        waited.push(at);
+        return new Promise<void>((resolve) => {
+          elapse = resolve;
+        });
+      },
+    };
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "paused",
+          on: "tasks",
+          serializedContext: input.serializedContext,
+          sessionState: openAskState,
+          taskIds: [taskId],
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "done",
+          output: "Background task finished after question expiry.",
+          serializedContext: input.serializedContext,
+          sessionState: input.sessionState,
+        })),
+      );
+
+    const running = createExecution({ host, inbox, sessionState: openAskState }).runTurn(undefined);
+    await vi.waitFor(() => expect(waited).toEqual([deadline]));
+
+    clock = deadline;
+    elapse();
+    await expect(running).resolves.toMatchObject({
+      kind: "done",
+      output: "Background task finished after question expiry.",
+    });
+    expect(expiredCalls).toEqual([deadline]);
+  });
 
   it.each([
     { attemptIds: [], requestIds: ["request_1"] },

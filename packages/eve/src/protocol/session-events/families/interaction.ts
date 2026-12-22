@@ -44,6 +44,8 @@ export interface InteractionRequest {
    */
   readonly initialOptionId?: string;
   readonly link?: { readonly url: string; readonly label?: string };
+  /** ISO timestamp when an unanswered request expires, if bounded. */
+  readonly expiresAt?: string;
   /** A sign-in's challenge. */
   readonly signIn?: SignInChallenge;
 }

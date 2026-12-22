@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { WorkflowToolRunAsks } from "#hosts/workflow/tools/ask.js";
 import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import {
   ASK_QUESTION_INPUT_SCHEMA,
@@ -161,10 +162,16 @@ describe("toAskQuestionOutput", () => {
     });
   });
 
-  it("reports a withdrawn question as interrupted and passes through unavailable", () => {
+  it("reports a withdrawn question as interrupted and passes through expired and unavailable", () => {
     expect(toAskQuestionOutput({ status: "cancelled" })).toEqual({ interrupted: true });
+    expect(toAskQuestionOutput({ status: "expired" })).toEqual({ status: "expired" });
     expect(toAskQuestionOutput({ status: "unavailable" })).toEqual({
       status: "unavailable",
     });
+
+    const asks = new WorkflowToolRunAsks("run-1");
+    const { answer, requestId } = asks.open(() => async () => {});
+    asks.settle({ kind: "expired", requestId });
+    return expect(answer).resolves.toEqual({ status: "expired" });
   });
 });

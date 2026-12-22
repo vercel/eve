@@ -40,7 +40,7 @@ export function resolveSessionStepResult(
       if (outcome.hold?.kind === "request") {
         return {
           action: "paused",
-          ...pausedOnInteraction(session, storedProjection(session.state)),
+          ...pausedOnInteraction(session, storedProjection(session.state), outcome.wakeAt),
           ...values,
         };
       }

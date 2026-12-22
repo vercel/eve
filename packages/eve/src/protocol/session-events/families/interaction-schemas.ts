@@ -25,6 +25,7 @@ export const interactionRequestSchema = conforming<InteractionRequest>()(
   z.object({
     allowFreeform: z.boolean().optional(),
     display: known<InteractionDisplay>().optional(),
+    expiresAt: z.string().optional(),
     initialOptionId: z.string().optional(),
     kind: known<InteractionKind>(),
     link: z.object({ label: z.string().optional(), url: z.string() }).optional(),

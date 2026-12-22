@@ -277,8 +277,12 @@ function openModelSession(options: {
   readonly compactionModelId?: string;
   readonly harness?: Harness;
   readonly hostPorts?: HostPorts;
+  readonly limits?: NonNullable<
+    NonNullable<Parameters<typeof coreTestSession>[0]>["agent"]
+  >["limits"];
   readonly model?: string;
   readonly models: Readonly<Record<string, DefinedModel | MockLanguageModelV4>>;
+  readonly now?: () => number;
   readonly scheduled?: boolean;
   readonly sessionId: string;
   readonly tools?: NonNullable<
@@ -307,6 +311,7 @@ function openModelSession(options: {
       }),
       defaultTools: false,
       ...(options.harness !== undefined && { harness: options.harness }),
+      ...(options.limits !== undefined && { limits: options.limits }),
       model: options.model ?? "billing/claude",
       modelContextWindowTokens: 200_000,
       resolveModel: async (ref) => {
@@ -317,6 +322,7 @@ function openModelSession(options: {
       ...(options.tools !== undefined && { tools: options.tools }),
     },
     hostPorts: withAuthPorts(undefined, extraPorts),
+    ...(options.now !== undefined && { now: options.now }),
     sessionId: options.sessionId,
   });
 }
@@ -861,6 +867,39 @@ describe("a model sign-in that ends without a credential over coreTestSession", 
 
     expect((await session.send("Try again.", { auth: ALICE })).status).toBe("parked");
     expect((await session.pending())[0]?.request.kind).toBe("sign-in");
+  });
+
+  it("expires a model sign-in via limits.interactionTimeoutMs, fails the turn without re-asking, and asks again next turn", async () => {
+    const startedAt = Date.now() + 86_400_000;
+    let clock = startedAt;
+    const billing = billingProvider();
+    const session = openModelSession({
+      limits: { interactionTimeoutMs: 25_000 },
+      models: { "billing/claude": billing.model },
+      now: () => clock,
+      sessionId: "model-sign-in-expired",
+    });
+
+    const parked = await session.send(FIRST, { auth: ALICE });
+    expect(parked.status).toBe("parked");
+    expect(parked.wakeAt).toBe(startedAt + 25_000);
+    const [signIn1] = await session.pending();
+    expect(signIn1?.request.expiresAt).toBe(new Date(startedAt + 25_000).toISOString());
+
+    const before = (await session.readEvents()).length;
+    clock = startedAt + 25_000;
+    const woke = await session.wake();
+    expect(woke?.status).toBe("idle");
+    const after = (await session.readEvents()).slice(before);
+    expect(cardOutcome(after, signIn1!.interactionId)).toBe("expired");
+    expect(ofType(after, "model.requested")).toHaveLength(0);
+    expect(ofType(after, "turn.settled").at(-1)?.data).toMatchObject(
+      authorizationFailed("The Billing sign-in ended without a credential."),
+    );
+
+    expect((await session.send("Try again.", { auth: ALICE })).status).toBe("parked");
+    const [signIn2] = await session.pending();
+    expect(signIn2?.interactionId).not.toBe(signIn1!.interactionId);
   });
 
   it("steers when a message arrives while the sign-in starts", async () => {

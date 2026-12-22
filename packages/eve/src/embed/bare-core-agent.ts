@@ -114,6 +114,7 @@ export interface CoreAgentInput {
     readonly threshold?: number;
   };
   readonly limits?: {
+    readonly interactionTimeoutMs?: number | false;
     readonly sessionTimeoutMs?: number | false;
     readonly sessionUsage?: SessionUsageLimitSetting | false;
   };
@@ -280,9 +281,11 @@ export function assembleCoreAgent(
   const defaultSettings: KernelConfig["defaultSettings"] =
     reasoning !== undefined ||
     compaction?.threshold !== undefined ||
-    compaction?.model !== undefined
+    compaction?.model !== undefined ||
+    limits?.interactionTimeoutMs !== undefined
       ? definedFields({
           compactionModel: compaction?.model,
+          interactionTimeoutMs: limits?.interactionTimeoutMs,
           reasoning,
           thresholdPercent: compaction?.threshold,
         })

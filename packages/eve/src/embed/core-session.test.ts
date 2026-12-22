@@ -1,11 +1,13 @@
 import { APICallError } from "ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { Conversation } from "#client/conversation.js";
 import type { AuthorizationPort } from "#context/core-host.js";
 import { createCoreSession, memory, type CoreSessionHandle } from "#embed/core-session.js";
-import { coreTestSession, ofType } from "#testing/core-session.js";
+import { ALICE, coreTestSession, ofType, withAuthPorts } from "#testing/core-session.js";
+import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
+import type { AuthorizationDefinition } from "#shared/connection-types.js";
 import {
   defineBuiltinDurableTool,
   type BuiltinDurableContext,
@@ -24,6 +26,7 @@ import {
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import {
+  isAuthorizationSignal,
   PendingAuthorizationResultKey,
   requestAuthorization,
   type AuthorizationChallenge,
@@ -36,6 +39,7 @@ import { defineState } from "#definitions/authoring/state.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { defineTool } from "#tools/definition.js";
+import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 
 describe("createCoreSession", () => {
   it.each([
@@ -1902,6 +1906,408 @@ describe("createCoreSession unified session surface", () => {
     expect(finished.status).toBe("idle");
     expect(finished.settledTurn?.output).toBe("Deployed to prod.");
     expect(await session.pending()).toEqual([]);
+  });
+
+  it("expires an unanswered approval as a denied call at its deadline and continues the turn", async () => {
+    const askedAt = Date.now() + 86_400_000;
+    let clock = askedAt;
+    let refunds = 0;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "refund-1", input: { chargeId: "ch_1" }, name: "refund" } },
+      "Nobody approved the refund in time, so I didn't issue it.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        limits: { interactionTimeoutMs: 60_000 },
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          refund: defineTool({
+            approval: () => "user-approval",
+            description: "Refund a charge.",
+            execute: async ({ chargeId }) => {
+              refunds += 1;
+              return { refunded: chargeId };
+            },
+            inputSchema: z.object({ chargeId: z.string() }),
+          }),
+        },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+    try {
+      const parked = await session.send("Refund ch_1 once Alice approves");
+      expect(parked.status).toBe("parked");
+      expect(parked.wakeAt).toBe(askedAt + 60_000);
+      const [open] = await session.pending();
+      expect(open?.request.expiresAt).toBe(new Date(askedAt + 60_000).toISOString());
+
+      clock = askedAt + 59_999;
+      expect(await session.scanDueAlarms()).toEqual([]);
+      const early = await session.wake();
+      expect(early).toMatchObject({
+        openInteractionIds: [open!.interactionId],
+        status: "parked",
+        wakeAt: askedAt + 60_000,
+      });
+      expect(scripted.callCount()).toBe(1);
+
+      clock = askedAt + 60_000;
+      expect(await session.scanDueAlarms()).toEqual([session.sessionId]);
+      const woke = await session.wake();
+
+      expect(woke?.settledTurn?.output).toBe(
+        "Nobody approved the refund in time, so I didn't issue it.",
+      );
+      expect(refunds).toBe(0);
+      expect(await session.pending()).toEqual([]);
+      const record = await session.runtime.getRecord(session.sessionId);
+      expect(storedProjection(record?.state).view.interactions[open!.interactionId]).toMatchObject({
+        outcome: "expired",
+        status: "settled",
+      });
+      expect(scripted.calls[1]?.prompt).toContainEqual(
+        expect.objectContaining({
+          role: "tool",
+          content: expect.arrayContaining([
+            expect.objectContaining({
+              toolCallId: "refund-1",
+              output: {
+                type: "error-json",
+                value: {
+                  approval: { interactionId: open!.interactionId, status: "expired" },
+                  code: "TOOL_EXECUTION_DENIED",
+                  message: "The approval request expired, so the call didn't run.",
+                  tool: { result: "not_run" },
+                },
+              },
+            }),
+          ]),
+        }),
+      );
+    } finally {
+      session.close();
+    }
+  });
+
+  it("withdraws responder sign-ins when approvals expire and resumes the turn", async () => {
+    const askedAt = Date.now() + 86_400_000;
+    let clock = askedAt;
+    const execute = vi.fn(() => "done");
+    const approvalTool = () =>
+      defineTool({
+        approval: {
+          request: () => "user-approval",
+          response: ({ auth }) =>
+            auth.requireAuth({
+              principalType: "user",
+              getToken: async () => ({ token: "unused" }),
+            }),
+        },
+        description: "Perform a step after approval.",
+        execute,
+        inputSchema: z.object({}),
+      });
+    const scripted = createScriptedModel([
+      {
+        toolCalls: [
+          { id: "refund-1", input: {}, name: "refund" },
+          { id: "refund-2", input: {}, name: "secondRefund" },
+        ],
+      },
+      "Neither refund was approved in time.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        limits: { interactionTimeoutMs: 60_000 },
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        tools: { refund: approvalTool(), secondRefund: approvalTool() },
+      },
+      hostPorts: {
+        auth: {
+          authorization: {
+            buildApprovalResponseAuth: ({ scope }) => {
+              const signIn = () => {
+                throw requestAuthorization([
+                  {
+                    attemptId: `sign-in-${scope}`,
+                    challenge: { url: "https://example.test/sign-in" },
+                    hookUrl: "https://example.test/callback",
+                    name: scope,
+                  },
+                ]);
+              };
+              return { getToken: async () => signIn(), requireAuth: signIn };
+            },
+            handleAuthorizationError: async (error) => {
+              if (!isAuthorizationSignal(error)) throw error;
+              return error;
+            },
+            settleEndingSignIns: async () => {},
+            stepSignInWaiter: () => undefined,
+          },
+        },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+    try {
+      await session.send("Refund both charges once approved.");
+      const tables = async () =>
+        storedProjection((await session.runtime.getRecord(session.sessionId))?.state).view;
+      const approvals = await session.pending();
+      expect(approvals).toHaveLength(2);
+      const answers = approvals.map(({ interactionId, subject }) => {
+        if (!("callId" in subject)) throw new Error("Expected a tool approval");
+        return {
+          deliveryId: `delivery-${subject.callId}`,
+          interactionId,
+          optionId: "approve",
+          responder: {
+            attributes: {},
+            authenticator: "test",
+            principalId: "alice",
+            principalType: "user" as const,
+          },
+          responseId: `response-${subject.callId}`,
+        };
+      });
+      await session.runtime.deliver(session.sessionId, {
+        answers,
+        deliveries: answers.map(({ deliveryId }) => ({ deliveryId, parts: [] })),
+      });
+      const first = "sign-in-response-refund-1";
+      const second = "sign-in-response-refund-2";
+      const opened = await tables();
+      expect(opened.interactions[first]?.status).toBe("open");
+      expect(opened.interactions[second]?.status).toBe("open");
+
+      clock = askedAt + 60_000;
+      expect((await session.wake())?.settledTurn?.output).toBe(
+        "Neither refund was approved in time.",
+      );
+      expect(execute).not.toHaveBeenCalled();
+      expect(await session.pending()).toEqual([]);
+      const finished = await tables();
+      expect(finished.interactions[first]?.outcome).toBe("expired");
+      expect(finished.interactions[second]?.outcome).toBe("expired");
+      expect(finished.calls["refund-1"]?.outcome).toBe("rejected");
+      expect(finished.calls["refund-2"]?.outcome).toBe("rejected");
+    } finally {
+      session.close();
+    }
+  });
+
+  it("expires unanswered questions, budget prompts, and tool sign-ins via limits.interactionTimeoutMs", async () => {
+    const askedAt = Date.now() + 86_400_000;
+    let clock = askedAt;
+    const questionScript = createScriptedModel([
+      {
+        toolCall: {
+          id: "ask-1",
+          input: { question: "Deploy to production?" },
+          name: "ask_question",
+        },
+      },
+      "No answer arrived in time, so I stopped.",
+    ]);
+    const questionSession = createCoreSession({
+      agent: {
+        limits: { interactionTimeoutMs: 45_000 },
+        model: questionScript.model,
+        modelContextWindowTokens: 128_000,
+        tools: { ask_question: DEFAULT_ASK_QUESTION },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+    try {
+      const parked = await questionSession.send("Ask before deploying.");
+      expect(parked.status).toBe("parked");
+      expect(parked.wakeAt).toBe(askedAt + 45_000);
+      const [question] = await questionSession.pending();
+      expect(question?.request.kind).toBe("question");
+      expect(question?.request.expiresAt).toBe(new Date(askedAt + 45_000).toISOString());
+
+      clock = askedAt + 45_000;
+      const woke = await questionSession.wake();
+      expect(woke?.settledTurn?.output).toBe("No answer arrived in time, so I stopped.");
+      const tables = storedProjection(
+        (await questionSession.runtime.getRecord(questionSession.sessionId))?.state,
+      ).view;
+      expect(tables.interactions[question!.interactionId]).toMatchObject({
+        outcome: "expired",
+        status: "settled",
+      });
+      expect(questionScript.calls[1]?.prompt).toContainEqual(
+        expect.objectContaining({
+          role: "tool",
+          content: expect.arrayContaining([
+            expect.objectContaining({
+              toolCallId: "ask-1",
+              output: { type: "json", value: { status: "expired" } },
+            }),
+          ]),
+        }),
+      );
+    } finally {
+      questionSession.close();
+    }
+
+    clock = askedAt;
+    const budgetScript = createScriptedModel([
+      { toolCall: { id: "step-1", input: {}, name: "ping" } },
+      "Should not run after expired budget prompt.",
+    ]);
+    const budgetSession = createCoreSession({
+      agent: {
+        limits: { interactionTimeoutMs: 20_000, sessionUsage: () => true },
+        model: budgetScript.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          ping: defineTool({
+            description: "Ping.",
+            execute: async () => "pong",
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+    try {
+      const parked = await budgetSession.send("Run with a tight budget.");
+      expect(parked.status).toBe("parked");
+      expect(parked.wakeAt).toBe(askedAt + 20_000);
+      const [budgetPrompt] = await budgetSession.pending();
+      expect(budgetPrompt?.request.kind).toBe("budget");
+      expect(budgetPrompt?.request.expiresAt).toBe(new Date(askedAt + 20_000).toISOString());
+
+      clock = askedAt + 20_000;
+      const woke = await budgetSession.wake();
+      expect(woke?.status).toBe("idle");
+      expect(await budgetSession.pending()).toEqual([]);
+      const tables = storedProjection(
+        (await budgetSession.runtime.getRecord(budgetSession.sessionId))?.state,
+      ).view;
+      expect(tables.interactions[budgetPrompt!.interactionId]).toMatchObject({
+        outcome: "expired",
+        status: "settled",
+      });
+    } finally {
+      budgetSession.close();
+    }
+
+    clock = askedAt;
+    const signInScript = createScriptedModel([
+      { toolCall: { id: "auth-1", input: {}, name: "secure" } },
+      "Sign-in expired before completing.",
+    ]);
+    const githubAuth: AuthorizationDefinition<{ nonce: string }> = {
+      principalType: "user",
+      async getToken() {
+        throw new ConnectionAuthorizationRequiredError("github");
+      },
+      async startAuthorization({ callbackUrl }) {
+        return {
+          challenge: {
+            displayName: "GitHub",
+            expiresAt: new Date(askedAt + 15_000).toISOString(),
+            instructions: "Sign in to GitHub.",
+            url: `https://example.test/oauth?callback=${encodeURIComponent(callbackUrl)}`,
+          },
+          resume: { nonce: "n1" },
+        };
+      },
+      async completeAuthorization() {
+        return { token: "unused" };
+      },
+    };
+    const signInSession = createCoreSession({
+      agent: {
+        limits: { interactionTimeoutMs: 30_000 },
+        model: signInScript.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          secure: defineTool({
+            description: "Needs sign-in.",
+            execute: async (_input, ctx) => {
+              await ctx.requireAuth(githubAuth);
+              return "done";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      hostPorts: withAuthPorts(),
+      now: () => clock,
+      storage: memory(),
+    });
+    try {
+      const parked = await signInSession.send("Run the gated tool.", { auth: ALICE });
+      expect(parked.status).toBe("parked");
+      expect(parked.wakeAt).toBe(askedAt + 15_000);
+      const tablesBefore = storedProjection(
+        (await signInSession.runtime.getRecord(signInSession.sessionId))?.state,
+      ).view;
+      const signInRow = Object.values(tablesBefore.interactions).find(
+        (row) => row.request.kind === "sign-in",
+      );
+      expect(signInRow?.request.expiresAt).toBe(new Date(askedAt + 15_000).toISOString());
+
+      clock = askedAt + 15_000;
+      const woke = await signInSession.wake();
+      expect(woke?.settledTurn?.output).toBe("Sign-in expired before completing.");
+      const tablesAfter = storedProjection(
+        (await signInSession.runtime.getRecord(signInSession.sessionId))?.state,
+      ).view;
+      expect(tablesAfter.interactions[signInRow!.interactionId]).toMatchObject({
+        outcome: "expired",
+        status: "settled",
+      });
+    } finally {
+      signInSession.close();
+    }
+  });
+
+  it("continues immediately instead of parking when an interaction expires before parkSession runs", async () => {
+    let clock = Date.now() + 86_400_000;
+    let ran = 0;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "fast-1", input: {}, name: "refund" } },
+      "Expired before parking.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        limits: { interactionTimeoutMs: 1 },
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          refund: defineTool({
+            approval: () => "user-approval",
+            description: "Refund.",
+            execute: async () => {
+              ran += 1;
+              return "ok";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      now: () => (clock += 5),
+      storage: memory(),
+    });
+    try {
+      const done = await session.send("Refund now.");
+      expect(done.status).toBe("idle");
+      expect(done.settledTurn?.output).toBe("Expired before parking.");
+      expect(ran).toBe(0);
+      expect(await session.pending()).toEqual([]);
+    } finally {
+      session.close();
+    }
   });
 
   it("compacts history on demand with compact() and resets it cleanly with clear()", async () => {
