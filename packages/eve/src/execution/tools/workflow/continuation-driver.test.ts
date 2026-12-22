@@ -832,4 +832,100 @@ describe("workflowToolContinuationDriver", () => {
       },
     ]);
   });
+
+  it("preserves authorization-time steeredBy when a deferred task launches after a caller message clears live steering", async () => {
+    const alice = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const bob = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "bob",
+      principalType: "user" as const,
+    };
+    const mock = createMockWorkflowRunsPort();
+    const { base, ctx, step } = setupRunner({
+      port: mock.port,
+      tools: [makeWorkflowTool("worker", "task")],
+      turns: [{ toolCall: { id: "bob-task-1", input: { job: "beta" }, name: "worker" } }, "Done."],
+    });
+
+    ctx.set(AuthKey, bob);
+    ctx.set(InitiatorAuthKey, alice);
+    ctx.set(SteeredByKey, [bob]);
+    const queuedStep = await step(base, { message: "Bob: start worker." });
+    const [starting] = readWorkflowToolContinuations(queuedStep.session.state).foreground;
+    expect(starting?.state.phase).toBe("starting");
+    expect(starting?.state.phase === "starting" ? starting.state.auth : undefined).toEqual({
+      current: bob,
+      initiator: alice,
+      steeredBy: [bob],
+    });
+
+    ctx.set(AuthKey, alice);
+    ctx.set(InitiatorAuthKey, alice);
+    ctx.delete(SteeredByKey);
+    const launchedStep = await step(queuedStep.session);
+
+    expect(mock.started).toHaveLength(1);
+    expect(mock.started[0]!.auth).toEqual({
+      current: bob,
+      initiator: alice,
+      steeredBy: [bob],
+    });
+    const [detached] = readWorkflowToolContinuations(launchedStep.session.state).detached;
+    expect(detached?.continuation.task?.authSnapshot).toEqual({
+      current: bob,
+      initiator: alice,
+      steeredBy: [bob],
+    });
+  });
+
+  it("fails closed when a persisted starting continuation is missing its captured auth snapshot", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const { base, step } = setupRunner({
+      port: mock.port,
+      tools: [makeWorkflowTool("worker", "task")],
+      turns: [
+        { toolCall: { id: "legacy-start", input: { job: "legacy" }, name: "worker" } },
+        "Done.",
+      ],
+    });
+
+    const queued = await step(base, { message: "Start worker." });
+    const turn = sessionView(storedProjection(queued.session.state), queued.session.state).turn;
+    const strippedBatches = turn.batches.map((batch) => ({
+      ...batch,
+      work: Object.fromEntries(
+        Object.entries(batch.work).map(([id, item]) => {
+          if (item.phase.kind !== "running_driver") return [id, item];
+          const { auth: _dropped, ...legacyState } = item.phase.driver.state as Record<
+            string,
+            unknown
+          >;
+          return [
+            id,
+            {
+              ...item,
+              phase: {
+                ...item.phase,
+                driver: { ...item.phase.driver, state: legacyState as never },
+              },
+            },
+          ];
+        }),
+      ),
+    }));
+    const persisted = writeTurnState(queued.session, {
+      ...turn,
+      batches: strippedBatches,
+    });
+
+    const next = await step(persisted);
+    expect(mock.started).toHaveLength(0);
+    expect(readWorkflowToolContinuations(next.session.state).foreground).toHaveLength(0);
+  });
 });

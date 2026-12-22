@@ -116,19 +116,6 @@ import { defaultToolModelOutput, type ToolModelOutput } from "#tools/model-outpu
 
 const log = createLogger("execution.workflow-tool-driver");
 
-function authSnapshotOf(als: AlsContext | undefined): DetachedTaskAuthSnapshot | undefined {
-  if (als === undefined) return undefined;
-  const current = (als.get(AuthKey) ?? null) as JsonValue;
-  const initiator = (als.get(InitiatorAuthKey) ?? current) as JsonValue;
-  const steeredBy = als.get(SteeredByKey) as readonly JsonValue[] | undefined;
-  if (current === null && initiator === null && !steeredBy?.length) return undefined;
-  return {
-    current: structuredClone(current),
-    initiator: structuredClone(initiator),
-    ...(steeredBy?.length && { steeredBy: structuredClone([...steeredBy]) }),
-  };
-}
-
 function captureCallAuth(als: AlsContext | undefined): DetachedTaskAuthSnapshot {
   const current = structuredClone((als?.get(AuthKey) ?? null) as JsonValue);
   const initiator = structuredClone((als?.get(InitiatorAuthKey) ?? null) as JsonValue);
@@ -664,6 +651,7 @@ async function launchStartingBatch(
 
   type LaunchOp =
     | {
+        readonly auth: DetachedTaskAuthSnapshot;
         readonly entry: WorkflowToolStartingState;
         readonly executeInput?: JsonValue;
         readonly hookToken: string;
@@ -672,6 +660,7 @@ async function launchStartingBatch(
         readonly workflowId: string;
       }
     | {
+        readonly auth: DetachedTaskAuthSnapshot;
         readonly entry: WorkflowToolStartingState;
         readonly entryPoint: "task" | "serve";
         readonly hookToken: string;
@@ -687,9 +676,31 @@ async function launchStartingBatch(
       };
 
   const ops: LaunchOp[] = [];
-  const authSnapshot = authSnapshotOf(runtime.ctx);
 
   for (const { state } of starting) {
+    if (!isValidAuthSnapshot(state.auth)) {
+      const error = new Error(
+        `Workflow tool call "${state.callId}" is missing its captured authorization snapshot.`,
+      );
+      const result = createRuntimeToolResultFromValue({
+        callId: state.callId,
+        isError: true,
+        output: error,
+        toolName: state.toolName,
+      });
+      const output = await projectExecuteOutput(runtime, store, result, undefined, true);
+      await settleContinuationCall(
+        runtime,
+        store,
+        state.callId,
+        state.toolName,
+        output,
+        undefined,
+        result,
+      );
+      continue;
+    }
+    const callAuth = state.auth;
     const inOwnedBatch =
       state.programCall === true || batchOwnerOf(store, state.callId) !== undefined;
     if (state.entryPoint === "execute" || inOwnedBatch) {
@@ -716,6 +727,7 @@ async function launchStartingBatch(
         );
       }
       ops.push({
+        auth: callAuth,
         entry: state,
         executeInput,
         hookToken,
@@ -749,7 +761,14 @@ async function launchStartingBatch(
           turnId: state.turnId,
         }),
       );
-      ops.push({ entry: state, entryPoint: state.entryPoint, hookToken, kind: "task", taskId });
+      ops.push({
+        auth: callAuth,
+        entry: state,
+        entryPoint: state.entryPoint,
+        hookToken,
+        kind: "task",
+        taskId,
+      });
       continue;
     }
 
@@ -792,7 +811,7 @@ async function launchStartingBatch(
     const agentContext = captureCallAgentContext(runtime.ctx, store, state);
     const command: WorkflowToolHeldCommand = {
       ...(agentContext !== undefined && { agentContext }),
-      auth: captureCallAuth(runtime.ctx),
+      auth: callAuth,
       callId: state.callId,
       ...(state.executeInput !== undefined && { executeInput: state.executeInput }),
       input: state.input,
@@ -812,7 +831,7 @@ async function launchStartingBatch(
       saveContinuations(store.view(), [
         detachedContinuationEntry(
           updatedState,
-          existing.continuation.task?.authSnapshot ?? authSnapshot,
+          existing.continuation.task?.authSnapshot ?? callAuth,
         ),
       ]),
     );
@@ -840,6 +859,7 @@ async function launchStartingBatch(
       try {
         const executeInput = op.kind === "execute" ? op.executeInput : op.entry.executeInput;
         const address = await port.start({
+          auth: op.auth,
           callId: op.entry.callId,
           entry:
             op.kind === "execute"
@@ -915,7 +935,7 @@ async function launchStartingBatch(
         toolName: op.entry.toolName,
       };
       await store.apply(
-        saveContinuations(store.view(), [detachedContinuationEntry(detachedState, authSnapshot)]),
+        saveContinuations(store.view(), [detachedContinuationEntry(detachedState, op.auth)]),
       );
       const receipt = renderTaskReceipt({
         id: op.taskId,
@@ -986,13 +1006,15 @@ async function launchStartingBatch(
 export const workflowToolContinuationDriver: ContinuationDriver = {
   kind: WORKFLOW_TOOL_CONTINUATION_KIND,
 
-  start({ callId, clearedBy, definition, event, input, programCall, toolName }) {
+  start({ callId, clearedBy, ctx, definition, event, input, programCall, toolName }) {
     if (definition?.workflowId === undefined) return undefined;
     const raw = resolveToolCallInputObject(input, { callId, toolName });
+    const auth = captureCallAuth(ctx);
     const isAgent = isAgentTool(definition) || isAgentModelsWorkflowId(definition.workflowId);
     if (programCall === true) {
       const { executeInput, workflowId } = programAgentExecuteInput(definition, toolName, raw);
       const state: WorkflowToolStartingState = {
+        auth,
         callId,
         ...(clearedBy !== undefined && { clearedBy }),
         entryPoint: "execute",
@@ -1030,6 +1052,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     }
     const executeInput = definition.executeInput?.(callInput);
     const state: WorkflowToolStartingState = {
+      auth,
       callId,
       ...(clearedBy !== undefined && { clearedBy }),
       entryPoint,

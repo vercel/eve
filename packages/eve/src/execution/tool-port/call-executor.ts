@@ -241,6 +241,7 @@ export async function executeToolCall(
   const detached = view?.turn?.detached;
   const startBase = {
     callId,
+    ctx: input.ctx,
     definition,
     ...(detached && { detached }),
     event: input.event,

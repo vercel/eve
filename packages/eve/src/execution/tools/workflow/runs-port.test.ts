@@ -9,6 +9,10 @@ vi.mock("#execution/hosts.js", () => ({
   resumeRoutedHook: vi.fn(async () => {}),
 }));
 
+vi.mock("#execution/agent-sessions/context.js", () => ({
+  captureAgentSessionContextFromContainer: vi.fn(() => ({ agents: {} })),
+}));
+
 describe("createSessionWorkflowRunsPort.send", () => {
   beforeEach(() => {
     vi.mocked(resumeRoutedHook).mockClear();
@@ -106,5 +110,89 @@ describe("createSessionWorkflowRunsPort.send", () => {
       }),
     ).rejects.toThrow("missing its captured agent session context");
     expect(vi.mocked(resumeRoutedHook)).not.toHaveBeenCalled();
+  });
+});
+
+describe("createSessionWorkflowRunsPort.start", () => {
+  it("uses request.auth verbatim instead of reading live ctx auth", async () => {
+    const alice = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const bob = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "bob",
+      principalType: "user" as const,
+    };
+    const ctx = new ContextContainer();
+    ctx.set(AuthKey, alice);
+    ctx.set(InitiatorAuthKey, alice);
+    ctx.delete(SteeredByKey);
+
+    const startRun = vi.fn(async () => ({ hookToken: "eve:task:s1:job-1", runId: "wrun_1" }));
+    const port = createSessionWorkflowRunsPort({
+      ctx,
+      session: () => ({
+        compaction: {},
+        continuationToken: "http:s1",
+        history: [],
+        sessionId: "s1",
+      }),
+      startRun,
+    });
+
+    const savedAuth = { current: bob, initiator: alice, steeredBy: [bob] };
+    await port.start({
+      auth: savedAuth,
+      callId: "c-bob-task",
+      entry: { entryPoint: "task", taskId: "job-1" },
+      hookToken: "eve:task:s1:job-1",
+      input: { job: "alpha" },
+      sequence: 1,
+      stepIndex: 2,
+      toolName: "worker",
+      turnId: "turn_1",
+      workflowId: "wf//worker",
+    });
+
+    expect(startRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        session: expect.objectContaining({ auth: savedAuth }),
+      }),
+    );
+  });
+
+  it("fails closed when a start request is missing a valid captured auth snapshot", async () => {
+    const ctx = new ContextContainer();
+    const startRun = vi.fn(async () => ({ hookToken: "eve:task:s1:job-1", runId: "wrun_1" }));
+    const port = createSessionWorkflowRunsPort({
+      ctx,
+      session: () => ({
+        compaction: {},
+        continuationToken: "http:s1",
+        history: [],
+        sessionId: "s1",
+      }),
+      startRun,
+    });
+
+    await expect(
+      port.start({
+        auth: undefined as never,
+        callId: "c-missing",
+        entry: { entryPoint: "task", taskId: "job-1" },
+        hookToken: "eve:task:s1:job-1",
+        input: {},
+        sequence: 0,
+        stepIndex: 0,
+        toolName: "worker",
+        turnId: "turn_0",
+        workflowId: "wf//worker",
+      }),
+    ).rejects.toThrow("missing its captured authorization snapshot");
+    expect(startRun).not.toHaveBeenCalled();
   });
 });

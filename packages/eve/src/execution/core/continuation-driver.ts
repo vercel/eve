@@ -68,6 +68,7 @@ export function consumeContinuationWakes(
 export interface ContinuationStartInput {
   readonly callId: string;
   readonly clearedBy?: ClearedBy;
+  readonly ctx?: import("#context/container.js").AlsContext;
   readonly definition: HarnessToolDefinition | undefined;
   readonly detached?: readonly ToolContinuation[];
   readonly event: StepCoordinates;

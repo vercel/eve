@@ -4,7 +4,7 @@ import type {
   WorkflowRunsPort,
   WorkflowRunStartRequest,
 } from "#context/core-host.js";
-import { AuthKey, InitiatorAuthKey, ParentSessionKey, SteeredByKey } from "#context/keys.js";
+import { ParentSessionKey } from "#context/keys.js";
 import type { SessionAuth } from "#context/session-context.js";
 import {
   captureAgentSessionContextFromContainer,
@@ -23,15 +23,6 @@ import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import { isRunTargetGone } from "#shared/run-errors.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
-
-function sessionAuthOf(ctx: ContextContainer) {
-  const steeredBy = ctx.get(SteeredByKey) ?? [];
-  return {
-    current: ctx.get(AuthKey) ?? null,
-    initiator: ctx.get(InitiatorAuthKey) ?? null,
-    ...(steeredBy.length > 0 && { steeredBy }),
-  };
-}
 
 function readSavedSessionAuth(value: unknown): SessionAuth | undefined {
   if (!isValidAuthSnapshot(value)) return undefined;
@@ -66,7 +57,12 @@ export function createSessionWorkflowRunsPort(input: {
   return {
     async start(request: WorkflowRunStartRequest): Promise<WorkflowRunAddress> {
       const session = input.session();
-      const auth = sessionAuthOf(ctx);
+      const auth = readSavedSessionAuth(request.auth);
+      if (auth === undefined) {
+        throw new Error(
+          `Workflow start request "${request.callId}" is missing its captured authorization snapshot.`,
+        );
+      }
       const agentContext = captureAgentSessionContextFromContainer({
         callId: request.callId,
         ctx,

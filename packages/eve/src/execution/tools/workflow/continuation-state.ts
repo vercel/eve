@@ -80,6 +80,7 @@ export function isValidAuthSnapshot(value: unknown): value is DetachedTaskAuthSn
 
 export interface WorkflowToolStartingState {
   readonly phase: "starting";
+  readonly auth?: DetachedTaskAuthSnapshot;
   readonly callId: string;
   readonly clearedBy?: ClearedBy;
   readonly entryPoint: "execute" | "task" | "serve" | "receive";

@@ -270,6 +270,7 @@ export type WorkflowRunEntry =
   | { readonly entryPoint: "serve"; readonly taskId: string };
 
 export interface WorkflowRunStartRequest {
+  readonly auth: import("#kernel/continuation.js").DetachedTaskAuthSnapshot;
   readonly callId: string;
   readonly entry: WorkflowRunEntry;
   readonly executeInput?: JsonValue;
