@@ -1,13 +1,12 @@
-import type { Schema } from "ai";
+import type { Schema, ToolResultPart } from "ai";
 
-import { TypeValidationError } from "#compiled/@ai-sdk/provider/index.js";
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { ContextAccessor } from "#context/key.js";
 import {
   authorizationPendingModelText,
   isAuthorizationPendingModelOutput,
 } from "#harness/authorization.js";
-import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
+import { resolveToolCallInputObject } from "#shared/tool-call-input.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
   normalizeToolModelOutput,
@@ -62,8 +61,15 @@ function invalidInput(toolName: string, error: unknown): ToolCallInputCheck {
   };
 }
 
+const TYPE_VALIDATION_ERROR_MARKER = Symbol.for("vercel.ai.error.AI_TypeValidationError");
+
 function schemaIssues(error: unknown): readonly StandardSchemaV1.Issue[] {
-  const cause = TypeValidationError.isInstance(error) ? error.cause : undefined;
+  const cause =
+    error instanceof Error &&
+    (error.name === "AI_TypeValidationError" ||
+      Reflect.get(error, TYPE_VALIDATION_ERROR_MARKER) === true)
+      ? error.cause
+      : undefined;
   return Array.isArray(cause) && cause.every(isIssue)
     ? cause
     : [{ message: toErrorMessage(error) }];
@@ -71,6 +77,43 @@ function schemaIssues(error: unknown): readonly StandardSchemaV1.Issue[] {
 
 function isIssue(value: unknown): value is StandardSchemaV1.Issue {
   return isObject(value) && typeof value.message === "string";
+}
+
+export const authoredToolOutputs = /*#__PURE__*/ new WeakSet<object>();
+export const skipProjectionOutputs = /*#__PURE__*/ new WeakSet<object>();
+
+export function asErrorModelOutput(projected: ToolModelOutputValue): ToolResultPart["output"] {
+  if (projected.type === "error-text") return projected;
+  const result: ToolResultPart["output"] =
+    projected.type === "text"
+      ? { type: "error-text", value: projected.value }
+      : projected.type === "json"
+        ? { type: "error-json", value: projected.value }
+        : {
+            type: "error-text",
+            value: contentErrorText(projected.value),
+          };
+  if (authoredToolOutputs.has(projected)) authoredToolOutputs.add(result);
+  if (skipProjectionOutputs.has(projected)) skipProjectionOutputs.add(result);
+  return result;
+}
+
+function contentErrorText(
+  parts: Extract<ToolModelOutputValue, { readonly type: "content" }>["value"],
+): string {
+  const text = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+  if (text.length > 0) return text;
+  return parts
+    .flatMap((part) =>
+      part.type === "file"
+        ? [
+            part.filename !== undefined
+              ? `[file: ${part.filename} (${part.mediaType})]`
+              : `[file: ${part.mediaType}]`,
+          ]
+        : [],
+    )
+    .join("\n");
 }
 
 export async function toolCallModelOutput(
@@ -81,10 +124,15 @@ export async function toolCallModelOutput(
   contextOptions?: ToolModelOutputContextOptions,
 ): Promise<ToolModelOutputValue> {
   if (isAuthorizationPendingModelOutput(output)) {
-    return { type: "text", value: authorizationPendingModelText(output.connections) };
+    const pending: ToolModelOutputValue = {
+      type: "text",
+      value: authorizationPendingModelText(output.connections),
+    };
+    skipProjectionOutputs.add(pending);
+    return pending;
   }
   if (definition.toModelOutput !== undefined) {
-    return normalizeToolModelOutput({
+    const projected = normalizeToolModelOutput({
       output: await definition.toModelOutput(
         output,
         toolModelOutputContext(ctx, definition.name, toolCallId, contextOptions),
@@ -92,6 +140,8 @@ export async function toolCallModelOutput(
       toolCallId,
       toolName: definition.name,
     });
+    authoredToolOutputs.add(projected);
+    return projected;
   }
   if (typeof output === "string") return { type: "text", value: output };
   return normalizeToolModelOutput({

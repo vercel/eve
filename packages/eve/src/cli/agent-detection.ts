@@ -1,4 +1,4 @@
-import { determineAgent } from "#compiled/@vercel/detect-agent/index.js";
+import { determineAgent } from "@vercel/detect-agent";
 
 export async function isCodingAgentLaunch(): Promise<boolean> {
   return (await determineAgent()).isAgent;

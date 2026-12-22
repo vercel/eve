@@ -1,7 +1,15 @@
 [
+  "LockConcurrencyTooHighError",
+  "LockFailedError",
+  "LockLostError",
+  "LockOptions",
+  "LockReleaseResult",
+  "LockSlot",
+  "LockWaitlistFullError",
   "RateLimitMaxWaitError",
   "RateLimitOptions",
   "SubscriptionKeyIndex",
+  "lock",
   "rateLimit",
   "setSubscriptionKeyIndex"
 ]

@@ -419,9 +419,16 @@ export interface ConnectionToolMetadata {
   readonly outputSchema?: Record<string, unknown>;
 }
 
+export interface ConnectionToolProgress {
+  readonly message?: string;
+  readonly progress: number;
+  readonly total?: number;
+}
+
 export interface ConnectionToolExecuteOptions {
   readonly abortSignal?: AbortSignal;
   readonly callId: string;
+  readonly onProgress?: (progress: ConnectionToolProgress) => void;
 }
 
 export interface ConnectionClient {

@@ -7,8 +7,9 @@ import {
   registerInstrumentationProvider,
 } from "#instrumentation/providers.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
+import { eveGlobalRegistry } from "#shared/eve-global.js";
 
-const REGISTRY_GLOBAL_KEY = Symbol.for("eve.harness-instrumentation-providers");
+const REGISTRY_GLOBAL_KEY = "eve.harness-instrumentation-providers";
 const RUNTIME_GLOBAL_KEY = Symbol.for("eve.instrumentation-runtime");
 
 const traceContext = (audience: "public" | "private" | "unknown") => ({
@@ -29,7 +30,7 @@ function deferred(): { readonly promise: Promise<void>; readonly resolve: () => 
 
 describe("authored instrumentation provider dispatch", () => {
   beforeEach(() => {
-    delete (globalThis as Record<symbol, unknown>)[REGISTRY_GLOBAL_KEY];
+    eveGlobalRegistry().delete(REGISTRY_GLOBAL_KEY);
     delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
   });
 

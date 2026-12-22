@@ -1,4 +1,4 @@
-import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
+import { getVercelOidcToken } from "@vercel/oidc";
 import { availableDirectModels } from "#models/auth/available-models.js";
 import {
   modelKeySecretName,

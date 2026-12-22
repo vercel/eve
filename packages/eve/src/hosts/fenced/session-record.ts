@@ -1,5 +1,6 @@
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import { decodeStoredMessage, fromAiSdkMessages } from "#execution/model-port/message-codec.js";
+import { fromAiSdkMessages, toAiSdkMessage } from "#execution/model-port/message-codec.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
@@ -7,7 +8,7 @@ import { activeStepAdmission } from "#kernel/admission.js";
 import type { PrincipalAuth } from "#kernel/principal.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
-import { openRequests } from "#protocol/session-projection/reader.js";
+import { openInteractions } from "#protocol/session-projection/selectors.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import {
   REACTIONS_STATE_KEY,
@@ -15,6 +16,7 @@ import {
   type SessionEndRequest,
 } from "#shared/continuation.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
+import { definedFields } from "#shared/objects.js";
 import type { JsonObject } from "#shared/json.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -60,7 +62,7 @@ export function canAdmitDuringActiveTurn(
     activeStepAdmission(
       entry,
       turnAuth,
-      openRequests(storedProjection(state).view),
+      openInteractions(storedProjection(state).view),
       readClientContext(entry),
     ) !== "queue"
   );
@@ -146,11 +148,7 @@ export async function syncAlarmIndex(
     await storage.delete(key);
     return true;
   }
-  const payload = JSON.stringify({
-    ...(intentAt !== undefined && { intentAt }),
-    ...(ownerId !== undefined && { ownerId }),
-    wakeAt,
-  });
+  const payload = JSON.stringify(definedFields({ intentAt, ownerId, wakeAt }));
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const existing = attempt === 0 && intentAt !== undefined ? undefined : await storage.get(key);
     if (existing?.value === payload) return true;
@@ -357,6 +355,7 @@ const PENDING_DELIVERY_KEYS = [
   "message",
   "context",
   "history",
+  "metadata",
   "outputSchema",
   "answers",
   "authorizationCallbacks",
@@ -459,14 +458,10 @@ export function splitSessionContext(
     if (key === REACTIONS_STATE_KEY && typeof value === "object" && value !== null) {
       const { continuation, sessionEnd, ...restReactions } = value as Record<string, unknown>;
       if (continuation !== undefined || sessionEnd !== undefined) {
-        reactions = {
-          ...(continuation !== undefined && {
-            continuation: continuation as SessionReactionsRecord["continuation"],
-          }),
-          ...(sessionEnd !== undefined && {
-            sessionEnd: sessionEnd as SessionEndRequest,
-          }),
-        };
+        reactions = definedFields({
+          continuation: continuation as SessionReactionsRecord["continuation"],
+          sessionEnd: sessionEnd as SessionEndRequest,
+        });
       }
       if (Object.keys(restReactions).length > 0) {
         harnessState[key] = restReactions;
@@ -480,12 +475,12 @@ export function splitSessionContext(
     }
   }
 
-  return {
-    ...(auth !== undefined && { auth }),
-    ...(reactions !== undefined && { reactions }),
-    ...(Object.keys(harnessState).length > 0 && { harnessState }),
-    ...(Object.keys(userState).length > 0 && { userState }),
-  };
+  return definedFields({
+    auth,
+    harnessState: Object.keys(harnessState).length ? harnessState : undefined,
+    reactions,
+    userState: Object.keys(userState).length ? userState : undefined,
+  });
 }
 
 export function joinSessionContext(
@@ -516,10 +511,8 @@ export function joinSessionContext(
         : {};
     out[REACTIONS_STATE_KEY] = {
       ...existing,
-      ...(slice.reactions.continuation !== undefined && {
+      ...definedFields({
         continuation: slice.reactions.continuation,
-      }),
-      ...(slice.reactions.sessionEnd !== undefined && {
         sessionEnd: slice.reactions.sessionEnd,
       }),
     };
@@ -661,18 +654,18 @@ export function createInitialSessionRecord(
   now: number,
   meta?: { readonly actorName?: string; readonly rootSessionId?: string },
 ): SessionRecord {
-  return {
-    ...(meta?.actorName !== undefined && { actorName: meta.actorName }),
+  return definedFields({
+    actorName: meta?.actorName,
     compaction: {},
     continuationToken: `actor:${sessionId}`,
     fence: 0,
     historyChunkIds: [],
     pendingInputs: [],
-    ...(meta?.rootSessionId !== undefined && { rootSessionId: meta.rootSessionId }),
+    rootSessionId: meta?.rootSessionId,
     schemaVersion: SESSION_RECORD_SCHEMA_VERSION,
     sessionId,
     updatedAt: now,
-  };
+  });
 }
 
 export function assertSessionRecordV1<T extends SessionRecord>(record: T): T {
@@ -738,6 +731,34 @@ export async function deleteHistoryChunks(
   await Promise.all(chunkIds.map((chunkId) => storage.delete(chunkStorageKey(chunkId))));
 }
 
+function decodeHistoryChunkMessage(value: unknown): HarnessModelMessage {
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    ("providerOptions" in value ||
+      (Array.isArray((value as { readonly content?: unknown }).content) &&
+        (value as { readonly content: readonly unknown[] }).content.some(
+          (p) =>
+            p !== null &&
+            typeof p === "object" &&
+            ("providerOptions" in p ||
+              ((p as { readonly type?: unknown }).type === "file" && !("source" in p)) ||
+              (((p as { readonly type?: unknown }).type === "tool-call" ||
+                (p as { readonly type?: unknown }).type === "tool-result") &&
+                typeof (p as { readonly toolCallId?: unknown }).toolCallId === "string" &&
+                !("callId" in p)) ||
+              (p as { readonly type?: unknown }).type === "image" ||
+              (p as { readonly type?: unknown }).type === "custom" ||
+              (p as { readonly type?: unknown }).type === "reasoning-file" ||
+              (p as { readonly type?: unknown }).type === "tool-approval-request" ||
+              (p as { readonly type?: unknown }).type === "tool-approval-response"),
+        )))
+  ) {
+    return value as HarnessModelMessage;
+  }
+  return toAiSdkMessage(value as EveModelMessage) as HarnessModelMessage;
+}
+
 export async function loadHistoryChunks(
   storage: SessionStorage,
   chunkIds: readonly string[],
@@ -752,7 +773,7 @@ export async function loadHistoryChunks(
       throw new Error(`Missing history chunk "${chunkIds[index]}" in session storage.`);
     }
     const parsed = JSON.parse(entry.value) as readonly unknown[];
-    out.push(...parsed.map((message) => decodeStoredMessage(message) as HarnessModelMessage));
+    out.push(...parsed.map(decodeHistoryChunkMessage));
   }
   return out;
 }

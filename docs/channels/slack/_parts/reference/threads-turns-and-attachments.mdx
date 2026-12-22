@@ -125,7 +125,7 @@ async onMessage(ctx, message) {
 }
 ```
 
-It reads at most the first 50 messages and needs the matching history scope. A failed fetch is logged and returns an empty or stale list, so treat an unexpected empty list as "don't route".
+It reads the newest 50 messages (paginating up to 12 pages of 200 messages with a cursor cache) while preserving the human thread starter first, and needs the matching history scope. A failed fetch is logged and returns an empty or stale list, so treat an unexpected empty list as "don't route".
 
 #### Load prior thread messages
 
@@ -143,7 +143,7 @@ export default slackChannel({
 
 `since` sets where each mention's context starts:
 
-- `"thread-root"` (default, same as `threadContext: {}`): every prior message in the thread.
+- `"thread-root"` (default, same as `threadContext: {}`): every loaded prior message in the thread (at most the newest 50 messages).
 - `"last-agent-reply"`: messages after this app's last reply, so repeated mentions add only what's new. Other bots' replies don't move the boundary.
 - A predicate `(message: SlackThreadMessage) => boolean`: messages after the last one it matches.
 
@@ -239,3 +239,18 @@ Images, PDFs, audio, video, and other files all reach the agent. See [Inbound at
 Private downloads use the session's app installation and need the `files:read` scope. Add it and reinstall the app before sending attachments. Downloads cover Slack's file hosts and URLs under [`api.fileBaseUrl`](#point-the-channel-at-a-different-slack-api-host), and use `api.fetch` when it's set. See [File uploads](/docs/channels/custom#file-uploads) for the `fetchFile` contract.
 
 eve saves files in the session sandbox under `/workspace/.eve/attachments`, and history keeps only that path. If eve can't reattach the original sandbox, later turns get a missing-file result. Store files outside the sandbox when the agent must keep them.
+
+#### Sending files from the sandbox
+
+Export `slackAttachFilesTool(slack)` from `agent/tools/attach_files.ts` to let the model attach files from the conversation's sandbox workspace to the active Slack thread or code channel:
+
+```ts title="agent/tools/attach_files.ts"
+import { slackAttachFilesTool } from "eve/channels/slack";
+import slack from "../channels/slack";
+
+export default slackAttachFilesTool(slack);
+```
+
+- Offered only on turns served by `slack` with a resolved destination, never in subagents. Pass `enabled` for extra per-turn gating, `sandbox` for a named sandbox environment, or `beforeAttach` for authorization checks before reading and before uploading.
+- Uses `slack`'s own credentials and `api` transport overrides, with an independent outbound limit (defaults to 5 files and 25 MiB per call, configurable via `maxFiles` and `maxBytes` up to those caps). Requires the `files:write` bot scope plus conversation history scopes (`channels:history`, `groups:history`, `im:history`, `mpim:history`) so delivery confirmation can poll the conversation before reporting success.
+- Call `attachSlackFiles(ctx, slack, files, options)` directly from a custom tool when you need to upload workspace files programmatically.

@@ -24,7 +24,11 @@ export async function replyDirectly(
   if (typeof text !== "string") {
     throw new Error("A direct reply carries its text as a string message.");
   }
-  const failed = await openTurn(runtime, store, { deliveries: input.deliveries, input: [] });
+  const failed = await openTurn(runtime, store, {
+    deliveries: input.deliveries,
+    input: [],
+    ...(input.metadata !== undefined && { metadata: input.metadata }),
+  });
   if (failed !== undefined) return failed;
   const hookFailed = await failTurnForEffect(runtime, store);
   if (hookFailed !== undefined) return hookFailed;

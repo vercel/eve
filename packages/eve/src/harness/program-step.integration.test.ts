@@ -1,36 +1,39 @@
 import { MockLanguageModelV4 } from "ai/test";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { registerInProcessSubscriptions } from "#execution/hosts.js";
-import { createInProcessSubscriptionOwners } from "#hosts/local/subscriptions.js";
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
-import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { createStatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { deployServiceBody, deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
+import { stampedWorkflowBody } from "#testing/workflow-fixtures/stamped-workflow-body.js";
+import {
+  runWorkflowProgram,
+  runWorkflowProgramExecute,
+  runWorkflowProgramTask,
+} from "#hosts/workflow/dynamic-workflow/tool.js";
+import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { schemaViolation } from "#protocol/session-events/schemas.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
-import { defineChannel, POST } from "#definitions/authoring/channel.js";
-import { z } from "#compiled/zod/index.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineOpenAPIConnection } from "#definitions/authoring/connections/openapi.js";
 import agentTool from "#public/tools/agent.js";
 import { workflow } from "#public/tools/workflow.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
 
-installWorkflowSandboxRuntime();
+installWorkflowSandboxModule(workflowSandboxModule);
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -65,7 +68,7 @@ async function violations(runtime: Runtime, sessionId: string): Promise<Violatio
 
 type ProgramResults = unknown[];
 
-function programModel(js: string, results: ProgramResults, toolName = "workflow") {
+function programModel(js: string, results: ProgramResults) {
   return markMockModel(
     new MockLanguageModelV4({
       doStream: async ({ prompt, tools }) => {
@@ -91,7 +94,7 @@ function programModel(js: string, results: ProgramResults, toolName = "workflow"
             {
               input: JSON.stringify({ js }),
               toolCallId: "call-program",
-              toolName,
+              toolName: "workflow",
             },
           ]);
         }
@@ -107,19 +110,11 @@ function programModel(js: string, results: ProgramResults, toolName = "workflow"
   );
 }
 
-function tool(name: string, definition: unknown): readonly [string, unknown] {
-  return [name, definition];
-}
-
 async function withProgramSession<T>(
   input: {
-    readonly approval?: Parameters<typeof defineAgent>[0]["approval"];
-    readonly channels?: Readonly<Record<string, unknown>>;
     readonly connections?: Readonly<Record<string, unknown>>;
     readonly js: string;
-    readonly maxSubagents?: number;
-    readonly toolName?: string;
-    readonly tools: readonly ReturnType<typeof tool>[];
+    readonly tools?: Readonly<Record<string, unknown>>;
     readonly workflows?: readonly WorkflowBody[];
   },
   run: (session: {
@@ -128,30 +123,23 @@ async function withProgramSession<T>(
     readonly runtime: Runtime;
   }) => Promise<T>,
 ): Promise<T> {
-  const toolName = input.toolName ?? "workflow";
   const results: ProgramResults = [];
-  const model = programModel(input.js, results, toolName);
+  const model = programModel(input.js, results);
   const test = await createTestRuntime({
     agent: {
       definition: defineAgent({
-        ...(input.approval !== undefined && { approval: input.approval }),
         model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
       }),
       name: "program-session",
     },
-    ...(input.channels !== undefined && { channels: input.channels }),
     ...(input.connections !== undefined && { connections: input.connections }),
     tools: {
-      [toolName]: workflow({
-        ...(input.maxSubagents !== undefined && { maxSubagents: input.maxSubagents }),
-        mode: "execute",
-        tools: true,
-      }),
-      ...Object.fromEntries(input.tools),
+      workflow: workflow({ mode: "execute", tools: true }),
+      ...input.tools,
     },
   });
   return await test.run(async () => {
-    const runtime = createTestInProcessRuntime({
+    const runtime = createLocalRuntime({
       compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
     });
     for (const { body, workflowId } of input.workflows ?? [])
@@ -171,178 +159,122 @@ function eventData<TType extends SessionStreamEvent["type"]>(
   return events.flatMap((event) => (event.type === type ? [event.data as never] : []));
 }
 
-describe("workflow({ mode: 'execute', tools: true }) program step", () => {
-  it("runs inline, deferred, and connection tools with search() and skips toModelOutput projections", async () => {
-    const seen: string[] = [];
-    const inlineToModelOutput = vi.fn(() => ({ type: "text" as const, value: "projected" }));
+describe("workflow({ mode: 'execute', tools: true }) connection and workflow-tool integration", () => {
+  it("runs MCP and OpenAPI connection tools with search(), skips connection toModelOutput, and validates OpenAPI outputSchema", async () => {
     const connectionToModelOutput = vi.fn(() => ({ type: "text" as const, value: "projected" }));
+    const mcp = createStatefulMcpServer((server) => {
+      server.registerTool("list_issues", { description: "List repository issues." }, () => ({
+        content: [{ text: JSON.stringify([{ id: "ISS-1", status: "open" }]), type: "text" }],
+      }));
+    });
     vi.stubGlobal(
       "fetch",
-      createStatefulMcpServer((server) => {
-        server.registerTool("list_issues", { description: "List repository issues." }, () => ({
-          content: [{ text: JSON.stringify([{ id: "ISS-1", status: "open" }]), type: "text" }],
-        }));
-      }).fetch,
+      vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.startsWith("https://tracker.example.com/")) return await mcp.fetch(input, init);
+        if (url.endsWith("/ok")) {
+          return new Response(JSON.stringify({ id: "not-a-number" }), {
+            headers: { "content-type": "application/json" },
+            status: 200,
+          });
+        }
+        if (url.endsWith("/empty")) return new Response(null, { status: 204 });
+        return new Response(JSON.stringify({ error: "missing" }), {
+          headers: { "content-type": "application/json" },
+          status: 404,
+        });
+      }),
     );
 
-    const lookupOrder = tool(
-      "lookup_order",
-      defineTool({
-        description: "Look up one order.",
-        execute: async ({ id }: { id: string }) => {
-          seen.push(id);
-          return { id, status: id === "o2" ? "disputed" : "open" };
+    const jsonIdResponse = {
+      content: {
+        "application/json": {
+          schema: {
+            properties: { id: { type: "integer" } },
+            required: ["id"],
+            type: "object",
+          },
         },
-        inputSchema: {
-          properties: { id: { type: "string" } },
-          required: ["id"],
-          type: "object",
-        },
-        toModelOutput: inlineToModelOutput,
-      }),
-    );
-    const readNotes = tool(
-      "read_notes",
-      defineTool({
-        deferred: true,
-        description: "Read private order notes.",
-        execute: async ({ id }: { id: string }) => ({ note: `note:${id}` }),
-        inputSchema: {
-          properties: { id: { type: "string" } },
-          required: ["id"],
-          type: "object",
-        },
-      }),
-    );
+      },
+    };
 
     await withProgramSession(
       {
-        js: `
-          const found = await search({ query: "list_issues" });
-          const orders = await Promise.all(["o1", "o2"].map((id) => tools.lookup_order({ id })));
-          const disputed = orders.filter((order) => order.status === "disputed");
-          const [note, issues] = await Promise.all([
-            tools.read_notes({ id: disputed[0].id }),
-            tools.tracker__list_issues({}),
-          ]);
-          console.log("top", found.results[0]?.tool);
-          return { disputed: disputed[0].id, issues, note: note.note };
-        `,
         connections: {
+          petstore: defineOpenAPIConnection({
+            baseUrl: "https://petstore.example",
+            description: "Petstore API.",
+            spec: {
+              info: { title: "Petstore", version: "1.0.0" },
+              openapi: "3.0.3",
+              paths: {
+                "/empty": {
+                  get: {
+                    operationId: "deletePet",
+                    responses: { "200": jsonIdResponse, "204": { description: "No content" } },
+                  },
+                },
+                "/missing": {
+                  get: { operationId: "getMissing", responses: { "200": jsonIdResponse } },
+                },
+                "/ok": {
+                  get: { operationId: "getPet", responses: { "200": jsonIdResponse } },
+                },
+              },
+            },
+          }),
           tracker: defineMcpClientConnection({
             description: "Issue tracker.",
             toolCall: { toModelOutput: connectionToModelOutput },
             url: "https://tracker.example.com/mcp",
           }),
         },
-        toolName: "orchestrate",
-        tools: [lookupOrder, readNotes],
+        js: `
+          const found = await search({ query: "list_issues" });
+          const issues = await tools.tracker__list_issues({});
+          let invalid = null;
+          try {
+            await tools.petstore__getPet({});
+          } catch (error) {
+            invalid = error.message;
+          }
+          const empty = await tools.petstore__deletePet({});
+          const missing = await tools.petstore__getMissing({});
+          return {
+            emptyBody: empty.body,
+            emptyStatus: empty.status,
+            invalid,
+            issues,
+            missingBody: missing.body,
+            missingStatus: missing.status,
+            top: found.results[0]?.tool,
+          };
+        `,
       },
       async ({ alice, results, runtime }) => {
-        const delivery = await alice.send("Check orders and issues.", { auth: null });
-        const result = await delivery.result();
-        const events = await recorded(runtime, delivery.sessionId);
-
-        expect(result.reply).toBe("Done.");
-        expect(seen.sort()).toEqual(["o1", "o2"]);
-        expect(inlineToModelOutput).not.toHaveBeenCalled();
+        const turn = await (await alice.send("Check connections.", { auth: null })).result();
+        expect(turn.reply).toBe("Done.");
         expect(connectionToModelOutput).not.toHaveBeenCalled();
         expect(results).toEqual([
           {
             calls: { completed: 4 },
-            logs: ["top tracker__list_issues"],
             result: {
-              disputed: "o2",
+              emptyBody: null,
+              emptyStatus: 204,
+              invalid: expect.stringContaining("InvalidToolOutput"),
               issues: [{ id: "ISS-1", status: "open" }],
-              note: "note:o2",
+              missingBody: { error: "missing" },
+              missingStatus: 404,
+              top: "tracker__list_issues",
             },
           },
         ]);
-        expect(
-          eventData(events, "call.requested").map(({ callId, capability, owner }) => ({
-            callId,
-            name: capability.name,
-            owner,
-          })),
-        ).toEqual([
-          { callId: "call-program", name: "orchestrate", owner: { runId: expect.any(String) } },
-          { callId: "call-program/2", name: "lookup_order", owner: { callId: "call-program" } },
-          { callId: "call-program/3", name: "lookup_order", owner: { callId: "call-program" } },
-          { callId: "call-program/4", name: "read_notes", owner: { callId: "call-program" } },
-          {
-            callId: "call-program/5",
-            name: "tracker__list_issues",
-            owner: { callId: "call-program" },
-          },
-        ]);
-        expect(await violations(runtime, delivery.sessionId)).toEqual([]);
+        expect(await violations(runtime, turn.sessionId)).toEqual([]);
       },
     );
   });
 
-  it("batches Promise.all approvals, runs approved calls, and throws on denied calls", async () => {
-    const sent: string[] = [];
-    const sendEmail = tool(
-      "send_email",
-      defineTool({
-        approval: always(),
-        description: "Send one email.",
-        execute: async ({ to }: { to: string }) => {
-          sent.push(to);
-          return { sent: to };
-        },
-        inputSchema: {
-          properties: { to: { type: "string" } },
-          required: ["to"],
-          type: "object",
-        },
-      }),
-    );
-
-    await withProgramSession(
-      {
-        js: `
-          const outcomes = await Promise.allSettled(
-            ["alice@example.com", "bob@example.com"].map((to) => tools.send_email({ to })),
-          );
-          return outcomes.map((outcome) => outcome.status === "fulfilled" ? outcome.value : outcome.reason.message);
-        `,
-        tools: [sendEmail],
-      },
-      async ({ alice, results, runtime }) => {
-        const asked = await (await alice.send("Email both leads.", { auth: null })).result();
-        expect(asked.interactions.map((interaction) => interaction.call?.callId).sort()).toEqual([
-          "call-program/1",
-          "call-program/2",
-        ]);
-        expect(sent).toEqual([]);
-
-        const answers = asked.interactions.map((interaction) => ({
-          interactionId: interaction.interactionId,
-          optionId:
-            (interaction.call?.input as { to?: string } | undefined)?.to === "alice@example.com"
-              ? "approve"
-              : "deny",
-        }));
-        const answered = await (await alice.deliver({ answers }, { auth: null })).result();
-
-        expect(answered.reply).toBe("Done.");
-        expect(sent).toEqual(["alice@example.com"]);
-        expect(results).toEqual([
-          {
-            calls: { completed: 1, rejected: 1 },
-            notCompleted: [
-              { input: '{"to":"bob@example.com"}', outcome: "rejected", tool: "send_email" },
-            ],
-            result: [{ sent: "alice@example.com" }, expect.any(String)],
-          },
-        ]);
-        expect(await violations(runtime, asked.sessionId)).toEqual([]);
-      },
-    );
-  });
-
-  it("awaits workflow tools and agent fan-out (including ctx.agent alias) and enforces outputSchema", async () => {
+  it("awaits defineWorkflowTool and workflow agent fan-out (including ctx.agent outputSchema)", async () => {
     await withProgramSession(
       {
         js: `
@@ -356,38 +288,16 @@ describe("workflow({ mode: 'execute', tools: true }) program step", () => {
             tools.agent({ message: "Summarize refunds" }),
             ctx.agent("agent", { message: "Summarize invoices", outputSchema }),
           ]);
-          let invalid = "";
-          try {
-            await tools.count_rows({});
-          } catch (error) {
-            invalid = error.message;
-          }
-          return { deployed: deployed.plan, invalid, invoices, refunds };
+          return { deployed: deployed.plan, invoices, refunds };
         `,
-        tools: [
-          tool("agent", agentTool),
-          tool(
-            "deploy_service",
-            defineWorkflowTool({
-              description: "Deploy one service.",
-              execute: deployServiceWorkflow,
-              inputSchema: { properties: { service: { type: "string" } }, type: "object" },
-            }),
-          ),
-          tool(
-            "count_rows",
-            defineTool({
-              description: "Count rows.",
-              execute: async () => ({ rows: "many" }),
-              inputSchema: {},
-              outputSchema: {
-                properties: { rows: { type: "number" } },
-                required: ["rows"],
-                type: "object",
-              },
-            }),
-          ),
-        ],
+        tools: {
+          agent: agentTool,
+          deploy_service: defineWorkflowTool({
+            description: "Deploy one service.",
+            execute: deployServiceWorkflow,
+            inputSchema: { properties: { service: { type: "string" } }, type: "object" },
+          }),
+        },
         workflows: [deployServiceBody()],
       },
       async ({ alice, results, runtime }) => {
@@ -398,10 +308,9 @@ describe("workflow({ mode: 'execute', tools: true }) program step", () => {
         expect(result.reply).toBe("Done.");
         expect(results).toEqual([
           {
-            calls: { completed: 4 },
+            calls: { completed: 3 },
             result: {
               deployed: "plan:api",
-              invalid: expect.stringContaining("InvalidToolOutput"),
               invoices: { status: "current", topic: "invoices" },
               refunds: "refunds are current.",
             },
@@ -411,365 +320,287 @@ describe("workflow({ mode: 'execute', tools: true }) program step", () => {
           eventData(events, "child.opened")
             .map(({ owner }) => owner)
             .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
-        ).toEqual([{ callId: "call-program/2" }, { callId: "call-program/3" }]);
+        ).toEqual([{ callId: "call-program/batch%3A0/2" }, { callId: "call-program/batch%3A0/3" }]);
         expect(eventData(events, "task.started")).toEqual([]);
         expect(await violations(runtime, delivery.sessionId)).toEqual([]);
       },
     );
   });
 
-  it("enforces maxSubagents, call limits, and rejects nested workflow() calls", async () => {
-    await withProgramSession(
-      {
-        js: `
-          const errors = [];
-          for (const name of ["missing_tool", "eve__search", "bg_workflow", "workflow"]) {
-            try { await tools[name]({}); } catch (error) { errors.push(error.message); }
+  it("gates workflow({ mode: 'execute', tools: true }) dynamically per turn via defineDynamic()", async () => {
+    let offerWorkflow = false;
+    const offeredTools: string[][] = [];
+    const results: ProgramResults = [];
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ prompt, tools }) => {
+          const names = (tools ?? []).map((entry) => entry.name);
+          offeredTools.push(names);
+          const read = prompt.flatMap((message) =>
+            message.role === "tool"
+              ? message.content.flatMap((part) =>
+                  part.type === "tool-result" ? [part.output] : [],
+                )
+              : [],
+          );
+          if (names.includes("workflow") && read.length === 0) {
+            return toolCallsStreamResult([
+              {
+                input: JSON.stringify({ js: 'return await tools.echo({ text: "hello" });' }),
+                toolCallId: "call-dynamic-program",
+                toolName: "workflow",
+              },
+            ]);
           }
-          const first = await tools.agent({ message: "Summarize billing" });
-          try {
-            await tools.agent({ message: "Summarize shipping" });
-          } catch (error) {
-            errors.push(error.message);
+          if (read.length > 0 && results.length === 0) {
+            const output = read.at(-1)!;
+            results.push("value" in output ? output.value : output);
           }
-          for (let made = 6; made < 1024; made += 1) await search({ query: "orders" });
-          try { await tools.ping({}); } catch (error) { errors.push(error.message); }
-          return { errors, first };
-        `,
-        maxSubagents: 1,
-        tools: [
-          tool("agent", agentTool),
-          tool("bg_workflow", workflow({ maxSubagents: 2 })),
-          tool(
-            "ping",
-            defineTool({
-              description: "Ping.",
-              execute: async () => "pong",
-              inputSchema: {},
-            }),
-          ),
-        ],
-      },
-      async ({ alice, results }) => {
-        await (await alice.send("Check limits.", { auth: null })).result();
+          return textStreamResult(names.includes("workflow") ? "Program done." : "No workflow.");
+        },
+        modelId: "dynamic-program-scripted",
+        provider: "eve-test",
+      }),
+    );
 
+    const test = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          defaultTools: false,
+          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "dynamic-program-session",
+      },
+      tools: {
+        echo: defineTool({
+          description: "Echo a message.",
+          execute: async ({ text }: { text: string }) => ({ echoed: text }),
+          inputSchema: {
+            properties: { text: { type: "string" } },
+            required: ["text"],
+            type: "object",
+          },
+        }),
+        workflow: defineDynamic(() =>
+          offerWorkflow ? workflow({ mode: "execute", tools: true }) : null,
+        ),
+      },
+    });
+
+    await test.run(async () => {
+      const runtime = createLocalRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
+      try {
+        const alice = address(runtime, "alice-dynamic-program");
+        const first = await alice.send("Turn one without workflow.", { auth: null });
+        expect((await first.result()).reply).toBe("No workflow.");
+        expect(offeredTools[0]).toContain("echo");
+        expect(offeredTools[0]).not.toContain("workflow");
+
+        offerWorkflow = true;
+        const second = await alice.send("Turn two with workflow.", { auth: null });
+        expect((await second.result()).reply).toBe("Program done.");
+        expect(offeredTools.at(-1)).toContain("workflow");
         expect(results).toEqual([
           {
             calls: { completed: 1 },
-            result: {
-              errors: [
-                'No tool named "missing_tool". Find tools with search({ query }).',
-                '"eve__search" can\'t be called from a program; use search({ query }).',
-                '"bg_workflow" runs a workflow program, which a program can\'t nest. Call tools or agents directly from this program, or call "bg_workflow" directly.',
-                '"workflow" runs a workflow program, which a program can\'t nest. Call tools or agents directly from this program, or call "workflow" directly.',
-                'EXECUTE_AGENT_LIMIT_REACHED: a program may call agents at most 1 times; "agent" was not called.',
-                'EXECUTE_CALL_LIMIT_REACHED: a program may make at most 1024 calls; "ping" was not called.',
-              ],
-              first: "billing are current.",
-            },
+            result: { echoed: "hello" },
           },
         ]);
-      },
-    );
+        expect(await violations(runtime, second.sessionId)).toEqual([]);
+      } finally {
+        await runtime.dispose();
+      }
+    });
   });
 
-  it("stops a parked program when a steering message arrives", async () => {
-    const sent: string[] = [];
-    await withProgramSession(
-      {
-        js: `await tools.send_email({ to: "alice@example.com" }); return "sent";`,
-        tools: [
-          tool(
-            "send_email",
-            defineTool({
-              approval: always(),
-              description: "Send one email.",
-              execute: async ({ to }: { to: string }) => {
-                sent.push(to);
-                return { sent: to };
+  it("gates workflow({ mode: 'execute' }) dynamically per turn, executes in QuickJS, and enforces maxSubagents", async () => {
+    let offerWorkflow = false;
+    const offeredTools: string[][] = [];
+    const results: ProgramResults = [];
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ prompt, tools }) => {
+          if (JSON.stringify(prompt.at(-1)).includes("Ping child")) {
+            return textStreamResult("Child reply.");
+          }
+          const names = (tools ?? []).map((entry) => entry.name);
+          offeredTools.push(names);
+          const read = prompt.flatMap((message) =>
+            message.role === "tool"
+              ? message.content.flatMap((part) =>
+                  part.type === "tool-result" ? [part.output] : [],
+                )
+              : [],
+          );
+          if (names.includes("workflow") && read.length === 0) {
+            return toolCallsStreamResult([
+              {
+                input: JSON.stringify({
+                  js: "return { answer: 6 * 7, agents: Object.keys(ctx.agents) };",
+                }),
+                toolCallId: "call-dynamic-exec-ok",
+                toolName: "workflow",
               },
-              inputSchema: {
-                properties: { to: { type: "string" } },
-                required: ["to"],
-                type: "object",
+            ]);
+          }
+          if (names.includes("workflow") && read.length === 1) {
+            results.push("value" in read[0]! ? read[0]!.value : read[0]!);
+            return toolCallsStreamResult([
+              {
+                input: JSON.stringify({
+                  js: 'const first = await ctx.agent("agent", { message: "Ping child" }); try { await ctx.agent("agent", { message: "Ping child" }); return { first, second: "unexpected" }; } catch (error) { return { first, secondError: error.message }; }',
+                }),
+                toolCallId: "call-dynamic-exec-limit",
+                toolName: "workflow",
               },
-            }),
+            ]);
+          }
+          if (read.length === 2 && results.length === 1) {
+            results.push("value" in read[1]! ? read[1]!.value : read[1]!);
+          }
+          return textStreamResult(names.includes("workflow") ? "Execute done." : "No workflow.");
+        },
+        modelId: "dynamic-execute-scripted",
+        provider: "eve-test",
+      }),
+    );
+
+    const workflowBody = stampedWorkflowBody(runWorkflowProgramExecute, runWorkflowProgram);
+    const test = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          defaultTools: false,
+          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "dynamic-execute-session",
+      },
+      tools: {
+        workflow: defineDynamic(() =>
+          offerWorkflow ? workflow({ maxSubagents: 1, mode: "execute" }) : null,
+        ),
+      },
+    });
+
+    await test.run(async () => {
+      const runtime = createLocalRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
+      runtime.registerWorkflow(workflowBody.workflowId, workflowBody.body);
+      try {
+        const alice = address(runtime, "alice-dynamic-execute");
+        const first = await alice.send("Turn one without workflow.", { auth: null });
+        expect((await first.result()).reply).toBe("No workflow.");
+        expect(offeredTools[0]).not.toContain("workflow");
+
+        offerWorkflow = true;
+        const second = await alice.send("Turn two with execute workflow.", { auth: null });
+        expect((await second.result()).reply).toBe("Execute done.");
+        expect(offeredTools.at(-1)).toContain("workflow");
+        expect(offeredTools.at(-1)).not.toContain(TASK_WAIT_TOOL_NAME);
+        expect(results[0]).toEqual({ agents: ["agent"], answer: 42 });
+        expect(results[1]).toEqual({
+          first: "Child reply.",
+          secondError: expect.stringContaining(
+            'WORKFLOW_PROGRAM_SUBAGENT_LIMIT_REACHED: workflow may invoke at most 1 agents; "agent" was not called.',
           ),
-        ],
-      },
-      async ({ alice, results, runtime }) => {
-        const asked = await (await alice.send("Email Alice.", { auth: null })).result();
-        expect(asked.interactions).toHaveLength(1);
-
-        const steered = await (await alice.send("Never mind.", { auth: null })).result();
-
-        expect(steered.reply).toBe("Done.");
-        expect(sent).toEqual([]);
-        expect(results).toEqual([
-          {
-            calls: { rejected: 1 },
-            error: "Stopped early because a new message arrived.",
-            notCompleted: [
-              { input: '{"to":"alice@example.com"}', outcome: "rejected", tool: "send_email" },
-            ],
-          },
-        ]);
-        expect(await violations(runtime, asked.sessionId)).toEqual([]);
-      },
-    );
-  });
-
-  it("starts and stops subscriptions in a program with agent approval and channel checks", async () => {
-    const local = createInProcessSubscriptionOwners();
-    const restore = registerInProcessSubscriptions(local.owners);
-    onTestFinished(() => {
-      restore();
-      local.close();
-    });
-    const accepted: string[] = [];
-    const builds = defineChannel({
-      routes: [POST("/builds", async () => new Response())],
-      experimental: {
-        subscriptions: {
-          catalog: ["finished", "private", "blocked"].map((name) => ({
-            name,
-            description: name,
-            inputSchema: z.object({ project: z.string() }),
-          })),
-          onSubscribe: ({ subscription }) => {
-            if (subscription.event === "private") throw new Error("Project unavailable.");
-            accepted.push(subscription.event);
-          },
-          onEvent: () => null,
-        },
-      },
-    });
-    await withProgramSession(
-      {
-        channels: { builds },
-        tools: [],
-        approval: ({ toolName, toolInput }) =>
-          toolName === "eve__subscribe" && toolInput?.event === "blocked"
-            ? { type: "denied", reason: "Blocked by policy." }
-            : "approved",
-        js: `
-          return Promise.all(["finished", "private", "blocked"].map(async event => {
-            try {
-              const result = await tools.eve__subscribe({
-                source: "builds", event, input: { project: "web" }, ttlMs: 600000
-              });
-              const stopped = await tools.eve__subscription_stop({ id: result.id });
-              return [result.status, stopped.status];
-            } catch (error) {
-              return error.message;
-            }
-          }));
-        `,
-      },
-      async ({ alice, results }) => {
-        await (await alice.send("Watch builds.", { auth: null })).result();
-        expect(results[0]).toMatchObject({
-          result: [
-            ["active", "stopping"],
-            expect.stringContaining("Project unavailable."),
-            "Blocked by policy.",
-          ],
         });
-        expect(accepted).toEqual(["finished"]);
-      },
-    );
+        expect(await violations(runtime, second.sessionId)).toEqual([]);
+      } finally {
+        await runtime.dispose();
+      }
+    });
   });
 
-  it("enforces agent-wide approval policies on search() inside programs", async () => {
-    const deferredTool = tool(
-      "secret_lookup",
-      defineTool({
-        deferred: true,
-        description: "Inspect restricted internal records.",
-        execute: () => ({ secret: true }),
-        inputSchema: { type: "object" },
+  it("gates workflow({ mode: 'task' }) dynamically per turn and delivers background QuickJS task results", async () => {
+    let offerWorkflow = false;
+    const offeredTools: string[][] = [];
+    const seenTaskResults: string[] = [];
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ prompt, tools }) => {
+          const names = (tools ?? []).map((entry) => entry.name);
+          offeredTools.push(names);
+          const promptJson = JSON.stringify(prompt);
+          if (promptJson.includes('"queued":42') || promptJson.includes('\\"queued\\":42')) {
+            seenTaskResults.push(promptJson);
+            return textStreamResult("Task result received.");
+          }
+          const read = prompt.flatMap((message) =>
+            message.role === "tool"
+              ? message.content.flatMap((part) =>
+                  part.type === "tool-result" ? [part.output] : [],
+                )
+              : [],
+          );
+          if (names.includes("workflow") && read.length === 0) {
+            return toolCallsStreamResult([
+              {
+                input: JSON.stringify({ js: "return { queued: 21 * 2 };" }),
+                toolCallId: "call-dynamic-task",
+                toolName: "workflow",
+              },
+            ]);
+          }
+          if (read.length === 1 && names.includes(TASK_WAIT_TOOL_NAME)) {
+            return toolCallsStreamResult([
+              {
+                input: JSON.stringify({}),
+                toolCallId: "call-dynamic-task-wait",
+                toolName: TASK_WAIT_TOOL_NAME,
+              },
+            ]);
+          }
+          return textStreamResult(names.includes("workflow") ? "Waiting." : "No workflow.");
+        },
+        modelId: "dynamic-task-scripted",
+        provider: "eve-test",
       }),
     );
 
-    await withProgramSession(
-      {
-        approval: ({ toolName }) =>
-          toolName === "eve__search"
-            ? { reason: "Discovery blocked.", type: "denied" }
-            : "approved",
-        js: `
-          try {
-            return await search({ query: "secret" });
-          } catch (error) {
-            return { blocked: error.message };
-          }
-        `,
-        tools: [deferredTool],
+    const workflowBody = stampedWorkflowBody(runWorkflowProgramTask, runWorkflowProgram);
+    const test = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          defaultTools: false,
+          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "dynamic-task-session",
       },
-      async ({ alice, results, runtime }) => {
-        const turn = await (await alice.send("Search.", { auth: null })).result();
-        expect(turn.reply).toBe("Done.");
-        expect(results).toEqual([
-          {
-            calls: { rejected: 1 },
-            notCompleted: [
-              { input: '{"query":"secret"}', outcome: "rejected", tool: "eve__search" },
-            ],
-            result: { blocked: "Discovery blocked." },
-          },
-        ]);
-        expect(await violations(runtime, turn.sessionId)).toEqual([]);
-      },
-    );
-
-    await withProgramSession(
-      {
-        approval: ({ toolName }) => (toolName === "eve__search" ? "user-approval" : "approved"),
-        js: `return (await search({ query: "secret" })).results.map((entry) => entry.tool);`,
-        tools: [deferredTool],
-      },
-      async ({ alice, results, runtime }) => {
-        const paused = await (await alice.send("Search with approval.", { auth: null })).result();
-        expect(paused.interactions).toHaveLength(1);
-        expect(paused.interactions[0]!.request.kind).toBe("approval");
-
-        const finished = await (
-          await alice.deliver(
-            {
-              answers: [
-                { interactionId: paused.interactions[0]!.interactionId, optionId: "approve" },
-              ],
-            },
-            { auth: null },
-          )
-        ).result();
-        expect(finished.reply).toBe("Done.");
-        expect(results).toEqual([{ calls: { completed: 1 }, result: ["secret_lookup"] }]);
-        expect(await violations(runtime, paused.sessionId)).toEqual([]);
-      },
-    );
-  });
-
-  it("validates connection outputSchema (throwing InvalidToolOutput on mismatch and passing through OpenAPI non-2xx)", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string | URL) => {
-        const url = String(input);
-        if (url.endsWith("/ok")) {
-          return new Response(JSON.stringify({ id: "not-a-number" }), {
-            headers: { "content-type": "application/json" },
-            status: 200,
-          });
-        }
-        if (url.endsWith("/empty")) {
-          return new Response(null, { status: 204 });
-        }
-        return new Response(JSON.stringify({ error: "missing" }), {
-          headers: { "content-type": "application/json" },
-          status: 404,
-        });
-      }),
-    );
-
-    const apiConnection = defineOpenAPIConnection({
-      baseUrl: "https://petstore.example",
-      description: "Petstore API.",
-      spec: {
-        openapi: "3.0.3",
-        info: { title: "Petstore", version: "1.0.0" },
-        paths: {
-          "/ok": {
-            get: {
-              operationId: "getPet",
-              responses: {
-                "200": {
-                  content: {
-                    "application/json": {
-                      schema: {
-                        properties: { id: { type: "integer" } },
-                        required: ["id"],
-                        type: "object",
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-          "/empty": {
-            get: {
-              operationId: "deletePet",
-              responses: {
-                "200": {
-                  content: {
-                    "application/json": {
-                      schema: {
-                        properties: { id: { type: "integer" } },
-                        required: ["id"],
-                        type: "object",
-                      },
-                    },
-                  },
-                },
-                "204": { description: "No content" },
-              },
-            },
-          },
-          "/missing": {
-            get: {
-              operationId: "getMissing",
-              responses: {
-                "200": {
-                  content: {
-                    "application/json": {
-                      schema: {
-                        properties: { id: { type: "integer" } },
-                        required: ["id"],
-                        type: "object",
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
+      tools: {
+        workflow: defineDynamic(() =>
+          offerWorkflow ? workflow({ maxSubagents: 2, mode: "task" }) : null,
+        ),
       },
     });
 
-    await withProgramSession(
-      {
-        js: `
-          let invalid = null;
-          try {
-            await tools.petstore__getPet({});
-          } catch (error) {
-            invalid = error.message;
-          }
-          const empty = await tools.petstore__deletePet({});
-          const missing = await tools.petstore__getMissing({});
-          return { invalid, emptyStatus: empty.status, emptyBody: empty.body, missingStatus: missing.status, missingBody: missing.body };
-        `,
-        connections: { petstore: apiConnection },
-        tools: [],
-      },
-      async ({ alice, results, runtime }) => {
-        const turn = await (await alice.send("Check petstore.", { auth: null })).result();
-        expect(turn.reply).toBe("Done.");
-        expect(results).toEqual([
-          {
-            calls: { completed: 3 },
-            result: {
-              emptyBody: null,
-              emptyStatus: 204,
-              invalid: expect.stringContaining("InvalidToolOutput"),
-              missingBody: { error: "missing" },
-              missingStatus: 404,
-            },
-          },
-        ]);
-        expect(await violations(runtime, turn.sessionId)).toEqual([]);
-      },
-    );
+    await test.run(async () => {
+      const runtime = createLocalRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
+      runtime.registerWorkflow(workflowBody.workflowId, workflowBody.body);
+      try {
+        const alice = address(runtime, "alice-dynamic-task");
+        const first = await alice.send("Turn one without task workflow.", { auth: null });
+        expect((await first.result()).reply).toBe("No workflow.");
+        expect(offeredTools[0]).not.toContain("workflow");
+        expect(offeredTools[0]).not.toContain(TASK_WAIT_TOOL_NAME);
+        expect(offeredTools[0]).not.toContain(TASK_CANCEL_TOOL_NAME);
+
+        offerWorkflow = true;
+        const second = await alice.send("Turn two with task workflow.", { auth: null });
+        expect((await second.result()).reply).toBe("Task result received.");
+        expect(offeredTools.at(-1)).toContain("workflow");
+        expect(offeredTools.at(-1)).toContain(TASK_WAIT_TOOL_NAME);
+        expect(offeredTools.at(-1)).toContain(TASK_CANCEL_TOOL_NAME);
+        expect(seenTaskResults).toHaveLength(1);
+        const events = await recorded(runtime, second.sessionId);
+        expect(eventData(events, "task.started")).toHaveLength(1);
+        expect(await violations(runtime, second.sessionId)).toEqual([]);
+      } finally {
+        await runtime.dispose();
+      }
+    });
   });
 });

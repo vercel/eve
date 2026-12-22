@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 
-import { workflowEntryReference } from "#hosts/workflow/references.js";
+import { workflowEntryReference } from "#execution/workflow-entry-reference.js";
 import {
   resolvePackageRoot,
   resolvePackageSourceDirectoryPath,

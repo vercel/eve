@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createInProcessToolStubs } from "#hosts/local/tool-stubs.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
+import { readInProcessStubFailure } from "#tool-stubs/in-process-state.js";
 import { parseToolStubs } from "#tool-stubs/rules.js";
 import { StubPlayback } from "#tool-stubs/playback.js";
 
@@ -53,6 +55,208 @@ describe("supported tool stub constraints", () => {
     expect(value).toEqual({ untouched: true });
     expect(schema).toEqual({ properties: { status: { default: "open" } } });
   });
+
+  it("skips default materialization during matching even for array-item defaults", () => {
+    const schema: JsonObject = {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          payload: { default: { blob: "x".repeat(1024) } },
+        },
+      },
+    };
+    const playback = new StubPlayback(
+      parseToolStubs([
+        { id: "rule", tool: "lookup", match: { value: schema }, outcome: { response: "matched" } },
+      ]),
+    );
+    const cloneSpy = vi.spyOn(globalThis, "structuredClone");
+    try {
+      const value = Array.from({ length: 100 }, () => ({}));
+      const result = playback.call({ callId: "call", tool: "lookup", input: { value } });
+      expect(result.kind).toBe("stub");
+      expect(cloneSpy).not.toHaveBeenCalled();
+    } finally {
+      cloneSpy.mockRestore();
+    }
+  });
+
+  it("fails closed with an error instead of falling through to real execution on validation exhaustion", () => {
+    const arraySchema: JsonObject = { type: "array", items: { type: "integer" } };
+    const playback = new StubPlayback(
+      parseToolStubs([
+        {
+          id: "large-array",
+          tool: "lookup",
+          match: { value: arraySchema },
+          outcome: { response: "matched" },
+        },
+      ]),
+    );
+    const withinBudget = Array.from({ length: 99_999 }, () => 1);
+    expect(
+      playback.call({ callId: "ok", tool: "lookup", input: { value: withinBudget } }).kind,
+    ).toBe("stub");
+
+    const overBudget = Array.from({ length: 100_000 }, () => 1);
+    const exceeded = playback.call({
+      callId: "over",
+      tool: "lookup",
+      input: { value: overBudget },
+    });
+    expect(exceeded.kind).toBe("error");
+    if (exceeded.kind === "error") {
+      expect(exceeded.error).toContain("large-array");
+      expect(exceeded.error).toContain("complexity budget");
+    }
+    expect(playback.call({ callId: "over", tool: "lookup", input: { value: overBudget } })).toEqual(
+      exceeded,
+    );
+
+    const negatedPlayback = new StubPlayback(
+      parseToolStubs([
+        {
+          id: "negated",
+          tool: "lookup",
+          match: { value: { not: arraySchema } },
+          outcome: { response: "matched" },
+        },
+      ]),
+    );
+    expect(
+      negatedPlayback.call({ callId: "neg-over", tool: "lookup", input: { value: overBudget } })
+        .kind,
+    ).toBe("error");
+
+    const scopedPlayback = new StubPlayback(
+      parseToolStubs([
+        {
+          id: "scoped",
+          tool: "lookup",
+          match: { value: arraySchema, mode: { const: "batch" } },
+          outcome: { response: "matched" },
+        },
+        {
+          id: "fallback",
+          tool: "lookup",
+          match: {},
+          outcome: { response: "fallback" },
+        },
+      ]),
+    );
+    expect(
+      scopedPlayback.call({
+        callId: "other-mode",
+        tool: "lookup",
+        input: { value: overBudget, mode: "single" },
+      }),
+    ).toMatchObject({ kind: "stub", ruleId: "fallback" });
+    expect(
+      scopedPlayback.call({
+        callId: "missing-mode",
+        tool: "lookup",
+        input: { value: overBudget },
+      }),
+    ).toMatchObject({ kind: "stub", ruleId: "fallback" });
+    expect(
+      scopedPlayback.call({
+        callId: "matching-mode",
+        tool: "lookup",
+        input: { value: overBudget, mode: "batch" },
+      }).kind,
+    ).toBe("error");
+  });
+
+  it("fails closed with an error instead of falling through to real execution on unsupported or over-limit patterns", () => {
+    for (const [id, pattern, value, expectedError] of [
+      ["backref", "^(\\w+)-\\1$", "abc-abc", "unsupported pattern"],
+      ["compile-capped", "^(ab){1,2048}$", "abc", "complexity budget"],
+    ] as const) {
+      const playback = new StubPlayback([
+        {
+          id,
+          tool: "lookup",
+          match: { value: { type: "string", pattern } },
+          outcome: { response: "matched" },
+        },
+      ]);
+      const result = playback.call({ callId: id, tool: "lookup", input: { value } });
+      expect(result.kind).toBe("error");
+      if (result.kind === "error") {
+        expect(result.error).toContain(id);
+        expect(result.error).toContain(expectedError);
+      }
+    }
+
+    const negated = new StubPlayback([
+      {
+        id: "neg-capped",
+        tool: "lookup",
+        match: { value: { not: { type: "string", pattern: "^(ab){1,2048}$" } } },
+        outcome: { response: "matched" },
+      },
+    ]);
+    expect(negated.call({ callId: "neg", tool: "lookup", input: { value: "abc" } }).kind).toBe(
+      "error",
+    );
+
+    const scoped = new StubPlayback([
+      {
+        id: "scoped-backref",
+        tool: "lookup",
+        match: { value: { type: "string", pattern: "^(\\w+)-\\1$" }, mode: { const: "batch" } },
+        outcome: { response: "matched" },
+      },
+      {
+        id: "fallback",
+        tool: "lookup",
+        match: {},
+        outcome: { response: "fallback" },
+      },
+    ]);
+    expect(
+      scoped.call({
+        callId: "other-mode",
+        tool: "lookup",
+        input: { value: "abc-abc", mode: "single" },
+      }),
+    ).toMatchObject({ kind: "stub", ruleId: "fallback" });
+    expect(
+      scoped.call({
+        callId: "matching-mode",
+        tool: "lookup",
+        input: { value: "abc-abc", mode: "batch" },
+      }).kind,
+    ).toBe("error");
+  });
+
+  it("persists matcher exhaustion errors as session failures in the in-process stub host", async () => {
+    const toolStubs = createInProcessToolStubs();
+    const scope = {
+      rules: parseToolStubs([
+        {
+          id: "large-array",
+          tool: "lookup",
+          match: { value: { type: "array", items: { type: "integer" } } },
+          outcome: { response: "matched" },
+        },
+      ]),
+      token: "tok-limit-test",
+    };
+    const sessionId = "session-limit-test";
+    const overBudget = Array.from({ length: 100_000 }, () => 1);
+    await toolStubs.serve(scope, sessionId, async () => {
+      const result = await toolStubs.call(scope, {
+        callId: "over",
+        tool: "lookup",
+        input: { value: overBudget },
+      });
+      expect(result.kind).toBe("error");
+    });
+    expect(readInProcessStubFailure(sessionId)).toContain("large-array");
+    expect(readInProcessStubFailure(sessionId)).toContain("complexity budget");
+  });
 });
 
 const invalid: JsonObject[] = [
@@ -82,6 +286,10 @@ const invalid: JsonObject[] = [
   { maxLength: 0.5 },
   { pattern: 1 },
   { pattern: "[" },
+  { pattern: "^(\\w+)-\\1$" },
+  { pattern: "^(ab){1,2048}$" },
+  { pattern: "^.{0,100000}$" },
+  { propertyNames: { pattern: "^(\\w+)-\\1$" } },
   { minItems: -1 },
   { maxItems: 0.5 },
   { uniqueItems: true },

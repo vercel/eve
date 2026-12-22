@@ -1,4 +1,4 @@
-import { InvalidArgumentError, type Command } from "#compiled/commander/index.js";
+import { InvalidArgumentError, type Command } from "commander";
 import type { CliApplicationContext } from "#cli/application-command.js";
 import { agentCommand } from "#cli/agent-command.js";
 import type { ConnectCredentialsMode, ConnectPrincipalType } from "#setup/connection-connector.js";

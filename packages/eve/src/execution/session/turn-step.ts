@@ -6,7 +6,9 @@ import {
   signInsAnswered,
   signInsEnded,
 } from "#execution/hitl/sign-in-callbacks.js";
-import "#runtime/register-eve-host.js";
+import { mergeCoreHost } from "#context/core-host.js";
+import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
+import { createEveCoreHost } from "#runtime/register-eve-host.js";
 import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
 import { channelOf } from "#definitions/frame.js";
@@ -15,6 +17,7 @@ import type { Commit, HandleEventFn } from "#harness/types.js";
 import { deriveSessionTitle } from "#execution/eve-workflow-attributes.js";
 import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
+import { withLiveChannelState } from "#channel/live-channel-state.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
 import { startSessionPrewarmers } from "#execution/session/step-scope/prewarm.js";
 import { readSessionSchedule, turnCapabilities } from "#context/session-schedule.js";
@@ -95,6 +98,7 @@ import { resolvePostDeliverPrincipal, resolvePreDeliverPrincipal } from "#kernel
 import { openRequests } from "#protocol/session-projection/reader.js";
 import type {
   DurableStepResult,
+  SuspendedStatusKeepalive,
   TurnStepInput,
   TurnStepResult,
 } from "#execution/session/turn-step-types.js";
@@ -138,6 +142,7 @@ import {
 } from "#execution/durable-session-store.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import { clearSession, createKernel } from "#execution/core/kernel-host.js";
+import { defaultHitlHandlers } from "#execution/hitl/intake.js";
 import { compactHistory } from "#execution/compaction/control.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
@@ -467,7 +472,7 @@ async function runSessionStepBody(
           continue;
         }
         const result = adapter.deliver
-          ? await adapter.deliver(deliveredPayload, adapterCtx)
+          ? await contextStorage.run(ctx, () => adapter.deliver!(deliveredPayload, adapterCtx))
           : defaultDeliverResult(deliveredPayload);
         if (result === undefined || result === null) {
           delivered.push({ input: undefined, payload });
@@ -504,6 +509,14 @@ async function runSessionStepBody(
     if (answers !== undefined) resolved = answers;
     const ignoredActiveDelivery =
       delivery !== undefined && resolved === undefined && !startedBetweenTurns;
+    const openQuestionIds = new Set(
+      openRequests(storedProjection(durableSession.state).view)
+        .filter((row) => row.request.kind === "question")
+        .map((row) => row.interactionId),
+    );
+    const hasQuestionAnswers =
+      answers !== undefined &&
+      (answers.answers ?? []).some((answer) => openQuestionIds.has(answer.interactionId));
     const postPrincipal = resolvePostDeliverPrincipal({
       currentAuth: ctx.get(AuthKey),
       deferCallerSteeredClear: prePrincipal.deferCallerSteeredClear,
@@ -511,6 +524,7 @@ async function runSessionStepBody(
       deliverySteeredBy: delivery?.steeredBy,
       hadInitiator,
       hasAnswers: answers !== undefined,
+      hasQuestionAnswers,
       hasDelivery: delivery !== undefined,
       ignoredActiveDelivery,
       preserveAuthAttributes: delivery?.preserveAuthAttributes,
@@ -759,6 +773,10 @@ async function runSessionStepBody(
         eveVersion: resolveInstalledPackageInfo().version,
         handleEvent,
         harness,
+        hitl: defaultHitlHandlers,
+        hostPorts: mergeCoreHost(createEveCoreHost(), {
+          host: { backgroundTasks: defaultBackgroundTasksPort },
+        }),
         instrumentation: instrumentation?.prepareExecution(),
         resolveModel,
         runtimeIdentity,
@@ -805,7 +823,12 @@ async function runSessionStepBody(
                 ctx.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
               }
               ctx.setVirtualContext(ToolChannelKey, {
-                channel: channelOf(ctx),
+                get channel() {
+                  return withLiveChannelState(channelOf(ctx), {
+                    getState: () => adapterCtx.state,
+                    persist: publisher.dispatcher.saveChannelState,
+                  });
+                },
                 to: createToolChannelTo({
                   createRuntime: host.createRuntime,
                   delegated: hasDelegatedSessionContext(input.serializedContext),
@@ -888,13 +911,39 @@ async function runSessionStepBody(
     const nextSerializedContext = serializeContext(ctx);
     stepResult = { ...stepResult, session: aliased };
 
-    const durableResult = resolveSessionStepResult(stepResult, nextSerializedContext);
+    const resolvedResult = resolveSessionStepResult(stepResult, nextSerializedContext);
+    const statusKeepalive = suspendedStatusKeepaliveFor(ctx, resolvedResult);
+    const durableResult =
+      resolvedResult.action === "paused" && statusKeepalive !== undefined
+        ? { ...resolvedResult, statusKeepalive }
+        : resolvedResult;
     if (durableResult.action === "done") await publisher.writer.close();
     return compacted ? { ...durableResult, compacted: true } : durableResult;
   } finally {
     void ensureInstrumentationFlush(pendingFlush);
     await publisher.release();
   }
+}
+
+function suspendedStatusKeepaliveFor(
+  ctx: ContextContainer,
+  result: DurableStepResult,
+): SuspendedStatusKeepalive | undefined {
+  if (result.action !== "paused" || (result.on !== "tasks" && result.on !== "calls")) {
+    return undefined;
+  }
+  const adapter = ctx.get(ChannelKey);
+  const keepalive = adapter?.statusKeepalive;
+  if (keepalive === undefined) return undefined;
+  if (keepalive.shouldRefresh !== undefined && !keepalive.shouldRefresh(adapter?.state ?? {})) {
+    return undefined;
+  }
+  const firstRefreshMs = keepalive.firstRefreshMs?.(adapter?.state ?? {});
+  return {
+    ...(firstRefreshMs !== undefined && { firstRefreshMs }),
+    intervalMs: keepalive.intervalMs,
+    maxRefreshes: keepalive.maxRefreshes,
+  };
 }
 
 function signInCompletionsOf(matches: readonly MatchedAuthorizationCallback[]): SignInCompletions {

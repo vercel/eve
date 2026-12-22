@@ -1,21 +1,17 @@
 import type { ChannelAdapter } from "#channel/adapter.js";
-import { getAdapterKind, seedChannelState } from "#channel/adapter.js";
+import { getAdapterKind } from "#channel/adapter.js";
 import { HTTP_ADAPTER } from "#channel/http.js";
 import { SCHEDULE_ADAPTER } from "#channel/schedule.js";
-import { SUBAGENT_ADAPTER } from "#hosts/workflow/subagents/adapter.js";
+import { subagentAdapter } from "#hosts/runtime/workflow-host.js";
 import type { RuntimeRegistryEntryLocation } from "#internal/runtime-registry.js";
 import { RuntimeRegistryError } from "#internal/runtime-registry.js";
+import {
+  deserializeRuntimeAdapter,
+  type RuntimeAdapterRegistry,
+} from "#runtime/channels/deserialize-adapter.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 
-export interface RuntimeAdapterRegistry {
-  readonly adaptersByKind: ReadonlyMap<string, ChannelAdapter>;
-}
-
-const FRAMEWORK_ADAPTERS: readonly ChannelAdapter[] = [
-  HTTP_ADAPTER,
-  SUBAGENT_ADAPTER,
-  SCHEDULE_ADAPTER,
-];
+export { deserializeRuntimeAdapter, type RuntimeAdapterRegistry };
 
 const ADAPTER_NON_EVENT_FIELDS: ReadonlySet<string> = new Set([
   "kind",
@@ -33,8 +29,13 @@ export function createRuntimeAdapterRegistry(input: {
 }): RuntimeAdapterRegistry {
   const adaptersByKind = new Map<string, ChannelAdapter>();
   const frameworkKinds = new Set<string>();
+  const frameworkAdapters: readonly ChannelAdapter[] = [
+    HTTP_ADAPTER,
+    subagentAdapter,
+    SCHEDULE_ADAPTER,
+  ];
 
-  for (const adapter of FRAMEWORK_ADAPTERS) {
+  for (const adapter of frameworkAdapters) {
     const kind = requireAdapterKind(adapter);
     frameworkKinds.add(kind);
     adaptersByKind.set(kind, adapter);
@@ -71,26 +72,6 @@ export function createRuntimeAdapterRegistry(input: {
   }
 
   return { adaptersByKind };
-}
-
-export function deserializeRuntimeAdapter(
-  registry: RuntimeAdapterRegistry,
-  data: unknown,
-): ChannelAdapter {
-  const serialized = data as {
-    kind: string;
-    state: Record<string, unknown>;
-  };
-
-  const adapterConfig = registry.adaptersByKind.get(serialized.kind);
-
-  if (adapterConfig === undefined) {
-    throw new Error(
-      `Unknown adapter kind: "${serialized.kind}". Declare the adapter on the route that starts this session so the runtime can rehydrate it.`,
-    );
-  }
-
-  return { ...adapterConfig, state: seedChannelState(adapterConfig.state, serialized.state) };
 }
 
 function requireAdapterKind(

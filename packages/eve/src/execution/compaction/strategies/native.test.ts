@@ -1,44 +1,60 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
-import { type CompactionContext, withCompactionInternals } from "#shared/compaction-strategy.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
+import type {
+  Harness,
+  HarnessCompactContext,
+  HarnessNativeCompaction,
+} from "#shared/harness-definition.js";
 
 import { nativeCompaction } from "./native.js";
 
-const history: StoredHistoryMessage[] = [
+const history: EveModelMessage[] = [
   { content: "First.", kind: "user", role: "user" },
   { content: [{ text: "Answer.", type: "text" }], role: "assistant" },
 ];
 
-function context(nativeCompact?: ReturnType<typeof vi.fn>) {
-  const base: CompactionContext = {
+const run = (harness: Harness, ctx: HarnessCompactContext) =>
+  harness.layers[0]!.compact!(ctx, async () => undefined);
+
+function context(nativeCompact?: HarnessNativeCompaction["compact"]): HarnessCompactContext {
+  return {
     abortSignal: new AbortController().signal,
     call: vi.fn(),
-    estimate: estimateTokens,
+    channel: { kind: "unknown", metadata: {} },
+    estimate: (messages) => estimateTokens(toAiSdkMessages(messages)),
     fixedTokens: 0,
     history,
-    model: { contextWindowTokens: 100_000, modelId: "gpt-5", provider: "openai.responses" },
+    input: "",
+    instructions: [],
+    model: { contextWindowTokens: 100_000, id: "gpt-5", provider: "openai.responses" },
+    ...(nativeCompact !== undefined && {
+      native: {
+        compact: nativeCompact,
+        isEnabled: async () => true,
+        preserveNativeRecords: async (summarize) => await summarize(context(nativeCompact)),
+      },
+    }),
+    now: new Date(0),
     overflow: false,
     requested: false,
-    session: { id: "session" },
+    session: { id: "session" } as never,
     tokens: 95_000,
+    tools: {},
+    turn: null,
+    view: {} as never,
   };
-  return nativeCompact === undefined
-    ? base
-    : withCompactionInternals(base, {
-        nativeCompaction: { compact: nativeCompact } as never,
-        recompacting: false,
-      });
 }
 
 describe("nativeCompaction()", () => {
   it("runs the model's own compaction at the configured fraction", async () => {
     const compact = vi.fn(async () => history);
-    const result = await nativeCompaction({ threshold: 0.8 })(context(compact));
+    const result = await run(nativeCompaction({ threshold: 0.8 }), context(compact));
 
     expect(result).toBe(history);
-    expect(compact).toHaveBeenCalledWith(expect.anything(), 0.8);
+    expect(compact).toHaveBeenCalledWith({ threshold: 0.8 });
   });
 
   it.each([
@@ -50,8 +66,8 @@ describe("nativeCompaction()", () => {
     async (_name, flags) => {
       const ctx = { ...context(), ...flags };
 
-      await expect(nativeCompaction()(ctx)).rejects.toThrow(
-        /openai\.responses\/gpt-5 has none.*defaultCompaction\(\) or textCompaction\(\)/,
+      await expect(run(nativeCompaction(), ctx)).rejects.toThrow(
+        /openai\.responses\/gpt-5 has none.*createCompactionHarness\(\) or textCompaction\(\)/,
       );
       expect(ctx.call).not.toHaveBeenCalled();
     },

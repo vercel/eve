@@ -19,21 +19,21 @@ The transcript stays in your terminal scrollback after you exit. Before your fir
 
 ## Commands
 
-| Command     | Description                                                                                                                                                  |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `/model`    | Choose the model, speed, and reasoning. Pass a model ID to set it directly: `/model provider/model-id`.                                                      |
-| `/new`      | Start a fresh session and clear the screen. `/reset` is an alias.                                                                                            |
-| `/clear`    | Cancel the running turn and every working task, then clear the session's model-message history and keep the session.                                         |
-| `/compact`  | Compact the current session's context.                                                                                                                       |
-| `/cancel`   | Cancel the current turn and keep the context from work that already finished.                                                                                |
-| `/login`    | Connect a ChatGPT subscription, Vercel account, or provider API key.                                                                                         |
-| `/add`      | Select and install channels, MCP connections, extensions, and observability integrations. Pass an item address to install it directly: `/add channel/slack`. |
-| `/deploy`   | Deploy the agent to Vercel production. Installs the Vercel CLI, signs in, and links the directory if needed.                                                 |
-| `/traces`   | Open the local trace viewer. Pass a trace ID prefix to open a specific trace.                                                                                |
-| `/loglevel` | Choose which server and agent logs appear in the transcript.                                                                                                 |
-| `/info`     | Show the resolved application, compiled artifacts, discovery diagnostics, and messaging routes.                                                              |
-| `/help`     | List available commands.                                                                                                                                     |
-| `/exit`     | Quit the UI.                                                                                                                                                 |
+| Command               | Description                                                                                                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/model`              | Choose the model, speed, and reasoning. Pass a model ID to set it directly: `/model provider/model-id`.                                                                      |
+| `/new`                | Start a fresh session and clear the screen. `/reset` is an alias.                                                                                                            |
+| `/clear`              | Cancel the running turn and every working task, then clear the session's model-message history and keep the session.                                                         |
+| `/compact`            | Compact the current session's context.                                                                                                                                       |
+| `/cancel`             | Cancel the current turn and keep the context from work that already finished.                                                                                                |
+| `/login [connection]` | Connect a ChatGPT subscription, Vercel account, or provider API key. Optional `connection`: `vercel`, `chatgpt`, `vercel-api-key`, `openai-api-key`, or `anthropic-api-key`. |
+| `/add`                | Select and install channels, MCP connections, extensions, and observability integrations. Pass an item address to install it directly: `/add channel/slack`.                 |
+| `/deploy`             | Deploy the agent to Vercel production. Installs the Vercel CLI, signs in, and links the directory if needed.                                                                 |
+| `/traces`             | Open the local trace viewer. Pass a trace ID prefix to open a specific trace.                                                                                                |
+| `/loglevel`           | Choose which server and agent logs appear in the transcript.                                                                                                                 |
+| `/info`               | Show the resolved application, compiled artifacts, discovery diagnostics, and messaging routes.                                                                              |
+| `/help`               | List available commands.                                                                                                                                                     |
+| `/exit`               | Quit the UI. `/quit` is an alias.                                                                                                                                            |
 
 `/login`, `/model`, `/add`, `/deploy`, `/info`, and `/traces` work only in local `eve dev`, not through `eve remote connect`.
 
@@ -73,7 +73,7 @@ Credential discovery runs only in local development. Deployments need `AI_GATEWA
 
 The picker highlights your compatible current settings and skips settings that can't change. `Enter` advances, `Esc` or `←` goes back a step or cancels at the model list, and `Ctrl+C` cancels from any step. Changes apply together after the final choice; cancelling changes nothing. A login or model change takes effect on the next prompt.
 
-Gateway connections default to `openai/gpt-6-luna-fast`, OpenAI and ChatGPT to `gpt-6-luna-fast`, and Anthropic to `claude-sonnet-5`. An authored compatible model stays selected. If the default is unavailable, eve offers the connection's available models. Edit dynamic or custom model expressions in `agent.ts`.
+Gateway connections default to `google/gemini-helium`, OpenAI and ChatGPT to `gpt-6-luna-fast`, and Anthropic to `claude-sonnet-5`. An authored compatible model stays selected. If the default is unavailable, eve offers the connection's available models. Edit dynamic or custom model expressions in `agent.ts`.
 
 ## Add an integration
 
@@ -113,29 +113,31 @@ The prompt stays open while the agent works, including turns started elsewhere, 
 
 Slash commands run immediately, even during a turn. Press `Esc` or `Ctrl+C`, or run `/cancel`, to cancel a running turn. A cancel sent before the turn starts applies only to that turn, never to a later one. If the cancel doesn't finish, press `Ctrl+C` again to stop waiting and start a new session; the next `Ctrl+C` exits. At an idle prompt, press `Ctrl+C` twice to exit.
 
-| Key           | Action                                                                                                     |
-| ------------- | ---------------------------------------------------------------------------------------------------------- |
-| `Enter`       | Send the current message or answer.                                                                        |
-| `Shift+Enter` | Insert a newline. Requires a terminal that reports modified keys.                                          |
-| `Esc`         | Cancel a running turn.                                                                                     |
-| `Ctrl+C`      | Cancel a running turn; press again to stop waiting and start a new session; press twice to exit when idle. |
-| `↑` / `↓`     | Move through input lines or sent-message history.                                                          |
-| `Ctrl+L`      | Cycle log display modes.                                                                                   |
-| `Ctrl+R`      | Redraw the screen.                                                                                         |
+| Key                              | Action                                                                                                          |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `Enter`                          | Send the current message or answer.                                                                             |
+| `Shift+Enter` / `Ctrl+J`         | Insert a newline. `Shift+Enter` requires a terminal that reports modified keys; `Ctrl+J` works in any terminal. |
+| `Tab`                            | Accept the highlighted command or argument completion.                                                          |
+| `Esc`                            | Dismiss completions, or cancel a running turn.                                                                  |
+| `Ctrl+C`                         | Cancel a running turn; press again to stop waiting and start a new session; press twice to exit when idle.      |
+| `Ctrl+D`                         | Delete forward, or exit when the prompt is empty.                                                               |
+| `↑` / `↓` or `Ctrl+P` / `Ctrl+N` | Move through completions, input lines, or sent-message history.                                                 |
+| `Ctrl+L`                         | Cycle log display modes.                                                                                        |
+| `Ctrl+R`                         | Redraw the screen.                                                                                              |
 
 ## Logs and traces
 
 The UI shows severity-tagged errors by default. Run `/loglevel <mode>` or press `Ctrl+L` to change the display; bare `/loglevel` reports the current mode.
 
-| Mode    | Shows                                                                                                                 |
-| ------- | --------------------------------------------------------------------------------------------------------------------- |
-| `none`  | No logs.                                                                                                              |
-| `error` | Errors (default).                                                                                                     |
-| `warn`  | Errors and warnings.                                                                                                  |
-| `debug` | All severity-tagged records.                                                                                          |
-| `all`   | Also unclassified stdout, stderr, sandbox output, and Workflow SDK lines such as `[workflow-sdk]` or `[world-local]`. |
+| Mode    | Shows                                                 |
+| ------- | ----------------------------------------------------- |
+| `none`  | No logs.                                              |
+| `error` | Errors (default).                                     |
+| `warn`  | Errors and warnings.                                  |
+| `debug` | All severity-tagged records.                          |
+| `all`   | Also unclassified stdout, stderr, and sandbox output. |
 
-These modes filter the display only; they don't change `EVE_LOG_LEVEL` or a dependency's debug logging. Every `eve dev` process writes diagnostic logs to `.eve/logs/` regardless of mode. Read them with [`eve logs`](../reference/cli#eve-logs).
+These modes filter the display only; they don't change `EVE_LOG_LEVEL` or a dependency's debug logging. Each interactive `eve dev` session writes diagnostic logs to `.eve/logs/` regardless of mode (not `--no-ui`). Read them with [`eve logs`](../reference/cli#eve-logs).
 
 Use `/traces` to inspect traces recorded during local development. See [Local traces](../observability/otel#local-traces) for trace capture and retention settings.
 
@@ -144,10 +146,10 @@ Use `/traces` to inspect traces recorded during local development. See [Local tr
 `eve dev` flags control how tool calls, reasoning, subagents, connection authorization, response statistics, context usage, and logs display:
 
 ```bash
-eve dev --show-tools full --show-reasoning collapsed --logs all
+eve dev --show-tools full --show-reasoning full --logs all
 ```
 
-`--show-subagents` accepts `collapsed` (default), `full`, or `hidden`. `full` also writes each subagent message and tool call to the transcript, and `hidden` leaves subagent tasks out of the transcript and the drawer.
+`--show-reasoning` displays reasoning blocks only when set to `full`; other modes hide them. `--show-subagents` accepts `collapsed` (default), `full`, or `hidden`. `full` also writes each subagent message and tool call to the transcript, and `hidden` leaves subagent tasks out of the transcript and the drawer.
 
 Use `--host` and `--port` to bind the local server, or `--no-ui` to run without the terminal UI. Set `EVE_TUI_RENDER_MARKDOWN=0` to show responses as plain text instead of rendered Markdown. See the [`eve dev` CLI reference](../reference/cli#eve-dev) for the complete option list, accepted values, and defaults.
 
@@ -157,9 +159,10 @@ Use `--host` and `--port` to bind the local server, or `--no-ui` to run without 
 
 ```bash
 eve remote connect --url https://your-app.vercel.app
+eve remote connect --url https://your-app.vercel.app --session <id>
 ```
 
-To send credentials or custom request headers, use a URL with HTTP Basic credentials or repeat `-H, --header`:
+Pass `--session <id>` to replay and continue an existing durable session instead of starting a new one. To send credentials or custom request headers, use a URL with HTTP Basic credentials or repeat `-H, --header`:
 
 ```bash
 eve remote connect --url https://user:pass@your-app.example.com

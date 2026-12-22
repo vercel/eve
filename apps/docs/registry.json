@@ -3085,7 +3085,7 @@
         "@types/node@26",
         "@types/react@19.3.3",
         "@types/react-dom@19.3.0",
-        "typescript@6.0.3"
+        "typescript@7.1.2"
       ],
       "files": [
         {
@@ -3319,7 +3319,7 @@
         "@types/node@26",
         "@types/react@19.3.3",
         "@types/react-dom@19.3.0",
-        "typescript@6.0.3"
+        "typescript@7.1.2"
       ],
       "files": [
         {

@@ -2,7 +2,7 @@ import type { RequestStatus } from "#protocol/session-projection/request-status.
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { failureOf } from "#client/session-utils.js";
 import { replyTextOf } from "#channel/reply.js";
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import {
   deepEquals,
   eventMatches,

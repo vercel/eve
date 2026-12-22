@@ -1,6 +1,7 @@
 import { callRequested, callSettledFrom, callStarted } from "#harness/call-facts.js";
 import type { Commit } from "#harness/types.js";
 import type { Clearance } from "#harness/clearance.js";
+import { fact } from "#harness/facts.js";
 import { commitOf } from "./commit.js";
 
 type Requested = Parameters<typeof callRequested>[0];
@@ -30,4 +31,10 @@ export function startCall(clearance: Clearance): Commit {
 
 export function settleCall(...settled: Settled): Commit {
   return commitOf([callSettledFrom(...settled)]);
+}
+
+export function interruptCalls(callIds: readonly string[], reason: string): Commit {
+  return commitOf(
+    callIds.map((callId) => fact("call.settled", { callId, outcome: "interrupted", reason })),
+  );
 }

@@ -5,9 +5,9 @@ import { base64ToBytes, bytesToBase64 } from "#shared/bytes.js";
 import type {
   EveFilePart,
   EveFileSource,
-  EveModelMessage,
   EveMessageKind,
   EveMessageOrigin,
+  EveModelMessage,
   EvePart,
   EveProviderOpaquePart,
   EveToolResultPart,
@@ -15,6 +15,7 @@ import type {
 import { isObject } from "#shared/guards.js";
 import type { HistoryMessageKind } from "#shared/history-message.js";
 import { createModelCallError } from "#shared/model-error.js";
+import { definedFields } from "#shared/objects.js";
 
 const MESSAGE_OPTIONS_MARKER = "__eveMessageProviderOptions";
 const ENCODED_URL_MARKER = "__eveUrl";
@@ -22,21 +23,24 @@ const ENCODED_BYTES_MARKER = "__eveBytes";
 const SANDBOX_SCHEME = "eve-sandbox:";
 const BLOB_SCHEME = "eve-blob:";
 const MAX_JSON_DEPTH = 64;
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const ALLOWED_URL_PROTOCOLS = new Set(["http:", "https:", "data:"]);
-const ALLOWED_BLOB_PROTOCOLS = new Set([SANDBOX_SCHEME, BLOB_SCHEME]);
-const ALLOWED_ENCODED_URL_PROTOCOLS = new Set(["http:", "https:", "data:", SANDBOX_SCHEME]);
-const LEGACY_ONLY_PART_TYPES = new Set([
-  "image",
-  "custom",
-  "reasoning-file",
-  "tool-approval-request",
-  "tool-approval-response",
+const FORBIDDEN_KEYS = /*#__PURE__*/ new Set(["__proto__", "constructor", "prototype"]);
+const ALLOWED_URL_PROTOCOLS = /*#__PURE__*/ new Set(["http:", "https:", "data:"]);
+const ALLOWED_BLOB_PROTOCOLS = /*#__PURE__*/ new Set([SANDBOX_SCHEME, BLOB_SCHEME]);
+const ALLOWED_ENCODED_URL_PROTOCOLS = /*#__PURE__*/ new Set([
+  "http:",
+  "https:",
+  "data:",
+  SANDBOX_SCHEME,
 ]);
 
 type AiProviderOptions = NonNullable<ModelMessage["providerOptions"]>;
-
 type RawMessageEnvelope = ModelMessage & {
+  readonly kind?: HistoryMessageKind;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+  readonly summary?: true;
+};
+
+type UserModelMessageWire = Extract<ModelMessage, { readonly role: "user" }> & {
   readonly kind?: HistoryMessageKind;
   readonly metadata?: Readonly<Record<string, unknown>>;
   readonly summary?: true;
@@ -46,106 +50,114 @@ export function fromAiSdkMessages(messages: readonly ModelMessage[]): EveModelMe
   return messages.map(fromAiSdkMessage);
 }
 
-export function toAiSdkMessages(messages: readonly EveModelMessage[]): ModelMessage[] {
-  return messages.map(toAiSdkMessage);
+export function toAiSdkMessages(
+  messages: readonly EveModelMessage[],
+  options?: { readonly foldCompactionSummary?: boolean },
+): ModelMessage[] {
+  const encoded = messages.map(toAiSdkMessage);
+  return options?.foldCompactionSummary === true ? foldCompactionSummaryMessages(encoded) : encoded;
 }
 
-export function isLegacyAiSdkMessage(value: unknown): value is ModelMessage {
-  if (!isObject(value)) return false;
-  if (value.providerOptions !== undefined) return true;
-  if (!Array.isArray(value.content)) return false;
-  return value.content.some((part) => {
-    if (!isObject(part) || typeof part.type !== "string") return false;
-    if (part.providerOptions !== undefined) return true;
-    if (LEGACY_ONLY_PART_TYPES.has(part.type)) return true;
-    if (part.type === "file" && part.source === undefined) return true;
-    if (
-      (part.type === "tool-call" || part.type === "tool-result") &&
-      typeof part.toolCallId === "string" &&
-      part.callId === undefined
-    ) {
-      return true;
+function userContentParts(
+  content: UserModelMessageWire["content"],
+): Exclude<UserModelMessageWire["content"], string> {
+  if (typeof content !== "string") return [...content];
+  return content.length > 0 ? [{ text: content, type: "text" }] : [];
+}
+
+function mergeRecord<T extends Readonly<Record<string, unknown>>>(
+  first: T | undefined,
+  second: T | undefined,
+): T | undefined {
+  if (first === undefined) return second ? ({ ...second } as T) : undefined;
+  if (second === undefined) return { ...first } as T;
+  return { ...first, ...second } as T;
+}
+
+export function foldCompactionSummaryMessages(messages: readonly ModelMessage[]): ModelMessage[] {
+  const out: ModelMessage[] = [];
+  for (let index = 0; index < messages.length;) {
+    const current = messages[index]!;
+    if (current.role !== "user" || (current as RawMessageEnvelope).kind !== "context.compaction") {
+      out.push(current);
+      index += 1;
+      continue;
     }
-    return false;
-  });
-}
-
-export function decodeStoredMessage(value: unknown): ModelMessage {
-  if (isLegacyAiSdkMessage(value)) return value;
-  return toAiSdkMessage(value as EveModelMessage);
-}
-
-function readEnvelopeFields(message: ModelMessage): {
-  readonly kind?: EveMessageKind;
-  readonly origin?: EveMessageOrigin;
-  readonly summary?: true;
-  readonly metadata?: Readonly<Record<string, unknown>>;
-} {
-  const raw = message as RawMessageEnvelope;
-  const rawMetadata = isObject(raw.metadata) ? raw.metadata : undefined;
-  const origin: EveMessageOrigin | undefined =
-    rawMetadata?.[MESSAGE_ORIGIN_KEY] === "injected" ? "injected" : undefined;
-  const authorKind =
-    typeof rawMetadata?.[AUTHOR_KIND_KEY] === "string" ? rawMetadata[AUTHOR_KIND_KEY] : undefined;
-  const kind: EveMessageKind | undefined =
-    authorKind ?? (message.role === "user" ? raw.kind : undefined);
-  let metadata: Record<string, unknown> | undefined;
-  if (rawMetadata !== undefined) {
-    for (const [key, value] of Object.entries(rawMetadata)) {
-      if (key === MESSAGE_ORIGIN_KEY || key === AUTHOR_KIND_KEY || FORBIDDEN_KEYS.has(key)) {
-        continue;
+    let folded = current as UserModelMessageWire;
+    let nextIndex = index + 1;
+    while (nextIndex < messages.length && messages[nextIndex]!.role === "user") {
+      const next = messages[nextIndex]! as UserModelMessageWire;
+      if (next.kind !== "context.compaction" && next.kind !== undefined && next.kind !== "user") {
+        break;
       }
-      metadata ??= {};
-      metadata[key] = value;
+      const parts = [...userContentParts(folded.content), ...userContentParts(next.content)];
+      const metadata = mergeRecord(folded.metadata, next.metadata);
+      const providerOptions = mergeRecord(folded.providerOptions, next.providerOptions);
+      const {
+        kind: _kind,
+        metadata: _meta,
+        providerOptions: _opts,
+        summary: _summary,
+        ...rest
+      } = next;
+      folded = {
+        ...rest,
+        content: parts.length > 0 ? parts : next.content,
+        ...(next.kind !== undefined && { kind: next.kind }),
+        ...(metadata !== undefined && { metadata }),
+        ...(providerOptions !== undefined && { providerOptions }),
+        ...(next.summary === true && { summary: true as const }),
+        role: "user",
+      };
+      nextIndex += 1;
+      if (next.kind !== "context.compaction") break;
     }
+    out.push(folded);
+    index = nextIndex;
   }
-  return {
-    ...(kind !== undefined && { kind }),
-    ...(origin !== undefined && { origin }),
-    ...(raw.summary === true && { summary: true as const }),
-    ...(metadata !== undefined && { metadata }),
-  };
+  return out;
 }
 
-function buildSdkMetadata(
-  message: EveModelMessage,
-  customKind: string | undefined,
+function copySafeRecord(
+  source: Readonly<Record<string, unknown>> | undefined,
+  skip?: (key: string) => boolean,
 ): Record<string, unknown> | undefined {
+  if (source === undefined) return undefined;
   let out: Record<string, unknown> | undefined;
-  if (message.metadata !== undefined) {
-    for (const [key, value] of Object.entries(message.metadata)) {
-      if (FORBIDDEN_KEYS.has(key)) continue;
-      out ??= {};
-      out[key] = value;
-    }
-  }
-  if (customKind !== undefined) {
-    out ??= {};
-    out[AUTHOR_KIND_KEY] = customKind;
-  }
-  if (message.origin === "injected") {
-    out ??= {};
-    out[MESSAGE_ORIGIN_KEY] = "injected";
+  for (const [key, value] of Object.entries(source)) {
+    if (FORBIDDEN_KEYS.has(key) || skip?.(key)) continue;
+    (out ??= {})[key] = value;
   }
   return out;
 }
 
 export function fromAiSdkMessage(message: ModelMessage): EveModelMessage {
-  const providerOptions = message.providerOptions;
-  const envelope = readEnvelopeFields(message);
-  if (message.role === "tool") {
-    const toolParts = message.content.map(fromAiSdkPart) as (
-      | EveToolResultPart
-      | EveProviderOpaquePart
-    )[];
-    return {
-      ...envelope,
-      content: appendMessageProviderOptions(toolParts, providerOptions),
-      role: "tool",
-    };
+  const raw = message as RawMessageEnvelope;
+  const rawMeta = isObject(raw.metadata) ? raw.metadata : undefined;
+  const origin: EveMessageOrigin | undefined =
+    rawMeta?.[MESSAGE_ORIGIN_KEY] === "injected" ? "injected" : undefined;
+  const kind: EveMessageKind | undefined =
+    typeof rawMeta?.[AUTHOR_KIND_KEY] === "string"
+      ? rawMeta[AUTHOR_KIND_KEY]
+      : message.role === "user"
+        ? raw.kind
+        : undefined;
+  const metadata = copySafeRecord(
+    rawMeta,
+    (k) => k === MESSAGE_ORIGIN_KEY || k === AUTHOR_KIND_KEY,
+  );
+  const envelope = definedFields({
+    kind,
+    metadata,
+    origin,
+    summary: raw.summary === true ? (true as const) : undefined,
+  });
+  const { content, providerOptions, role } = message;
+  if (role === "tool") {
+    const parts = content.map(fromAiSdkPart) as (EveToolResultPart | EveProviderOpaquePart)[];
+    return { ...envelope, content: appendMessageProviderOptions(parts, providerOptions), role };
   }
-  const { content } = message;
-  const normalizedContent =
+  const normalized =
     typeof content === "string" && providerOptions === undefined
       ? content
       : appendMessageProviderOptions(
@@ -154,10 +166,10 @@ export function fromAiSdkMessage(message: ModelMessage): EveModelMessage {
             : content.map(fromAiSdkPart),
           providerOptions,
         );
-  return { ...envelope, content: normalizedContent, role: message.role };
+  return { ...envelope, content: normalized, role };
 }
 
-function buildSdkEnvelope(message: EveModelMessage): Record<string, unknown> {
+export function toAiSdkMessage(message: EveModelMessage): ModelMessage {
   const isUser = message.role === "user";
   const builtinKind =
     isUser && message.kind !== undefined && isUserMessageKind(message.kind)
@@ -171,20 +183,38 @@ function buildSdkEnvelope(message: EveModelMessage): Record<string, unknown> {
         ? "context.instruction"
         : undefined))
     : undefined;
-  const metadata = buildSdkMetadata(message, customKind);
-  return {
-    ...(sdkKind !== undefined && { kind: sdkKind }),
-    ...(metadata !== undefined && { metadata }),
-    ...(message.summary === true && { summary: true as const }),
-  };
-}
-
-export function toAiSdkMessage(message: EveModelMessage): ModelMessage {
-  const extra = buildSdkEnvelope(message);
+  const metadata = copySafeRecord(message.metadata);
+  const finalMeta =
+    customKind !== undefined || message.origin === "injected"
+      ? {
+          ...metadata,
+          ...definedFields({
+            [AUTHOR_KIND_KEY]: customKind,
+            [MESSAGE_ORIGIN_KEY]: message.origin === "injected" ? "injected" : undefined,
+          }),
+        }
+      : metadata;
+  const extra = definedFields({
+    kind: sdkKind,
+    metadata: finalMeta,
+    summary: message.summary === true ? (true as const) : undefined,
+  });
   if (typeof message.content === "string") {
     return { ...extra, content: message.content, role: message.role } as ModelMessage;
   }
-  const { parts, providerOptions } = splitMessageProviderOptions(message.content);
+  let providerOptions: AiProviderOptions | undefined;
+  const parts: EvePart[] = [];
+  for (const part of message.content) {
+    if (
+      part.type === "provider-opaque" &&
+      isObject(part.payload) &&
+      part.payload[MESSAGE_OPTIONS_MARKER] === true
+    ) {
+      providerOptions = decodeJsonSafe(part.payload.providerOptions) as AiProviderOptions;
+    } else {
+      parts.push(part);
+    }
+  }
   const content =
     message.role === "system"
       ? parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("")
@@ -200,7 +230,7 @@ export function toAiSdkMessage(message: EveModelMessage): ModelMessage {
 function firstProviderKey(providerOptions: unknown, fallback = "unknown"): string {
   if (isObject(providerOptions)) {
     const key = Object.keys(providerOptions)[0];
-    if (key !== undefined && key.length > 0) return key;
+    if (key) return key;
   }
   return fallback;
 }
@@ -223,45 +253,19 @@ function appendMessageProviderOptions<P extends EvePart>(
   ];
 }
 
-function splitMessageProviderOptions<P extends EvePart>(
-  parts: readonly P[],
-): { readonly parts: P[]; readonly providerOptions?: AiProviderOptions } {
-  let providerOptions: AiProviderOptions | undefined;
-  const kept: P[] = [];
-  for (const part of parts) {
-    if (
-      part.type === "provider-opaque" &&
-      isObject(part.payload) &&
-      part.payload[MESSAGE_OPTIONS_MARKER] === true
-    ) {
-      providerOptions = decodeJsonSafe(part.payload.providerOptions) as AiProviderOptions;
-      continue;
-    }
-    kept.push(part);
-  }
-  return { parts: kept, ...(providerOptions !== undefined && { providerOptions }) };
-}
-
-function opaquePartKind(part: Record<string, unknown>): string | undefined {
-  if (part.type === "custom" && typeof part.kind === "string" && part.kind.length > 0) {
-    return part.kind;
-  }
-  if (
-    part.type === "text" &&
-    isObject(part.providerOptions) &&
-    isObject(part.providerOptions.anthropic) &&
-    part.providerOptions.anthropic.type === "compaction"
-  ) {
-    return "anthropic.compaction";
-  }
-  return undefined;
-}
-
 function opaquePart(
   part: Record<string, unknown>,
   fallbackProvider?: string,
 ): EveProviderOpaquePart {
-  const kind = opaquePartKind(part);
+  const kind =
+    part.type === "custom" && typeof part.kind === "string" && part.kind.length > 0
+      ? part.kind
+      : part.type === "text" &&
+          isObject(part.providerOptions) &&
+          isObject(part.providerOptions.anthropic) &&
+          part.providerOptions.anthropic.type === "compaction"
+        ? "anthropic.compaction"
+        : undefined;
   const kindPrefix = typeof part.kind === "string" ? part.kind.split(".", 1)[0] : undefined;
   return {
     ...(kind !== undefined && { kind }),
@@ -274,222 +278,175 @@ function opaquePart(
 function extractAnthropicSignatureOnly(providerOptions: unknown): string | undefined {
   if (!isObject(providerOptions)) return undefined;
   const keys = Object.keys(providerOptions);
-  if (keys.length !== 1 || keys[0] !== "anthropic") return undefined;
-  const anthropic = providerOptions.anthropic;
+  const anthropic =
+    keys.length === 1 && keys[0] === "anthropic" ? providerOptions.anthropic : undefined;
   if (!isObject(anthropic)) return undefined;
   const subKeys = Object.keys(anthropic);
-  if (subKeys.length !== 1 || subKeys[0] !== "signature") return undefined;
-  return typeof anthropic.signature === "string" ? anthropic.signature : undefined;
+  return subKeys.length === 1 &&
+    subKeys[0] === "signature" &&
+    typeof anthropic.signature === "string"
+    ? anthropic.signature
+    : undefined;
 }
 
 function fromAiSdkPart(raw: unknown): EvePart {
   if (!isObject(raw)) return opaquePart({ value: raw });
-  const type = raw.type;
-  const hasProviderOptions = raw.providerOptions !== undefined;
-
+  const { providerOptions, type } = raw;
+  const hasOpts = providerOptions !== undefined;
   if (type === "text" && typeof raw.text === "string") {
-    if (hasProviderOptions) return opaquePart(raw);
-    return { text: raw.text, type: "text" };
+    return hasOpts ? opaquePart(raw) : { text: raw.text, type: "text" };
   }
-
   if (type === "reasoning" && typeof raw.text === "string") {
-    if (!hasProviderOptions) return { text: raw.text, type: "reasoning" };
-    const signature = extractAnthropicSignatureOnly(raw.providerOptions);
-    if (signature !== undefined) {
-      return { signature, text: raw.text, type: "reasoning" };
+    if (!hasOpts) return { text: raw.text, type: "reasoning" };
+    const signature = extractAnthropicSignatureOnly(providerOptions);
+    return signature !== undefined
+      ? { signature, text: raw.text, type: "reasoning" }
+      : opaquePart(raw);
+  }
+  if (type === "image" || type === "file") {
+    if (hasOpts) return opaquePart(raw);
+    const source = extractFileSource(type === "image" ? raw.image : raw.data);
+    if (source === undefined) return opaquePart(raw);
+    return {
+      ...(type === "file" && typeof raw.filename === "string" && { filename: raw.filename }),
+      mediaType:
+        typeof raw.mediaType === "string"
+          ? raw.mediaType
+          : type === "image"
+            ? "image/*"
+            : "application/octet-stream",
+      source,
+      type: "file",
+    };
+  }
+  if (
+    (type === "tool-call" || type === "tool-result") &&
+    typeof raw.toolCallId === "string" &&
+    typeof raw.toolName === "string"
+  ) {
+    if (hasOpts) return opaquePart(raw);
+    if (type === "tool-call") {
+      return {
+        callId: raw.toolCallId,
+        input: raw.input,
+        ...(raw.providerExecuted !== undefined && {
+          providerExecuted: raw.providerExecuted === true,
+        }),
+        toolName: raw.toolName,
+        type: "tool-call",
+      };
     }
-    return opaquePart(raw);
-  }
-
-  if (type === "image") {
-    if (hasProviderOptions) return opaquePart(raw);
-    const source = extractFileSource(raw.image);
-    if (source === undefined) return opaquePart(raw);
-    return {
-      mediaType: typeof raw.mediaType === "string" ? raw.mediaType : "image/*",
-      source,
-      type: "file",
-    };
-  }
-
-  if (type === "file") {
-    if (hasProviderOptions) return opaquePart(raw);
-    const source = extractFileSource(raw.data);
-    if (source === undefined) return opaquePart(raw);
-    return {
-      ...(typeof raw.filename === "string" && { filename: raw.filename }),
-      mediaType: typeof raw.mediaType === "string" ? raw.mediaType : "application/octet-stream",
-      source,
-      type: "file",
-    };
-  }
-
-  if (
-    type === "tool-call" &&
-    typeof raw.toolCallId === "string" &&
-    typeof raw.toolName === "string"
-  ) {
-    if (hasProviderOptions) return opaquePart(raw);
-    return {
-      callId: raw.toolCallId,
-      input: raw.input,
-      ...(raw.providerExecuted !== undefined && {
-        providerExecuted: raw.providerExecuted === true,
-      }),
-      toolName: raw.toolName,
-      type: "tool-call",
-    };
-  }
-
-  if (
-    type === "tool-result" &&
-    typeof raw.toolCallId === "string" &&
-    typeof raw.toolName === "string"
-  ) {
-    if (hasProviderOptions || (isObject(raw.output) && raw.output.providerOptions !== undefined)) {
+    if (
+      raw.skillLoad !== undefined ||
+      (isObject(raw.output) && raw.output.providerOptions !== undefined)
+    ) {
       return opaquePart(raw);
     }
     return fromAiSdkToolResult(raw.toolCallId, raw.toolName, raw.output);
   }
-
   return opaquePart(raw);
 }
 
 function fromAiSdkToolResult(callId: string, toolName: string, output: unknown): EveToolResultPart {
-  if (!isObject(output) || typeof output.type !== "string") {
-    return { callId, output, toolName, type: "tool-result" };
+  const base = { callId, toolName, type: "tool-result" as const };
+  if (!isObject(output) || typeof output.type !== "string") return { ...base, output };
+  const t = output.type;
+  if (t === "text" || t === "error-text") {
+    return { ...base, ...(t === "error-text" && { isError: true }), output: output.value };
   }
-  switch (output.type) {
-    case "text":
-    case "error-text":
-      return {
-        callId,
-        ...(output.type === "error-text" && { isError: true }),
-        output: output.value,
-        toolName,
-        type: "tool-result",
-      };
-    case "json":
-    case "error-json":
-      return {
-        callId,
-        ...(output.type === "error-json" && { isError: true }),
-        output: output.value,
-        ...(typeof output.value === "string" && { outputKind: "json" as const }),
-        toolName,
-        type: "tool-result",
-      };
-    case "execution-denied":
-      return {
-        callId,
-        isError: true,
-        output: typeof output.reason === "string" ? output.reason : undefined,
-        outputKind: "execution-denied",
-        toolName,
-        type: "tool-result",
-      };
-    case "content": {
-      const items = Array.isArray(output.value) ? output.value : [];
-      return {
-        callId,
-        output: items.map(fromAiSdkToolContentPart),
-        outputKind: "content",
-        toolName,
-        type: "tool-result",
-      };
-    }
-    default:
-      return { callId, output, toolName, type: "tool-result" };
+  if (t === "json" || t === "error-json") {
+    return {
+      ...base,
+      ...(t === "error-json" && { isError: true }),
+      output: output.value,
+      ...(typeof output.value === "string" && { outputKind: "json" as const }),
+    };
   }
+  if (t === "execution-denied") {
+    return {
+      ...base,
+      isError: true,
+      output: typeof output.reason === "string" ? output.reason : undefined,
+      outputKind: "execution-denied",
+    };
+  }
+  if (t === "content") {
+    const items = Array.isArray(output.value) ? output.value : [];
+    return { ...base, output: items.map(fromAiSdkToolContentPart), outputKind: "content" };
+  }
+  return { ...base, output };
 }
 
 function fromAiSdkToolContentPart(raw: unknown): EvePart {
-  if (!isObject(raw)) return opaquePart({ value: raw });
-  if (raw.providerOptions !== undefined) return opaquePart(raw);
-  switch (raw.type) {
-    case "text":
-      return typeof raw.text === "string" ? { text: raw.text, type: "text" } : opaquePart(raw);
-    case "file": {
-      const source = extractFileSource(raw.data);
-      return source !== undefined && typeof raw.mediaType === "string"
-        ? {
-            ...(typeof raw.filename === "string" && { filename: raw.filename }),
-            mediaType: raw.mediaType,
-            source,
-            type: "file",
-          }
-        : opaquePart(raw);
-    }
-    case "media":
-    case "image-data":
-    case "file-data":
-      return typeof raw.data === "string" && typeof raw.mediaType === "string"
-        ? {
-            ...(raw.type === "file-data" &&
-              typeof raw.filename === "string" && { filename: raw.filename }),
-            mediaType: raw.mediaType,
-            source: { data: raw.data, kind: "base64" },
-            type: "file",
-          }
-        : opaquePart(raw);
-    case "image-url":
-    case "file-url":
-      return typeof raw.url === "string"
-        ? {
-            mediaType:
-              raw.type === "image-url"
-                ? "image/*"
-                : typeof raw.mediaType === "string"
-                  ? raw.mediaType
-                  : "application/octet-stream",
-            source: isBlobRefUrl(raw.url)
-              ? { kind: "blob", ref: raw.url }
-              : { kind: "url", url: raw.url },
-            type: "file",
-          }
-        : opaquePart(raw);
-    case "image-file-reference":
-    case "file-reference":
-    case "image-file-id":
-    case "file-id": {
-      const references = copyReferences(
-        raw.type.endsWith("-id") ? raw.fileId : raw.providerReference,
-      );
-      return references !== undefined
-        ? {
-            mediaType: raw.type.startsWith("image-") ? "image/*" : "application/octet-stream",
-            source: { kind: "provider", references },
-            type: "file",
-          }
-        : opaquePart(raw);
-    }
-    default:
-      return opaquePart(raw);
+  if (!isObject(raw) || raw.providerOptions !== undefined) {
+    return opaquePart(isObject(raw) ? raw : { value: raw });
   }
+  const t = raw.type;
+  const file = (mediaType: string, source: EveFileSource, filename?: unknown): EvePart => ({
+    ...(typeof filename === "string" && { filename }),
+    mediaType,
+    source,
+    type: "file",
+  });
+  if (t === "text" && typeof raw.text === "string") return { text: raw.text, type: "text" };
+  if (t === "file" && typeof raw.mediaType === "string") {
+    const source = extractFileSource(raw.data);
+    if (source !== undefined) return file(raw.mediaType, source, raw.filename);
+  }
+  if (
+    (t === "media" || t === "image-data" || t === "file-data") &&
+    typeof raw.data === "string" &&
+    typeof raw.mediaType === "string"
+  ) {
+    return file(
+      raw.mediaType,
+      { data: raw.data, kind: "base64" },
+      t === "file-data" ? raw.filename : undefined,
+    );
+  }
+  if ((t === "image-url" || t === "file-url") && typeof raw.url === "string") {
+    const media =
+      t === "image-url"
+        ? "image/*"
+        : typeof raw.mediaType === "string"
+          ? raw.mediaType
+          : "application/octet-stream";
+    return file(
+      media,
+      isBlobRefUrl(raw.url) ? { kind: "blob", ref: raw.url } : { kind: "url", url: raw.url },
+    );
+  }
+  if (
+    t === "image-file-reference" ||
+    t === "file-reference" ||
+    t === "image-file-id" ||
+    t === "file-id"
+  ) {
+    const references = readReferences(t.endsWith("-id") ? raw.fileId : raw.providerReference, true);
+    if (references !== undefined) {
+      return file(t.startsWith("image-") ? "image/*" : "application/octet-stream", {
+        kind: "provider",
+        references,
+      });
+    }
+  }
+  return opaquePart(raw);
 }
 
-function copyReferences(raw: unknown): Record<string, string> | undefined {
+function readReferences(raw: unknown, strict: boolean): Record<string, string> | undefined {
   if (!isObject(raw)) return undefined;
-  const entries = Object.entries(raw);
-  if (entries.length === 0) return undefined;
   const out: Record<string, string> = {};
-  for (const [key, value] of entries) {
-    if (FORBIDDEN_KEYS.has(key) || typeof value !== "string" || value.length === 0) {
-      return undefined;
+  let count = 0;
+  for (const [key, value] of Object.entries(raw)) {
+    const valid = !FORBIDDEN_KEYS.has(key) && typeof value === "string" && value.length > 0;
+    if (!valid) {
+      if (strict) return undefined;
+      continue;
     }
     out[key] = value;
+    count += 1;
   }
-  return out;
-}
-
-function sanitizeReferences(raw: Readonly<Record<string, string>>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (!FORBIDDEN_KEYS.has(key) && typeof value === "string" && value.length > 0) {
-      out[key] = value;
-    }
-  }
-  return out;
+  return strict && count === 0 ? undefined : out;
 }
 
 function binaryToBase64(value: unknown): string | undefined {
@@ -513,8 +470,9 @@ function extractFileSource(raw: unknown): EveFileSource | undefined {
   }
   if (typeof raw === "string") {
     if (isBlobRefUrl(raw)) return { kind: "blob", ref: raw };
-    if (/^(?:https?|data):/i.test(raw)) return { kind: "url", url: raw };
-    return { data: raw, kind: "base64" };
+    return /^(?:https?|data):/i.test(raw)
+      ? { kind: "url", url: raw }
+      : { data: raw, kind: "base64" };
   }
   const binary = binaryToBase64(raw);
   if (binary !== undefined) return { data: binary, kind: "base64" };
@@ -522,15 +480,9 @@ function extractFileSource(raw: unknown): EveFileSource | undefined {
     if (raw.type === "url" && raw.url !== undefined && raw.originalUrl === undefined) {
       return extractFileSource(raw.url);
     }
-    if (raw.type === "data" && raw.data !== undefined) {
-      return extractFileSource(raw.data);
-    }
-    if (raw.type === "reference") {
-      const references = copyReferences(raw.reference);
-      return references !== undefined ? { kind: "provider", references } : undefined;
-    }
-    if (raw.type === undefined) {
-      const references = copyReferences(raw);
+    if (raw.type === "data" && raw.data !== undefined) return extractFileSource(raw.data);
+    if (raw.type === "reference" || raw.type === undefined) {
+      const references = readReferences(raw.type === "reference" ? raw.reference : raw, true);
       if (references !== undefined) return { kind: "provider", references };
     }
   }
@@ -581,11 +533,7 @@ function parseAllowedUrl(raw: string, allowedProtocols: ReadonlySet<string>): UR
 
 function toAiSdkFilePart(part: EveFilePart, tagged = false): Record<string, unknown> {
   const { filename, mediaType, source } = part;
-  const base = {
-    ...(filename !== undefined && { filename }),
-    mediaType,
-    type: "file",
-  };
+  const base = { ...(filename !== undefined && { filename }), mediaType, type: "file" };
   switch (source.kind) {
     case "base64":
       return { ...base, data: tagged ? { data: source.data, type: "data" } : source.data };
@@ -595,13 +543,13 @@ function toAiSdkFilePart(part: EveFilePart, tagged = false): Record<string, unkn
     }
     case "blob": {
       const url = parseAllowedUrl(source.ref, ALLOWED_BLOB_PROTOCOLS);
-      if (url.protocol === BLOB_SCHEME) {
-        return { ...base, data: tagged ? { type: "url", url } : source.ref };
-      }
-      return { ...base, data: tagged ? { type: "url", url } : url };
+      return {
+        ...base,
+        data: tagged ? { type: "url", url } : url.protocol === BLOB_SCHEME ? source.ref : url,
+      };
     }
     case "provider": {
-      const reference = sanitizeReferences(source.references);
+      const reference = readReferences(source.references, false) ?? {};
       if (Object.keys(reference).length === 0) {
         throw createModelCallError({
           message: "Provider file reference must include at least one non-empty provider entry.",
@@ -618,50 +566,31 @@ function toAiSdkToolResultOutput(part: EveToolResultPart): Record<string, unknow
   const { output, outputKind } = part;
   const isError = part.isError === true;
   if (outputKind === "execution-denied") {
-    return {
-      ...(typeof output === "string" && { reason: output }),
-      type: "execution-denied",
-    };
+    return { ...(typeof output === "string" && { reason: output }), type: "execution-denied" };
   }
   if (outputKind === "content" && Array.isArray(output)) {
     return {
       type: "content",
-      value: (output as readonly EvePart[]).map(toAiSdkToolContentPart),
+      value: (output as readonly EvePart[]).map((item) =>
+        item.type === "text"
+          ? { text: item.text, type: "text" }
+          : item.type === "file"
+            ? toAiSdkFilePart(item, true)
+            : item.type === "provider-opaque"
+              ? decodeJsonSafe(item.payload)
+              : { text: JSON.stringify(item), type: "text" },
+      ),
     };
   }
-  if (outputKind === "json") {
-    return { type: isError ? "error-json" : "json", value: output };
-  }
-  if (outputKind === "text") {
-    return { type: isError ? "error-text" : "text", value: String(output) };
-  }
-  if (isError) {
-    return typeof output === "string"
-      ? { type: "error-text", value: output }
-      : { type: "error-json", value: output };
-  }
-  return typeof output === "string"
-    ? { type: "text", value: output }
-    : { type: "json", value: output };
-}
-
-function toAiSdkToolContentPart(part: EvePart): unknown {
-  switch (part.type) {
-    case "text":
-      return { text: part.text, type: "text" };
-    case "file":
-      return toAiSdkFilePart(part, true);
-    case "provider-opaque":
-      return decodeJsonSafe(part.payload);
-    default:
-      return { text: JSON.stringify(part), type: "text" };
-  }
+  const asText = outputKind === "text" || (outputKind !== "json" && typeof output === "string");
+  return {
+    type: `${isError ? "error-" : ""}${asText ? "text" : "json"}`,
+    value: outputKind === "text" ? String(output) : output,
+  };
 }
 
 function encodeJsonSafe(value: unknown, depth = 0): unknown {
-  if (depth > MAX_JSON_DEPTH) {
-    throw new Error("Message payload exceeds maximum nesting depth.");
-  }
+  if (depth > MAX_JSON_DEPTH) throw new Error("Message payload exceeds maximum nesting depth.");
   if (value === null || typeof value !== "object") return value;
   if (value instanceof URL) return { [ENCODED_URL_MARKER]: value.href };
   const binary = binaryToBase64(value);
@@ -669,30 +598,28 @@ function encodeJsonSafe(value: unknown, depth = 0): unknown {
   if (Array.isArray(value)) return value.map((item) => encodeJsonSafe(item, depth + 1));
   const out: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
-    if (FORBIDDEN_KEYS.has(key) || item === undefined) continue;
-    out[key] = encodeJsonSafe(item, depth + 1);
+    if (!FORBIDDEN_KEYS.has(key) && item !== undefined) out[key] = encodeJsonSafe(item, depth + 1);
   }
   return out;
 }
 
 function decodeJsonSafe(value: unknown, depth = 0): unknown {
-  if (depth > MAX_JSON_DEPTH) {
-    throw new Error("Message payload exceeds maximum nesting depth.");
-  }
+  if (depth > MAX_JSON_DEPTH) throw new Error("Message payload exceeds maximum nesting depth.");
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map((item) => decodeJsonSafe(item, depth + 1));
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record);
-  if (keys.length === 1 && typeof record[ENCODED_URL_MARKER] === "string") {
-    return parseAllowedUrl(record[ENCODED_URL_MARKER], ALLOWED_ENCODED_URL_PROTOCOLS);
-  }
-  if (keys.length === 1 && typeof record[ENCODED_BYTES_MARKER] === "string") {
-    return base64ToBytes(record[ENCODED_BYTES_MARKER]);
+  if (keys.length === 1) {
+    if (typeof record[ENCODED_URL_MARKER] === "string") {
+      return parseAllowedUrl(record[ENCODED_URL_MARKER], ALLOWED_ENCODED_URL_PROTOCOLS);
+    }
+    if (typeof record[ENCODED_BYTES_MARKER] === "string") {
+      return base64ToBytes(record[ENCODED_BYTES_MARKER]);
+    }
   }
   const out: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(record)) {
-    if (FORBIDDEN_KEYS.has(key)) continue;
-    out[key] = decodeJsonSafe(item, depth + 1);
+    if (!FORBIDDEN_KEYS.has(key)) out[key] = decodeJsonSafe(item, depth + 1);
   }
   return out;
 }

@@ -1,30 +1,37 @@
 import type { AlsContext } from "#context/container.js";
-import { SandboxKey } from "#context/keys.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { InstructionsDefinition } from "#definitions/authoring/instructions.js";
-import { agentInstructionsOf, renderInstructionsBlock } from "./compose-prompt.js";
-import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
+import {
+  agentInstructionsOf,
+  renderInstructionsBlock,
+  type StaticInstructionEntry,
+} from "./compose-prompt.js";
+import { compiledBundleOf, type CompiledBundle } from "#runtime/sessions/session-agent-key.js";
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
 import { createWorkspacePromptSection } from "#runtime/workspace/spec.js";
 import { WORKSPACE_ROOT } from "#sandbox/workspace-types.js";
 import { normalizeInstructionsDefinition } from "#internal/authored-guards.js";
+import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import { isBrandedInstructionsEntry } from "#shared/instructions-definition.js";
 import {
   authoredEvaluate,
-  cachedSlot,
   digestOf,
-  dynamicSlotLayer,
+  dynamicLayer,
   mergeAnnouncements,
 } from "#definitions/cached-slot.js";
 import {
   section,
   SECTION_ORDER,
   type HarnessLayer,
-  type InternalLayerRun,
+  type HarnessStack,
 } from "#definitions/harness/stack.js";
-import { owningSandboxProviderOf } from "./skills.js";
+
+export type { StaticInstructionEntry } from "./compose-prompt.js";
 
 type Instruction = { readonly role: "system" | "user"; readonly content: string };
+type StaticUserInstruction = { readonly key: string; readonly content: string };
+
+const layerUserInstructions = new WeakMap<HarnessLayer, readonly StaticUserInstruction[]>();
 
 const SANDBOX_TOOL_NAMES = new Set([
   "bash",
@@ -37,74 +44,93 @@ const SANDBOX_TOOL_NAMES = new Set([
 
 const STATIC_WORKSPACE_ROOT_PROVIDERS = new Set(["default", "docker", "just-bash", "vercel"]);
 
-export const instructionsLayer: HarnessLayer = {
-  id: "eve.instructions",
-  label: "the agent's instructions",
-  resolveAnnouncements: async (run, below) =>
-    mergeAnnouncements(
-      await below(),
-      Object.fromEntries(
-        staticUserInstructions(run.container).map(({ content, key }) => [
-          key,
-          userInstruction(content, digestOf(content)),
-        ]),
-      ),
-    ),
-  resolveSystem: async (run, below) => {
-    const lower = await below();
-    const block = agentInstructionsOf(compiledBundleOf(run.container)?.resolvedAgent.instructions);
-    return [
-      ...lower,
-      section("eve.instructions", block === undefined ? "" : renderInstructionsBlock(block), {
-        order: SECTION_ORDER.instructions,
-        staticPrefix: true,
-      }),
-    ];
-  },
-};
-
-const WORKSPACE_SPEC = { id: "eve.workspace", label: "the agent's workspace" };
-
-export const workspaceLayer: HarnessLayer = {
-  ...WORKSPACE_SPEC,
-  resolveSystem: async (run, below) => {
-    const existing = await below();
-    const spec = compiledBundleOf(run.container)?.turnAgent?.workspaceSpec;
-    const workspaceText = spec === undefined ? undefined : createWorkspacePromptSection(spec);
-    const tools = run.tools;
-    const hasSandboxTool = [...tools.entries.keys()].some((name) => SANDBOX_TOOL_NAMES.has(name));
-    const cwd = hasSandboxTool ? await resolveWorkingDirectory(run) : undefined;
-    const parts = [
-      ...(cwd === undefined ? [] : [`Current working directory: ${cwd}`]),
-      ...(workspaceText === undefined ? [] : [workspaceText]),
-    ];
-    return parts.length === 0
-      ? existing
-      : [
-          ...existing,
-          section("eve.workspace", parts.join("\n\n"), {
-            order: SECTION_ORDER.workspace,
-            staticPrefix: true,
-          }),
-        ];
-  },
-};
-
-async function resolveWorkingDirectory(run: InternalLayerRun): Promise<string | undefined> {
-  const provider = owningSandboxProviderOf(run.container);
-  if (provider === undefined) return undefined;
-  if (STATIC_WORKSPACE_ROOT_PROVIDERS.has(provider)) return WORKSPACE_ROOT;
-  if (provider !== "host") return undefined;
-  const kept = await cachedSlot(run, WORKSPACE_SPEC, async (_evaluation, previous) => {
-    if (typeof previous === "string") return { value: previous };
-    try {
-      const sandbox = await run.container.get(SandboxKey)?.get();
-      return sandbox == null ? null : { value: sandbox.resolvePath(".") };
-    } catch {
-      return null;
-    }
+function extractStaticUserInstructions(
+  entries: readonly StaticInstructionEntry[] | undefined,
+): readonly StaticUserInstruction[] {
+  return (entries ?? []).flatMap((entry) => {
+    const content = entry.content.trim();
+    return entry.role === "user" && content.length > 0
+      ? [{ content, key: `eve.instructions:${entry.name}` }]
+      : [];
   });
-  return typeof kept?.value === "string" ? kept.value : undefined;
+}
+
+export function instructionsLayerFor(
+  instructions?: readonly StaticInstructionEntry[],
+): HarnessLayer {
+  const closedUserInstructions =
+    instructions === undefined ? undefined : extractStaticUserInstructions(instructions);
+  const closedSystemBlock =
+    instructions === undefined ? undefined : agentInstructionsOf(instructions);
+  const layer: HarnessLayer = {
+    id: "eve.instructions",
+    label: "the agent's instructions",
+    resolveAnnouncements: async (run, below) =>
+      mergeAnnouncements(
+        await below(),
+        Object.fromEntries(
+          (closedUserInstructions ?? staticUserInstructions(run.container)).map(
+            ({ content, key }) => [key, userInstruction(content, digestOf(content))],
+          ),
+        ),
+      ),
+    resolveSystem: async (run, below) => {
+      const lower = await below();
+      const block =
+        instructions !== undefined
+          ? closedSystemBlock
+          : agentInstructionsOf(compiledBundleOf(run.container)?.resolvedAgent.instructions);
+      return [
+        ...lower,
+        section("eve.instructions", block === undefined ? "" : renderInstructionsBlock(block), {
+          order: SECTION_ORDER.instructions,
+          staticPrefix: true,
+        }),
+      ];
+    },
+  };
+  if (closedUserInstructions !== undefined) {
+    layerUserInstructions.set(layer, closedUserInstructions);
+  }
+  return layer;
+}
+
+export interface WorkspaceHarnessOptions {
+  readonly resolveHostCwd?: () => Promise<string | undefined>;
+  readonly sandboxProvider?: string;
+  readonly workspaceSpec?: CompiledBundle["turnAgent"]["workspaceSpec"];
+}
+
+export function createWorkspaceHarness(options?: WorkspaceHarnessOptions): Harness {
+  const workspaceText =
+    options?.workspaceSpec === undefined
+      ? undefined
+      : createWorkspacePromptSection(options.workspaceSpec);
+  const provider = options?.sandboxProvider;
+  return defineHarness({
+    async instructions(ctx, below) {
+      const blocks = await below();
+      const hasSandboxTool = Object.keys(ctx.tools).some((name) => SANDBOX_TOOL_NAMES.has(name));
+      const cwd = hasSandboxTool
+        ? provider === undefined
+          ? undefined
+          : STATIC_WORKSPACE_ROOT_PROVIDERS.has(provider)
+            ? WORKSPACE_ROOT
+            : provider === "host"
+              ? await options?.resolveHostCwd?.()
+              : undefined
+        : undefined;
+      const parts = [
+        ...(cwd === undefined ? [] : [`Current working directory: ${cwd}`]),
+        ...(workspaceText === undefined ? [] : [workspaceText]),
+      ];
+      if (parts.length === 0) return blocks;
+      const addition = parts.join("\n\n");
+      if (blocks.length === 0) return [{ text: addition }];
+      const first = blocks[0]!;
+      return blocks.with(0, { ...first, text: `${first.text}\n\n${addition}` });
+    },
+  });
 }
 
 export function dynamicInstructionsLayer(
@@ -112,7 +138,7 @@ export function dynamicInstructionsLayer(
 ): HarnessLayer {
   const id = `instructions:${resolver.slug}`;
   const evaluate = authoredEvaluate(resolver.evaluate);
-  return dynamicSlotLayer(
+  return dynamicLayer(
     { id, label: resolver.logicalPath },
     async (evaluation) => ({ value: instructionOf(resolver, await evaluate(evaluation)) }),
     {
@@ -172,11 +198,13 @@ function userInstruction(content: string | undefined, digest: string): Announcem
 
 export function staticUserInstructions(
   container: Pick<AlsContext, "get">,
-): readonly { readonly key: string; readonly content: string }[] {
-  return (compiledBundleOf(container)?.resolvedAgent.instructions ?? []).flatMap((entry) => {
-    const content = entry.content.trim();
-    return entry.role === "user" && content.length > 0
-      ? [{ content, key: `eve.instructions:${entry.name}` }]
-      : [];
-  });
+  stack?: HarnessStack,
+): readonly StaticUserInstruction[] {
+  if (stack !== undefined) {
+    const bound = stack.layers.flatMap((layer) => layerUserInstructions.get(layer) ?? []);
+    if (bound.length > 0 || stack.layers.some((layer) => layerUserInstructions.has(layer))) {
+      return bound;
+    }
+  }
+  return extractStaticUserInstructions(compiledBundleOf(container)?.resolvedAgent.instructions);
 }

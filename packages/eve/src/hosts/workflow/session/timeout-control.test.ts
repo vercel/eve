@@ -12,7 +12,7 @@ vi.mock("./timeout-steps.js", () => ({
   startSessionTimeoutStep: vi.fn(),
 }));
 
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   getWorkflowMetadata: () => ({ workflowRunId: "owner-1" }),
 }));
 

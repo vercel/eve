@@ -1,25 +1,16 @@
-import type { JSONValue, ModelMessage } from "ai";
+import type { ModelMessage } from "ai";
 
-import type {
-  RuntimeActionRequest,
-  RuntimeActionResult,
-  RuntimeToolCallActionRequest,
-} from "#shared/runtime-action-types.js";
-import { SKILL_ENTRY_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
+import type { RuntimeActionRequest, RuntimeActionResult } from "#shared/runtime-action-types.js";
+import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { skillTarget } from "#shared/action-request-name.js";
-import { readHitlState } from "#harness/hitl/index.js";
 import {
-  findBlockingWorkflowToolRun,
-  removeBlockingWorkflowToolRuns,
-} from "#execution/core/workflow-tool-runs.js";
-import {
-  normalizeToolModelOutput,
-  toolModelOutputContext,
-} from "#execution/tool-port/tool-model-output.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+  projectToolSettlement,
+  type ProjectToolOutputScope,
+} from "#execution/tool-port/project-tool-output.js";
 import type { ContextAccessor } from "#context/key.js";
-import { startsTasks } from "#execution/tasks/tool-entry-point.js";
-import type { HarnessSession, HarnessToolLookup } from "#harness/types.js";
+import type { HarnessToolLookup } from "#harness/types.js";
+import { resolveToolCallInputObject } from "#shared/tool-call-input.js";
+export { resolveToolCallInputObject };
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];
 type ToolResultPart = Extract<ToolResponsePart, { type: "tool-result" }>;
 
@@ -35,60 +26,48 @@ export function assertUniqueCoordinationCallIds(
   }
 }
 
-export function forgetFinishedRuns(
-  session: HarnessSession,
-  results: readonly RuntimeActionResult[],
-  turnId: string,
-): { readonly requestIds: readonly string[]; readonly session: HarnessSession } {
-  let next = session;
-  const requestIds: string[] = [];
-  for (const result of results) {
-    if (result.kind !== "tool-result") continue;
-    const record = findBlockingWorkflowToolRun(next.state, result.callId, turnId);
-    if (record === undefined) continue;
-    for (const [requestId, route] of readHitlState(next.state).relays) {
-      if (route.runId === record.address.runId) requestIds.push(requestId);
-    }
-    next = removeBlockingWorkflowToolRuns(next, turnId, record.callId);
-  }
-  return { requestIds, session: next };
-}
-
 export async function runtimeResultCalls(
   results: readonly RuntimeActionResult[],
   tools: HarnessToolLookup | undefined,
   ctx: Pick<ContextAccessor, "get" | "set">,
   programCalls: ReadonlySet<string> = new Set(),
+  scope?: ProjectToolOutputScope,
 ): Promise<{ readonly part: ToolResultPart; readonly result: RuntimeActionResult }[]> {
   const settled: { part: ToolResultPart; result: RuntimeActionResult }[] = [];
   for (const result of results) {
+    let toolName: string;
     switch (result.kind) {
       case "load-skill-result":
-        settled.push({
-          part: toolResult(result, SKILL_TOOL_NAME, toToolResultOutput(result)),
-          result,
-        });
-        continue;
+        toolName = SKILL_TOOL_NAME;
+        break;
       case "subagent-result":
-        settled.push({
-          part: toolResult(result, result.subagentName, toToolResultOutput(result)),
-          result,
-        });
-        continue;
+        toolName = result.subagentName;
+        break;
       case "tool-result":
-        settled.push({
-          part: toolResult(
-            result,
-            result.toolName,
-            programCalls.has(result.callId)
-              ? toToolResultOutput(result)
-              : await projectToolResultOutput(result, tools?.get(result.toolName), ctx),
-          ),
-          result,
-        });
-        continue;
+        toolName = result.toolName;
+        break;
+      default:
+        throw new Error(`Unsupported runtime action result kind "${String(result)}".`);
     }
-    throw new Error(`Unsupported runtime action result kind "${String(result)}".`);
+    const raw = programCalls.has(result.callId);
+    const definition = result.kind === "tool-result" ? tools?.get(toolName) : undefined;
+    settled.push({
+      part: toolResult(
+        result,
+        toolName,
+        await projectToolSettlement({
+          callId: result.callId,
+          ctx,
+          definition,
+          isError: result.isError === true,
+          output: result.output,
+          raw,
+          scope,
+          toolName,
+        }),
+      ),
+      result,
+    });
   }
   return settled;
 }
@@ -99,22 +78,6 @@ function toolResult(
   output: ToolResultPart["output"],
 ): ToolResultPart {
   return { output, toolCallId: result.callId, toolName, type: "tool-result" };
-}
-
-const RUNTIME_WORKFLOW_TOOL_ACTION = Symbol.for("eve:runtime-workflow-tool-action");
-
-export function markRuntimeWorkflowToolAction(
-  action: RuntimeToolCallActionRequest,
-): RuntimeToolCallActionRequest {
-  Object.defineProperty(action, RUNTIME_WORKFLOW_TOOL_ACTION, { value: true });
-  return action;
-}
-
-export function isRuntimeWorkflowToolAction(action: RuntimeActionRequest): boolean {
-  return (
-    action.kind === "workflow-tool-call" ||
-    (action.kind === "tool-call" && Reflect.get(action, RUNTIME_WORKFLOW_TOOL_ACTION) === true)
-  );
 }
 
 export interface CoordinationToolCall {
@@ -132,7 +95,7 @@ export function createRuntimeActionRequestFromToolCall(input: {
     callId: input.toolCall.toolCallId,
     toolName: input.toolCall.toolName,
   });
-  const skill = input.toolCall.toolName === SKILL_ENTRY_NAME ? skillTarget(toolInput) : undefined;
+  const skill = input.toolCall.toolName === SKILL_TOOL_NAME ? skillTarget(toolInput) : undefined;
   if (skill !== undefined) {
     return { callId: input.toolCall.toolCallId, input: toolInput, kind: "load-skill", name: skill };
   }
@@ -154,45 +117,10 @@ export function createRuntimeActionRequestFromToolCall(input: {
       ? { ...common, kind: "remote-agent-call", remoteAgentName: target.remoteAgentName }
       : { ...common, kind: "subagent-call", subagentName: target.subagentName };
   }
-  const action: RuntimeActionRequest = {
+  return {
     callId: input.toolCall.toolCallId,
     input: toolInput,
     kind: "tool-call",
     toolName: input.toolCall.toolName,
-  };
-  return definition?.workflowId === undefined ? action : markRuntimeWorkflowToolAction(action);
-}
-
-import { resolveToolCallInputObject } from "#shared/tool-call-input.js";
-export { resolveToolCallInputObject };
-
-async function projectToolResultOutput(
-  result: Extract<RuntimeActionResult, { kind: "tool-result" }>,
-  definition: HarnessToolDefinition | undefined,
-  ctx: Pick<ContextAccessor, "get" | "set">,
-): Promise<ToolResultPart["output"]> {
-  if (
-    result.isError === true ||
-    definition?.toModelOutput === undefined ||
-    startsTasks(definition)
-  ) {
-    return toToolResultOutput(result);
-  }
-  return normalizeToolModelOutput({
-    output: await definition.toModelOutput(
-      result.output,
-      toolModelOutputContext(ctx, result.toolName, result.callId),
-    ),
-    toolCallId: result.callId,
-    toolName: result.toolName,
-  });
-}
-
-function toToolResultOutput(result: RuntimeActionResult): ToolResultPart["output"] {
-  if (typeof result.output === "string")
-    return { type: result.isError === true ? "error-text" : "text", value: result.output };
-  return {
-    type: result.isError === true ? "error-json" : "json",
-    value: structuredClone(result.output) as JSONValue,
   };
 }

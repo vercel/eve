@@ -1,14 +1,21 @@
 import { expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";
 import { evaluateApproval } from "#approval/evaluation.js";
+import { stackOf, stepCatalog } from "#definitions/harness/stack.js";
+import { isRootOnlyTool } from "#harness/execute-tool.js";
+import { ensureSessionProjection } from "#harness/session-machine/current.js";
 import { once } from "#tools/approval/policies.js";
 
 import { defineJsonSchema, serializeInputSchema } from "#tools/schema.js";
 
-import { catalogReach } from "./catalog-tools.js";
-import { subscriptionSources, subscriptionTools } from "./subscription-tools.js";
+import {
+  createSubscriptionsHarness,
+  createSubscriptionsSearchSource,
+} from "#execution/subscriptions/harness.js";
+import { subscriptionSources } from "./subscription-tools.js";
 import type { Callable } from "./step-catalog.js";
 
 const held = vi.hoisted(() => ({ bindings: new Map<string, unknown>() }));
@@ -50,24 +57,40 @@ const callable = (input: {
     },
   } as never,
 });
-const tools = (input: Parameters<typeof callable>[0]) => subscriptionTools(callable(input));
-
-it("offers nothing when no channel has subscriptions and no connection emits events", () => {
-  expect(tools({}).size).toBe(0);
-  expect(tools({ channels: [{ name: "slack", definition: {} }], connections: [plain] }).size).toBe(
-    0,
+async function tools(input: Parameters<typeof callable>[0]) {
+  const c = callable(input);
+  const harness = createSubscriptionsHarness({ access: () => c });
+  const stack = stackOf([{ harness, label: "subs" }]);
+  const ctx = new ContextContainer();
+  ctx.set(SessionIdKey, "sess_sub_test");
+  ensureSessionProjection(ctx, undefined);
+  const catalog = await contextStorage.run(ctx, () =>
+    stepCatalog({
+      config: { harness: stack },
+      ctx,
+      finalReplyOnly: false,
+      session: { rootSessionId: input.subagent ? "root" : undefined },
+    }),
   );
+  return catalog.advertised;
+}
+
+it("offers nothing when no channel has subscriptions and no connection emits events", async () => {
+  expect((await tools({})).size).toBe(0);
+  expect(
+    (await tools({ channels: [{ name: "slack", definition: {} }], connections: [plain] })).size,
+  ).toBe(0);
 });
 
-it("offers one flat subscribe and a stop for channels and connections together", () => {
-  const offered = tools({
+it("offers one flat subscribe and a stop for channels and connections together", async () => {
+  const offered = await tools({
     channels: [channel("github")],
     connections: [tracker, plain],
   });
   expect([...offered.keys()]).toEqual(["eve__subscribe", "eve__subscription_stop"]);
 
   const subscribe = offered.get("eve__subscribe")!;
-  const schema = serializeInputSchema(subscribe.definition.inputSchema as never) as {
+  const schema = serializeInputSchema(subscribe.inputSchema as never) as {
     properties: Record<string, unknown>;
     required: string[];
   };
@@ -77,26 +100,27 @@ it("offers one flat subscribe and a stop for channels and connections together",
     event: { type: "string" },
     input: { type: "object" },
   });
-  expect(subscribe.route).toBeUndefined();
-  expect(subscribe.definition.description).toContain("eve__search");
-  expect(subscribe.definition.description).not.toContain("github");
-  expect(subscribe.definition.description).not.toContain("tracker");
+  expect(subscribe.description).toContain("eve__search");
+  expect(subscribe.description).not.toContain("github");
+  expect(subscribe.description).not.toContain("tracker");
 });
 
-it("keeps eve__subscribe's schema and description the same however many events a channel emits", () => {
+it("keeps eve__subscribe's schema and description the same however many events a channel emits", async () => {
   const events = (count: number) =>
     Array.from({ length: count }, (_, index) => ({
       name: `event_${index}`,
       description: `Event ${index}.`,
       inputSchema: defineJsonSchema({ type: "object" }),
     }));
-  const subscribe = (count: number) =>
-    tools({
-      channels: [
-        { name: "github", definition: { onEvent: () => null, catalog: () => events(count) } },
-      ],
-    }).get("eve__subscribe")!.definition;
-  const [few, many] = [subscribe(2), subscribe(300)];
+  const subscribe = async (count: number) =>
+    (
+      await tools({
+        channels: [
+          { name: "github", definition: { onEvent: () => null, catalog: () => events(count) } },
+        ],
+      })
+    ).get("eve__subscribe")!;
+  const [few, many] = [await subscribe(2), await subscribe(300)];
   expect(JSON.stringify(serializeInputSchema(many.inputSchema as never))).toBe(
     JSON.stringify(serializeInputSchema(few.inputSchema as never)),
   );
@@ -104,15 +128,12 @@ it("keeps eve__subscribe's schema and description the same however many events a
 });
 
 it("reaches eve__search for an agent whose only source is a channel with events", () => {
-  const reach = catalogReach({
-    ...callable({ channels: [channel("github")] }),
-    deferred: new Map(),
-    skills: new Map(),
-  } as never);
-  expect(reach).toMatchObject({ subscriptions: true, tools: false, connections: false });
-  expect(
-    catalogReach({ ...callable({}), deferred: new Map(), skills: new Map() } as never),
-  ).toMatchObject({ subscriptions: false });
+  const withChannel = createSubscriptionsSearchSource({
+    access: () => callable({ channels: [channel("github")] }),
+  });
+  const empty = createSubscriptionsSearchSource({ access: () => callable({}) });
+  expect(withChannel.hasEntries?.()).toBe(true);
+  expect(empty.hasEntries?.()).toBe(false);
 });
 
 it("offers no connection source under an allow list that names no event subscription", () => {
@@ -124,32 +145,39 @@ it("offers no connection source under an allow list that names no event subscrip
   expect(sources(undefined)).toHaveLength(1);
 });
 
-it("offers a subagent no subscription source, search result or tool", () => {
+it("offers a subagent no subscription source, search result or tool", async () => {
   const input = { channels: [channel("github")], connections: [tracker], subagent: true };
-  expect(tools(input).size).toBe(0);
+  expect((await tools(input)).size).toBe(0);
   expect(subscriptionSources(callable(input))).toEqual({ channels: [], connections: [] });
-  expect(
-    catalogReach({ ...callable(input), deferred: new Map(), skills: new Map() } as never),
-  ).toMatchObject({ subscriptions: false });
+  const source = createSubscriptionsSearchSource({ access: () => callable(input) });
+  expect(source.hasEntries?.()).toBe(false);
 });
 
-it("rejects a source that no channel or connection offers and points to eve__search", () => {
-  const subscribe = tools({ channels: [channel("github")], connections: [tracker] }).get(
+it("rejects a source that no channel or connection offers and points to eve__search", async () => {
+  const subscribe = (await tools({ channels: [channel("github")], connections: [tracker] })).get(
     "eve__subscribe",
-  )!.definition;
-  expect(() =>
-    subscribe.execute!(
-      { source: "docs", event: "push", input: {}, ttlMs: null },
-      { messages: [], toolCallId: "c" },
-    ),
-  ).toThrow('Unknown subscription source "docs". Find sources and their events with eve__search.');
+  )!;
+  const ctx = new ContextContainer();
+  ctx.set(SessionIdKey, "sess_sub_test");
+  ctx.set(SessionKey, { id: "sess_sub_test" } as never);
+  await expect(
+    async () =>
+      await contextStorage.run(ctx, () =>
+        subscribe.execute!(
+          { source: "docs", event: "push", input: {}, ttlMs: null },
+          { ctx, messages: [], toolCallId: "c" },
+        ),
+      ),
+  ).rejects.toThrow(
+    'Unknown subscription source "docs". Find sources and their events with eve__search.',
+  );
 });
 
-it("marks each tool a framework tool that subagents are not offered", () => {
-  const offered = tools({ channels: [channel("github")], connections: [tracker] });
-  for (const { definition } of offered.values()) {
+it("marks each tool a framework tool that subagents are not offered", async () => {
+  const offered = await tools({ channels: [channel("github")], connections: [tracker] });
+  for (const definition of offered.values()) {
     expect(definition.frameworkTool).toBe(true);
-    expect(definition.rootOnly).toBe(true);
+    expect(isRootOnlyTool(definition)).toBe(true);
   }
 });
 
@@ -162,9 +190,9 @@ const approvalContext = (id: unknown) =>
   }) as never;
 
 it("subscribes under the source connection's approval policy", async () => {
-  const approval = tools({ channels: [channel("github")], connections: [tracker] }).get(
+  const approval = (await tools({ channels: [channel("github")], connections: [tracker] })).get(
     "eve__subscribe",
-  )!.definition.approval as { request: (context: never) => unknown };
+  )!.approval as { request: (context: never) => unknown };
   const request = (source: string) =>
     approval.request({
       abortSignal: new AbortController().signal,
@@ -178,13 +206,13 @@ it("subscribes under the source connection's approval policy", async () => {
 
 it("keeps a remembered once() approval to the connection and the event or subscription it was given for", async () => {
   const gated = (name: string) => ({ ...tracker, connectionName: name, approval: once() });
-  const offered = tools({ connections: [gated("a"), gated("b")] });
+  const offered = await tools({ connections: [gated("a"), gated("b")] });
   const decide = async (
     tool: string,
     toolInput: unknown,
     remembered: Record<string, { outcome: "accepted"; interactionId: string }> = {},
   ) => {
-    const request = resolveApprovalPolicy(offered.get(tool)!.definition.approval!);
+    const request = resolveApprovalPolicy(offered.get(tool)!.approval!);
     return contextStorage.run(new ContextContainer(), () =>
       evaluateApproval(
         request,
@@ -227,10 +255,10 @@ it("keeps a remembered once() approval to the connection and the event or subscr
 const promptContext = (input: Record<string, unknown>) =>
   ({ callId: "c1", input, toolName: "eve__subscribe" }) as never;
 
-it("tells the approver the source, event, input and lifetime unless the connection authors its own prompt", () => {
-  const prompt = (connection: unknown, input: Record<string, unknown>) =>
+it("tells the approver the source, event, input and lifetime unless the connection authors its own prompt", async () => {
+  const prompt = async (connection: unknown, input: Record<string, unknown>) =>
     (
-      tools({ connections: [connection] }).get("eve__subscribe")!.definition.approval as {
+      (await tools({ connections: [connection] })).get("eve__subscribe")!.approval as {
         prompt: (context: never) => string;
       }
     ).prompt(promptContext(input));
@@ -240,10 +268,10 @@ it("tells the approver the source, event, input and lifetime unless the connecti
     input: { repo: "a/b" },
     ttlMs: 3_600_000,
   };
-  expect(prompt(tracker, input)).toBe(
+  expect(await prompt(tracker, input)).toBe(
     'Subscribe to "issue.closed" events from "tracker" for 1h, with input {"repo":"a/b"}?',
   );
-  expect(prompt(tracker, { ...input, ttlMs: null })).toContain("until stopped");
+  expect(await prompt(tracker, { ...input, ttlMs: null })).toContain("until stopped");
   const authored = {
     ...tracker,
     approval: {
@@ -251,11 +279,11 @@ it("tells the approver the source, event, input and lifetime unless the connecti
       prompt: ({ toolName }: { toolName: string }) => `Allow ${toolName}?`,
     },
   };
-  expect(prompt(authored, input)).toBe("Allow eve__subscribe?");
+  expect(await prompt(authored, input)).toBe("Allow eve__subscribe?");
 });
 
-it("names the subscription a stop approval is about", () => {
-  const approval = tools({ connections: [tracker] }).get("eve__subscription_stop")!.definition
+it("names the subscription a stop approval is about", async () => {
+  const approval = (await tools({ connections: [tracker] })).get("eve__subscription_stop")!
     .approval as { prompt: (context: never) => string };
   expect(approval.prompt(promptContext({ id: "conn-sub" }))).toBe('Stop subscription "conn-sub"?');
 });
@@ -263,8 +291,8 @@ it("names the subscription a stop approval is about", () => {
 it("stops a connection's subscription under that connection's approval policy", async () => {
   held.bindings.set("conn-sub", { source: { kind: "connection", name: "tracker" } });
   held.bindings.set("chan-sub", { source: { kind: "channel", name: "github" } });
-  const offered = tools({ channels: [channel("github")], connections: [tracker] });
-  const approval = offered.get("eve__subscription_stop")!.definition.approval as {
+  const offered = await tools({ channels: [channel("github")], connections: [tracker] });
+  const approval = offered.get("eve__subscription_stop")!.approval as {
     request: (context: never) => unknown;
   };
   expect(await approval.request(approvalContext("conn-sub"))).toBe("denied");
@@ -281,7 +309,7 @@ it("lets only the requester answer a management approval unless the connection's
       response: { decision: "approve", principal: responder },
     }) as never;
   const response = (
-    tools({ connections: [tracker] }).get("eve__subscription_stop")!.definition.approval as {
+    (await tools({ connections: [tracker] })).get("eve__subscription_stop")!.approval as {
       response: (context: never) => Promise<{ status: string }>;
     }
   ).response;
@@ -293,11 +321,16 @@ it("lets only the requester answer a management approval unless the connection's
 
 it("reports a connection subscription unknown when the session has no such connection", async () => {
   held.bindings.set("gone-sub", { source: { kind: "connection", name: "gone" } });
-  const offered = tools({ connections: [tracker] });
+  const offered = await tools({ connections: [tracker] });
+  const ctx = new ContextContainer();
+  ctx.set(SessionIdKey, "sess_sub_test");
+  ctx.set(SessionKey, { id: "sess_sub_test" } as never);
   await expect(
-    offered.get("eve__subscription_stop")!.definition.execute!(
-      { id: "gone-sub" } as never,
-      {} as never,
+    contextStorage.run(ctx, () =>
+      offered.get("eve__subscription_stop")!.execute!(
+        { id: "gone-sub" } as never,
+        { ctx, messages: [], toolCallId: "c" } as never,
+      ),
     ),
   ).rejects.toThrow("Unknown subscription for this caller.");
 });

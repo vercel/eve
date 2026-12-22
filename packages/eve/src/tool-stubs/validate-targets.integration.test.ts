@@ -2,7 +2,7 @@
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { buildAgentGraph } from "#compiler/build-agent-graph.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { defineDynamicSchedules } from "#public/schedules/index.js";
 import { inMemoryScheduleProvider } from "#public/schedules/testing.js";
 import { defineExtension } from "#definitions/authoring/extension.js";

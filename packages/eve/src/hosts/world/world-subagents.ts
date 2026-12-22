@@ -1,4 +1,6 @@
+import type { Approval } from "#approval/definition.js";
 import { contextStorage } from "#context/container.js";
+import { mergeCoreHost } from "#context/core-host.js";
 import { ContextKey } from "#context/key.js";
 import { SessionIdKey } from "#context/keys.js";
 import {
@@ -115,6 +117,7 @@ export function createWorldSubagentDriver(
   options: WorldAgentOptions,
   records: (sessionId: string) => Promise<SessionRecord | undefined>,
   limits: (sessionId: string) => WorldDriveLimits | undefined = () => undefined,
+  parentApproval?: Approval,
 ): CoreSubagentDriver {
   const { continuations: _parentOnly, ...childOptions } = options;
   const activeContext = (sessionId: string) => {
@@ -149,6 +152,7 @@ export function createWorldSubagentDriver(
       },
     },
     options.route ?? [],
+    parentApproval,
   );
 }
 
@@ -168,6 +172,7 @@ export function createWorldAgentRuntime(
           subagentOptions,
           (sessionId) => base.getRecord(sessionId),
           (sessionId) => base.driveLimits(sessionId),
+          agent.approval,
         )
       : undefined;
   if (driver !== undefined) continuations.push(driver);
@@ -212,13 +217,15 @@ export function createWorldAgentRuntime(
   const hostPorts =
     boundStepLifecycle === undefined
       ? options.hostPorts
-      : { ...options.hostPorts, stepLifecycle: boundStepLifecycle };
+      : mergeCoreHost(options.hostPorts ?? {}, { host: { stepLifecycle: boundStepLifecycle } });
   base = createWorldActorRuntime({
     ...options,
     ...(core.actorName !== undefined && { actorName: core.actorName }),
+    agentIdentity: core.agentIdentity,
     cacheScope: core.cacheScope,
     continuations,
     ...(core.defaultSettings !== undefined && { defaultSettings: core.defaultSettings }),
+    ...(core.eagerToolExecution === true && { eagerToolExecution: true }),
     ...(externalUsage !== undefined && { externalUsage }),
     harness: core.harness,
     ...(hostPorts !== undefined && { hostPorts }),

@@ -1,11 +1,14 @@
 import { isSignInCallbackToken } from "#execution/callback-hook-tokens.js";
 import { deliverToHostedHook } from "#execution/hosts.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
-import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
+import { PayloadTooLargeError, readLimitedText } from "#hosts/runtime/http-security.js";
+import { workflowCallbacks } from "#hosts/runtime/workflow-host.js";
 
 import type { RouteContext } from "#definitions/authoring/channel.js";
 import { buildAuthorizationCallbackPage } from "#connections/runtime/authorization-callback-page.js";
 import type { AuthorizationCallback } from "#shared/connection-types.js";
+
+const MAX_CALLBACK_BODY_BYTES = 64 * 1024;
 
 export async function handleConnectionCallbackRequest(
   request: Request,
@@ -29,14 +32,18 @@ export async function handleConnectionCallbackRequest(
 
   if (!isSignInCallbackToken(token)) return callbackNotPending();
 
-  const callback = await projectAuthorizationCallback(request);
+  const projected = await projectAuthorizationCallback(request);
+  if (!projected.ok) return projected.response;
+  const { callback } = projected;
 
   const payload: AuthorizationCallbackPayload = {
     kind: "authorization-callback",
     payloads: [{ authorizationCallback: { attemptId, callback, connectionName: name } }],
   };
   try {
-    if (!(await deliverToHostedHook(token, payload))) await resumeRunnableHook(token, payload);
+    if (!(await deliverToHostedHook(token, payload))) {
+      await workflowCallbacks.resumeRunnableHook(token, payload);
+    }
   } catch {
     return callbackNotPending();
   }
@@ -50,17 +57,32 @@ function callbackNotPending(): Response {
   return Response.json({ error: "Connection callback not pending.", ok: false }, { status: 404 });
 }
 
-async function projectAuthorizationCallback(request: Request): Promise<AuthorizationCallback> {
+async function projectAuthorizationCallback(
+  request: Request,
+): Promise<
+  | { readonly ok: true; readonly callback: AuthorizationCallback }
+  | { readonly ok: false; readonly response: Response }
+> {
   const params: Record<string, string> = {};
   for (const [key, value] of new URL(request.url).searchParams) {
     params[key] = value;
   }
 
   let body: string | undefined;
-  if (request.method !== "GET" && request.method !== "HEAD") {
+  const method = request.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD") {
     try {
-      body = await request.text();
-    } catch {
+      body = await readLimitedText(request, MAX_CALLBACK_BODY_BYTES);
+    } catch (error) {
+      if (error instanceof PayloadTooLargeError) {
+        return {
+          ok: false,
+          response: Response.json(
+            { error: "Callback request body exceeds size limit.", ok: false },
+            { headers: { "cache-control": "no-store" }, status: 413 },
+          ),
+        };
+      }
       body = undefined;
     }
     const contentType = request.headers.get("content-type") ?? "";
@@ -71,8 +93,8 @@ async function projectAuthorizationCallback(request: Request): Promise<Authoriza
     }
   }
 
-  if (body !== undefined) {
-    return { params, method: request.method, body };
-  }
-  return { params, method: request.method };
+  return {
+    callback: body !== undefined ? { params, method, body } : { params, method },
+    ok: true,
+  };
 }

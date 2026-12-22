@@ -1,4 +1,4 @@
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import { getHookByToken, getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { EVE_PREWARM_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";

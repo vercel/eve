@@ -1,5 +1,5 @@
-import { experimental_rateLimit } from "#compiled/@workflow/core/index.js";
-import { RateLimitMaxWaitError as SdkRateLimitMaxWaitError } from "#compiled/@workflow/errors/index.js";
+import { experimental_rateLimit } from "@workflow/core";
+import { RateLimitMaxWaitError as SdkRateLimitMaxWaitError } from "@workflow/errors";
 
 /** Options for {@link rateLimit}. */
 export interface RateLimitOptions {

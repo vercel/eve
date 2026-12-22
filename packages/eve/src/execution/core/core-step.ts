@@ -7,6 +7,8 @@ import {
 import { ContextKey } from "#context/key.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import {
+  AgentIdentityKey,
+  AnswerRespondersKey,
   AuthKey,
   CapabilitiesKey,
   InitiatorAuthKey,
@@ -18,13 +20,45 @@ import {
   SessionPredecessorKey,
   SteeredByKey,
   UploadPolicyKey,
+  type AgentIdentity,
 } from "#context/keys.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 
-export const AnswerRespondersKey = new ContextKey<
-  Readonly<Record<string, SessionAuthContext | null>>
->("eve.answerResponders");
+export { AnswerRespondersKey };
+
+export const RelayedAuthorizationCallbacksKey = new ContextKey<
+  readonly AuthorizationCallbackInput[]
+>("eve.relayedAuthorizationCallbacks");
+
+export function recordAnswerResponders(
+  ctx: Pick<ContextContainer, "get" | "set">,
+  view: Pick<ReturnType<typeof currentProjection>["view"], "interactions" | "responses">,
+  answers: readonly {
+    readonly interactionId: string;
+    readonly responder?: SessionAuthContext | null;
+    readonly responseId: string;
+  }[],
+  defaultResponder: SessionAuthContext | null,
+): void {
+  if (answers.length === 0) return;
+  const map = new Map<string, SessionAuthContext | null>(
+    Object.entries(ctx.get(AnswerRespondersKey) ?? {}),
+  );
+  const liveIds = new Set(
+    Object.values(view.responses)
+      .filter((r) => view.interactions[r.interactionId]?.status === "open")
+      .map((r) => r.responseId),
+  );
+  for (const a of answers) {
+    map.set(a.responseId, a.responder !== undefined ? a.responder : defaultResponder);
+    if (view.interactions[a.interactionId]?.status === "open") liveIds.add(a.responseId);
+  }
+  const kept: [string, SessionAuthContext | null][] = [];
+  const closed: [string, SessionAuthContext | null][] = [];
+  for (const entry of map) (liveIds.has(entry[0]) ? kept : closed).push(entry);
+  ctx.set(AnswerRespondersKey, Object.fromEntries([...kept, ...closed.slice(-32)]));
+}
 import {
   assertCompatibleStateLayout,
   deserializeValidatedCoreEntries,
@@ -33,8 +67,22 @@ import {
 } from "#context/serialize.js";
 import { hasStage, runHarnessObservers, type HarnessStack } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
-import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
-import { withCoreHost, type HostPorts, type StepLifecycleScope } from "#context/core-host.js";
+import {
+  withAttachedStackContinuations,
+  type ContinuationDriver,
+} from "#execution/core/continuation-driver.js";
+import {
+  CoreHostKey,
+  resolveCoreHost,
+  withCoreHost,
+  type HostPorts,
+  type StepLifecycleScope,
+} from "#context/core-host.js";
+import {
+  HitlHandlersRequiredError,
+  resolveHitlHandlers,
+  type HitlExecutionHandlers,
+} from "#execution/core/hitl-handlers.js";
 import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { runSlice } from "#execution/core/model-call-batching.js";
 import { waitOf } from "#execution/core/step-session.js";
@@ -70,6 +118,7 @@ import {
   controlDeliveryFor,
   fail,
   interruptStartedCalls,
+  receive,
 } from "#harness/session-machine/transitions.js";
 import { activeTurnId, isBetweenTurns, turnPosition } from "#harness/session-machine/view.js";
 import { announceWaiting } from "#harness/session-machine/waiting.js";
@@ -92,6 +141,7 @@ import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { copyView } from "#protocol/session-projection/fold.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import type {
+  AuthorizationCallbackInput,
   HarnessSession,
   HarnessStepInput,
   KernelConfig,
@@ -100,39 +150,36 @@ import type {
 } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { SessionUsageLimit } from "#shared/agent-definition.js";
+import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
 import type { SessionCapabilities } from "#shared/session-types.js";
 
-const log = createLogger("execution.core-step");
+const log = /*#__PURE__*/ createLogger("execution.core-step");
 
 const EMPTY_HOST_PORTS: HostPorts = {};
 
-const RESPONDER_STEER_DISALLOWED_FIELDS: ReadonlySet<string> = new Set([
-  "message",
+const RESPONDER_STEER_DISALLOWED_FIELDS: ReadonlySet<string> = /*#__PURE__*/ new Set([
   "context",
+  "deliveries",
+  "frameworkMessageKind",
   "history",
+  inputTextKey,
+  "message",
+  "metadata",
   "outputSchema",
   "preserveAuthAttributes",
   "turnPolicy",
   "uploadPolicy",
-  "frameworkMessageKind",
 ]);
 
 export function stripResponderSteerInput(input: HarnessStepInput): HarnessStepInput {
-  const withoutClientContext = omitClientContext(input) as HarnessStepInput &
-    Record<string, unknown>;
-  const { [inputTextKey]: _inputText, ...withoutInputText } = withoutClientContext;
-  const { deliveries, ...rest } = withoutInputText as HarnessStepInput;
   const stripped: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(rest)) {
+  for (const [key, value] of Object.entries(omitClientContext(input))) {
     if (!RESPONDER_STEER_DISALLOWED_FIELDS.has(key)) stripped[key] = value;
   }
-  return {
-    ...stripped,
-    ...(deliveries !== undefined && {
-      deliveries: deliveries.map(({ deliveryId }) => ({ deliveryId, parts: [] })),
-    }),
-  } as HarnessStepInput;
+  if (input.deliveries !== undefined) {
+    stripped.deliveries = input.deliveries.map(({ deliveryId }) => ({ deliveryId, parts: [] }));
+  }
+  return stripped as HarnessStepInput;
 }
 
 export type CoreStop = "cancel" | { readonly code: string; readonly message: string };
@@ -147,12 +194,14 @@ export interface CoreSnapshot {
 }
 
 export interface CoreStepInput {
+  readonly agentIdentity?: AgentIdentity;
   readonly harness: HarnessStack;
+  readonly hitl?: HitlExecutionHandlers;
   readonly cacheScope?: string;
   readonly defaultSettings?: KernelConfig["defaultSettings"];
   readonly eagerToolExecution?: boolean;
   readonly resolveModel: KernelConfig["resolveModel"];
-  readonly sessionUsageLimit?: SessionUsageLimit;
+  readonly sessionUsageLimit?: SessionUsageLimitSetting;
   readonly continuations?: readonly ContinuationDriver[];
   readonly externalUsage?: KernelConfig["externalUsage"];
   readonly hostPorts?: HostPorts;
@@ -211,11 +260,16 @@ async function settleInterruptedCalls(
 
 export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult> {
   const hostPorts = input.hostPorts ?? EMPTY_HOST_PORTS;
-  const stepLifecycle = hostPorts.stepLifecycle;
+  const resolvedHostPorts = resolveCoreHost(hostPorts);
+  const stepLifecycle = resolvedHostPorts.host.stepLifecycle;
   const execute = async (): Promise<CoreStepResult> => {
     const stack = input.harness;
     const ctx = await hydrateCoreContext(input.serializedContext, stepLifecycle?.seedContext);
+    ctx.setVirtualContext(CoreHostKey, resolvedHostPorts);
     ctx.set(SessionIdKey, input.session.sessionId);
+    if (input.agentIdentity !== undefined) {
+      ctx.setVirtualContext(AgentIdentityKey, input.agentIdentity);
+    }
     if (input.cacheScope !== undefined) {
       ctx.setVirtualContext(LiveCacheScopeKey, input.cacheScope);
     }
@@ -272,39 +326,63 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         if (canCancel) throwIfTurnAborted(hookCancellation.signal);
       }
     };
+    const {
+      capabilities,
+      checkpoint,
+      continuations,
+      control,
+      defaultSettings,
+      eagerToolExecution,
+      externalUsage,
+      maxSteps,
+      now,
+      priority,
+      resolveModel,
+      sessionUsageLimit,
+      steeringSignal,
+      stop,
+    } = input;
+    const isEnded = () => currentProjection(ctx).view.session.status === "ended";
     const snapshot = (session: HarnessSession): CoreSnapshot => ({
       activeUploadPolicy: isBetweenTurns(currentProjection(ctx))
         ? undefined
         : ctx.get(UploadPolicyKey),
       react: (facts) =>
-        reactTo(ctx, stack, facts, session.history, !isActiveContext(ctx), input.priority),
+        reactTo(ctx, stack, facts, session.history, !isActiveContext(ctx), hostPorts, priority),
       serializedContext: serializeCoreContext(ctx),
       session: dropClosedRecords(saveSessionProjection(session, ctx), currentProjection(ctx)),
     });
     const runCheckpoint =
-      input.checkpoint === undefined
+      checkpoint === undefined
         ? undefined
         : async (session: HarnessSession) => {
             await lifecycleScope?.checkpoint?.(session);
-            await input.checkpoint!(snapshot(session));
+            await checkpoint(snapshot(session));
           };
 
+    const resolvedContinuations = withAttachedStackContinuations(continuations, stack, now);
+    const hitl = resolveHitlHandlers({
+      continuations: resolvedContinuations,
+      harness: stack,
+      hitl: input.hitl,
+    });
     const kernelConfig: KernelConfig = {
       abortSignal: effectiveAbortSignal,
-      capabilities: input.capabilities,
+      capabilities,
       checkpoint: runCheckpoint,
-      continuations: input.continuations,
+      continuations: resolvedContinuations,
       ctx,
-      ...(input.defaultSettings !== undefined && { defaultSettings: input.defaultSettings }),
-      eagerToolExecution: input.eagerToolExecution === true,
-      externalUsage: input.externalUsage,
+      defaultSettings,
+      eagerToolExecution: eagerToolExecution === true,
+      externalUsage,
       handleEvent: publish,
       harness: stack,
+      ...(hitl !== undefined && { hitl }),
       hostPorts,
-      now: input.now,
-      resolveModel: input.resolveModel,
-      sessionUsageLimit: input.sessionUsageLimit,
-      steeringSignal: input.steeringSignal,
+      now,
+      resolveModel,
+      sessionUsageLimit,
+      steeringSignal,
     };
 
     let session = input.session;
@@ -324,10 +402,18 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       const open = openRequests(proj.view);
       const openIds = new Set(open.map((r) => r.interactionId));
       const rawAnswers = effectiveInput?.answers;
+      if (hitl === undefined) {
+        if (rawAnswers?.length) {
+          throw new HitlHandlersRequiredError("human interaction responses");
+        }
+        if (effectiveInput?.authorizationCallbacks?.length) {
+          throw new HitlHandlersRequiredError("authorization callbacks");
+        }
+      }
       let hasMatchingAnswers = false;
       let hasConvertedStaleAnswers = false;
       let ignoredDroppedAnswerDelivery = false;
-      if (rawAnswers !== undefined && rawAnswers.length > 0 && effectiveInput !== undefined) {
+      if (rawAnswers?.length && effectiveInput !== undefined) {
         if (
           !between &&
           activeStepAdmission(effectiveInput, prevAuth, open, readClientContext(effectiveInput)) !==
@@ -343,14 +429,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           const keptStale = stale.filter((a) => {
             if (proj.view.interactions[a.interactionId] === undefined) return false;
             const responder = a.responder !== undefined ? a.responder : (explicitResponder ?? null);
-            if (between) {
-              return (
-                (explicitResponder !== undefined &&
+            return between
+              ? (explicitResponder !== undefined &&
                   principalOf(responder) === principalOf(explicitResponder)) ||
-                (explicitResponder === undefined && (prevAuth === undefined || prevAuth === null))
-              );
-            }
-            return responder !== null && principalOf(responder) === principalOf(prevAuth);
+                  (explicitResponder === undefined && (prevAuth === undefined || prevAuth === null))
+              : responder !== null && principalOf(responder) === principalOf(prevAuth);
           });
           hasConvertedStaleAnswers = !hasMatchingAnswers && keptStale.length > 0;
           const nextAnswers = [...matched, ...keptStale];
@@ -361,9 +444,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             effectiveInput = rest;
             ignoredDroppedAnswerDelivery =
               rest.message === undefined &&
-              (rest.context === undefined || rest.context.length === 0) &&
-              (rest.runtimeActionResults === undefined || rest.runtimeActionResults.length === 0) &&
-              (rest.history === undefined || rest.history.length === 0);
+              !rest.context?.length &&
+              !rest.runtimeActionResults?.length &&
+              !rest.history?.length;
           }
         }
       }
@@ -390,18 +473,24 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         hasMessagePayload: hasMsg,
         hasOpenApproval: !between && open.some((r) => r.request.kind === "approval"),
       });
-      if (effectiveInput?.initiator !== undefined && !hadInit) {
-        ctx.set(InitiatorAuthKey, effectiveInput.initiator);
-      } else if (pre.setInitiator !== undefined && !hadInit) {
-        ctx.set(InitiatorAuthKey, pre.setInitiator);
-      }
+      const initAuth =
+        effectiveInput?.initiator !== undefined ? effectiveInput.initiator : pre.setInitiator;
+      if (!hadInit && initAuth !== undefined) ctx.set(InitiatorAuthKey, initAuth);
       const preAuth = pre.turnAuth === undefined ? prevAuth : pre.turnAuth;
+      const openQuestionIds = new Set(
+        open.filter((r) => r.request.kind === "question").map((r) => r.interactionId),
+      );
+      const hasQuestionAnswers =
+        hasMatchingAnswers &&
+        !hasMsg &&
+        (effectiveInput?.answers ?? []).some((a) => openQuestionIds.has(a.interactionId));
       const post = resolvePostDeliverPrincipal({
         ...base,
         currentAuth: preAuth,
         deferCallerSteeredClear: pre.deferCallerSteeredClear,
         hadInitiator: hadInit,
         hasAnswers: hasMatchingAnswers && !hasMsg,
+        hasQuestionAnswers,
         ignoredActiveDelivery: false,
         resolvedHasMessage: hasMsg,
       });
@@ -416,6 +505,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       const currentSteeredBy = ctx.get(SteeredByKey);
       const parent = ctx.get(ParentSessionKey);
       const predecessor = ctx.get(SessionPredecessorKey);
+      const activeTurn = activeTurnId(position);
+      const turnMetadata =
+        proj.view.turns[activeTurn]?.metadata ?? (between ? effectiveInput?.metadata : undefined);
       ctx.setVirtualContext(SessionKey, {
         auth: {
           current: auth,
@@ -426,7 +518,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         ...(parent !== undefined && { parent }),
         ...(predecessor !== undefined && { predecessor }),
         sessionId: input.session.sessionId,
-        turn: { id: activeTurnId(position), sequence: position.sequence },
+        turn: {
+          id: activeTurn,
+          sequence: position.sequence,
+          ...(turnMetadata !== undefined && { metadata: turnMetadata }),
+        },
       });
       const effectiveUploadPolicy = between
         ? effectiveInput?.uploadPolicy
@@ -447,18 +543,21 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             ),
           };
         }
-        const prevMap = ctx.get(AnswerRespondersKey) ?? {};
-        const entries = Object.entries(prevMap);
-        for (const a of effectiveInput.answers!) {
-          entries.push([
-            a.responseId,
-            a.responder !== undefined ? a.responder : (explicitResponder ?? null),
-          ]);
-        }
-        ctx.set(AnswerRespondersKey, Object.fromEntries(entries.slice(-32)));
+        recordAnswerResponders(ctx, proj.view, effectiveInput.answers!, explicitResponder ?? null);
       }
 
       const wasEnded = beforeView.session.status === "ended";
+      const incomingAuthCallbacks = effectiveInput?.authorizationCallbacks;
+      const authStep = hostPorts.auth?.authorization?.consumeCallbacks?.({
+        ctx,
+        input: effectiveInput,
+        session,
+      });
+      if (authStep !== undefined) {
+        session = authStep.session;
+        effectiveInput = authStep.stepInput;
+        currentHistory = session.history;
+      }
       if (stepLifecycle?.openStep !== undefined) {
         lifecycleScope = await stepLifecycle.openStep({
           abortSignal: effectiveAbortSignal,
@@ -475,24 +574,36 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         currentHistory = session.history;
       }
 
+      const signInCompletions = lifecycleScope?.signInCompletions ?? authStep?.signInCompletions;
+      if (incomingAuthCallbacks?.length) {
+        const matchedAttemptIds = new Set(signInCompletions?.challenges.map((c) => c.attemptId));
+        const unmatched = incomingAuthCallbacks.filter(
+          (cb) => !matchedAttemptIds.has(cb.attemptId),
+        );
+        if (unmatched.length > 0) {
+          const existing = ctx.get(RelayedAuthorizationCallbacksKey) ?? [];
+          const seen = new Set(existing.map((cb) => cb.attemptId));
+          ctx.set(RelayedAuthorizationCallbacksKey, [
+            ...existing,
+            ...unmatched.filter((cb) => !seen.has(cb.attemptId)),
+          ]);
+        }
+      }
       const activeKernelConfig: KernelConfig =
-        lifecycleScope?.signInCompletions === undefined
-          ? kernelConfig
-          : { ...kernelConfig, signInCompletions: lifecycleScope.signInCompletions };
+        signInCompletions === undefined ? kernelConfig : { ...kernelConfig, signInCompletions };
       const activeStep = createKernel(activeKernelConfig);
 
       const runBody = async (): Promise<void> => {
         const cancelContinuations = async (from: HarnessSession): Promise<HarnessSession> => {
-          if (!input.continuations?.length) return from;
           const pending = sessionView(currentProjection(ctx), from.state).turn.continuations ?? [];
           if (pending.length === 0) return from;
           return (
             await createKernel({
               ...activeKernelConfig,
               control: async (runtime, store) => {
-                for (const { callId, kind } of pending) {
-                  await input
-                    .continuations!.find((d) => d.kind === kind)
+                for (const { callId, kind } of [...pending].reverse()) {
+                  await runtime.config.continuations
+                    ?.find((d) => d.kind === kind)
                     ?.cancel(runtime, store, callId);
                 }
                 return { outcome: { kind: "idle" }, session: store.session() };
@@ -501,10 +612,13 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           ).session;
         };
         const recovery =
-          input.stop === undefined && (input.control === undefined || input.control === "compact")
-            ? await settleInterruptedCalls(ctx, session, publish, input.continuations)
+          stop === undefined && (control === undefined || control === "compact")
+            ? await settleInterruptedCalls(ctx, session, publish, continuations)
             : { exhausted: false, session };
         session = recovery.session;
+        const setSlice = (outcome: StepOutcome, next: HarnessSession, stepsRun = 0) => {
+          slice = { outcome, session: saveSessionProjection(next, ctx), stepsRun };
+        };
         const endNow = async (
           from: HarnessSession,
           cause: { readonly hook: string } | { readonly policy: string } | undefined,
@@ -513,39 +627,30 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           const current = await cancelContinuations(from);
           const projection = currentProjection(ctx);
           const view = sessionView(projection, current.state);
-          const ended =
-            projection.view.session.status === "ended"
-              ? current
-              : await applyTransition(
-                  current,
-                  unchangedBy(
-                    endSession(
-                      projection,
-                      cause !== undefined
-                        ? { cause, outcome: "completed" }
-                        : { control: controlDeliveryFor(view), outcome: "completed" },
-                    ),
-                    { batches: [], remembered: view.turn.remembered },
+          const ended = isEnded()
+            ? current
+            : await applyTransition(
+                current,
+                unchangedBy(
+                  endSession(
+                    projection,
+                    cause !== undefined
+                      ? { cause, outcome: "completed" }
+                      : { control: controlDeliveryFor(view), outcome: "completed" },
                   ),
-                  publish,
-                );
-          slice = {
-            outcome: { kind: "ended", output: undefined },
-            session: saveSessionProjection(ended, ctx),
-            stepsRun,
-          };
+                  { batches: [], remembered: view.turn.remembered },
+                ),
+                publish,
+              );
+          setSlice({ kind: "ended", output: undefined }, ended, stepsRun);
         };
-        if (input.control !== undefined) {
-          if (currentProjection(ctx).view.session.status === "ended") {
-            slice = {
-              outcome: { kind: "ended", output: undefined },
-              session: saveSessionProjection(session, ctx),
-              stepsRun: 0,
-            };
+        if (control !== undefined) {
+          if (isEnded()) {
+            setSlice({ kind: "ended", output: undefined }, session);
             return;
           }
-          if (typeof input.control === "object") {
-            const { reason } = input.control;
+          if (typeof control === "object") {
+            const { reason } = control;
             await endNow(
               session,
               reason !== undefined && reason.length > 0 ? { policy: reason } : undefined,
@@ -553,7 +658,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             );
             return;
           }
-          let current = input.control === "clear" ? await cancelContinuations(session) : session;
+          let current = control === "clear" ? await cancelContinuations(session) : session;
           if (!turnPosition(currentProjection(ctx)).sessionStarted) {
             current = await applyTransition(
               current,
@@ -567,27 +672,24 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           const controlled = await createKernel({
             ...activeKernelConfig,
             control:
-              input.control === "clear"
+              control === "clear"
                 ? clearSession
                 : async (runtime, store) => {
                     const compacted = await compactHistory(runtime, store);
                     if (compacted.outcome.kind !== "idle") return compacted;
                     const wait = waitOf(runtime, store);
-                    return wait.kind === "runnable"
-                      ? { outcome: { kind: "continue" }, session: compacted.session }
-                      : wait.kind === "waiting"
-                        ? {
-                            outcome: { kind: "waiting", wakeAt: wait.wakeAt },
-                            session: compacted.session,
-                          }
-                        : compacted;
+                    return wait.kind === "idle"
+                      ? compacted
+                      : {
+                          outcome:
+                            wait.kind === "runnable"
+                              ? { kind: "continue" }
+                              : { kind: "waiting", wakeAt: wait.wakeAt },
+                          session: compacted.session,
+                        };
                   },
           })(current);
-          slice = {
-            outcome: controlled.outcome,
-            session: saveSessionProjection(controlled.session, ctx),
-            stepsRun: 0,
-          };
+          setSlice(controlled.outcome, controlled.session);
           return;
         }
         const stopWith = async (stop: CoreStop, from: HarnessSession) => {
@@ -642,8 +744,29 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             effectiveInput = undefined;
           }
         }
-        if (input.stop === "cancel") cancelled = true;
-        if (input.stop !== undefined) return await stopWith(input.stop, session);
+        if (stop === "cancel") {
+          cancelled = true;
+          if (
+            isBetweenTurns(currentProjection(ctx)) &&
+            effectiveInput !== undefined &&
+            (effectiveInput.message !== undefined || effectiveInput.context !== undefined)
+          ) {
+            session = await applyTransition(
+              session,
+              receive(sessionView(currentProjection(ctx), session.state), {
+                ...(effectiveInput.deliveries !== undefined &&
+                  effectiveInput.deliveries.length > 0 && {
+                    deliveries: effectiveInput.deliveries.map((d) => ({
+                      deliveryId: d.deliveryId,
+                      parts: [],
+                    })),
+                  }),
+              }),
+              publish,
+            );
+          }
+        }
+        if (stop !== undefined) return await stopWith(stop, session);
         if (recovery.exhausted) return await stopWith(TURN_INTERRUPTED, session);
         recordAppliedSession(ctx, session);
         const sliceOf = () =>
@@ -653,9 +776,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
               effectiveInput?.outputSchema !== undefined
                 ? { ...session, outputSchema: effectiveInput.outputSchema }
                 : session,
-            maxSteps: input.maxSteps ?? DEFAULT_MAX_CORE_STEPS,
+            maxSteps: maxSteps ?? DEFAULT_MAX_CORE_STEPS,
             runStep: ({ session: current, stepInput }) => activeStep(current, stepInput),
-            steeringSignal: input.steeringSignal,
+            steeringSignal,
           });
         try {
           slice = await (runCheckpoint === undefined
@@ -683,36 +806,28 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           await publish(announced);
           slice = { ...slice, session: saveSessionProjection(slice.session, ctx) };
         }
-        const endRequest =
-          currentProjection(ctx).view.session.status === "ended"
-            ? undefined
-            : lifecycleScope?.requestedEnd?.();
+        const endRequest = isEnded() ? undefined : lifecycleScope?.requestedEnd?.();
         if (endRequest !== undefined) {
           await endNow(slice.session, { hook: endRequest.hook }, slice.stepsRun);
         }
       };
-      let idleWakeAt: number | undefined;
       try {
         await runBody();
-        if (
-          lifecycleScope !== undefined &&
-          !wasEnded &&
-          currentProjection(ctx).view.session.status === "ended"
-        ) {
+        authStep?.cleanup?.();
+        if (lifecycleScope !== undefined && !wasEnded && isEnded()) {
           await lifecycleScope.onEnd?.("completed");
         }
         if (lifecycleScope !== undefined) {
-          slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
-          idleWakeAt = lifecycleScope.idleWakeAt?.();
+          if (lifecycleScope.commit !== undefined) {
+            slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
+          }
+          computedIdleWakeAt = lifecycleScope.idleWakeAt?.();
         }
       } catch (error) {
-        await lifecycleScope?.rollback(error);
+        await lifecycleScope?.rollback?.(error);
         throw error;
       } finally {
-        await lifecycleScope?.dispose();
-      }
-      if (idleWakeAt !== undefined) {
-        computedIdleWakeAt = idleWakeAt;
+        await lifecycleScope?.dispose?.();
       }
     });
 
@@ -736,19 +851,22 @@ async function reactTo(
   facts: readonly SessionEvent[],
   history: HarnessSession["history"],
   isolate: boolean,
+  hostPorts: HostPorts,
   priority?: "foreground" | "background",
 ): Promise<void> {
   if (facts.length === 0 || !hasStage(stack, "on")) return;
   try {
     const run = () =>
-      contextStorage.run(ctx, () => runHarnessObservers(ctx, stack, facts, history));
+      withCoreHost(hostPorts, () =>
+        contextStorage.run(ctx, () => runHarnessObservers(ctx, stack, facts, history)),
+      );
     await (isolate ? runWithIsolatedAsyncContext(run, { priority }) : run());
   } catch (error) {
     log.warn("the harness event handlers could not run", { error });
   }
 }
 
-const CORE_SKIP_CONTEXT_KEYS: ReadonlySet<string> = new Set([
+const CORE_SKIP_CONTEXT_KEYS: ReadonlySet<string> = /*#__PURE__*/ new Set([
   SESSION_AGENT_CONTEXT_KEY_NAME,
   BUNDLE_CONTEXT_KEY_NAME,
   UploadPolicyKey.name,

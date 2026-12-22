@@ -5,7 +5,7 @@ import {
 import type { ChatGptAuthState } from "#models/openai/chatgpt/token-broker.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { resolveGatewayModelCredential } from "#models/auth/gateway-credential.js";
-import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
+import { getVercelOidcToken } from "@vercel/oidc";
 import { hasEnvValue } from "#internal/resolve-model-endpoint-status.js";
 import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
 import { loadAgentInfoData } from "#internal/nitro/routes/agent-info/load-agent-info-data.js";

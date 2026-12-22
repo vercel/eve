@@ -1,10 +1,12 @@
 // @linux-only: proxied delivery stale child routes
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { SessionIdKey } from "#context/keys.js";
+import { UNAUTHENTICATED_QUESTION_FEEDBACK } from "#approval/requester-only.js";
+import { AuthKey, SessionIdKey, SteeredByKey } from "#context/keys.js";
 import type {
   DeliverHookPayload,
   DeliverPayload,
+  SessionAuthContext,
   SubagentInteractionHookPayload,
 } from "#channel/types.js";
 import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
@@ -25,7 +27,7 @@ import { createTestSessionState } from "#testing/session-state.js";
 import { V26_INPUT_REMOTE_AGENT_PROTOCOL } from "#protocol/remote-agent-protocol.js";
 import { emitProxiedSubagentEvent } from "#hosts/workflow/subagents/event-proxy-step.js";
 
-vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
+vi.mock("@workflow/core", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getWorkflowMetadata: () => ({}),
 }));
@@ -67,11 +69,15 @@ interface RelayedPrompt {
   readonly workflowAsk?: WorkflowAskRoute;
 }
 
-async function createParentWithRelays(prompts: readonly RelayedPrompt[]) {
+async function createParentWithRelays(
+  prompts: readonly RelayedPrompt[],
+  options?: { readonly turnAuth?: SessionAuthContext | null },
+) {
   let step = {
     serializedContext: {
       ...buildSerializedContext({ channelKind: "http" }),
       [SessionIdKey.name]: "parent",
+      ...(options?.turnAuth !== undefined && { [AuthKey.name]: options.turnAuth }),
     },
     sessionState: runningCall(),
     sessionWritable: new WritableStream<Uint8Array>(),
@@ -105,9 +111,13 @@ async function createParentWithRelays(prompts: readonly RelayedPrompt[]) {
     step = { ...step, ...published };
   }
 
-  const deliver = async (payloads: readonly DeliverPayload[], deliveryPrefix = "d") => {
+  const deliver = async (
+    payloads: readonly DeliverPayload[],
+    deliveryPrefix = "d",
+    auth: SessionAuthContext | null = null,
+  ) => {
     const delivery: DeliverHookPayload = {
-      auth: null,
+      auth,
       deliveryMetadata: payloads.map((_, payloadIndex) => ({
         channelKind: "http",
         channelName: "test",
@@ -127,6 +137,7 @@ async function createParentWithRelays(prompts: readonly RelayedPrompt[]) {
   };
 
   return {
+    context: () => step.serializedContext,
     deliver,
     relay: async (events: SubagentInteractionHookPayload["events"]) => {
       const published = await emitProxiedSubagentEvent({
@@ -495,6 +506,78 @@ describe("ingestDeliveryStep stale child routes", () => {
         reason: "asker-ended",
         status: "settled",
       });
+      expect(parent.sessionState().hasProxyInputRequests).toBe(false);
+    });
+  });
+
+  it("taints steeredBy when another authenticated user answers a workflow ask relay and refuses anonymous answers", async () => {
+    await runtime.run(async () => {
+      const alice: SessionAuthContext = {
+        attributes: {},
+        authenticator: "slack-webhook",
+        issuer: "slack:T1",
+        principalId: "slack:T1:U_ALICE",
+        principalType: "user",
+      };
+      const bob: SessionAuthContext = {
+        attributes: {},
+        authenticator: "slack-webhook",
+        issuer: "slack:T1",
+        principalId: "slack:T1:U_BOB",
+        principalType: "user",
+      };
+      const delivered: unknown[] = [];
+      stubHost(async (_token, payload) => {
+        delivered.push(payload);
+        return "delivered";
+      });
+      const parent = await createParentWithRelays(
+        [
+          {
+            interactionId: "ask-steered-1",
+            kind: "question",
+            prompt: "Target environment?",
+            route: { childContinuationToken: "workflow-control-hook" },
+            workflowAsk: { control: "workflow-control-hook" },
+          },
+        ],
+        { turnAuth: alice },
+      );
+
+      const anonResult = await parent.deliver(
+        [{ answers: [{ interactionId: "ask-steered-1", text: "prod" }] }],
+        "anon",
+        null,
+      );
+      expect(anonResult.kind).toBe("consumed");
+      expect(delivered).toEqual([]);
+      const afterAnon = storedProjection(parent.state()).view;
+      expect(afterAnon.interactions["ask-steered-1"]).toMatchObject({ status: "open" });
+      expect(afterAnon.deliveries["anon-0"]).toMatchObject({
+        outcome: "refused",
+        reason: UNAUTHENTICATED_QUESTION_FEEDBACK,
+        status: "settled",
+      });
+      expect(parent.context()[SteeredByKey.name]).toBeUndefined();
+
+      const bobResult = await parent.deliver(
+        [{ answers: [{ interactionId: "ask-steered-1", text: "staging" }] }],
+        "bob",
+        bob,
+      );
+      expect(bobResult.kind).toBe("consumed");
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]).toMatchObject({
+        kind: "answer",
+        requestId: "ask-steered-1",
+        responderAuth: bob,
+      });
+      expect(storedProjection(parent.state()).view.interactions["ask-steered-1"]).toMatchObject({
+        outcome: "accepted",
+        status: "settled",
+      });
+      expect(parent.context()[AuthKey.name]).toEqual(alice);
+      expect(parent.context()[SteeredByKey.name]).toEqual([bob]);
       expect(parent.sessionState().hasProxyInputRequests).toBe(false);
     });
   });

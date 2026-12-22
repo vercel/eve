@@ -1,21 +1,20 @@
-import { PROGRAM_MAX_CALLS } from "#execution/code-mode/limits.js";
+import { codeModeTool } from "#execution/code-mode/harness.js";
 import { truncateProgramModelOutput } from "#execution/code-mode/result.js";
 import {
   DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
   parseWorkflowProgramOptions,
+  type WorkflowProgramOptions,
 } from "#execution/dynamic-workflow/schema.js";
-import {
-  runWorkflowProgramExecute,
-  runWorkflowProgramTask,
-} from "#hosts/workflow/dynamic-workflow/tool.js";
+import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
 import type { JsonValue } from "#public/events/index.js";
 import {
   defineWorkflowTool,
+  type ToolDefinition,
   type WorkflowExecuteToolDefinition,
   type WorkflowTaskToolDefinition,
 } from "#public/tools/index.js";
-import { attachWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import { defineJsonSchema } from "#tools/schema.js";
+import { attachWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import { frameworkTool } from "./framework-tool.js";
 
 /** Options for {@link workflow}, such as the maximum number of child-agent calls and execution mode. */
@@ -29,16 +28,24 @@ export type WorkflowToolOptions =
        * for the result. Defaults to `"task"`.
        */
       readonly mode?: "task" | "execute";
+      /** Controls what the model sees as the workflow program's output. */
+      readonly toModelOutput?: ToolDefinition<WorkflowToolInput, JsonValue>["toModelOutput"];
       /** Set `true` with `mode: "execute"` to let programs call the agent's tools and connections. */
       readonly tools?: false;
+      /** Only programs with `tools: true` can exclude names. */
+      readonly exclude?: never;
     }
   | {
       /** Maximum child-agent calls per program, from 1 to 128. Defaults to 100. */
       readonly maxSubagents?: number;
       /** Runs in the foreground so the current turn waits for the result directly. */
       readonly mode: "execute";
+      /** Controls what the model sees as the workflow program's output. */
+      readonly toModelOutput?: ToolDefinition<WorkflowToolInput, JsonValue>["toModelOutput"];
       /** Allows programs to call the agent's tools, connections, and agents via `tools` and `search()`. */
       readonly tools: true;
+      /** Exact catalog names this program can't find or call. Direct calls are unaffected. */
+      readonly exclude?: readonly string[];
     };
 
 /**
@@ -63,74 +70,60 @@ const workflowProgramCapabilitiesContract =
   "Call ctx.ask({ prompt, title?, display?, options?, allowFreeform?, initialOptionId? }) to ask the person on this channel and receive their answer. Call ctx.sleep(seconds) to pause durably without holding compute and resolve to { waitedSeconds }. Call ctx.progress(update) to emit a JSON-serializable progress report. console.log output is captured and returned as { result, logs } when non-empty, or attached to the error on failure.";
 
 const workflowInputSchema = defineJsonSchema<WorkflowToolInput>({
-  type: "object",
+  additionalProperties: false,
   properties: {
     js: {
-      type: "string",
       description: `JavaScript statements executed inside an async function. Supply only the body, without a surrounding function declaration or arrow function. ${workflowProgramAgentContract} ${workflowProgramCapabilitiesContract} Return one JSON-serializable value.`,
-    },
-  },
-  required: ["js"],
-  additionalProperties: false,
-});
-
-const workflowToolsInputSchema = defineJsonSchema<WorkflowToolInput>({
-  type: "object",
-  properties: {
-    js: {
       type: "string",
-      description:
-        'JavaScript statements executed inside an async function. Supply only the body, without a surrounding function declaration or arrow function. Call tools, connections, and agents as `await tools.<name>(input)` (`tools["name"](input)` when the name is not an identifier), find unlisted tools with `await search({ query })`, or use `await ctx.agent(name, { message, outputSchema? })` as an alias for agent calls (also accepts `model` and `reasoning` when the target tool declares them, such as `agent({ models })`). Return one JSON-serializable value.',
     },
   },
   required: ["js"],
-  additionalProperties: false,
+  type: "object",
 });
 
 /** Defines a model-facing workflow tool backed by isolated runtime JavaScript. */
 export function workflow(
-  options: WorkflowToolOptions & { readonly mode: "execute" },
+  options: WorkflowToolOptions & { readonly mode: "execute"; readonly tools: true },
+): ToolDefinition<WorkflowToolInput, JsonValue>;
+export function workflow(
+  options: WorkflowToolOptions & { readonly mode: "execute"; readonly tools?: false },
 ): WorkflowExecuteTool;
 export function workflow(
   options?: WorkflowToolOptions & { readonly mode?: "task"; readonly tools?: false },
 ): WorkflowTool;
-export function workflow(options?: WorkflowToolOptions): WorkflowTool | WorkflowExecuteTool;
-export function workflow(options: WorkflowToolOptions = {}): WorkflowTool | WorkflowExecuteTool {
-  const normalized = normalizeWorkflowToolOptions(options);
+export function workflow(
+  options?: WorkflowToolOptions,
+): WorkflowTool | WorkflowExecuteTool | ToolDefinition<WorkflowToolInput, JsonValue>;
+export function workflow(
+  options: WorkflowToolOptions = {},
+): WorkflowTool | WorkflowExecuteTool | ToolDefinition<WorkflowToolInput, JsonValue> {
+  const { mode, ...normalized } = normalizeWorkflowToolOptions(options);
   if (normalized.tools) {
-    const description = [
-      "Run an async JavaScript function body in the foreground that calls your tools, connections, and agents, and returns one JSON-serializable value.",
-      "Runs in the foreground: the current turn waits until the program finishes and receives its result directly.",
-      'Call any callable tool, connection tool, or agent by its flat catalog name as `await tools.<name>(input)` (use `tools["name"](input)` when the name is not an identifier).',
-      "Call `await search({ query })` to find tools that are not in your tool list.",
-      "`await ctx.agent(name, { message, outputSchema? })` is available as an alias for `await tools[name](...)` (also accepts `model` and `reasoning` when the target tool declares them, such as `agent({ models })`).",
-      "Each call resolves to the tool's output (or an agent's reply, or a value matching `outputSchema` when provided); a failed or rejected call throws.",
-      "Start independent calls together with `Promise.all` so concurrent work runs together and approvals are requested at once, and await every call before returning.",
-      "There is no fetch, file system, timers, or imports. `console.log` output is captured and returned with the result.",
-      `The program may make at most ${String(PROGRAM_MAX_CALLS)} total calls and invoke at most ${String(normalized.maxSubagents)} agents.`,
-    ].join(" ");
-    return attachWorkflowProgramOptions(
-      frameworkTool(
-        defineWorkflowTool({
-          description,
-          execute: runWorkflowProgramExecute,
-          inputSchema: workflowToolsInputSchema,
-          toModelOutput: truncateProgramModelOutput,
-        }),
-      ),
-      {
-        maxSubagents: normalized.maxSubagents,
-        tools: true,
-      },
+    const cm = codeModeTool({
+      ...(normalized.exclude !== undefined && { exclude: normalized.exclude }),
+      maxSubagents: normalized.maxSubagents,
+    });
+    const wf: WorkflowExecuteTool = frameworkTool(
+      defineWorkflowTool<WorkflowToolInput, JsonValue>({
+        description: cm.description,
+        execute: providedWorkflowTools.workflowExecute,
+        inputSchema: cm.inputSchema as typeof workflowInputSchema,
+        toModelOutput:
+          options.toModelOutput ?? (cm.toModelOutput as typeof truncateProgramModelOutput),
+      }),
     );
+    for (const sym of Object.getOwnPropertySymbols(cm)) {
+      if (!Object.getOwnPropertyDescriptor(wf, sym)) {
+        Object.defineProperty(wf, sym, Object.getOwnPropertyDescriptor(cm, sym)!);
+      }
+    }
+    return wf;
   }
-  const modeGuidance =
-    normalized.mode === "execute"
-      ? "Runs in the foreground: the current turn waits until the program finishes and receives its result directly."
-      : "Runs in the background as a task: returns a receipt at once and delivers the result in a later task.result message.";
   const description = [
     "Run an async JavaScript function body that orchestrates agents, questions, timers, and progress updates, and returns one JSON-serializable value.",
-    modeGuidance,
+    mode === "execute"
+      ? "Runs in the foreground: the current turn waits until the program finishes and receives its result directly."
+      : "Runs in the background as a task: returns a receipt at once and delivers the result in a later task.result message.",
     workflowProgramAgentContract,
     workflowProgramCapabilitiesContract,
     'Supply the body directly, for example: return await ctx.agent("researcher", { message: "Describe the task" });',
@@ -138,33 +131,29 @@ export function workflow(options: WorkflowToolOptions = {}): WorkflowTool | Work
     `The program may invoke at most ${String(normalized.maxSubagents)} agents.`,
   ].join(" ");
   const definition =
-    normalized.mode === "execute"
+    mode === "execute"
       ? frameworkTool(
           defineWorkflowTool({
             description,
-            execute: runWorkflowProgramExecute,
+            execute: providedWorkflowTools.workflowExecute,
             inputSchema: workflowInputSchema,
-            toModelOutput: truncateProgramModelOutput,
+            toModelOutput: options.toModelOutput ?? truncateProgramModelOutput,
           }),
         )
       : frameworkTool(
           defineWorkflowTool({
             description,
             inputSchema: workflowInputSchema,
-            task: runWorkflowProgramTask,
-            toModelOutput: truncateProgramModelOutput,
+            task: providedWorkflowTools.workflowTask,
+            toModelOutput: options.toModelOutput ?? truncateProgramModelOutput,
           }),
         );
-  return attachWorkflowProgramOptions(definition, {
-    maxSubagents: normalized.maxSubagents,
-  });
+  return attachWorkflowProgramOptions(definition, normalized);
 }
 
-function normalizeWorkflowToolOptions(options: WorkflowToolOptions): {
-  readonly maxSubagents: number;
-  readonly mode: "task" | "execute";
-  readonly tools: boolean;
-} {
+function normalizeWorkflowToolOptions(
+  options: WorkflowToolOptions,
+): WorkflowProgramOptions & { readonly mode: "task" | "execute" } {
   if (typeof options !== "object" || options === null) {
     throw new TypeError("workflow options must be an object.");
   }
@@ -182,6 +171,7 @@ function normalizeWorkflowToolOptions(options: WorkflowToolOptions): {
   const program = parseWorkflowProgramOptions({
     maxSubagents: options.maxSubagents ?? DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
     ...(tools && { tools: true }),
+    exclude: options.exclude,
   });
-  return { ...program, mode, tools };
+  return { ...program, mode };
 }

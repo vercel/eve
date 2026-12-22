@@ -7,11 +7,11 @@ import type { DecisionPurpose } from "#ai/decide.js";
 import type { DecisionModel, DecisionOptions, DecisionQuestion } from "#ai/decision-types.js";
 import { mergeGatewayTranscriptSuppression } from "#execution/model-port/provider-safety.js";
 import { decisionResults } from "#instrumentation/decision-results.js";
-import { Experimental_DecisionRefusalError as DecisionRefusalError } from "#compiled/@ai-sdk/provider/index.js";
-import { context } from "#compiled/@opentelemetry/api/index.js";
-import { currentCapture, type DecisionOperation } from "#compiled/@vercel/agent-runs/index.js";
+import { Experimental_DecisionRefusalError as DecisionRefusalError } from "@ai-sdk/provider";
+import { context } from "@opentelemetry/api";
+import { currentCapture, type DecisionOperation } from "@vercel/agent-runs";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { SessionIdKey, SessionKey } from "#context/keys.js";
+import { AgentIdentityKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { getRegisteredTelemetryIntegrations } from "#instrumentation/ai-sdk-telemetry.js";
 import type { InstrumentationDecisionCall } from "#instrumentation/lifecycle.js";
 import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
@@ -79,7 +79,7 @@ export async function decideWithTracing<
       telemetry === undefined ? undefined : { telemetry },
     );
   }
-  const agentName = ctx.get(SessionAgentKey)?.name ?? "eve";
+  const agentName = ctx.get(AgentIdentityKey)?.name ?? ctx.get(SessionAgentKey)?.name ?? "eve";
   const sessionId = ctx.get(SessionIdKey);
   const call: InstrumentationDecisionCall = {
     idempotencyKey: `decision:${crypto.randomUUID()}`,

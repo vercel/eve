@@ -2,6 +2,8 @@ name: eve-bench Dataset Oracle
 # Before any paid run of a new or changed dataset, every task's reference solution must resolve
 # under the unchanged grader. One job per task keeps each task image on its own runner and disk.
 on:
+  pull_request_review:
+    types: [submitted]
   pull_request:
     paths:
       - "apps/eve-bench/datasets/**"
@@ -17,19 +19,20 @@ permissions:
   contents: read
 
 jobs:
-  approve-bot-pr:
-    name: approve bot PR
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.user.login == 'roboeve[bot]' || github.actor == 'roboeve[bot]' || github.triggering_actor == 'roboeve[bot]')
+  route:
     uses: ./.github/workflows/check-bot-pr.yml
+    with:
+      workflow-file: eve-bench-oracle.yml
     permissions:
       contents: read
       pull-requests: read
+      actions: read
 
   plan:
-    needs: [approve-bot-pr]
+    needs: [route]
     if: >-
       !cancelled() &&
-      (needs.approve-bot-pr.result == 'success' || needs.approve-bot-pr.result == 'skipped') &&
+      needs.route.outputs.run == 'true' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 5

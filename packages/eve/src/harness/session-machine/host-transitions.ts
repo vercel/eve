@@ -21,7 +21,7 @@ import { recoverInterruptedBatch } from "#kernel/interrupted-batch.js";
 import { inWorkPhase, isWorkApproved, reduceWorkPhase } from "#kernel/work-phase.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { Principal, UserPart } from "#protocol/session-events/envelope.js";
+import type { JsonObject, Principal, UserPart } from "#protocol/session-events/envelope.js";
 import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import type { ResponseSubmittedData } from "#protocol/session-events/families/response.js";
 import type { FactOf } from "#protocol/session-events/facts.js";
@@ -347,6 +347,7 @@ export function routeAnswer(
   input: {
     readonly deliveries: readonly {
       readonly deliveryId: string;
+      readonly metadata?: JsonObject;
       readonly principal?: Principal;
       readonly source?: DeliverySource;
       readonly consumed?: { readonly turnId: string; readonly parts: readonly UserPart[] };
@@ -354,6 +355,7 @@ export function routeAnswer(
       readonly refused?: { readonly reason: string };
     }[];
     readonly forwarded: readonly ResponseSubmittedData[];
+    readonly refused?: readonly { readonly responseId: string; readonly reason: string }[];
     readonly decided: readonly {
       readonly answer: Answer;
       readonly outcome: "accepted" | "declined";
@@ -369,8 +371,8 @@ export function routeAnswer(
     if (tables.deliveries[delivery.deliveryId] !== undefined || admitted.has(delivery.deliveryId))
       continue;
     admitted.add(delivery.deliveryId);
-    const { deliveryId, principal, source } = delivery;
-    events.push(fact("delivery.admitted", { deliveryId, principal, source }));
+    const { deliveryId, metadata, principal, source } = delivery;
+    events.push(fact("delivery.admitted", defined({ deliveryId, metadata, principal, source })));
     if (delivery.consumed !== undefined) {
       events.push(
         consumed({ deliveryId, parts: delivery.consumed.parts }, delivery.consumed.turnId),
@@ -387,6 +389,18 @@ export function routeAnswer(
     submitted.set(binding.responseId, binding);
     events.push(responseSubmitted(binding));
   }
+  const refused = new Set<string>();
+  for (const { reason, responseId } of input.refused ?? []) {
+    if (refused.has(responseId)) continue;
+    if (
+      submitted.has(responseId) ||
+      (tables.responses[responseId] !== undefined &&
+        tables.responses[responseId]!.status !== "settled")
+    ) {
+      refused.add(responseId);
+      events.push(responseSettled(responseId, "refused", reason));
+    }
+  }
   const settled = new Set<string>();
   for (const { answer, outcome } of input.decided) {
     const row = tables.interactions[answer.interactionId];
@@ -394,10 +408,18 @@ export function routeAnswer(
     settled.add(row.interactionId);
     const answers = [
       ...Object.values(tables.responses)
-        .filter((entry) => entry.interactionId === row.interactionId && entry.status !== "settled")
+        .filter(
+          (entry) =>
+            entry.interactionId === row.interactionId &&
+            entry.status !== "settled" &&
+            !refused.has(entry.responseId),
+        )
         .map((entry) => entry.responseId),
       ...[...submitted.values()]
-        .filter((binding) => binding.interactionId === row.interactionId)
+        .filter(
+          (binding) =>
+            binding.interactionId === row.interactionId && !refused.has(binding.responseId),
+        )
         .map((binding) => binding.responseId),
     ];
     const decider = answers.at(-1);

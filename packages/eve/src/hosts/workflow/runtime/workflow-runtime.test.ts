@@ -3,16 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { context as apiContext } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 
-import {
-  ROOT_CONTEXT,
-  context as otelContext,
-  trace as otelTrace,
-} from "#compiled/@opentelemetry/api/index.js";
-import {
-  HookNotFoundError,
-  StreamError,
-  WorkflowRunNotFoundError,
-} from "#compiled/@workflow/errors/index.js";
+import { ROOT_CONTEXT, context as otelContext, trace as otelTrace } from "@opentelemetry/api";
+import { HookNotFoundError, StreamError, WorkflowRunNotFoundError } from "@workflow/errors";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ChannelRequestIdKey, SessionIdKey, SessionTitleKey } from "#context/keys.js";
@@ -32,7 +24,7 @@ import {
 } from "#hosts/workflow/runtime/workflow-references.js";
 import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
+import { AgentSpanIdGenerator } from "@vercel/agent-runs";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import "#runtime/sessions/compiled-session-agent.js";
@@ -56,7 +48,7 @@ const resumeHookMock = vi.fn();
 const cancelRunMock = vi.fn();
 const startMock = vi.fn();
 
-vi.mock("#compiled/@workflow/core/runtime.js", () => ({
+vi.mock("@workflow/core/runtime", () => ({
   cancelRun: (...args: unknown[]) => cancelRunMock(...args),
   getHookByToken: (...args: unknown[]) => getHookByTokenMock(...args),
   getRun: (...args: unknown[]) => getRunMock(...args),
@@ -228,7 +220,7 @@ describe("createWorkflowRuntime command dispatch", () => {
 
   it("does not report an accepted command as missing when metadata hydration fails", async () => {
     const logs = captureLogRecords();
-    const { HookNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+    const { HookNotFoundError } = await import("@workflow/errors");
     resumeHookMock.mockResolvedValue({
       runId: "owner",
       get metadata() {
@@ -307,7 +299,7 @@ describe("createWorkflowRuntime command dispatch", () => {
       status: "no_active_session",
     },
   ])("maps a missing $command.kind target to $status", async ({ command, status }) => {
-    const { HookNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+    const { HookNotFoundError } = await import("@workflow/errors");
     resumeHookMock.mockRejectedValue(new HookNotFoundError(NOT_FOUND_TOKEN));
 
     await expect(
@@ -354,7 +346,7 @@ describe("createWorkflowRuntime command dispatch", () => {
 
   it("maps missing and terminal targets to 'no_active_turn'", async () => {
     const { EntityConflictError, HookNotFoundError, RunExpiredError, WorkflowRunNotFoundError } =
-      await import("#compiled/@workflow/errors/index.js");
+      await import("@workflow/errors");
     const errors = [
       new HookNotFoundError(sessionCommandHookToken("session-1")),
       new WorkflowRunNotFoundError("turn-run"),
@@ -390,7 +382,7 @@ describe("createWorkflowRuntime command dispatch", () => {
   });
 
   it("waits for reset to release the stable command inbox", async () => {
-    const { HookNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+    const { HookNotFoundError } = await import("@workflow/errors");
     resumeHookMock.mockResolvedValue(currentSessionHook("eve:token", "session-1"));
     getHookByTokenMock
       .mockResolvedValueOnce(currentSessionHook(sessionInboxHookToken("eve:token"), "session-1"))
@@ -512,7 +504,7 @@ describe("createWorkflowRuntime#resolveContinuation", () => {
   });
 
   it("returns undefined for an unknown token", async () => {
-    const { HookNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+    const { HookNotFoundError } = await import("@workflow/errors");
     getHookByTokenMock.mockRejectedValue(new HookNotFoundError("test:token"));
 
     await expect(buildRuntime().resolveContinuation("test:token")).resolves.toBeUndefined();

@@ -1,8 +1,4 @@
-import {
-  RunExpiredError,
-  WorkflowRunNotFoundError,
-  WorkflowWorldError,
-} from "#compiled/@workflow/errors/index.js";
+import { RunExpiredError, WorkflowRunNotFoundError, WorkflowWorldError } from "@workflow/errors";
 
 import type { SessionAuthContext } from "#channel/types.js";
 import { readInProcessRun } from "#execution/hosts.js";

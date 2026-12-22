@@ -34,6 +34,7 @@ export const { bot, channel, send } = chatSdkChannel({
   },
   state: createMemoryState(),
   streaming: false,
+  concurrency: "concurrent",
 });
 
 bot.onNewMention(async (thread: Thread, message: Message) => {
@@ -52,11 +53,11 @@ Each adapter serves its webhook at `/eve/v1/{adapterName}`, so this one is `/eve
 
 ## Continue threads
 
-`onNewMention` fires on a fresh mention, or a new inbound thread on surfaces like email. Call `thread.subscribe()` there, and `onSubscribedMessage` receives every later message in the thread. The `thread` you pass to `send` keeps the session and replies on that thread. Pass `idempotencyKey: message.id` so a retried webhook doesn't reach the agent twice.
+`onNewMention` fires on a fresh mention, or a new inbound thread on surfaces like email. Call `thread.subscribe()` there, and `onSubscribedMessage` receives every later message in the thread. Set `concurrency: "concurrent"` so overlapping follow-ups still reach `onSubscribedMessage` instead of hitting Chat SDK's default drop policy, letting eve's turn policy queue or steer them. The `thread` you pass to `send` keeps the session and replies on that thread. Pass `idempotencyKey: message.id` so a retried webhook doesn't reach the agent twice.
 
 ## Configure streaming
 
-Replies stream by default: eve posts a message and edits it as text arrives. Set `streaming: false` for surfaces that can't edit sent messages, such as email and WhatsApp, so the reply posts once.
+Replies stream by default, using the adapter's native streaming when available and post-then-edit otherwise. Set `streaming: false` for surfaces that send one message per turn, such as email and WhatsApp, so the reply posts once.
 
 ## Human-in-the-loop interactions
 

@@ -1,4 +1,4 @@
-import { NotImplementedError } from "#compiled/chat/index.js";
+import { NotImplementedError } from "chat";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -53,7 +53,7 @@ describe("chat-sdk stream state machine", () => {
     expect(edited).toEqual([]);
     expect(state.anchorMessageId).toBe("m-1");
 
-    await finalizeStream(channel, "Hello", true);
+    await finalizeStream(channel, "p1", "Hello", true);
     expect(edited).toEqual([{ message: { markdown: "Hello" }, messageId: "m-1" }]);
     expect(state.anchorMessageId).toBeNull();
     expect(state.streamPartId).toBeNull();

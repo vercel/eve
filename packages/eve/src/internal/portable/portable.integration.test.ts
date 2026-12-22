@@ -17,7 +17,7 @@ import { loadBundledAgentEntry } from "#runtime/loaders/bundled-artifacts.js";
 import { loadCompileMetadata } from "#runtime/loaders/compile-metadata.js";
 import { loadSandboxPreparedArtifactsManifest } from "#runtime/sandbox/prepared-artifacts.js";
 import { resolveLocalProviderTemplateRootPath } from "#sandbox/runtime/bindings/local-provider-utils.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { useTemporaryAppRoots, useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 vi.setConfig({ testTimeout: 60_000 });

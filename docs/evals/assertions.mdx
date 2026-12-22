@@ -203,7 +203,7 @@ The same entries appear in the [run artifacts](./running#artifacts) under `.eve/
 
 | Matcher       | Fields                                                  | `status` values                                                                                |
 | ------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `calledTool`  | `input`, `output`, `status`, `count`                    | `"completed"` (default), `"pending"`, `"failed"`, `"rejected"`                                 |
+| `calledTool`  | `input`, `output`, `status`, `count`                    | `"completed"` (default), `"pending"`, `"failed"`, `"rejected"`, `"interrupted"`, `"abandoned"` |
 | `calledAgent` | `callId`, `childSessionId`, `output`, `status`, `count` | `"completed"` (default), `"pending"`, `"failed"`, `"rejected"`, `"interrupted"`, `"abandoned"` |
 
 A numeric `count` requires that exact number of calls matching every supplied constraint. For ranges, pass a predicate that receives the number of matching calls.

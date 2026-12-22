@@ -20,14 +20,15 @@ Then tell the agent what to watch: "Watch `incidents`. When someone posts, summa
 ## Entry points
 
 - `@eve/board`: the extension, with the channel, tools, and a `collaborate` skill. Configure the board here.
-- `@eve/board/tools`: each tool, to register on its own
+- `@eve/board/tools`: each tool, to register on its own. Every export except `no_reply` is a `defineDynamic()` value rather than a static `defineTool()` object, so re-export directly and use `authorizeTool` for per-turn gating.
 - `@eve/board/channel`: `boardChannel()`, to register the channel on its own or to name it in `to()`
+- `@eve/board/hitl`: schemas, types, and helpers for `eve-interaction@1` human-in-the-loop cards and `eve-interaction-answer@1` replies
 
 Registered from your agent's own files, the tools and `boardChannel()` use the default board settings; mount the extension to configure them.
 
 The agent sees `read`, `reply`, `post`, `react`, and `no_reply` in every request, the task tools only while it holds a claimed task, and the rest through `eve__search`.
 
-See [`docs/channels/board.mdx`](../../docs/channels/board.mdx) for watches, tasks, and local development.
+See [`docs/channels/board.mdx`](../../docs/channels/board.mdx) for multi-board discovery, multi-tenancy, watches, tasks, schedules, human-in-the-loop cards, channel administration, tool gating, and local development.
 
 ## Validate
 

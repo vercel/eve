@@ -9,7 +9,6 @@ import {
   createFrameworkUserMessage,
   createUserMessage,
   isFrameworkMessageKind,
-  isFrameworkUserMessage,
   isUserMessageKind,
   isUserModelMessage,
   markFrameworkStepInput,
@@ -472,8 +471,9 @@ describe("createFrameworkUserMessage", () => {
       kind: "execution.continuation",
       role: "user",
     });
-    expect(isFrameworkUserMessage(message)).toBe(true);
-    expect(isFrameworkUserMessage({ content: "A user message", role: "user" })).toBe(false);
+    expect(isUserModelMessage(message)).toBe(true);
+    expect(isFrameworkMessageKind(message.kind)).toBe(true);
+    expect(isUserModelMessage({ content: "A user message", role: "user" })).toBe(false);
     expect(isFrameworkMessageKind("synthetic")).toBe(false);
   });
 
@@ -483,7 +483,7 @@ describe("createFrameworkUserMessage", () => {
     expect(message).toEqual({ content: "A user message", kind: "user", role: "user" });
     expect(isUserMessageKind("user")).toBe(true);
     expect(isUserModelMessage(message)).toBe(true);
-    expect(isFrameworkUserMessage(message)).toBe(false);
+    expect(isFrameworkMessageKind(message.kind)).toBe(false);
   });
 
   it("rejects unclassified user messages before history retention", () => {

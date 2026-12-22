@@ -1,11 +1,14 @@
 import type { ToolResultPart } from "ai";
 
+import type { HarnessStack } from "#definitions/harness/stack.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
+import { registrations } from "#execution/core/tool-registration.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
   endContinuation,
   saveContinuations,
   settle,
+  withdrawInteractions,
   type ContinuationTransitionHooks,
 } from "#harness/session-machine/transitions.js";
 import { batchContinuations } from "#harness/session-machine/view.js";
@@ -25,6 +28,7 @@ export interface ContinuationStartInput {
 
 export interface ContinuationDriver extends ContinuationTransitionHooks {
   readonly kind: string;
+  readonly hitl?: import("#execution/core/hitl-handlers.js").HitlExecutionHandlers;
   start?(input: ContinuationStartInput): ToolContinuation | undefined;
   inspect(
     runtime: StepRuntime,
@@ -33,6 +37,31 @@ export interface ContinuationDriver extends ContinuationTransitionHooks {
   ): readonly ContinuationSummary[];
   resume(runtime: StepRuntime, store: SessionStore, callId: string): Promise<StepResult>;
   cancel(runtime: StepRuntime, store: SessionStore, callId: string): Promise<void>;
+}
+
+export type StackContinuationBuilder = (
+  continuations: readonly ContinuationDriver[] | undefined,
+  harness: HarnessStack,
+  now?: () => number,
+) => readonly ContinuationDriver[] | undefined;
+
+export function withAttachedStackContinuations(
+  continuations: readonly ContinuationDriver[] | undefined,
+  harness: HarnessStack,
+  now?: () => number,
+): readonly ContinuationDriver[] | undefined {
+  let result = continuations;
+  let seen: Set<StackContinuationBuilder> | undefined;
+  const applyBuilder = (builder: StackContinuationBuilder | undefined) => {
+    if (builder === undefined || seen?.has(builder)) return;
+    (seen ??= new Set()).add(builder);
+    result = builder(result, harness, now);
+  };
+  for (const layer of harness.layers) applyBuilder(layer.continuationBuilder);
+  for (const { registration } of registrations(harness)) {
+    if (registration.kind !== "route") applyBuilder(registration.build);
+  }
+  return result;
 }
 
 export function startContinuation(
@@ -101,6 +130,34 @@ export async function replaceContinuation(
       ),
     ),
   );
+}
+
+export async function cancelOwnedBatchDescendants(
+  runtime: StepRuntime,
+  store: SessionStore,
+  callId: string,
+  reason: string,
+): Promise<void> {
+  for (const batch of store.view().turn.batches.filter((b) => b.owner === callId)) {
+    for (const [childId, { phase }] of Object.entries(batch.work)) {
+      if (phase.kind === "settled") continue;
+      const driver =
+        phase.kind === "running_driver"
+          ? runtime.config.continuations?.find((e) => e.kind === phase.driver.kind)
+          : undefined;
+      if (driver !== undefined) {
+        await driver.cancel(runtime, store, childId);
+      } else {
+        const ids = Object.values(store.view().projection.view.interactions)
+          .filter(
+            (row) =>
+              row.status === "open" && "callId" in row.subject && row.subject.callId === childId,
+          )
+          .map((row) => row.interactionId);
+        await store.apply(withdrawInteractions(store.view(), ids, reason));
+      }
+    }
+  }
 }
 
 export async function settleContinuationCall(

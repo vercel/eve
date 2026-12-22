@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import { applyValueDelta, diffValue } from "#execution/session/value-delta.js";
@@ -23,8 +23,6 @@ async function run(
 }
 
 describe("withSessionStateDelta", () => {
-  afterEach(() => vi.unstubAllEnvs());
-
   it("returns each changed value as the next frozen version of the given one", async () => {
     const kept = message("user", "hello");
     const history = Object.freeze([kept, message("assistant", "hi")]);
@@ -84,13 +82,5 @@ describe("withSessionStateDelta", () => {
     const next = applyValueDelta(sessionState, result.stateDelta.sessionState);
     expect(next).toEqual({ turn: 2, kept: { n: 1 } });
     expect(next.kept).toBe(kept);
-  });
-
-  it("returns structural deltas where Workflow stores values in full", async () => {
-    vi.stubEnv("WORKFLOW_VM", "quickjs");
-    const history = [message("user", "hello")];
-    const next = [...history, message("assistant", "hi")];
-    const result = await run({ history }, async () => ({ history: next }));
-    expect(result.stateDelta.history).toEqual(diffValue(history, next));
   });
 });

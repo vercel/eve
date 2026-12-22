@@ -14,11 +14,7 @@ const {
 } = vi.hoisted(() => ({
   chatSdkChannel: vi.fn(),
   createLinqAdapter: vi.fn(
-    (
-      _config: Parameters<
-        typeof import("#compiled/@linqapp/chat-sdk-adapter/index.js").createLinqAdapter
-      >[0],
-    ) => ({
+    (_config: Parameters<typeof import("@linqapp/chat-sdk-adapter").createLinqAdapter>[0]) => ({
       name: "linq",
     }),
   ),
@@ -45,13 +41,13 @@ vi.mock("#channels/chat-sdk/index.js", () => ({
   })),
   messageContentOf: (message: Message) => message.text,
 }));
-vi.mock("#compiled/@chat-adapter/state-memory/index.js", () => ({ createMemoryState }));
-vi.mock("#compiled/@linqapp/chat-sdk-adapter/index.js", () => ({
+vi.mock("@chat-adapter/state-memory", () => ({ createMemoryState }));
+vi.mock("@linqapp/chat-sdk-adapter", () => ({
   createLinqAdapter,
 }));
 vi.mock("#channels/auth.js", () => ({ vercelOidc }));
 
-import { getEmoji, Message } from "#compiled/chat/index.js";
+import { getEmoji, Message } from "chat";
 import { defaultLinqAuth, linqChannel } from "#channels/linq/linqChannel.js";
 
 function forgedWebhook(): Request {
@@ -205,8 +201,8 @@ describe("linqChannel", () => {
   ])("rejects webhooks when the %s returns a falsy result", async (_name, webhookVerifier) => {
     vercelOidc.mockReturnValue(async () => null);
     const { createLinqAdapter: createRealLinqAdapter } = await vi.importActual<
-      typeof import("#compiled/@linqapp/chat-sdk-adapter/index.js")
-    >("#compiled/@linqapp/chat-sdk-adapter/index.js");
+      typeof import("@linqapp/chat-sdk-adapter")
+    >("@linqapp/chat-sdk-adapter");
 
     linqChannel({ credentials: { apiKey: "linq-api-key", webhookVerifier } });
     const config = createLinqAdapter.mock.calls[0]?.[0];
@@ -219,8 +215,8 @@ describe("linqChannel", () => {
   it("rejects default-verified webhooks signed by another environment of the project", async () => {
     vercelOidc.mockReturnValue(async () => ({ principalType: "service", subject: "preview" }));
     const { createLinqAdapter: createRealLinqAdapter } = await vi.importActual<
-      typeof import("#compiled/@linqapp/chat-sdk-adapter/index.js")
-    >("#compiled/@linqapp/chat-sdk-adapter/index.js");
+      typeof import("@linqapp/chat-sdk-adapter")
+    >("@linqapp/chat-sdk-adapter");
 
     linqChannel({ credentials: { apiKey: "linq-api-key" } });
     const config = createLinqAdapter.mock.calls[0]?.[0];

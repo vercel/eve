@@ -24,8 +24,8 @@
     "@upstash/redis": "1.38.2",
     "@vercel/functions": "3.10.5",
     "@vercel/sandbox": "3.9.0",
-    "ai": "7.0.137",
-    "eve": "1.11.0",
+    "ai": "7.1.4",
+    "eve": "1.21.0",
     "geist": "1.7.2",
     "next": "16.5.1",
     "react": "19.2.8",
@@ -39,7 +39,7 @@
     "@types/react-dom": "~19.2.3",
     "@types/ws": "^8.18.2",
     "just-bash": "^3.6.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "engines": {
     "node": "26.x"

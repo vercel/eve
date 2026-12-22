@@ -1,4 +1,13 @@
 export {
+  attachSlackFiles,
+  slackAttachFilesTool,
+  type SlackAttachFileInput,
+  type SlackAttachFilesOptions,
+  type SlackAttachFilesResult,
+  type SlackAttachFilesToolOptions,
+} from "#channels/slack/attach-files.js";
+
+export {
   openCodeChannel,
   type SlackCodeChannelOpenResult,
 } from "#channels/slack/open-code-channel.js";
@@ -93,6 +102,12 @@ export { defaultSlackAuth } from "#channels/slack/defaults.js";
 export { type SlackUserInfo } from "#channels/slack/user-info.js";
 
 export {
+  slackModelTurn,
+  type SlackModelTurn,
+  type SlackModelTurnOptions,
+} from "#channels/slack/model-context.js";
+
+export {
   postCompletedSlackReply,
   type SlackCompletedReply,
 } from "#channels/slack/reply-delivery.js";
@@ -106,7 +121,12 @@ export {
   type SlackRendererEvents,
   type SlackRenderHandler,
   type SlackRenderNext,
+  type SlackStatus,
+  type SlackStatusContext,
+  type SlackStatusPhase,
 } from "#channels/slack/renderers.js";
+
+export type { SlackSessionStatus } from "#channels/slack/session-status.js";
 
 export type { TaskCard } from "#channel/task-card.js";
 

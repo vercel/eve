@@ -50,7 +50,7 @@ export default defineTool({
 ```
 
 - `run()` returns `{ exitCode, stdout, stderr }`. `sandbox.resolvePath(".")` returns the workspace root's absolute path.
-- Use `spawn()` for a long-running process. On Vercel and Docker, pass `stdin: true` to get a writable `stdin` stream, for example to talk to a stdio server. Closing the stream sends EOF.
+- Use `spawn()` for a long-running process. On Vercel, Docker, and Host, pass `stdin: true` to get a writable `stdin` stream, for example to talk to a stdio server. Closing the stream sends EOF.
 - Built-in environments set `AI_AGENT=eve` on every `run()` and `spawn()` call, including the `bash` tool and `prepare`. Agent-aware CLIs such as `vercel` then skip interactive prompts. To override it, set `AI_AGENT` in the environment's `env` option or in one call's `env`.
 
 The handle from `ctx.getSandbox()` has only the methods every provider shares. Pass the configured environment to also get provider-specific methods, such as Vercel's `setNetworkPolicy()`:
@@ -68,11 +68,13 @@ The environment you pass must match the one configured for the current sandbox.
 
 All three file readers on `SandboxSession` resolve relative paths from the workspace root and return `null` when the path does not exist:
 
-| Method                                                                 | Returns                              | Use when                                                                                                                                                                             |
-| ---------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `sandbox.readFile({ path, signal })`                                   | `ReadableStream<Uint8Array> \| null` | Piping bytes to external storage or another stream without decoding text (only Vercel streams from the provider; Docker, Host, and just-bash read the whole file into memory first). |
-| `sandbox.readBinaryFile({ path, signal })`                             | `Uint8Array \| null`                 | Inspecting or uploading a complete binary file in memory.                                                                                                                            |
-| `sandbox.readTextFile({ path, encoding, startLine, endLine, signal })` | `string \| null`                     | Reading UTF-8 (or `encoding`) text, optionally bounded to a 1-based inclusive line range.                                                                                            |
+| Method                                                                 | Returns                              | Use when                                                                                                                                                                        |
+| ---------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sandbox.readFile({ path, signal })`                                   | `ReadableStream<Uint8Array> \| null` | Piping bytes to external storage or another stream without decoding text (Vercel, Docker, and Host stream from the provider; just-bash reads the whole file into memory first). |
+| `sandbox.readBinaryFile({ path, signal })`                             | `Uint8Array \| null`                 | Inspecting or uploading a complete binary file in memory.                                                                                                                       |
+| `sandbox.readTextFile({ path, encoding, startLine, endLine, signal })` | `string \| null`                     | Reading UTF-8 (or `encoding`) text, optionally bounded to a 1-based inclusive line range.                                                                                       |
+
+The built-in `read_file` and `edit_file` tools cap model-facing reads at 20 MiB; use `sandbox.readFile()` in an authored tool to stream larger files.
 
 To expose a generated file to a browser or downstream client, read it in an authored tool, upload the stream or bytes to authorized storage (such as Blob storage or S3), and return a JSON-safe URL and metadata instead of raw file bytes. Use [`toModelOutput`](/docs/tools#shape-what-the-model-sees-with-tomodeloutput) if the client needs metadata or URLs that the model does not need in its prompt.
 
@@ -172,7 +174,7 @@ agent/sandbox/
 
 Files under `agent/sandbox/workspace/` seed writable `/workspace`. Each new session sandbox starts with a copy of them. Later changes to the seeds don't overwrite existing sandboxes.
 
-Agent skills appear at `$HOME/.agents/skills`, or at `skills/` under the workspace root when the sandbox has no usable home directory. Instructions and tools can refer to `/workspace` and `$HOME/.agents/skills` on every built-in provider. Don't refer to a concrete home directory or to `/eve/resources`, which is internal to providers.
+Agent skills appear at `$HOME/.agents/skills`, or at `skills/` under the workspace root when the sandbox has no usable home directory. Instructions and tools can refer to `/workspace` and `$HOME/.agents/skills` on every built-in provider except [Host Sandbox](/docs/sandbox/host), which uses its configured host `cwd` and `$EVE_SKILLS_DIR`. Don't refer to a concrete home directory or to `/eve/resources`, which is internal to providers.
 
 A [custom provider](/docs/sandbox/custom-providers#bake-files-into-templates) can declare a different workspace root, so prefer relative paths in code that runs on any provider.
 

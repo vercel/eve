@@ -6,7 +6,7 @@ import { stopDockerContainerIfRunning } from "#sandbox/runtime/bindings/docker-c
 import { setDockerNetworkPolicy } from "#sandbox/runtime/bindings/docker-network.js";
 import { expectDockerSuccess } from "#sandbox/runtime/bindings/docker-utils.js";
 import { withConnectionFastPaths } from "#sandbox/runtime/internal-shell.js";
-import { shellQuote } from "#sandbox/runtime/shell-quote.js";
+import { shellQuote } from "#shared/shell-quote.js";
 import { streamToBuffer } from "#sandbox/runtime/stream-utils.js";
 import type { DockerSandboxSession } from "#public/sandbox/docker.js";
 import type { SandboxConnection } from "#public/sandbox/provider.js";

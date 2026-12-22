@@ -34,10 +34,12 @@ describe("authored runtime artifacts", () => {
         ].join("\n"),
         "agent/tools/read_assets.ts": [
           'import binary from "../../assets/runtime.bin";',
+          'import bytes from "../../assets/runtime.bin" with { type: "bytes" };',
           'import text from "../../assets/runtime.txt?raw";',
+          'import textAttribute from "../../assets/runtime.txt" with { type: "text" };',
           "export default {",
           '  description: "Read bundled assets.",',
-          "  execute: () => ({ binary, text }),",
+          "  execute: () => ({ binary, bytes: new TextDecoder().decode(bytes), text, textAttribute }),",
           "};",
           "",
         ].join("\n"),
@@ -82,7 +84,9 @@ describe("authored runtime artifacts", () => {
 
       expect(await tool.execute!({}, {} as never)).toEqual({
         binary: "data:application/octet-stream;base64,QklOQVJZ",
+        bytes: "BINARY",
         text: "runtime text\n",
+        textAttribute: "runtime text\n",
       });
       expect(await readFile(lifecycleLogPath, "utf8")).toBe("evaluated\n");
     } finally {

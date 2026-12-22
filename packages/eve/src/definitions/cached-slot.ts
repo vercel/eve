@@ -1,23 +1,18 @@
 import type { ModelMessage } from "ai";
 
-import { sandboxOf } from "#context/build-callback-context.js";
+import { getAdapterKind } from "#channel/adapter.js";
+import { buildCallbackContext, sandboxOf } from "#context/build-callback-context.js";
 import type { AlsContext, ContextContainer } from "#context/container.js";
 import { ContextKey, type ContextReader } from "#context/key.js";
-import { HistoryStateKey, SessionIdKey } from "#context/keys.js";
-import { ConnectionRegistryKey } from "#context/keys.js";
-import type { DynamicContext, SessionFrame } from "#dynamic/definition.js";
-import type { CatalogSkill } from "#execution/catalog/skills.js";
-import type { WrittenEvent } from "#protocol/session-event.js";
-import { type Announcement, announcementDigest } from "#harness/announcements.js";
-import { withUsageInEffect } from "#harness/usage-sink.js";
+import * as K from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
-import { toErrorMessage } from "#shared/errors.js";
-import { isNonEmptyString } from "#shared/guards.js";
-import { eveGlobal } from "#shared/eve-global.js";
-import { parseJsonValue, type JsonValue } from "#shared/json.js";
-import { REACTIONS_STATE_KEY, type Continuation, type SessionEndRequest } from "./continuation.js";
-import { sessionFrameOf } from "./frame.js";
 import { sessionHarness } from "#definitions/agent.js";
+import {
+  REACTIONS_STATE_KEY,
+  type Continuation,
+  type SessionEndRequest,
+} from "#definitions/continuation.js";
+import { sessionFrameOf } from "#definitions/frame.js";
 import {
   chooseModel,
   DefinitionFailedError,
@@ -27,10 +22,7 @@ import {
   harnessStepDraft,
   invalidateHarnessCaches,
   liveSessionKeyOf,
-  recordBlockingFailure,
   touchLiveSession,
-  type CommitInput,
-  type Effect,
   type HarnessLayer,
   type HarnessStack,
   type InternalLayerRun,
@@ -39,422 +31,308 @@ import {
   type StepWhere,
   type ToolEntry,
   type ToolTable,
-} from "./harness/stack.js";
-import { bindOpeningCancel, settleHookCommands } from "#compiler/stack/hooks.js";
+} from "#definitions/harness/stack.js";
+import { digestOf, MEMOS_CAP, memoBytes } from "#definitions/memo-version.js";
+import { openMemos } from "#definitions/memos.js";
+import {
+  bindOpeningCancel,
+  isCompiledHookLayer,
+  runHookLayer,
+  settleHookCommands,
+} from "#compiler/stack/hooks.js";
 import { staticUserInstructions } from "#compiler/stack/instructions.js";
-import { reportEffectFailure } from "#compiler/stack/intents.js";
-import { digestOf, MEMOS_CAP, memoBytes } from "./memo-version.js";
-import { openMemos } from "./memos.js";
+import type { DynamicContext } from "#dynamic/definition.js";
+import type { CatalogSkill } from "#execution/catalog/skills.js";
+import { announcementDigest, type Announcement } from "#harness/announcements.js";
+import { withUsageInEffect } from "#harness/usage-sink.js";
+import type { WrittenEvent } from "#protocol/session-event.js";
+import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import { toErrorMessage } from "#shared/errors.js";
+import { eveGlobal } from "#shared/eve-global.js";
+import { isNonEmptyString } from "#shared/guards.js";
+import { parseJsonValue, type JsonValue } from "#shared/json.js";
 
 export { digestOf, MEMOS_CAP, memoBytes };
 
-const log = createLogger("definitions");
+const log = /*#__PURE__*/ createLogger("definitions");
 const neverAborted = new AbortController().signal;
 
-export type Slot = {
-  readonly value: JsonValue;
+export type DynamicRecord = {
   readonly digest: string;
-  readonly since: number;
   readonly live?: true;
+  readonly modelId?: string;
+  readonly since: number;
+  readonly value: JsonValue;
 };
 export type PendingIntent = {
-  readonly reactionId: string;
   readonly occurrence: string;
-  readonly type: "cancel" | "fail";
+  readonly reactionId: string;
   readonly reason?: string;
   readonly turnId?: string;
+  readonly type: "cancel" | "fail";
 };
 export type DefinitionsState = {
-  readonly slots: Readonly<Record<string, Slot>>;
-  readonly memos?: Readonly<Record<string, Readonly<Record<string, JsonValue>>>>;
-  readonly discarded?: readonly string[];
-  readonly latest: Readonly<Record<string, number>>;
   readonly at?: string;
-  readonly revision?: string;
-  readonly intents?: readonly PendingIntent[];
-  readonly continuation?: Continuation;
-  readonly sessionEnd?: SessionEndRequest;
-  readonly cancelledTurnId?: string;
   readonly cancelledBy?: string;
   readonly cancelledOpening?: { readonly by: string; readonly deliveryIds: readonly string[] };
+  readonly cancelledTurnId?: string;
+  readonly continuation?: Continuation;
+  readonly discarded?: readonly string[];
+  readonly intents?: readonly PendingIntent[];
+  readonly latest: Readonly<Record<string, number>>;
+  readonly memos?: Readonly<Record<string, Readonly<Record<string, JsonValue>>>>;
+  readonly revision?: string;
+  readonly sessionEnd?: SessionEndRequest;
+  readonly slots?: Readonly<Record<string, DynamicRecord>>;
 };
-export type Kept = { readonly digest?: string; readonly value: JsonValue; readonly live?: unknown };
+export type Kept = { readonly digest?: string; readonly live?: unknown; readonly value: JsonValue };
 export interface InternalContext extends DynamicContext {
   readonly abortSignal: AbortSignal;
   readonly ctx: ContextContainer;
   readonly history: readonly ModelMessage[] | undefined;
 }
-export type Evaluate = (
-  ctx: InternalContext,
-  previous: JsonValue | undefined,
-) => Kept | null | Promise<Kept | null>;
 export type RunEffectsInput = {
-  readonly written: readonly WrittenEvent[];
   readonly abortSignal?: AbortSignal;
+  readonly cancelBeforeTurn?: (cancel: { readonly hook: string; readonly reason?: string }) => void;
+  readonly cancelTurn?: (cancel: { readonly hook: string; readonly reason?: string }) => void;
   readonly conversation?: readonly ModelMessage[];
-  readonly cancelTurn?: CommitInput["cancelBeforeTurn"];
-  readonly cancelBeforeTurn?: CommitInput["cancelBeforeTurn"];
+  readonly written: readonly WrittenEvent[];
 };
-export type LayerRegistryEntry = Pick<HarnessLayer, "id" | "label">;
+export interface DynamicLayerSpec {
+  readonly id: string;
+  readonly install?: (ctx: ContextContainer) => Promise<void> | void;
+  readonly label: string;
+}
 
 type Reader = Pick<ContextReader, "get">;
-
-export const DefinitionsStateKey = new ContextKey<DefinitionsState>(REACTIONS_STATE_KEY);
-const EMPTY_STATE: DefinitionsState = { latest: {}, slots: {} };
-const liveSessions = eveGlobal(
-  "eve.cached-slot.live-sessions",
-  () => new Map<string, Map<string, { readonly digest: string; readonly live: unknown }>>(),
+const EMPTY_STATE: DefinitionsState = { latest: {} };
+export const DefinitionsStateKey = /*#__PURE__*/ new ContextKey<DefinitionsState>(
+  REACTIONS_STATE_KEY,
 );
-const stepSlotMemo = eveGlobal(
-  "eve.cached-slot.step-slot-memo",
-  () => new WeakMap<StepWhere, Map<string, Promise<Kept | undefined>>>(),
-);
-const stepPrepareMemo = eveGlobal(
-  "eve.cached-slot.step-prepare-memo",
-  () => new WeakMap<StepWhere, Map<string, Promise<PreparedSlot<unknown>>>>(),
-);
-const stepFrameMemo = eveGlobal(
-  "eve.cached-slot.step-frame-memo",
-  () => new WeakMap<StepWhere, SessionFrame>(),
-);
-
 export const readDefinitionsState = (ctx: Reader): DefinitionsState =>
   ctx.get(DefinitionsStateKey) ?? EMPTY_STATE;
 export const writeDefinitionsState = (ctx: AlsContext, state: DefinitionsState): void =>
   void ctx.set(DefinitionsStateKey, state);
-export const discardedByDeployment = (ctx: Reader, scope: string) =>
-  readDefinitionsState(ctx).discarded?.includes(scope) === true;
-export const slotValueOf = <T>(value: JsonValue | null | undefined): T => value as T;
-export const readSlot = (ctx: Reader, id: string): Slot | undefined =>
-  readDefinitionsState(ctx).slots[id];
-export const writeSlot = (ctx: ContextContainer, id: string, slot: Slot): void => {
-  const state = readDefinitionsState(ctx);
-  writeDefinitionsState(ctx, { ...state, slots: { ...state.slots, [id]: slot } });
+export const readDynamicMemos = (ctx: Reader, scope: string) =>
+  readDefinitionsState(ctx).memos?.[scope];
+
+const liveSessions = /*#__PURE__*/ eveGlobal(
+  "eve.cached-slot.live-sessions",
+  () => new Map<string, Map<string, { readonly digest: string; readonly live: unknown }>>(),
+);
+const stepPrepareCache = /*#__PURE__*/ eveGlobal(
+  "eve.cached-slot.step-prepare-memo",
+  () => new WeakMap<StepWhere, Map<string, Promise<PreparedDynamic<unknown>>>>(),
+);
+const stepEvalCache = /*#__PURE__*/ eveGlobal(
+  "eve.cached-slot.step-slot-memo",
+  () => new WeakMap<StepWhere, Map<string, Promise<Kept | undefined>>>(),
+);
+
+const liveOf = (ctx: Reader, id: string, rec: DynamicRecord) => {
+  const sid = ctx.get(K.SessionIdKey);
+  if (!isNonEmptyString(sid)) return undefined;
+  const key = liveSessionKeyOf(ctx, sid);
+  const entries = liveSessions.get(key);
+  const e = entries?.get(id);
+  if (entries === undefined || e === undefined || e.digest !== rec.digest) return undefined;
+  touchLiveSession(liveSessions, key, entries);
+  return e.live;
 };
-
-function sameMemoRecord(
-  previous: Readonly<Record<string, JsonValue>> | undefined,
-  next: Readonly<Record<string, JsonValue>>,
-): boolean {
-  if (previous === undefined) return false;
-  const nextKeys = Object.keys(next);
-  if (Object.keys(previous).length !== nextKeys.length) return false;
-  for (const key of nextKeys) {
-    if (!Object.hasOwn(previous, key) || previous[key] !== next[key]) return false;
-  }
-  return true;
-}
-
-export function keepMemos(
-  ctx: AlsContext,
-  scope: string,
-  used: Readonly<Record<string, JsonValue>>,
-): void {
-  const state = readDefinitionsState(ctx);
-  const discarded = state.discarded?.filter((id) => id !== scope);
-  const previousMemo = state.memos?.[scope];
-  const hadMemo = previousMemo !== undefined;
-  const empty = Object.keys(used).length === 0;
-  const discardedUnchanged = discarded?.length === state.discarded?.length;
-  if (
-    discardedUnchanged &&
-    ((!hadMemo && empty) || (hadMemo && !empty && sameMemoRecord(previousMemo, used)))
-  ) {
-    return;
-  }
-  const { discarded: _old, ...base } = state;
-  const memos = hadMemo || !empty ? { ...state.memos } : undefined;
-  if (memos !== undefined) {
-    if (empty) delete memos[scope];
-    else memos[scope] = used;
-  }
-  const next: DefinitionsState = { ...base };
-  writeDefinitionsState(ctx, {
-    ...next,
-    ...(discarded !== undefined && discarded.length > 0 && { discarded }),
-    ...(memos !== undefined && { memos }),
-  });
-}
-
-export function mergeMemos(
-  ctx: AlsContext,
-  scope: string,
-  used: Readonly<Record<string, JsonValue>>,
-): void {
-  if (Object.keys(used).length === 0) return;
-  const state = readDefinitionsState(ctx);
-  const merged = { ...state.memos?.[scope], ...used };
-  if (memoBytes(merged) <= MEMOS_CAP)
-    writeDefinitionsState(ctx, { ...state, memos: { ...state.memos, [scope]: merged } });
-}
-
-export function sessionIdOf(ctx: Reader): string {
-  const id = ctx.get(SessionIdKey);
-  if (!isNonEmptyString(id)) throw new Error("Reaction state requires a session ID.");
-  return id;
-}
-
-export function readLive(ctx: Reader, id: string, slot: Slot) {
-  const key = liveSessionKeyOf(ctx, sessionIdOf(ctx));
-  const entries = liveSessions.get(key);
-  const entry = entries?.get(id);
-  if (entries === undefined || entry === undefined || entry.digest !== slot.digest)
-    return undefined;
-  touchLiveSession(liveSessions, key, entries);
-  return { live: entry.live };
-}
-
-export function writeLive(ctx: Reader, id: string, slot: Slot, live: unknown): void {
-  const key = liveSessionKeyOf(ctx, sessionIdOf(ctx));
-  const entries = liveSessions.get(key) ?? new Map();
-  touchLiveSession(liveSessions, key, entries);
-  entries.set(id, { digest: slot.digest, live });
-}
-
-export function clearLive(ctx: Reader, id: string): void {
-  const key = liveSessionKeyOf(ctx, sessionIdOf(ctx));
-  const entries = liveSessions.get(key);
-  if (entries === undefined) return;
-  entries.delete(id);
-  if (entries.size === 0) liveSessions.delete(key);
-}
-
 export function forgetSessionLive(sessionId: string): void {
   deleteLiveSessionKeys(liveSessions, sessionId);
   forgetHarnessLive(sessionId);
 }
-
-export const slotsOf = (ctx: Reader, kind: string) =>
-  Object.entries(readDefinitionsState(ctx).slots)
+export const sessionIdOf = (ctx: Reader): string => {
+  const sid = ctx.get(K.SessionIdKey);
+  if (!isNonEmptyString(sid)) throw new Error("Session ID is unavailable in context.");
+  return sid;
+};
+export const dynamicEntriesOf = (ctx: Reader, kind: string) =>
+  Object.entries(readDefinitionsState(ctx).slots ?? {})
     .filter(([id]) => id.startsWith(`${kind}:`))
-    .map(([id, slot]) => {
-      const live = slot.live === true ? readLive(ctx, id, slot) : undefined;
-      return live === undefined ? { id, slot } : { id, live: live.live, slot };
-    });
+    .map(([id, slot]) => ({ id, live: liveOf(ctx, id, slot), slot }));
+export const slotsOf = dynamicEntriesOf;
 
 export const entryVersions = (ctx: Reader, id: string) => {
   const memos = digestOf(readDefinitionsState(ctx).memos?.[id] ?? {});
-  return (offered: JsonValue) => digestOf({ memos, offered });
+  return (offered: JsonValue): string => digestOf({ memos, offered });
 };
 
-const connectionEntries = (slot: Slot) =>
+const connectionEntries = (slot: DynamicRecord) =>
   (Array.isArray(slot.value) ? slot.value : []) as readonly (JsonValue & {
     readonly name?: unknown;
   })[];
 
 export function dynamicConnectionVersions(ctx: Reader): ReadonlyMap<string, string> {
-  const versions = new Map<string, string>();
-  for (const { id, slot } of slotsOf(ctx, "connection")) {
+  const out = new Map<string, string>();
+  for (const { id, slot } of dynamicEntriesOf(ctx, "connection")) {
     const versionOf = entryVersions(ctx, id);
     for (const target of connectionEntries(slot)) {
-      if (typeof target?.name === "string" && !versions.has(target.name))
-        versions.set(target.name, versionOf(target));
+      if (typeof target?.name === "string" && !out.has(target.name))
+        out.set(target.name, versionOf(target));
     }
   }
-  return versions;
+  return out;
 }
 
 export function sessionConnectionNames(ctx: Reader): readonly string[] {
-  const registry = ctx.get(ConnectionRegistryKey) as
+  const reg = ctx.get(K.ConnectionRegistryKey) as
     | {
-        readonly getStaticConnectionNames?: () => readonly string[];
         readonly getConnectionNames: () => readonly string[];
+        readonly getStaticConnectionNames?: () => readonly string[];
       }
     | undefined;
-  const names = new Set(
-    registry?.getStaticConnectionNames?.() ?? registry?.getConnectionNames() ?? [],
+  return [
+    ...new Set([
+      ...(reg?.getStaticConnectionNames?.() ?? reg?.getConnectionNames() ?? []),
+      ...dynamicConnectionVersions(ctx).keys(),
+    ]),
+  ];
+}
+
+export const authoredEvaluate = (evaluate: unknown) => (ctx: InternalContext) => {
+  if (typeof evaluate !== "function") throw new Error("Expected a dynamic evaluator function.");
+  const d: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(ctx);
+  delete d.abortSignal;
+  delete d.ctx;
+  delete d.history;
+  return (evaluate as (c: DynamicContext) => unknown)(
+    Object.defineProperties({}, d) as DynamicContext,
   );
-  for (const { slot } of slotsOf(ctx, "connection")) {
-    for (const entry of connectionEntries(slot)) {
-      if (isNonEmptyString(entry?.name)) names.add(entry.name);
-    }
-  }
-  return [...names];
-}
-
-export function authoredEvaluate(evaluate: unknown): (ctx: InternalContext) => unknown {
-  const fn = evaluate as (ctx: DynamicContext) => unknown;
-  return (ctx) => {
-    const descriptors: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(ctx);
-    delete descriptors.abortSignal;
-    delete descriptors.ctx;
-    delete descriptors.history;
-    return fn(Object.defineProperties({}, descriptors) as DynamicContext);
-  };
-}
-
-export function requireHistory(
-  history: readonly ModelMessage[] | undefined,
-  label: string,
-): readonly ModelMessage[] {
-  if (history !== undefined) return history;
-  throw new Error(
-    `"${label}" read the conversation where the step doesn't hold it: steps that settle background work between turns don't carry it. Read it in a turn, or keep what a turn read in a memo.`,
-  );
-}
-
-export const committed = <T extends WrittenEvent["event"]["type"]>(
-  commit: CommitInput | undefined,
-  type: T,
-): Extract<WrittenEvent["event"], { type: T }>[] =>
-  (commit?.written ?? []).flatMap(({ event }) =>
-    event.type === type ? [event as Extract<WrittenEvent["event"], { type: T }>] : [],
-  );
-
-export interface SlotSpec {
-  readonly id: string;
-  readonly label: string;
-  readonly install?: (ctx: ContextContainer) => Promise<void>;
-}
-
-type LayerResolvers<TRaw = Kept | null> = {
-  readonly choosesModel?: true;
-  readonly finalize?: (raw: TRaw, ctx: ContextContainer) => Kept | null | Promise<Kept | null>;
-  readonly announcements?: (
-    lower: Readonly<Record<string, Announcement>>,
-    kept: Kept | undefined,
-  ) => Readonly<Record<string, Announcement>>;
-  readonly model?: (
-    below: () => Promise<ModelChoice | undefined>,
-    kept: Kept | undefined,
-  ) => Promise<ModelChoice | undefined>;
-  readonly modelPurpose?: "turn" | "compaction";
-  readonly system?: (lower: readonly Section[], kept: Kept | undefined) => readonly Section[];
-  readonly tools?: (lower: ToolTable, kept: Kept | undefined, run: InternalLayerRun) => ToolTable;
 };
 
-type PreparedSlot<TRaw> =
+export const requireHistory = (history: readonly ModelMessage[] | undefined, label: string) => {
+  if (history === undefined)
+    throw new Error(`Dynamic definition "${label}" requires conversation history.`);
+  return history;
+};
+
+export const committed = <T extends WrittenEvent["event"]["type"]>(
+  written: readonly WrittenEvent[],
+  type: T,
+) =>
+  written.filter(
+    (
+      e,
+    ): e is WrittenEvent & {
+      readonly event: Extract<WrittenEvent["event"], { readonly type: T }>;
+    } => e.event.type === type,
+  );
+
+type PreparedDynamic<TRaw> =
   | { readonly kind: "skip" }
-  | { readonly kind: "reuse"; readonly kept: Kept }
+  | { readonly kept: Kept; readonly kind: "reuse" }
   | {
+      readonly ephemeral?: true;
       readonly kind: "evaluated";
       readonly memos: Readonly<Record<string, JsonValue>>;
-      readonly mode: "evaluate" | "restore";
-      readonly previous: Slot | undefined;
+      readonly mode: "evaluate" | "read";
+      readonly modelId?: string;
+      readonly prev?: DynamicRecord;
+      readonly prevLive?: unknown;
       readonly raw: TRaw;
-      readonly started: number;
     }
   | {
-      readonly kind: "failed";
       readonly error: unknown;
+      readonly kind: "failed";
       readonly memos: Readonly<Record<string, JsonValue>>;
-      readonly mode: "evaluate" | "restore";
-      readonly previous: Slot | undefined;
+      readonly mode: "evaluate" | "read";
+      readonly prev?: DynamicRecord;
     };
 
-type SlotRun = Pick<InternalLayerRun, "container" | "mode" | "where">;
-
-const identityFinalize = (raw: Kept | null): Kept | null => raw;
-
-export function dynamicSlotLayer<TRaw = Kept | null>(
-  spec: SlotSpec,
-  evaluate: (ctx: InternalContext, previous: JsonValue | undefined) => TRaw | Promise<TRaw>,
-  {
-    announcements,
-    choosesModel,
-    finalize,
-    model,
-    modelPurpose,
-    system,
-    tools,
-  }: LayerResolvers<TRaw>,
-): HarnessLayer {
-  const options = choosesModel ? { choosesModel: true as const } : undefined;
-  const finish =
-    finalize ?? (identityFinalize as (raw: TRaw, ctx: ContextContainer) => Kept | null);
-  const prepare = (run: InternalLayerRun) => prepareSlot(run, spec, evaluate, options);
-  const read = (run: InternalLayerRun) => commitSlot(run, spec, evaluate, finish, options);
-  return {
-    ...spec,
-    ...(announcements && {
-      prepareAnnouncements: prepare,
-      resolveAnnouncements: async (run, below) => announcements(await below(), await read(run)),
-    }),
-    ...(model && {
-      resolveModel: async (run, below) =>
-        (run.where.model?.purpose ?? "turn") !== (modelPurpose ?? "turn")
-          ? await below()
-          : await model(below, await read(run)),
-    }),
-    ...(system && {
-      prepareSystem: prepare,
-      resolveSystem: async (run, below) => system(await below(), await read(run)),
-    }),
-    ...(tools && {
-      prepareTools: prepare,
-      resolveTools: async (run, below) => tools(await below(), await read(run), run),
-    }),
-  };
+function mergeMemos(
+  ctx: ContextContainer,
+  scope: string,
+  used: Readonly<Record<string, JsonValue>>,
+): void {
+  if (Object.keys(used).length === 0) return;
+  const cur = readDefinitionsState(ctx);
+  const merged: Record<string, JsonValue> = { ...cur.memos?.[scope], ...used };
+  if (memoBytes(merged) <= MEMOS_CAP)
+    writeDefinitionsState(ctx, { ...cur, memos: { ...cur.memos, [scope]: merged } });
 }
 
-function stepFrameOf(run: SlotRun, ctx: ContextContainer): SessionFrame {
-  let frame = stepFrameMemo.get(run.where);
-  if (frame === undefined) {
-    frame = sessionFrameOf(ctx);
-    stepFrameMemo.set(run.where, frame);
-  }
-  return frame;
-}
-
-function handleSlotFailure(
-  spec: SlotSpec,
-  mode: "evaluate" | "restore",
-  previous: Slot | undefined,
+function failDynamic(
+  spec: DynamicLayerSpec,
+  mode: "evaluate" | "read",
+  prev: DynamicRecord | undefined,
   error: unknown,
-): Kept {
+): Kept | undefined {
   if (mode === "evaluate") {
-    log.error(`Dynamic value "${spec.label}" failed; the turn fails.`, {
+    log.error(`Dynamic definition "${spec.label}" failed; the turn fails.`, {
       error: toErrorMessage(error),
     });
     throw new DefinitionFailedError(spec.label, error);
   }
-  log.warn(`Dynamic value "${spec.label}" didn't evaluate for this step.`, {
+  log.warn(`Dynamic definition "${spec.label}" didn't evaluate for this step.`, {
     error: toErrorMessage(error),
   });
-  return { value: previous!.value };
+  return prev ? { digest: prev.digest, value: prev.value } : undefined;
 }
 
-export function prepareSlot<TRaw>(
-  run: SlotRun,
-  spec: SlotSpec,
-  fn: (ctx: InternalContext, previous: JsonValue | undefined) => TRaw | Promise<TRaw>,
-  options?: { readonly choosesModel?: true },
-): Promise<PreparedSlot<TRaw>> {
-  let cache = stepPrepareMemo.get(run.where);
-  if (cache === undefined) stepPrepareMemo.set(run.where, (cache = new Map()));
-  const key = `${run.mode}:${spec.id}`;
-  const hit = cache.get(key);
-  if (hit !== undefined) return hit as Promise<PreparedSlot<TRaw>>;
-  const choosesModel = options?.choosesModel === true;
-  const pending = (async (): Promise<PreparedSlot<TRaw>> => {
-    if (run.container.get(SessionIdKey) === undefined) return { kind: "skip" };
+const evalCacheKey = (run: InternalLayerRun, id: string) =>
+  `${run.mode}:${run.model?.id ?? ""}:${id}`;
+
+function prepareDynamic<TRaw>(
+  run: InternalLayerRun,
+  spec: DynamicLayerSpec,
+  evaluate: (ctx: InternalContext) => TRaw | Promise<TRaw>,
+  options?: { readonly choosesModel?: boolean },
+): Promise<PreparedDynamic<TRaw>> {
+  const cache =
+    stepPrepareCache.get(run.where) ??
+    (stepPrepareCache.set(run.where, new Map()), stepPrepareCache.get(run.where)!);
+  const key = evalCacheKey(run, spec.id);
+  const existing = cache.get(key);
+  if (existing) return existing as Promise<PreparedDynamic<TRaw>>;
+  const promise = (async (): Promise<PreparedDynamic<TRaw>> => {
+    if (run.container.get(K.SessionIdKey) === undefined) return { kind: "skip" };
     const ctx = run.container as ContextContainer;
-    const mode = run.mode === "read" ? "restore" : "evaluate";
-    const previous = readSlot(ctx, spec.id);
-    if (mode === "restore") {
-      if (previous === undefined) return { kind: "skip" };
-      if (previous.live !== true) return { kept: { value: previous.value }, kind: "reuse" };
-      const live = readLive(ctx, spec.id, previous);
-      if (live !== undefined)
-        return { kept: { live: live.live, value: previous.value }, kind: "reuse" };
-      if (run.where.metadataOnly === true)
-        return { kept: { value: previous.value }, kind: "reuse" };
+    const prev = readDefinitionsState(ctx).slots?.[spec.id];
+    const prevLive = prev ? liveOf(ctx, spec.id, prev) : undefined;
+    const modelMismatch =
+      run.mode === "read" &&
+      run.model !== undefined &&
+      run.model.id !== effectiveModelId(ctx) &&
+      prev?.modelId !== undefined &&
+      prev.modelId !== run.model.id;
+    const needsLive =
+      prev?.live === true && prevLive === undefined && run.where.metadataOnly !== true;
+    if (
+      run.mode === "read" &&
+      prev !== undefined &&
+      (!needsLive || run.where.metadataOnly) &&
+      !modelMismatch
+    ) {
+      return {
+        kept:
+          prevLive !== undefined
+            ? { digest: prev.digest, live: prevLive, value: prev.value }
+            : { digest: prev.digest, value: prev.value },
+        kind: "reuse",
+      };
     }
-    const started = Date.now();
-    const signal = run.where.signal ?? neverAborted;
-    const history = run.where.history;
+    if (run.mode === "read" && prev === undefined && !modelMismatch) return { kind: "skip" };
+    const effectiveMode = modelMismatch ? "evaluate" : run.mode;
+    const abortSignal = run.where.signal ?? neverAborted;
+    const choosesModel = options?.choosesModel === true;
+    const activeModelId = run.model?.id ?? effectiveModelId(ctx);
+    const discarded = readDefinitionsState(ctx).discarded ?? [];
     const memos = openMemos({
-      abortSignal: signal,
-      afterDeployment: discardedByDeployment(ctx, spec.id),
-      kept: readDefinitionsState(ctx).memos?.[spec.id],
+      abortSignal,
+      afterDeployment: discarded.includes(spec.id),
+      kept: readDynamicMemos(ctx, spec.id),
       label: spec.label,
       scope: spec.id,
-      sessionId: sessionIdOf(ctx),
+      sessionId: ctx.get(K.SessionIdKey) ?? "",
     });
+    let readModelId: string | undefined;
     const evalCtx = Object.defineProperties(
       {
-        ...stepFrameOf(run, ctx),
-        abortSignal: signal,
+        ...sessionFrameOf(ctx),
+        abortSignal,
         ctx,
         getSandbox: choosesModel
           ? () => {
@@ -462,16 +340,16 @@ export function prepareSlot<TRaw>(
                 `"${spec.label}" called ctx.getSandbox() while choosing the model. Choose the model from the session, and read the sandbox in the definitions that use it.`,
               );
             }
-          : mode === "restore"
+          : run.mode === "read" && !modelMismatch
             ? () => {
                 throw new Error(
                   `"${spec.label}" called ctx.getSandbox() while eve rebuilt it in a fresh process, before the step opened its sandbox. eve evaluates it again, with the sandbox, before the next model call.`,
                 );
               }
             : sandboxOf(ctx),
-        history,
+        history: run.where.history,
         memo: memos.memo,
-        messages: async () => requireHistory(history, spec.label),
+        messages: async () => requireHistory(run.where.history, spec.label),
       },
       {
         model: {
@@ -481,115 +359,185 @@ export function prepareSlot<TRaw>(
               throw new Error(
                 `"${spec.label}" read ctx.model while choosing the model. The model field's function runs before the model is chosen.`,
               );
-            const id = effectiveModelId(ctx);
-            if (id === undefined)
+            if (activeModelId === undefined)
               throw new Error(`"${spec.label}" read ctx.model before the session chose one.`);
-            return { id };
+            return { id: (readModelId = activeModelId) };
           },
         },
       },
     ) as InternalContext;
     try {
-      const raw = await fn(evalCtx, previous?.value);
+      const raw = await evaluate(evalCtx);
       return {
+        ...(modelMismatch && { ephemeral: true as const }),
         kind: "evaluated",
         memos: memos.used(),
-        mode,
-        previous,
+        mode: effectiveMode,
+        ...(readModelId !== undefined && { modelId: readModelId }),
+        prev,
+        prevLive,
         raw,
-        started,
       };
     } catch (error) {
-      return { error, kind: "failed", memos: memos.used(), mode, previous };
+      return { error, kind: "failed", memos: memos.used(), mode: run.mode, prev };
     } finally {
       memos.close();
     }
   })();
-  cache.set(key, pending);
-  return pending;
+  cache.set(key, promise);
+  return promise;
 }
 
-export function commitSlot<TRaw>(
-  run: SlotRun,
-  spec: SlotSpec,
-  fn: (ctx: InternalContext, previous: JsonValue | undefined) => TRaw | Promise<TRaw>,
-  finalize: (raw: TRaw, ctx: ContextContainer) => Kept | null | Promise<Kept | null>,
-  options?: { readonly choosesModel?: true },
+export function evaluateDynamic<TRaw>(
+  run: InternalLayerRun,
+  spec: DynamicLayerSpec,
+  evaluate: (ctx: InternalContext) => TRaw | Promise<TRaw>,
+  options?: {
+    readonly choosesModel?: boolean;
+    readonly finalize?: (raw: TRaw, ctx: ContextContainer) => Kept | null | Promise<Kept | null>;
+  },
 ): Promise<Kept | undefined> {
-  let cache = stepSlotMemo.get(run.where);
-  if (cache === undefined) stepSlotMemo.set(run.where, (cache = new Map()));
-  const key = `${run.mode}:${spec.id}`;
-  const hit = cache.get(key);
-  if (hit !== undefined) return hit;
-  const pending = (async (): Promise<Kept | undefined> => {
-    const prepared = await prepareSlot(run, spec, fn, options);
+  const cache =
+    stepEvalCache.get(run.where) ??
+    (stepEvalCache.set(run.where, new Map()), stepEvalCache.get(run.where)!);
+  const key = evalCacheKey(run, spec.id);
+  const existing = cache.get(key);
+  if (existing) return existing;
+  const promise = (async (): Promise<Kept | undefined> => {
+    const prepared = await prepareDynamic(run, spec, evaluate, options);
     if (prepared.kind === "skip") return undefined;
     if (prepared.kind === "reuse") return prepared.kept;
     const ctx = run.container as ContextContainer;
     if (prepared.kind === "failed") {
       mergeMemos(ctx, spec.id, prepared.memos);
-      return handleSlotFailure(spec, prepared.mode, prepared.previous, prepared.error);
+      return failDynamic(spec, prepared.mode, prepared.prev, prepared.error);
     }
-    let result: Kept;
+    let kept: Kept | null | undefined;
     try {
-      result = (await finalize(prepared.raw, ctx)) ?? { value: null };
+      kept = options?.finalize
+        ? await options.finalize(prepared.raw, ctx)
+        : (prepared.raw as Kept | null | undefined);
     } catch (error) {
       mergeMemos(ctx, spec.id, prepared.memos);
-      return handleSlotFailure(spec, prepared.mode, prepared.previous, error);
+      return failDynamic(spec, prepared.mode, prepared.prev, error);
     }
-    keepMemos(ctx, spec.id, prepared.memos);
-    const value =
-      result.digest !== undefined ? (result.value ?? null) : parseJsonValue(result.value ?? null);
-    const digest = result.digest ?? digestOf(value);
-    let changed = false;
-    if (value !== null || prepared.previous !== undefined || result.live !== undefined) {
-      const unchanged = prepared.previous?.digest === digest;
-      if (!unchanged && prepared.previous !== undefined && prepared.mode === "restore")
-        log.warn(
-          `Dynamic value "${spec.label}" offers something other than what the session was offered after a restart: code outside its memos answered differently. eve offers the new value from the next model call.`,
-        );
-      const sameSlot =
-        unchanged &&
-        prepared.previous !== undefined &&
-        (prepared.previous.live === true) === (result.live !== undefined);
-      const hadLive =
-        result.live !== undefined &&
-        prepared.previous !== undefined &&
-        readLive(ctx, spec.id, prepared.previous) !== undefined;
-      const slot: Slot = sameSlot
-        ? prepared.previous
-        : {
-            digest,
-            since: unchanged
-              ? prepared.previous!.since
-              : (readDefinitionsState(ctx).latest["*"] ?? 0),
-            value,
-            ...(result.live !== undefined && { live: true as const }),
-          };
-      if (!sameSlot) writeSlot(ctx, spec.id, slot);
-      if (result.live === undefined) clearLive(ctx, spec.id);
-      else writeLive(ctx, spec.id, slot, result.live);
-      changed = !unchanged || (result.live !== undefined && !hadLive);
+    const value = parseJsonValue(kept?.value ?? null);
+    const digest = kept?.digest ?? digestOf(value);
+    const hasLive = kept?.live !== undefined;
+    if (prepared.ephemeral === true) {
+      mergeMemos(ctx, spec.id, prepared.memos);
+      return hasLive ? { digest, live: kept!.live, value } : { digest, value };
     }
-    log.debug("Evaluated a dynamic value", {
-      changed,
-      definition: spec.label,
-      durationMs: Date.now() - prepared.started,
-    });
-    if (changed) await spec.install?.(ctx);
-    return { value, ...(result.live !== undefined && { live: result.live }) };
+    const prev = prepared.prev;
+    const unchanged = prev?.digest === digest;
+    const hadLive = hasLive && prev !== undefined && prepared.prevLive !== undefined;
+    const cur = readDefinitionsState(ctx);
+    const discarded = cur.discarded ?? [];
+    const since = unchanged ? prev!.since : (cur.latest["*"] ?? (prev?.since ?? 0) + 1);
+    const rec: DynamicRecord = {
+      digest,
+      ...(hasLive && { live: true as const }),
+      ...(prepared.modelId !== undefined && { modelId: prepared.modelId }),
+      since,
+      value,
+    };
+    const usedMemos = prepared.memos;
+    const hadDiscarded = discarded.includes(spec.id);
+    const hasMemos = Object.keys(usedMemos).length > 0;
+    const prevMemos = cur.memos?.[spec.id];
+    const memosChanged = hasMemos
+      ? prevMemos === undefined || digestOf(usedMemos) !== digestOf(prevMemos)
+      : prevMemos !== undefined;
+    if (
+      !unchanged ||
+      memosChanged ||
+      hadDiscarded ||
+      prev?.live !== rec.live ||
+      prev?.modelId !== rec.modelId
+    ) {
+      const restDiscarded = hadDiscarded ? discarded.filter((id) => id !== spec.id) : cur.discarded;
+      const { discarded: _d, memos: _m, ...base } = cur;
+      let nextMemos = cur.memos;
+      if (memosChanged) {
+        const copy = { ...cur.memos };
+        if (hasMemos) copy[spec.id] = usedMemos;
+        else delete copy[spec.id];
+        nextMemos = Object.keys(copy).length > 0 ? copy : undefined;
+      }
+      writeDefinitionsState(ctx, {
+        ...base,
+        slots: { ...cur.slots, [spec.id]: rec },
+        ...(nextMemos !== undefined && { memos: nextMemos }),
+        ...(restDiscarded && restDiscarded.length > 0 && { discarded: restDiscarded }),
+      });
+    }
+    const sid = ctx.get(K.SessionIdKey);
+    if (isNonEmptyString(sid)) {
+      const liveKey = liveSessionKeyOf(ctx, sid);
+      if (hasLive) {
+        const map = liveSessions.get(liveKey) ?? new Map();
+        touchLiveSession(liveSessions, liveKey, map);
+        map.set(spec.id, { digest, live: kept!.live });
+      } else {
+        const map = liveSessions.get(liveKey);
+        map?.delete(spec.id);
+        if (map?.size === 0) liveSessions.delete(liveKey);
+      }
+    }
+    if (spec.install && (!unchanged || (hasLive && !hadLive))) await spec.install(ctx);
+    return hasLive ? { digest, live: kept!.live, value } : { digest, value };
   })();
-  cache.set(key, pending);
-  return pending;
+  cache.set(key, promise);
+  return promise;
 }
 
-export function cachedSlot(
-  run: SlotRun,
-  spec: SlotSpec,
-  fn: Evaluate,
-  options?: { readonly choosesModel?: true },
-): Promise<Kept | undefined> {
-  return commitSlot(run, spec, fn, identityFinalize, options);
+export function dynamicLayer<TRaw = Kept | null>(
+  spec: DynamicLayerSpec,
+  evaluate: (ctx: InternalContext) => TRaw | Promise<TRaw>,
+  contribute: {
+    readonly announcements?: (
+      l: Readonly<Record<string, Announcement>>,
+      k: Kept | undefined,
+      r: InternalLayerRun,
+    ) => Readonly<Record<string, Announcement>>;
+    readonly choosesModel?: boolean;
+    readonly finalize?: (raw: TRaw, ctx: ContextContainer) => Kept | null | Promise<Kept | null>;
+    readonly model?: (
+      l: () => Promise<ModelChoice | undefined>,
+      k: Kept | undefined,
+      r: InternalLayerRun,
+    ) => Promise<ModelChoice | undefined> | ModelChoice | undefined;
+    readonly system?: (
+      l: readonly Section[],
+      k: Kept | undefined,
+      r: InternalLayerRun,
+    ) => readonly Section[];
+    readonly tools?: (l: ToolTable, k: Kept | undefined, r: InternalLayerRun) => ToolTable;
+  },
+): HarnessLayer {
+  const prepare = (run: InternalLayerRun) => prepareDynamic(run, spec, evaluate, contribute);
+  const load = (run: InternalLayerRun) => evaluateDynamic(run, spec, evaluate, contribute);
+  return {
+    id: spec.id,
+    ...(spec.install && { install: spec.install }),
+    label: spec.label,
+    ...(contribute.announcements && {
+      prepareAnnouncements: prepare,
+      resolveAnnouncements: async (r, b) => contribute.announcements!(await b(), await load(r), r),
+    }),
+    ...(contribute.model && {
+      resolveModel: async (r, b) =>
+        r.where.model?.purpose === "compaction" ? b() : contribute.model!(b, await load(r), r),
+    }),
+    ...(contribute.system && {
+      prepareSystem: prepare,
+      resolveSystem: async (r, b) => contribute.system!(await b(), await load(r), r),
+    }),
+    ...(contribute.tools && {
+      prepareTools: prepare,
+      resolveTools: async (r, b) => contribute.tools!(await b(), await load(r), r),
+    }),
+  };
 }
 
 export async function runEffects(
@@ -597,36 +545,73 @@ export async function runEffects(
   input: RunEffectsInput,
   resolvedStack?: HarnessStack,
 ): Promise<void> {
-  if (input.written.length === 0) return;
+  if (!input.written.length) return;
   const stack = resolvedStack ?? (await sessionHarness(ctx));
+  const cur = readDefinitionsState(ctx);
+  const latest = { ...cur.latest };
+  let at = cur.at;
+  for (const { event, position, progress } of input.written) {
+    latest[event.type] = position.line;
+    if (progress) continue;
+    latest["*"] = position.line;
+    at = event.meta?.at ?? at;
+    if (event.type === "context.started" || event.type === "context.settled") {
+      const kind = (event.data as { readonly kind?: string }).kind ?? "";
+      if (
+        event.type === "context.started" ||
+        (event.data as { readonly outcome?: string }).outcome === "completed"
+      ) {
+        latest[`${event.type}:${kind}`] = position.line;
+      }
+    }
+  }
   writeDefinitionsState(
     ctx,
-    bindOpeningCancel(withLatest(readDefinitionsState(ctx), input.written), input.written),
+    bindOpeningCancel({ ...cur, ...(at !== undefined && { at }), latest }, input.written),
   );
   let cancelBeforeTurn: (() => void) | undefined;
-  const beforeTurn = input.cancelBeforeTurn;
-  const commit: CommitInput = {
-    ...(beforeTurn !== undefined && {
-      cancelBeforeTurn: (c) => (cancelBeforeTurn ??= () => beforeTurn(c)),
-    }),
-    written: input.written,
-  };
   const ordered = [...stack.layers].reverse();
-  const runEffect = async (effect: Effect) => {
-    try {
-      await withUsageInEffect(() => effect.run());
-    } catch (error) {
-      if (effect.blocking !== true)
-        reportEffectFailure(ctx, { id: effect.id, label: effect.label ?? effect.id }, error);
-      else recordBlockingFailure(ctx, error);
-    }
-  };
-  for (const layer of ordered) {
-    for (const effect of layer.resolveEffects?.(ctx, commit, {
-      history: input.conversation,
+  const hookLayers = ordered.filter(isCompiledHookLayer);
+  if (hookLayers.length > 0) {
+    const identity = ctx.get(K.AgentIdentityKey);
+    const ch = ctx.get(K.ChannelDeliveryKey);
+    const resolveKind = () => {
+      const adapter = ctx.get(ChannelKey);
+      return (
+        ctx.get(K.ChannelInstrumentationKey)?.kind ??
+        ch?.channelKind ??
+        (adapter ? getAdapterKind(adapter) : undefined) ??
+        "api"
+      );
+    };
+    const boundAgent = ctx.get(SessionAgentKey);
+    const rtInput = {
+      agent: {
+        id: identity?.id ?? boundAgent?.id ?? "",
+        name: identity?.name ?? boundAgent?.name ?? "",
+      },
+      auth: ctx.get(K.AuthKey),
+      base: buildCallbackContext(),
+      ...(input.cancelBeforeTurn && {
+        cancelBeforeTurn: (c: { readonly hook: string; readonly reason?: string }) =>
+          (cancelBeforeTurn ??= () => input.cancelBeforeTurn!(c)),
+      }),
+      get channelKind() {
+        return resolveKind();
+      },
+      get channelName() {
+        return ch?.channelName ?? resolveKind();
+      },
+      ctx,
+      onEmitData: (entries: readonly { readonly data: any; readonly scope?: any }[]) => {
+        const pending = ctx.get(K.PendingDataPublicationsKey) ?? [];
+        pending.push(...entries);
+        ctx.setVirtualContext(K.PendingDataPublicationsKey, pending);
+      },
       signal: input.abortSignal,
-    }) ?? [])
-      await runEffect(effect);
+      written: input.written,
+    };
+    for (const layer of hookLayers) await withUsageInEffect(() => runHookLayer(layer, rtInput));
   }
   settleHookCommands(ctx, ordered, input);
   cancelBeforeTurn?.();
@@ -637,103 +622,82 @@ export async function restoreStack(
   input: {
     readonly abortSignal?: AbortSignal;
     readonly conversation?: readonly ModelMessage[];
+    readonly harness?: HarnessStack;
     readonly restoreLive?: boolean;
     readonly revision?: string;
   } = {},
 ): Promise<void> {
-  announceHeldInstructions(ctx, input.conversation);
-  const before = readDefinitionsState(ctx);
-  if (input.revision !== undefined && input.revision !== before.revision) {
-    const moved = before.revision !== undefined && before.memos !== undefined;
-    if (moved) log.info("The session moved to another deployment; its memos run again.");
-    const { memos, ...rest } = before;
-    writeDefinitionsState(ctx, {
-      ...(moved ? { ...rest, discarded: Object.keys(memos ?? {}) } : before),
-      revision: input.revision,
-    });
+  const stack = input.harness ?? (await sessionHarness(ctx));
+  const history = ctx.get(K.HistoryStateKey) ?? {};
+  const unannounced = staticUserInstructions(ctx, stack).filter(
+    ({ key }) => history.announcements?.[key] === undefined,
+  );
+  if (unannounced.length > 0) {
+    const said = new Set(
+      (input.conversation ?? []).flatMap((m) =>
+        m.role !== "user"
+          ? []
+          : typeof m.content === "string"
+            ? [m.content]
+            : Array.isArray(m.content)
+              ? m.content.flatMap((p) => (p.type === "text" ? [p.text] : []))
+              : [],
+      ),
+    );
+    const announcements = { ...history.announcements };
+    const messages = { ...history.messages };
+    let changed = false;
+    for (const { content, key } of unannounced) {
+      if (said.has(content)) {
+        announcements[key] = digestOf(content);
+        messages[key] = announcementDigest("context.instruction", content);
+        changed = true;
+      }
+    }
+    if (changed) ctx.set(K.HistoryStateKey, { ...history, announcements, messages });
   }
-  const stack = await sessionHarness(ctx);
-  const invalidated = invalidateHarnessCaches(ctx, stack, input.revision ?? before.revision);
-  const cold = process.env.NODE_ENV !== "production" && process.env.EVE_DEFINITIONS_COLD === "1";
-  const sessionId = ctx.get(SessionIdKey);
-  if ((invalidated || cold) && sessionId !== undefined) forgetSessionLive(sessionId);
-  dropRemovedSlots(ctx, stack);
+  let cur = readDefinitionsState(ctx);
+  const invalidated = invalidateHarnessCaches(ctx, stack, input.revision ?? cur.revision);
+  const movedRevision = input.revision !== undefined && input.revision !== cur.revision;
+  if (movedRevision) {
+    const { memos: prevMemos, ...rest } = cur;
+    const moved = cur.revision !== undefined && prevMemos && Object.keys(prevMemos).length > 0;
+    if (cur.revision !== undefined)
+      log.info("The session moved to another deployment; its memos run again.");
+    cur = {
+      ...(moved ? rest : cur),
+      ...(moved && { discarded: Object.keys(prevMemos) }),
+      revision: input.revision,
+    };
+    writeDefinitionsState(ctx, cur);
+  }
+  const env = (
+    globalThis as { readonly process?: { readonly env?: Record<string, string | undefined> } }
+  ).process?.env;
+  const cold = env?.NODE_ENV !== "production" && env?.EVE_DEFINITIONS_COLD === "1";
+  const sessionId = ctx.get(K.SessionIdKey);
+  if ((invalidated || movedRevision || cold) && isNonEmptyString(sessionId))
+    forgetSessionLive(sessionId);
+  const activeIds = new Set(stack.layers.flatMap((l) => (l.id ? [l.id] : [])));
+  if (cur.slots) {
+    const slots = Object.fromEntries(Object.entries(cur.slots).filter(([id]) => activeIds.has(id)));
+    if (Object.keys(slots).length !== Object.keys(cur.slots).length)
+      writeDefinitionsState(ctx, { ...cur, slots });
+  }
   if (input.restoreLive === false) return;
   const where: StepWhere = { history: input.conversation, signal: input.abortSignal };
   await chooseModel(stack, ctx, { container: ctx, mode: "read", where });
   const draft = harnessStepDraft(stack, { container: ctx, mode: "read", where });
   await draft.tools();
   await draft.system();
+  await draft.announcements();
 }
 
 export async function installStack(ctx: ContextContainer, stack?: HarnessStack): Promise<void> {
-  const active = stack ?? (await sessionHarness(ctx));
-  for (const install of new Set([...active.layers].reverse().map((l) => l.install)))
+  for (const install of new Set(
+    [...(stack ?? (await sessionHarness(ctx))).layers].reverse().map((l) => l.install),
+  ))
     await install?.(ctx);
-}
-
-function announceHeldInstructions(
-  ctx: ContextContainer,
-  conversation: readonly ModelMessage[] | undefined,
-): void {
-  const history = ctx.get(HistoryStateKey) ?? {};
-  const unannounced = staticUserInstructions(ctx).filter(
-    ({ key }) => history.announcements?.[key] === undefined,
-  );
-  if (unannounced.length === 0) return;
-  const said = new Set(
-    (conversation ?? []).flatMap((m) =>
-      m.role === "user" &&
-      (m as { readonly kind?: string }).kind === "context.instruction" &&
-      typeof m.content === "string"
-        ? [m.content]
-        : [],
-    ),
-  );
-  const announcements = { ...history.announcements };
-  const messages = { ...history.messages };
-  let added = false;
-  for (const { content, key } of unannounced) {
-    if (!said.has(content)) continue;
-    announcements[key] = digestOf(content);
-    messages[key] = announcementDigest("context.instruction", content);
-    added = true;
-  }
-  if (added) ctx.set(HistoryStateKey, { ...history, announcements, messages });
-}
-
-function dropRemovedSlots(ctx: ContextContainer, stack: HarnessStack): void {
-  const state = readDefinitionsState(ctx);
-  const ids = new Set(
-    stack.layers.flatMap((l) => [...(l.id === undefined ? [] : [l.id]), ...(l.slotIds ?? [])]),
-  );
-  const removed = Object.keys(state.slots).filter((id) => !ids.has(id));
-  const removedMemos = Object.keys(state.memos ?? {}).filter((s) => !ids.has(s.split("#")[0]!));
-  if (removed.length === 0 && removedMemos.length === 0) return;
-  const slots = { ...state.slots };
-  for (const id of removed) {
-    delete slots[id];
-    clearLive(ctx, id);
-  }
-  const memos = { ...state.memos };
-  for (const scope of removedMemos) delete memos[scope];
-  writeDefinitionsState(ctx, { ...state, memos, slots });
-}
-
-function withLatest(state: DefinitionsState, written: readonly WrittenEvent[]): DefinitionsState {
-  const latest = { ...state.latest };
-  let at = state.at;
-  for (const { event, position, progress } of written) {
-    latest[event.type] = position.line;
-    if (progress) continue;
-    latest["*"] = position.line;
-    at = event.meta?.at ?? at;
-    if (event.type === "context.started" || event.type === "context.settled") {
-      latest[`${event.type}:${(event.data as { readonly kind?: string }).kind ?? ""}`] =
-        position.line;
-    }
-  }
-  return { ...state, latest, ...(at !== undefined && { at }) };
 }
 
 const mergeNamed =
@@ -742,7 +706,7 @@ const mergeNamed =
     const out = new Map(lower);
     for (const [name, item] of added) {
       const taken = out.get(name);
-      if (taken === undefined) out.set(name, item);
+      if (!taken) out.set(name, item);
       else if (logSourceless || item.source !== undefined)
         log.error(
           `${kind} "${name}" from "${item.source ?? ""}" collides with the one from "${taken.source ?? ""}"; the first keeps it.`,
@@ -753,16 +717,14 @@ const mergeNamed =
 
 export const mergeToolEntries = mergeNamed<ToolEntry>("Tool", true);
 export const mergeSkills = mergeNamed<CatalogSkill>("Skill", false);
-
-export function mergeAnnouncements(
+export const mergeAnnouncements = (
   lower: Readonly<Record<string, Announcement>>,
   added: Readonly<Record<string, Announcement>>,
-): Readonly<Record<string, Announcement>> {
-  const merged = { ...lower };
-  for (const [key, entry] of Object.entries(added)) {
-    if (key in merged)
-      log.error(`Two definitions make the announcement "${key}"; the first keeps it.`);
-    else merged[key] = entry;
+) => {
+  const out = { ...lower };
+  for (const [k, v] of Object.entries(added)) {
+    if (k in out) log.error(`Two definitions make the announcement "${k}"; the first keeps it.`);
+    else out[k] = v;
   }
-  return merged;
-}
+  return out;
+};

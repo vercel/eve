@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { loadAgent } from "#embed/load-agent.js";
 import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const MODEL_GLOBAL = "__eveGatewayAgentTagModel";

@@ -14,6 +14,7 @@ import { HostSandbox } from "#sandbox/providers/host.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import { defineTool } from "#tools/definition.js";
+import { defineDynamic as defineDynamicTool } from "#tools/dynamic.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { attachWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import { z } from "zod";
@@ -25,7 +26,7 @@ const VERCEL: HostMode = { preset: "vercel" };
 interface AgentVariant {
   readonly externalDependencies?: readonly string[];
   readonly sandbox?: "host" | "just-bash" | "vercel";
-  readonly tool?: "ordinary" | "workflow" | "workflow-program";
+  readonly tool?: "dynamic" | "ordinary" | "workflow" | "workflow-program";
   readonly websocket?: boolean;
   readonly dynamicSchedules?: boolean;
 }
@@ -67,6 +68,9 @@ async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") 
       execute: async () => null,
       inputSchema: {},
     });
+  }
+  if (variant.tool === "dynamic") {
+    tools.workflow = defineDynamicTool(() => null);
   }
   if (variant.tool === "workflow" || variant.tool === "workflow-program") {
     const definition = defineWorkflowTool({
@@ -196,6 +200,7 @@ describe("createHostSpec", () => {
     ["an ordinary tool", "ordinary", false],
     ["a workflow tool", "workflow", false],
     ["a generated-program tool", "workflow-program", true],
+    ["a dynamic tool", "dynamic", true],
   ] as const)(
     "installs the workflow sandbox runtime for %s: %s",
     async (_label, tool, expected) => {
@@ -204,11 +209,16 @@ describe("createHostSpec", () => {
     },
   );
 
-  it("installs the workflow sandbox runtime for a subagent's generated-program tool", async () => {
-    const manifest = withSubagent(
-      await compileAgent(),
-      await compileAgent({ tool: "workflow-program" }, "researcher"),
-    );
+  it("keeps the workflow sandbox runtime disabled when only dynamic schedules are declared", async () => {
+    const { runtime } = spec(await compileAgent({ dynamicSchedules: true }), PRODUCTION);
+    expect(runtime.workflowSandbox).toBe(false);
+  });
+
+  it.each([
+    ["a generated-program tool", "workflow-program"],
+    ["a dynamic tool", "dynamic"],
+  ] as const)("installs the workflow sandbox runtime for a subagent's %s", async (_label, tool) => {
+    const manifest = withSubagent(await compileAgent(), await compileAgent({ tool }, "researcher"));
     expect(spec(manifest, PRODUCTION).runtime.workflowSandbox).toBe(true);
   });
 

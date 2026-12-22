@@ -1,4 +1,5 @@
 import { createContextTagNeutralizer } from "#channel/context-block.js";
+import { truncate } from "#channel/text.js";
 
 export interface QuotedMessage {
   readonly id: string;
@@ -15,18 +16,14 @@ export function formatReplyContext(quoted: QuotedMessage, reply: string): string
   const text = quoted.text === undefined ? undefined : replyTag.block(quoted.text.trim());
   const replyText = replyTag.block(reply.trim());
   const subject = replyText
-    ? `The person's message ${JSON.stringify(truncate(replyText, MAX_REPLY_CHARS))}`
+    ? `The person's message ${JSON.stringify(truncate(replyText, MAX_REPLY_CHARS + 1, "…"))}`
     : "The person's next message";
   return [
     "<reply_context>",
     `${subject} is a reply to ${target} (message_id: ${replyTag.field(quoted.id)}).`,
     ...(text
-      ? ["<quoted_message>", truncate(text, MAX_QUOTED_CHARS), "</quoted_message>"]
+      ? ["<quoted_message>", truncate(text, MAX_QUOTED_CHARS + 1, "…"), "</quoted_message>"]
       : ["The replied-to message's text is not available."]),
     "</reply_context>",
   ].join("\n");
-}
-
-function truncate(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max)}…` : text;
 }
