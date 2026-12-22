@@ -1,6 +1,7 @@
 import { resolvedPromptLabel, responderName } from "#channel/resolved-prompt.js";
 import { optionStyle, type RequestSettlement } from "#channel/interaction-prompts.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
+import { renderTextInteraction, textReplyInstruction } from "#shared/resolve-text.js";
 import type { CardChild } from "chat";
 import { Actions, Button, Card, CardText } from "chat";
 
@@ -45,18 +46,7 @@ export function renderRetiredInputRequest(label: string) {
 function renderInteractionText(request: Interaction): string {
   const options = request.request.options ?? [];
   if (options.length === 0) return `${request.request.prompt}\n\n${FREEFORM_HINT}`;
-  return [
-    request.request.prompt,
-    "",
-    ...options.map((option, index) => {
-      const description = option.description ? ` - ${option.description}` : "";
-      return `${index + 1}. ${option.label}${description}`;
-    }),
-    "",
-    request.request.allowFreeform === true
-      ? "Reply with a number, or with your own answer."
-      : "Reply with a number to choose.",
-  ].join("\n");
+  return `${renderTextInteraction(request.request)}\n\n${textReplyInstruction(request.request)}`;
 }
 
 function renderInteraction(request: Interaction, inputActionPrefix: string) {
