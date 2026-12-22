@@ -62,7 +62,7 @@ const stringify = JSON.stringify;
 const isNum = (v: unknown): v is number => typeof v === "number";
 const isStr = (v: unknown): v is string => typeof v === "string";
 
-type CachedPattern = CompiledRegex | "unsupported";
+type CachedPattern = CompiledRegex | "limit" | "unsupported";
 
 export class JsonSchemaValidationLimitError extends Error {}
 
@@ -207,7 +207,8 @@ export function createJsonSchemaValidator(
             }
             return undefined;
           }
-          const ok = testBoundedRegex(compiled, text, regexBudget);
+          const ok =
+            compiled === "limit" ? undefined : testBoundedRegex(compiled, text, regexBudget);
           if (ok === undefined) hitLimit(path, out, BUDGET_ERROR, true);
           return ok;
         };

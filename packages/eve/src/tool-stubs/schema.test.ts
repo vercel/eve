@@ -168,10 +168,10 @@ describe("supported tool stub constraints", () => {
     ).toBe("error");
   });
 
-  it("fails closed with an error instead of falling through to real execution on unsupported patterns", () => {
-    for (const [id, pattern, value] of [
-      ["backref", "^(\\w+)-\\1$", "abc-abc"],
-      ["compile-capped", "^[a-z]{1,2048}$", "abc"],
+  it("fails closed with an error instead of falling through to real execution on unsupported or over-limit patterns", () => {
+    for (const [id, pattern, value, expectedError] of [
+      ["backref", "^(\\w+)-\\1$", "abc-abc", "unsupported pattern"],
+      ["compile-capped", "^[a-z]{1,2048}$", "abc", "complexity budget"],
     ] as const) {
       const playback = new StubPlayback([
         {
@@ -185,7 +185,7 @@ describe("supported tool stub constraints", () => {
       expect(result.kind).toBe("error");
       if (result.kind === "error") {
         expect(result.error).toContain(id);
-        expect(result.error).toContain("unsupported pattern");
+        expect(result.error).toContain(expectedError);
       }
     }
 

@@ -14,7 +14,7 @@ const ATOM_RE =
   /\[(?:\\[\s\S]|[^\]\\])*\]|\\(?:[pP]\{[^}]*\}|u\{[^}]*\}|u[dD][89abAB]..(?:\\u[dD][c-fC-F]..)?|u.{4}|x..|c.|[\s\S])|\(\?(?:<[=!]|<[^>]*>|[ims-]*:|[=!:])|[\s\S]/uy;
 const QUANT_RE = /(?:([*+?])|\{(\d+)(?:(,)(\d*))?\})\??/uy;
 
-const UNSUPPORTED_ERR = Symbol();
+const BAIL_ERR = Symbol();
 
 type CharPred = (cp: number) => boolean;
 type LookSpec = readonly [id: number, sub: NfaProgram];
@@ -23,7 +23,7 @@ type NfaProgram = readonly [start: number, startAnchored: boolean, states: reado
 type Frag = readonly [entry: number, exits: readonly number[], anchored: boolean];
 
 export type CompiledRegex = readonly [program: NfaProgram, hasLook: boolean];
-export type CompileRegexResult = CompiledRegex | "invalid" | "unsupported";
+export type CompileRegexResult = CompiledRegex | "invalid" | "limit" | "unsupported";
 export type RegexBudget = [steps: number];
 
 const EMPTY_FRAG: Frag = [-1, [], false];
@@ -41,7 +41,7 @@ const DOT_ALL_PRED: CharPred = () => true;
 
 export function compileBoundedRegex(source: unknown): CompileRegexResult {
   if (typeof source !== "string") return "invalid";
-  if (source.length > MAX_PATTERN_LENGTH) return "unsupported";
+  if (source.length > MAX_PATTERN_LENGTH) return "limit";
   try {
     new RegExp(source, "u");
   } catch {
@@ -50,6 +50,7 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
 
   const len = source.length;
   const predCache = new Map<string, CharPred>();
+  let bail: "limit" | "unsupported" = "limit";
   let totalStates = 0;
   let lookCount = 0;
   let pos = 0;
@@ -68,7 +69,7 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
   const compileSub = (flags: number, depth: number): NfaProgram => {
     const states: NfaState[] = [];
     const emit = (op: number, o1: number, arg: number, aux?: CharPred | LookSpec): number => {
-      if ((totalStates += 1) > MAX_NFA_STATES) throw UNSUPPORTED_ERR;
+      if ((totalStates += 1) > MAX_NFA_STATES) throw BAIL_ERR;
       return states.push([op, o1, arg, aux]) - 1;
     };
     const patch = (exits: readonly number[], target: number): void => {
@@ -86,7 +87,7 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
     };
 
     const parseAlt = (curFlags: number, curDepth: number): Frag => {
-      if (curDepth > MAX_REGEX_DEPTH) throw UNSUPPORTED_ERR;
+      if (curDepth > MAX_REGEX_DEPTH) throw BAIL_ERR;
       let acc = parseSeq(curFlags, curDepth);
       if (pos >= len || source[pos] !== "|") return acc;
       const exits = acc[0] === -1 ? [] : [...acc[1]];
@@ -126,7 +127,7 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
             atom = EMPTY_FRAG;
           } else {
             if (min > MAX_NFA_STATES || (hi && max > MAX_NFA_STATES)) {
-              throw UNSUPPORTED_ERR;
+              throw BAIL_ERR;
             }
             let used = false;
             const nextCopy = (): Frag => {
@@ -202,7 +203,10 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
         if (esc === "b" || esc === "B") {
           return single(OP_ANCHOR, (ignoreCase ? 6 : 4) + (esc === "B" ? 1 : 0));
         }
-        if (esc === "k" || (esc >= "1" && esc <= "9")) throw UNSUPPORTED_ERR;
+        if (esc === "k" || (esc >= "1" && esc <= "9")) {
+          bail = "unsupported";
+          throw BAIL_ERR;
+        }
         return single(OP_MATCH, 0, singleCharPred(tok, ignoreCase));
       }
       const cp = tok.codePointAt(0)!;
@@ -223,7 +227,7 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
   try {
     return [compileSub(0, 0), lookCount > 0];
   } catch (error) {
-    if (error === UNSUPPORTED_ERR) return "unsupported";
+    if (error === BAIL_ERR) return bail;
     throw error;
   }
 }

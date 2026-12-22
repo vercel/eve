@@ -162,10 +162,15 @@ function findInvalidRegexPattern(
 
     if (Object.hasOwn(node, "pattern") && typeof node.pattern === "string") {
       const compiled = compileBoundedRegex(node.pattern);
-      if (compiled === "invalid" || compiled === "unsupported") {
+      if (typeof compiled === "string") {
         return {
           location: formatPointer([...path, "pattern"]),
-          message: compiled === "invalid" ? "Invalid regex pattern." : "Unsupported regex pattern.",
+          message:
+            compiled === "invalid"
+              ? "Invalid regex pattern."
+              : compiled === "limit"
+                ? "Regex pattern exceeds complexity limit."
+                : "Unsupported regex pattern.",
         };
       }
     }
