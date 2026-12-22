@@ -5,6 +5,7 @@ import type { ApprovalMemory } from "#approval/evaluation.js";
 import { sameResponder } from "#approval/requester-only.js";
 import { hostOf } from "#context/core-host.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
+import { hasNativeAsyncContext } from "#context/container.js";
 import { clearTurnSteeredBy, runWithDetachedAuthSnapshot } from "#context/turn-authority.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import { recordAnswerResponders } from "#execution/core/core-step.js";
@@ -373,45 +374,55 @@ async function runApproved(
         : undefined;
     const sharedLockQueue =
       sharedSchedule !== undefined && sharedSchedule.size > 0 ? createLockQueue() : undefined;
-    ran = await Promise.allSettled(
-      groups.map(async ({ approvals, parked, tools }) => {
-        const detachedOwner = detachedOwnerOfBatch(view().turn, parked);
-        const executeGroup = async (groupCtx: typeof runtime.ctx) => ({
-          ...(await runApprovedCalls({
-            abortSignal: runtime.config.abortSignal,
-            approvalMemory: approvalMemory(store.view()),
-            approvals,
-            beforeToolStart: async () => void (await runtime.config.checkpoint?.(store.session())),
-            continuations: runtime.config.continuations,
-            ctx: groupCtx,
-            event: parked.key,
-            ...(parked.excludedTools !== undefined && { excludedTools: parked.excludedTools }),
-            ...(sharedLockQueue !== undefined && { lockQueue: sharedLockQueue }),
-            messages: store.session().history,
-            ...(parked.owner !== undefined && { programCall: true }),
-            publish: store.publish,
-            responderOf: (a) => a.responder,
-            ...(sharedSchedule !== undefined && { schedule: sharedSchedule }),
-            signIns,
-            telemetry: attemptTelemetryOf(runtime, store, approvals[0]!.call.callId),
-            tools,
-            view,
-            ...(detachedOwner === undefined &&
-              hasSteerWorkStage(runtime.config.harness) &&
-              runtime.config.steeringSignal !== undefined && {
-                yieldSignal: runtime.config.steeringSignal,
-              }),
-          })),
-          parked,
+    const runGroup = async ({ approvals, parked, tools }: (typeof groups)[number]) => {
+      const detachedOwner = detachedOwnerOfBatch(view().turn, parked);
+      const executeGroup = async (groupCtx: typeof runtime.ctx) => ({
+        ...(await runApprovedCalls({
+          abortSignal: runtime.config.abortSignal,
+          approvalMemory: approvalMemory(store.view()),
+          approvals,
+          beforeToolStart: async () => void (await runtime.config.checkpoint?.(store.session())),
+          continuations: runtime.config.continuations,
+          ctx: groupCtx,
+          event: parked.key,
+          ...(parked.excludedTools !== undefined && { excludedTools: parked.excludedTools }),
+          ...(sharedLockQueue !== undefined && { lockQueue: sharedLockQueue }),
+          messages: store.session().history,
+          ...(parked.owner !== undefined && { programCall: true }),
+          publish: store.publish,
+          responderOf: (a) => a.responder,
+          ...(sharedSchedule !== undefined && { schedule: sharedSchedule }),
+          signIns,
+          telemetry: attemptTelemetryOf(runtime, store, approvals[0]!.call.callId),
           tools,
-        });
-        return detachedOwner !== undefined
-          ? await runWithDetachedAuthSnapshot(runtime.ctx, detachedOwner.task?.authSnapshot, (c) =>
-              executeGroup(c ?? runtime.ctx),
-            )
-          : await executeGroup(runtime.ctx);
-      }),
-    );
+          view,
+          ...(detachedOwner === undefined &&
+            hasSteerWorkStage(runtime.config.harness) &&
+            runtime.config.steeringSignal !== undefined && {
+              yieldSignal: runtime.config.steeringSignal,
+            }),
+        })),
+        parked,
+        tools,
+      });
+      return detachedOwner !== undefined
+        ? await runWithDetachedAuthSnapshot(runtime.ctx, detachedOwner.task?.authSnapshot, (c) =>
+            executeGroup(c ?? runtime.ctx),
+          )
+        : await executeGroup(runtime.ctx);
+    };
+    if (hasNativeAsyncContext) {
+      ran = await Promise.allSettled(groups.map(runGroup));
+    } else {
+      ran = [];
+      for (const group of groups) {
+        try {
+          ran.push({ status: "fulfilled", value: await runGroup(group) });
+        } catch (reason) {
+          ran.push({ reason, status: "rejected" });
+        }
+      }
+    }
   } finally {
     runtime.ctx.delete(SignInCompletedKey);
   }

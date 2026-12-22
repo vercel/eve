@@ -2,7 +2,7 @@
   "id": "07-durable-tools-ended-guard",
   "invariant": "An aborted resumable tool body throws cancellation instead of settling as a tool error and committing.",
   "file": "packages/eve/src/hosts/fenced/durable-tools.ts",
-  "find": "if (rt.config.abortSignal?.aborted || error instanceof SessionLimitDeclinedError)",
+  "find": "if (stepRt.config.abortSignal?.aborted || error instanceof SessionLimitDeclinedError)",
   "replace": "if (error instanceof SessionLimitDeclinedError)",
   "test": "src/hosts/fenced/durable-tools.test.ts",
   "filter": "does not settle or commit when a resumable tool throws after abortSignal aborts"

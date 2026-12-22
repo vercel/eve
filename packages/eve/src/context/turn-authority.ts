@@ -61,11 +61,18 @@ export function clearTurnSteeredBy(ctx: Pick<ContextContainer, "delete">): void 
   ctx.delete(SteeredByKey);
 }
 
+const ISOLATED_CREDENTIAL_CACHE_KEYS = [
+  "eve.connectionAuthorizationResolvers",
+  "eve.connectionAuthorizationTokens",
+  "eve.connectionAuthorizationInFlightTokens",
+] as const;
+
 const SCOPED_AUTH_KEYS = new Set<string>([
   AuthKey.name,
   InitiatorAuthKey.name,
   SteeredByKey.name,
   SessionKey.name,
+  ...ISOLATED_CREDENTIAL_CACHE_KEYS,
 ]);
 
 function createScopedAuthContext(
@@ -73,7 +80,7 @@ function createScopedAuthContext(
   snapshot: DetachedTaskAuthSnapshot | undefined,
 ): AlsContext {
   const overrides = new Map<string, unknown>();
-  const deleted = new Set<string>();
+  const deleted = new Set<string>(ISOLATED_CREDENTIAL_CACHE_KEYS);
   const nextCurrent = (snapshot?.current ?? null) as SessionAuthContext | null;
   const nextInitiator = (snapshot?.initiator ?? nextCurrent) as SessionAuthContext | null;
   const nextSteeredBy = snapshot?.steeredBy as readonly SessionAuthContext[] | undefined;
