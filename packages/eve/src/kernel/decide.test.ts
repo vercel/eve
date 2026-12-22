@@ -189,4 +189,21 @@ describe("kernel/decide", () => {
       requeueTurnInput: true,
     });
   });
+
+  it("resumes woken detached continuations before calling the model when steered so ephemeral wakes are not dropped", () => {
+    const wokenDetached = {
+      callId: "wf-1",
+      detached: true as const,
+      kind: "workflow-tool",
+      onSteer: "keep" as const,
+      version: 1,
+      woken: true as const,
+    };
+    expect(decideNext({ ...idle, continuations: [wokenDetached] }, step)).toEqual({
+      callId: "wf-1",
+      continuationKind: "workflow-tool",
+      kind: "resume_continuation",
+      requeueTurnInput: true,
+    });
+  });
 });

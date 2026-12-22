@@ -51,6 +51,7 @@ export interface ContinuationSummary {
   readonly startedAtMs?: number;
   readonly task?: DetachedTaskMeta;
   readonly waiting?: ContinuationWait;
+  readonly woken?: true;
 }
 
 export interface ToolContinuation<
@@ -88,7 +89,12 @@ export function nextContinuationForStep(
       if (policy === "cancel") return { action: "cancel", continuation };
       if (policy === "background") return { action: "detach", continuation };
     }
-    if (!hasForeground) return undefined;
+    if (!hasForeground) {
+      const woken = continuations.find(
+        (c) => c.detached === true && c.woken === true && isRunnableContinuation(c),
+      );
+      return woken === undefined ? undefined : { action: "resume", continuation: woken };
+    }
   }
   const runnable =
     continuations.find((c) => c.detached === true && isRunnableContinuation(c)) ??
