@@ -400,6 +400,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     const { detached, foreground } = readWorkflowToolContinuations(store.session().state);
     const summaries: ContinuationSummary[] = [];
 
+    const interactions = store.view().projection.view.interactions;
     for (const { continuation, state } of foreground) {
       const { state: _state, ...summary } = continuation;
       if (state.phase === "starting") {
@@ -416,6 +417,14 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
       if (hasOutcome) {
         const { canBackground: _bg, waiting: _waiting, ...runnable } = summary;
         summaries.push({ ...runnable, onSteer: "keep", woken: true });
+      } else if (
+        summary.canBackground === true &&
+        runRequestIds(store.session(), state.runId).some(
+          (id) => interactions[id]?.status === "open",
+        )
+      ) {
+        const { canBackground: _bg, ...nonBackgroundable } = summary;
+        summaries.push(nonBackgroundable);
       } else {
         summaries.push(summary);
       }

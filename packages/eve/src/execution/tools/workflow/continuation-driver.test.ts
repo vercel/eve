@@ -30,6 +30,7 @@ import {
 import { workflowToolContinuationDriver } from "#execution/tools/workflow/continuation-driver.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
+import { writeHitlState } from "#harness/hitl/requests.js";
 import { enterSessionProjection, foldPublication } from "#harness/session-machine/current.js";
 import { readTurnState, writeTurnState } from "#harness/session-machine/state.js";
 import { saveContinuations } from "#harness/session-machine/transitions.js";
@@ -1415,6 +1416,75 @@ describe("workflowToolContinuationDriver", () => {
     const parked = await drain(base, { message: "Export report." });
     const afterSteer = await drain(parked.session, { message: "Cancel and switch." });
     expect(noSteerMock.interrupted).toHaveLength(1);
+    const { detached, foreground } = readWorkflowToolContinuations(afterSteer.session.state);
+    expect(detached).toHaveLength(0);
+    expect(foreground).toHaveLength(1);
+    expect(foreground[0]!.state.phase).toBe("interrupting");
+  });
+
+  it("reports canBackground false and interrupts on steer when a foreground execute workflow has an open relayed prompt", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const steerCalls: HarnessSteerWorkContext[] = [];
+    const { base, drain } = setupRunner({
+      harness: [
+        createBackgroundTasksHarness(),
+        defineHarness({
+          steerWork: async (ctx, below): Promise<SteerWorkDecision> => {
+            steerCalls.push(ctx);
+            return await below();
+          },
+        }),
+      ],
+      port: mock.port,
+      tools: [makeWorkflowTool("pick_retro_day", "execute")],
+      turns: [
+        { toolCall: { id: "retro-1", input: {}, name: "pick_retro_day" } },
+        "Withdrew the question.",
+      ],
+    });
+
+    const parked = await drain(base, { message: "Schedule retro." });
+    const withPrompt = writeHitlState(
+      withPublished(parked.session, [
+        {
+          data: {
+            interactionId: "ask-retro-1",
+            origin: { interactionId: "ask-retro-1", sessionId: "wrun_test_1" },
+            request: {
+              kind: "question",
+              options: [
+                { id: "Thursday", label: "Thursday" },
+                { id: "Friday", label: "Friday" },
+              ],
+              prompt: "Which day suits the retro?",
+            },
+            subject: { callId: "retro-1" },
+          },
+          type: "interaction.opened",
+        },
+      ]),
+      {
+        relays: {
+          "ask-retro-1": {
+            childContinuationToken: "wf:wrun_test_1",
+            runId: "wrun_test_1",
+            workflowAsk: { control: "eve:wf-ask:wrun_test_1:ask-retro-1" },
+          },
+        },
+      },
+    );
+
+    const afterSteer = await drain(withPrompt, {
+      message: "Alice also wants the changelog summarized.",
+    });
+    expect(steerCalls).toHaveLength(1);
+    expect(steerCalls[0]).toMatchObject({
+      callId: "retro-1",
+      canBackground: false,
+      kind: "workflow",
+      toolName: "pick_retro_day",
+    });
+    expect(mock.interrupted).toHaveLength(1);
     const { detached, foreground } = readWorkflowToolContinuations(afterSteer.session.state);
     expect(detached).toHaveLength(0);
     expect(foreground).toHaveLength(1);
