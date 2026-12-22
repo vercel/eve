@@ -891,6 +891,34 @@ describe("tool schema conversion", () => {
     expect(validate(unicodeSchema, "😀aβ")).toEqual({ value: "😀aβ" });
     expect(validate(unicodeSchema, "😀αβ")).toHaveProperty("issues");
     expect(validate(unicodeSchema, "😀12")).toHaveProperty("issues");
+
+    const negLookbehind = defineJsonSchema({ pattern: "(?<![a-z])x", type: "string" });
+    expect(validate(negLookbehind, `${"a".repeat(2_000)}x`)).toEqual({
+      issues: [{ message: "Invalid pattern." }],
+    });
+    const posLookbehind = defineJsonSchema({ pattern: "(?<=a)b", type: "string" });
+    expect(validate(posLookbehind, `${"c".repeat(2_000)}ab`)).toEqual({
+      value: `${"c".repeat(2_000)}ab`,
+    });
+    const posLookahead = defineJsonSchema({ pattern: "(?=.*a)b", type: "string" });
+    expect(validate(posLookahead, "c".repeat(2_000))).toEqual({
+      issues: [{ message: "Invalid pattern." }],
+    });
+    const zeroQuantLookahead = defineJsonSchema({ pattern: "(?=a{0})b", type: "string" });
+    expect(validate(zeroQuantLookahead, "b")).toEqual({ value: "b" });
+  });
+
+  it("accepts large linear patterned payloads without tripping the regex step budget", () => {
+    const base64Schema = defineJsonSchema({ pattern: "^[A-Za-z0-9+/=]*$", type: "string" });
+    const base64 = "QUJD".repeat(50_000);
+    expect(validate(base64Schema, base64)).toEqual({ value: base64 });
+
+    const listSchema = defineJsonSchema({
+      items: { pattern: "^[a-z]+$", type: "string" },
+      type: "array",
+    });
+    const items = Array.from({ length: 2_000 }, () => "a".repeat(100));
+    expect(validate(listSchema, items)).toEqual({ value: items });
   });
 
   it("enforces regex complexity budgets including inside negated schemas", () => {
@@ -911,8 +939,8 @@ describe("tool schema conversion", () => {
       issues: [{ message: "Schema validation exceeded maximum complexity budget." }],
     });
 
-    const stepBlowup = defineJsonSchema({ pattern: "(a+)+b", type: "string" });
-    expect(validate(stepBlowup, "a".repeat(200_000))).toEqual({
+    const stepBlowup = defineJsonSchema({ pattern: "(?:a|b){0,400}c", type: "string" });
+    expect(validate(stepBlowup, "a".repeat(20_000))).toEqual({
       issues: [{ message: "Schema validation exceeded maximum complexity budget." }],
     });
   });

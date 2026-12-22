@@ -1,7 +1,7 @@
 const MAX_PATTERN_LENGTH = 4_096;
 const MAX_NFA_STATES = 4_096;
 const MAX_REGEX_DEPTH = 64;
-const MAX_REGEX_STEPS = 500_000;
+const MAX_REGEX_STEPS = 5_000_000;
 
 const OP_SPLIT = 0;
 const OP_MATCH = 1;
@@ -60,7 +60,12 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
     let fn = predCache.get(key);
     if (fn === undefined) {
       const re = new RegExp(`^${atom}$`, ignoreCase ? "iu" : "u");
-      fn = (cp) => re.test(String.fromCodePoint(cp));
+      const mask = new Uint32Array(4);
+      for (let cp = 0; cp < 128; cp += 1) {
+        if (re.test(String.fromCharCode(cp))) mask[cp >> 5]! |= 1 << (cp & 31);
+      }
+      fn = (cp) =>
+        cp < 128 ? ((mask[cp >> 5]! >>> (cp & 31)) & 1) !== 0 : re.test(String.fromCodePoint(cp));
       predCache.set(key, fn);
     }
     return fn;
@@ -236,7 +241,7 @@ export function testBoundedRegex(
 ): boolean | undefined {
   if (compiled === null) return undefined;
   const [hasLook, rootProgram] = compiled;
-  const memo = hasLook ? new Map<number, boolean>() : undefined;
+  const lookTables = hasLook ? new Map<number, Uint8Array>() : undefined;
   const len = value.length;
 
   const matchesAnchor = (anchor: number, pos: number): boolean => {
@@ -250,14 +255,22 @@ export function testBoundedRegex(
     return (anchor & 1) === 0 ? diff : !diff;
   };
 
-  const execNfa = (
-    program: NfaProgram,
-    startPos: number,
-    endPos: number,
-    anchoredStart: boolean,
-    anchoredEnd: boolean,
-  ): boolean | undefined => {
-    const [start, , states] = program;
+  const evalLook = (mode: number, spec: LookSpec, pos: number): boolean | undefined => {
+    const [id, sub] = spec;
+    let table = lookTables!.get(id);
+    if (table === undefined) {
+      if (budget[0] + len + 1 > MAX_REGEX_STEPS) return undefined;
+      table = new Uint8Array((len + 8) >> 3);
+      const ok = mode >= 2 ? execForward(sub, table) : execBackward(sub, table);
+      if (ok === undefined) return undefined;
+      lookTables!.set(id, table);
+    }
+    const raw = ((table[pos >> 3]! >> (pos & 7)) & 1) !== 0;
+    return (mode & 1) === 1 ? !raw : raw;
+  };
+
+  const execForward = (program: NfaProgram, table?: Uint8Array): boolean | undefined => {
+    const [start, anchoredStart, states] = program;
     const seen = new Int32Array(states.length);
     const work: number[] = [];
     let cur: number[] = [];
@@ -279,16 +292,8 @@ export function testBoundedRegex(
         } else if (op === OP_ANCHOR) {
           if (matchesAnchor(arg, pos)) work.push(o1);
         } else if (op === OP_LOOK) {
-          const [id, sub] = aux as LookSpec;
-          const key = id * (len + 1) + pos;
-          let ok = memo?.get(key);
-          if (ok === undefined) {
-            const raw =
-              arg >= 2 ? execNfa(sub, 0, pos, sub[1], true) : execNfa(sub, pos, len, true, false);
-            if (raw === undefined) return false;
-            ok = (arg & 1) === 1 ? !raw : raw;
-            memo?.set(key, ok);
-          }
+          const ok = evalLook(arg, aux as LookSpec, pos);
+          if (ok === undefined) return false;
           if (ok) work.push(o1);
         } else if (op === OP_ACCEPT) {
           hasAccept = true;
@@ -300,11 +305,14 @@ export function testBoundedRegex(
     };
 
     gen += 1;
-    if (!addState(start, startPos, cur)) return undefined;
+    if (!addState(start, 0, cur)) return undefined;
 
-    for (let pos = startPos; ;) {
-      if (hasAccept && (!anchoredEnd || pos === endPos)) return true;
-      if (pos >= endPos || (cur.length === 0 && anchoredStart)) return false;
+    for (let pos = 0; ;) {
+      if (hasAccept) {
+        if (table === undefined) return true;
+        table[pos >> 3]! |= 1 << (pos & 7);
+      }
+      if (pos >= len || (cur.length === 0 && anchoredStart)) return table !== undefined;
       const cp = value.codePointAt(pos)!;
       const nextPos = pos + (cp > 0xffff ? 2 : 1);
       hasAccept = false;
@@ -322,5 +330,86 @@ export function testBoundedRegex(
     }
   };
 
-  return execNfa(rootProgram, 0, len, rootProgram[1], false);
+  const execBackward = (program: NfaProgram, table: Uint8Array): boolean | undefined => {
+    const [start, , states] = program;
+    const n = states.length;
+    const revIn: number[][] = Array.from({ length: n }, () => []);
+    let accept = n - 1;
+    for (let u = 0; u < n; u += 1) {
+      const [op, o1, arg] = states[u]!;
+      if (op === OP_ACCEPT) accept = u;
+      else {
+        if (o1 >= 0) revIn[o1]!.push(u);
+        if (op === OP_SPLIT && arg >= 0 && arg !== o1) revIn[arg]!.push(u);
+      }
+    }
+
+    const seen = new Int32Array(n);
+    const work: number[] = [];
+    let cur: number[] = [];
+    let next: number[] = [];
+    let gen = 0;
+    let hasAccept = false;
+
+    const revAddState = (entry: number, pos: number, target: number[]): boolean => {
+      work.length = 0;
+      work.push(entry);
+      while (work.length > 0) {
+        const v = work.pop()!;
+        if (seen[v] === gen) continue;
+        seen[v] = gen;
+        if ((budget[0] += 1) > MAX_REGEX_STEPS) return false;
+        if (v === start) hasAccept = true;
+        const preds = revIn[v]!;
+        for (let i = 0; i < preds.length; i += 1) {
+          const u = preds[i]!;
+          if ((budget[0] += 1) > MAX_REGEX_STEPS) return false;
+          const [op, , arg, aux] = states[u]!;
+          if (op === OP_SPLIT) {
+            work.push(u);
+          } else if (op === OP_ANCHOR) {
+            if (matchesAnchor(arg, pos)) work.push(u);
+          } else if (op === OP_LOOK) {
+            const ok = evalLook(arg, aux as LookSpec, pos);
+            if (ok === undefined) return false;
+            if (ok) work.push(u);
+          } else {
+            target.push(u);
+          }
+        }
+      }
+      return true;
+    };
+
+    gen += 1;
+    if (!revAddState(accept, len, cur)) return undefined;
+
+    for (let pos = len; ;) {
+      if (hasAccept) table[pos >> 3]! |= 1 << (pos & 7);
+      if (pos <= 0) return true;
+      let prevPos = pos - 1;
+      let cp = value.charCodeAt(prevPos);
+      if (cp >= 0xdc00 && cp <= 0xdfff && prevPos > 0) {
+        const hi = value.charCodeAt(prevPos - 1);
+        if (hi >= 0xd800 && hi <= 0xdbff) {
+          prevPos -= 1;
+          cp = ((hi - 0xd800) << 10) + (cp - 0xdc00) + 0x10000;
+        }
+      }
+      hasAccept = false;
+      next.length = 0;
+      gen += 1;
+      for (let i = 0; i < cur.length; i += 1) {
+        const u = cur[i]!;
+        if ((states[u]![3] as CharPred)(cp) && !revAddState(u, prevPos, next)) return undefined;
+      }
+      if (!revAddState(accept, prevPos, next)) return undefined;
+      const swap = cur;
+      cur = next;
+      next = swap;
+      pos = prevPos;
+    }
+  };
+
+  return execForward(rootProgram);
 }
