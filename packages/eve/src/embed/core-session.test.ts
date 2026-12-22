@@ -1,6 +1,6 @@
 import { APICallError } from "ai";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { Conversation } from "#client/conversation.js";
 import type { AuthorizationPort } from "#context/core-host.js";

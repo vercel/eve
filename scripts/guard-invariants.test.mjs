@@ -492,10 +492,10 @@ test("rules 74–79 reject upward and cross-domain imports without changing test
 
 test("rule 80 contains Workflow SDK imports and directives, leaving only exact entry points", () => {
   const cases = [
-    ["execution/tool.ts", 'import("#compiled/@workflow/core/index.js");', true],
+    ["execution/tool.ts", 'import("@workflow/core");', true],
     ["execution/tool.ts", 'type World = import("@workflow/world").World;', true],
     ["execution/tool.ts", 'export * from "workflow/runtime";', true],
-    ["execution/tool.ts", 'import "#compiled/workflow-runtime.js";', true],
+    ["execution/tool.ts", 'import "@workflow/core/runtime";', true],
     ["execution/tool.ts", 'export async function work() { "use workflow"; }', true],
     ["execution/tool.ts", 'export async function step() { "use step"; }', true],
     ["execution/tool.ts", 'const snippet = `"use step";`;', false],
@@ -522,11 +522,7 @@ test("rule 80 contains Workflow SDK imports and directives, leaving only exact e
       true,
     ],
     ["internal/nitro/host/other.ts", 'import("#hosts/workflow/flow-route.js");', true],
-    [
-      "internal/workflow-build/workflow-core-shim.ts",
-      'import("#compiled/@workflow/errors/index.js");',
-      false,
-    ],
+    ["internal/workflow-build/workflow-core-shim.ts", 'import("@workflow/errors");', false],
     [
       "internal/workflow-build/workflow-core-shim.ts",
       'import("#hosts/workflow/runtime/workflow-runtime.js");',
@@ -673,7 +669,7 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
     ["context/example.ts", 'import type { T } from "#internal/session-history.js";', undefined],
     ["context/example.ts", 'import { x } from "#shared/json.js";', undefined],
     ["context/example.ts", 'import { x } from "#runtime/sessions/session-agent.js";', 86],
-    ["context/example.ts", 'import { z } from "#compiled/zod/index.js";', undefined],
+    ["context/example.ts", 'import { z } from "zod";', undefined],
     ["context/example.ts", 'import { generateText } from "ai";', undefined],
     // Rule 87: extended leaf domains (acp, source-change, setup, memory, framework)
     ["runtime/example.ts", 'import "#acp/server.js";', 87],
@@ -725,7 +721,7 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
     ["client/example.ts", 'import { x } from "#client/types.js";', undefined],
     ["client/example.ts", 'import { x } from "#protocol/events.js";', undefined],
     ["client/example.ts", 'import { x } from "#shared/json.js";', undefined],
-    ["client/example.ts", 'import { x } from "#compiled/zod/index.js";', undefined],
+    ["client/example.ts", 'import { x } from "zod";', undefined],
     ["client/example.ts", 'import { x } from "#backcompat/events.js";', undefined],
     ["client/example.ts", 'import { useState } from "react";', undefined],
   ];
@@ -818,20 +814,18 @@ test("rule 93 validates public exports, build excludes, and CI extension cache p
         "jobs:",
         "  a:",
         "    steps:",
-        "      - name: Restore compiled",
+        "      - name: Restore synced extensions",
         "        uses: actions/cache/restore@v4",
         "        with:",
         "          path: |",
-        "            packages/eve/.generated/compiled",
         "            packages/eve/src/extensions/code/extension",
-        "          key: eve-${{ hashFiles('packages/eve-code/extension/**') }}",
-        "      - name: Save compiled",
+        "          key: eve-extensions-${{ hashFiles('packages/eve-code/extension/**') }}",
+        "      - name: Save synced extensions",
         "        uses: actions/cache/save@v4",
         "        with:",
         "          path: |",
-        "            packages/eve/.generated/compiled",
         "            packages/eve/src/extensions/code/extension",
-        "          key: ${{ steps.compiled-cache.outputs.cache-primary-key }}",
+        "          key: ${{ steps.extensions-cache.outputs.cache-primary-key }}",
         "",
       ].join("\n"),
     );
@@ -845,28 +839,29 @@ test("rule 93 validates public exports, build excludes, and CI extension cache p
         "jobs:",
         "  a:",
         "    steps:",
-        "      - name: Restore compiled",
+        "      - name: Restore synced extensions",
         "        uses: actions/cache/restore@v4",
         "        with:",
         "          path: |",
-        "            packages/eve/.generated/compiled",
         "            packages/eve/src/extensions/code/extension",
-        "          key: eve-${{ hashFiles('packages/eve-code/extension/**') }}",
+        "          key: eve-extensions-${{ hashFiles('packages/eve-code/extension/**') }}",
         "  b:",
         "    steps:",
-        "      - name: Restore compiled B",
+        "      - name: Restore synced extensions B",
         "        uses: actions/cache/restore@v4",
         "        with:",
         "          path: |",
-        "            packages/eve/.generated/compiled",
-        "          key: eve-${{ hashFiles('pnpm-lock.yaml') }}",
+        "            packages/eve/src/extensions/other/extension",
+        "          key: eve-extensions-${{ hashFiles('pnpm-lock.yaml') }}",
         "",
       ].join("\n"),
     );
     const partialViolations = await checkRule93PackagingAndCiIntegrity(new Set(), dir);
     assert.equal(partialViolations.length, 2);
     assert.ok(
-      partialViolations.every((v) => v.rule === 93 && v.message.includes("Restore compiled B")),
+      partialViolations.every(
+        (v) => v.rule === 93 && v.message.includes("Restore synced extensions B"),
+      ),
     );
 
     // Break every invariant and verify all are caught under rule 93
@@ -887,7 +882,7 @@ test("rule 93 validates public exports, build excludes, and CI extension cache p
 
     const violations = await checkRule93PackagingAndCiIntegrity(new Set(), dir);
     assert.ok(violations.every((v) => v.rule === 93));
-    assert.equal(violations.length, 10);
+    assert.equal(violations.length, 11);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

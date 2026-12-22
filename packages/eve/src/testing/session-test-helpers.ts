@@ -5,7 +5,7 @@ import {
   hydrateStepReturnValue,
   prepareReplayPayload,
   stateSourceId,
-} from "#compiled/@workflow/core/serialization.js";
+} from "@workflow/core/serialization";
 import { applySessionStateDelta, type SessionStateValues } from "#execution/session/state-delta.js";
 import type { TurnStepInput, TurnStepResult } from "#execution/session/turn-step-types.js";
 import { getWorld } from "#hosts/workflow/runtime/runtime.js";

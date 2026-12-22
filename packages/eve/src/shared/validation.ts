@@ -1,4 +1,4 @@
-import type { ZodError } from "#compiled/zod/index.js";
+import type { ZodError } from "zod";
 
 function formatIssuePath(segments: readonly PropertyKey[]): string {
   let out = "";

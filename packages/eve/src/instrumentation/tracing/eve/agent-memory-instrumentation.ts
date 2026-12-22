@@ -1,4 +1,4 @@
-import { ROOT_CONTEXT, context, trace } from "#compiled/@opentelemetry/api/index.js";
+import { ROOT_CONTEXT, context, trace } from "@opentelemetry/api";
 import type {
   InstrumentationMemoryExecutionOperation,
   MemoryInstrumentationResult,
@@ -8,8 +8,8 @@ import type { AgentTraceStateStore } from "#instrumentation/tracing/eve/agent-tr
 import { withChannelAudience } from "#instrumentation/tracing/eve/channel-audience-context.js";
 import { eveTurnIdentity } from "#instrumentation/tracing/eve/operation-input.js";
 import { createEveCapturePolicy } from "#instrumentation/tracing/eve/policy.js";
-import { type AgentRun } from "#compiled/@vercel/agent-runs/index.js";
-import { activeTraceOperation } from "#compiled/@vercel/agent-runs/otel.js";
+import { type AgentRun } from "@vercel/agent-runs";
+import { activeTraceOperation } from "@vercel/agent-runs/otel";
 
 export function recordMemoryToolStore(storeId: string, slot: string): void {
   activeTraceOperation()?.memory?.store({ storeId, slot });

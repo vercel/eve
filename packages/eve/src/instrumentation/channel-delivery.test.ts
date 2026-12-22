@@ -1,5 +1,5 @@
 import { commitOf } from "#harness/session-machine/commit.js";
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
+import { AgentSpanIdGenerator } from "@vercel/agent-runs";
 import { describe, expect, it } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ChannelInstrumentationKey } from "#context/keys.js";

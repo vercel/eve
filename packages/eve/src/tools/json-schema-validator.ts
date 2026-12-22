@@ -1,4 +1,4 @@
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
@@ -15,6 +15,7 @@ import {
 const JSON_TYPES = new Set(["array", "boolean", "integer", "null", "number", "object", "string"]);
 const MAX_DEPTH = 64;
 const MAX_ISSUES = 32;
+const DEPTH_ERROR = `Value exceeds maximum validation depth (${MAX_DEPTH}).`;
 
 function codePointLength(value: string): number {
   let count = 0;
@@ -58,12 +59,18 @@ const stringify = JSON.stringify;
 const isNum = (v: unknown): v is number => typeof v === "number";
 const isStr = (v: unknown): v is string => typeof v === "string";
 
+export class JsonSchemaValidationLimitError extends Error {}
+
 export function createJsonSchemaValidator(
   schema: JsonObject,
   check?: (value: unknown) => string | undefined,
-  options?: { readonly failClosed?: boolean },
+  options?: {
+    readonly applyDefaults?: boolean;
+    readonly failClosed?: boolean;
+    readonly throwOnLimit?: boolean;
+  },
 ): (value: unknown) => StandardSchemaV1.Result<unknown> {
-  const failClosed = options?.failClosed === true;
+  const { applyDefaults: fill = true, failClosed = false, throwOnLimit = false } = options ?? {};
   let schemaChecked = false;
   let schemaError: string | null = null;
   let warned = false;
@@ -89,16 +96,17 @@ export function createJsonSchemaValidator(
 
     let issues: StandardSchemaV1.Issue[];
     try {
-      issues = validateRoot(schema, value);
+      issues = validateRoot(schema, value, throwOnLimit);
     } catch (error) {
+      if (throwOnLimit && error instanceof JsonSchemaValidationLimitError) throw error;
       const message = toErrorMessage(error);
       return failClosed ? { issues: [{ message }] } : passThrough(value, message);
     }
     if (issues.length > 0) return { issues };
 
-    const filled = applyDefaults(schema, schema, value);
-    const message = check?.(filled);
-    return message === undefined ? { value: filled } : { issues: [{ message }] };
+    const output = fill ? applyDefaults(schema, schema, value) : value;
+    const message = check?.(output);
+    return message === undefined ? { value: output } : { issues: [{ message }] };
   };
 }
 
@@ -192,15 +200,15 @@ function isRegExpSource(value: unknown): boolean {
 function jsonEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (typeof a !== typeof b || a === null || b === null) return false;
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false;
+  if (isArr(a)) {
+    if (!isArr(b) || a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) if (!jsonEqual(a[i], b[i])) return false;
     return true;
   }
   if (isObject(a) && isObject(b)) {
     const keys = Object.keys(a);
     if (keys.length !== Object.keys(b).length) return false;
-    for (const k of keys) if (!Object.hasOwn(b, k) || !jsonEqual(a[k], b[k])) return false;
+    for (const k of keys) if (!hasOwn(b, k) || !jsonEqual(a[k], b[k])) return false;
     return true;
   }
   return false;
@@ -216,7 +224,11 @@ function matchesType(type: unknown, value: unknown): boolean {
   return typeof value === type;
 }
 
-function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Issue[] {
+function validateRoot(
+  root: JsonObject,
+  rootValue: unknown,
+  throwOnLimit = false,
+): StandardSchemaV1.Issue[] {
   const push = (out: StandardSchemaV1.Issue[], path: readonly string[], message: string): void => {
     if (out.length >= MAX_ISSUES) return;
     out.push(path.length === 0 ? { message } : { message, path: [...path] });
@@ -304,6 +316,16 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
   let branchVisits = 0;
   let budgetExceeded = false;
 
+  const hitLimit = (
+    path: readonly string[],
+    out: StandardSchemaV1.Issue[],
+    message: string,
+  ): void => {
+    if (throwOnLimit) throw new JsonSchemaValidationLimitError(message);
+    truncatedPath ??= path;
+    push(out, path, message);
+  };
+
   const visit = (
     rawSchema: unknown,
     value: unknown,
@@ -319,21 +341,15 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
     if (fromBranch) branchVisits += 1;
     if (branchVisits > MAX_BRANCH_VISITS || visits > MAX_TOTAL_VISITS) {
       budgetExceeded = true;
-      truncatedPath ??= path;
-      push(out, path, `Schema validation exceeded maximum complexity budget.`);
+      hitLimit(path, out, "Schema validation exceeded maximum complexity budget.");
       return;
     }
-    if (typeof value === "number" && !Number.isFinite(value)) {
+    if (isNum(value) && !Number.isFinite(value)) {
       push(out, path, "Expected a finite number.");
       return;
     }
     if (depth > MAX_DEPTH) {
-      truncatedPath ??= path;
-      push(out, path, `Value exceeds maximum validation depth (${String(MAX_DEPTH)}).`);
-      return;
-    }
-    if (isNum(value) && !Number.isFinite(value)) {
-      push(out, path, "Expected finite number.");
+      hitLimit(path, out, DEPTH_ERROR);
       return;
     }
     const seen = new Set<object>();
@@ -628,7 +644,7 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
   const issues: StandardSchemaV1.Issue[] = [];
   visit(root, rootValue, [], issues, 0);
   if (truncatedPath !== undefined && issues.length === 0) {
-    push(issues, truncatedPath, `Value exceeds maximum validation depth (${String(MAX_DEPTH)}).`);
+    push(issues, truncatedPath, DEPTH_ERROR);
   }
   return issues;
 }

@@ -1,7 +1,7 @@
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
@@ -25,11 +25,12 @@ import { captureTurnEvents } from "#testing/events.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
+import { eveGlobalRegistry } from "#shared/eve-global.js";
 
-const REGISTRY_KEY = Symbol.for("eve.harness-instrumentation-providers");
+const REGISTRY_KEY = "eve.harness-instrumentation-providers";
 const RUNTIME_KEY = Symbol.for("eve.instrumentation-runtime");
 afterEach(() => {
-  delete (globalThis as Record<symbol, unknown>)[REGISTRY_KEY];
+  eveGlobalRegistry().delete(REGISTRY_KEY);
   delete (globalThis as Record<symbol, unknown>)[RUNTIME_KEY];
 });
 

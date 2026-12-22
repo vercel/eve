@@ -9,8 +9,8 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
-import { forgetSessionLive, readDefinitionsState } from "#definitions/cached-slot.js";
-import { evaluateStepValues, type HarnessStack } from "#definitions/harness/stack.js";
+import { dynamicEntriesOf } from "#definitions/cached-slot.js";
+import { resolveStep, type HarnessStack } from "#definitions/harness/stack.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import * as compaction from "#execution/compaction/strategies/default-engine.js";
@@ -36,7 +36,7 @@ import type {
   HarnessCompactionStrategy,
 } from "#shared/harness-definition.js";
 import { filterEventsByType } from "#testing/events.js";
-import { catalogFloorLayer } from "#compiler/stack/catalog.js";
+import { catalogFloorLayerFor } from "#compiler/stack/catalog.js";
 import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import { createBareStepRunner, type BareStepRunnerConfig } from "#testing/bare-core-session.js";
@@ -873,7 +873,7 @@ describe("announcements after a compaction during a turn", () => {
   ]);
   const catalogLayers = [
     ...stackOf([{ harness: createRuntimeDirectoryHarness(), label: "eve.directory" }]).layers,
-    catalogFloorLayer,
+    catalogFloorLayerFor(),
   ];
   const catalog = expect.stringContaining("eve__search");
 
@@ -1048,7 +1048,7 @@ describe("between-turn compaction with dynamic models", () => {
     expect(result.session.history).toContainEqual(
       checkpointOf("Alice asked for the quarterly report.")[0],
     );
-    expect(readDefinitionsState(ctx).slots["model:agent"]).toMatchObject({
+    expect(dynamicEntriesOf(ctx, "model").find((e) => e.id === "model:agent")?.slot).toMatchObject({
       value: { reference: { contextWindowTokens: 20_000, id: "openai/dynamic-model" } },
     });
   });
@@ -1072,14 +1072,14 @@ describe("between-turn compaction with dynamic models", () => {
       }),
     });
     await contextStorage.run(ctx, () =>
-      evaluateStepValues(
+      resolveStep(
         { config: { harness }, ctx, finalReplyOnly: false, session: { rootSessionId: sessionId } },
-        { conversation: COMPACT_HISTORY },
+        { evaluate: { conversation: COMPACT_HISTORY } },
       ),
     );
-    expect(readDefinitionsState(ctx).slots["model:agent"]?.live).toBe(true);
-
-    forgetSessionLive(sessionId);
+    expect(dynamicEntriesOf(ctx, "model").find((e) => e.id === "model:agent")?.slot?.live).toBe(
+      true,
+    );
     const resolveModel = vi.fn(async () => {
       throw new Error("resolveModel should not be called for a live dynamic model");
     });

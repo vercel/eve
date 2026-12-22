@@ -1,4 +1,4 @@
-import type { World } from "#compiled/@workflow/world/index.js";
+import type { World } from "@workflow/world";
 
 export function assertStartClaims(world: World): void {
   if (world.capabilities?.atomicStartHook?.active === true) return;

@@ -51,7 +51,7 @@ export function playScript(
 
 /** A scripted `eve__tool` call: a catalog tool by name, with its input. */
 export function callTool(id: string, name: string, input?: object): ScriptedCall {
-  return { id, input: () => (input === undefined ? { name } : { input, name }), name: CALL_TOOL };
+  return { id, input: () => ({ input: input ?? {}, name }), name: CALL_TOOL };
 }
 
 /** A scripted `eve__skill` call that loads the named skill. */

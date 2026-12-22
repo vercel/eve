@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreSession, type CoreSessionHandle } from "#embed/core-session.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";

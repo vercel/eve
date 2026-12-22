@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { EveAttachmentError } from "#attachments/errors.js";
 import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
-import { type Attachment, Message } from "#compiled/chat/index.js";
+import { type Attachment, Message } from "chat";
 import {
   addPhotonAttachmentDownloads,
   addPhotonAttachmentRehydration,

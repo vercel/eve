@@ -25,7 +25,7 @@ import type {
   SpanProcessor,
   SpanProcessorOrName,
 } from "#instrumentation/tracing/eve/otel-configuration.js";
-import { otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
+import { otelTelemetry } from "@vercel/agent-runs";
 import type { RegisteredOtelPipeline } from "#instrumentation/tracing/eve/otel-registration.js";
 import { registerOtel } from "#instrumentation/tracing/eve/otel-registration.js";
 import { eveOutputMapping } from "#instrumentation/tracing/eve/profile.js";

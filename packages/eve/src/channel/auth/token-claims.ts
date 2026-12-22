@@ -1,4 +1,4 @@
-import type { JWTPayload } from "#compiled/jose/index.js";
+import type { JWTPayload } from "jose";
 
 import type {
   AuthenticatedCallerPrincipal,

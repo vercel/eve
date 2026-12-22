@@ -4,12 +4,10 @@ import {
   postSlackMessage,
   resolveSlackBotToken as resolveSlackBotTokenPrimitive,
   uploadSlackFiles,
-  type SlackApiOptions,
-  type SlackApiResponse as SlackPrimitiveApiResponse,
   type SlackFileUpload,
   type SlackMessageOptions,
-} from "#compiled/@chat-adapter/slack/api.js";
-import { isCardElement } from "#compiled/chat/index.js";
+} from "@chat-adapter/slack/api";
+import { isCardElement } from "chat";
 import type { CardElement, FileUpload } from "#channels/slack/cards.js";
 
 import { createLogger, logError } from "#context/logging.js";
@@ -25,6 +23,8 @@ import {
   callSlackApiTrackingResponse,
   SLACK_UPLOAD_TIMEOUT_MS,
   slackApiOptions,
+  type SlackApiRequestOptions,
+  type SlackApiResponse,
   type SlackTransportOptions,
 } from "#channels/slack/transport.js";
 import type { SlackSessionTarget } from "#channels/slack/types.js";
@@ -96,12 +96,7 @@ export async function resolveSlackBotToken(
   return resolveSlackBotTokenPrimitive(source);
 }
 
-/**
- * Slack Web API JSON response envelope. `ok` signals success, `error`
- * carries Slack's error code on failure, and method-specific fields pass
- * through verbatim. Callers inspect `ok` themselves.
- */
-export type SlackApiResponse = SlackPrimitiveApiResponse;
+export type { SlackApiResponse };
 
 /**
  * Low-level POST to a Slack Web API method, signed with the bot token
@@ -356,6 +351,8 @@ export interface SlackHandle {
   readonly threadTs: string;
   /** Whether the session serves a Slack code channel. */
   readonly codeChannel: boolean;
+  /** Slack workspace id where the app is installed, when known. */
+  readonly installationTeamId?: string;
   /** Slack team id, when the inbound event carried one. */
   readonly teamId: string | undefined;
 
@@ -389,6 +386,8 @@ export interface SlackHandle {
  * workspace identity and the raw Web API escape hatch.
  */
 export interface SlackWorkspaceHandle {
+  /** Slack workspace id where the app is installed, when known. */
+  readonly installationTeamId?: string;
   /** Slack team id carried by the Events API envelope, when present. */
   readonly teamId: string | undefined;
 
@@ -406,6 +405,7 @@ export function buildSlackWorkspaceHandle(input: {
   readonly teamId: string | undefined;
 }): SlackWorkspaceHandle {
   return {
+    installationTeamId: input.installationTeamId,
     teamId: input.teamId,
     request: createSlackRequester(input.api, input.botToken, { teamId: input.installationTeamId }),
   };
@@ -931,6 +931,7 @@ export function buildSlackBinding(input: {
       return currentThreadTs;
     },
     codeChannel,
+    installationTeamId: input.installationTeamId,
     teamId: input.teamId,
     request,
     uploadFiles,
@@ -951,7 +952,7 @@ function buildPostMessageOptions(
   message: SlackPostInput,
   channelId: string,
   threadTs: string,
-  apiOptions: SlackApiOptions,
+  apiOptions: SlackApiRequestOptions,
   unfurls?: {
     readonly unfurlLinks: boolean | undefined;
     readonly unfurlMedia: boolean | undefined;

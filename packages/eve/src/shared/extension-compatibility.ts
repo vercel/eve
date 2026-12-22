@@ -1,8 +1,8 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import semver from "#compiled/semver/index.js";
-import { z } from "#compiled/zod/index.js";
+import semver from "semver";
+import { z } from "zod";
 import { formatValidationError } from "#shared/validation.js";
 
 export const EXTENSION_COMPATIBILITY_MANIFEST_KIND = "eve-extension";

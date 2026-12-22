@@ -68,6 +68,7 @@ export interface SessionRow extends Ended {
 
 export interface DeliveryRow extends Introduced, Ended {
   readonly deliveryId: string;
+  readonly metadata?: JsonObject;
   readonly principal?: Principal;
   readonly source?: DeliverySource;
   readonly reply?: true;

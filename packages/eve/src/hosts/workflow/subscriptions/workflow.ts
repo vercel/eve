@@ -1,4 +1,4 @@
-import { createHook, sleep, type HookOptions } from "#compiled/@workflow/core/index.js";
+import { createHook, sleep, type HookOptions } from "@workflow/core";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonObject } from "#shared/json.js";

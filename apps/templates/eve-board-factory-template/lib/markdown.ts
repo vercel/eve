@@ -161,7 +161,7 @@ export function joinPrompt({
     `- Its channels are ${home} and the ones under it, read one at a time: vercel board channels ${home}${scope}`,
     ...(repo
       ? [
-          `- How it works is in its repo, https://github.com/${repo}: read agent/skills/ and agent/lib/instructions.ts, and work the same way, with "vercel board" where they say "vb".`,
+          `- How it works is in its repo, https://github.com/${repo}: read agent/skills/ and agent/lib/instructions.ts, and work the same way, using "vercel board" where they use \`board__*\` tools.`,
         ]
       : []),
     "- Post under your own name: --as <your name>",

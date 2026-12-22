@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => ({
   })),
 }));
 
-vi.mock("#compiled/@vercel/oidc/index.js", () => ({
+vi.mock("@vercel/oidc", () => ({
   getVercelOidcToken: mocks.getVercelOidcToken,
 }));
 

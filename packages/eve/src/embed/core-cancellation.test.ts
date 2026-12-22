@@ -1,9 +1,10 @@
 import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { codeModeHarness } from "#execution/code-mode/harness.js";
-import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import {
   coreTestSession,
   gate,
@@ -15,7 +16,7 @@ import {
 import { never } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
-installWorkflowSandboxRuntime();
+installWorkflowSandboxModule(workflowSandboxModule);
 
 const CODE_WORD = "ORCHID-42";
 const CODE_WORD_QUESTION = "What is Alice's project code word?";

@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
-import { EMPTY_STACK, evaluateStepValues } from "#definitions/harness/stack.js";
-import { forgetSessionLive } from "#definitions/cached-slot.js";
+import { EMPTY_STACK, resolveStep } from "#definitions/harness/stack.js";
 import { toolsLayer } from "#compiler/stack/tools.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { resolveCoreHost } from "#context/core-host.js";
@@ -178,8 +177,8 @@ describe("runNextStage default policies", () => {
   it.each([
     [
       "length",
-      3,
-      "reached the output length limit",
+      2,
+      "reached the single-step output length limit",
       { finishReason: "length", text: "", toolCalls: [] as const },
       undefined,
     ],
@@ -693,21 +692,19 @@ describe("runNextStage actions", () => {
       { postLayers: [dynamicLayer] },
     );
     await contextStorage.run(customSetup.runtime.ctx, () =>
-      evaluateStepValues(
+      resolveStep(
         {
           config: customSetup.runtime.config,
           ctx: customSetup.runtime.ctx,
           finalReplyOnly: false,
           session: customSetup.store.session(),
         },
-        { conversation: [] },
+        { evaluate: { conversation: [] } },
       ),
     );
     expect(dynamicRuns).toBe(1);
     expect(toolsStageRuns).toBe(1);
     expect(instructionsStageRuns).toBe(1);
-
-    forgetSessionLive("s-next");
     for (const reason of ["input", "call", "tasks"] as const) {
       await contextStorage.run(customSetup.runtime.ctx, () =>
         runNextStage(customSetup.runtime, customSetup.store, {
@@ -769,7 +766,6 @@ describe("runNextStage actions", () => {
 
     expect((await lengthStep()).outcome.kind).toBe("continue");
     expect((await lengthStep()).outcome.kind).toBe("continue");
-    expect((await lengthStep()).outcome.kind).toBe("continue");
     expect((await lengthStep()).outcome.kind).toBe("settled");
   });
 
@@ -797,7 +793,7 @@ describe("runNextStage actions", () => {
     setup.store.setSession({ ...setup.store.session(), outputSchema: schema });
 
     await contextStorage.run(setup.runtime.ctx, () =>
-      evaluateStepValues(
+      resolveStep(
         {
           config: setup.runtime.config,
           ctx: setup.runtime.ctx,
@@ -805,7 +801,7 @@ describe("runNextStage actions", () => {
           hostPorts: setup.runtime.hostPorts,
           session: setup.store.session(),
         },
-        { conversation: [] },
+        { evaluate: { conversation: [] } },
       ),
     );
     expect(seenToolsInDraft).toContain(REPLY_TOOL_NAME);
@@ -832,7 +828,7 @@ describe("runNextStage actions", () => {
       },
     });
     const outcomes: string[] = [];
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 3; i += 1) {
       const result = await contextStorage.run(setup.runtime.ctx, () =>
         runNextStage(setup.runtime, setup.store, {
           defaultAction: () => ({ settle: { text: "truncated prose" } }),
@@ -853,7 +849,7 @@ describe("runNextStage actions", () => {
       outcomes.push(result.outcome.kind);
     }
 
-    expect(outcomes).toEqual(["continue", "continue", "continue", "settled"]);
+    expect(outcomes).toEqual(["continue", "continue", "settled"]);
     expect(setup.emitted.find((event) => event.type === "turn.settled")?.data).toMatchObject({
       error: { code: "OUTPUT_SCHEMA_NOT_FULFILLED" },
       outcome: "failed",

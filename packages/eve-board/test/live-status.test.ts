@@ -18,13 +18,16 @@ const TURN_OWNER = { kind: "turn", turnId: "t-1" };
 
 type Handler = (event: unknown, ctx: unknown) => Promise<void> | void;
 
-const contextStorage = (globalThis as Record<symbol, unknown>)[
-  Symbol.for("eve.context-storage")
-] as { run<T>(store: { context: unknown }, fn: () => T): T };
+const eveGlobals = (globalThis as { __eve_globals__?: Map<string, unknown> }).__eve_globals__;
 
-const viewRegistry = (globalThis as Record<symbol, unknown>)[
-  Symbol.for("eve.session-view-registry.v1")
-] as WeakMap<object, { tables: unknown }>;
+const contextStorage = eveGlobals?.get("eve.context-storage") as {
+  run<T>(store: { context: unknown }, fn: () => T): T;
+};
+
+const viewRegistry = eveGlobals?.get("eve.session-view-registry.v1") as WeakMap<
+  object,
+  { tables: unknown }
+>;
 
 const tablesOf = (view: object) => viewRegistry.get(view)!.tables;
 

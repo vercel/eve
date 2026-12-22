@@ -1,6 +1,6 @@
 {
   "name": "eve",
-  "version": "1.21.0",
+  "version": "1.23.0",
   "private": false,
   "description": "Filesystem-first framework for durable backend AI agents. Run `eve init <name> --non-interactive` first to create a new project (scaffolds config, AGENTS.md, and bundled docs).",
   "keywords": [
@@ -83,10 +83,6 @@
     "#framework/adapters/next/with-eve-loader.js": {
       "eve-source": "./src/framework/adapters/next/with-eve-loader.ts",
       "default": "./dist/src/framework/adapters/next/with-eve-loader.dist.js"
-    },
-    "#compiled/*": {
-      "eve-source": "./.generated/compiled/*",
-      "default": "./dist/src/compiled/*"
     },
     "#*.js": {
       "eve-source": "./src/*.ts",
@@ -196,6 +192,12 @@
       "default": "./dist/src/public/memory/file/vercel.js"
     },
     "./tools/sleep": {
+      "browser": {
+        "eve-source": "./src/public/tools/sleep-browser.ts",
+        "types": "./dist/src/public/tools/sleep.d.ts",
+        "import": "./dist/src/public/tools/sleep-browser.js",
+        "default": "./dist/src/public/tools/sleep-browser.js"
+      },
       "types": "./dist/src/public/tools/sleep.d.ts",
       "import": "./dist/src/public/tools/sleep.js",
       "default": "./dist/src/public/tools/sleep.js"
@@ -216,6 +218,12 @@
       "default": "./dist/src/public/tools/agent.js"
     },
     "./tools/ask_question": {
+      "browser": {
+        "eve-source": "./src/public/tools/ask-question-browser.ts",
+        "types": "./dist/src/public/tools/ask-question.d.ts",
+        "import": "./dist/src/public/tools/ask-question-browser.js",
+        "default": "./dist/src/public/tools/ask-question-browser.js"
+      },
       "types": "./dist/src/public/tools/ask-question.d.ts",
       "import": "./dist/src/public/tools/ask-question.js",
       "default": "./dist/src/public/tools/ask-question.js"
@@ -391,9 +399,50 @@
       "import": "./dist/src/public/internal/workflow-step-execution.js",
       "default": "./dist/src/public/internal/workflow-step-execution.js"
     },
-    "./internal/compiled/*": {
-      "eve-source": "./.generated/compiled/*",
-      "default": "./dist/src/compiled/*"
+    "./internal/compiled/zod/index.js": {
+      "eve-source": "./src/backcompat/bundle-v1/zod/index.ts",
+      "import": "./dist/src/backcompat/bundle-v1/zod/index.js",
+      "default": "./dist/src/backcompat/bundle-v1/zod/index.js"
+    },
+    "./internal/compiled/zod/v3.js": {
+      "eve-source": "./src/backcompat/bundle-v1/zod/v3.ts",
+      "import": "./dist/src/backcompat/bundle-v1/zod/v3.js",
+      "default": "./dist/src/backcompat/bundle-v1/zod/v3.js"
+    },
+    "./internal/compiled/zod/v4/core.js": {
+      "eve-source": "./src/backcompat/bundle-v1/zod/v4/core.ts",
+      "import": "./dist/src/backcompat/bundle-v1/zod/v4/core.js",
+      "default": "./dist/src/backcompat/bundle-v1/zod/v4/core.js"
+    },
+    "./internal/compiled/zod/v4/locales/en.js": {
+      "eve-source": "./src/backcompat/bundle-v1/zod/v4/locales/en.ts",
+      "import": "./dist/src/backcompat/bundle-v1/zod/v4/locales/en.js",
+      "default": "./dist/src/backcompat/bundle-v1/zod/v4/locales/en.js"
+    },
+    "./internal/compiled/@opentelemetry/api/index.js": {
+      "eve-source": "./src/backcompat/bundle-v1/opentelemetry-api.ts",
+      "import": "./dist/src/backcompat/bundle-v1/opentelemetry-api.js",
+      "default": "./dist/src/backcompat/bundle-v1/opentelemetry-api.js"
+    },
+    "./internal/compiled/@opentelemetry/otlp-transformer/index.js": {
+      "eve-source": "./src/backcompat/bundle-v1/opentelemetry-otlp-transformer.ts",
+      "import": "./dist/src/backcompat/bundle-v1/opentelemetry-otlp-transformer.js",
+      "default": "./dist/src/backcompat/bundle-v1/opentelemetry-otlp-transformer.js"
+    },
+    "./internal/compiled/@vercel/otel/index.js": {
+      "eve-source": "./src/backcompat/bundle-v1/vercel-otel.ts",
+      "import": "./dist/src/backcompat/bundle-v1/vercel-otel.js",
+      "default": "./dist/src/backcompat/bundle-v1/vercel-otel.js"
+    },
+    "./internal/compiled/@vercel/connect/index.js": {
+      "eve-source": "./src/backcompat/bundle-v1/vercel-connect.ts",
+      "import": "./dist/src/backcompat/bundle-v1/vercel-connect.js",
+      "default": "./dist/src/backcompat/bundle-v1/vercel-connect.js"
+    },
+    "./internal/compiled/@standard-schema/spec/index.js": {
+      "eve-source": "./src/backcompat/bundle-v1/standard-schema-spec.ts",
+      "import": "./dist/src/backcompat/bundle-v1/standard-schema-spec.js",
+      "default": "./dist/src/backcompat/bundle-v1/standard-schema-spec.js"
     },
     "./internal/programmatic-source-loader": {
       "types": "./dist/src/public/internal/programmatic-source-loader.d.ts",
@@ -765,12 +814,12 @@
   "scripts": {
     "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
     "build": "node ./scripts/build.mjs",
-    "build:compiled": "node ./scripts/vendor-compiled.mjs",
+    "sync:extensions": "node ./scripts/sync-extensions.mjs",
     "build:js": "node ./scripts/build-js.mjs",
     "build:runtime": "node ./scripts/build-runtime.mjs",
     "build:types": "tsc -p tsconfig.build.json",
     "check:bin-runtime-dependencies": "node ./scripts/check-bin-runtime-dependencies.mjs",
-    "dev": "pnpm run build:compiled && node ./scripts/copy-runtime-assets.mjs && tsc -p tsconfig.dev.json --watch --preserveWatchOutput",
+    "dev": "pnpm run sync:extensions && node ./scripts/copy-runtime-assets.mjs && tsc -p tsconfig.dev.json --watch --preserveWatchOutput",
     "pack:tarball": "pnpm pack --config.ignore-scripts=true --out eve.tgz",
     "prepack": "pnpm --workspace-root build:eve && node ../../scripts/stage-package.mjs . && node ./scripts/prune-declarations.mjs .package",
     "test:webchat": "vitest run --config vitest.browser.config.ts",
@@ -792,6 +841,8 @@
     "test:public-types": "vitest run --config vitest.public-types.config.ts",
     "test:scenario": "vitest run --config vitest.scenario.config.ts",
     "test:unit": "vitest run --config vitest.unit.config.ts",
+    "test:vendor-smoke": "node ./scripts/smoke-vendor.mjs",
+    "test:integration:vendor": "node -e \"const { spawnSync } = require('node:child_process'); const { dirname, join } = require('node:path'); const args = process.argv.slice(1); if (args[0] === '--') args.shift(); const r = spawnSync(process.execPath, [join(dirname(require.resolve('vitest/package.json')), 'vitest.mjs'), 'run', '--config', 'vitest.integration.config.ts', ...args], { stdio: 'inherit', env: { ...process.env, EVE_TEST_VENDOR_DIST: '1' } }); process.exit(r.status ?? 1);\" --",
     "test:unit:1": "vitest run --config vitest.unit.config.ts --shard=1/2",
     "test:unit:2": "vitest run --config vitest.unit.config.ts --shard=2/2",
     "test:watch": "vitest --config vitest.unit.config.ts",
@@ -801,8 +852,10 @@
     "test:tui": "node test/tui-client/run-all.mjs"
   },
   "dependencies": {
+    "@opentelemetry/api": "^1.3.0",
     "nitro": "3.0.261103-rc",
-    "rolldown": "1.5.1"
+    "rolldown": "1.5.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@agentclientprotocol/sdk": "2.6.0",
@@ -813,7 +866,6 @@
     "@ai-sdk/otel": "catalog:",
     "@ai-sdk/provider": "catalog:",
     "@ai-sdk/provider-utils": "catalog:",
-    "@cfworker/json-schema": "4.1.6",
     "@chat-adapter/slack": "4.47.0",
     "@chat-adapter/state-memory": "4.47.0",
     "@chat-adapter/twilio": "4.47.0",
@@ -830,16 +882,15 @@
     "@opentelemetry/otlp-transformer": "0.223.1",
     "@opentelemetry/sdk-trace-base": "catalog:",
     "@photon-ai/chat-adapter-imessage": "3.2.0",
-    "@shadcn/registry": "0.2.1",
     "@slack/web-api": "8.3.0",
-    "@standard-schema/spec": "1.1.0",
     "@sveltejs/kit": "^3.4.1",
     "@types/json-schema": "7.0.15",
     "@types/pg": "8.23.1",
     "@types/react": "catalog:",
     "@types/react-test-renderer": "19.3.1",
+    "@types/semver": "7.8.0",
     "@vercel/agent-runs": "workspace:*",
-    "@vercel/blob": "3.0.0",
+    "@vercel/blob": "3.0.1",
     "@vercel/connect": "catalog:",
     "@vercel/detect-agent": "1.2.7",
     "@vercel/oidc": "6.0.5",
@@ -847,14 +898,13 @@
     "@vercel/queue": "0.11.1",
     "@vercel/sandbox": "catalog:",
     "@vercel/schedules": "0.1.0",
-    "@vercel/sdk": "1.28.63",
-    "@workflow/core": "5.13.1",
-    "@workflow/errors": "5.3.2",
+    "@workflow/core": "5.13.2",
+    "@workflow/errors": "5.3.3",
     "@workflow/serde": "5.0.1",
-    "@workflow/world": "5.5.2",
-    "@workflow/world-local": "5.7.2",
+    "@workflow/world": "5.5.3",
+    "@workflow/world-local": "5.7.3",
     "@workflow/world-postgres": "catalog:",
-    "@workflow/world-vercel": "5.13.1",
+    "@workflow/world-vercel": "5.13.2",
     "ai": "catalog:",
     "chat": "4.47.0",
     "chokidar": "6.0.0",
@@ -862,9 +912,6 @@
     "croner": "11.0.0",
     "dd-trace": "6.24.0",
     "emulate": "0.13.1",
-    "env-runner": "0.3.11",
-    "eventsource-parser": "4.1.3",
-    "immer": "11.2.10",
     "jose": "6.2.17",
     "js-yaml": "5.5.0",
     "jsonc-parser": "3.3.1",
@@ -883,16 +930,13 @@
     "svelte": "^5.57.3",
     "vite": "^8.3.8",
     "vitest": "catalog:",
-    "vue": "^3.5.45",
-    "zod": "catalog:",
-    "zod-validation-error": "5.0.0"
+    "vue": "^3.5.45"
   },
   "peerDependencies": {
     "@linqapp/sdk": "^0.47.1",
     "@nuxt/kit": "^4.0.0",
     "@nuxt/schema": "^4.0.0",
-    "@opentelemetry/api": "^1.0.0",
-    "@workflow/world-postgres": ">=5.5.0 <5.9.0",
+    "@workflow/world-postgres": ">=5.5.0 <5.10.0",
     "ai": "catalog:",
     "braintrust": "^3.0.0",
     "chat": "^4.42.0",
@@ -928,9 +972,6 @@
       "optional": true
     },
     "vue": {
-      "optional": true
-    },
-    "@opentelemetry/api": {
       "optional": true
     },
     "braintrust": {

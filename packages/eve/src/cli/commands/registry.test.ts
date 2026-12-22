@@ -24,10 +24,13 @@ import type {
 const {
   addRegistryItems,
   applyPackageManagerWorkspaceConfiguration,
+  chmod,
   getRegistryItems,
   isEveProject,
+  lstat,
   prepareDeclaredPnpmBuildPolicy,
   readFile,
+  realpath,
   resolveEveProjectContext,
   resolveInstalledPackageInfo,
   unlink,
@@ -37,10 +40,18 @@ const {
 } = vi.hoisted(() => ({
   addRegistryItems: vi.fn(),
   applyPackageManagerWorkspaceConfiguration: vi.fn(),
+  chmod: vi.fn(async () => undefined),
   getRegistryItems: vi.fn(),
   isEveProject: vi.fn(),
+  lstat: vi.fn(async () => ({
+    isDirectory: () => false,
+    isFile: () => true,
+    isSymbolicLink: () => false,
+    mode: 0o100644,
+  })),
   prepareDeclaredPnpmBuildPolicy: vi.fn(async () => true),
   readFile: vi.fn(),
+  realpath: vi.fn(async (target: string) => target),
   resolveEveProjectContext: vi.fn(async (appRoot: string): Promise<EveProjectContext> => ({
     appRoot,
     environmentRoot: appRoot,
@@ -53,7 +64,8 @@ const {
   writeFile: vi.fn(),
 }));
 
-vi.mock("#compiled/shadcn-registry/index.js", () => ({
+vi.mock("./registry-client.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./registry-client.js")>()),
   addRegistryItems,
   getRegistryItems,
   searchRegistries,
@@ -64,7 +76,7 @@ vi.mock("#internal/project-context.js", () => ({ resolveEveProjectContext }));
 vi.mock("./registry-pnpm-build-policy-flow.js", () => ({ prepareDeclaredPnpmBuildPolicy }));
 vi.mock("#setup/scaffold/workspace-root.js", () => ({ applyPackageManagerWorkspaceConfiguration }));
 vi.mock("#internal/application/package.js", () => ({ resolveInstalledPackageInfo }));
-vi.mock("node:fs/promises", () => ({ readFile, stat, unlink, writeFile }));
+vi.mock("node:fs/promises", () => ({ chmod, lstat, readFile, realpath, stat, unlink, writeFile }));
 
 function createLogger(): RegistryCommandLogger & { errors: string[]; logs: string[] } {
   const errors: string[] = [];
@@ -92,6 +104,14 @@ describe("registry commands", () => {
       kind: "standalone",
     }));
     getRegistryItems.mockResolvedValue([]);
+    chmod.mockResolvedValue(undefined);
+    lstat.mockResolvedValue({
+      isDirectory: () => false,
+      isFile: () => true,
+      isSymbolicLink: () => false,
+      mode: 0o100644,
+    });
+    realpath.mockImplementation(async (target: string) => target);
     stat.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
     readFile.mockResolvedValue(
       JSON.stringify({
@@ -137,17 +157,20 @@ describe("registry commands", () => {
         },
       },
     });
-    expect(addRegistryItems).toHaveBeenCalledWith(["https://eve.dev/r/extension/browser.json"], {
-      config: {
-        registries: {
-          "@skills": "https://www.skills.sh/r/{name}?agent=eve",
-          "@acme": "https://example.com/r/{name}.json",
+    expect(addRegistryItems).toHaveBeenCalledWith(
+      ["https://eve.dev/r/extension/browser.json"],
+      expect.objectContaining({
+        config: {
+          registries: {
+            "@skills": "https://www.skills.sh/r/{name}?agent=eve",
+            "@acme": "https://example.com/r/{name}.json",
+          },
         },
-      },
-      cwd: "/project",
-      overwrite: true,
-      silent: undefined,
-    });
+        cwd: "/project",
+        overwrite: true,
+        silent: undefined,
+      }),
+    );
     expect(logger.errors).toEqual([]);
   });
 
@@ -185,12 +208,15 @@ describe("registry commands", () => {
     );
 
     expect(readFile).toHaveBeenCalledWith("/project/package.json", "utf8");
-    expect(addRegistryItems).toHaveBeenCalledWith(["https://eve.dev/r/channel/teams.json"], {
-      config: expect.any(Object),
-      cwd: appRoot,
-      overwrite: undefined,
-      silent: undefined,
-    });
+    expect(addRegistryItems).toHaveBeenCalledWith(
+      ["https://eve.dev/r/channel/teams.json"],
+      expect.objectContaining({
+        config: expect.any(Object),
+        cwd: appRoot,
+        overwrite: undefined,
+        silent: undefined,
+      }),
+    );
     expect(runSetupCommand).toHaveBeenCalledWith(
       appRoot,
       expect.any(Object),
@@ -286,9 +312,10 @@ describe("registry commands", () => {
         files: [{ target: "agent/extensions/browser.ts" }],
       },
     ]);
-    addRegistryItems.mockRejectedValueOnce(
-      new Error("ERR_PNPM_IGNORED_BUILDS token=secret-child-output"),
-    );
+    addRegistryItems.mockImplementationOnce(async () => {
+      readFile.mockResolvedValueOnce('{"name":"mutated"}');
+      throw new Error("ERR_PNPM_IGNORED_BUILDS token=secret-child-output");
+    });
 
     await runAddCommand(logger, "/project", "extension/browser", { nonInteractive: true });
 
@@ -356,7 +383,10 @@ describe("registry commands", () => {
   it("reports only paths that rollback could not restore", async () => {
     const logger = createLogger();
     getRegistryItems.mockResolvedValue([{ name: "extension/browser", type: "registry:item" }]);
-    addRegistryItems.mockRejectedValueOnce(new Error("arbitrary secret stderr"));
+    addRegistryItems.mockImplementationOnce(async () => {
+      readFile.mockResolvedValueOnce('{"name":"mutated"}');
+      throw new Error("arbitrary secret stderr");
+    });
     writeFile.mockRejectedValueOnce(new Error("disk full"));
 
     await runAddCommand(logger, "/project", "extension/browser", { nonInteractive: true });
@@ -541,12 +571,15 @@ describe("registry commands", () => {
       { loadSetupCommandRunner: async () => runSetupCommand },
     );
 
-    expect(addRegistryItems).toHaveBeenCalledWith(["https://eve.dev/r/channel/web.json"], {
-      config: expect.any(Object),
-      cwd: "/project",
-      overwrite: undefined,
-      silent: undefined,
-    });
+    expect(addRegistryItems).toHaveBeenCalledWith(
+      ["https://eve.dev/r/channel/web.json"],
+      expect.objectContaining({
+        config: expect.any(Object),
+        cwd: "/project",
+        overwrite: undefined,
+        silent: undefined,
+      }),
+    );
     expect(runSetupCommand).toHaveBeenCalledWith(
       appRoot,
       expect.any(Object),
@@ -1866,5 +1899,30 @@ describe("registry commands", () => {
     await runRegistryViewCommand(logger, "/project", "extension/browser", { json: true });
 
     expect(logger.logs).toEqual([JSON.stringify(item, null, 2)]);
+  });
+
+  it("preserves actionable Web Chat tsconfig errors and emits a headless failed event", async () => {
+    const logger = createLogger();
+    getRegistryItems.mockResolvedValue([{ name: "channel/web", type: "registry:item" }]);
+    readFile.mockImplementation(async (target: string) => {
+      if (target === "/project/apps/web/tsconfig.json") return "{ invalid json";
+      return JSON.stringify({ name: "project", dependencies: { next: "16.0.0" } });
+    });
+
+    await runAddCommand(logger, "/project", "channel/web", {
+      nonInteractive: true,
+      answers: { "web-framework": "next" },
+    });
+
+    expect(process.exitCode).toBe(1);
+    expect(addRegistryItems).not.toHaveBeenCalled();
+    expect(logger.errors[0]).toContain("is not a valid JSON object");
+    expect(JSON.parse(logger.logs[0]!)).toMatchObject({
+      version: 1,
+      type: "failed",
+      item: "channel/web",
+      message: expect.stringContaining("is not a valid JSON object"),
+      rolledBack: true,
+    });
   });
 });

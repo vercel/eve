@@ -24,12 +24,11 @@ import type { AgentToolExposure, RuntimeModelReference } from "#shared/agent-def
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
 import {
   authoredEvaluate,
-  dynamicSlotLayer,
+  dynamicLayer,
   entryVersions,
   mergeToolEntries,
   sessionConnectionNames,
   slotsOf,
-  slotValueOf,
 } from "#definitions/cached-slot.js";
 import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { bindingOf } from "#definitions/remote.js";
@@ -49,30 +48,26 @@ export function subagentLayerFor(
 ): HarnessLayer {
   const id = `subagent:${resolver.nodeId}`;
   const evaluate = authoredEvaluate(resolver.evaluate);
-  return dynamicSlotLayer(
-    { id, label: resolver.logicalPath },
-    (evaluation) => evaluate(evaluation),
-    {
-      finalize: async (result, ctx) => {
-        if (result === null || result === undefined) return null;
-        const { credentials, selection } = await selectionOf(ctx, resolver, result, node);
-        const value = parseJsonValue(JSON.parse(JSON.stringify(selection)));
-        return credentials === undefined ? { value } : { live: credentials, value };
-      },
-      tools: (lower, kept, run) => {
-        const tool = subagentTool(run.container, id, kept?.value ?? null);
-        return tool === undefined
-          ? lower
-          : {
-              ...lower,
-              entries: mergeToolEntries(
-                lower.entries,
-                new Map([[tool.name, { definition: tool, source: id }]]),
-              ),
-            };
-      },
+  return dynamicLayer({ id, label: resolver.logicalPath }, (evaluation) => evaluate(evaluation), {
+    finalize: async (result, ctx) => {
+      if (result === null || result === undefined) return null;
+      const { credentials, selection } = await selectionOf(ctx, resolver, result, node);
+      const value = parseJsonValue(JSON.parse(JSON.stringify(selection)));
+      return credentials === undefined ? { value } : { live: credentials, value };
     },
-  );
+    tools: (lower, kept, run) => {
+      const tool = subagentTool(run.container, id, kept?.value ?? null);
+      return tool === undefined
+        ? lower
+        : {
+            ...lower,
+            entries: mergeToolEntries(
+              lower.entries,
+              new Map([[tool.name, { definition: tool, source: id }]]),
+            ),
+          };
+    },
+  });
 }
 
 export function readDynamicSubagentSelections(
@@ -80,7 +75,7 @@ export function readDynamicSubagentSelections(
 ): Readonly<Record<string, Selection>> {
   const selections: Record<string, Selection> = {};
   for (const { id, slot } of slotsOf(ctx, "subagent")) {
-    const selection = slotValueOf<Selection | null>(slot.value);
+    const selection = slot.value as Selection | null;
     if (selection === null) continue;
     const nodeId = id.slice("subagent:".length);
     selections[nodeId] =
@@ -96,7 +91,7 @@ function subagentTool(
   id: string,
   value: JsonValue,
 ): HarnessToolDefinition | undefined {
-  const selection = slotValueOf<Selection | null>(value);
+  const selection = value as Selection | null;
   if (selection === null) return undefined;
   const tool =
     selection.kind === "subagent" ? selection.agentConfig.tool : selection.remoteAgent.tool;

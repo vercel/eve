@@ -1,7 +1,6 @@
 import { builtinJsonSchema } from "#embed/builtin-schema.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import { isObject } from "#shared/guards.js";
-import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import type { JsonValue } from "#shared/json.js";
 import {
   ASK_QUESTION_OUTPUT_SCHEMA_DATA,
@@ -21,13 +20,21 @@ export { builtinJsonSchema, objectSchema } from "#embed/builtin-schema.js";
 
 export const DEFAULT_ASK_QUESTION = /*#__PURE__*/ defineBuiltinDurableTool<{
   readonly question: string;
-  readonly options?: readonly { readonly label: string; readonly description: string }[];
+  readonly options?: readonly {
+    readonly id?: string;
+    readonly label: string;
+    readonly description: string;
+  }[];
 }>({
   description: ASK_QUESTION_TOOL_DESCRIPTION,
   inputSchema: /*#__PURE__*/ builtinJsonSchema(ASK_QUESTION_SCHEMA, (value) => {
     if (!isObject(value) || !Array.isArray(value.options)) return undefined;
     const labels = value.options.map((o) => (isObject(o) ? o.label : undefined));
-    return new Set(labels).size !== labels.length ? "Option labels must be unique." : undefined;
+    if (new Set(labels).size !== labels.length) return "Option labels must be unique.";
+    const ids = value.options.map((o) =>
+      isObject(o) ? (typeof o.id === "string" ? o.id : o.label) : undefined,
+    );
+    return new Set(ids).size !== ids.length ? "Option ids must be unique." : undefined;
   }),
   onSteer: "cancel",
   outputSchema: /*#__PURE__*/ builtinJsonSchema(ASK_QUESTION_OUTPUT_SCHEMA_DATA),
@@ -37,15 +44,18 @@ export const DEFAULT_ASK_QUESTION = /*#__PURE__*/ defineBuiltinDurableTool<{
       ...(options && {
         options: options.map((o) => ({
           description: o.description,
-          id: o.label,
+          id: o.id ?? o.label,
           label: o.label,
         })),
       }),
       prompt: question,
     });
     if (a.unavailable === true) return { status: "unavailable" };
-    const chosen = options?.find((o) => o.label === a.optionId);
-    return { answer: a.text ?? chosen?.label ?? a.optionId ?? "", status: "answered" };
+    const chosen = options?.find((o) => (o.id ?? o.label) === a.optionId);
+    return {
+      answer: a.text ?? (chosen !== undefined ? (chosen.id ?? chosen.label) : a.optionId) ?? "",
+      status: "answered",
+    };
   },
   toModelOutput: toInterruptibleToolModelOutput,
 });
@@ -70,10 +80,6 @@ export const DEFAULT_CORE_TOOLS = {
   ask_question: DEFAULT_ASK_QUESTION,
   sleep: DEFAULT_SLEEP,
 } as const;
-
-export const defaultToolsHarness: Harness = /*#__PURE__*/ defineHarness({
-  tools: DEFAULT_CORE_TOOLS,
-});
 
 export function lowerPortableTool(
   toolName: string,

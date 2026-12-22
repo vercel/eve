@@ -2,7 +2,7 @@ import { asSchema, generateText } from "ai";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { createOpenAI } from "#compiled/@ai-sdk/openai/index.js";
+import { createOpenAI } from "@ai-sdk/openai";
 import { buildToolSet } from "#harness/tools.js";
 import { toInputSchema } from "#tools/schema.js";
 

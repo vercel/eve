@@ -76,4 +76,30 @@ describe("channel background work", () => {
       expect.objectContaining({ adapterKind: "chat", eventType: "model.started" }),
     );
   });
+
+  it("waits past the default timeout when settled with Infinity", async () => {
+    vi.useFakeTimers();
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const background = createBackgroundWork({ adapterKind: "slack" });
+    let finished = false;
+    let release!: () => void;
+    background.waitUntilFor("onEvent")(
+      new Promise<void>((resolve) => {
+        release = () => {
+          finished = true;
+          resolve();
+        };
+      }),
+    );
+
+    const settled = background.settle(Number.POSITIVE_INFINITY);
+    await vi.advanceTimersByTimeAsync(WAIT_UNTIL_TIMEOUT_MS * 3);
+    expect(finished).toBe(false);
+    expect(warnings).not.toHaveBeenCalled();
+
+    release();
+    await expect(settled).resolves.toBe(true);
+    expect(finished).toBe(true);
+    expect(warnings).not.toHaveBeenCalled();
+  });
 });

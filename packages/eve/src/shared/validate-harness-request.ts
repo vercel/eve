@@ -18,6 +18,54 @@ function failField(label: string, field: string, msg: string): never {
 function mustBe(label: string, field: string, expected: string): never {
   failField(label, field, `must be ${expected}.`);
 }
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+export function validateToolChoiceAndTimeout(
+  toolChoice: unknown,
+  timeout: unknown,
+  tools: Readonly<Record<string, unknown>> | undefined,
+  label: string,
+): void {
+  if (toolChoice !== undefined) {
+    const toolRecord = tools ?? {};
+    if (typeof toolChoice === "string") {
+      if (toolChoice !== "auto" && toolChoice !== "none" && toolChoice !== "required") {
+        mustBe(label, "toolChoice", '"auto", "none", "required", or { tool: string }');
+      }
+      if (
+        toolChoice === "required" &&
+        Object.values(toolRecord).every((entry) => entry === undefined)
+      ) {
+        failField(label, "toolChoice", '"required" cannot be used when request.tools is empty.');
+      }
+    } else if (
+      !isObject(toolChoice) ||
+      typeof toolChoice.tool !== "string" ||
+      toolChoice.tool.length === 0
+    ) {
+      mustBe(label, "toolChoice", '"auto", "none", "required", or { tool: string }');
+    } else if (
+      !Object.hasOwn(toolRecord, toolChoice.tool) ||
+      toolRecord[toolChoice.tool] === undefined
+    ) {
+      failField(label, "toolChoice", `tool "${toolChoice.tool}" is not present in request.tools.`);
+    }
+  }
+  if (timeout !== undefined) {
+    if (!isObject(timeout)) {
+      mustBe(label, "timeout", "an object with optional firstChunkMs and chunkMs");
+    }
+    for (const field of ["firstChunkMs", "chunkMs"] as const) {
+      const ms = timeout[field];
+      if (
+        ms !== undefined &&
+        (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0 || ms > MAX_TIMEOUT_MS)
+      ) {
+        mustBe(label, `timeout.${field}`, `a positive finite number at most ${MAX_TIMEOUT_MS}`);
+      }
+    }
+  }
+}
 
 const FILE_SOURCE_FIELDS: Readonly<Record<string, string>> = {
   base64: "data",
@@ -162,6 +210,7 @@ export function validateHarnessRequest(value: unknown, label: string): HarnessRe
       mustBe(label, "promptCache.ttl", '"5m" or "1h"');
     }
   }
+  validateToolChoiceAndTimeout(value.toolChoice, value.timeout, value.tools, label);
   const validated: unknown =
     Array.isArray(value.instructions) &&
     value.instructions.length === instructions.length &&

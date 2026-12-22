@@ -6,7 +6,7 @@ import {
   LockLostError as SdkLockLostError,
   LockWaitlistFullError as SdkLockWaitlistFullError,
   RateLimitMaxWaitError as SdkRateLimitMaxWaitError,
-} from "#compiled/@workflow/errors/index.js";
+} from "@workflow/errors";
 import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 import { runWithInProcessWorkflowHost } from "#hosts/local/workflow-shim.js";
 import * as sdk from "#hosts/workflow/runtime/index.js";
@@ -60,11 +60,15 @@ describe("eve/experimental/workflow", () => {
   });
 
   it("declares signatures the SDK values satisfy without exposing internal options", () => {
-    expectTypeOf(sdk.experimental_rateLimit).toExtend<typeof experimentalWorkflow.rateLimit>();
+    expectTypeOf<ReturnType<typeof sdk.experimental_rateLimit>>().toExtend<
+      ReturnType<typeof experimentalWorkflow.rateLimit>
+    >();
     expectTypeOf(SdkRateLimitMaxWaitError).toExtend<
       typeof experimentalWorkflow.RateLimitMaxWaitError
     >();
-    expectTypeOf(sdk.experimental_lock).toExtend<typeof lockModule.lock>();
+    expectTypeOf<ReturnType<typeof sdk.experimental_lock>>().toExtend<
+      ReturnType<typeof lockModule.lock>
+    >();
     expectTypeOf(SdkLockWaitlistFullError).toExtend<typeof lockModule.LockWaitlistFullError>();
     expectTypeOf(SdkLockLostError).toExtend<typeof lockModule.LockLostError>();
     expectTypeOf(SdkLockConcurrencyTooHighError).toExtend<
@@ -129,7 +133,7 @@ describe("eve/experimental/workflow", () => {
       const getterOptions = {
         get lease() {
           leaseReads += 1;
-          return "0.1w";
+          return "0.1w" as const;
         },
       };
       const weekSlot = await sdk.experimental_lock(`${key}:week`, getterOptions);

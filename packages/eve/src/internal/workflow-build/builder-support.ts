@@ -248,27 +248,32 @@ export function createWorkflowDriverAliasPlugin(workingDir: string): WorkflowRol
 
 export function createEvePackageImportsPlugin(workingDir: string): WorkflowRolldownPlugin {
   const roots = [...new Set([workingDir, resolvePackageRoot()])];
+  const resolveWorkflowCoreShim = () =>
+    resolveFirstExistingPath(
+      roots.flatMap((root) => [
+        join(root, "src", "internal", "workflow-build", "workflow-core-shim.ts"),
+        join(root, "dist", "src", "internal", "workflow-build", "workflow-core-shim.js"),
+      ]),
+    );
+  const resolveWorkflowErrors = () =>
+    resolveFirstExistingPath(
+      roots.map((root) => join(root, "dist", "vendor", "workflow-errors.js")),
+    );
   return {
     name: "eve-package-imports",
-    resolveId(source: string) {
-      const compiledSubpath = source.match(/^#compiled\/(.+)$/)?.[1];
-
-      if (compiledSubpath !== undefined) {
-        if (compiledSubpath === "@workflow/core/index.js") {
-          return resolveFirstExistingPath(
-            roots.flatMap((root) => [
-              join(root, "src", "internal", "workflow-build", "workflow-core-shim.ts"),
-              join(root, "dist", "src", "internal", "workflow-build", "workflow-core-shim.js"),
-            ]),
-          );
+    resolveId(source: string, importer?: string) {
+      if (source === "@workflow/core") {
+        return resolveWorkflowCoreShim();
+      }
+      if (source === "@workflow/errors") {
+        return resolveWorkflowErrors();
+      }
+      if (source.startsWith(".") && typeof importer === "string") {
+        const cleanImporter = importer.split(/[?#]/u, 1)[0] ?? importer;
+        const resolved = resolve(dirname(cleanImporter), source).replaceAll("\\", "/");
+        if (resolved.endsWith("/dist/vendor/workflow-core.js")) {
+          return resolveWorkflowCoreShim();
         }
-
-        return resolveFirstExistingPath(
-          roots.flatMap((root) => [
-            join(root, ".generated", "compiled", compiledSubpath),
-            join(root, "dist", "src", "compiled", compiledSubpath),
-          ]),
-        );
       }
 
       const sourceSubpath = source.match(/^#(.+)\.js$/)?.[1];

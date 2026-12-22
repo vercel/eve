@@ -6,7 +6,7 @@ import {
 } from "#setup/connect-provisioning.js";
 import type { ProcessOutputHandler } from "#setup/primitives/process-output.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 const LINQ_TRIGGER_PATH = "/eve/v1/linq";
 const LINQ_TRIGGER_EVENTS = ["message.received", "reaction.added", "reaction.removed"];

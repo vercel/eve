@@ -1,4 +1,4 @@
-import { type Command, Option } from "#compiled/commander/index.js";
+import { type Command, Option } from "commander";
 import { registerBuildCommand, type BuildHost } from "#cli/commands/build.js";
 import { areSchedulesDisabled } from "#schedules/internal/disabled.js";
 import { isCodingAgentLaunch } from "#cli/agent-detection.js";
@@ -278,7 +278,11 @@ export function createCliProgram(
         );
       }
 
-      await waitForShutdownSignal({ close: () => server.close(), wait: () => server.wait() });
+      await waitForShutdownSignal({
+        close: () => server.close(),
+        onForceStop: () => server.forceClose?.(),
+        wait: () => server.wait(),
+      });
     });
 
   const remote = program.command("remote").description("Connect to an existing eve agent.");

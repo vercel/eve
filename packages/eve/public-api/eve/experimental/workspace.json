@@ -1,5 +1,1 @@
-[
-  "WorkspaceAgentDefinition",
-  "WorkspaceAgentTransport",
-  "defineWorkspaceAgent"
-]
+["WorkspaceAgentDefinition", "WorkspaceAgentTransport", "defineWorkspaceAgent"]

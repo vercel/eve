@@ -21,7 +21,12 @@ import { createKernel } from "#execution/core/kernel-host.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
-import { modelInstructions, withToolResultBoundary, withTrailingUserNote } from "./request.js";
+import {
+  modelInstructions,
+  prepareStepRequest,
+  withToolResultBoundary,
+  withTrailingUserNote,
+} from "./request.js";
 
 const other = { anthropicCache: undefined, gateway: false, provider: "openai" } as const;
 const gatewayAuto = { anthropicCache: undefined, gateway: true, provider: "anthropic" } as const;
@@ -753,5 +758,122 @@ describe("fallback target identity", () => {
     });
     expect(warnedModels).toEqual(["openai/gpt-5", "anthropic/claude-sonnet-4-5"]);
     expect(recordedAttributes.at(-1)?.["$eve.model"]).toBe("gateway/anthropic/claude-sonnet-4-5");
+  });
+
+  it("requests summarized adaptive Claude thinking only for adaptive-capable gateway Anthropic models", async () => {
+    const { resolveBaseModelProfile } = await import("#execution/model-port/prompt-cache.js");
+    const baseSession = {
+      compaction: {},
+      continuationToken: "test:think",
+      history: [],
+      sessionId: "s-think",
+    };
+
+    for (const adaptiveId of [
+      "anthropic/claude-opus-4-6",
+      "anthropic/claude-sonnet-4-6",
+      "anthropic/claude-opus-4.6",
+      "anthropic/claude-sonnet-5-5",
+    ]) {
+      const profile = resolveBaseModelProfile(adaptiveId);
+      expect(profile.anthropicAdaptiveThinking).toBe(true);
+      const result = prepareStepRequest({
+        messages: [],
+        profile,
+        reasoning: "low",
+        session: baseSession,
+      });
+      expect(result.providerOptions?.anthropic).toEqual({
+        thinking: { display: "summarized", type: "adaptive" },
+      });
+    }
+
+    for (const budgetOnlyId of [
+      "anthropic/claude-sonnet-4-5",
+      "anthropic/claude-haiku-4-5",
+      "anthropic/claude-opus-4-1",
+      "anthropic/claude-sonnet-4-20250514",
+      "anthropic/claude-opus-4-20250514",
+      "anthropic/claude-sonnet-4-5-20250929",
+      "anthropic/claude-3-haiku-20240307",
+      "openai/gpt-5",
+    ]) {
+      const profile = resolveBaseModelProfile(budgetOnlyId);
+      expect(profile.anthropicAdaptiveThinking).toBe(false);
+      const result = prepareStepRequest({
+        messages: [],
+        profile,
+        reasoning: "high",
+        session: baseSession,
+      });
+      expect(result.providerOptions?.anthropic).toBeUndefined();
+    }
+
+    const adaptiveProfile = resolveBaseModelProfile("anthropic/claude-sonnet-4-6");
+    const explicit = prepareStepRequest({
+      messages: [],
+      profile: adaptiveProfile,
+      providerOptions: { anthropic: { thinking: { budgetTokens: 1024, type: "enabled" } } },
+      reasoning: "high",
+      session: baseSession,
+    });
+    expect(explicit.providerOptions?.anthropic).toEqual({
+      thinking: { budgetTokens: 1024, type: "enabled" },
+    });
+
+    const disabled = prepareStepRequest({
+      messages: [],
+      profile: adaptiveProfile,
+      reasoning: "none",
+      session: baseSession,
+    });
+    expect(disabled.providerOptions?.anthropic).toBeUndefined();
+  });
+
+  it("uses harness call-stage effectiveReasoning when injecting summarized adaptive thinking", async () => {
+    const adaptiveGatewayOptions = {
+      modelId: "anthropic/claude-sonnet-4-6",
+      provider: "gateway.language-model",
+    } as const;
+    const suppressedModel = createScriptedModel(["Done."], adaptiveGatewayOptions);
+    const suppressed = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          call: async (_ctx, below) => await below({ reasoning: "none" }),
+        }),
+        model: suppressedModel.model,
+        reasoning: "high",
+      },
+      storage: memory(),
+    });
+    await suppressed.send("First");
+
+    const enabledModel = createScriptedModel(["Done."], adaptiveGatewayOptions);
+    const enabled = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          call: async (_ctx, below) => await below({ reasoning: "low" }),
+        }),
+        model: enabledModel.model,
+        reasoning: "none",
+      },
+      storage: memory(),
+    });
+    await enabled.send("Second");
+
+    expect(
+      (
+        suppressedModel.calls[0]?.providerOptions?.anthropic as
+          | { readonly thinking?: unknown }
+          | undefined
+      )?.thinking,
+    ).toBeUndefined();
+    expect(
+      (
+        enabledModel.calls[0]?.providerOptions?.anthropic as
+          | { readonly thinking?: unknown }
+          | undefined
+      )?.thinking,
+    ).toEqual({ display: "summarized", type: "adaptive" });
   });
 });

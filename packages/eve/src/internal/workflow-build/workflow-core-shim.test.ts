@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { HookConflictError } from "#compiled/@workflow/errors/index.js";
+import { HookConflictError } from "@workflow/errors";
 import {
   createHook,
   createWebhook,

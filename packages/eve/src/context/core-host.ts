@@ -38,6 +38,7 @@ import type { ApprovedCall, ToolContext } from "#tools/definition.js";
 export interface TelemetryHost {
   inspectError?(error: unknown): string;
   recordErrorOnActiveSpan(message: string, fields?: Readonly<Record<string, unknown>>): void;
+  redactsErrorContent?(): boolean;
   packageUserAgent?(): string;
   redactSpanAttributes?(
     key: string,
@@ -98,7 +99,10 @@ export interface AttachmentStager {
 
 export interface WebSearchProviderPort {
   resolveWebSearchBackend(profile: ModelProfile, selection?: WebSearchSelection): string | null;
-  resolveWebSearchProviderTool(backend: string): Promise<ToolSet[string]>;
+  resolveWebSearchProviderTool(
+    backend: string,
+    selection?: WebSearchSelection,
+  ): Promise<ToolSet[string]>;
 }
 
 export interface CredentialedModel {

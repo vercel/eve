@@ -37,12 +37,22 @@ import {
   type InstructionBlock,
   type InstructionsInput,
 } from "#shared/harness-definition.js";
+import {
+  assertWebSearchToolName,
+  isBrandedWebSearchTool,
+  isWebSearchToolDefinition,
+  resolveWebSearchActivityLabel,
+  WEB_SEARCH_TOOL_DESCRIPTION,
+  type WebSearchSelection,
+  type WebSearchToolDefinition,
+} from "#shared/web-search.js";
 import type { ToolContext, ToolDefinition } from "#tools/definition.js";
 import {
   defineJsonSchema,
   serializeInputSchema,
   toInputSchema,
   toOutputSchema,
+  UNSPECIFIED_INPUT_SCHEMA,
 } from "#tools/schema.js";
 import type { Section, ToolEntry, ToolTable } from "./stack.js";
 
@@ -412,12 +422,54 @@ export function sectionsOf(
   });
 }
 
+export function webSearchHarnessToolDefinition(
+  name: string,
+  selection: WebSearchSelection,
+  options?: { readonly version?: string },
+): HarnessToolDefinition {
+  assertWebSearchToolName(name);
+  return {
+    behavior: {
+      availability: [],
+      handling: {
+        kind: "provider-tool",
+        ...selection,
+      },
+    },
+    description: WEB_SEARCH_TOOL_DESCRIPTION,
+    frameworkTool: true,
+    inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+    label: { start: resolveWebSearchActivityLabel },
+    name,
+    ...(options?.version !== undefined && { version: options.version }),
+  };
+}
+
 export function coreToolDefinition(
   name: string,
-  def: Omit<ToolDefinition<any, any>, "execute"> & {
-    readonly execute?: (...args: any[]) => unknown;
-  },
+  def:
+    | (Omit<ToolDefinition<any, any>, "execute"> & {
+        readonly execute?: (...args: any[]) => unknown;
+      })
+    | WebSearchToolDefinition,
 ): HarnessToolDefinition {
+  if (isWebSearchToolDefinition(def)) {
+    if (!isBrandedWebSearchTool(def)) {
+      throw new Error(`Harness tool "${name}" must be created with webSearch().`);
+    }
+    const selection: WebSearchSelection = {
+      ...(def.fallback !== undefined && { fallback: def.fallback }),
+      provider: def.provider,
+      ...(def.providerOptions !== undefined && { providerOptions: def.providerOptions }),
+    };
+    return webSearchHarnessToolDefinition(name, selection, {
+      version: declarationVersionFor({
+        description: WEB_SEARCH_TOOL_DESCRIPTION,
+        inputSchema: JSON.parse(JSON.stringify({ fallback: null, ...selection })) as JsonValue,
+        name,
+      }),
+    });
+  }
   const inputSchema = serializeInputSchema(def.inputSchema) ?? null;
   const outputSchema = toOutputSchema(def.outputSchema);
   const reg = registrationOf(def);

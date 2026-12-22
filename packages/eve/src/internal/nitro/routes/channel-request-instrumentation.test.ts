@@ -8,9 +8,9 @@ import {
 import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
-import { trace as vendoredTrace } from "#compiled/@opentelemetry/api/index.js";
-import { registerOTel } from "#compiled/@vercel/otel/index.js";
+import { AgentSpanIdGenerator } from "@vercel/agent-runs";
+import { trace as vendoredTrace } from "@opentelemetry/api";
+import { registerOTel } from "@vercel/otel";
 import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import { traceChannelRequest } from "#internal/nitro/routes/channel-request-instrumentation.js";

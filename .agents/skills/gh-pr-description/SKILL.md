@@ -28,7 +28,13 @@ Follow these ASD-STE100 rules where they apply:
 - Keep it to one short paragraph: usually 2–4 sentences and about 100 words or
   fewer.
 - Lead with the concrete problem, user need, or decision behind the change,
-  then state the approach in a sentence or two. Leave the specifics to Changes.
+  then state the approach in a sentence or two. For bugfixes and security
+  hardening, state the concrete Before → After behavior (what failed or was
+  exposed before, what happens now, and what edge cases stay preserved). Leave
+  the specifics to Changes.
+- When tests, fixtures, or goldens make up a large share of the diff, add a
+  `**Production LoC:** +X / −Y (net ±Z across N files)` line at the end of
+  Summary so reviewers immediately see the real review surface.
 - Link an existing issue or discussion with `Closes #N`, `Related to #N`, or an
   equivalent when one exists. Do not create an issue solely for a PR.
 

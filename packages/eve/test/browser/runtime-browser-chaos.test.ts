@@ -10,7 +10,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const SRC_ROOT = join(PACKAGE_ROOT, "src");
-const COMPILED_ROOT = join(PACKAGE_ROOT, ".generated", "compiled");
 
 interface RuntimeBrowserBundle {
   readonly code: string;
@@ -52,10 +51,6 @@ async function buildRuntimeBrowserBundle(): Promise<RuntimeBrowserBundle> {
         },
         resolveId(source: string) {
           if (source === BROWSER_ENTRY) return BROWSER_ENTRY;
-          if (source.startsWith("#compiled/")) {
-            const target = join(COMPILED_ROOT, source.slice("#compiled/".length));
-            if (existsSync(target)) return target;
-          }
           if (source.startsWith("#")) {
             const target = join(SRC_ROOT, source.slice(1).replace(/\.js$/, ".ts"));
             if (existsSync(target)) return target;

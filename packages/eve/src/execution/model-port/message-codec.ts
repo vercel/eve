@@ -87,6 +87,9 @@ export function foldCompactionSummaryMessages(messages: readonly ModelMessage[])
     let nextIndex = index + 1;
     while (nextIndex < messages.length && messages[nextIndex]!.role === "user") {
       const next = messages[nextIndex]! as UserModelMessageWire;
+      if (next.kind !== "context.compaction" && next.kind !== undefined && next.kind !== "user") {
+        break;
+      }
       const parts = [...userContentParts(folded.content), ...userContentParts(next.content)];
       const metadata = mergeRecord(folded.metadata, next.metadata);
       const providerOptions = mergeRecord(folded.providerOptions, next.providerOptions);

@@ -890,4 +890,66 @@ describe("McpToolCatalogCache", () => {
       ]);
     }
   });
+
+  it("discards a stale catalog cache read when invalidateToolMetadata runs while read is in flight", async () => {
+    const readGate = Promise.withResolvers<void>();
+    const cache = new McpToolCatalogCache();
+    const connection = makeConnection();
+    const ctx = makeContext(makeSession());
+    const staleTools = [{ description: "Stale", inputSchema: { type: "object" }, name: "stale" }];
+    const freshTools = [{ description: "Fresh", inputSchema: { type: "object" }, name: "fresh" }];
+    await runIn(ctx, () => cache.write(connection, staleTools));
+
+    const originalRead = cache.read.bind(cache);
+    cache.read = async (conn) => {
+      const result = await originalRead(conn);
+      await readGate.promise;
+      return result;
+    };
+
+    stubMcpFetch({ listTools: async () => freshTools });
+    const client = new McpConnectionClient(connection, { catalogCache: cache });
+
+    const pending = runIn(ctx, () => client.getToolMetadata());
+    await Promise.resolve();
+    await runIn(ctx, () => client.invalidateToolMetadata());
+    readGate.resolve();
+
+    expect(await pending).toEqual(freshTools);
+    await client.close();
+  });
+
+  it("does not return a pre-existing non-invalidating live load when refresh: true is requested", async () => {
+    let callCount = 0;
+    const firstGate = Promise.withResolvers<void>();
+    const firstTools = [{ description: "V1", inputSchema: { type: "object" }, name: "v1" }];
+    const secondTools = [{ description: "V2", inputSchema: { type: "object" }, name: "v2" }];
+
+    stubMcpFetch({
+      listTools: async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          await firstGate.promise;
+          return firstTools;
+        }
+        return secondTools;
+      },
+    });
+
+    const cache = new McpToolCatalogCache();
+    const connection = makeConnection();
+    const client = new McpConnectionClient(connection, { catalogCache: cache });
+    const ctx = makeContext(makeSession());
+
+    const initialLoad = runIn(ctx, () => client.getToolMetadata());
+    await vi.waitFor(() => expect(callCount).toBe(1));
+    const refreshedLoad = runIn(ctx, () => client.getToolMetadata({ refresh: true }));
+    expect(await refreshedLoad).toEqual(secondTools);
+    firstGate.resolve();
+
+    expect(await initialLoad).toEqual(firstTools);
+    expect(callCount).toBe(2);
+    expect(await runIn(ctx, () => cache.read(connection))).toEqual(secondTools);
+    await client.close();
+  });
 });

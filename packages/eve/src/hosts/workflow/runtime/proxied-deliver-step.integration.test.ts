@@ -25,7 +25,7 @@ import { createTestSessionState } from "#testing/session-state.js";
 import { V26_INPUT_REMOTE_AGENT_PROTOCOL } from "#protocol/remote-agent-protocol.js";
 import { emitProxiedSubagentEvent } from "#hosts/workflow/subagents/event-proxy-step.js";
 
-vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
+vi.mock("@workflow/core", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getWorkflowMetadata: () => ({}),
 }));

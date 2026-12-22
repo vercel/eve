@@ -1,4 +1,8 @@
 import { CoreHostKey, type ExecutionHostPort } from "#context/core-host.js";
+import {
+  attachStepToolProvenance,
+  StepToolProvenanceKey,
+} from "#execution/tool-port/step-provenance.js";
 import type { ApprovalMemory, RememberRequest } from "#approval/evaluation.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { approvedClearance, type Clearance } from "#harness/clearance.js";
@@ -36,8 +40,8 @@ import {
 } from "#execution/core/continuation-driver.js";
 import { cancelPromotedTasks, isWorkflowTool } from "#harness/execute-tool.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
+import { projectToolSettlement } from "#execution/tool-port/project-tool-output.js";
 import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
-import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { isInvalidToolCall } from "#execution/tool-port/tool-call-input-errors.js";
 import {
   attachApprovalToolDirectory,
@@ -342,13 +346,51 @@ export async function runClearedToolCall(
     throwIfTurnAborted(input.abortSignal);
     await telemetry.started();
     let executionMs = 0;
+    const stepMessages = [...input.messages];
+    const provenance = input.ctx.get(StepToolProvenanceKey);
+    if (provenance !== undefined) {
+      attachStepToolProvenance(stepMessages, {
+        providerToolResults: [...provenance.providerToolResults],
+        unfoldedMessages: provenance.unfoldedMessages,
+      });
+    }
+    let progressActive = true;
+    let pendingProgress: ReturnType<typeof callProgress> | undefined;
+    let progressFlush: Promise<void> | undefined;
+    const flushPendingProgress = (): Promise<void> => {
+      if (progressFlush !== undefined) return progressFlush;
+      progressFlush = (async () => {
+        try {
+          while (pendingProgress !== undefined && abandon?.aborted !== true) {
+            const next = pendingProgress;
+            pendingProgress = undefined;
+            await input.publish(next).catch(() => {});
+          }
+        } finally {
+          pendingProgress = undefined;
+          progressFlush = undefined;
+        }
+      })();
+      return progressFlush;
+    };
+    const publishProgress = (partial: unknown) => {
+      if (!progressActive || abandon?.aborted === true) return;
+      const visible = withoutSignInSecrets(partial, inspectTaskPromotion);
+      pendingProgress = callProgress(
+        callId,
+        visible,
+        projectToolLabel(definition, "delta", args, visible),
+      );
+      void flushPendingProgress();
+    };
     const executeOptions = definedFields({
       abortSignal: input.abortSignal,
       allowTaskPromotion: input.allowTaskPromotion === true,
       approval: input.responder !== undefined ? { responder: input.responder } : undefined,
       ctx: input.ctx,
       excludedTools: input.excludedTools,
-      messages: [...input.messages],
+      messages: stepMessages,
+      onProgress: publishProgress,
       toolCallId: callId,
       toolDirectory: input.toolDirectory,
     });
@@ -358,23 +400,32 @@ export async function runClearedToolCall(
         try {
           const run = async () => {
             invoked = true;
-            const executed = invokeTool(definition, args, executeOptions, clearance);
-            if (isAsyncIterable(executed)) {
-              for await (const partial of untilAborted(executed, abandon, inspectTaskPromotion)) {
-                output = partial;
-                const visible = withoutSignInSecrets(partial, inspectTaskPromotion);
-                await input.publish(
-                  callProgress(
-                    callId,
-                    visible,
-                    projectToolLabel(definition, "delta", args, visible),
-                  ),
-                );
+            try {
+              const executed = invokeTool(definition, args, executeOptions, clearance);
+              if (isAsyncIterable(executed)) {
+                for await (const partial of untilAborted(executed, abandon, inspectTaskPromotion)) {
+                  output = partial;
+                  const visible = withoutSignInSecrets(partial, inspectTaskPromotion);
+                  await input.publish(
+                    callProgress(
+                      callId,
+                      visible,
+                      projectToolLabel(definition, "delta", args, visible),
+                    ),
+                  );
+                }
+              } else {
+                const execution = Promise.resolve(executed);
+                input.trackExecution?.(execution);
+                output = await raceAbort(execution, abandon, inspectTaskPromotion);
               }
-            } else {
-              const execution = Promise.resolve(executed);
-              input.trackExecution?.(execution);
-              output = await raceAbort(execution, abandon, inspectTaskPromotion);
+            } finally {
+              progressActive = false;
+              if (abandon?.aborted === true) {
+                pendingProgress = undefined;
+              } else if (progressFlush !== undefined) {
+                await raceAbort(progressFlush, abandon).catch(() => {});
+              }
             }
           };
           await withUsageCall(callId, () => withModelCall(run), input.publish);
@@ -454,9 +505,14 @@ export async function runClearedToolCall(
       toolName,
       type: "tool-result",
     } as TypedToolResult<ToolSet>);
-    const modelOutput = failed
-      ? { type: "error-text" as const, value: failure }
-      : await toolCallModelOutput(input.ctx, definition, output, callId);
+    const modelOutput = await projectToolSettlement({
+      callId,
+      ctx: input.ctx,
+      definition,
+      isError: failed,
+      output: failed ? failure : output,
+      toolName,
+    });
     const skillLoad =
       !failed && modelOutput.type === "text" ? definition.skillLoad?.(args) : undefined;
     completed = {
