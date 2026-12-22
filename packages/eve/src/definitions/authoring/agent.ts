@@ -54,16 +54,20 @@ export type DefinedAgent<TAgent extends object = AgentDefinition> = TAgent & {
   readonly [DEFINED_AGENT]: true;
 };
 
-type HasWorkflow<T> = "workflow" extends keyof T
-  ? [Exclude<T["workflow"], undefined>] extends [never]
-    ? false
-    : true
-  : false;
+type DynamicExperimental = Omit<AgentExperimentalDefinition, "workflow"> & {
+  readonly workflow?: never;
+};
+
+type HasWorkflow<T> = T extends unknown
+  ? "workflow" extends keyof T
+    ? [Exclude<T["workflow"], undefined>] extends [never]
+      ? false
+      : true
+    : false
+  : never;
 
 type NamedExperimental<T> =
-  HasWorkflow<NonNullable<T>> extends true
-    ? AgentExperimentalDefinition
-    : Omit<AgentExperimentalDefinition, "workflow"> & { readonly workflow?: never };
+  true extends HasWorkflow<NonNullable<T>> ? AgentExperimentalDefinition : DynamicExperimental;
 
 /**
  * `TAgent` with its `experimental` field typed as {@link AgentExperimentalDefinition}, so a
@@ -79,9 +83,9 @@ type WithNamedExperimental<TAgent extends object> = "experimental" extends keyof
             | (E extends undefined ? never : NamedExperimental<E>)
             | Extract<E, undefined>;
         }
-      : TAgent extends { readonly experimental?: infer E }
-        ? { readonly experimental?: NamedExperimental<E> }
-        : { readonly experimental?: AgentExperimentalDefinition })
+      : {
+          readonly experimental?: NamedExperimental<TAgent["experimental"]>;
+        })
   : TAgent;
 
 /**
@@ -94,9 +98,7 @@ export type DynamicLocalSubagentDefinition = DefinedAgent<
     readonly build?: never;
     readonly defaultTools?: never;
     readonly description: string;
-    readonly experimental?: Omit<AgentExperimentalDefinition, "workflow"> & {
-      readonly workflow?: never;
-    };
+    readonly experimental?: DynamicExperimental;
     readonly limits?: { readonly sessionUsage?: never };
   }
 >;

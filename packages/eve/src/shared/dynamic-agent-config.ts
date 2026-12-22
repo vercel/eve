@@ -10,12 +10,12 @@ export interface DynamicSubagentMaxStepsHarnessSpec {
   readonly kind: "max-steps";
   readonly limit: number;
   readonly onExceed?: "cancel" | "fail" | "wrapUp";
+  readonly replace?: true;
 }
 
 export type DynamicSubagentHarnessConfig =
   | false
   | DynamicSubagentMaxStepsHarnessSpec
-  | { readonly replace: DynamicSubagentMaxStepsHarnessSpec }
   | { readonly kind: "resolver"; readonly binding?: JsonValue };
 
 export interface DynamicSubagentExperimentalConfig {

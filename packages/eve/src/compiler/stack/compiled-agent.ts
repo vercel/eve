@@ -4,10 +4,8 @@ import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { compiledDelegates } from "#execution/agent-sessions/metadata.js";
 import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
-import type { ContextReader } from "#context/key.js";
-import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
-import { resolveDynamicSubagentHarness } from "#runtime/subagents/dynamic-harness.js";
+import { resolveDynamicSubagentHarness } from "#runtime/subagents/dynamic-agent-config.js";
 import {
   registerCodeWorkflow,
   type CodeWorkflowFunction as WorkflowFunction,
@@ -125,14 +123,10 @@ function createSessionAgentFromBundle(
       return node.connections.length === 0 && !hasDynamic ? undefined : node.connections;
     },
     delegates: (ctx) => compiledDelegates(bundle, ctx),
-    harness: async (ctx?: Pick<ContextReader, "get">) => {
+    harness: async (dynamicHarness) => {
       const plan = await agentContentsOf(bundle);
-      const dynamicHarnessConfig = ctx?.get(DynamicSubagentAgentConfigKey)?.experimental?.harness;
-      if (dynamicHarnessConfig === undefined) return buildAgentStack(plan);
-      const harness = await resolveDynamicSubagentHarness({
-        bundle,
-        harness: dynamicHarnessConfig,
-      });
+      if (dynamicHarness === undefined) return buildAgentStack(plan);
+      const harness = await resolveDynamicSubagentHarness({ bundle, harness: dynamicHarness });
       return buildAgentStack({ ...plan, harness });
     },
     id: () => bundle.turnAgent?.id ?? "",

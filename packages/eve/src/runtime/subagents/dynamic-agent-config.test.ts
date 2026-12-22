@@ -1,11 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
+import { digestOf } from "#definitions/memo-version.js";
+import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import { createMaxStepsHarness } from "#execution/core/max-steps-harness.js";
-import { normalizeDynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
-import { resolveDynamicSubagentHarness } from "#runtime/subagents/dynamic-harness.js";
+import {
+  normalizeDynamicSubagentAgentConfig,
+  resolveDynamicSubagentHarness,
+} from "#runtime/subagents/dynamic-agent-config.js";
+import type { AgentExperimentalDefinition } from "#shared/agent-definition.js";
 import { defineHarness, isHarness } from "#shared/harness-definition.js";
+
+vi.mock("#execution/session-event-stream.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/session-event-stream.js")>()),
+  streamSessionLines: async function* () {},
+}));
 
 const metadata = async () => ({
   fetchedAt: null,
@@ -23,6 +33,18 @@ const metadata = async () => ({
   ],
   providerAliases: {},
 });
+
+const normalize = (experimental?: AgentExperimentalDefinition) =>
+  normalizeDynamicSubagentAgentConfig({
+    modelMetadata: metadata as never,
+    name: "coder",
+    state: new ContextContainer(),
+    value: defineAgent({
+      description: "Write code.",
+      ...(experimental !== undefined && { experimental }),
+      model: "openai/gpt-5.5",
+    }),
+  });
 
 describe("normalizeDynamicSubagentAgentConfig", () => {
   it("rejects a plain object that did not come from defineAgent()", async () => {
@@ -56,98 +78,112 @@ describe("normalizeDynamicSubagentAgentConfig", () => {
   });
 
   it("rejects experimental.workflow on a dynamic subagent", async () => {
-    await expect(
-      normalizeDynamicSubagentAgentConfig({
-        modelMetadata: metadata as never,
-        name: "researcher",
-        state: new ContextContainer(),
-        value: defineAgent({
-          description: "Perform deep research.",
-          experimental: { workflow: { retention: "default" } },
-          model: "openai/gpt-5.5",
-        }),
-      }),
-    ).rejects.toThrow('The "experimental.workflow" field cannot be selected at runtime.');
+    await expect(normalize({ workflow: { retention: "default" } })).rejects.toThrow(
+      'The "experimental.workflow" field cannot be selected at runtime.',
+    );
   });
 
-  it("serializes experimental.harness createMaxStepsHarness, replace, false, custom harness, and eagerToolExecution", async () => {
-    const wrapped = await normalizeDynamicSubagentAgentConfig({
-      modelMetadata: metadata as never,
-      name: "coder",
-      state: new ContextContainer(),
-      value: defineAgent({
-        description: "Write code.",
-        experimental: {
+  it("serializes experimental.harness variants and eagerToolExecution", async () => {
+    expect(
+      (
+        await normalize({
           eagerToolExecution: true,
           harness: createMaxStepsHarness(500, { onExceed: "wrapUp" }),
-        },
-        model: "openai/gpt-5.5",
-      }),
-    });
-    expect(wrapped.experimental).toEqual({
+        })
+      ).experimental,
+    ).toEqual({
       eagerToolExecution: true,
       harness: { kind: "max-steps", limit: 500, onExceed: "wrapUp" },
     });
-
-    const replaced = await normalizeDynamicSubagentAgentConfig({
-      modelMetadata: metadata as never,
-      name: "coder",
-      state: new ContextContainer(),
-      value: defineAgent({
-        description: "Write code.",
-        experimental: { harness: { replace: createMaxStepsHarness(300) } },
-        model: "openai/gpt-5.5",
-      }),
-    });
-    expect(replaced.experimental).toEqual({
-      harness: { replace: { kind: "max-steps", limit: 300 } },
-    });
-
-    const disabled = await normalizeDynamicSubagentAgentConfig({
-      modelMetadata: metadata as never,
-      name: "coder",
-      state: new ContextContainer(),
-      value: defineAgent({
-        description: "Write code.",
-        experimental: { harness: false },
-        model: "openai/gpt-5.5",
-      }),
-    });
-    expect(disabled.experimental).toEqual({ harness: false });
-
-    const custom = await normalizeDynamicSubagentAgentConfig({
-      modelMetadata: metadata as never,
-      name: "coder",
-      state: new ContextContainer(),
-      value: defineAgent({
-        description: "Write code.",
-        experimental: { harness: defineHarness({ instructions: "Custom." }) },
-        model: "openai/gpt-5.5",
-      }),
-    });
-    expect(custom.experimental).toEqual({ harness: { kind: "resolver" } });
-
-    const rebuiltWrapped = await resolveDynamicSubagentHarness({
-      bundle: {} as never,
-      harness: wrapped.experimental!.harness!,
-    });
-    expect(isHarness(rebuiltWrapped)).toBe(true);
-
-    const rebuiltReplaced = await resolveDynamicSubagentHarness({
-      bundle: {} as never,
-      harness: replaced.experimental!.harness!,
-    });
     expect(
-      typeof rebuiltReplaced === "object" &&
-        rebuiltReplaced !== null &&
-        "replace" in rebuiltReplaced &&
-        isHarness(rebuiltReplaced.replace),
-    ).toBe(true);
-
-    const rebuiltDisabled = await resolveDynamicSubagentHarness({
-      bundle: {} as never,
-      harness: disabled.experimental!.harness!,
+      (await normalize({ harness: { replace: createMaxStepsHarness(300) } })).experimental,
+    ).toEqual({
+      harness: { kind: "max-steps", limit: 300, replace: true },
     });
-    expect(rebuiltDisabled).toBe(false);
+    expect((await normalize({ harness: createMaxStepsHarness(Number.NaN) })).experimental).toEqual({
+      harness: { kind: "max-steps", limit: 200 },
+    });
+    expect((await normalize({ harness: false })).experimental).toEqual({ harness: false });
+    expect(
+      (await normalize({ harness: defineHarness({ instructions: "Custom." }) })).experimental,
+    ).toEqual({ harness: { kind: "resolver" } });
+  });
+
+  it("rebuilds custom resolver-backed experimental.harness with restored memos and parentSessionId", async () => {
+    const customHarness = defineHarness({ instructions: "Custom." });
+    let seenParentSessionId: string | undefined;
+    let returnHarness = true;
+    const bundle = {
+      graph: {
+        nodesByNodeId: new Map([
+          [
+            "__root__",
+            {
+              subagentRegistry: {
+                dynamicResolvers: [
+                  {
+                    evaluate: async (ctx: {
+                      readonly memo: <T>(key: unknown, fn: () => T) => Promise<T>;
+                      readonly parentSessionId?: string;
+                    }) => {
+                      seenParentSessionId = ctx.parentSessionId;
+                      const tier = await ctx.memo("tier", () => {
+                        throw new Error("should restore from memo");
+                      });
+                      return defineAgent({
+                        description: `Tier ${String(tier)}`,
+                        ...(returnHarness && { experimental: { harness: customHarness } }),
+                        model: "openai/gpt-5.5",
+                      });
+                    },
+                    logicalPath: "subagents/coder/agent.ts",
+                    name: "coder",
+                    nodeId: "subagents/coder",
+                  },
+                ],
+              },
+            },
+          ],
+        ]),
+      },
+      nodeId: "subagents/coder",
+      turnAgent: { id: "coder" },
+    };
+    const binding: DynamicRemoteBinding = {
+      at: "2026-01-01T00:00:00.000Z",
+      channel: { kind: "unknown", metadata: {} },
+      memos: { [digestOf("tier")]: "pro" },
+      position: 0,
+      session: {
+        auth: { current: null, initiator: null },
+        id: "root::sub::child",
+        parent: {
+          callId: "call-1",
+          rootSessionId: "root",
+          sessionId: "root",
+          turn: { id: "t-1", sequence: 1 },
+        },
+      },
+    };
+
+    const rebuilt = await resolveDynamicSubagentHarness({
+      bundle: bundle as never,
+      harness: { binding: binding as never, kind: "resolver" },
+    });
+    expect(rebuilt).toBe(customHarness);
+    expect(isHarness(rebuilt)).toBe(true);
+    expect(seenParentSessionId).toBe("root");
+
+    await expect(
+      resolveDynamicSubagentHarness({ bundle: bundle as never, harness: { kind: "resolver" } }),
+    ).rejects.toThrow("cannot rebuild it from what the parent session kept for its child");
+
+    returnHarness = false;
+    await expect(
+      resolveDynamicSubagentHarness({
+        bundle: bundle as never,
+        harness: { binding: binding as never, kind: "resolver" },
+      }),
+    ).rejects.toThrow("no longer resolves an experimental.harness");
   });
 });

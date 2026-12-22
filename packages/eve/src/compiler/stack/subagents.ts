@@ -72,20 +72,28 @@ export function subagentLayerFor(
 
 export function readDynamicSubagentSelections(
   ctx: ContextReader,
+  options?: { readonly includeBindings?: boolean },
 ): Readonly<Record<string, Selection>> {
+  const includeBindings = options?.includeBindings !== false;
   const selections: Record<string, Selection> = {};
   for (const { id, slot } of slotsOf(ctx, "subagent")) {
     const selection = slot.value as Selection | null;
     if (selection === null) continue;
     const nodeId = id.slice("subagent:".length);
-    if (selection.kind === "remote" && selection.remoteAgent.credentials === true) {
+    const harness =
+      selection.kind === "subagent" ? selection.agentConfig.experimental?.harness : undefined;
+    if (
+      includeBindings &&
+      selection.kind === "remote" &&
+      selection.remoteAgent.credentials === true
+    ) {
       selections[nodeId] = { ...selection, binding: bindingOf(ctx, nodeId) };
     } else if (
+      includeBindings &&
       selection.kind === "subagent" &&
-      typeof selection.agentConfig.experimental?.harness === "object" &&
-      selection.agentConfig.experimental.harness !== null &&
-      "kind" in selection.agentConfig.experimental.harness &&
-      selection.agentConfig.experimental.harness.kind === "resolver"
+      harness !== undefined &&
+      harness !== false &&
+      harness.kind === "resolver"
     ) {
       const binding = parseJsonValue(JSON.parse(JSON.stringify(bindingOf(ctx, nodeId))));
       selections[nodeId] = {
