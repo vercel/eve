@@ -1418,8 +1418,8 @@ describe("createVercelSandbox", () => {
       await expect(end(state)).resolves.toEqual(expected);
     });
 
-    it("does not poll Sandbox.get during explicit connection.stop or session end when stop returns stopping", async () => {
-      const { end, fake, start } = session();
+    it("does not poll Sandbox.get on explicit connection.stop or sandbox.delete, and polls boundedly before deleting at session end", async () => {
+      const { fake, start } = session();
       const { connection, state } = await start();
       const sandbox = fake.sandboxes.get(state.sandboxName)!;
       sandbox.stop.mockResolvedValue({ id: "sbx_stopping", status: "stopping" });
@@ -1428,9 +1428,121 @@ describe("createVercelSandbox", () => {
       await expect(connection.stop()).resolves.toBeUndefined();
       expect(fake.sandboxModule.Sandbox.get).not.toHaveBeenCalled();
 
-      await expect(end(state)).resolves.toBeUndefined();
+      const implementation = createVercelImplementation({
+        createOptions: { projectId: "prj_1", teamId: "team_1", token: "tok_1" },
+        loadSandboxModule: async () => fake.sandboxModule as never,
+      });
+      const sessionContext = {
+        kind: "session" as const,
+        resolveProjectPath: (path: string) => path,
+        session: {
+          auth: { current: null, initiator: null },
+          id: "session-key",
+          turn: { id: "turn_1", sequence: 1 },
+        },
+        storagePath: "/tmp/test-app-root",
+      };
+
+      await expect(
+        implementation.onSessionEnd(sessionContext, state, { reason: "deleted" }),
+      ).resolves.toBeUndefined();
       expect(fake.sandboxModule.Sandbox.get).toHaveBeenCalledTimes(1);
       expect(sandbox.delete).toHaveBeenCalledTimes(1);
+
+      vi.useFakeTimers();
+      try {
+        const runningAtEnd = createMockSandbox({ name: state.sandboxName, status: "running" });
+        const finalStopped = createMockSandbox({ name: state.sandboxName, status: "stopped" });
+        finalStopped.currentSession = vi.fn(() => ({
+          activeCpuUsageMs: 210,
+          duration: 8_200,
+          memory: 4096,
+          networkTransfer: { egress: 128, ingress: 512 },
+          region: "iad1",
+          sessionId: "sbx_final_run",
+          status: "stopped" as const,
+          vcpus: 2,
+        })) as never;
+        fake.seedTemplate(state.sandboxName, runningAtEnd);
+        runningAtEnd.stop.mockResolvedValueOnce({ id: "sbx_final_run", status: "stopping" });
+        let getCalls = 0;
+        fake.sandboxModule.Sandbox.get.mockImplementation(async () => {
+          getCalls += 1;
+          if (getCalls === 1) return runningAtEnd;
+          if (getCalls === 2) {
+            return createMockSandbox({ name: state.sandboxName, status: "stopping" });
+          }
+          return finalStopped;
+        });
+
+        const endPromise = implementation.onSessionEnd(sessionContext, state, {
+          reason: "completed",
+        });
+        await vi.advanceTimersByTimeAsync(2_000);
+        await expect(endPromise).resolves.toEqual({
+          activeCpuMs: 210,
+          durationMs: 8_200,
+          memoryMb: 4096,
+          networkEgressBytes: 128,
+          networkIngressBytes: 512,
+          providerSessionId: "sbx_final_run",
+          region: "iad1",
+          vcpus: 2,
+        });
+        expect(getCalls).toBe(3);
+        expect(runningAtEnd.delete).toHaveBeenCalledTimes(1);
+
+        const stoppingAtEnd = createMockSandbox({ name: state.sandboxName, status: "stopping" });
+        stoppingAtEnd.currentSession = vi.fn(() => ({
+          sessionId: "sbx_prior_stopping",
+          status: "stopping" as const,
+        })) as never;
+        const priorFinished = createMockSandbox({ name: state.sandboxName, status: "stopped" });
+        priorFinished.currentSession = vi.fn(() => ({
+          activeCpuUsageMs: 75,
+          duration: 3_100,
+          memory: 2048,
+          region: "fra1",
+          sessionId: "sbx_prior_stopping",
+          status: "stopped" as const,
+          vcpus: 1,
+        })) as never;
+        fake.seedTemplate(state.sandboxName, stoppingAtEnd);
+        let priorGetCalls = 0;
+        fake.sandboxModule.Sandbox.get.mockImplementation(async () => {
+          priorGetCalls += 1;
+          return priorGetCalls === 1 ? stoppingAtEnd : priorFinished;
+        });
+
+        const priorReported: unknown[] = [];
+        const priorEndPromise = implementation.onSessionEnd(
+          {
+            ...sessionContext,
+            reportStoppedUsage: (usage, reason) => priorReported.push({ reason, usage }),
+          },
+          state,
+          { reason: "expired" },
+        );
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(priorEndPromise).resolves.toBeUndefined();
+        expect(priorGetCalls).toBe(2);
+        expect(priorReported).toEqual([
+          {
+            reason: undefined,
+            usage: {
+              activeCpuMs: 75,
+              durationMs: 3_100,
+              memoryMb: 2048,
+              providerSessionId: "sbx_prior_stopping",
+              region: "fra1",
+              vcpus: 1,
+            },
+          },
+        ]);
+        expect(stoppingAtEnd.delete).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("distinguishes already-stopped runs from live runs during onSessionEnd when reportStoppedUsage is supplied", async () => {

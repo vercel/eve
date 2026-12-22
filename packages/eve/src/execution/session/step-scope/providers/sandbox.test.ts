@@ -53,7 +53,7 @@ describe("sandboxProvider", () => {
     vi.mocked(ensureSandboxAccess).mockResolvedValue({
       captureState: vi.fn().mockResolvedValue({ initialized: false, session: null }),
       release: vi.fn().mockResolvedValue(undefined),
-      end: vi.fn().mockResolvedValue(undefined),
+      end: vi.fn().mockResolvedValue([]),
       get: vi.fn().mockResolvedValue(null),
       stop: vi.fn().mockResolvedValue(undefined),
       open: vi.fn().mockResolvedValue(null),
@@ -93,7 +93,7 @@ describe("sandboxProvider", () => {
   it("exposes terminal cleanup through a framework-only context key", async () => {
     const ctx = new ContextContainer();
     const registry: RuntimeSandboxRegistry = createStubSandboxRegistry();
-    const end = vi.fn().mockResolvedValue(undefined);
+    const end = vi.fn().mockResolvedValue([]);
     vi.mocked(ensureSandboxAccess).mockResolvedValueOnce({
       captureState: vi.fn().mockResolvedValue({ session: null }),
       release: vi.fn().mockResolvedValue(undefined),

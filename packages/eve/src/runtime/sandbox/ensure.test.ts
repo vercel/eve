@@ -1058,7 +1058,8 @@ describe("idle stop marker", () => {
     };
 
     let resumeBehavior: "noop" | "report-timeout" | "report-no-id" = "noop";
-    let endBehavior: "stop-live" | "report-already-stopped" = "stop-live";
+    let endBehavior: "stop-live" | "report-already-stopped" | "report-prior-and-stop-live" =
+      "stop-live";
 
     const provider = defineSandboxProvider({
       name: "test-pending-reason",
@@ -1067,6 +1068,11 @@ describe("idle stop marker", () => {
           if (endBehavior === "report-already-stopped") {
             ctx.reportStoppedUsage?.(deferredIdleUsage);
             return undefined;
+          }
+          if (endBehavior === "report-prior-and-stop-live") {
+            ctx.reportStoppedUsage?.(deferredIdleUsage);
+            ctx.reportStoppedUsage?.(timeoutUsage);
+            return newRunEndUsage;
           }
           return newRunEndUsage;
         },
@@ -1124,11 +1130,13 @@ describe("idle stop marker", () => {
     expect(afterReopen.pendingStopReason).toBeUndefined();
 
     endBehavior = "stop-live";
-    await expect(first.end("completed")).resolves.toEqual({
-      provider: "test-pending-reason",
-      reason: "session-end",
-      usage: newRunEndUsage,
-    });
+    await expect(first.end("completed")).resolves.toEqual([
+      {
+        provider: "test-pending-reason",
+        reason: "session-end",
+        usage: newRunEndUsage,
+      },
+    ]);
     await first.release();
 
     const timeoutReported: unknown[] = [];
@@ -1171,11 +1179,13 @@ describe("idle stop marker", () => {
     const afterIdleStop = await fourth.captureState();
     expect(afterIdleStop.pendingStopReason).toBe("idle");
     endBehavior = "report-already-stopped";
-    await expect(fourth.end("expired")).resolves.toEqual({
-      provider: "test-pending-reason",
-      reason: "idle",
-      usage: deferredIdleUsage,
-    });
+    await expect(fourth.end("expired")).resolves.toEqual([
+      {
+        provider: "test-pending-reason",
+        reason: "idle",
+        usage: deferredIdleUsage,
+      },
+    ]);
     await fourth.release();
 
     const liveEndWithStalePending = await ensureSandboxAccess({
@@ -1185,12 +1195,40 @@ describe("idle stop marker", () => {
       state: { pendingStopReason: "idle", session: afterStopping.session },
     });
     endBehavior = "stop-live";
-    await expect(liveEndWithStalePending.end("completed")).resolves.toEqual({
-      provider: "test-pending-reason",
-      reason: "session-end",
-      usage: newRunEndUsage,
-    });
+    await expect(liveEndWithStalePending.end("completed")).resolves.toEqual([
+      {
+        provider: "test-pending-reason",
+        reason: "session-end",
+        usage: newRunEndUsage,
+      },
+    ]);
     await liveEndWithStalePending.release();
+
+    const bothPriorAndLiveEnd = await ensureSandboxAccess({
+      nodeId: "root",
+      registry,
+      sessionId: "session-pending-both-end",
+      state: { pendingStopReason: "idle", session: afterStopping.session },
+    });
+    endBehavior = "report-prior-and-stop-live";
+    await expect(bothPriorAndLiveEnd.end("completed")).resolves.toEqual([
+      {
+        provider: "test-pending-reason",
+        reason: "idle",
+        usage: deferredIdleUsage,
+      },
+      {
+        provider: "test-pending-reason",
+        reason: "stopped",
+        usage: timeoutUsage,
+      },
+      {
+        provider: "test-pending-reason",
+        reason: "session-end",
+        usage: newRunEndUsage,
+      },
+    ]);
+    await bothPriorAndLiveEnd.release();
 
     const noIdReported: unknown[] = [];
     const noIdFirst = await ensureSandboxAccess({

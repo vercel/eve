@@ -139,7 +139,7 @@ export const EarlierRemoteCallerKey = new ContextKey<number>(
 export const SessionKey = new ContextKey<Session>("eve.session");
 export const SandboxKey = new ContextKey<SandboxAccess>("eve.sandbox");
 export const SandboxTerminalCleanupKey = new ContextKey<
-  (reason: SandboxSessionEndReason) => Promise<SandboxStoppedData | void>
+  (reason: SandboxSessionEndReason) => Promise<readonly SandboxStoppedData[] | void>
 >("eve.internal.sandboxTerminalCleanup");
 export const HandleEventKey = new ContextKey<HandleEventFn>("eve.internal.handleEvent");
 export const ToolChannelKey = new ContextKey<{

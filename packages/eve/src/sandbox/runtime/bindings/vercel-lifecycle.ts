@@ -17,6 +17,7 @@ import type {
 
 export async function deleteNamedVercelSandbox(input: {
   readonly createOptions: VercelCreateOptions;
+  readonly pollUsage?: boolean;
   readonly reportStoppedUsage?: SandboxSessionContext["reportStoppedUsage"];
   readonly sandboxModule: VercelModule;
   readonly sandboxName: string;
@@ -35,9 +36,27 @@ export async function deleteNamedVercelSandbox(input: {
   try {
     if (sandbox.status === "running" || sandbox.status === "pending") {
       const stopResult = await stopVercelSandbox(sandbox, input.signal);
-      usage = extractVercelSessionUsage(sandbox, stopResult);
+      usage =
+        input.pollUsage === true
+          ? await readVercelStoppedSessionUsage({
+              createOptions: input.createOptions,
+              sandbox,
+              sandboxModule: input.sandboxModule,
+              signal: input.signal,
+              stopResult,
+            })
+          : extractVercelSessionUsage(sandbox, stopResult);
     } else {
-      const priorUsage = extractVercelSessionUsage(sandbox);
+      const priorUsage =
+        input.pollUsage === true &&
+        (sandbox.status === "stopping" || sandbox.status === "snapshotting")
+          ? await readVercelStoppedSessionUsage({
+              createOptions: input.createOptions,
+              sandbox,
+              sandboxModule: input.sandboxModule,
+              signal: input.signal,
+            })
+          : extractVercelSessionUsage(sandbox);
       if (priorUsage !== undefined) {
         if (input.reportStoppedUsage !== undefined) {
           input.reportStoppedUsage(priorUsage);

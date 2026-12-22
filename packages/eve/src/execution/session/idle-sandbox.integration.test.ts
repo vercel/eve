@@ -712,4 +712,60 @@ describe("idle sandbox stop step", () => {
       },
     );
   });
+
+  it("publishes both prior reported usage and live session-end usage when onSessionEnd reports both", async () => {
+    const hookEvents: unknown[] = [];
+    const priorUsage = {
+      activeCpuMs: 60,
+      durationMs: 2_500,
+      providerSessionId: "sbx_prior_1",
+    };
+    const finalUsage = {
+      activeCpuMs: 90,
+      durationMs: 3_500,
+      providerSessionId: "sbx_final_2",
+    };
+
+    await withSession(
+      {
+        input: { message: "Alice finishes immediately." },
+        hooks: {
+          "finish-now": defineHook({
+            events: {
+              "turn.settled"(event, ctx) {
+                if (event.data.outcome === "completed") ctx.end("Finished.");
+              },
+            },
+          }),
+          "record-sandbox": defineHook({
+            events: {
+              "sandbox.stopped"(event) {
+                hookEvents.push(event.data);
+              },
+            },
+          }),
+          sandbox: sandboxOnTurns(),
+        },
+        name: "sandbox-end-multi-usage-in-process",
+        sandboxIdle: {
+          idleTimeoutMs: false,
+          onSessionEnd: async (_id, _reason, ctx) => {
+            ctx.reportStoppedUsage?.(priorUsage);
+            return finalUsage;
+          },
+        },
+      },
+      async (session) => {
+        const ending = await session.nextUntil((event) => event.type === "session.ended");
+        const stoppedEvents = ending
+          .filter((event) => event.type === "sandbox.stopped")
+          .map((event) => event.data);
+        expect(stoppedEvents).toEqual([
+          { provider: "eve-test-memory", reason: "stopped", usage: priorUsage },
+          { provider: "eve-test-memory", reason: "session-end", usage: finalUsage },
+        ]);
+        expect(hookEvents).toEqual(stoppedEvents);
+      },
+    );
+  });
 });

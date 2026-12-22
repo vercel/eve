@@ -70,7 +70,7 @@ interface EnsureSandboxAccessInput extends AgentSandboxTemplate {
 
 export interface EnsuredSandboxAccess extends SandboxAccess {
   readonly idleTimeoutMs: number | undefined;
-  end(reason: SandboxSessionEndReason): Promise<SandboxStoppedData | undefined>;
+  end(reason: SandboxSessionEndReason): Promise<readonly SandboxStoppedData[]>;
   markUnhealthy?(): void;
   release(): Promise<void>;
   settle(): Promise<void>;
@@ -190,7 +190,7 @@ export async function ensureSandboxAccess(
       },
       currentGeneration: () => null,
       async end() {
-        return undefined;
+        return [];
       },
       idleTimeoutMs,
       async get() {
@@ -598,7 +598,7 @@ export async function ensureSandboxAccess(
       forgetSandbox(current.providerName);
     },
     async end(reason: SandboxSessionEndReason) {
-      if (input.ownsSandbox === false) return undefined;
+      if (input.ownsSandbox === false) return [];
       unhealthy = true;
       await preparations;
       if (requiring !== undefined) await requiring.catch(() => undefined);
@@ -613,12 +613,12 @@ export async function ensureSandboxAccess(
       discardPooled(provider);
       const recorded = await recordedProvider(provider);
       const effectiveProviderName = recorded?.providerName ?? provider.providerName;
-      let reportedPrior: SandboxStoppedData | undefined;
+      const stoppedRuns: SandboxStoppedData[] = [];
       let usage: SandboxUsage | void;
       try {
         usage = await recorded?.implementation.onSessionEnd(
           providerContext("sandbox-cleanup", effectiveProviderName, (data) => {
-            reportedPrior ??= data;
+            stoppedRuns.push(data);
           }),
           recorded.state,
           {
@@ -632,9 +632,10 @@ export async function ensureSandboxAccess(
           sessionId: input.sessionId,
         });
       }
-      const accepted = acceptUsage(effectiveProviderName, "session-end", usage) ?? reportedPrior;
+      const accepted = acceptUsage(effectiveProviderName, "session-end", usage);
+      if (accepted !== undefined) stoppedRuns.push(accepted);
       forgetSandbox(provider.providerName);
-      return accepted;
+      return stoppedRuns;
     },
     async get() {
       await preparations;

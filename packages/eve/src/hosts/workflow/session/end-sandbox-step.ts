@@ -42,13 +42,13 @@ export async function endSessionSandboxStep(input: {
   const ctx = await deserializeContext(input.serializedContext);
   const durable = readDurableSession(input.sessionState);
   const session = hydrateDurableSession(durable);
-  let stopped: SandboxStoppedData | void = undefined;
+  let stopped: readonly SandboxStoppedData[] = [];
   await withContextScope(ctx, session, async (enrichedSession) => {
-    stopped = await ctx.get(SandboxTerminalCleanupKey)?.(input.reason);
+    stopped = (await ctx.get(SandboxTerminalCleanupKey)?.(input.reason)) ?? [];
     return { result: undefined, session: enrichedSession };
   });
   if (
-    stopped !== undefined &&
+    stopped.length > 0 &&
     input.sessionWritable !== undefined &&
     storedProjection(durable.state).view.session.status === "open"
   ) {
@@ -59,7 +59,7 @@ export async function endSessionSandboxStep(input: {
           sessionState: input.sessionState,
           sessionWritable: input.sessionWritable,
         }),
-        [commitSandboxStoppedFact(stopped)],
+        stopped.map((data) => commitSandboxStoppedFact(data)),
       );
       return {
         serializedContext: published.serializedContext,

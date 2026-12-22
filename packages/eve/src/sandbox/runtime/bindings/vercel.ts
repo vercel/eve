@@ -132,11 +132,12 @@ export function createVercelSandbox(
     (image === VERCEL_EVE_SANDBOX_IMAGE || image === VERCEL_EVE_GIT_SANDBOX_IMAGE);
 
   return {
-    async onSessionEnd(context, state, { signal }) {
+    async onSessionEnd(context, state, { reason, signal }) {
       try {
         return await retryVercelRateLimit(async () => {
           return await deleteNamedVercelSandbox({
             createOptions,
+            pollUsage: reason !== "deleted",
             reportStoppedUsage: context.reportStoppedUsage,
             sandboxModule: await loadSandboxModule(),
             sandboxName: state?.sandboxName ?? vercelSessionName(context.session.id),

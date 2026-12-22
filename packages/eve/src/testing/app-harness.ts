@@ -65,6 +65,7 @@ interface TestAppDescriptor {
     readonly onSessionEnd?: (
       sessionId: string,
       reason: import("#public/sandbox/provider.js").SandboxSessionEndOptions["reason"],
+      context: import("#public/sandbox/provider.js").SandboxSessionContext,
     ) => Promise<import("#public/sandbox/provider.js").SandboxUsage | void>;
     readonly onStop?: (
       sessionId: string,
@@ -146,7 +147,7 @@ function createTestSandboxProvider(
           endedSessionIds.push(context.session.id);
         }
         sessionSandboxes.delete(context.session.id);
-        return await idle?.onSessionEnd?.(context.session.id, reason);
+        return await idle?.onSessionEnd?.(context.session.id, reason, context);
       },
       async prepare() {
         return null;

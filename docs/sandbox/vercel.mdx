@@ -90,7 +90,7 @@ export default defineHook({
 });
 ```
 
-`sandbox.stopped` reports raw provider telemetry, not an invoice estimate, and omits `costUsd`. Vercel populates per-session usage after a VM stops, so `onSessionIdle` polls briefly (up to 5 seconds) without resuming it, while explicit `sandbox.stop()` and `sandbox.delete()` never block on polling and defer unreported runs to the next `resume()` or session end with their original stop reason preserved. Runs stopped outside eve (such as a provider timeout) are recorded on the next `resume()` with `reason: "stopped"`. For billing-grade guarantees across sandboxes that time out and never resume, subscribe to Vercel's `sandbox.session.stopped` lifecycle webhook.
+`sandbox.stopped` reports raw provider telemetry, not an invoice estimate, and omits `costUsd`. Vercel populates per-session usage after a VM stops, so `onSessionIdle` and session end (`onSessionEnd`) poll briefly (up to 5 seconds total wall-clock time) without resuming the sandbox before finishing or deleting it. Explicit `sandbox.stop()` never blocks on polling and defers unreported runs to the next `resume()` or session end with their original stop reason preserved. Explicit `sandbox.delete()` also never blocks on polling, so usage for a run still stopping at deletion time is best-effort and omitted if not immediately populated. Runs stopped outside eve (such as a provider timeout) are recorded on the next `resume()` or session end with `reason: "stopped"`. For billing-grade guarantees across sandboxes that time out and never resume, subscribe to Vercel's `sandbox.session.stopped` lifecycle webhook.
 
 ## The eve-git image
 
