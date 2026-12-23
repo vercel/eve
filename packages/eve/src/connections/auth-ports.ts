@@ -17,6 +17,7 @@ import { buildApprovalResponseAuth } from "#execution/tool-auth.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import { SIGN_IN_DECLINED } from "#harness/hitl/sign-ins.js";
+import { isInteractionExpired } from "#harness/hitl/index.js";
 import { signInInteractionId } from "#harness/interaction-facts.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { currentProjection } from "#harness/session-machine/current.js";
@@ -50,9 +51,11 @@ export function dropClosedSignInResults(ctx: ContextContainer): void {
 export function consumeAuthorizationCallbacks(input: {
   readonly ctx: ContextContainer;
   readonly input: HarnessStepInput | undefined;
+  readonly now?: number;
   readonly session: HarnessSession;
 }): AuthorizationCallbacksResult {
   const { ctx } = input;
+  const now = input.now ?? Date.now();
   let session = input.session;
   let stepInput = input.input;
   let signInCompletions: SignInCompletions | undefined;
@@ -60,7 +63,11 @@ export function consumeAuthorizationCallbacks(input: {
     stepInput?.authorizationCallbacks !== undefined &&
     stepInput.authorizationCallbacks.length > 0
   ) {
-    const { signIns } = readHitlState(session.state);
+    const tables = currentProjection(ctx).view;
+    const signIns = readHitlState(session.state).signIns.filter((challenge) => {
+      const row = tables.interactions[signInInteractionId(challenge)];
+      return row === undefined || (row.status === "open" && !isInteractionExpired(row, now));
+    });
     if (signIns.length > 0) {
       const { matches } = matchAuthorizationCallbacks(
         signIns,

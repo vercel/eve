@@ -6,6 +6,7 @@ import {
   signInsAnswered,
   signInsEnded,
 } from "#execution/hitl/sign-in-callbacks.js";
+import { isInteractionExpired } from "#harness/hitl/index.js";
 import { mergeCoreHost } from "#context/core-host.js";
 import { createSessionWorkflowRunsPort } from "#execution/tools/workflow/runs-port.js";
 import type { StartWorkflowToolRun } from "#execution/tools/workflow/start.js";
@@ -1036,7 +1037,11 @@ async function matchStepSignIns(
   readonly delivery: NonNullable<TurnStepInput["input"]>["delivery"];
   readonly durableSession: ReturnType<typeof readDurableSession>;
 }> {
-  const { signIns } = readHitlState(durableSession.state);
+  const now = Date.now();
+  const signIns = readHitlState(durableSession.state).signIns.filter((challenge) => {
+    const row = checkpointProjection.view.interactions[signInInteractionId(challenge)];
+    return row === undefined || (row.status === "open" && !isInteractionExpired(row, now));
+  });
   if (signIns.length === 0 || delivery === undefined) {
     return { completedAuths: undefined, delivery, durableSession };
   }

@@ -5,6 +5,7 @@ import {
   sameResponder,
   UNAUTHENTICATED_QUESTION_FEEDBACK,
 } from "#approval/requester-only.js";
+import { INTERACTION_EXPIRED_REASON, isInteractionExpired } from "./deadlines.js";
 import { isSteeredApprovalPolicy, markSteeredResponseContext } from "#approval/steered-marker.js";
 import { isTurnSteered } from "#context/turn-authority.js";
 import { transition } from "#harness/session-machine/commit.js";
@@ -81,6 +82,11 @@ export function checkResponders(
     if (seen.has(responseId)) continue;
     seen.add(responseId);
     if (view.projection.view.responses[responseId] !== undefined) continue;
+    const targetInteraction = view.projection.view.interactions[response.interactionId];
+    if (targetInteraction?.status === "open" && isInteractionExpired(targetInteraction, now)) {
+      refuse(INTERACTION_EXPIRED_REASON, responseId);
+      continue;
+    }
     const found = batchForRequest(view, response.interactionId);
     if (found?.work.phase.kind !== "awaiting_approval") {
       const interaction = view.projection.view.interactions[response.interactionId];

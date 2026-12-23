@@ -553,6 +553,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       const authStep = hostPorts.auth?.authorization?.consumeCallbacks?.({
         ctx,
         input: effectiveInput,
+        now: input.now?.() ?? Date.now(),
         session,
       });
       if (authStep !== undefined) {

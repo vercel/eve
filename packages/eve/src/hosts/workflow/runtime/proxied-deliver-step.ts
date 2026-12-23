@@ -1,3 +1,4 @@
+import { INTERACTION_EXPIRED_REASON, isInteractionExpired } from "#harness/hitl/index.js";
 import { sessionHarness } from "#definitions/agent.js";
 import { hasInteractionRespondStage, type HarnessStack } from "#definitions/harness/stack.js";
 import {
@@ -178,66 +179,65 @@ export async function routeProxiedDeliver(
     }[] = [];
     for (const forChild of routed.forChildren) {
       if (forChild.workflowAsk !== undefined) {
+        const now = Date.now();
         const coreDecision = isUnauthenticatedQuestionResponder(turnAuth, responderAuth)
           ? ({ reason: UNAUTHENTICATED_QUESTION_FEEDBACK, status: "rejected" } as const)
           : ({ status: "allowed" } as const);
         const { ctx: wfCtx, stack: wfStack } = await loadWorkflowRespondScope();
-        if (hasInteractionRespondStage(wfStack)) {
-          const acceptedAnswers: Answer[] = [];
-          const refusedAnswers: { readonly answer: Answer; readonly reason: string }[] = [];
-          for (const answer of forChild.payload.answers) {
-            const row = tables.interactions[answer.interactionId];
-            if (row === undefined || row.status !== "open") {
-              if (coreDecision.status === "rejected") {
-                refusedAnswers.push({ answer, reason: coreDecision.reason });
-              } else {
-                acceptedAnswers.push(answer);
-              }
-              continue;
-            }
-            const decision = await evaluateInteractionRespondOnStack(wfStack, wfCtx, {
-              answer: answerValueOf(answer),
-              coreDecision,
-              initiator: initiatorAuthOf(wfCtx) ?? turnAuth ?? null,
-              interactionId: answer.interactionId,
-              request: row.request,
-              responder: responderAuth,
-              sessionId: durableSession.sessionId,
-              ...(row.origin?.call !== undefined && {
-                toolInput: row.origin.call.input,
-                toolName: row.origin.call.name,
-              }),
-              view: tables,
-            });
-            if (decision.status === "rejected") {
-              refusedAnswers.push({ answer, reason: decision.reason });
+        const hasRespond = hasInteractionRespondStage(wfStack);
+        const acceptedAnswers: Answer[] = [];
+        const refusedAnswers: { readonly answer: Answer; readonly reason: string }[] = [];
+        for (const answer of forChild.payload.answers) {
+          const row = tables.interactions[answer.interactionId];
+          if (row !== undefined && row.status === "open" && isInteractionExpired(row, now)) {
+            refusedAnswers.push({ answer, reason: INTERACTION_EXPIRED_REASON });
+            continue;
+          }
+          if (!hasRespond || row === undefined || row.status !== "open") {
+            if (coreDecision.status === "rejected") {
+              refusedAnswers.push({ answer, reason: coreDecision.reason });
             } else {
               acceptedAnswers.push(answer);
             }
+            continue;
           }
-          for (const refused of refusedAnswers) {
-            refusedChildren.push({
-              forChild: { ...forChild, payload: { answers: [refused.answer] } },
-              reason: refused.reason,
-            });
+          const decision = await evaluateInteractionRespondOnStack(wfStack, wfCtx, {
+            answer: answerValueOf(answer),
+            coreDecision,
+            initiator: initiatorAuthOf(wfCtx) ?? turnAuth ?? null,
+            interactionId: answer.interactionId,
+            request: row.request,
+            responder: responderAuth,
+            sessionId: durableSession.sessionId,
+            ...(row.origin?.call !== undefined && {
+              toolInput: row.origin.call.input,
+              toolName: row.origin.call.name,
+            }),
+            view: tables,
+          });
+          if (decision.status === "rejected") {
+            refusedAnswers.push({ answer, reason: decision.reason });
+          } else {
+            acceptedAnswers.push(answer);
           }
-          if (acceptedAnswers.length === 0) continue;
-          const acceptedChild =
-            acceptedAnswers.length === forChild.payload.answers.length
-              ? forChild
-              : { ...forChild, payload: { answers: acceptedAnswers } };
-          steeredByWorkflowAsk = true;
-          for (const answer of acceptedChild.payload.answers) {
-            answeredQuestionInteractionIds.push(answer.interactionId);
-          }
-          allowedForChildren.push(acceptedChild);
-          continue;
         }
-        if (coreDecision.status === "rejected") {
-          refusedChildren.push({ forChild, reason: coreDecision.reason });
-          continue;
+        for (const refused of refusedAnswers) {
+          refusedChildren.push({
+            forChild: { ...forChild, payload: { answers: [refused.answer] } },
+            reason: refused.reason,
+          });
         }
+        if (acceptedAnswers.length === 0) continue;
+        const acceptedChild =
+          acceptedAnswers.length === forChild.payload.answers.length
+            ? forChild
+            : { ...forChild, payload: { answers: acceptedAnswers } };
         steeredByWorkflowAsk = true;
+        for (const answer of acceptedChild.payload.answers) {
+          answeredQuestionInteractionIds.push(answer.interactionId);
+        }
+        allowedForChildren.push(acceptedChild);
+        continue;
       }
       for (const answer of forChild.payload.answers) {
         if (
