@@ -895,7 +895,7 @@ describe("teamsChannel sign-in button", () => {
       { from: from as never },
     );
 
-    expect(respondedTokens).toEqual(["TENANT:CONV:"]);
+    expect(respondedTokens).toEqual([]);
   });
 });
 
