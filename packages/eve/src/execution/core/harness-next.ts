@@ -39,12 +39,13 @@ import { requestCalls } from "#harness/session-machine/calls.js";
 import { completeParts } from "#harness/session-machine/content.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import { cancel, setNextState } from "#harness/session-machine/transitions.js";
+import { ownOpenRequestIds } from "#harness/session-machine/view.js";
 import type { StepResult } from "#harness/types.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { CallRow } from "#protocol/session-projection/tables.js";
 import { earliestWakeAt, isRunnableContinuation } from "#kernel/continuation.js";
 import { nextTaskHold } from "#kernel/session-state.js";
-import { dueContinuations } from "#kernel/wait.js";
+import { dueContinuations, earliestInteractionDeadline } from "#kernel/wait.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import type {
   HarnessAction,
@@ -207,14 +208,26 @@ export async function runNextStage(
         state: nextTaskHold.write(cur.state, { taskIds: workingTaskIds, turnId }),
       });
     }
+    const nowMs = runtime.config.now?.() ?? Date.now();
     const detachedConts = dueContinuations(
       inspectContinuations(runtime, store, turnId).filter((c) => c.detached === true),
-      runtime.config.now?.() ?? Date.now(),
+      nowMs,
     );
-    if (detachedConts.some(isRunnableContinuation)) {
+    const waitView = store.view();
+    const interactionWake = earliestInteractionDeadline(
+      waitView.projection.view,
+      ownOpenRequestIds(waitView),
+    );
+    if (detachedConts.some(isRunnableContinuation) || (interactionWake ?? Infinity) <= nowMs) {
       return { outcome: { kind: "continue" }, session: store.session() };
     }
-    const wakeAt = earliestWakeAt(detachedConts);
+    const contWake = earliestWakeAt(detachedConts);
+    const wakeAt =
+      contWake === undefined
+        ? interactionWake
+        : interactionWake === undefined
+          ? contWake
+          : Math.min(contWake, interactionWake);
     return {
       outcome: {
         kind: "waiting",

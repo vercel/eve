@@ -3,6 +3,7 @@ import type { ToolResultPart } from "ai";
 import { ContextKey } from "#context/key.js";
 import {
   hasQueuedTurnInput,
+  nowOf,
   parkSession,
   waitOf,
   workingTaskIdsOf,
@@ -36,10 +37,12 @@ import {
   detachedOwnerOfCall,
   detachedTreeContinuations,
   hasForegroundBatches,
+  ownOpenRequestIds,
 } from "#harness/session-machine/view.js";
 import { isObject } from "#shared/guards.js";
 import type { StepCoordinates, StepResult } from "#harness/types.js";
 import { nextTaskHold } from "#kernel/session-state.js";
+import { earliestInteractionDeadline } from "#kernel/wait.js";
 import {
   earliestWakeAt,
   type ContinuationSummary,
@@ -433,12 +436,21 @@ export function parkDetachedStep(
 ): StepResult {
   const view = store.view();
   const wait = waitOf(rt, store);
-  if (wait.kind === "runnable" && (wait.continuation !== undefined || hasQueuedTurnInput(view))) {
+  const interactionWake = earliestInteractionDeadline(
+    view.projection.view,
+    ownOpenRequestIds(view),
+  );
+  if (
+    wait.kind === "runnable" &&
+    (wait.continuation !== undefined ||
+      hasQueuedTurnInput(view) ||
+      (interactionWake ?? Infinity) <= nowOf(rt))
+  ) {
     return { outcome: { kind: "continue" }, session: store.session() };
   }
   const treeWake = earliestWakeAt(detachedTreeContinuations(view.turn));
   const waitWake = wait.kind === "waiting" ? wait.wakeAt : undefined;
-  const due = [wakeAt, treeWake, waitWake].filter((at) => at !== undefined);
+  const due = [wakeAt, treeWake, waitWake, interactionWake].filter((at) => at !== undefined);
   const earliest = due.length === 0 ? undefined : Math.min(...due);
   if (!hasForegroundBatches(view.turn)) {
     const held = workingTaskIdsOf(rt, store);

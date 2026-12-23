@@ -226,4 +226,54 @@ describe("sessionWait", () => {
       kind: "runnable",
     });
   });
+
+  it("schedules expiry for local detached approvals excluded from ownOpenRequestIds", () => {
+    const tables = emptySessionView();
+    const expiresMs = Date.parse("2026-12-06T00:05:00.000Z");
+    foldLines(
+      tables,
+      [
+        {
+          at: "2026-12-06T00:00:00.000Z",
+          facts: [
+            {
+              data: {
+                interactionId: "detached-approval",
+                request: {
+                  expiresAt: "2026-12-06T00:05:00.000Z",
+                  kind: "approval",
+                  prompt: "Approve detached deploy?",
+                },
+                subject: { callId: "inner-call" },
+              },
+              type: "interaction.opened",
+            },
+          ],
+        },
+      ],
+      0,
+    );
+    const detachedBatch: ContinuationSummary = {
+      callId: "cm-detached",
+      detached: true,
+      kind: "code-mode",
+      onSteer: "keep",
+      version: 1,
+      waiting: { hookTokens: ["batch:cm-detached"] },
+    };
+    const detachedFacts: WaitFacts = {
+      ...facts,
+      ownOpenRequestIds: new Set(),
+      tables,
+      taskCallIds: ["cm-detached"],
+    };
+    expect(sessionWait(detachedFacts, expiresMs - 1_000, [detachedBatch])).toEqual({
+      kind: "waiting",
+      reasons: ["tasks"],
+      wakeAt: expiresMs,
+    });
+    expect(sessionWait(detachedFacts, expiresMs, [detachedBatch])).toEqual({
+      kind: "runnable",
+    });
+  });
 });

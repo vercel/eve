@@ -85,6 +85,7 @@ import { runSlice } from "#execution/core/model-call-batching.js";
 import { waitOf } from "#execution/core/step-session.js";
 import { withToolStartCheckpoint } from "#execution/tool-port/call-executor.js";
 import { earliestWakeAt } from "#kernel/continuation.js";
+import { earliestInteractionDeadline } from "#kernel/wait.js";
 import { activeStepAdmission } from "#kernel/admission.js";
 import { omitClientContext, readClientContext } from "#shared/client-context.js";
 import { inputTextKey } from "#shared/input-text.js";
@@ -122,6 +123,7 @@ import {
   activeTurnId,
   detachedTreeContinuations,
   isBetweenTurns,
+  ownOpenRequestIds,
   turnPosition,
 } from "#harness/session-machine/view.js";
 import { announceWaiting } from "#harness/session-machine/waiting.js";
@@ -826,14 +828,19 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           }
           computedIdleWakeAt = lifecycleScope.idleWakeAt?.();
         }
-        const detachedWakeAt = earliestWakeAt(
-          detachedTreeContinuations(sessionView(currentProjection(ctx), slice.session.state).turn),
+        const postView = sessionView(currentProjection(ctx), slice.session.state);
+        const detachedWakeAt = earliestWakeAt(detachedTreeContinuations(postView.turn));
+        const interactionWakeAt = earliestInteractionDeadline(
+          postView.projection.view,
+          ownOpenRequestIds(postView),
         );
-        if (detachedWakeAt !== undefined) {
-          computedIdleWakeAt =
-            computedIdleWakeAt === undefined
-              ? detachedWakeAt
-              : Math.min(computedIdleWakeAt, detachedWakeAt);
+        for (const candidate of [detachedWakeAt, interactionWakeAt]) {
+          if (candidate !== undefined) {
+            computedIdleWakeAt =
+              computedIdleWakeAt === undefined
+                ? candidate
+                : Math.min(computedIdleWakeAt, candidate);
+          }
         }
       } catch (error) {
         await lifecycleScope?.rollback?.(error);

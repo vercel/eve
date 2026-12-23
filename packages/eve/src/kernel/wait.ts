@@ -45,7 +45,7 @@ export function earliestInteractionDeadline(
     if (row.status !== "open" || admitted.has(row.interactionId)) continue;
     const owned =
       ownOpenRequestIds.has(row.interactionId) ||
-      (row.request.kind === "sign-in" && row.origin === undefined) ||
+      row.origin === undefined ||
       extra?.has(row.interactionId) === true;
     if (!owned) continue;
     const expiresAt = parseInteractionExpiresAt(row.request.expiresAt);
