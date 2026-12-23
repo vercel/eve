@@ -273,6 +273,8 @@ export function endingStepKeys(view: SessionView): ReadonlySet<string> {
 }
 
 export function committedEndingStep(view: SessionView, ending: ReadonlySet<string>): boolean {
+  const activeTurnId = activeTurnIdOf(view.projection);
+  if (activeTurnId !== undefined && view.turn.endingStepTurnId === activeTurnId) return true;
   if (ending.size === 0) return false;
   const waiting = new Set(view.turn.batches.map((batch) => stepCoordinatesKey(batch.key)));
   return [...ending].some((key) => !waiting.has(key));

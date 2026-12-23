@@ -51,6 +51,7 @@ import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js
 import { SessionLimitDeclinedError } from "#harness/turn-cancellation.js";
 import type { StepResult } from "#harness/types.js";
 import {
+  cancelInlineResumableContinuation,
   cancelResumableContinuation,
   defineBatchResumableTool,
   defineResumableTool,
@@ -627,6 +628,7 @@ export function createResumableToolDriver(
     },
     start: (input) => startResumableContinuation(helper, input),
     startInline: (c, def, opts) => startInlineResumableContinuation(helper, c, def, opts),
+    cancelInline: (c, def, opts) => cancelInlineResumableContinuation(helper, c, def, opts),
   };
   return driver;
 }

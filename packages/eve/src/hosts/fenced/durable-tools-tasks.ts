@@ -156,6 +156,26 @@ export function boundTasksOf(
   afterSettle: string[],
   settled?: readonly SettledTaskWaitEntry[],
 ): DetachedTasksPort {
+  const snapshot = (): DetachedTasksSnapshot => {
+    const active = (store.view().turn.detached ?? []).filter(
+      (entry) => entry.task?.status !== "idle" && entry.task?.status !== "cancelled",
+    );
+    const ids = active.map((entry) => entry.task?.taskId ?? entry.callId);
+    const kinds = taskRequestKindsFor(store.view().projection.view, ids);
+    const awaiting: AwaitingTask[] = [];
+    const working: string[] = [];
+    for (const id of ids) {
+      const waitingOn = kinds.get(id);
+      if (waitingOn !== undefined && waitingOn.length > 0) awaiting.push({ id, waitingOn });
+      else working.push(id);
+    }
+    const nextWake = earliestWakeAt(active);
+    return {
+      awaiting,
+      ...(nextWake !== undefined && { earliestWakeAt: nextWake }),
+      working,
+    };
+  };
   return {
     async cancel(taskId): Promise<DetachedTaskCancelResult | undefined> {
       const detached = (store.view().turn.detached ?? []).filter(
@@ -170,6 +190,10 @@ export function boundTasksOf(
         }
         const owner = rt.config.continuations?.find((d) => d.kind === target.kind);
         if (owner) await owner.cancel(rt, store, target.callId);
+        const remaining = snapshot();
+        if (remaining.working.length === 0 && remaining.awaiting.length === 0) {
+          await cd.wakeTaskWaiterOrDeliverResult(store);
+        }
         return { resumable, status: "cancelled", tool };
       }
       const recorded = store.view().projection.view.tasks[taskId];
@@ -182,26 +206,7 @@ export function boundTasksOf(
       for (const block of blocks) afterSettle.push(block);
     },
     ...(settled !== undefined && { settled }),
-    snapshot(): DetachedTasksSnapshot {
-      const active = (store.view().turn.detached ?? []).filter(
-        (entry) => entry.task?.status !== "idle" && entry.task?.status !== "cancelled",
-      );
-      const ids = active.map((entry) => entry.task?.taskId ?? entry.callId);
-      const kinds = taskRequestKindsFor(store.view().projection.view, ids);
-      const awaiting: AwaitingTask[] = [];
-      const working: string[] = [];
-      for (const id of ids) {
-        const waitingOn = kinds.get(id);
-        if (waitingOn !== undefined && waitingOn.length > 0) awaiting.push({ id, waitingOn });
-        else working.push(id);
-      }
-      const nextWake = earliestWakeAt(active);
-      return {
-        awaiting,
-        ...(nextWake !== undefined && { earliestWakeAt: nextWake }),
-        working,
-      };
-    },
+    snapshot,
   };
 }
 

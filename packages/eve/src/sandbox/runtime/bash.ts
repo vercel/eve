@@ -301,10 +301,16 @@ export async function cancelBashJobOnSandbox(
   const remove =
     options.keepOutputDirectory === true ? "" : `; rm -rf ${shellQuote(handoff.directory)}`;
   try {
-    await runInternalCommand(sandbox, {
-      command: `${killProcessGroupShell(pid)}${remove}`,
-      maxOutputBytes: MAX_BASH_CONTROL_OUTPUT_BYTES,
-    });
+    await runInternalCommand(
+      sandbox,
+      Object.assign(
+        {
+          command: `${killProcessGroupShell(pid)}${remove}`,
+          maxOutputBytes: MAX_BASH_CONTROL_OUTPUT_BYTES,
+        },
+        { [Symbol.for("eve.sandbox.cleanup")]: true },
+      ),
+    );
   } catch {}
 }
 

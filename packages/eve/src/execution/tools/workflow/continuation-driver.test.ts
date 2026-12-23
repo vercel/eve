@@ -136,6 +136,7 @@ function makeAgentServeTool(name: string): HarnessToolDefinition {
 
 function setupRunner(options: {
   readonly harness?: Parameters<typeof createBareStepRunner>[0]["harness"];
+  readonly now?: () => number;
   readonly port: WorkflowRunsPort;
   readonly sessionId?: string;
   readonly tools: readonly HarnessToolDefinition[];
@@ -163,6 +164,7 @@ function setupRunner(options: {
     handleEvent: async (pub) => void foldPublication(ctx, pub),
     harness: options.harness ?? [createBackgroundTasksHarness()],
     hostPorts: { host: { workflowRuns: options.port } },
+    ...(options.now !== undefined && { now: options.now }),
     resolveModel: async () => scripted.model,
     tools: new Map(options.tools.map((tool) => [tool.name, tool])),
   });
@@ -1528,5 +1530,184 @@ describe("workflowToolContinuationDriver", () => {
     expect(mock.started).toHaveLength(1);
     expect(parked.outcome.kind).toBe("waiting");
     expect(scripted.calls).toHaveLength(1);
+  });
+
+  it("settles and removes activeCalls when sendHeldCommands gets false on started wake", async () => {
+    const mock = createMockWorkflowRunsPort();
+    mock.port.send = async () => false;
+    const { base, drain } = setupRunner({
+      port: mock.port,
+      tools: [makeWorkflowTool("worker", "serve")],
+      turns: [
+        { toolCall: { id: "start-1", input: { job: "alpha" }, name: "worker" } },
+        "Started.",
+        {
+          toolCall: {
+            id: "follow-1",
+            input: { job: "beta", taskId: "worker-start-1" },
+            name: "worker",
+          },
+        },
+        "Sent follow-up.",
+      ],
+    });
+
+    const afterFirst = await drain(base, { message: "Start worker." });
+    const [detached1] = readWorkflowToolContinuations(afterFirst.session.state).detached;
+    expect(detached1).toBeDefined();
+
+    const afterSecond = await drain(afterFirst.session, { message: "Send follow-up." });
+    const afterStarted = await drain(
+      afterSecond.session,
+      wakeInput(detached1!.state.hookToken, {
+        from: {
+          callId: "start-1",
+          input: {},
+          runId: detached1!.state.runId,
+          sequence: 0,
+          stepIndex: 0,
+          taskId: detached1!.state.taskId,
+          toolName: "worker",
+          turnId: "turn_0",
+        },
+        kind: "started",
+      }),
+    );
+
+    const [detachedAfter] = readWorkflowToolContinuations(afterStarted.session.state).detached;
+    expect(detachedAfter?.state.activeCalls.map((c) => c.callId)).not.toContain("follow-1");
+  });
+
+  it("cleans up activeCalls and settles with error when receive port.send returns false without aborting sibling launches", async () => {
+    const mock = createMockWorkflowRunsPort();
+    mock.port.send = async () => false;
+    const { base, drain } = setupRunner({
+      port: mock.port,
+      tools: [makeWorkflowTool("worker", "serve"), makeWorkflowTool("sibling", "task")],
+      turns: [
+        { toolCall: { id: "start-1", input: {}, name: "worker" } },
+        "Started.",
+        {
+          toolCalls: [
+            { id: "recv-1", input: { taskId: "worker-start-1" }, name: "worker" },
+            { id: "sib-1", input: {}, name: "sibling" },
+          ],
+        },
+        "Handled receive failure and started sibling.",
+      ],
+    });
+
+    const afterFirst = await drain(base, { message: "Start worker." });
+    const [detached1] = readWorkflowToolContinuations(afterFirst.session.state).detached;
+    const afterStarted = await drain(
+      afterFirst.session,
+      wakeInput(detached1!.state.hookToken, {
+        from: {
+          callId: "start-1",
+          input: {},
+          runId: detached1!.state.runId,
+          sequence: 0,
+          stepIndex: 0,
+          taskId: detached1!.state.taskId,
+          toolName: "worker",
+          turnId: "turn_0",
+        },
+        kind: "started",
+      }),
+    );
+
+    const afterReceive = await drain(afterStarted.session, { message: "Follow up and sibling." });
+    expect(mock.started).toHaveLength(2);
+    const workerAfter = readWorkflowToolContinuations(afterReceive.session.state).detached.find(
+      ({ state }) => state.taskId === detached1!.state.taskId,
+    );
+    expect(workerAfter?.state.activeCalls.map((c) => c.callId)).not.toContain("recv-1");
+  });
+
+  it("preserves endsTurn when an endsTurn workflow finishes before a builtin-durable sibling", async () => {
+    const mock = createMockWorkflowRunsPort();
+    let clock = 1_000;
+    const sleeper: HarnessToolDefinition = {
+      description: "Sleeps once before completing.",
+      inputSchema: jsonSchema({ type: "object" }),
+      name: "sleeper",
+      registration: {
+        kind: "durable",
+        onSteer: "cancel",
+        spec: {
+          resume: () => ({ done: { ok: true } }),
+          start: () => ({ state: { started: true }, wait: { wakeAt: clock + 500 } }),
+        },
+      },
+    };
+    const { base, drain, scripted } = setupRunner({
+      now: () => clock,
+      port: mock.port,
+      tools: [makeWorkflowTool("finish_turn", "execute", { endsTurn: true }), sleeper],
+      turns: [
+        {
+          toolCalls: [
+            { id: "c-end", input: {}, name: "finish_turn" },
+            { id: "c-sleep", input: {}, name: "sleeper" },
+          ],
+        },
+        "Should never be called after endsTurn batch completes.",
+      ],
+    });
+
+    const parked = await drain(base, { message: "Run ending workflow and sleeper." });
+    const wfCont = readWorkflowToolContinuations(parked.session.state).foreground[0]?.state;
+    expect(wfCont?.phase).toBe("running");
+
+    const afterWf = await drain(
+      parked.session,
+      wakeInput(wfCont!.phase === "running" ? wfCont!.hookToken : "", {
+        from: {
+          callId: "c-end",
+          input: {},
+          runId: wfCont!.phase === "running" ? wfCont!.runId : "",
+          sequence: 0,
+          stepIndex: 0,
+          toolName: "finish_turn",
+          turnId: "turn_0",
+        },
+        kind: "outcome",
+        result: { output: "ended", status: "completed" },
+      }),
+    );
+
+    clock += 1_000;
+    const settled = await drain(afterWf.session);
+    expect(settled.outcome.kind).toBe("settled");
+    expect(scripted.calls).toHaveLength(1);
+  });
+
+  it("wakes a parked eve__task_wait when eve__task_cancel cancels the last working workflow task", async () => {
+    const mock = createMockWorkflowRunsPort();
+    let taskId = "";
+    const { base, drain, scripted } = setupRunner({
+      port: mock.port,
+      tools: [makeWorkflowTool("bg_job", "task")],
+      turns: (_opts, call) => {
+        if (call === 1) return { toolCall: { id: "c-bg", input: {}, name: "bg_job" } };
+        if (call === 2) return "Started bg_job.";
+        if (call === 3) {
+          return {
+            toolCalls: [
+              { id: "c-wait", input: { timeoutSeconds: 1_800 }, name: "eve__task_wait" },
+              { id: "c-cancel", input: { taskId }, name: "eve__task_cancel" },
+            ],
+          };
+        }
+        return "Cancelled and woke waiter immediately.";
+      },
+    });
+
+    const afterStart = await drain(base, { message: "Start bg_job." });
+    taskId = readWorkflowToolContinuations(afterStart.session.state).detached[0]!.state.taskId;
+    expect(taskId).toBeTruthy();
+    const afterCancel = await drain(afterStart.session, { message: "Wait and cancel." });
+    expect(afterCancel.outcome.kind).toBe("settled");
+    expect(scripted.calls).toHaveLength(4);
   });
 });
