@@ -1175,4 +1175,282 @@ describe("bindChannelSessionOperations.activeTurn", () => {
       foldActiveTurnTail(afterAliceMessage, { startIndex: 0 }).snapshot.steeredBy,
     ).toBeUndefined();
   });
+
+  it("resolves workflow-tool detached continuation label and ownerTurn via view.tasks[].startedBy.callId", () => {
+    const lines: StoredLine[] = [
+      commit([
+        { data: {}, type: "session.started" },
+        { data: { deliveryId: "d1", principal: ALICE_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { cause: { deliveryId: "d1" }, follows: null, turnId: "turn_0" },
+          type: "turn.started",
+        },
+        { data: { owner: { turnId: "turn_0" }, runId: "run_0" }, type: "model.requested" },
+        {
+          data: {
+            callId: "c_old",
+            capability: { kind: "tool", label: "Old workflow", name: "deploy" },
+            input: {},
+            owner: { runId: "run_0" },
+          },
+          scope: { runId: "run_0", turnId: "turn_0" },
+          type: "call.requested",
+        },
+        {
+          data: {
+            kind: "tool",
+            name: "deploy",
+            startedBy: { callId: "c_old" },
+            taskId: "task_old",
+          },
+          scope: { turnId: "turn_0" },
+          type: "task.started",
+        },
+        { data: { outcome: "completed", runId: "run_0" }, type: "model.settled" },
+        {
+          data: { outcome: "completed", turnId: "turn_0" },
+          type: "turn.settled",
+        },
+        { data: { deliveryId: "d2", principal: ALICE_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { cause: { deliveryId: "d2" }, follows: "turn_0", turnId: "turn_1" },
+          type: "turn.started",
+        },
+        { data: { owner: { turnId: "turn_1" }, runId: "run_1" }, type: "model.requested" },
+        {
+          data: {
+            callId: "c_cur",
+            capability: { kind: "tool", label: "Run migration", name: "migrate" },
+            input: {},
+            owner: { runId: "run_1" },
+          },
+          scope: { runId: "run_1", turnId: "turn_1" },
+          type: "call.requested",
+        },
+        {
+          data: {
+            kind: "tool",
+            name: "migrate",
+            startedBy: { callId: "c_cur" },
+            taskId: "task_cur",
+          },
+          scope: { turnId: "turn_1" },
+          type: "task.started",
+        },
+        { data: { outcome: "completed", runId: "run_1" }, type: "model.settled" },
+      ]),
+    ];
+
+    const record = recordFromLines(lines, {
+      auth: { current: ALICE_AUTH, initiator: ALICE_AUTH },
+      turnState: {
+        batches: [],
+        detached: [
+          {
+            callId: "task_old",
+            detached: true,
+            kind: "workflow-tool",
+            onSteer: "keep",
+            state: null,
+            task: {
+              holdsTurn: true,
+              status: "working",
+              taskId: "task_old",
+              taskKind: "tool",
+              toolName: "deploy",
+            },
+            version: 1,
+          },
+          {
+            callId: "task_cur",
+            detached: true,
+            kind: "workflow-tool",
+            onSteer: "keep",
+            state: null,
+            task: {
+              holdsTurn: true,
+              status: "working",
+              taskId: "task_cur",
+              taskKind: "tool",
+              toolName: "migrate",
+            },
+            version: 1,
+          },
+        ],
+        remembered: {},
+      },
+    });
+
+    const snapshot = projectActiveTurnFromRecord(record);
+    expect(snapshot.workingTasks).toEqual([
+      { id: "task_cur", label: "Run migration", tool: "migrate" },
+    ]);
+  });
+
+  it("defers clearing steeredBy on hasParts:false and open-approval caller messages, marks missing steerer delivery truncated, and folds fallbackSteeredByFromView", () => {
+    const baseLines: StoredLine[] = [
+      commit([
+        { data: {}, type: "session.started" },
+        {
+          data: { deliveryId: "d_alice_0", principal: ALICE_PRINCIPAL },
+          type: "delivery.admitted",
+        },
+        {
+          data: { cause: { deliveryId: "d_alice_0" }, follows: null, turnId: "turn_0" },
+          type: "turn.started",
+        },
+        { data: { deliveryId: "d_bob_1", principal: BOB_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: {
+            deliveryId: "d_bob_1",
+            parts: [{ kind: "text", text: "Bob steers" }],
+            turnId: "turn_0",
+          },
+          type: "delivery.consumed",
+        },
+        {
+          data: { deliveryId: "d_alice_ctx", principal: ALICE_PRINCIPAL },
+          type: "delivery.admitted",
+        },
+        {
+          data: { deliveryId: "d_alice_ctx", parts: [], turnId: "turn_0" },
+          type: "delivery.consumed",
+        },
+      ]),
+    ];
+
+    expect(foldActiveTurnTail(baseLines, { startIndex: 0 }).snapshot.steeredBy).toEqual([
+      BOB_PRINCIPAL,
+    ]);
+
+    const withOpenApproval = [
+      ...baseLines,
+      commit([
+        {
+          data: {
+            interactionId: "i_app",
+            request: { kind: "approval", prompt: "Approve?" },
+            subject: { turnId: "turn_0" },
+          },
+          scope: { turnId: "turn_0" },
+          type: "interaction.opened",
+        },
+        {
+          data: { deliveryId: "d_alice_2", principal: ALICE_PRINCIPAL },
+          type: "delivery.admitted",
+        },
+        {
+          data: {
+            deliveryId: "d_alice_2",
+            parts: [{ kind: "text", text: "Alice talks while approval open" }],
+            turnId: "turn_0",
+          },
+          type: "delivery.consumed",
+        },
+      ]),
+    ];
+    expect(foldActiveTurnTail(withOpenApproval, { startIndex: 0 }).snapshot.steeredBy).toEqual([
+      BOB_PRINCIPAL,
+    ]);
+
+    const missingSteerer = foldActiveTurnTail(
+      [
+        commit([
+          {
+            data: { deliveryId: "d_alice_0", principal: ALICE_PRINCIPAL },
+            type: "delivery.admitted",
+          },
+          {
+            data: { cause: { deliveryId: "d_alice_0" }, follows: null, turnId: "turn_0" },
+            type: "turn.started",
+          },
+          {
+            data: {
+              deliveryId: "d_bob_missing",
+              parts: [{ kind: "text", text: "Steer from earlier page" }],
+              turnId: "turn_0",
+            },
+            type: "delivery.consumed",
+          },
+        ]),
+      ],
+      { startIndex: 5 },
+    );
+    expect(missingSteerer.needsStepBack).toBe(true);
+    expect(missingSteerer.snapshot.truncated).toBe(true);
+    expect(missingSteerer.snapshot.caller).toBeUndefined();
+    expect(missingSteerer.snapshot.steeredBy).toBeUndefined();
+
+    const fallbackRecord = recordFromLines([
+      commit([
+        { data: {}, type: "session.started" },
+        { data: { deliveryId: "d_a0", principal: ALICE_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { cause: { deliveryId: "d_a0" }, follows: null, turnId: "turn_0" },
+          type: "turn.started",
+        },
+        { data: { deliveryId: "d_b1", principal: BOB_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { deliveryId: "d_b1", parts: [{ kind: "text", text: "Bob" }], turnId: "turn_0" },
+          type: "delivery.consumed",
+        },
+        { data: { deliveryId: "d_a2", principal: ALICE_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { deliveryId: "d_a2", parts: [{ kind: "text", text: "Alice" }], turnId: "turn_0" },
+          type: "delivery.consumed",
+        },
+      ]),
+    ]);
+    expect(projectActiveTurnFromRecord(fallbackRecord).steeredBy).toBeUndefined();
+  });
+
+  it("ignores stale cross-turn and settled-turn facts when folding the active turn tail", () => {
+    const lines: StoredLine[] = [
+      commit([
+        { data: {}, type: "session.started" },
+        { data: { deliveryId: "d0", principal: ALICE_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { cause: { deliveryId: "d0" }, follows: null, turnId: "turn_0" },
+          type: "turn.started",
+        },
+        { data: { outcome: "completed", turnId: "turn_0" }, type: "turn.settled" },
+        { data: { deliveryId: "d1", principal: ALICE_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { cause: { deliveryId: "d1" }, follows: "turn_0", turnId: "turn_1" },
+          type: "turn.started",
+        },
+        {
+          data: {
+            interactionId: "i_stale",
+            request: { kind: "approval", prompt: "Stale?" },
+            subject: { turnId: "turn_0" },
+          },
+          scope: { turnId: "turn_0" },
+          type: "interaction.opened",
+        },
+        {
+          data: {
+            kind: "tool",
+            name: "stale_tool",
+            startedBy: { callId: "c_stale" },
+            taskId: "task_stale",
+          },
+          scope: { turnId: "turn_0" },
+          type: "task.started",
+        },
+        {
+          data: { owner: { turnId: "turn_0" }, runId: "run_stale" },
+          scope: { turnId: "turn_0" },
+          type: "model.requested",
+        },
+      ]),
+    ];
+
+    const folded = foldActiveTurnTail(lines, { startIndex: 0 }).snapshot;
+    expect(folded).toEqual({
+      caller: ALICE_PRINCIPAL,
+      status: "running",
+      turnId: "turn_1",
+    });
+  });
 });

@@ -81,20 +81,20 @@ export function nextContinuationForStep(
   },
 ): ContinuationStepDecision | undefined {
   if (options.steered) {
-    let hasForeground = false;
+    let firstCancel: ContinuationSummary | undefined;
     for (const continuation of continuations) {
       if (continuation.detached === true) continue;
-      hasForeground = true;
       const policy = options.steerActions?.[continuation.callId] ?? continuation.onSteer;
-      if (policy === "cancel") return { action: "cancel", continuation };
       if (policy === "background") return { action: "detach", continuation };
+      if (policy === "cancel" && firstCancel === undefined) firstCancel = continuation;
     }
-    if (!hasForeground) {
-      const woken = continuations.find(
-        (c) => c.detached === true && c.woken === true && isRunnableContinuation(c),
-      );
-      return woken === undefined ? undefined : { action: "resume", continuation: woken };
-    }
+    if (firstCancel !== undefined) return { action: "cancel", continuation: firstCancel };
+    const woken = continuations.find(
+      (c) => c.detached === true && c.woken === true && isRunnableContinuation(c),
+    );
+    if (woken !== undefined) return { action: "resume", continuation: woken };
+    const fgRunnable = continuations.find((c) => c.detached !== true && isRunnableContinuation(c));
+    return fgRunnable === undefined ? undefined : { action: "resume", continuation: fgRunnable };
   }
   const runnable =
     continuations.find((c) => c.detached === true && isRunnableContinuation(c)) ??

@@ -13,6 +13,7 @@ import type { Principal } from "#protocol/session-events/envelope.js";
 import {
   authToPrincipal,
   dedupeSteeredBy,
+  foldSteeredBy,
   IDLE_ACTIVE_TURN,
   nonEmptyLabel,
   normalizePrincipal,
@@ -56,8 +57,8 @@ function fallbackSteeredByFromView(
         (entry.status === "consumed" || entry.status === "settled"),
     )
     .sort((a, b) => (a.consumedAt ?? a.introducedAt) - (b.consumedAt ?? b.introducedAt));
-  return dedupeSteeredBy(
-    deliveries.map((entry) => entry.principal),
+  return foldSteeredBy(
+    deliveries.map((entry) => ({ kind: "message" as const, principal: entry.principal })),
     caller,
   );
 }
@@ -109,7 +110,10 @@ export function projectActiveTurnFromRecord(
   for (const continuation of detachedContinuations(record.state)) {
     if (continuation.detached !== true || continuation.task === undefined) continue;
     detachedTaskIds.add(continuation.task.taskId);
-    const call = view.calls[continuation.callId];
+    const starterId = view.tasks[continuation.task.taskId]?.startedBy.callId;
+    const call =
+      view.calls[continuation.callId] ??
+      (starterId !== undefined ? view.calls[starterId] : undefined);
     const ownerTurn = call !== undefined ? callTurn(view, call) : undefined;
     if (continuation.task.holdsTurn !== true || (ownerTurn !== undefined && ownerTurn !== turnId)) {
       continue;

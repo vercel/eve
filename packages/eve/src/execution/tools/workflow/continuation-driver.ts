@@ -189,11 +189,35 @@ async function handleDetachedWake(
     if (state.started) return;
     const held = state.heldCommands;
     const { heldCommands: _held, ...rest } = state;
+    const startedState: WorkflowToolDetachedState = { ...rest, started: true };
     await replaceContinuation(
       store,
-      detachedContinuationEntry({ ...rest, started: true }, continuation.task?.authSnapshot),
+      detachedContinuationEntry(startedState, continuation.task?.authSnapshot),
     );
-    await sendHeldCommands(port, address, held);
+    const failedCallIds = await sendHeldCommands(port, address, held);
+    if (failedCallIds.length > 0) {
+      const failedSet = new Set(failedCallIds);
+      const failedCalls = startedState.activeCalls.filter((call) => failedSet.has(call.callId));
+      const remainingCalls = startedState.activeCalls.filter((call) => !failedSet.has(call.callId));
+      if (failedCalls.length > 0) {
+        await store.apply(
+          settleTask(store.view(), {
+            calls: failedCalls,
+            outcome: {
+              error: `Task "${taskId}" is no longer running and could not receive the follow-up message.`,
+              status: "failed",
+            },
+          }),
+        );
+      }
+      await replaceContinuation(
+        store,
+        detachedContinuationEntry(
+          { ...startedState, activeCalls: remainingCalls },
+          continuation.task?.authSnapshot,
+        ),
+      );
+    }
     return;
   }
 
@@ -597,7 +621,14 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
         return;
       }
       if (state.phase === "running") {
-        await port?.interrupt({ hookToken: state.hookToken, runId: state.runId });
+        if (port === undefined) {
+          await settleContinuationCall(runtime, store, state.callId, state.toolName, {
+            type: "error-text",
+            value: CANCELLED_CALL_RESULT,
+          });
+          return;
+        }
+        await port.interrupt({ hookToken: state.hookToken, runId: state.runId });
         const interrupting: WorkflowToolExecuteRunningState = {
           ...state,
           phase: "interrupting",
@@ -672,5 +703,31 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     if (Array.isArray(outright) && outright.includes(state.runId)) {
       await store.apply(endContinuation(store.view(), continuation.callId, "cancelled"));
     }
+  },
+
+  async terminate(runtime, store, callId): Promise<boolean> {
+    const port = runtime.hostPorts.host.workflowRuns;
+    if (port === undefined) return false;
+    const { detached } = readWorkflowToolContinuations(store.session().state);
+    const found = detached.find(
+      ({ continuation, state }) => continuation.callId === callId || state.taskId === callId,
+    );
+    if (found === undefined) return true;
+    const { continuation, state } = found;
+    const address: WorkflowRunAddress = { hookToken: state.hookToken, runId: state.runId };
+    const outcome: TaskCallOutcome = { reason: "turn-cancelled", status: "cancelled" };
+    if (state.activeCalls.length > 0) {
+      await store.apply(settleTask(store.view(), { calls: state.activeCalls, outcome }));
+    }
+    if (!state.cancelled) {
+      await store.apply(endTask(store.view(), { outcome, taskId: state.taskId }));
+    }
+    await port.stop(
+      [{ address, ends: true }],
+      { kind: "end", reason: TASK_CANCEL_REASON },
+      { waitForEnd: false },
+    );
+    await store.apply(endContinuation(store.view(), continuation.callId, "cancelled"));
+    return true;
   },
 };

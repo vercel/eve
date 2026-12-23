@@ -858,6 +858,65 @@ describe("resumable tool ContinuationDriver on FencedActor", () => {
     expect(cancelled).toBe(true);
   });
 
+  it("cancels an already-completed detached start when a parallel sibling batch aborts before executeCalls returns", async () => {
+    const cancelledStates: { readonly aborted: boolean; readonly state: unknown }[] = [];
+    const detachedStarted = Promise.withResolvers<void>();
+    const siblingStarted = Promise.withResolvers<void>();
+    const detachedTool = defineResumableTool({
+      description: "Detaches immediately.",
+      inputSchema: z.object({}),
+      onCancel: (state, ctx) => {
+        cancelledStates.push({ aborted: ctx.signal.aborted, state });
+      },
+      resume: () => ({ done: "done" }),
+      start: () => {
+        detachedStarted.resolve();
+        return { detach: { receipt: "started", state: { pid: 77 } } };
+      },
+    });
+    const slowSibling = defineTool({
+      description: "Waits until aborted.",
+      execute: async (_input, ctx) => {
+        siblingStarted.resolve();
+        await new Promise<void>((_, reject) => {
+          ctx.abortSignal?.addEventListener("abort", () => reject(new Error("aborted")), {
+            once: true,
+          });
+        });
+        return "never";
+      },
+      inputSchema: z.object({}),
+    });
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        instructions: "Run both tools in parallel.",
+        model: createScriptedModel([
+          {
+            toolCalls: [
+              { id: "det-1", input: {}, name: "detached_tool" },
+              { id: "sib-1", input: {}, name: "slow_sibling" },
+            ],
+          },
+          "Done.",
+        ]).model,
+        name: "detached-sibling-abort",
+        tools: { detached_tool: detachedTool, slow_sibling: slowSibling },
+      },
+      storage: memory(),
+    });
+    try {
+      const sendPromise = session.send("Go");
+      await Promise.all([detachedStarted.promise, siblingStarted.promise]);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await session.cancel();
+      await sendPromise;
+      expect(cancelledStates).toEqual([{ aborted: false, state: { pid: 77 } }]);
+    } finally {
+      await session.close();
+    }
+  });
+
   it("preserves freeform answer text in ASK_QUESTION_SPEC", async () => {
     const resumed = await ASK_QUESTION_SPEC.resume(
       { options: [{ description: "Other", id: "other", label: "Other" }] },

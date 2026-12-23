@@ -227,7 +227,11 @@ function withoutQueuedClientContext(turn: TurnState): TurnState {
 }
 
 export function complete(view: SessionView): Transition {
-  const { next: _next, ...turn } = withoutQueuedClientContext(view.turn);
+  const {
+    endingStepTurnId: _endingStepTurnId,
+    next: _next,
+    ...turn
+  } = withoutQueuedClientContext(view.turn);
   return transition({
     events: turnSettled(view.projection, { outcome: "completed" }),
     turn,
@@ -268,10 +272,17 @@ export function fail(
           outcome: "failed",
         })),
   ];
-  const { next: _next, ...turn } = withoutQueuedClientContext(view.turn);
+  const {
+    endingStepTurnId: _endingStepTurnId,
+    next: _next,
+    ...turn
+  } = withoutQueuedClientContext(view.turn);
+  const committed = commitBatches(turn, stopped, () => CANCELLED_CALL_RESULT);
+  const { endingStepTurnId: _droppedEnding, ...finalTurn } = committed.turn;
   return transition({
-    ...commitBatches(turn, stopped, () => CANCELLED_CALL_RESULT),
     events,
+    history: committed.history,
+    turn: finalTurn,
   });
 }
 
@@ -906,11 +917,14 @@ export function cancel(view: SessionView, input: { readonly cause?: Cause } = {}
     ),
     ...unreadSettled(view),
   );
-  const { next: _next, queued: _queued, ...turn } = view.turn;
+  const { endingStepTurnId: _endingStepTurnId, next: _next, queued: _queued, ...turn } = view.turn;
+  const committed = commitBatches(turn, stopped, () => CANCELLED_CALL_RESULT);
+  const { endingStepTurnId: _droppedEnding, ...finalTurn } = committed.turn;
   return transition({
-    ...commitBatches(turn, stopped, () => CANCELLED_CALL_RESULT),
     events,
+    history: committed.history,
     signIns: [],
+    turn: finalTurn,
   });
 }
 
@@ -971,9 +985,11 @@ export function commitBatches(
     ...completed,
     ...orphanedChildBatches(turn.batches, responses, turn.detached),
   ]);
+  const endedTurnId = responses.find((batch) => batch.endsTurn === true)?.key.turnId;
   const remaining: TurnState = {
     ...turn,
     batches: turn.batches.filter((batch) => !removed.has(batch)),
+    ...(endedTurnId !== undefined && { endingStepTurnId: endedTurnId }),
   };
   const resumed = resumeContinuationBatches(
     remaining,
@@ -1046,7 +1062,13 @@ function resumeContinuationBatches(
     : turn;
 }
 
-export function clear(view: SessionView, input: { readonly cause?: Cause } = {}): Transition {
+export function clear(
+  view: SessionView,
+  input: {
+    readonly cause?: Cause;
+    readonly preservedDetached?: readonly ToolContinuation[];
+  } = {},
+): Transition {
   const { projection } = view;
   const changeId = nextChangeId(projection);
   return transition({
@@ -1059,7 +1081,11 @@ export function clear(view: SessionView, input: { readonly cause?: Cause } = {})
       contextStarted({ cause: input.cause, changeId, kind: "clear" }),
       fact("context.settled", { changeId, kind: "clear", outcome: "completed", selects: null }),
     ],
-    turn: { batches: [], remembered: view.turn.remembered } satisfies TurnState,
+    turn: {
+      batches: [],
+      ...(input.preservedDetached?.length && { detached: input.preservedDetached }),
+      remembered: view.turn.remembered,
+    } satisfies TurnState,
   });
 }
 

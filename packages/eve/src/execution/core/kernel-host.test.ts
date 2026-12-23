@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { defineHarness } from "#shared/harness-definition.js";
+import { AuthKey } from "#context/keys.js";
+import { defineHarness, defineInternalHarness } from "#shared/harness-definition.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { parkDetachedStep, type ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { runCoreStep } from "#execution/core/core-step.js";
@@ -422,5 +423,88 @@ describe("kernel continuation dispatch", () => {
       kind: "waiting",
       wakeAt: 40_000,
     });
+  });
+
+  it("prefers queued cross-principal steer auth over an answer-only input.auth for steerWork", async () => {
+    const alice = {
+      attributes: {},
+      authenticator: "oauth",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const bob = {
+      attributes: {},
+      authenticator: "oauth",
+      principalId: "bob",
+      principalType: "user" as const,
+    };
+    const observed: { readonly incomingId?: string; readonly isCrossPrincipal: boolean }[] = [];
+    const customDriver: ContinuationDriver = {
+      cancel: async () => {},
+      detach: async () => {},
+      inspect: (_rt, store) => store.view().turn.continuations ?? [],
+      kind: "custom-detach",
+      resume: async (_rt, store) => ({ outcome: { kind: "continue" }, session: store.session() }),
+    };
+    const core = createCoreAgent({
+      defaultTools: false,
+      harness: defineInternalHarness({
+        steerWork: (ctx) => {
+          observed.push({
+            incomingId: ctx.incomingAuth?.principalId,
+            isCrossPrincipal: ctx.isCrossPrincipal,
+          });
+          return "keep";
+        },
+      }),
+      instructions: "Test queued steer auth.",
+      model: createScriptedModel(["Done."]).model,
+      name: "queued-steer-auth",
+    });
+
+    const key = { sequence: 0, stepIndex: 0, turnId: "turn_0" };
+    const session = writeTurnState(
+      withOpenTurn(
+        { compaction: {}, continuationToken: "tok", history: [], sessionId: "session-auth" },
+        key,
+      ),
+      {
+        batches: [
+          {
+            assistant: [],
+            key,
+            work: {
+              "fg-1": {
+                call: { input: {}, toolName: "fg_tool" },
+                phase: {
+                  driver: {
+                    canBackground: true,
+                    kind: "custom-detach",
+                    onSteer: "cancel",
+                    state: {},
+                    version: 1,
+                    waiting: { wakeAt: 50_000 },
+                  },
+                  kind: "running_driver",
+                },
+              },
+            },
+          },
+        ],
+        queued: { auth: bob, message: "Bob's queued steer" },
+        remembered: {},
+      },
+    );
+
+    await runCoreStep({
+      continuations: [customDriver],
+      harness: core.harness,
+      input: { auth: alice },
+      now: () => 1_000,
+      resolveModel: core.resolveModel,
+      serializedContext: { [AuthKey.name]: alice },
+      session,
+    });
+    expect(observed).toEqual([{ incomingId: "bob", isCrossPrincipal: true }]);
   });
 });

@@ -283,6 +283,7 @@ export class SessionExecution {
 
       switch (result.action) {
         case "done":
+          await this.drainContinuationWakes(turn);
           return {
             isError: result.isError,
             kind: "done",
@@ -291,20 +292,14 @@ export class SessionExecution {
             usageDelta: result.usageDelta,
           };
         case "parked": {
-          const trailingWakes = await this.prepareContinuationWakes(turn.takeContinuationWakes());
-          if (trailingWakes !== undefined) {
-            if (!settles) {
+          if (!settles) {
+            const trailingWakes = await this.prepareContinuationWakes(turn.takeContinuationWakes());
+            if (trailingWakes !== undefined) {
               nextStepInput = { continuationWakes: trailingWakes };
               continue;
             }
-            await cursor.advanceWithHistory((state) =>
-              this.input.host.runTurnStep({
-                ...state,
-                abortSignal: turn.signal,
-                input: { continuationWakes: trailingWakes },
-                steeringSignal: turn.steeringSignal,
-              }),
-            );
+          } else {
+            await this.drainContinuationWakes(turn);
           }
           return { kind: "park", settled: result.settled };
         }
@@ -509,8 +504,25 @@ export class SessionExecution {
     await this.cancelWorkingTasks("turn-cancelled", { turnCalls: true });
   }
 
+  private async drainContinuationWakes(turn: ActiveTurn): Promise<void> {
+    const cursor = this.input.cursor;
+    for (let i = 0; i < 64; i += 1) {
+      const wakes = await this.prepareContinuationWakes(turn.takeContinuationWakes());
+      if (wakes === undefined) break;
+      await cursor.advanceWithHistory((state) =>
+        this.input.host.runTurnStep({
+          ...state,
+          ...(!turn.signal.aborted && { abortSignal: turn.signal }),
+          input: { continuationWakes: wakes },
+          steeringSignal: turn.steeringSignal,
+        }),
+      );
+    }
+  }
+
   private async finishCancelledTurn(turn: ActiveTurn): Promise<TurnOutcome> {
     await this.handleBoundaryMessages(turn.takeBoundaryMessages(isAgentSessionMessage));
+    await this.drainContinuationWakes(turn);
     await this.cancelTurnWork();
     const by = turn.cancelledBy;
     return by === undefined

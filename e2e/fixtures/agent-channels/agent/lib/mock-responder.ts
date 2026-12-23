@@ -117,9 +117,18 @@ function respondToRolloutBrief(
     };
   }
 
-  const hasTaskResult = request.messages.some(
-    (message) => message.role === "user" && message.text.includes("<task_result"),
-  );
+  const SETTLED_BRIEF_RESULT =
+    /<task_result\s+id="[^"]*"\s+tool="prepare_brief"\s+status="(?:completed|failed)">/u;
+  const hasTaskResult =
+    request.messages.some(
+      (message) => message.role === "user" && SETTLED_BRIEF_RESULT.test(message.text),
+    ) ||
+    request.toolResults.some(
+      (entry) =>
+        entry.name === "eve__task_wait" &&
+        typeof entry.output === "string" &&
+        SETTLED_BRIEF_RESULT.test(entry.output),
+    );
   if (!hasTaskResult) {
     return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
   }
