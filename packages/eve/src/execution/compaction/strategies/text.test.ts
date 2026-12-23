@@ -487,6 +487,32 @@ describe("textCompaction({ thresholdTokens, keepRecentTokens })", () => {
     expect(kept.at(-1)).toEqual(user(liveRequest));
   });
 
+  it("does not replay a clipped duplicate of a large live request already retained in full under keepRecentTokens", async () => {
+    const bigRequest = `BIG_START ${"requirement detail ".repeat(6_000)} BIG_END`;
+    const turns: EveModelMessage[] = [
+      user("Old turn 1."),
+      answer("Old reply 1. ".repeat(1_000)),
+      user(bigRequest),
+      {
+        content: [{ callId: "call-1", input: {}, toolName: "lookup", type: "tool-call" }],
+        role: "assistant",
+      },
+      {
+        content: [{ callId: "call-1", output: "ok", toolName: "lookup", type: "tool-result" }],
+        role: "tool",
+      },
+    ];
+    const { ctx } = context("automatic", false, 185_000, {
+      contextWindowTokens: 200_000,
+      fixedTokens: 0,
+    });
+
+    const kept = [...(await runText({ keepRecentTokens: 50_000 })(withHistory(ctx, turns)))!];
+    const userMessages = kept.filter((m) => m.role === "user" && m.kind !== "context.compaction");
+    expect(userMessages).toEqual([user(bigRequest)]);
+    expect(kept.at(-1)?.role).toBe("tool");
+  });
+
   it.each([0, -100, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
     "rejects invalid thresholdTokens and keepRecentTokens (%s)",
     (bad) => {
