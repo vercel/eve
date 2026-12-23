@@ -881,6 +881,7 @@ async function revealAuthorization(input: {
     state,
     input.reveal.replyToActivityId ?? null,
     input.reveal.continuationToken ?? null,
+    input.config.sessionKey,
   );
   if (token === null) return teamsInvokeResponse({ message: "This sign-in is no longer active." });
   return await answerTeamsAuthorizationReveal({
@@ -917,6 +918,7 @@ async function dispatchAnswers(input: {
     state,
     readTeamsInputReplyToActivityId(activity),
     readTeamsInputContinuationToken(activity),
+    input.config.sessionKey,
   );
   if (targetToken === null) return undefined;
   return respondOrRetireInactivePrompt(
@@ -967,27 +969,61 @@ function teamsConversationTokenPrefix(
   return `${encodeURIComponent(tenantId ?? "_")}:${encodeURIComponent(normalized)}:`;
 }
 
+function isSharedSpeakerSessionKey(sessionKey: TeamsChannelConfig["sessionKey"]): boolean {
+  return (
+    sessionKey === "speaker" ||
+    (typeof sessionKey === "object" && sessionKey !== null && sessionKey.shared === "speaker")
+  );
+}
+
 function cardContinuationToken(
   activity: TeamsMessageActivity | TeamsInvokeActivity,
   state: TeamsChannelState,
   replyToActivityId: string | null,
   explicitToken: string | null = null,
+  sessionKey?: TeamsChannelConfig["sessionKey"],
 ): string | null {
+  const requiresSpeaker = activity.scope !== "personal" && isSharedSpeakerSessionKey(sessionKey);
+  const senderId = activity.from.aadObjectId ?? activity.from.id;
+  const requiredSpeakerSuffix = requiresSpeaker
+    ? senderId
+      ? `:speaker:${encodeURIComponent(senderId)}`
+      : null
+    : undefined;
+  if (requiredSpeakerSuffix === null) {
+    log.warn("dropped Teams card callback: speaker mode requires sender identity");
+    return null;
+  }
   if (explicitToken !== null && explicitToken.length > 0) {
     const requiredPrefix = teamsConversationTokenPrefix(
       activity.tenantId ?? state.tenantId,
       activity.conversation.id,
     );
-    if (explicitToken.startsWith(requiredPrefix)) return explicitToken;
-    log.warn("dropped Teams card callback: continuationToken outside activity conversation scope");
+    if (
+      explicitToken.startsWith(requiredPrefix) &&
+      (requiredSpeakerSuffix === undefined || explicitToken.endsWith(requiredSpeakerSuffix))
+    ) {
+      return explicitToken;
+    }
+    log.warn("dropped Teams card callback: continuationToken outside activity scope");
     return null;
   }
-  if (replyToActivityId === null) return stateToken(state);
-  return teamsContinuationToken({
-    conversationId: activity.conversation.id,
-    replyToActivityId,
-    tenantId: activity.tenantId,
-  });
+  const baseToken =
+    replyToActivityId === null
+      ? stateToken(state)
+      : teamsContinuationToken({
+          conversationId: activity.conversation.id,
+          replyToActivityId,
+          tenantId: activity.tenantId,
+        });
+  return requiresSpeaker
+    ? deriveTeamsContinuationToken({
+        baseToken,
+        isPersonal: false,
+        sessionKey,
+        speakerId: senderId,
+      })
+    : baseToken;
 }
 
 function answerStatePatch(

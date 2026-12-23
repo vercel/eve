@@ -1006,6 +1006,70 @@ describe("teamsChannel session scoping presets", () => {
 
     expect(respondedTokens).toEqual(["TENANT:CONV::msg:MSG_1"]);
   });
+
+  it("drops cross-speaker card submissions in speaker mode and accepts same-speaker submissions", async () => {
+    const channel = teamsChannel({
+      credentials: { webhookVerifier: () => true },
+      onAnswers: async () => ({ auth: null }),
+      sessionKey: "speaker",
+    });
+
+    const respondedTokens: string[] = [];
+    const from = (token: string) => ({
+      respond: vi.fn(async () => {
+        respondedTokens.push(token);
+        return { deliveryId: "r1", sessionId: "s1" };
+      }),
+    });
+
+    await firePost(
+      channel,
+      {
+        ...baseActivity({ conversationType: "channel" }),
+        from: { aadObjectId: "AAD_BOB", id: "U_BOB", name: "Bob" },
+        id: "CLICK_CROSS",
+        name: "adaptiveCard/action",
+        type: "invoke",
+        value: {
+          action: {
+            data: {
+              eve_input: {
+                continuationToken: "TENANT:CONV:ROOT_1:speaker:AAD_ALICE",
+                optionId: "approve",
+                requestId: "req_1",
+              },
+            },
+          },
+        },
+      },
+      { from: from as never },
+    );
+    expect(respondedTokens).toEqual([]);
+
+    await firePost(
+      channel,
+      {
+        ...baseActivity({ conversationType: "channel" }),
+        from: { aadObjectId: "AAD_ALICE", id: "U_ALICE", name: "Alice" },
+        id: "CLICK_OWN",
+        name: "adaptiveCard/action",
+        type: "invoke",
+        value: {
+          action: {
+            data: {
+              eve_input: {
+                continuationToken: "TENANT:CONV:ROOT_1:speaker:AAD_ALICE",
+                optionId: "approve",
+                requestId: "req_1",
+              },
+            },
+          },
+        },
+      },
+      { from: from as never },
+    );
+    expect(respondedTokens).toEqual(["TENANT:CONV:ROOT_1:speaker:AAD_ALICE"]);
+  });
 });
 
 function baseActivity(input: { readonly conversationType: string }): Record<string, unknown> {
