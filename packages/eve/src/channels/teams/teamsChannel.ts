@@ -33,7 +33,6 @@ import {
 } from "#channels/teams/attachments.js";
 import {
   callTeamsConnectorApi,
-  deriveTeamsContinuationToken,
   normalizeTeamsContinuationAddress,
   normalizeTeamsPostInput,
   replyToTeamsActivity,
@@ -237,26 +236,6 @@ export type TeamsSessionKeyResolver = (
   context: TeamsSessionKeyContext,
 ) => string | null | undefined | Promise<string | null | undefined>;
 
-/** Preset session-keying rules for Teams personal and shared conversations. */
-export interface TeamsSessionKeyPresets {
-  /** Personal (1:1) chat scoping. `"conversation"` reuses one session (default); `"message"` starts one per inbound message. */
-  readonly personal?: "conversation" | "message";
-  /** Shared channel and group chat scoping. `"thread"` shares one session per thread (default); `"speaker"` isolates per user. */
-  readonly shared?: "thread" | "speaker";
-}
-
-/**
- * Session-keying strategy for `teamsChannel()`. `"thread"` uses conversation /
- * thread defaults; `"speaker"` isolates shared threads per user; a
- * {@link TeamsSessionKeyPresets} object configures personal and shared scoping
- * independently; a resolver function overrides the continuation token directly.
- */
-export type TeamsSessionKey =
-  | "thread"
-  | "speaker"
-  | TeamsSessionKeyPresets
-  | TeamsSessionKeyResolver;
-
 /** Configuration for {@link teamsChannel}. */
 export interface TeamsChannelConfig {
   /** Adaptive Card schema version emitted for HITL input and connection-auth cards. Defaults to `"1.5"`. */
@@ -272,11 +251,11 @@ export interface TeamsChannelConfig {
   /** Override the default webhook route path (`/eve/v1/teams`). */
   readonly route?: string;
   /**
-   * Session-keying strategy for inbound Teams messages. Defaults to `"thread"`.
-   * Pass `"speaker"`, `{ personal: "message", shared: "speaker" }`, or a
-   * resolver function to customize channel-local continuation tokens.
+   * Optional resolver that picks the channel-local session key for each
+   * inbound Teams message. Return `null` or `undefined` to keep the default
+   * conversation or thread key.
    */
-  readonly sessionKey?: TeamsSessionKey;
+  readonly sessionKey?: TeamsSessionKeyResolver;
   /** Policy for accepted messages that arrive while a turn is active. */
   readonly turnPolicy?: TurnPolicy;
 
@@ -588,18 +567,12 @@ function buildTeamsHandle(input: {
     if (!posted.id || state.replyToActivityId || state.conversationType === "personal") return;
     state.replyToActivityId = posted.id;
     const conversationId = state.conversationId;
-    if (conversationId && typeof input.config.sessionKey !== "function") {
-      const baseToken = teamsContinuationToken({
-        conversationId,
-        replyToActivityId: posted.id,
-        tenantId: state.tenantId,
-      });
+    if (conversationId && input.config.sessionKey === undefined) {
       input.session?.continuation?.alias(
-        deriveTeamsContinuationToken({
-          baseToken,
-          isPersonal: false,
-          sessionKey: input.config.sessionKey,
-          speakerId: state.triggeringUser?.aadObjectId ?? state.triggeringUser?.id,
+        teamsContinuationToken({
+          conversationId,
+          replyToActivityId: posted.id,
+          tenantId: state.tenantId,
         }),
       );
     }
@@ -712,22 +685,15 @@ async function dispatchMessage(input: {
 }): Promise<void> {
   const state = stateFromActivity(input.activity);
   const binding = buildTeamsBinding({ config: input.config, state });
-  const baseKey = stateToken(state);
-  const defaultKey = deriveTeamsContinuationToken({
-    activityId: input.activity.id,
-    baseToken: baseKey,
-    isPersonal: input.activity.scope === "personal",
-    sessionKey: input.config.sessionKey,
-    speakerId: input.activity.from.aadObjectId ?? input.activity.from.id,
-  });
+  const defaultKey = stateToken(state);
   const continuationToken = applyResolvedSessionKey(
-    typeof input.config.sessionKey === "function"
-      ? await input.config.sessionKey({
+    input.config.sessionKey === undefined
+      ? undefined
+      : await input.config.sessionKey({
           activity: input.activity,
           defaultKey,
           scope: input.activity.scope,
-        })
-      : undefined,
+        }),
     defaultKey,
   );
   const sessionOperations = bindChannelSessionOperations({

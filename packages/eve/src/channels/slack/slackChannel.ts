@@ -7,7 +7,7 @@ import { createSlackFetchFile } from "#channels/slack/attachments.js";
 import {
   buildSlackBinding,
   createSlackThreadCache,
-  deriveSlackContinuationToken,
+  slackContinuationToken,
 } from "#channels/slack/api.js";
 import {
   createDefaultSlackEvents,
@@ -91,16 +91,9 @@ function rebuildSlackContext(
     onThreadTsChanged(ts) {
       state.threadTs = ts;
       markTypingCleared(state);
-      if (state.channelId && typeof sessionKey !== "function") {
+      if (state.channelId && sessionKey === undefined) {
         session.continuation?.alias(
-          deriveSlackContinuationToken({
-            channelId: state.channelId,
-            codeChannel: state.codeChannel === true,
-            isDirectMessage: state.spaceType === "direct" || state.channelId.startsWith("D"),
-            sessionKey,
-            threadTs: ts,
-            userId: state.triggeringUserId,
-          }),
+          slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
         );
       }
     },
