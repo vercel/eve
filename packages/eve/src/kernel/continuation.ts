@@ -51,6 +51,7 @@ export interface ContinuationSummary {
   readonly startedAtMs?: number;
   readonly task?: DetachedTaskMeta;
   readonly waiting?: ContinuationWait;
+  readonly woken?: true;
 }
 
 export interface ToolContinuation<
@@ -80,12 +81,27 @@ export function nextContinuationForStep(
   },
 ): ContinuationStepDecision | undefined {
   if (options.steered) {
+    let firstCancel: ContinuationSummary | undefined;
     for (const continuation of continuations) {
       if (continuation.detached === true) continue;
       const policy = options.steerActions?.[continuation.callId] ?? continuation.onSteer;
-      if (policy === "cancel") return { action: "cancel", continuation };
       if (policy === "background") return { action: "detach", continuation };
+      if (policy === "cancel" && firstCancel === undefined) firstCancel = continuation;
     }
+    if (firstCancel !== undefined) return { action: "cancel", continuation: firstCancel };
+    const woken = continuations.find(
+      (c) => c.detached === true && c.woken === true && isRunnableContinuation(c),
+    );
+    if (woken !== undefined) return { action: "resume", continuation: woken };
+    const fgRunnable = continuations.find((c) => c.detached !== true && isRunnableContinuation(c));
+    if (fgRunnable !== undefined) return { action: "resume", continuation: fgRunnable };
+    if (!continuations.some((c) => c.detached !== true)) return undefined;
+    const detachedRunnable = continuations.find(
+      (c) => c.detached === true && isRunnableContinuation(c),
+    );
+    return detachedRunnable === undefined
+      ? undefined
+      : { action: "resume", continuation: detachedRunnable };
   }
   const runnable =
     continuations.find((c) => c.detached === true && isRunnableContinuation(c)) ??

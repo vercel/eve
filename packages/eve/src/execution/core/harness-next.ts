@@ -4,6 +4,7 @@ import { contextStorage } from "#context/container.js";
 import { harnessObserverContext } from "#definitions/harness/context.js";
 import { hasStage, once, runOnion, stepCatalog } from "#definitions/harness/stack.js";
 import { enforceBudget } from "#execution/core/budget.js";
+import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { parkOrDispatchBatch, resolveHitlHandlers } from "#execution/core/hitl-handlers.js";
 import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
@@ -41,8 +42,9 @@ import { cancel, setNextState } from "#harness/session-machine/transitions.js";
 import type { StepResult } from "#harness/types.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { CallRow } from "#protocol/session-projection/tables.js";
-import { earliestWakeAt } from "#kernel/continuation.js";
+import { earliestWakeAt, isRunnableContinuation } from "#kernel/continuation.js";
 import { nextTaskHold } from "#kernel/session-state.js";
+import { dueContinuations } from "#kernel/wait.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import type {
   HarnessAction,
@@ -205,7 +207,14 @@ export async function runNextStage(
         state: nextTaskHold.write(cur.state, { taskIds: workingTaskIds, turnId }),
       });
     }
-    const wakeAt = earliestWakeAt(store.view().turn.detached ?? []);
+    const detachedConts = dueContinuations(
+      inspectContinuations(runtime, store, turnId).filter((c) => c.detached === true),
+      runtime.config.now?.() ?? Date.now(),
+    );
+    if (detachedConts.some(isRunnableContinuation)) {
+      return { outcome: { kind: "continue" }, session: store.session() };
+    }
+    const wakeAt = earliestWakeAt(detachedConts);
     return {
       outcome: {
         kind: "waiting",

@@ -1,5 +1,8 @@
 import { openRequests, promptQueueHead } from "#protocol/session-projection/reader.js";
-import { answeredInteractionIds } from "#protocol/session-projection/selectors.js";
+import {
+  answeredInteractionIds,
+  interactionOwner,
+} from "#protocol/session-projection/selectors.js";
 
 import { answerFromText } from "#shared/resolve-text.js";
 import type { HarnessStepInput, SubmittedAnswer } from "#harness/types.js";
@@ -7,7 +10,7 @@ import { readAnswerText } from "#shared/input-text.js";
 import type { Answer } from "#shared/input.js";
 import type { SessionView as SessionTables } from "#protocol/session-projection/tables.js";
 import { batchApprovalAsks } from "#harness/session-machine/suspended-steps.js";
-import { ownOpenRequestIds } from "#harness/session-machine/view.js";
+import { isDetachedOwnedBatch, ownOpenRequestIds } from "#harness/session-machine/view.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import {
   compactInput,
@@ -30,7 +33,10 @@ export function awaitedRequestIds(view: SessionView): ReadonlySet<string> {
     ),
     ...view.turn.batches.flatMap((batch) =>
       batchApprovalAsks(batch)
-        .filter((ask) => tables.interactions[ask.interactionId] === undefined)
+        .filter((ask) => {
+          const row = tables.interactions[ask.interactionId];
+          return row === undefined || row.status === "open";
+        })
         .map((ask) => ask.interactionId),
     ),
   ]);
@@ -46,7 +52,10 @@ export function resolveTextInput(
   if (stepInput.answers?.some((answer) => batchRequestIds.has(answer.interactionId))) {
     return stepInput;
   }
-  const first = promptQueueHead(view);
+  const first = promptQueueHead(view, (interactionId) => {
+    const row = view.interactions[interactionId];
+    return row !== undefined && interactionOwner(view, row).taskId !== undefined;
+  });
   const response = first === undefined ? undefined : answerFromText(text, first);
   const answers = typedAnswers(stepInput, response === undefined ? [] : [response]);
   if (answers === undefined) return stepInput;
@@ -60,19 +69,33 @@ export function resolveTypedApproval(
   const text = readAnswerText(stepInput);
   if (stepInput === undefined || text === undefined) return stepInput;
   const answered = new Set((stepInput.answers ?? []).map(({ interactionId }) => interactionId));
+  const isDetachedPrompt = (row: NonNullable<ReturnType<typeof promptQueueHead>>): boolean => {
+    if (interactionOwner(view.projection.view, row).taskId !== undefined) return true;
+    if (row.request.kind === "approval") {
+      const batch = view.turn.batches.find((candidate) =>
+        batchApprovalAsks(candidate).some((ask) => ask.interactionId === row.interactionId),
+      );
+      if (batch !== undefined && isDetachedOwnedBatch(view.turn, batch)) return true;
+    }
+    return false;
+  };
   const isOwnAwaited = (row: NonNullable<ReturnType<typeof promptQueueHead>>): boolean =>
-    (row.request.kind === "approval" &&
+    !isDetachedPrompt(row) &&
+    ((row.request.kind === "approval" &&
       view.turn.batches.some((batch) =>
         batchApprovalAsks(batch).some((ask) => ask.interactionId === row.interactionId),
       )) ||
-    (view.turn.continuations ?? []).some(
-      (entry) =>
-        entry.waiting?.askIds?.includes(row.interactionId) === true ||
-        entry.waiting?.hookTokens?.includes(row.interactionId) === true,
-    );
-  const first = promptQueueHead(view.projection.view, (interactionId) =>
-    answered.has(interactionId),
-  );
+      (view.turn.continuations ?? []).some(
+        (entry) =>
+          entry.detached !== true &&
+          (entry.waiting?.askIds?.includes(row.interactionId) === true ||
+            entry.waiting?.hookTokens?.includes(row.interactionId) === true),
+      ));
+  const first = promptQueueHead(view.projection.view, (interactionId) => {
+    if (answered.has(interactionId)) return true;
+    const row = view.projection.view.interactions[interactionId];
+    return row !== undefined && isDetachedPrompt(row);
+  });
   if (first === undefined) return stepInput;
   let response = isOwnAwaited(first)
     ? first.request.kind === "approval" || first.request.kind === "budget"

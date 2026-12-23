@@ -5,7 +5,8 @@ import type { ApprovalMemory } from "#approval/evaluation.js";
 import { sameResponder } from "#approval/requester-only.js";
 import { hostOf } from "#context/core-host.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
-import { clearTurnSteeredBy } from "#context/turn-authority.js";
+import { hasNativeAsyncContext } from "#context/container.js";
+import { clearTurnSteeredBy, runWithDetachedAuthSnapshot } from "#context/turn-authority.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import { recordAnswerResponders } from "#execution/core/core-step.js";
 import {
@@ -73,7 +74,12 @@ import {
   saveContinuations,
   settle,
 } from "#harness/session-machine/transitions.js";
-import type { ApprovedCall, Batch } from "#harness/session-machine/view.js";
+import {
+  detachedOwnerOfBatch,
+  isDetachedOwnedBatch,
+  type ApprovedCall,
+  type Batch,
+} from "#harness/session-machine/view.js";
 import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { HarnessStepInput, StepResult } from "#harness/types.js";
 import { isModelSignInName } from "#models/definition.js";
@@ -263,12 +269,18 @@ export async function settleHumanInput(
   runtime: StepRuntime,
   store: SessionStore,
   intake: Extract<HumanInputIntake, { readonly kind: "run" }>,
+  options?: { readonly preserveBatchOwners?: ReadonlySet<string> },
 ): Promise<HumanDecisions> {
   const limit = settleLimit(store.view());
   if (limit.events.length) await store.apply(limit);
   const priorBatches = store.view().turn.batches;
   const tools = priorBatches.length ? await toolsOf(runtime, store) : undefined;
-  const settled = settleApprovals(store.view(), { steer: intake.steer });
+  const settled = settleApprovals(store.view(), {
+    ...(options?.preserveBatchOwners !== undefined && {
+      preserveBatchOwners: options.preserveBatchOwners,
+    }),
+    steer: intake.steer,
+  });
   await store.apply(
     tools ? await projectSettledDenials(runtime, store, priorBatches, settled, tools) : settled,
   );
@@ -280,7 +292,9 @@ export async function settleHumanInput(
   if (
     caller &&
     approved.some(({ approval, batch }) => {
-      if (approval.interactionId === undefined) return false;
+      if (approval.interactionId === undefined || isDetachedOwnedBatch(view.turn, batch)) {
+        return false;
+      }
       const responder = approval.responder ?? batch.requester ?? null;
       return responder !== null && sameResponder(caller, responder);
     })
@@ -360,15 +374,16 @@ async function runApproved(
         : undefined;
     const sharedLockQueue =
       sharedSchedule !== undefined && sharedSchedule.size > 0 ? createLockQueue() : undefined;
-    ran = await Promise.allSettled(
-      groups.map(async ({ approvals, parked, tools }) => ({
+    const runGroup = async ({ approvals, parked, tools }: (typeof groups)[number]) => {
+      const detachedOwner = detachedOwnerOfBatch(view().turn, parked);
+      const executeGroup = async (groupCtx: typeof runtime.ctx) => ({
         ...(await runApprovedCalls({
           abortSignal: runtime.config.abortSignal,
           approvalMemory: approvalMemory(store.view()),
           approvals,
           beforeToolStart: async () => void (await runtime.config.checkpoint?.(store.session())),
           continuations: runtime.config.continuations,
-          ctx: runtime.ctx,
+          ctx: groupCtx,
           event: parked.key,
           ...(parked.excludedTools !== undefined && { excludedTools: parked.excludedTools }),
           ...(sharedLockQueue !== undefined && { lockQueue: sharedLockQueue }),
@@ -381,15 +396,36 @@ async function runApproved(
           telemetry: attemptTelemetryOf(runtime, store, approvals[0]!.call.callId),
           tools,
           view,
-          ...(hasSteerWorkStage(runtime.config.harness) &&
+          ...(detachedOwner === undefined &&
+            hasSteerWorkStage(runtime.config.harness) &&
             runtime.config.steeringSignal !== undefined && {
               yieldSignal: runtime.config.steeringSignal,
             }),
         })),
         parked,
         tools,
-      })),
+      });
+      return detachedOwner !== undefined
+        ? await runWithDetachedAuthSnapshot(runtime.ctx, detachedOwner.task?.authSnapshot, (c) =>
+            executeGroup(c ?? runtime.ctx),
+          )
+        : await executeGroup(runtime.ctx);
+    };
+    const hasDetachedGroup = groups.some(
+      ({ parked }) => detachedOwnerOfBatch(view().turn, parked) !== undefined,
     );
+    if (hasNativeAsyncContext || !hasDetachedGroup) {
+      ran = await Promise.allSettled(groups.map(runGroup));
+    } else {
+      ran = [];
+      for (const group of groups) {
+        try {
+          ran.push({ status: "fulfilled", value: await runGroup(group) });
+        } catch (reason) {
+          ran.push({ reason, status: "rejected" });
+        }
+      }
+    }
   } finally {
     runtime.ctx.delete(SignInCompletedKey);
   }

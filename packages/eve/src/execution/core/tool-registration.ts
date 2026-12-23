@@ -366,6 +366,7 @@ export interface ResumableStepEnv {
   readonly callId: string;
   readonly catalog: StepCatalog | undefined;
   readonly definition: HarnessToolDefinition | undefined;
+  readonly detached?: boolean;
   readonly onSteer: ContinuationSteerPolicy;
   readonly persist: (
     w?: ContinuationWait,
@@ -374,6 +375,8 @@ export interface ResumableStepEnv {
   readonly runtime: StepRuntime;
   readonly state: ResumableContinuationRecord;
   readonly store: SessionStore;
+  readonly taskId?: string;
+  readonly yieldSignal?: AbortSignal;
 }
 
 export type ResumableWaitResult =

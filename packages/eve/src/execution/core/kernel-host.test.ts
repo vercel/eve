@@ -4,12 +4,15 @@ import { z } from "zod";
 import { AuthKey } from "#context/keys.js";
 import { defineInternalHarness } from "#shared/harness-definition.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import { parkDetachedStep, type ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { runCoreStep } from "#execution/core/core-step.js";
+import { sessionView } from "#harness/session-machine/commit.js";
 import { writeTurnState } from "#harness/session-machine/state.js";
+import { storedProjection } from "#harness/session-machine/view.js";
 import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
+import { nextTaskHold } from "#kernel/session-state.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { withOpenTurn } from "#testing/session-machine.js";
-import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 
 describe("kernel continuation dispatch", () => {
   it.each([
@@ -304,6 +307,122 @@ describe("kernel continuation dispatch", () => {
     expect(seenCounts).toEqual([31, 32]);
     expect(detachedIds).toEqual(["fg-a"]);
     expect(cancelledIds).toEqual(["fg-b"]);
+  });
+
+  it("parkDetachedStep returns continue when a detached sibling continuation is still runnable even with nextTaskHold active", () => {
+    const key = { sequence: 1, stepIndex: 0, turnId: "turn-1" };
+    let session = writeTurnState(
+      withOpenTurn(
+        {
+          compaction: {},
+          continuationToken: "tok",
+          history: [],
+          sessionId: "session-detached-sib",
+        },
+        key,
+      ),
+      {
+        batches: [
+          {
+            assistant: [],
+            key,
+            owner: "cm-root",
+            work: {
+              "child-parked": {
+                call: { input: {}, toolName: "sleep" },
+                phase: {
+                  driver: {
+                    kind: "builtin-durable",
+                    onSteer: "keep",
+                    state: {},
+                    version: 1,
+                    waiting: { wakeAt: 60_000 },
+                  },
+                  kind: "running_driver",
+                },
+              },
+              "child-runnable": {
+                call: { input: {}, toolName: "work" },
+                phase: {
+                  driver: {
+                    kind: "builtin-durable",
+                    onSteer: "keep",
+                    state: {},
+                    version: 1,
+                  },
+                  kind: "running_driver",
+                },
+              },
+            },
+          },
+        ],
+        detached: [
+          {
+            callId: "cm-root",
+            detached: true,
+            kind: "builtin-durable",
+            onSteer: "keep",
+            state: {},
+            task: {
+              holdsTurn: true,
+              status: "working",
+              taskId: "cm-root",
+              taskKind: "tool",
+              toolName: "execute",
+            },
+            version: 1,
+            waiting: { hookTokens: ["batch:cm-root"] },
+          },
+        ],
+        remembered: {},
+      },
+    );
+    session = {
+      ...session,
+      state: nextTaskHold.write(session.state, { taskIds: ["cm-root"], turnId: "turn-1" }),
+    };
+
+    const rt = { config: { now: () => 1_000 } } as never;
+    const store = {
+      session: () => session,
+      view: () => sessionView(storedProjection(session.state), session.state),
+    } as never;
+
+    expect(parkDetachedStep(rt, store, 60_000).outcome).toEqual({ kind: "continue" });
+
+    const allParkedTurn = sessionView(storedProjection(session.state), session.state).turn;
+    const bothParked = writeTurnState(session, {
+      ...allParkedTurn,
+      batches: allParkedTurn.batches.map((batch) => ({
+        ...batch,
+        work: {
+          ...batch.work,
+          "child-runnable": {
+            call: { input: {}, toolName: "work" },
+            phase: {
+              driver: {
+                kind: "builtin-durable",
+                onSteer: "keep",
+                state: {},
+                version: 1,
+                waiting: { wakeAt: 40_000 },
+              },
+              kind: "running_driver",
+            },
+          },
+        },
+      })),
+    });
+    const bothParkedStore = {
+      session: () => bothParked,
+      view: () => sessionView(storedProjection(bothParked.state), bothParked.state),
+    } as never;
+
+    expect(parkDetachedStep(rt, bothParkedStore, 60_000).outcome).toEqual({
+      hold: { kind: "tasks", taskIds: ["cm-root"] },
+      kind: "waiting",
+      wakeAt: 40_000,
+    });
   });
 
   it("prefers queued cross-principal steer auth over an answer-only input.auth for steerWork", async () => {

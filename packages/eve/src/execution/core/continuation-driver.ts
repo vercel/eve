@@ -1,7 +1,14 @@
 import type { ToolResultPart } from "ai";
 
 import { ContextKey } from "#context/key.js";
-import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
+import {
+  hasQueuedTurnInput,
+  parkSession,
+  waitOf,
+  workingTaskIdsOf,
+  type SessionStore,
+  type StepRuntime,
+} from "#execution/core/step-session.js";
 import type { SettledTaskWaitEntry } from "#execution/core/tool-registration.js";
 import { renderModelOutputText, renderTaskResults } from "#execution/tasks/render.js";
 import {
@@ -16,6 +23,7 @@ import {
   frameworkMessageKindForStepInput,
   markFrameworkStepInput,
 } from "#harness/messages.js";
+import { interruptCalls } from "#harness/session-machine/calls.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
   endContinuation,
@@ -24,13 +32,19 @@ import {
   withdrawInteractions,
   type ContinuationTransitionHooks,
 } from "#harness/session-machine/transitions.js";
+import {
+  detachedOwnerOfCall,
+  detachedTreeContinuations,
+  hasForegroundBatches,
+} from "#harness/session-machine/view.js";
 import { isObject } from "#shared/guards.js";
 import type { StepCoordinates, StepResult } from "#harness/types.js";
 import { nextTaskHold } from "#kernel/session-state.js";
-import type {
-  ContinuationSummary,
-  ContinuationWakePayload,
-  ToolContinuation,
+import {
+  earliestWakeAt,
+  type ContinuationSummary,
+  type ContinuationWakePayload,
+  type ToolContinuation,
 } from "#kernel/continuation.js";
 import type { ClearedBy } from "#protocol/session-events/families/call-types.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
@@ -128,6 +142,7 @@ export function inspectContinuations(
   const drivers = runtime.config.continuations ?? [];
   const ownedKinds = new Set(drivers.map((driver) => driver.kind));
   const seenCallIds = new Set<string>();
+  const detachedOwned = detachedOwnerOfCall(store.view().turn);
   return [
     ...drivers.flatMap((driver) => driver.inspect(runtime, store, activeTurnId)),
     ...(store.view().turn.continuations ?? [])
@@ -142,11 +157,17 @@ export function inspectContinuations(
         version,
         ...(waiting !== undefined && { waiting }),
       })),
-  ].filter((entry) => {
-    if (seenCallIds.has(entry.callId)) return false;
-    seenCallIds.add(entry.callId);
-    return true;
-  });
+  ]
+    .filter((entry) => {
+      if (seenCallIds.has(entry.callId)) return false;
+      seenCallIds.add(entry.callId);
+      return true;
+    })
+    .map((entry) =>
+      entry.detached !== true && detachedOwned.has(entry.callId)
+        ? { ...entry, detached: true as const }
+        : entry,
+    );
 }
 
 export function findContinuation(
@@ -201,7 +222,13 @@ export async function cancelOwnedBatchDescendants(
               row.status === "open" && "callId" in row.subject && row.subject.callId === childId,
           )
           .map((row) => row.interactionId);
-        await store.apply(withdrawInteractions(store.view(), ids, reason));
+        if (ids.length > 0) {
+          await store.apply(withdrawInteractions(store.view(), ids, reason));
+        }
+        const recorded = store.view().projection.view.calls[childId];
+        if (recorded !== undefined && recorded.status !== "settled") {
+          await store.publish(interruptCalls([childId], reason));
+        }
       }
     }
   }
@@ -238,7 +265,7 @@ export async function settleContinuationCall(
   );
 }
 
-async function projectContinuationOutput(
+export async function projectContinuationOutput(
   runtime: StepRuntime,
   store: SessionStore,
   callId: string,
@@ -370,7 +397,6 @@ export async function completeDetachedContinuation(
   const existingTaskId =
     store.view().turn.detached?.find((e) => e.callId === callId)?.task?.taskId ?? callId;
   const status = isErr ? ("failed" as const) : ("completed" as const);
-  await store.apply(endContinuation(store.view(), callId, status));
   const projected = await projectContinuationOutput(
     runtime,
     store,
@@ -380,13 +406,53 @@ export async function completeDetachedContinuation(
     val,
     isErr,
   );
+  const rendered = renderModelOutputText(projected);
+  await store.apply(
+    endContinuation(store.view(), callId, status, isErr ? { error: rendered } : { output: val }),
+  );
   const block = renderTaskResults([
     {
-      body: renderModelOutputText(projected),
+      body: rendered,
       status,
       taskId: existingTaskId,
       tool: toolName,
     },
   ]);
   await wakeTaskWaiterOrDeliverResult(store, { block, id: existingTaskId, status });
+}
+
+export function parkDetachedStep(
+  rt: StepRuntime,
+  store: SessionStore,
+  wakeAt?: number,
+): StepResult {
+  const view = store.view();
+  const wait = waitOf(rt, store);
+  if (wait.kind === "runnable" && (wait.continuation !== undefined || hasQueuedTurnInput(view))) {
+    return { outcome: { kind: "continue" }, session: store.session() };
+  }
+  const treeWake = earliestWakeAt(detachedTreeContinuations(view.turn));
+  const waitWake = wait.kind === "waiting" ? wait.wakeAt : undefined;
+  const due = [wakeAt, treeWake, waitWake].filter((at) => at !== undefined);
+  const earliest = due.length === 0 ? undefined : Math.min(...due);
+  if (!hasForegroundBatches(view.turn)) {
+    const held = workingTaskIdsOf(rt, store);
+    if (held.length > 0 && nextTaskHold.read(store.session().state) !== undefined) {
+      return {
+        outcome: {
+          kind: "waiting",
+          hold: { kind: "tasks", taskIds: held },
+          ...(earliest !== undefined && { wakeAt: earliest }),
+        },
+        session: store.session(),
+      };
+    }
+    return {
+      outcome: {
+        kind: activeTurnIdOf(view.projection) !== undefined ? "continue" : "idle",
+      },
+      session: store.session(),
+    };
+  }
+  return parkSession(rt, store, earliest);
 }

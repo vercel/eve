@@ -425,6 +425,21 @@ export function interruptStartedCalls(
       return next;
     });
     if (recoveredChanged) recoveredTurn = { ...view.turn, batches };
+    if (recoveredTurn.detached?.length) {
+      let detachedChanged = false;
+      const nextDetached = recoveredTurn.detached.map((entry) => {
+        if (ownerBatch.has(entry.callId)) return entry;
+        const recover = recoverHooks.get(entry.kind);
+        if (recover === undefined) return entry;
+        const updated = recover(entry, ownedAttempts, { fullProjection: true });
+        if (updated !== entry) detachedChanged = true;
+        return updated;
+      });
+      if (detachedChanged) {
+        recoveredChanged = true;
+        recoveredTurn = { ...recoveredTurn, detached: nextDetached };
+      }
+    }
   }
   if (calls.length === 0 && childRunning.length === 0 && !recoveredChanged) return undefined;
   const results = calls.flatMap((row) =>
@@ -548,6 +563,7 @@ export function endContinuation(
   view: SessionView,
   callId: string,
   outcome: "cancelled" | "completed" | "failed" = "completed",
+  detail?: { readonly error?: string; readonly output?: JsonValue },
 ): Transition {
   const batches = view.turn.batches
     .filter((batch) => batch.owner !== callId)
@@ -560,18 +576,38 @@ export function endContinuation(
   const detached = view.turn.detached?.filter((entry) => entry.callId !== callId);
   const turnId = activeTurnIdOf(view.projection);
   const detachedTaskId = existingDetached?.task?.taskId ?? callId;
-  const events: SessionEvent[] =
+  const events: SessionEvent[] = [];
+  const recordedCall = view.projection.view.calls[callId];
+  if (
+    existingDetached !== undefined &&
+    recordedCall !== undefined &&
+    recordedCall.status !== "settled" &&
+    recordedCall.taskId === detachedTaskId
+  ) {
+    events.push(
+      fact("call.settled", {
+        callId,
+        ...(outcome === "failed" &&
+          detail?.error !== undefined && {
+            error: { code: "TASK_FAILED", message: detail.error },
+          }),
+        outcome: outcome === "cancelled" ? "interrupted" : outcome,
+        ...(outcome === "completed" && detail?.output !== undefined && { output: detail.output }),
+        ...(outcome === "cancelled" && { reason: "task-cancelled" }),
+      }),
+    );
+  }
+  if (
     existingDetached !== undefined &&
     existingDetached.task?.keepTaskOpen !== true &&
     view.projection.view.tasks[detachedTaskId]?.status === "running"
-      ? [
-          {
-            data: { outcome, taskId: detachedTaskId },
-            ...(turnId !== undefined && { scope: { turnId } }),
-            type: "task.ended",
-          },
-        ]
-      : [];
+  ) {
+    events.push({
+      data: { outcome, taskId: detachedTaskId },
+      ...(turnId !== undefined && { scope: { turnId } }),
+      type: "task.ended",
+    });
+  }
   return transition({
     events,
     turn: { ...view.turn, batches, detached: detached?.length ? detached : undefined },
@@ -902,9 +938,19 @@ function unreadSettled(view: SessionView): SessionEvent[] {
 export function orphanedChildBatches(
   batches: readonly Batch[],
   removedParents: readonly Batch[],
+  detached?: readonly ToolContinuation[],
 ): readonly Batch[] {
   const removed = new Set(removedParents);
-  const droppedOwners = new Set(removedParents.flatMap((batch) => Object.keys(batch.work)));
+  const aliveDetached = new Set(
+    (detached ?? [])
+      .filter((entry) => entry.task?.status !== "idle" && entry.task?.status !== "cancelled")
+      .map((entry) => entry.callId),
+  );
+  const droppedOwners = new Set(
+    removedParents
+      .flatMap((batch) => Object.keys(batch.work))
+      .filter((ownerId) => !aliveDetached.has(ownerId)),
+  );
   const orphaned: Batch[] = [];
   let grew = droppedOwners.size > 0;
   while (grew) {
@@ -915,7 +961,7 @@ export function orphanedChildBatches(
         removed.add(batch);
         orphaned.push(batch);
         for (const key of Object.keys(batch.work)) {
-          if (!droppedOwners.has(key)) {
+          if (!aliveDetached.has(key) && !droppedOwners.has(key)) {
             droppedOwners.add(key);
             grew = true;
           }
@@ -935,7 +981,10 @@ export function commitBatches(
 ): { readonly history: HistoryChange; readonly turn: TurnState } {
   const responses = completed.filter((batch) => batch.owner === undefined);
   const owned = completed.filter((batch) => batch.owner !== undefined);
-  const removed = new Set([...completed, ...orphanedChildBatches(turn.batches, responses)]);
+  const removed = new Set([
+    ...completed,
+    ...orphanedChildBatches(turn.batches, responses, turn.detached),
+  ]);
   const endedTurnId = responses.find((batch) => batch.endsTurn === true)?.key.turnId;
   const remaining: TurnState = {
     ...turn,
@@ -968,29 +1017,49 @@ function resumeContinuationBatches(
   if (batches.length === 0 || hooks === undefined) return turn;
   const byKind = new Map(hooks.map((hook) => [hook.kind, hook]));
   let nextBatches: Batch[] | undefined;
+  let nextDetached: ToolContinuation[] | undefined;
   for (const child of batches) {
     const ownerId = child.owner;
     if (ownerId === undefined) continue;
     const current = nextBatches ?? turn.batches;
     const index = current.findIndex((batch) => inWorkPhase(batch.work[ownerId], "running_driver"));
-    if (index < 0) continue;
-    const parent = current[index]!;
-    const owner = parent.work[ownerId];
-    if (!inWorkPhase(owner, "running_driver")) continue;
-    const { driver } = owner.phase;
-    const resumeBatch = byKind.get(driver.kind)?.resumeBatch;
+    if (index >= 0) {
+      const parent = current[index]!;
+      const owner = parent.work[ownerId];
+      if (!inWorkPhase(owner, "running_driver")) continue;
+      const { driver } = owner.phase;
+      const resumeBatch = byKind.get(driver.kind)?.resumeBatch;
+      if (resumeBatch === undefined) continue;
+      const entry: ToolContinuation = { callId: ownerId, ...driver };
+      const updated = resumeBatch(entry, child, stoppedCallOf);
+      if (updated !== entry) {
+        const { callId: _callId, ...nextDriver } = updated;
+        nextBatches ??= [...turn.batches];
+        nextBatches[index] = setWorkPhase(parent, ownerId, (work) =>
+          reduceWorkPhase(work.phase, { driver: nextDriver, type: "start_driver" }),
+        );
+      }
+      continue;
+    }
+    const currentDetached = nextDetached ?? turn.detached;
+    const detachedIndex = currentDetached?.findIndex((entry) => entry.callId === ownerId) ?? -1;
+    if (detachedIndex < 0) continue;
+    const detachedEntry = currentDetached![detachedIndex]!;
+    const resumeBatch = byKind.get(detachedEntry.kind)?.resumeBatch;
     if (resumeBatch === undefined) continue;
-    const entry: ToolContinuation = { callId: ownerId, ...driver };
-    const updated = resumeBatch(entry, child, stoppedCallOf);
-    if (updated !== entry) {
-      const { callId: _callId, ...nextDriver } = updated;
-      nextBatches ??= [...turn.batches];
-      nextBatches[index] = setWorkPhase(parent, ownerId, (work) =>
-        reduceWorkPhase(work.phase, { driver: nextDriver, type: "start_driver" }),
-      );
+    const updated = resumeBatch(detachedEntry, child, stoppedCallOf);
+    if (updated !== detachedEntry) {
+      nextDetached ??= [...(turn.detached ?? [])];
+      nextDetached[detachedIndex] = updated;
     }
   }
-  return nextBatches !== undefined ? { ...turn, batches: nextBatches } : turn;
+  return nextBatches !== undefined || nextDetached !== undefined
+    ? {
+        ...turn,
+        ...(nextBatches !== undefined && { batches: nextBatches }),
+        ...(nextDetached !== undefined && { detached: nextDetached }),
+      }
+    : turn;
 }
 
 export function clear(

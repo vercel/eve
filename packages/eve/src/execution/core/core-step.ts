@@ -118,7 +118,12 @@ import {
   interruptStartedCalls,
   receive,
 } from "#harness/session-machine/transitions.js";
-import { activeTurnId, isBetweenTurns, turnPosition } from "#harness/session-machine/view.js";
+import {
+  activeTurnId,
+  detachedTreeContinuations,
+  isBetweenTurns,
+  turnPosition,
+} from "#harness/session-machine/view.js";
 import { announceWaiting } from "#harness/session-machine/waiting.js";
 import {
   isTurnCancellation,
@@ -821,7 +826,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           computedIdleWakeAt = lifecycleScope.idleWakeAt?.();
         }
         const detachedWakeAt = earliestWakeAt(
-          sessionView(currentProjection(ctx), slice.session.state).turn.detached ?? [],
+          detachedTreeContinuations(sessionView(currentProjection(ctx), slice.session.state).turn),
         );
         if (detachedWakeAt !== undefined) {
           computedIdleWakeAt =
