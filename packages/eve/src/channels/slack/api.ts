@@ -92,6 +92,7 @@ export function deriveSlackContinuationToken(input: {
       : slackContinuationToken({ channelId: input.channelId, threadTs: input.threadTs });
   if (
     input.sessionKey === "speaker" &&
+    input.codeChannel !== true &&
     input.isDirectMessage !== true &&
     input.userId !== undefined &&
     input.userId !== null &&

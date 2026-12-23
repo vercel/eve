@@ -7,7 +7,11 @@ import type {
   SlackChannelState,
   SlackSessionTarget,
 } from "#channels/slack/types.js";
-import { hasSlackSpeakerSuffix, slackSessionToken } from "#channels/slack/api.js";
+import {
+  extractSlackSpeakerSuffix,
+  hasSlackSpeakerSuffix,
+  slackSessionToken,
+} from "#channels/slack/api.js";
 
 const log = createLogger("slack.interactions");
 
@@ -55,11 +59,14 @@ export function dispatchSignInCancel(
   const target = parseSignInCancelTarget(findAction(raw, SIGN_IN_CANCEL_ACTION_ID)?.value);
   if (target === undefined) return false;
   if (sessionKey === "speaker" && !target.channelId.startsWith("D")) {
-    const clickerId =
-      isObjectRecord(raw.user) && typeof raw.user.id === "string" ? raw.user.id : "";
-    if (!hasSlackSpeakerSuffix(slackSessionToken(target), clickerId)) {
-      log.warn("dropped sign-in cancel: target token does not belong to clicking speaker");
-      return true;
+    const targetToken = slackSessionToken(target);
+    if (extractSlackSpeakerSuffix(targetToken) !== undefined) {
+      const clickerId =
+        isObjectRecord(raw.user) && typeof raw.user.id === "string" ? raw.user.id : "";
+      if (!hasSlackSpeakerSuffix(targetToken, clickerId)) {
+        log.warn("dropped sign-in cancel: target token does not belong to clicking speaker");
+        return true;
+      }
     }
   }
   ctx.waitUntil(cancelHeldSignIn({ responseUrl, target }, ctx));
