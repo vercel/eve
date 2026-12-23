@@ -27,6 +27,7 @@ import {
 
 const KEPT_TAIL_TOKENS = 20_000;
 const MIN_CLIP_CHARS = 40;
+const MIN_DEGRADED_ENTRY_CHARS = 16;
 const MAX_CHECKPOINT_CHUNKS = 8;
 const CAPPED_RESULT_PREFIX =
   "[Truncated by eve: tool result reduced during context compaction. Re-run the tool if you need the full output.]\n\n";
@@ -175,12 +176,17 @@ export async function compactMessages(
       previousCheckpoint,
       summarize,
     }));
-    const summaryPrompt = createCompactionPrompt({
+    const summaryPrompt = createBoundedCompactionPrompt({
+      budget: summaryBudget,
       estimate: config.estimate,
       messages,
       previousCheckpoint: activeCheckpoint,
-      transcriptBudgetTokens: summaryBudget,
     });
+    if (summaryPrompt === undefined) {
+      throw new CompactionOverLimitError(
+        `The compaction summary prompt exceeds the ~${summaryBudget}-token summary budget.`,
+      );
+    }
     return await summarize({
       messages: [frameworkMessage("context.compaction", summaryPrompt.prompt)],
       system: summaryPrompt.system,
@@ -398,15 +404,103 @@ function currentTurnStart(conversation: readonly ModelMessage[], currentIndex: n
   return start;
 }
 
-function estimateSummaryPromptTokens(
+function measureSummaryPrompt(
   estimate: CompactionBudget["estimate"],
-  previousCheckpoint: string | undefined,
+  prompt: { readonly prompt: string; readonly system: string },
 ): number {
-  const prompt = createCompactionPrompt({ estimate, messages: [], previousCheckpoint });
   return estimate([
     { content: prompt.system, role: "system" },
     { content: prompt.prompt, role: "user" },
   ]);
+}
+
+function estimateSummaryPromptTokens(
+  estimate: CompactionBudget["estimate"],
+  previousCheckpoint: string | undefined,
+): number {
+  return measureSummaryPrompt(
+    estimate,
+    createCompactionPrompt({ estimate, messages: [], previousCheckpoint }),
+  );
+}
+
+function createBoundedCompactionPrompt(input: {
+  readonly budget: number;
+  readonly estimate: CompactionBudget["estimate"];
+  readonly messages: readonly ModelMessage[];
+  readonly previousCheckpoint: string | undefined;
+}): { readonly prompt: string; readonly system: string } | undefined {
+  const { budget, estimate, messages } = input;
+  const envelopeTokens = estimateSummaryPromptTokens(estimate, undefined);
+  if (envelopeTokens > budget) return undefined;
+
+  let previousCheckpoint = input.previousCheckpoint;
+  if (
+    previousCheckpoint !== undefined &&
+    previousCheckpoint.trim().length > 0 &&
+    messages.length > 0
+  ) {
+    const checkpointLimit = Math.max(
+      envelopeTokens,
+      Math.min(budget, Math.floor(envelopeTokens + (budget - envelopeTokens) * 0.75)),
+    );
+    if (estimateSummaryPromptTokens(estimate, previousCheckpoint.trim()) > checkpointLimit) {
+      previousCheckpoint = clipCheckpointToBudget(previousCheckpoint.trim(), estimate, budget);
+    }
+  }
+
+  const built = createCompactionPrompt({
+    estimate,
+    messages,
+    previousCheckpoint,
+    transcriptBudgetTokens: budget,
+  });
+  if (measureSummaryPrompt(estimate, built) <= budget) return built;
+
+  const cpText = previousCheckpoint?.trim() ?? "(none)";
+  const prefix = `<previous-checkpoint>\n${cpText}\n</previous-checkpoint>\n\n<conversation>\nConversation transcript:\n`;
+  const suffixStart = built.prompt.lastIndexOf("\n</conversation>\n\n");
+  if (!built.prompt.startsWith(prefix) || suffixStart < prefix.length) return undefined;
+
+  const suffix = built.prompt.slice(suffixStart);
+  const transcript = built.prompt.slice(prefix.length, suffixStart);
+  if (transcript === "(empty)") return undefined;
+
+  const sections = transcript
+    .split(/\n\n(?=### (?:system|user|assistant|tool)\n)/u)
+    .map((section) => {
+      const nl = section.indexOf("\n");
+      if (nl === -1) return { body: section.replace(/\s+/g, " ").trim(), header: "" };
+      return {
+        body: section
+          .slice(nl + 1)
+          .replace(/\s+/g, " ")
+          .trim(),
+        header: section.slice(0, nl),
+      };
+    });
+  const maxLen = sections.reduce((max, s) => Math.max(max, s.body.length), 0);
+  const render = (charCap: number): { readonly prompt: string; readonly system: string } => {
+    const rendered = sections
+      .map(({ body, header }) => {
+        const bounded =
+          body.length <= charCap ? body : `${sliceUtf16Safe(body, charCap).trimEnd()}…`;
+        return header.length > 0 ? `${header}\n${bounded}` : bounded;
+      })
+      .join("\n\n");
+    return { prompt: `${prefix}${rendered}${suffix}`, system: built.system };
+  };
+
+  const floor = sections.length === 1 ? 1 : MIN_DEGRADED_ENTRY_CHARS;
+  if (measureSummaryPrompt(estimate, render(floor)) > budget) return undefined;
+  let low = floor;
+  let high = maxLen;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (measureSummaryPrompt(estimate, render(mid)) <= budget) low = mid;
+    else high = mid - 1;
+  }
+  return render(low);
 }
 
 function clipCheckpointToBudget(
@@ -460,12 +554,13 @@ async function fitPreviousCheckpoint(input: {
   const runningTokenCap = Math.max(128, Math.floor(availableTokens * 0.4));
   let running: string | undefined;
   for (const chunk of chunks) {
-    const prompt = createCompactionPrompt({
+    const prompt = createBoundedCompactionPrompt({
+      budget,
       estimate,
       messages: [{ content: chunk, role: "user" }],
       previousCheckpoint: running,
-      transcriptBudgetTokens: budget,
     });
+    if (prompt === undefined) return clipCheckpointToBudget(trimmed, estimate, budget);
     const next = await summarize({
       messages: [frameworkMessage("context.compaction", prompt.prompt)],
       system: prompt.system,

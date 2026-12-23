@@ -1943,6 +1943,68 @@ describe("compactMessages: oversized previousCheckpoint and unanswered user mess
       user("Steered follow-up"),
     ]);
   });
+
+  it("bounds aggregate summary prompts when many near-2,000-char messages exceed a small summary budget", async () => {
+    const posts: ModelMessage[] = Array.from({ length: 50 }, (_, index) =>
+      user(`POST_${index}: ${"thread detail ".repeat(135)}`),
+    );
+    const promptTokens: number[] = [];
+    const promptTexts: string[] = [];
+    const summarizer = vi.fn(
+      async (prompt: { readonly messages: ModelMessage[]; readonly system: string }) => {
+        promptTokens.push(
+          estimateTokens([{ content: prompt.system, role: "system" }, ...prompt.messages]),
+        );
+        promptTexts.push(String(prompt.messages[0]?.content ?? ""));
+        return "Compact thread summary.";
+      },
+    );
+
+    const summaryBudget = 7_200;
+    const { messages: result } = await compactWith(
+      posts,
+      {
+        estimate: estimateTokens,
+        recentWindowSize: 10,
+        target: 4_000,
+        threshold: summaryBudget - COMPACTION_PROMPT_OVERHEAD_TOKENS,
+      },
+      summarizer,
+      false,
+      true,
+      summaryBudget,
+    );
+
+    expect(summarizer).toHaveBeenCalledOnce();
+    expect(promptTokens[0]!).toBeLessThanOrEqual(summaryBudget);
+    expect(promptTexts[0]!).toContain("POST_0:");
+    expect(promptTexts[0]!).toContain("POST_49:");
+    expect(estimateTokens(result)).toBeLessThanOrEqual(summaryBudget);
+  });
+
+  it("throws CompactionOverLimitError before calling the summarizer when minimal transcript entries exceed the summary budget", async () => {
+    const many: ModelMessage[] = Array.from({ length: 300 }, (_, index) =>
+      user(`Msg ${index}: keep note active`),
+    );
+    const summarizer = vi.fn(async () => "Should not run.");
+
+    await expect(
+      compactWith(
+        many,
+        {
+          estimate: estimateTokens,
+          recentWindowSize: 2,
+          target: 1_000,
+          threshold: 1_500,
+        },
+        summarizer,
+        false,
+        true,
+        1_200,
+      ),
+    ).rejects.toThrow(/summary budget/i);
+    expect(summarizer).not.toHaveBeenCalled();
+  });
 });
 
 function isCheckpoint(message: ModelMessage): boolean {
