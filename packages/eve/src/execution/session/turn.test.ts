@@ -2312,6 +2312,64 @@ describe("SessionExecution checkpoints", () => {
     releaseInbox();
     await expect(running).resolves.toMatchObject({ kind: "done", output: "task-keepalive-ok" });
   });
+
+  it("drains multiple overflow continuation wake batches before exiting on done", async () => {
+    const bigPayload = "x".repeat(40_000);
+    const makeWake = (callId: string, taskId: string): WorkflowToolRunMessage => ({
+      from: {
+        callId,
+        input: {},
+        runId: `run-${callId}`,
+        sequence: 0,
+        stepIndex: 0,
+        taskId,
+        toolName: "bg",
+        turnId: "turn_0",
+      },
+      kind: "outcome",
+      result: { output: bigPayload, status: "completed" },
+    });
+    const pending: SessionInboxPayload[] = [makeWake("c1", "t1"), makeWake("c2", "t2")];
+    const inbox: SessionInbox = {
+      claimedTokens: [],
+      ownerRunId: () => "run_owner",
+      takeLeading: () => [],
+      claimSessionHook: vi.fn(),
+      claimSessionHooks: vi.fn(),
+      drain: () => pending.splice(0),
+      hasPending: () => pending.length > 0,
+      whenPending: () => new Promise<void>(() => {}),
+      next: vi.fn(() => new Promise<never>(() => {})),
+      restore: vi.fn(),
+      onDelivery: () => () => {},
+      onInterrupt: () => () => {},
+    };
+    const drainedBatches: number[] = [];
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "done",
+          output: "finished",
+          serializedContext: input.serializedContext,
+          sessionState: input.sessionState,
+        })),
+      )
+      .mockImplementation(
+        turnStepWork(async (input) => {
+          drainedBatches.push(input.input?.continuationWakes?.length ?? 0);
+          return {
+            action: "parked",
+            serializedContext: input.serializedContext,
+            sessionState: input.sessionState,
+          };
+        }),
+      );
+
+    const outcome = await createExecution({ inbox, sessionState: state("") }).runTurn(undefined);
+    expect(outcome).toMatchObject({ kind: "done", output: "finished" });
+    expect(drainedBatches).toEqual([1, 1]);
+  });
 });
 
 const PUBLISHED = "test.published";
