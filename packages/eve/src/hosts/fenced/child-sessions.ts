@@ -811,7 +811,6 @@ export function createChildSessionsHost<
     rec: ChildSessionRecord,
     retireContext?: {
       readonly callId?: string;
-      readonly harvestUncollected?: boolean;
       readonly pid: string;
       readonly store?: SessionStore;
     },
@@ -840,9 +839,7 @@ export function createChildSessionsHost<
           .at(-1)
       : undefined;
     const preserveUncollected =
-      retireContext?.harvestUncollected === true &&
-      rec.collected !== true &&
-      lastTurn !== undefined;
+      rec.collected !== true && lastTurn !== undefined && lastTurn.status === "settled";
     if (isEnded(cr) && !preserveUncollected) {
       endedChildren.add(rec.childSessionId);
       if (retireContext !== undefined) {
@@ -1103,7 +1100,6 @@ export function createChildSessionsHost<
           if (rec.closed || rec.collected) continue;
           const st = await statusOf(name, rec, {
             callId: env.callId,
-            harvestUncollected: true,
             pid: p,
             store: env.store,
           });

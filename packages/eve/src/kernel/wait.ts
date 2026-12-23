@@ -57,7 +57,8 @@ export function sessionWait(
   if (facts.ownOpenRequestIds.size > 0 || facts.hasOtherPersonWait) reasons.push("person");
   if (facts.taskCallIds.length > 0) reasons.push("tasks");
   const steers =
-    (facts.hasQueuedSteeringInput ?? facts.hasQueuedTurnInput) &&
+    facts.hasQueuedTurnInput &&
+    (facts.hasQueuedSteeringInput ?? true) &&
     foreground.every((entry) => {
       const policy = facts.steerActions?.[entry.callId] ?? entry.onSteer;
       return policy === "cancel" || policy === "background";

@@ -17,7 +17,9 @@ import { emitTerminalSessionCompletionStep } from "#hosts/workflow/runtime/termi
 import { emitTerminalSessionFailureStep } from "#hosts/workflow/runtime/terminal-session-failure-step.js";
 import {
   notifyCancelledTaskCallerStep,
+  notifySessionExpiredCallerStep,
   notifyTurnCallerStep,
+  resolveInitialTurnCallerStep,
 } from "#hosts/workflow/subagents/parent-notification.js";
 import {
   reportSessionSubscriptionRetireFailureStep,
@@ -51,7 +53,9 @@ vi.mock("#hosts/workflow/runtime/terminal-session-failure-step.js", () => ({
 }));
 vi.mock("#hosts/workflow/subagents/parent-notification.js", () => ({
   notifyCancelledTaskCallerStep: vi.fn(),
+  notifySessionExpiredCallerStep: vi.fn(),
   notifyTurnCallerStep: vi.fn(),
+  resolveInitialTurnCallerStep: vi.fn(),
 }));
 
 function withUsage(session: HarnessSession, inputTokens: number): HarnessSession {
@@ -509,5 +513,42 @@ describe("session finalization with an unsettled caller", () => {
     await expect(pending).resolves.toMatchObject({ output: "finished" });
     expect(order.slice(0, 2)).toEqual(["sandbox:start", "sandbox:end"]);
     expect(new Set(order.slice(2))).toEqual(new Set(["close:start", "notify:start"]));
+  });
+
+  it("recovers a remote callback idle caller from serializedContext when an idle successor expires", async () => {
+    const recoveredCaller = {
+      callId: "call-remote",
+      replyTo: {
+        kind: "callback" as const,
+        token: "remote-tok",
+        url: "https://parent.example/eve/v1/callback/remote-tok",
+      },
+      subagentName: "billing",
+    };
+    vi.mocked(resolveInitialTurnCallerStep).mockResolvedValueOnce(recoveredCaller);
+
+    await finalizeSession(
+      { kind: "expired" },
+      {
+        caller: undefined,
+        cursor: {
+          serializedContext: {
+            "eve.sessionCallback": {
+              callId: "call-remote",
+              subagentName: "billing",
+              token: "remote-tok",
+              url: "https://parent.example/eve/v1/callback/remote-tok",
+            },
+          },
+          sessionState: sessionWithUnreportedUsage(),
+        },
+        sessionWritable: new WritableStream(),
+      },
+    );
+
+    expect(notifySessionExpiredCallerStep).toHaveBeenCalledExactlyOnceWith({
+      caller: recoveredCaller,
+      sessionId: "detector",
+    });
   });
 });

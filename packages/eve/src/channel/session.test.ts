@@ -728,4 +728,64 @@ describe("createSession stream cursor advancement", () => {
       }),
     );
   });
+
+  it("stops descendant lineage verification cleanly and cancels underlying readers when signal aborts", async () => {
+    for (const phase of ["child-header", "parent-history"] as const) {
+      let pendingCancelled = false;
+      const receivedSignals: Array<AbortSignal | undefined> = [];
+      const runtime = createRuntime();
+      runtime.getEventStream = vi.fn(
+        async (sessionId: string, options?: { signal?: AbortSignal }) => {
+          receivedSignals.push(options?.signal);
+          if (phase === "child-header" && sessionId === "sess_child") {
+            return new ReadableStream({
+              cancel() {
+                pendingCancelled = true;
+              },
+              pull() {
+                return new Promise(() => {});
+              },
+            }) as ReadableStream<never>;
+          }
+          if (phase === "parent-history" && sessionId === "sess_child") {
+            return ReadableStream.from([
+              {
+                data: { sessionId: "sess_child" },
+                meta: {
+                  at: "2026-01-01T00:00:00.000Z",
+                  endOfLine: true,
+                  position: { index: 0, line: 0 },
+                },
+                type: "session.started",
+              },
+            ]) as ReadableStream<never>;
+          }
+          return new ReadableStream({
+            cancel() {
+              pendingCancelled = true;
+            },
+            pull() {
+              return new Promise(() => {});
+            },
+          }) as ReadableStream<never>;
+        },
+      );
+
+      const abort = new AbortController();
+      const session = createSession("sess_parent", runtime);
+      const iterator = session
+        .agent("sess_child")
+        .stream({ signal: abort.signal })
+        [Symbol.asyncIterator]();
+      const nextPromise = iterator.next();
+      await vi.waitFor(() => {
+        expect(runtime.getEventStream).toHaveBeenCalledTimes(phase === "child-header" ? 1 : 2);
+      });
+
+      abort.abort();
+      await expect(nextPromise).resolves.toEqual({ done: true, value: undefined });
+      expect(pendingCancelled).toBe(true);
+      expect(receivedSignals.every((sig) => sig === abort.signal)).toBe(true);
+    }
+  });
 });

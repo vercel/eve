@@ -92,7 +92,8 @@ conversation between turns.
 | `sessionEnded` | Whether the session ended with this turn.                                                                 |
 | `error`        | `{ message }` with the reason the turn failed. Required when `status` is `"failed"` and absent otherwise. |
 
-Each `ctx.agent(name, options?)` call returns a new session that only this workflow run can send to.
+Each `ctx.agent(name, options?)` call returns a new `AgentSession` that only this workflow run can send to.
+`AgentSession` also exposes `sessionId` (set once the first `send()` opens the child), `ended` (a promise that resolves when the child session ends or expires on its own timeout), `status()` (reads a token-free `ActiveTurnSnapshot`, or idle before opening), and `cancel({ turnId }?)` (cooperatively cancels the child's active turn).
 The model sees only what the tool returns. The session ends when the run finishes, which cancels any
 turn still running.
 

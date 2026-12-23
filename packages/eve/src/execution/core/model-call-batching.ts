@@ -32,8 +32,11 @@ export function canContinueModelCallBatch(input: {
   const hasOtherPersonWait =
     facts.hasOtherPersonWait || openSignIns(input.projection.view).length > 0;
   return (
-    sessionWait({ ...facts, hasQueuedTurnInput: false, hasOtherPersonWait }, 0, []).kind !==
-    "waiting"
+    sessionWait(
+      { ...facts, hasQueuedSteeringInput: false, hasQueuedTurnInput: false, hasOtherPersonWait },
+      0,
+      [],
+    ).kind !== "waiting"
   );
 }
 

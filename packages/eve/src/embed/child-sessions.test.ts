@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { defineTool, type ChildSessionEvent } from "#embed/core-entry.js";
@@ -781,7 +781,7 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
     ]);
   });
 
-  it("retires the parent task and rejects sends with UNKNOWN_TASK after child expires on sessionTimeoutMs", async () => {
+  it("preserves uncollected child output across expiry for status() and task-wait, then retires and reopens", async () => {
     let clock = 1_000;
     const workerAgent = {
       defaultTools: false as const,
@@ -793,6 +793,7 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
 
     const observations: {
       sendError?: string;
+      statusBeforeHarvest?: { state?: string; output?: unknown };
       statusAfterExpiry?: string;
       reopenedId?: string;
       firstId?: string;
@@ -816,13 +817,15 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
         probe_worker: defineTool({
           description: "Inspect and try sending to echo after expiry.",
           execute: async (_input, ctx) => {
-            const [st] = await ctx.sessions!.status("echo");
-            observations.statusAfterExpiry = st?.state;
+            const [before] = await ctx.sessions!.status("echo");
+            observations.statusBeforeHarvest = { output: before?.output, state: before?.state };
             try {
               await ctx.sessions!.send("echo", "turn 2");
             } catch (error) {
               observations.sendError = error instanceof Error ? error.message : String(error);
             }
+            const [after] = await ctx.sessions!.status("echo");
+            observations.statusAfterExpiry = after?.state;
             return "probed";
           },
           inputSchema: z.object({}),
@@ -874,8 +877,12 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
 
     const turn2 = await session.send("Check echo.");
     expect(turn2.status).toBe("idle");
-    expect(observations.statusAfterExpiry).toBe("closed");
+    expect(observations.statusBeforeHarvest).toEqual({
+      output: "worker-turn-1",
+      state: "completed",
+    });
     expect(observations.sendError).toContain("UNKNOWN_TASK");
+    expect(observations.statusAfterExpiry).toBe("closed");
 
     const recAfterTurn2 = await session.runtime.getRecord("timeout-parent");
     expect(storedProjection(recAfterTurn2?.state).view.tasks.echo).toBeUndefined();
@@ -889,5 +896,60 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
     expect(turn3.status).toBe("idle");
     expect(observations.reopenedId).toBeDefined();
     expect(observations.reopenedId).not.toBe(observations.firstId);
+  });
+
+  it("delivers completed background subagent output through task-wait even after the child expires", async () => {
+    let clock = 1_000;
+    const parentModel = createScriptedModel([
+      { toolCall: { id: "bg1", input: { background: true, prompt: "do work" }, name: "worker" } },
+      "dispatched",
+      { toolCall: { id: "w1", input: {}, name: "eve__task_wait" } },
+      "harvested",
+    ]);
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        model: parentModel.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          worker: {
+            defaultTools: false,
+            description: "Background worker.",
+            limits: { sessionTimeoutMs: 50 },
+            model: createScriptedModel(["finished-before-expiry"]).model,
+            modelContextWindowTokens: 128_000,
+          },
+        },
+      },
+      now: () => clock,
+      sessionId: "task-wait-expiry-parent",
+      storage: memory(),
+    });
+
+    const first = await session.send("Start background worker.");
+    expect(first.status).toBe("idle");
+
+    const childRuntime = session.runtime.subagent?.("worker");
+    expect(childRuntime).toBeDefined();
+    const parentRec = await session.runtime.getRecord("task-wait-expiry-parent");
+    const childId = Object.keys(storedProjection(parentRec?.state).view.children)[0];
+    expect(childId).toBeDefined();
+
+    await vi.waitFor(async () => {
+      const childRec = await childRuntime!.getRecord(childId!);
+      const turns = Object.values(storedProjection(childRec?.state).view.turns);
+      expect(turns.at(-1)?.status).toBe("settled");
+    });
+
+    clock += 100;
+    await childRuntime!.end(childId!, "session-timeout");
+
+    const second = await session.send("Wait for worker.");
+    expect(second.status).toBe("idle");
+    const waitCallPrompt = parentModel.calls.at(-1)?.prompt;
+    expect(promptText(waitCallPrompt)).toContain("finished-before-expiry");
+    const afterHarvest = await session.runtime.getRecord("task-wait-expiry-parent");
+    expect(storedProjection(afterHarvest?.state).view.tasks.bg1).toBeUndefined();
   });
 });

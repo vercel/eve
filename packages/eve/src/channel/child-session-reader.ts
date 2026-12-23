@@ -14,19 +14,45 @@ interface ChildHop {
   readonly sessionId: string;
 }
 
+async function nextWithSignal<T>(
+  iterator: AsyncIterator<T>,
+  signal: AbortSignal | undefined,
+): Promise<IteratorResult<T>> {
+  if (signal === undefined) return await iterator.next();
+  if (signal.aborted) return { done: true, value: undefined };
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<IteratorResult<T>>((resolve) => {
+    onAbort = () => resolve({ done: true, value: undefined });
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  const pending = iterator.next();
+  pending.catch(() => undefined);
+  try {
+    return await Promise.race([pending, aborted]);
+  } finally {
+    if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 async function readStartedParentSessionId(
   openStream: (
     sessionId: string,
     options?: SessionStreamOptions,
   ) => AsyncIterable<SessionStreamEvent>,
   sessionId: string,
+  signal: AbortSignal | undefined,
 ): Promise<string | undefined> {
-  const iterable = openStream(sessionId, { follow: false, startIndex: 0 });
+  if (signal?.aborted) return undefined;
+  const iterable = openStream(sessionId, {
+    follow: false,
+    startIndex: 0,
+    ...(signal !== undefined && { signal }),
+  });
   const iterator = iterable[Symbol.asyncIterator]();
   try {
     for (let steps = 0; steps < 8; steps += 1) {
-      const next = await iterator.next();
-      if (next.done) return undefined;
+      const next = await nextWithSignal(iterator, signal);
+      if (next.done || signal?.aborted) return undefined;
       if (next.value.type === "session.started") {
         return next.value.data.parent?.sessionId;
       }
@@ -46,14 +72,19 @@ async function parentOpenedLocalChild(
   ) => AsyncIterable<SessionStreamEvent>,
   parentSessionId: string,
   childSessionId: string,
+  signal: AbortSignal | undefined,
 ): Promise<boolean> {
+  if (signal?.aborted) return false;
   const expectedLocalStream = createEveSessionStreamRoutePath(childSessionId);
-  const iterable = openStream(parentSessionId, { follow: false });
+  const iterable = openStream(parentSessionId, {
+    follow: false,
+    ...(signal !== undefined && { signal }),
+  });
   const iterator = iterable[Symbol.asyncIterator]();
   try {
     for (;;) {
-      const next = await iterator.next();
-      if (next.done) return false;
+      const next = await nextWithSignal(iterator, signal);
+      if (next.done || signal?.aborted) return false;
       if (
         next.value.type === "child.opened" &&
         next.value.data.sessionId === childSessionId &&
@@ -76,20 +107,24 @@ async function isVerifiedLocalDescendant(
   ) => AsyncIterable<SessionStreamEvent>,
   parentSessionId: string,
   childSessionId: string,
+  signal: AbortSignal | undefined,
 ): Promise<boolean> {
+  if (signal?.aborted) return false;
   if (!childSessionId || childSessionId === parentSessionId) return false;
   if (childSessionId.startsWith(`${parentSessionId}${SUBAGENT_SESSION_MARKER}`)) return true;
   const visited = new Set<string>([childSessionId]);
   let cursor: string | undefined = childSessionId;
   for (let depth = 0; depth < MAX_DESCENDANT_LINEAGE_DEPTH && cursor !== undefined; depth += 1) {
-    const parentId = await readStartedParentSessionId(openStream, cursor);
+    if (signal?.aborted) return false;
+    const parentId = await readStartedParentSessionId(openStream, cursor, signal);
     if (parentId === undefined) break;
     if (parentId === parentSessionId) return true;
     if (visited.has(parentId)) break;
     visited.add(parentId);
     cursor = parentId;
   }
-  return await parentOpenedLocalChild(openStream, parentSessionId, childSessionId);
+  if (signal?.aborted) return false;
+  return await parentOpenedLocalChild(openStream, parentSessionId, childSessionId, signal);
 }
 
 function targetStreamPath(
@@ -128,6 +163,8 @@ export function createChildSessionReader(
         id: childId,
         stream(streamOptions) {
           return (async function* () {
+            const signal = streamOptions?.signal;
+            if (signal?.aborted) return;
             for (let i = 0; i < chain.length - 1; i += 1) {
               const parentId = chain[i]!.sessionId;
               const nextChild = chain[i + 1]!;
@@ -136,13 +173,20 @@ export function createChildSessionReader(
                   `Unauthorized child session access: "${nextChild.sessionId}" is a remote child session and cannot be read from local storage.`,
                 );
               }
-              const ok = await isVerifiedLocalDescendant(openStream, parentId, nextChild.sessionId);
+              const ok = await isVerifiedLocalDescendant(
+                openStream,
+                parentId,
+                nextChild.sessionId,
+                signal,
+              );
+              if (signal?.aborted) return;
               if (!ok) {
                 throw new Error(
                   `Unauthorized child session access: "${nextChild.sessionId}" is not a descendant of session "${parentId}".`,
                 );
               }
             }
+            if (signal?.aborted) return;
             for await (const event of openStream(childId, streamOptions)) {
               yield event;
             }

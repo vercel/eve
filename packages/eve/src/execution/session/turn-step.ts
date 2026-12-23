@@ -450,7 +450,11 @@ async function runSessionStepBody(
     let admission: DeliveryAdmission | undefined;
     if (delivery !== undefined) {
       const delivered: { payload: DeliverPayload; input: StepInput | undefined }[] = [];
-      const pendingHistory = delivery.payloads.some((payload) => payload.message !== undefined)
+      const pendingHistory = delivery.payloads.some(
+        (payload) =>
+          payload.message !== undefined ||
+          (payload.context !== undefined && payload.context.length > 0),
+      )
         ? readPendingHistory(durableSession.state)
         : [];
       let accepted = 0;
@@ -536,7 +540,13 @@ async function runSessionStepBody(
     if (ignoredActiveDelivery) {
       adapterCtx.state = previousAdapterState!;
     } else {
-      if (rawDelivery?.payloads.some((payload) => payload.message !== undefined)) {
+      if (
+        rawDelivery?.payloads.some(
+          (payload) =>
+            payload.message !== undefined ||
+            (payload.context !== undefined && payload.context.length > 0),
+        )
+      ) {
         const ids = rawDelivery.deliveryMetadata?.map((entry) => entry.deliveryId) ?? [];
         if (initialEmissionState.turnId) {
           appendTurnDeliveryIds(ctx, ids);

@@ -120,4 +120,31 @@ describe("sessionWait", () => {
       sessionWait({ ...queued, steerActions: { "wf-1": "keep" } }, 1_000, [cancellable]),
     ).toEqual({ kind: "waiting", reasons: ["continuation"], wakeAt: 5_000 });
   });
+
+  it("never steers past a wait when hasQueuedTurnInput is suppressed or steering input is absent", () => {
+    expect(
+      sessionWait(
+        {
+          ...facts,
+          hasQueuedSteeringInput: true,
+          hasQueuedTurnInput: false,
+          ownOpenRequestIds: new Set(["ask-1"]),
+        },
+        1_000,
+        [],
+      ),
+    ).toEqual({ kind: "waiting", reasons: ["person"] });
+    expect(
+      sessionWait(
+        {
+          ...facts,
+          hasQueuedSteeringInput: false,
+          hasQueuedTurnInput: true,
+          ownOpenRequestIds: new Set(["ask-1"]),
+        },
+        1_000,
+        [],
+      ),
+    ).toEqual({ kind: "waiting", reasons: ["person"] });
+  });
 });

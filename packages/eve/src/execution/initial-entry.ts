@@ -51,7 +51,10 @@ export async function prepareInitialEntry(
   predecessor?: SessionPredecessor,
 ): Promise<PreparedInitialEntry> {
   validateDeliveryIdempotencyKey(input.idempotencyKey);
-  if (input.input.message !== undefined && input.delivery === undefined) {
+  const hasInitialTurnInput =
+    input.input.message !== undefined ||
+    (input.input.context !== undefined && input.input.context.length > 0);
+  if (hasInitialTurnInput && input.delivery === undefined) {
     input = {
       ...input,
       delivery: createChannelDeliveryMetadata({

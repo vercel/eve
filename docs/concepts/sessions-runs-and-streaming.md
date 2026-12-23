@@ -131,7 +131,7 @@ for await (const event of events) {
 }
 ```
 
-`sessions.attach(sessionId)` returns a read-only `SessionReader`. `stream()` takes `SessionStreamOptions` from `eve/sessions`: `startIndex` (a line position; negative values count back from the tail), `follow`, and `signal`. Client readers also accept `reconnect: false` or a `ReconnectOptions` object from `eve/client`. With `follow: false`, the read ends at the recorded tail observed when it opens. Otherwise it follows new events until the stream closes or the signal aborts. Key stored events on [`meta.position`](#positions), which stays stable across reads.
+`sessions.attach(sessionId)` returns a read-only `SessionReader` with `agent(target)` (`SubagentReadable`) for streaming local descendant subagents. Pass a `child.opened` event or descendant session ID to `session.agent(target)` (available on both `sessions.attach()` and `Session` handles) to get a read-only `ChildSessionReader` that verifies local lineage before streaming and supports nested `.agent(...)` traversal. `stream()` takes `SessionStreamOptions` from `eve/sessions`: `startIndex` (a line position; negative values count back from the tail), `follow`, and `signal`. Client readers also accept `reconnect: false` or a `ReconnectOptions` object from `eve/client`. With `follow: false`, the read ends at the recorded tail observed when it opens. Otherwise it follows new events until the stream closes or the signal aborts. Key stored events on [`meta.position`](#positions), which stays stable across reads.
 
 A read sees only recorded events. A hook runs after its line is written, so a bounded read there includes the event that triggered it.
 

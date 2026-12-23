@@ -213,4 +213,38 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
       ok: false,
     });
   });
+
+  it("delivers session.expired callbacks as terminal idle-expiry subagent results", async () => {
+    const { SESSION_EXPIRED_REPLY_ID } = await import("#execution/agent-sessions/reply-ids.js");
+    const response = await post({
+      callId: "call-remote-1",
+      kind: "session.expired",
+      sessionId: "remote-child-1",
+      subagentName: "billing",
+    });
+    expect(response.status).toBe(202);
+    expect(resumeRunnableHook).toHaveBeenCalledWith(REPLY, {
+      kind: "runtime-action-result",
+      results: [
+        {
+          callId: "call-remote-1",
+          kind: "subagent-result",
+          origin: "child",
+          outcome: {
+            kind: "terminal",
+            result: { kind: "succeeded", output: "" },
+            usageDelta: {
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              inputTokens: 0,
+              outputTokens: 0,
+            },
+          },
+          output: "",
+          replyId: SESSION_EXPIRED_REPLY_ID,
+          subagentName: "billing",
+        },
+      ],
+    });
+  });
 });

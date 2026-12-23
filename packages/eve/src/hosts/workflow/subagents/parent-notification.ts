@@ -116,7 +116,27 @@ export async function notifySessionExpiredCallerStep(input: {
 }): Promise<void> {
   "use step";
 
-  if (input.caller.replyTo.kind !== "hook") return;
+  if (input.caller.replyTo.kind === "callback") {
+    const response = await postSessionCallbackRequest({
+      body: {
+        callId: input.caller.callId,
+        kind: "session.expired",
+        sessionId: input.sessionId,
+        subagentName: input.caller.subagentName,
+      },
+      logFailures: false,
+      url: input.caller.replyTo.url,
+    });
+    if (response.ok) return;
+    if (response.status === 400 || (await isCallbackNotPending(response))) {
+      log.warn("turn caller no longer waits for session expiry", {
+        callId: input.caller.callId,
+        status: response.status,
+      });
+      return;
+    }
+    throw new Error(`Session expiry callback failed with HTTP ${response.status}.`);
+  }
   const result: RuntimeSubagentChildResult = {
     callId: input.caller.callId,
     kind: "subagent-result",

@@ -591,3 +591,93 @@ it("exposes sessionId, status(), and cancel() on AgentSession before and after o
   );
   await sessions.close();
 });
+
+it("keeps an idle-expiry listener alive after concurrent local sends so AgentSession.ended resolves on timeout", async () => {
+  const { SESSION_EXPIRED_REPLY_ID } = await import("#execution/agent-sessions/reply-ids.js");
+  const { sessions } = serveRun();
+  const reviewer = sessions.open("reviewer");
+  const first = await reviewer.send("first");
+  const secondSend = reviewer.send("second");
+  await landNewestFirst();
+  const second = await secondSend;
+
+  endChildTurn("combined reply");
+  await expect(Promise.all([first.result(), second.result()])).resolves.toMatchObject([
+    { reply: "combined reply", sessionEnded: false, status: "completed" },
+    { reply: "combined reply", sessionEnded: false, status: "completed" },
+  ]);
+
+  let ended = false;
+  void reviewer.ended.then(() => {
+    ended = true;
+  });
+  await Promise.resolve();
+  expect(ended).toBe(false);
+
+  mocks.hooks.get("reply-1")?.push({
+    kind: "runtime-action-result",
+    results: [
+      {
+        callId: "call-1",
+        kind: "subagent-result",
+        origin: "child",
+        outcome: {
+          kind: "terminal",
+          result: { kind: "succeeded", output: "" },
+          usageDelta: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 0, outputTokens: 0 },
+        },
+        output: "",
+        replyId: SESSION_EXPIRED_REPLY_ID,
+        subagentName: "reviewer",
+      },
+    ],
+  } satisfies RuntimeActionResultHookPayload);
+
+  await expect(reviewer.ended).resolves.toBeUndefined();
+  await sessions.close();
+});
+
+it("resolves AgentSession.ended when a parked remote child later expires", async () => {
+  const { SESSION_EXPIRED_REPLY_ID } = await import("#execution/agent-sessions/reply-ids.js");
+  remoteAgents = ["reviewer"];
+  const { sessions } = serveRun();
+  const reviewer = sessions.open("reviewer");
+
+  const first = await reviewer.send("first remote");
+  endChildTurn("remote parked reply");
+  await expect(first.result()).resolves.toMatchObject({
+    reply: "remote parked reply",
+    sessionEnded: false,
+    status: "completed",
+  });
+
+  let ended = false;
+  void reviewer.ended.then(() => {
+    ended = true;
+  });
+  await Promise.resolve();
+  expect(ended).toBe(false);
+
+  const remoteToken = mocks.admitted.at(-1)!;
+  mocks.hooks.get(remoteToken)?.push({
+    kind: "runtime-action-result",
+    results: [
+      {
+        callId: "call-1",
+        kind: "subagent-result",
+        origin: "child",
+        outcome: {
+          kind: "terminal",
+          result: { kind: "succeeded", output: "" },
+          usageDelta: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 0, outputTokens: 0 },
+        },
+        output: "",
+        replyId: SESSION_EXPIRED_REPLY_ID,
+        subagentName: "reviewer",
+      },
+    ],
+  } satisfies RuntimeActionResultHookPayload);
+
+  await expect(reviewer.ended).resolves.toBeUndefined();
+  await sessions.close();
+});
