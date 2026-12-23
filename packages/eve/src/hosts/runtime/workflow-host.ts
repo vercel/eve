@@ -56,6 +56,11 @@ const loadRunStorage = () => import("#hosts/workflow/run-storage.js");
 const loadSubagentAdapter = async () =>
   (await import("#hosts/workflow/subagents/adapter.js")).SUBAGENT_ADAPTER;
 
+export async function dispatchInProcessWebhook(token: string, request: Request) {
+  const { dispatchInProcessWebhook: dispatch } = await import("#hosts/workflow/webhook-route.js");
+  return dispatch(token, request);
+}
+
 export const workflowRuns = {
   async createAgentInvocationExecution(
     input: AgentInvocationExecutionInput,

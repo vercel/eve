@@ -23,6 +23,8 @@ import type { RunHost } from "#execution/run-host.js";
 import { startServeBody } from "#hosts/workflow/tools/serve.js";
 import type { WorkflowToolRunInput } from "#execution/tools/workflow/types.js";
 
+export { runWithInProcessWorkflowHost } from "#hosts/workflow/tools/in-process-shim.js";
+
 const SERVE_CLEANUP_EXPIRED =
   "The task was cancelled and its serve body didn't return to receive() within 30 seconds.";
 

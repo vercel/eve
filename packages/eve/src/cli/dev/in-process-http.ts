@@ -296,7 +296,7 @@ export async function startInProcessHttpServer(
       httpApp.all(WORKFLOW_WEBHOOK_ROUTE_PATTERN, async (event) => {
         const { token } = getRouterParams(event, { decode: true });
         if (typeof token === "string") {
-          const { dispatchInProcessWebhook } = await import("#hosts/local/workflow-shim.js");
+          const { dispatchInProcessWebhook } = await import("#hosts/runtime/workflow-host.js");
           const response = await dispatchInProcessWebhook(token, event.req);
           if (response !== undefined) return response;
         }

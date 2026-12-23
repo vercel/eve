@@ -29,8 +29,7 @@
     "packages/eve/src/execution/session/turn-step.ts": 2,
     "packages/eve/src/execution/session/turn.ts": 4,
     "packages/eve/src/hosts/local/runs.ts": 2,
-    "packages/eve/src/hosts/local/runtime.ts": 2,
-    "packages/eve/src/hosts/local/workflow-shim.ts": 2
+    "packages/eve/src/hosts/local/runtime.ts": 2
   },
   "rule90_internalInboundByDomain": {
     "packages/eve/src/channel": 6,
@@ -100,9 +99,9 @@
     "packages/eve/src/harness/session-machine/current.ts": 1,
     "packages/eve/src/harness/session-machine/history.ts": 1,
     "packages/eve/src/harness/usage-sink.ts": 5,
-    "packages/eve/src/hosts/local/workflow-shim.ts": 3,
     "packages/eve/src/hosts/workflow/runtime/builtins.ts": 1,
     "packages/eve/src/hosts/workflow/runtime/workflow-runtime.ts": 1,
+    "packages/eve/src/hosts/workflow/tools/in-process-shim.ts": 3,
     "packages/eve/src/hosts/workflow/tools/step-execution.ts": 1,
     "packages/eve/src/hosts/world/world-subagents.ts": 2,
     "packages/eve/src/instrumentation/decide.ts": 1,

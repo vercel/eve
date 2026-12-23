@@ -10,7 +10,7 @@ import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
 import type { RunHost } from "#execution/run-host.js";
 import type { ToolStubHost } from "#execution/tool-stub-host.js";
 import { resumeHookWherever } from "#execution/tools/workflow/resume-hook.js";
-import { runWorkflowToolRun } from "#hosts/workflow/tools/run.js";
+import { runWithInProcessWorkflowHost, runWorkflowToolRun } from "#hosts/workflow/tools/run.js";
 import {
   workflowToolRunHookToken,
   type StartWorkflowToolRun,
@@ -20,7 +20,6 @@ import { createLogger, logError } from "#context/logging.js";
 import { createUlid } from "#shared/ulid.js";
 import type { ActorMailbox, ActorTimers } from "./actor.js";
 import { lookupCodeWorkflow } from "#execution/tools/workflow/code-workflows.js";
-import { runWithInProcessWorkflowHost } from "./workflow-shim.js";
 
 const log = createLogger("execution.in-process.runs");
 const FRAMEWORK_BODIES = new Map(

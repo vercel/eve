@@ -8,7 +8,7 @@ import {
   RateLimitMaxWaitError as SdkRateLimitMaxWaitError,
 } from "@workflow/errors";
 import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
-import { runWithInProcessWorkflowHost } from "#hosts/local/workflow-shim.js";
+import { runWithInProcessWorkflowHost } from "#hosts/workflow/tools/in-process-shim.js";
 import * as sdk from "#hosts/workflow/runtime/index.js";
 
 import * as lockModule from "../../../hosts/workflow/runtime/lock.ts";
