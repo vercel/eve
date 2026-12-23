@@ -191,13 +191,13 @@ export function admitAnswers(
   const { check, delivery } = input;
   const tables = view.projection.view;
   const responses = responseLedger(tables);
-  responses.submit(delivery?.answers ?? []);
+  const refusedIds = new Set(check.refused.map(({ responseId }) => responseId));
+  responses.submit(delivery?.answers ?? [], refusedIds);
   for (const { reason, responseId } of check.refused) {
     if (responseId !== undefined) responses.settle(responseId, "refused", reason);
   }
   for (const responseId of check.admit) responses.admit(responseId);
   const refusal = check.refused.map(({ reason }) => reason).join("\n");
-  const refusedIds = new Set(check.refused.map(({ responseId }) => responseId));
   const carriers = (delivery?.answers ?? [])
     .filter(({ responseId }) => refusedIds.has(responseId))
     .map(({ deliveryId }) => deliveryId);

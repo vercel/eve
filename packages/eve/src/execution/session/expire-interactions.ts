@@ -21,16 +21,31 @@ import {
 import { sessionView } from "#harness/session-machine/commit.js";
 import { withdrawInteractions } from "#harness/session-machine/transitions.js";
 import { ownOpenRequestIds, storedProjection } from "#harness/session-machine/view.js";
+import { walkCauseChain } from "#shared/errors.js";
 import { isRunTargetGone } from "#shared/run-errors.js";
 
+export async function ignoreGoneHookTarget(pending: Promise<unknown>): Promise<void> {
+  try {
+    await pending;
+  } catch (error) {
+    if (isRunTargetGone(error)) return;
+    for (const cause of walkCauseChain(error)) {
+      const status =
+        typeof cause === "object" && cause !== null ? Reflect.get(cause, "status") : undefined;
+      if (status === 404 || status === 409 || status === 410) return;
+    }
+    throw error;
+  }
+}
+
 export async function expireInteractionsDuringCalls(
-  input: SessionStepInput & { readonly now?: number },
+  input: SessionStepInput & { readonly now?: number; readonly relayedOnly?: boolean },
 ): Promise<SessionStateTransition> {
   return await withSessionStateDelta(input, runExpireInteractionsDuringCalls);
 }
 
 async function runExpireInteractionsDuringCalls(
-  input: Entered<SessionStepInput & { readonly now?: number }>,
+  input: Entered<SessionStepInput & { readonly now?: number; readonly relayedOnly?: boolean }>,
 ): Promise<PublishedSessionEvents> {
   const now = input.now ?? Date.now();
   const { sessionId, state } = readDurableSession(input.sessionState);
@@ -51,11 +66,24 @@ async function runExpireInteractionsDuringCalls(
   }
   for (const { control, requestId } of expiredAsks) {
     const decision: WorkflowToolRunControlMessage = { kind: "expired", requestId };
-    try {
-      await resumeRoutedHook(control, decision);
-    } catch (error) {
-      if (!isRunTargetGone(error)) throw error;
-    }
+    await ignoreGoneHookTarget(resumeRoutedHook(control, decision));
+  }
+  if (input.relayedOnly === true) {
+    return await commitSessionStep(
+      input,
+      (view) =>
+        expiredAsks.length === 0
+          ? []
+          : [
+              withdrawInteractions(
+                view,
+                expiredAsks.map((entry) => entry.requestId),
+                INTERACTION_EXPIRED_REASON,
+                "expired",
+              ),
+            ],
+      { origin: "relayed" },
+    );
   }
   const initialView = sessionView(projection, state);
   const expiredOwnQuestionIds: string[] = [];

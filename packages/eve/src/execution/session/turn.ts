@@ -20,7 +20,7 @@ import {
   ownOpenRequestIds,
   storedProjection,
 } from "#harness/session-machine/view.js";
-import { earliestInteractionDeadline } from "#kernel/wait.js";
+import { earliestInteractionDeadline, parseInteractionExpiresAt } from "#kernel/wait.js";
 import type { SessionInboxReader } from "#execution/session-inbox/inbox.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import {
@@ -91,7 +91,7 @@ export interface SessionTurnHost {
     input: SessionStepInput & WorkflowWorkCancellationInput,
   ): Promise<SessionStateTransition>;
   expireInteractions?(
-    input: SessionStepInput & { readonly now?: number },
+    input: SessionStepInput & { readonly now?: number; readonly relayedOnly?: boolean },
   ): Promise<SessionStateTransition>;
   retireIdleTasks?(input: SessionStepInput): Promise<SessionStateTransition>;
   refreshChannelStatus?(
@@ -393,15 +393,30 @@ export class SessionExecution {
       expiryTimer = undefined;
     };
     const currentInteractionWakeAt = (): number | undefined => {
-      if (paused.on === "interaction") return undefined;
-      if (
-        (paused.on !== "continuations" && paused.on !== "tasks") ||
-        this.input.host.expireInteractions === undefined
-      ) {
-        return undefined;
-      }
+      if (this.input.host.expireInteractions === undefined) return undefined;
       const { state } = readDurableSession(this.input.cursor.sessionState);
       const projection = storedProjection(state);
+      const workflowAskIds = [...readHitlState(state).relays]
+        .filter(([, route]) => route.workflowAsk !== undefined)
+        .map(([requestId]) => requestId);
+      if (paused.on === "interaction") {
+        if (workflowAskIds.length === 0) return undefined;
+        const admitted = new Set(
+          Object.values(projection.view.responses)
+            .filter((response) => response.status === "admitted")
+            .map((response) => response.interactionId),
+        );
+        let earliest: number | undefined;
+        for (const id of workflowAskIds) {
+          if (admitted.has(id)) continue;
+          const row = projection.view.interactions[id];
+          if (row?.status !== "open") continue;
+          const ms = parseInteractionExpiresAt(row.request.expiresAt);
+          if (ms !== undefined && (earliest === undefined || ms < earliest)) earliest = ms;
+        }
+        return earliest;
+      }
+      if (paused.on !== "continuations" && paused.on !== "tasks") return undefined;
       const view = sessionView(projection, state);
       const expirableOwnIds = new Set(
         [...ownOpenRequestIds(view)].filter((id) => {
@@ -409,9 +424,6 @@ export class SessionExecution {
           return kind === "approval" || kind === "question";
         }),
       );
-      const workflowAskIds = [...readHitlState(state).relays]
-        .filter(([, route]) => route.workflowAsk !== undefined)
-        .map(([requestId]) => requestId);
       return earliestInteractionDeadline(projection.view, expirableOwnIds, workflowAskIds);
     };
     const keepalive =
@@ -517,7 +529,11 @@ export class SessionExecution {
               if (this.input.host.expireInteractions !== undefined) {
                 const now = Math.max(this.input.host.now?.() ?? Date.now(), firedAt ?? 0);
                 await this.input.cursor.advance((state) =>
-                  this.input.host.expireInteractions!({ ...state, now }),
+                  this.input.host.expireInteractions!({
+                    ...state,
+                    now,
+                    ...(paused.on === "interaction" && { relayedOnly: true }),
+                  }),
                 );
               }
               continue;

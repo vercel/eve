@@ -416,7 +416,7 @@ export async function admitHumanInput(
     now,
     completions?.challenges.filter((c) => {
       const row = view().projection.view.interactions[signInInteractionId(c)];
-      return row !== undefined && row.status === "open" && isInteractionExpired(row, now);
+      return row !== undefined && isInteractionExpired(row, now);
     }),
   );
   if (completions?.challenges.length) {
@@ -811,7 +811,8 @@ async function projectSettledDenials<T extends Transition>(
       for (const [callId, work] of Object.entries(batch.work)) {
         if (
           work.phase.kind !== "settled" ||
-          work.phase.result.type !== "execution-denied" ||
+          (work.phase.result.type !== "execution-denied" &&
+            work.phase.result.type !== "error-json") ||
           prior?.work[callId]?.phase.kind === "settled"
         ) {
           continue;
@@ -821,6 +822,7 @@ async function projectSettledDenials<T extends Transition>(
           {
             callId,
             definition: tools.get(work.call.toolName),
+            outcome: "denied",
             output: work.phase.result,
             toolInput: work.call.input,
             toolName: work.call.toolName,

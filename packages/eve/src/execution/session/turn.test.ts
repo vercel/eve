@@ -1,5 +1,6 @@
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { TurnPause } from "#execution/session/pending-turn-state.js";
+import { withOpenTurn, withPublished } from "#testing/session-machine.js";
 import { createTestSessionState } from "#testing/session-state.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
@@ -28,9 +29,16 @@ import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import type { DurableStepResult, TurnStepInput } from "#execution/session/turn-step-types.js";
 import type { IngestDecision } from "#execution/session/ingest-delivery.js";
 import type { PublishedSessionEvents } from "#execution/publish-session-events.js";
-import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
-import { saveContinuations, suspendStep } from "#harness/session-machine/transitions.js";
+import { saveTransition, sessionView, transition } from "#harness/session-machine/commit.js";
+import { relay } from "#harness/session-machine/host-transitions.js";
+import {
+  saveContinuations,
+  suspendStep,
+  withdrawInteractions,
+} from "#harness/session-machine/transitions.js";
+import { foldPublishedEvents } from "#harness/session-machine/current.js";
 import { storedProjection } from "#harness/session-machine/view.js";
+import { saveProjection } from "#kernel/projection.js";
 import { WORKFLOW_TOOL_CONTINUATION_KIND } from "#execution/tools/workflow/continuation-state.js";
 import { applyRunMessagesStep } from "#hosts/workflow/tools/apply-run-messages-step.js";
 import type {
@@ -1141,6 +1149,198 @@ describe("SessionExecution checkpoints", () => {
       ).rejects.toThrow("speaks eve remote agent protocol 2");
     },
   );
+
+  it("keeps relayed workflow ask expiry active during foreground interaction pauses", async () => {
+    const deadlineIso = "2026-12-23T12:00:30.000Z";
+    const deadlineMs = Date.parse(deadlineIso);
+    const base = state("");
+    const foldStep = (
+      session: DurableSessionState["snapshot"]["session"],
+      step: ReturnType<typeof transition>,
+    ) => {
+      const saved = saveTransition(session, step);
+      return step.events.length === 0
+        ? saved
+        : saveProjection(
+            saved,
+            foldPublishedEvents(storedProjection(saved.state), step.events, deadlineIso),
+          );
+    };
+    const open = withOpenTurn(
+      { ...base.snapshot.session, compaction: base.snapshot.session.compaction ?? {}, history: [] },
+      {
+        sequence: 0,
+        stepIndex: 0,
+        turnId: "turn_0",
+      },
+    );
+    const withCall = withPublished(open, [
+      {
+        data: {
+          callId: "bg-call",
+          capability: { kind: "tool", name: "wf_tool" },
+          owner: { runId: "test_turn_0_0" },
+        },
+        scope: { runId: "test_turn_0_0", turnId: "turn_0" },
+        type: "call.requested",
+      },
+      {
+        data: { callId: "bg-call" },
+        scope: { turnId: "turn_0" },
+        type: "call.started",
+      },
+    ]);
+    const { history: _history, ...startedSession } = withCall;
+    const sessionWithRelay = foldStep(
+      startedSession,
+      relay(sessionView(storedProjection(startedSession.state), startedSession.state), {
+        payload: {
+          callId: "bg-call",
+          childSessionId: "wf-child",
+          events: [
+            {
+              data: {
+                interactionId: "wf-ask-1",
+                request: { expiresAt: deadlineIso, kind: "question", prompt: "Continue?" },
+                subject: { turnId: "turn_0" },
+              },
+              type: "interaction.opened",
+            },
+          ],
+          kind: "subagent-interaction",
+          route: {
+            childContinuationToken: "child-cont",
+          },
+          subagentName: "wf_tool",
+        },
+        runId: "bg-run",
+        workflowAsk: { control: "wf-control-1" },
+      }),
+    );
+    const initialState: DurableSessionState = { ...base, snapshot: { session: sessionWithRelay } };
+    const queue = new SessionInputQueue([]);
+    const pending: SessionInboxPayload[] = [];
+    let onDelivery: (payload: DeliverHookPayload) => void = () => {};
+    let resolveNext: ((payload: SessionInboxPayload) => void) | undefined;
+    const inbox: SessionInbox = {
+      claimedTokens: [],
+      ownerRunId: () => "run_owner",
+      takeLeading: () => [],
+      claimSessionHook: vi.fn(),
+      claimSessionHooks: vi.fn(),
+      drain: vi.fn(() => pending.splice(0, pending.length)),
+      hasPending: vi.fn(() => pending.length > 0),
+      whenPending: () => new Promise<void>(() => {}),
+      next: vi.fn(() => {
+        const queued = pending.shift();
+        if (queued !== undefined) return Promise.resolve(queued);
+        return new Promise<SessionInboxPayload>((resolve) => {
+          resolveNext = resolve;
+        });
+      }),
+      onDelivery: (listener) => {
+        onDelivery = listener;
+        return () => {};
+      },
+      onInterrupt: () => () => {},
+      restore: vi.fn(),
+    };
+    const armedDeadlines: number[] = [];
+    let fireTimer: (() => void) | undefined;
+    const expireCalls: { readonly now?: number; readonly relayedOnly?: boolean }[] = [];
+    let resolveExpired: (() => void) | undefined;
+    const expiredFired = new Promise<void>((resolve) => {
+      resolveExpired = resolve;
+    });
+
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "paused",
+          ...({
+            attemptIds: [],
+            on: "interaction",
+            requestIds: ["fg-approval-1"],
+          } satisfies TurnPause),
+          serializedContext: input.serializedContext,
+          sessionState: input.sessionState,
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "done",
+          output: "Approved.",
+          serializedContext: input.serializedContext,
+          sessionState: input.sessionState,
+        })),
+      );
+
+    const execution = createExecution({
+      capabilities: { requestInput: true },
+      host: {
+        ...WORKFLOW_TURN_HOST,
+        expireInteractions: stepWork(async (input) => {
+          expireCalls.push({ now: input.now, relayedOnly: input.relayedOnly });
+          const nextSession = foldStep(
+            input.sessionState.snapshot.session,
+            withdrawInteractions(
+              sessionView(
+                storedProjection(input.sessionState.snapshot.session.state),
+                input.sessionState.snapshot.session.state,
+              ),
+              ["wf-ask-1"],
+              "Interaction timed out",
+              "expired",
+            ),
+          );
+          resolveExpired?.();
+          return {
+            serializedContext: input.serializedContext,
+            sessionState: { ...input.sessionState, snapshot: { session: nextSession } },
+          };
+        }),
+        now: () => deadlineMs,
+        until: (at, signal) =>
+          new Promise<void>((resolve, reject) => {
+            armedDeadlines.push(at);
+            fireTimer = resolve;
+            signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          }),
+      },
+      inbox,
+      queue,
+      sessionState: initialState,
+    });
+
+    const turn = execution.runTurn({
+      delivery: { kind: "deliver", payloads: [{ message: "Deploy the release." }] },
+    });
+
+    await vi.waitFor(() => {
+      expect(armedDeadlines).toEqual([deadlineMs]);
+    });
+    fireTimer?.();
+    await expiredFired;
+    expect(expireCalls).toEqual([{ now: deadlineMs, relayedOnly: true }]);
+    expect(turnStep).toHaveBeenCalledTimes(1);
+
+    const answerPayload: DeliverHookPayload = {
+      kind: "deliver",
+      payloads: [{ answers: [{ interactionId: "fg-approval-1", optionId: "approve" }] }],
+    };
+    if (resolveNext !== undefined) {
+      const wake = resolveNext;
+      resolveNext = undefined;
+      wake(answerPayload);
+    } else {
+      pending.push(answerPayload);
+    }
+    onDelivery(answerPayload);
+    const outcome = await turn;
+    expect(outcome).toMatchObject({ kind: "done", output: "Approved." });
+    expect(turnStep).toHaveBeenCalledTimes(2);
+  });
 
   it("preserves the completed turn when cancellation races its checkpoint", async () => {
     const settled = { output: "Done." };

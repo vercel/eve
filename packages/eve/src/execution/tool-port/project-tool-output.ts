@@ -295,13 +295,14 @@ export async function projectAndFinalizeToolOutput(
     readonly callId: string;
     readonly definition?: HarnessToolDefinition;
     readonly error?: ErrorInfo;
+    readonly outcome?: HarnessToolResultOutcome;
     readonly output: Out;
     readonly toolInput?: unknown;
     readonly toolName: string;
   },
 ): Promise<Out> {
   const { callId, definition, output, toolName } = input;
-  const outcome = outcomeOf(output);
+  const outcome = input.outcome ?? outcomeOf(output);
   let current = output;
   let mode: "sandbox" | "inline" = "inline";
   if (

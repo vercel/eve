@@ -563,31 +563,26 @@ export function finalizeInteractionOpening(
     throw openStageError(label, "returned an invalid InteractionRequest.");
   }
   const data = opening.data !== undefined ? opening.data : request.data;
-  const acceptsTypedAnswers =
-    opening.acceptsTypedAnswers !== undefined
-      ? opening.acceptsTypedAnswers
-      : request.acceptsTypedAnswers;
+  const acceptsTypedAnswers = opening.acceptsTypedAnswers ?? request.acceptsTypedAnswers;
   if (acceptsTypedAnswers !== undefined && typeof acceptsTypedAnswers !== "boolean") {
     throw openStageError(label, "acceptsTypedAnswers must be a boolean.");
   }
-  const rawExpiresAt = opening.expiresAt !== undefined ? opening.expiresAt : request.expiresAt;
+  const rawExpiresAt = opening.expiresAt ?? request.expiresAt;
   let expiresAt: string | undefined;
   if (rawExpiresAt !== undefined) {
-    let deadlineMs =
+    const deadlineMs =
       typeof rawExpiresAt === "string" && ISO_8601_TIMESTAMP_RE.test(rawExpiresAt)
         ? Date.parse(rawExpiresAt)
         : Number.NaN;
     if (!Number.isFinite(deadlineMs)) {
       throw openStageError(label, `received invalid ISO-8601 expiresAt: ${String(rawExpiresAt)}.`);
     }
-    let clamped = false;
     const signInMs =
       request.signIn?.expiresAt === undefined ? Number.NaN : Date.parse(request.signIn.expiresAt);
-    if (Number.isFinite(signInMs) && signInMs > nowMs && signInMs < deadlineMs) {
-      deadlineMs = signInMs;
-      clamped = true;
-    }
-    expiresAt = clamped ? new Date(deadlineMs).toISOString() : rawExpiresAt;
+    expiresAt =
+      Number.isFinite(signInMs) && signInMs > nowMs && signInMs < deadlineMs
+        ? new Date(signInMs).toISOString()
+        : rawExpiresAt;
   }
   return {
     ...request,

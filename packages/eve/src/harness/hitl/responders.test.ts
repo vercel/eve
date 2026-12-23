@@ -5,7 +5,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { withCoreHost } from "#context/core-host.js";
 import { SessionKey } from "#context/keys.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { weighResponders } from "#harness/hitl/responders.js";
+import { checkResponders, weighResponders } from "#harness/hitl/responders.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
@@ -134,4 +134,47 @@ describe("weighResponders standalone response auth", () => {
       ]);
     },
   );
+});
+
+describe("checkResponders expired interactions", () => {
+  it("refuses direct answers targeting an interaction already settled as expired", () => {
+    const tables = emptySessionView();
+    (tables.interactions as Record<string, unknown>)["ask-expired"] = {
+      interactionId: "ask-expired",
+      introducedAt: 1,
+      outcome: "expired",
+      request: {
+        expiresAt: "2026-12-23T12:00:10.000Z",
+        kind: "approval",
+        prompt: "Approve deploy?",
+      },
+      status: "settled",
+      subject: { callId: "call-1" },
+    };
+    const view: SessionView = {
+      projection: { ...initialSessionProjection(), view: tables },
+      relayedRequestIds: new Set(),
+      responders: {},
+      signIns: [],
+      turn: { batches: [], remembered: {} },
+    };
+    const checked = checkResponders(
+      view,
+      {
+        answers: [
+          {
+            deliveryId: "del-1",
+            interactionId: "ask-expired",
+            optionId: "approve",
+            responder: RESPONDER,
+            responseId: "resp-late",
+          },
+        ],
+      },
+      Date.parse("2026-12-23T12:00:15.000Z"),
+      undefined,
+    );
+    expect(checked.admit).toEqual([]);
+    expect(checked.refused).toEqual([{ reason: "Interaction timed out", responseId: "resp-late" }]);
+  });
 });

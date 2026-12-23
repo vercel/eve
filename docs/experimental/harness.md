@@ -58,7 +58,7 @@ Operational defaults live in the harness stack, while config-declared safety con
 
 `defineHarness()` accepts a single `HarnessDefinition`, an existing `Harness`, or an ordered array of them (outermost first). A layer can also nest child harnesses in `use`.
 
-Stages compose like an onion: the outermost layer runs first, receives `(ctx, below)`, and calls `await below()` to delegate to the next inner layer. Return a modified value to wrap inner behavior, or return without calling `below()` to override it.
+Stages compose like an onion: the outermost layer runs first, receives `(ctx, below)`, and calls `await below()` to delegate to the next inner layer. Return a modified value to wrap inner behavior, or return without calling `below()` to override it. One exception is `interaction.respond`, which is strictly monotonic: returning `{ status: "allowed" }` still evaluates inner layers and eve's core responder authorization, so a harness layer can only add rejections and never overturn one.
 
 | Stage          | What it shapes or observes                                                                                                                                                      |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -72,6 +72,7 @@ Stages compose like an onion: the outermost layer runs first, receives `(ctx, be
 | `call`         | Wraps each model call attempt; call `below(override?)` to retry, adjust options, rewrite history (`ctx.rewriteHistory`), or trigger `ctx.compact({ overflow: true })`.          |
 | `toolResult`   | Transforms settled tool outputs (`ctx.outcome`: `"ok" \| "error" \| "denied"`) before they commit to history.                                                                   |
 | `steerWork`    | Decides how in-flight foreground work handles a steering message (`"background"`, `"keep"`, `"cancel"`, or `{ action: "background", fallback }`).                               |
+| `interaction`  | Shapes outgoing interactions before they open (`interaction.open`) and enforces monotonic responder vetoes on incoming answers (`interaction.respond`).                         |
 | `next`         | Directs the turn loop after `"input"`, `"model"`, `"call"`, or `"tasks"` by returning a `HarnessAction` (`model`, `call`, `settle`, `fail`, `cancel`, or `wait: "tasks"`).      |
 | `on`           | Post-commit observer handlers keyed by `HookEventType`.                                                                                                                         |
 
@@ -105,6 +106,13 @@ export default defineAgent({
 });
 ```
 
+### Interaction shaping and responder vetoes
+
+Use `interaction` to customize approval, question, sign-in, and budget interactions in a read-only state scope:
+
+- **`interaction.open(ctx, below)`** runs before an interaction opens. Return an updated `HarnessInteractionOpening` to attach JSON `data`, set an ISO-8601 `expiresAt` deadline, set `acceptsTypedAnswers: false` (to require structured/button answers instead of chat text), or shape `request` fields.
+- **`interaction.respond(ctx, below)`** runs when a responder submits an answer. Return `{ status: "rejected", reason }` to veto the answer or `{ status: "allowed" }` to allow it. Composition is monotonic: even if an outer handler returns `{ status: "allowed" }` without calling `below()`, eve still evaluates inner layers and core responder authorization and preserves any rejection.
+
 ## Default stack and built-in harnesses
 
 `defaultCoreHarness` is eve's built-in operational harness stack. It composes seven layers in order:
@@ -127,6 +135,7 @@ Use the exported factories to customize one policy while keeping or selectively 
 | `textCompaction(options?)`                        | Text-summary checkpoint compaction. Accepts `{ model?, instructions?, threshold?, thresholdTokens?, keepRecentTokens?, placement?: "top" \| "bottom", providerOptions?, reasoning?, maxOutputTokens? }`. `"bottom"` places the checkpoint after kept messages and before the live user turn. |
 | `nativeCompaction(options?)`                      | Provider-native compaction only (OpenAI Responses models; throws on models without native compaction). Accepts `{ threshold? }`.                                                                                                                                                             |
 | `referenceCompaction(options?)`                   | Text-summary compaction that writes compacted transcripts to the sandbox (default `/tmp/.eve/compaction`) and lists their paths in the summary. Accepts `TextCompactionOptions` plus `{ directory?, ensureSandbox? }`.                                                                       |
+| `createInteractionTimeoutHarness(options)`        | Sets `expiresAt` deadlines on opened interactions via `interaction.open`. Accepts positive finite millisecond timeouts `{ defaultMs?, approvalMs?, questionMs?, signInMs?, budgetMs? }`.                                                                                                     |
 | `createMaxStepsHarness(limit, options?)`          | Per-turn step limit where `limit` is a positive number or `(ctx) => number`. `options.onExceed` is `"fail"` (default, code `TURN_STEP_LIMIT`), `"cancel"`, or `"wrapUp"` (hides tools on the final step and asks for a final answer).                                                        |
 | `createPromptCacheHarness(options?)`              | Sets `promptCache: { mode: "auto" }` (`shapePromptCache`, default `true`) and announces Anthropic cache wait budgets; set `experimentalCacheAwareWaitsOnly: true` to announce only when `modelOptions.experimentalCacheAwareWaits` is enabled (default `false`, always announce).            |
 | `createStructuredOutputHarness(schema, options?)` | Adds a dedicated reply tool (`toolName`, default `"structured_reply"`) and retries up to `maxRetries` (default `2`) before failing with `OUTPUT_SCHEMA_NOT_FULFILLED`.                                                                                                                       |

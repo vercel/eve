@@ -83,14 +83,16 @@ export function checkResponders(
     seen.add(responseId);
     if (view.projection.view.responses[responseId] !== undefined) continue;
     const targetInteraction = view.projection.view.interactions[response.interactionId];
-    if (targetInteraction?.status === "open" && isInteractionExpired(targetInteraction, now)) {
+    if (
+      targetInteraction !== undefined &&
+      (isInteractionExpired(targetInteraction, now) || targetInteraction.outcome === "expired")
+    ) {
       refuse(INTERACTION_EXPIRED_REASON, responseId);
       continue;
     }
     const found = batchForRequest(view, response.interactionId);
     if (found?.work.phase.kind !== "awaiting_approval") {
-      const interaction = view.projection.view.interactions[response.interactionId];
-      if (interaction?.status === "open" && interaction.request.kind === "question") {
+      if (targetInteraction?.status === "open" && targetInteraction.request.kind === "question") {
         const current = currentResponder(ctx);
         const responder = auth !== undefined ? auth : current;
         if (isUnauthenticatedQuestionResponder(current, responder)) {

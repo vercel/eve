@@ -529,9 +529,10 @@ describe("defineHarness({ interaction: { open, respond } })", () => {
     expect(block?.request.expiresAt).toBe("2026-12-23T12:00:30.000Z");
   });
 
-  it("expires due approvals before admitting a late approve answer", async () => {
+  it("expires due approvals before admitting a late approve answer and refuses the late delivery", async () => {
     let clock = Date.parse("2026-12-23T12:00:00.000Z");
     let executed = 0;
+    const seenPrompts: unknown[] = [];
     const session = coreTestSession({
       agent: {
         defaultTools: false,
@@ -550,22 +551,156 @@ describe("defineHarness({ interaction: { open, respond } })", () => {
       },
       now: () => clock,
       sessionId: "expire-before-late-answer",
-      steps: (opts) =>
-        extractToolOutputs(opts.prompt).length > 0
-          ? "Handled."
-          : { toolCall: { id: "call-late", input: {}, name: "deploy" } },
+      steps: (opts) => {
+        if (extractToolOutputs(opts.prompt).length > 0) {
+          seenPrompts.push(...opts.prompt);
+          return "Handled.";
+        }
+        return { toolCall: { id: "call-late", input: {}, name: "deploy" } };
+      },
     });
 
     await session.send("Deploy", { auth: ALICE });
     const [ask] = await session.pending();
     clock += 15_000;
-    await session.answer(ask!.interactionId, { optionId: "approve" }, { auth: ALICE });
+    const settled = await session.answer(
+      ask!.interactionId,
+      { optionId: "approve" },
+      { auth: ALICE },
+    );
+    expect(settled.status).toBe("idle");
     expect(executed).toBe(0);
+    const events = await session.readEvents();
     expect(
-      ofType(await session.readEvents(), "interaction.settled").find(
-        (e) => e.data.interactionId === ask!.interactionId,
-      )?.data.outcome,
+      ofType(events, "interaction.settled").find((e) => e.data.interactionId === ask!.interactionId)
+        ?.data.outcome,
     ).toBe("expired");
+    expect(ofType(events, "response.settled")).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          outcome: "refused",
+          reason: "Interaction timed out",
+        }),
+      }),
+    );
+    expect(ofType(events, "delivery.settled")).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          outcome: "refused",
+          reason: "Interaction timed out",
+        }),
+      }),
+    );
+    expect(JSON.stringify(seenPrompts)).not.toContain("earlier interactive prompt");
+  });
+
+  it("refuses a late direct answer to an already-expired approval without opening a new turn", async () => {
+    let clock = Date.parse("2026-12-23T12:00:00.000Z");
+    let modelCalls = 0;
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: createInteractionTimeoutHarness({ approvalMs: 10_000 }),
+        tools: {
+          deploy: defineTool({
+            approval: { request: always() },
+            description: "Deploy service.",
+            execute: async () => ({ deployed: true }),
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      now: () => clock,
+      sessionId: "refuse-after-expired",
+      steps: (opts) => {
+        modelCalls += 1;
+        return extractToolOutputs(opts.prompt).length > 0
+          ? "Expired."
+          : { toolCall: { id: "call-already-expired", input: {}, name: "deploy" } };
+      },
+    });
+
+    await session.send("Deploy", { auth: ALICE });
+    const [ask] = await session.pending();
+    clock += 10_000;
+    const woke = await session.wake();
+    expect(woke?.status).toBe("idle");
+    const callsAfterWake = modelCalls;
+
+    clock += 5_000;
+    const late = await session.answer(ask!.interactionId, { optionId: "approve" }, { auth: ALICE });
+    expect(late.status).toBe("idle");
+    expect(modelCalls).toBe(callsAfterWake);
+    const events = await session.readEvents();
+    expect(ofType(events, "response.settled")).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          outcome: "refused",
+          reason: "Interaction timed out",
+        }),
+      }),
+    );
+    expect(ofType(events, "delivery.settled")).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          outcome: "refused",
+          reason: "Interaction timed out",
+        }),
+      }),
+    );
+  });
+
+  it("runs toolResult stage with outcome denied when an approval expires", async () => {
+    let clock = Date.parse("2026-12-23T12:00:00.000Z");
+    const observed: { readonly outcome: string; readonly toolName: string }[] = [];
+    const seenToolResults: unknown[] = [];
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({
+          use: [
+            createInteractionTimeoutHarness({ approvalMs: 30_000 }),
+            defineHarness({
+              toolResult: async (ctx, below) => {
+                observed.push({ outcome: ctx.outcome, toolName: ctx.toolName });
+                if (ctx.outcome === "denied") {
+                  return { type: "text", value: "Approval expired; ask again later." };
+                }
+                return await below();
+              },
+            }),
+          ],
+        }),
+        tools: {
+          deploy: defineTool({
+            approval: { request: always() },
+            description: "Deploy service.",
+            execute: async () => ({ deployed: true }),
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      now: () => clock,
+      sessionId: "expire-approval-tool-result",
+      steps: (opts) => {
+        const results = extractToolOutputs(opts.prompt);
+        if (results.length > 0) {
+          seenToolResults.push(...results.map((r) => r.output));
+          return "Noted custom guidance.";
+        }
+        return { toolCall: { id: "call-tr", input: {}, name: "deploy" } };
+      },
+    });
+
+    const parked = await session.send("Deploy now", { auth: ALICE });
+    expect(parked.status).toBe("parked");
+    clock += 30_000;
+    const resumed = await session.wake();
+    expect(resumed?.status).toBe("idle");
+    expect(observed).toEqual([{ outcome: "denied", toolName: "deploy" }]);
+    expect(seenToolResults).toEqual([
+      { type: "error-text", value: "Approval expired; ask again later." },
+    ]);
   });
 
   it("expires ask_question with AskQuestionOutput { status: 'expired' }", async () => {
