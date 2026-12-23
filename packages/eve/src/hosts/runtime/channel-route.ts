@@ -8,6 +8,7 @@ import {
 } from "#channel/adapter.js";
 import { createChannelOperations } from "#channel/channel-operations.js";
 import { applyChannelCors, buildChannelCorsHeaders } from "#channel/cors.js";
+import { EveAttachmentError } from "#attachments/errors.js";
 import { attachCommandDelivery } from "#channel/delivery.js";
 import type { Runtime } from "#channel/types.js";
 import {
@@ -244,10 +245,24 @@ async function resolveAdapterMessageFiles(
           : typeof part.data === "string" && /^https?:\/\//i.test(part.data)
             ? part.data
             : undefined;
-    const fetched =
-      href === undefined
-        ? null
-        : await contextStorage.run(container, () => fetchFile(href, adapterCtx));
+    let fetched: Awaited<ReturnType<NonNullable<ChannelAdapter["fetchFile"]>>>;
+    try {
+      fetched =
+        href === undefined
+          ? null
+          : await contextStorage.run(container, () => fetchFile(href, adapterCtx));
+    } catch (error) {
+      const reason =
+        error instanceof EveAttachmentError
+          ? error.message
+          : `Attachment retrieval failed in the "${adapter.kind}" channel.`;
+      changed = true;
+      resolved.push({
+        text: `Attachment ${part.filename?.trim() || "file"} could not be retrieved: ${reason}`,
+        type: "text",
+      });
+      continue;
+    }
     if (fetched === null) {
       resolved.push(part);
       continue;
@@ -351,6 +366,7 @@ export function createEmbeddedRuntime(
       readonly reply?: true;
       readonly toolStubs?: Parameters<typeof backend.deliverStepInput>[1]["toolStubs"];
       readonly turnPolicy?: Parameters<typeof backend.deliverStepInput>[1]["turnPolicy"];
+      readonly typedAnswers?: false;
     },
   ): Promise<{ readonly delivery: Delivery; readonly ignored: boolean }> => {
     const effectiveDeliveryId = opts.deliveryId ?? `d_${crypto.randomUUID()}`;
@@ -361,10 +377,11 @@ export function createEmbeddedRuntime(
     const registered =
       resolvedKey !== undefined ? backend.channels?.find?.(resolvedKey) : undefined;
     const effectiveAdapter = registered?.adapter ?? adapter;
+    const baseAdapter = registered?.adapter ?? defaultAdapter;
     const adapterPatch =
-      effectiveAdapter === defaultAdapter
+      adapter === baseAdapter
         ? undefined
-        : diffStatePatch(asRecord(defaultAdapter.state), asRecord(effectiveAdapter.state));
+        : diffStatePatch(asRecord(baseAdapter.state), asRecord(adapter.state));
     const mergedPatch = diffStatePatch(undefined, asRecord(payload.state), adapterPatch);
 
     let stepInput;
@@ -485,6 +502,9 @@ export function createEmbeddedRuntime(
             principalPolicy: opts.principalPolicy,
             ...(opts.reply === true && { reply: true as const }),
             ...(opts.toolStubs !== undefined && { toolStubs: opts.toolStubs }),
+            ...((opts.typedAnswers === false || effectiveAdapter.kind === "subagent") && {
+              typedAnswers: false as const,
+            }),
             turnPolicy: opts.turnPolicy,
             uploadPolicy: effectiveAdapter.uploadPolicy,
             waitUntil,
@@ -574,11 +594,15 @@ export function createEmbeddedRuntime(
           turnPolicy: conflictSend?.turnPolicy,
         },
       );
+      const streamCancel = new AbortController();
       return attachCommandDelivery(
         {
           claimedContinuation: !ignored,
           deliveryId: delivery.deliveryId,
-          events: toReadable(delivery.stream()),
+          events: toReadable(
+            runtime.session(sessionId).stream({ follow: true, signal: streamCancel.signal }),
+            () => streamCancel.abort(),
+          ),
           sessionId,
         },
         delivery,

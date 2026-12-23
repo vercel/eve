@@ -1,3 +1,4 @@
+import { CapabilitiesKey } from "#context/keys.js";
 import type { WorkflowRunAddress, WorkflowRunsPort } from "#context/core-host.js";
 import { createLogger, logError } from "#context/logging.js";
 import {
@@ -418,10 +419,12 @@ export async function launchStartingBatch(
         return { kind: "ok" as const, op };
       }
       try {
+        const capabilities = runtime.ctx.get(CapabilitiesKey);
         const executeInput = op.kind === "execute" ? op.executeInput : op.entry.executeInput;
         const address = await port.start({
           auth: op.auth,
           callId: op.entry.callId,
+          ...(capabilities !== undefined && { capabilities }),
           entry:
             op.kind === "execute"
               ? { entryPoint: "execute" }

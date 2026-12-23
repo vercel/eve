@@ -16,6 +16,7 @@ import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
 import { storage as storageStrategy, type PlatformPubSub } from "#hosts/runtime/fenced-strategy.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
 import type { EveRuntime } from "#hosts/runtime/types.js";
+import { resolveRuntimeModelReference } from "#models/resolve-model.js";
 import type { SessionHandle, SubagentReadable } from "#shared/session.js";
 
 export interface DevAgentRuntime {
@@ -125,6 +126,7 @@ export function createDevAgentRuntime(
       ...(options.callbackBaseUrl !== undefined && { callbackBaseUrl: options.callbackBaseUrl }),
       ...(channels !== undefined &&
         Object.keys(channels).length > 0 && { channels: channels as never }),
+      resolveModel: (id) => (source.resolveModel ?? resolveRuntimeModelReference)({ id }),
       storage: store,
     });
     const channel = createEmbeddedRuntime(eve, { continuationGenerations });

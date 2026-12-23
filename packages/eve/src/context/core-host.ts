@@ -282,6 +282,7 @@ export type WorkflowRunEntry =
 export interface WorkflowRunStartRequest {
   readonly auth: import("#kernel/continuation.js").DetachedTaskAuthSnapshot;
   readonly callId: string;
+  readonly capabilities?: import("#shared/session-types.js").SessionCapabilities;
   readonly entry: WorkflowRunEntry;
   readonly executeInput?: JsonValue;
   readonly hookToken: string;

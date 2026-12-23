@@ -236,6 +236,7 @@ interface EmbeddedChannel extends Pick<
       readonly principalPolicy?: PrincipalPolicy;
       readonly reply?: true;
       readonly turnPolicy?: TurnMode;
+      readonly typedAnswers?: false;
     },
   ) => Promise<Delivery>;
   readonly waitUntil: (promise: Promise<unknown>) => void;
@@ -312,6 +313,8 @@ export function createEmbeddedChannelRuntime(
         deliveryId,
         principalPolicy: command.principalPolicy,
         ...(isReply && { reply: true as const }),
+        ...("caller" in command &&
+          command.caller !== undefined && { typedAnswers: false as const }),
         turnPolicy: command.turnPolicy,
       });
       return attachCommandDelivery(

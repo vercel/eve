@@ -100,6 +100,7 @@ export interface HarnessStepInput extends Omit<StepInput, "answers"> {
   readonly steeredBy?: readonly SessionAuthContext[];
   readonly runtimeActionResults?: readonly RuntimeActionResult[];
   readonly toolStubs?: unknown;
+  readonly typedAnswers?: false;
   readonly delegatedUsage?: Readonly<Record<string, TokenUsage>>;
   readonly deliveries?: readonly ConsumedDelivery[];
   readonly preserveAuthAttributes?: readonly string[];

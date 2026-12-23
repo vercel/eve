@@ -1,5 +1,7 @@
 import type { ToolResultPart } from "ai";
 
+import { relayEvent } from "#channel/relay-event.js";
+import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import { ContextContainer, type AlsContext } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SteeredByKey, TaskOutputObserverKey } from "#context/keys.js";
 import { hasStage } from "#definitions/harness/stack.js";
@@ -19,6 +21,10 @@ import {
   type WorkflowToolStartingState,
   type WorkflowToolTaskCallRef,
 } from "#execution/tools/workflow/continuation-state.js";
+import type {
+  WorkflowToolAskRequest,
+  WorkflowToolRunRequestMessage,
+} from "#execution/tools/workflow/messages.js";
 import { isAuthorizationPendingModelOutput } from "#harness/authorization.js";
 import { callOutcomeOf } from "#harness/call-outcome.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -26,6 +32,7 @@ import { readHitlState } from "#harness/hitl/index.js";
 import type { TaskCallOutcome } from "#harness/session-machine/host-transitions.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { DetachedTaskAuthSnapshot, ToolContinuation } from "#kernel/continuation.js";
+import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
 import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
@@ -73,6 +80,44 @@ export function runRequestIds(session: Pick<HarnessSession, "state">, runId: str
   return [...readHitlState(session.state).relays]
     .filter(([, route]) => route.runId === runId)
     .map(([id]) => id);
+}
+
+export function workflowAskPayload(
+  message: WorkflowToolRunRequestMessage & { readonly request: WorkflowToolAskRequest },
+): SubagentInteractionHookPayload {
+  const { from, replyTo } = message;
+  const authored = message.request.request;
+  if (typeof authored.prompt !== "string" || authored.prompt.length === 0) {
+    throw new TypeError("A workflow tool run request needs a non-empty `prompt`.");
+  }
+  const request: { -readonly [K in keyof InteractionRequest]: InteractionRequest[K] } = {
+    kind: "question",
+    prompt: authored.prompt,
+  };
+  if (authored.allowFreeform !== undefined) request.allowFreeform = authored.allowFreeform;
+  if (authored.display !== undefined) request.display = authored.display;
+  if (authored.title !== undefined) request.title = authored.title;
+  if (authored.options !== undefined) request.options = [...authored.options];
+  if (authored.initialOptionId !== undefined) request.initialOptionId = authored.initialOptionId;
+  return {
+    callId: from.callId,
+    childSessionId: from.runId,
+    events: [
+      relayEvent("interaction.opened", {
+        interactionId: replyTo,
+        origin: {
+          call: { callId: from.callId, input: from.input, name: from.toolName },
+          interactionId: replyTo,
+          sessionId: from.runId,
+        },
+        request,
+        subject: { callId: from.callId },
+      }),
+    ],
+    kind: "subagent-interaction",
+    route: { childContinuationToken: replyTo },
+    subagentName: from.toolName,
+  };
 }
 
 export function batchOwnerOf(store: SessionStore, callId: string): string | undefined {

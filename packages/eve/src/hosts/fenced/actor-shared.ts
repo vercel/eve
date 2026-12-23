@@ -180,6 +180,7 @@ function continuationToStepInput(
     message,
     principalPolicy: continuation.principalPolicy,
     steeredBy: continuation.steeredBy,
+    ...(continuation.typedAnswers === false && { typedAnswers: false as const }),
     turnPolicy: continuation.turnPolicy,
   });
 }

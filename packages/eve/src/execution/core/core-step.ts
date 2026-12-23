@@ -4,8 +4,12 @@ import {
   isActiveContext,
   runWithIsolatedAsyncContext,
 } from "#context/container.js";
-import { ContextKey } from "#context/key.js";
-import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { ContextKey, resolveKey } from "#context/key.js";
+import {
+  BUNDLE_CONTEXT_KEY_NAME,
+  CHANNEL_CONTEXT_KEY_NAME,
+  SESSION_AGENT_CONTEXT_KEY_NAME,
+} from "#context/key-names.js";
 import {
   AgentIdentityKey,
   AnswerRespondersKey,
@@ -16,6 +20,7 @@ import {
   LiveCacheScopeKey,
   ParentSessionKey,
   PendingDataPublicationsKey,
+  SessionCallbackKey,
   SessionIdKey,
   SessionKey,
   SessionPredecessorKey,
@@ -629,6 +634,14 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
               await wrappedPublish(publication, messages);
             }
           : publish;
+      const channelKey = resolveKey(CHANNEL_CONTEXT_KEY_NAME) as
+        | ContextKey<{ readonly kind?: string }>
+        | undefined;
+      const typedAnswers =
+        effectiveInput?.typedAnswers !== false &&
+        ctx.get(ParentSessionKey) === undefined &&
+        ctx.get(SessionCallbackKey) === undefined &&
+        (channelKey === undefined || ctx.get(channelKey)?.kind !== "subagent");
       const activeKernelConfig: KernelConfig = {
         ...kernelConfig,
         ...(lifecycleScope?.instrumentation !== undefined && {
@@ -636,6 +649,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         }),
         ...(runtimeIdentity !== undefined && { runtimeIdentity }),
         ...(signInCompletions !== undefined && { signInCompletions }),
+        typedAnswers,
       };
       const activeStep = createKernel(activeKernelConfig);
 

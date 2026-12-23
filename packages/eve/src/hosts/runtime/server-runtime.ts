@@ -1,5 +1,7 @@
 import { mergeCoreHost, type WorkflowRunsPort } from "#context/core-host.js";
+import { registerHost } from "#execution/hosts.js";
 import { workflowToolContinuationDriver } from "#execution/tools/workflow/continuation-driver.js";
+import type { AuthorizationCallbackInput } from "#harness/types.js";
 import { createEveCoreHost } from "#hosts/register-eve-host.js";
 import { createActorChannelHost, createRuntimeChannelRegistry } from "./channel-dispatch.js";
 import { createRuntimeWithInit } from "./create-runtime.js";
@@ -10,7 +12,7 @@ import {
   type RuntimeBackend,
 } from "./internal.js";
 import { toServerCoreAgentInput } from "./lower-agent-config.js";
-import { handleRuntimeOAuthCallback } from "./oauth-callback.js";
+import { extractSessionIdFromAuthHookToken, handleRuntimeOAuthCallback } from "./oauth-callback.js";
 import { createRuntimeStepLifecycle } from "./step-lifecycle.js";
 import type { AgentOptions, AgentResolver, EveRuntime, RuntimeAgentInput } from "./types.js";
 import { createInProcessWorkflowRunsPort } from "./workflow-host.js";
@@ -87,9 +89,45 @@ export function createAgent(
       handleRuntimeOAuthCallback(request, params, innerBackend, ctx),
     setCallbackBaseUrl: (baseUrl, sessionId) => lifecycle.setCallbackBaseUrl(baseUrl, sessionId),
   };
+  const unregisterHost = registerHost({
+    cancelRun: () => undefined,
+    async deliver(token, payload) {
+      const sessionId = extractSessionIdFromAuthHookToken(token);
+      if (
+        sessionId === undefined ||
+        innerBackend.hasPendingSignIn === undefined ||
+        innerBackend.deliverAuthorizationCallback === undefined
+      ) {
+        return undefined;
+      }
+      const payloads =
+        typeof payload === "object" &&
+        payload !== null &&
+        Array.isArray((payload as { readonly payloads?: unknown }).payloads)
+          ? (payload as { readonly payloads: readonly unknown[] }).payloads
+          : [];
+      let delivered = false;
+      for (const entry of payloads) {
+        const cb =
+          typeof entry === "object" && entry !== null
+            ? (entry as { readonly authorizationCallback?: AuthorizationCallbackInput })
+                .authorizationCallback
+            : undefined;
+        if (cb === undefined || typeof cb.attemptId !== "string") continue;
+        if (!(await innerBackend.hasPendingSignIn(sessionId, cb.connectionName, cb.attemptId))) {
+          continue;
+        }
+        await innerBackend.deliverAuthorizationCallback(sessionId, cb);
+        delivered = true;
+      }
+      return delivered ? "delivered" : undefined;
+    },
+    runEnded: () => undefined,
+  });
   const runtime: EveRuntime = {
     ...base,
     async close() {
+      unregisterHost();
       try {
         if (workflowRunsHandle !== undefined) {
           await (await workflowRunsHandle).close();

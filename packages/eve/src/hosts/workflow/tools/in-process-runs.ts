@@ -128,15 +128,25 @@ export function createInProcessWorkflowRunsPort(options: {
         if (hooks.deliver(token, payload)) return;
         if (token.startsWith(OWNER_INBOX_PREFIX)) {
           const sessionId = token.slice(OWNER_INBOX_PREFIX.length);
-          const msg = payload as WorkflowToolRunMessage | undefined;
-          if (
-            msg !== undefined &&
-            (msg.kind === "started" ||
-              msg.kind === "reply" ||
-              msg.kind === "usage" ||
-              msg.kind === "outcome")
-          ) {
-            await options.onWake(sessionId, toContinuationWake(msg));
+          const batch =
+            typeof payload === "object" &&
+            payload !== null &&
+            (payload as { readonly kind?: unknown }).kind === "workflow-batch" &&
+            Array.isArray((payload as { readonly messages?: unknown }).messages)
+              ? (payload as { readonly messages: readonly WorkflowToolRunMessage[] }).messages
+              : [payload as WorkflowToolRunMessage | undefined];
+          for (const msg of batch) {
+            if (
+              msg !== undefined &&
+              (msg.kind === "started" ||
+                msg.kind === "reply" ||
+                msg.kind === "usage" ||
+                msg.kind === "outcome" ||
+                (msg.kind === "request" && msg.request.kind === "ask") ||
+                msg.kind === "withdraw")
+            ) {
+              await options.onWake(sessionId, toContinuationWake(msg));
+            }
           }
         }
       },
@@ -164,6 +174,7 @@ export function createInProcessWorkflowRunsPort(options: {
         agentContext: {
           agent: { id: sessionId, kind: "runtime" },
           agents: {},
+          ...(request.capabilities !== undefined && { capabilities: request.capabilities }),
           dynamicSelections: {},
           parent: { callId: request.callId, rootSessionId: sessionId, sessionId, turn },
           sandbox: { sessionId },

@@ -123,6 +123,7 @@
           "items": { "$ref": "#/$defs/SessionAuthContextV1" }
         },
         "toolStubs": { "type": "object" },
+        "typedAnswers": { "const": false },
         "preserveAuthAttributes": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 }

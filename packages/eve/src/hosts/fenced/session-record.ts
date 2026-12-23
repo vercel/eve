@@ -377,6 +377,7 @@ const PENDING_DELIVERY_KEYS = [
   "initiator",
   "steeredBy",
   "toolStubs",
+  "typedAnswers",
   "principalPolicy",
   "turnPolicy",
 ] as const;

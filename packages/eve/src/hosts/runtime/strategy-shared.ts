@@ -251,6 +251,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
       }),
       ...(input.principalPolicy !== undefined && { principalPolicy: input.principalPolicy }),
       ...(input.toolStubs !== undefined && { toolStubs: input.toolStubs as never }),
+      ...(input.typedAnswers === false && { typedAnswers: false as const }),
       ...(input.uploadPolicy !== undefined && { uploadPolicy: input.uploadPolicy }),
     },
     input.inputText,
