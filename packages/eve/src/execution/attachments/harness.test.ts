@@ -6,6 +6,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { NOOP_ATTACHMENTS } from "#context/core-host.js";
 import { SandboxKey, SessionIdKey } from "#context/keys.js";
 import { defineState } from "#definitions/authoring/state.js";
+import { memory } from "#embed/core-session.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import {
   hydrateSandboxAttachments,
@@ -1385,6 +1386,84 @@ describe("defineInternalHarness and two-clock attachments", () => {
     expect(newerParts.filter((p) => p.type === "file").map((p) => p.mediaType)).toEqual([
       "video/mp4",
     ]);
+  });
+
+  it("Clock 2: missing recent Gemini media does not consume inline budget from valid older media", async () => {
+    const makeMp4 = (bytes: number): Uint8Array => {
+      const buf = new Uint8Array(bytes);
+      buf.set([
+        0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02,
+        0x00, 0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32,
+      ]);
+      return buf;
+    };
+    const oldClip = makeMp4(8 * 1024 * 1024);
+    const missingRecentClip = makeMp4(3 * 1024 * 1024);
+
+    const storage = memory();
+    const host1 = sandboxAttachmentHost({ id: "sandbox-snapshot-1" });
+    const model1 = createScriptedModel(["turn 1", "turn 2"], {
+      modelId: "google/gemini-2.5-pro",
+      provider: "gateway",
+    });
+    const session1 = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: sandboxAttachmentsHarness,
+        model: model1.model,
+      },
+      hostPorts: host1.hostPorts,
+      sessionId: "clock2-gemini-missing-budget",
+      steps: [],
+      storage,
+    });
+
+    await session1.deliver({
+      message: [
+        { text: "Older valid clip", type: "text" },
+        { data: oldClip, filename: "old.mp4", mediaType: "video/mp4", type: "file" },
+      ],
+    });
+    const oldFiles = new Map(host1.sandbox.files);
+    const oldFileBytes = new Map(host1.sandbox.fileBytes);
+    await session1.deliver({
+      message: [
+        { text: "Recent clip", type: "text" },
+        { data: missingRecentClip, filename: "recent.mp4", mediaType: "video/mp4", type: "file" },
+      ],
+    });
+    await session1.close();
+
+    const host2 = sandboxAttachmentHost({ id: "sandbox-snapshot-2" });
+    Object.assign(host2.sandbox.access, { currentGeneration: () => 2 });
+    for (const [k, v] of oldFiles) host2.sandbox.files.set(k, v);
+    for (const [k, v] of oldFileBytes) host2.sandbox.fileBytes.set(k, v);
+    const model2 = createScriptedModel(["turn 3"], {
+      modelId: "google/gemini-2.5-pro",
+      provider: "gateway",
+    });
+    const session2 = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: sandboxAttachmentsHarness,
+        model: model2.model,
+      },
+      hostPorts: host2.hostPorts,
+      sessionId: "clock2-gemini-missing-budget",
+      steps: [],
+      storage,
+    });
+
+    await session2.deliver({ message: "Revisit the older clip" });
+    await session2.close();
+    const turn3Users = model2.calls[0]!.prompt.filter((m) => m.role === "user");
+    const olderParts = Array.isArray(turn3Users[0]?.content) ? turn3Users[0].content : [];
+    const missingParts = Array.isArray(turn3Users[1]?.content) ? turn3Users[1].content : [];
+    expect(olderParts.filter((p) => p.type === "file").map((p) => p.mediaType)).toEqual([
+      "video/mp4",
+    ]);
+    expect(missingParts.some((p) => p.type === "file")).toBe(false);
+    expect(JSON.stringify(missingParts)).toContain("FileNotFound");
   });
 
   it("Clock 1: toolResult keeps ctx.input as turn prompt while exposing ctx.toolInput and ctx.error on failed calls", async () => {

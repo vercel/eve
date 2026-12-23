@@ -4,6 +4,7 @@ import {
   type AttachmentView,
   type Harness,
   type HarnessModelSnapshot,
+  type RenderAttachment,
 } from "#shared/harness-definition.js";
 
 const GEMINI_MODEL_ID = /(?:^|\/)gemini(?:[.-]|$)/i;
@@ -33,47 +34,74 @@ function isGeminiInlineMedia(mediaType: string): boolean {
   return mediaType.startsWith("video/") || mediaType.startsWith("audio/");
 }
 
-function createModelAttachmentRenderer(
-  model: HarnessModelSnapshot | undefined,
-): (file: AttachmentView) => AttachmentRenderDecision {
-  const openAiCompatible = isOpenAiCompatibleModel(model);
-  const gemini = isGeminiModel(model);
-  let remainingGeminiEncodedBytes = GEMINI_DEFAULT_INLINE_MEDIA_ENCODED_BUDGET;
-  return (file) => {
-    const name = file.storage === "sandbox" ? file.path : (file.filename ?? "file");
-    const label = `Attached file ${name} (${file.mediaType})`;
-    if (openAiCompatible && file.mediaType === "application/pdf") {
-      return { kind: "note", text: label };
-    }
-    if (file.storage === "sandbox") {
-      let force = false;
-      if (!file.canInline && gemini && isGeminiInlineMedia(file.mediaType)) {
-        const encoded = base64EncodedBytes(file.size);
-        if (encoded <= remainingGeminiEncodedBytes) {
-          remainingGeminiEncodedBytes -= encoded;
-          force = true;
+function renderNonGeminiAttachment(
+  file: AttachmentView,
+  openAiCompatible: boolean,
+): AttachmentRenderDecision {
+  const name = file.storage === "sandbox" ? file.path : (file.filename ?? "file");
+  const label = `Attached file ${name} (${file.mediaType})`;
+  if (openAiCompatible && file.mediaType === "application/pdf") {
+    return { kind: "note", text: label };
+  }
+  if (file.storage === "sandbox") {
+    return file.canInline
+      ? {
+          fallback: `FileNotFound: Current snapshot may be newer and does not contain ${file.path}.`,
+          kind: "inline",
+          label,
         }
-      }
-      return file.canInline || force
-        ? {
-            fallback: `FileNotFound: Current snapshot may be newer and does not contain ${file.path}.`,
-            ...(force && { force: true }),
-            kind: "inline",
-            label,
-          }
-        : { kind: "note", text: label };
-    }
-    return {
-      fallback: `Attachment ${name} (${file.mediaType}) could not be loaded from storage.`,
-      kind: "inline",
-    };
+      : { kind: "note", text: label };
+  }
+  return {
+    fallback: `Attachment ${name} (${file.mediaType}) could not be loaded from storage.`,
+    kind: "inline",
   };
 }
 
-const DEFAULT_ATTACHMENT_RENDERER = /*#__PURE__*/ createModelAttachmentRenderer(undefined);
+function createModelAttachmentRenderer(model: HarnessModelSnapshot | undefined): RenderAttachment {
+  const openAiCompatible = isOpenAiCompatibleModel(model);
+  const gemini = isGeminiModel(model);
+  if (!gemini) {
+    return (file) => renderNonGeminiAttachment(file, openAiCompatible);
+  }
+  let remainingGeminiEncodedBytes = GEMINI_DEFAULT_INLINE_MEDIA_ENCODED_BUDGET;
+  let budgetQueue: Promise<void> = Promise.resolve();
+  return async (file, read) => {
+    if (file.storage !== "sandbox" || file.canInline || !isGeminiInlineMedia(file.mediaType)) {
+      return renderNonGeminiAttachment(file, false);
+    }
+    const label = `Attached file ${file.path} (${file.mediaType})`;
+    const fallback = `FileNotFound: Current snapshot may be newer and does not contain ${file.path}.`;
+    const prev = budgetQueue;
+    let release!: () => void;
+    budgetQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      const encoded = base64EncodedBytes(file.size);
+      if (encoded > remainingGeminiEncodedBytes) {
+        return { kind: "note", text: label };
+      }
+      const bytes = await read();
+      if (bytes === null) {
+        return { kind: "note", text: fallback };
+      }
+      remainingGeminiEncodedBytes -= encoded;
+      return {
+        fallback,
+        force: true,
+        kind: "inline",
+        label,
+      };
+    } finally {
+      release();
+    }
+  };
+}
 
 export function renderDefaultAttachment(file: AttachmentView): AttachmentRenderDecision {
-  return DEFAULT_ATTACHMENT_RENDERER(file);
+  return renderNonGeminiAttachment(file, false);
 }
 
 export const sandboxAttachmentsHarness: Harness = /*#__PURE__*/ defineHarness({
