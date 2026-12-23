@@ -27,6 +27,7 @@ import type {
   DetachedTaskWaitingOn,
   ToolContinuation,
 } from "#kernel/continuation.js";
+import { eveGlobal } from "#shared/eve-global.js";
 import { isObject } from "#shared/guards.js";
 import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
@@ -209,7 +210,6 @@ export type ResumableToolConfig<
 > = Omit<ToolDefinition<TInput, TOutput>, "execute" | "inputSchema" | "outputSchema"> & {
   readonly admission?: DurableToolAdmission;
   readonly builtinId?: string;
-  readonly builtinMeta?: JsonObject;
   readonly canBackground?: boolean;
   readonly delegation?: DelegateRegistration["delegation"];
   readonly detaches?: true;
@@ -268,7 +268,6 @@ export interface DurableRegistration {
   readonly admission?: DurableToolAdmission;
   readonly batch?: true;
   readonly builtinId?: string;
-  readonly builtinMeta?: JsonObject;
   readonly canBackground?: boolean;
   readonly delegation?: DelegateRegistration["delegation"];
   readonly detaches?: true;
@@ -408,16 +407,12 @@ export const readResumableContinuationState = (
     : undefined;
 };
 
-export interface BuiltinResumableFallback {
-  readonly registration: DurableRegistration;
-  readonly toModelOutput?: HarnessToolDefinition["toModelOutput"];
-}
+type BuiltinResumableFallbackResolver = (meta?: JsonObject) => ToolDefinition<any, any> | undefined;
 
-export type BuiltinResumableFallbackResolver = (
-  meta?: JsonObject,
-) => BuiltinResumableFallback | undefined;
-
-const builtinResumableFallbacks = new Map<string, BuiltinResumableFallbackResolver>();
+const builtinResumableFallbacks = /*#__PURE__*/ eveGlobal(
+  "eve.builtin-resumable-fallbacks",
+  () => new Map<string, BuiltinResumableFallbackResolver>(),
+);
 
 export function registerBuiltinResumableFallback(
   id: string,
@@ -429,7 +424,7 @@ export function registerBuiltinResumableFallback(
 export function resolveBuiltinResumableFallback(
   id: string,
   meta?: JsonObject,
-): BuiltinResumableFallback | undefined {
+): ToolDefinition<any, any> | undefined {
   return builtinResumableFallbacks.get(id)?.(meta);
 }
 

@@ -222,25 +222,31 @@ export function createResumableToolDriver(
       : regDefs && Object.hasOwn(regDefs, name)
         ? regDefs[name]
         : staticDurableDefinition(rt.config?.harness, name);
+    const matchesDurable = (candidate: HarnessToolDefinition | undefined): boolean => {
+      const reg = candidate && registrationOf(candidate);
+      if (reg?.kind !== "durable") return false;
+      return rec?.builtinId === undefined || reg.builtinId === rec.builtinId;
+    };
     const fallbackDef = (): HarnessToolDefinition | undefined => {
       if (!name || rec?.builtinId === undefined) return undefined;
-      const fallback = resolveBuiltinResumableFallback(rec.builtinId, rec.builtinMeta);
-      if (fallback === undefined) return undefined;
+      const tool = resolveBuiltinResumableFallback(rec.builtinId, rec.builtinMeta);
+      const reg = tool && registrationOf(tool);
+      if (reg?.kind !== "durable") return undefined;
       return {
-        ...(catalogDef ?? {
-          description: "",
-          inputSchema: UNSPECIFIED_INPUT_SCHEMA,
-          name,
+        description: "",
+        inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+        name,
+        ...liveRegistrationFields(reg),
+        ...(tool?.toModelOutput !== undefined && {
+          toModelOutput: tool.toModelOutput as HarnessToolDefinition["toModelOutput"],
         }),
-        ...liveRegistrationFields(fallback.registration),
-        ...(fallback.toModelOutput !== undefined &&
-          catalogDef?.toModelOutput === undefined && { toModelOutput: fallback.toModelOutput }),
       };
     };
-    const def =
-      catalogDef && registrationOf(catalogDef)?.kind === "durable"
-        ? catalogDef
-        : (registeredDef ?? fallbackDef() ?? catalogDef);
+    const def = matchesDurable(catalogDef)
+      ? catalogDef
+      : matchesDurable(registeredDef)
+        ? registeredDef
+        : (fallbackDef() ?? catalogDef ?? registeredDef);
     return { catalog, def };
   };
 

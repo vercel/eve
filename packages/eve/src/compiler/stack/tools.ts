@@ -24,10 +24,10 @@ import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import type { ResolvedDynamicDefinition } from "#compiler/types.js";
 import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#shared/grammar.js";
+import { STATIC_ONLY_TOOL } from "#shared/dynamic-sentinel.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonObject, parseJsonValue, type JsonObject } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
-import { readAgentToolModels } from "#tools/agent-models.js";
 import { readToolBehavior } from "#tools/behavior.js";
 import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
 import type { InternalToolDefinition, ToolDefinition } from "#tools/definition.js";
@@ -74,6 +74,7 @@ import type { HarnessToolMap } from "#harness/types.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
 
 export interface DynamicToolNodeInfo {
+  readonly allowSelfAgent?: boolean;
   readonly nodeId?: string;
   readonly reservedWorkflowNames?: ReadonlySet<string>;
   readonly staticToolNames?: ReadonlySet<string>;
@@ -339,13 +340,11 @@ export function contributeTools(
 } {
   const resolvedNodeId =
     node?.nodeId ?? ctx.get(SessionAgentKey)?.nodeId ?? ROOT_RUNTIME_AGENT_NODE_ID;
-  const built = namedTools(source, result).map(({ entry, name }) => {
+  const allowSelfAgent = node?.allowSelfAgent !== false;
+  const built = namedTools(source, result).flatMap(({ entry, name }) => {
+    if (!allowSelfAgent && isSelfAgentTool(entry)) return [];
     assertToolNameAvailable(ctx, source, name, node);
-    return {
-      ...cachedBuiltTool(source, name, entry, resolvedNodeId),
-      entry,
-      name,
-    };
+    return [{ ...cachedBuiltTool(source, name, entry, resolvedNodeId), entry, name }];
   });
   if (built.length === 0) return { value: null };
   const staticToolNames =
@@ -391,8 +390,14 @@ interface CompiledWorkflow {
   readonly workflowId: string;
 }
 
+function isSelfAgentTool(entry: unknown): boolean {
+  if (!isObject(entry)) return false;
+  const behavior = readToolBehavior(entry);
+  return behavior?.handling?.kind === "dispatch" && behavior.handling.action === "self-agent";
+}
+
 function compiledWorkflow(source: ToolSource, name: string, entry: object): CompiledWorkflow {
-  if (isFrameworkTool(entry) && readAgentToolModels(entry) !== undefined) {
+  if (Reflect.get(entry, STATIC_ONLY_TOOL) === true) {
     throw new Error(
       `The defineDynamic() in "${source.logicalPath}" returned eve's built-in workflow tool "${name}", which only works as a static tool. Export it from its own file under agent/tools/ instead.`,
     );

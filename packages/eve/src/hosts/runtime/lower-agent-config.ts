@@ -1076,6 +1076,7 @@ function createServerLoweringHooks(
         ...base.subagents.registry.dynamicResolvers.map((dynamic) => dynamic.name),
       ]);
       const dynamicToolNode: DynamicToolNodeInfo = {
+        allowSelfAgent: def.tool !== false && (workflowRuns || durableWorkflow),
         nodeId: resolvedNodeId,
         reservedWorkflowNames,
         staticToolNames,

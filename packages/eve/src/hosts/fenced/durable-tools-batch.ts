@@ -7,7 +7,6 @@ import {
   BUILTIN_DURABLE_CONTINUATION_KIND,
   DURABLE_CALL_CANCELLED,
   readResumableContinuationState,
-  registerBuiltinResumableFallback,
   registrationOf,
   registrations,
   withRegistration,
@@ -105,7 +104,6 @@ export function brandResumableTool<
   const {
     admission,
     builtinId,
-    builtinMeta,
     canBackground,
     delegation,
     detaches,
@@ -133,7 +131,6 @@ export function brandResumableTool<
     ...(admission && { admission }),
     ...(extra?.batch && { batch: true }),
     ...(builtinId !== undefined && { builtinId }),
-    ...(builtinMeta !== undefined && { builtinMeta }),
     ...(canBackground !== undefined && { canBackground }),
     ...(delegation && { delegation }),
     ...(detaches && { detaches }),
@@ -143,14 +140,6 @@ export function brandResumableTool<
     ...(spec && { spec }),
     ...(extra?.tasks && { tasks: true }),
   };
-  if (builtinId !== undefined && builtinMeta === undefined && spec !== undefined) {
-    registerBuiltinResumableFallback(builtinId, () => ({
-      registration: reg,
-      ...(fields.toModelOutput !== undefined && {
-        toModelOutput: fields.toModelOutput as HarnessToolDefinition["toModelOutput"],
-      }),
-    }));
-  }
   const body = {
     ...(fields as Partial<ToolDefinition<TInput, TOutput>>),
     execute: () => {
@@ -395,7 +384,12 @@ export function startResumableContinuation(
   const state = {
     ...(authSnapshot !== undefined && { authSnapshot }),
     ...(reg.builtinId !== undefined && { builtinId: reg.builtinId }),
-    ...(reg.builtinMeta !== undefined && { builtinMeta: reg.builtinMeta }),
+    ...(reg.program !== undefined && {
+      builtinMeta: {
+        ...(reg.program.exclude !== undefined && { exclude: [...reg.program.exclude] }),
+        maxSubagents: reg.program.maxSubagents,
+      },
+    }),
     ...(event && { event }),
     ...(excludedTools?.length && { excludedTools }),
     input: (rawInput ?? null) as JsonValue,

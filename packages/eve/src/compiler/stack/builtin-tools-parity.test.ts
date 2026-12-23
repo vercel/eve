@@ -4,7 +4,8 @@ import packageJson from "../../../package.json" with { type: "json" };
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
-import { resolveStep, stepCatalog } from "#definitions/harness/stack.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { resolveStep, stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
 import { runAgentRouterTask } from "#execution/tools/agent-router.js";
 import { startsTasks } from "#harness/execute-tool.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
@@ -12,7 +13,10 @@ import {
   runWorkflowProgramExecute,
   runWorkflowProgramTask,
 } from "#hosts/workflow/dynamic-workflow/tool.js";
-import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
+import {
+  sessionAgentFromConfig,
+  toServerCoreAgentInput,
+} from "#hosts/runtime/lower-agent-config.js";
 import { agent } from "#public/tools/agent.js";
 import { agentRouter } from "#public/tools/agent-router.js";
 import { askQuestion } from "#public/tools/ask-question.js";
@@ -76,20 +80,10 @@ function withCompiledWorkflowIds<T>(fn: () => Promise<T>): Promise<T> {
   });
 }
 
-async function resolveToolDefinition(
-  toolName: string,
-  entry: unknown,
-  options?: { readonly approval?: () => "user-approval"; readonly metadataOnly?: boolean },
-) {
-  const sessionAgent = sessionAgentFromConfig({
-    ...(options?.approval && { approval: options.approval }),
-    defaultTools: false,
-    model: "openai/gpt-5.4",
-    tools: { [toolName]: entry as never },
-  });
-  const harness = await sessionAgent.harness();
+async function resolveFromHarness(harness: HarnessStack, toolName: string) {
+  const sessionId = `parity-${toolName}-${Math.random().toString(36).slice(2)}`;
   const ctx = new ContextContainer();
-  ctx.set(SessionIdKey, `parity-${toolName}-${Math.random().toString(36).slice(2)}`);
+  ctx.set(SessionIdKey, sessionId);
   enterSessionProjection(ctx, undefined);
   const step = {
     config: { harness },
@@ -98,16 +92,28 @@ async function resolveToolDefinition(
     session: { history: [], state: {} } as never,
   };
   await contextStorage.run(ctx, () => resolveStep(step, { evaluate: { conversation: [] } }));
-  if (options?.metadataOnly === true) {
-    forgetSessionLive(ctx.get(SessionIdKey)!);
-    const { draft } = await contextStorage.run(ctx, () =>
-      resolveStep(step, { metadataOnly: true }),
-    );
-    const table = await contextStorage.run(ctx, () => draft.tools());
-    return table.entries.get(toolName)?.definition;
-  }
-  const catalog = await contextStorage.run(ctx, () => stepCatalog(step));
-  return catalog.get(toolName);
+  const live = (await contextStorage.run(ctx, () => stepCatalog(step))).get(toolName);
+  forgetSessionLive(sessionId);
+  const { draft } = await contextStorage.run(ctx, () => resolveStep(step, { metadataOnly: true }));
+  const metadata = (await contextStorage.run(ctx, () => draft.tools())).entries.get(
+    toolName,
+  )?.definition;
+  return { live, metadata };
+}
+
+async function resolveTool(
+  toolName: string,
+  entry: unknown,
+  options?: { readonly approval?: () => "user-approval"; readonly tool?: false },
+) {
+  const sessionAgent = sessionAgentFromConfig({
+    ...(options?.approval && { approval: options.approval }),
+    defaultTools: false,
+    model: "openai/gpt-5.4",
+    ...(options?.tool === false && { tool: false }),
+    tools: { [toolName]: entry as never },
+  });
+  return resolveFromHarness(await sessionAgent.harness(), toolName);
 }
 
 describe("built-in tool static vs dynamic parity", () => {
@@ -126,15 +132,10 @@ describe("built-in tool static vs dynamic parity", () => {
         for (let i = 0; i < variants.length; i += 1) {
           const toolEntry = variants[i]!;
           const toolName = variants.length === 1 ? slug : `${slug}_${i}`;
-          const staticDef = await resolveToolDefinition(toolName, toolEntry);
-          const dynamicDef = await resolveToolDefinition(
+          const { live: staticDef } = await resolveTool(toolName, toolEntry);
+          const { live: dynamicDef, metadata: metadataDef } = await resolveTool(
             toolName,
             defineDynamic(() => toolEntry),
-          );
-          const metadataDef = await resolveToolDefinition(
-            toolName,
-            defineDynamic(() => toolEntry),
-            { metadataOnly: true },
           );
 
           expect(staticDef, `${toolName} static`).toBeDefined();
@@ -150,6 +151,7 @@ describe("built-in tool static vs dynamic parity", () => {
           expect(dynamicDef?.availableInSubagents, `${toolName} availableInSubagents`).toBe(
             staticDef?.availableInSubagents,
           );
+          expect(dynamicDef?.rootOnly, `${toolName} rootOnly`).toBe(staticDef?.rootOnly);
           expect(startsTasks(dynamicDef), `${toolName} startsTasks`).toBe(startsTasks(staticDef));
           expect(dynamicDef?.endsTurn, `${toolName} endsTurn`).toBe(staticDef?.endsTurn);
           expect(dynamicDef?.workflowProgram, `${toolName} workflowProgram`).toEqual(
@@ -166,6 +168,7 @@ describe("built-in tool static vs dynamic parity", () => {
             metadataDef?.availableInSubagents,
             `${toolName} metadata availableInSubagents`,
           ).toBe(dynamicDef?.availableInSubagents);
+          expect(metadataDef?.rootOnly, `${toolName} metadata rootOnly`).toBe(dynamicDef?.rootOnly);
           expect(
             (metadataDef as { readonly startsTasks?: boolean } | undefined)?.startsTasks === true,
             `${toolName} metadata startsTasks`,
@@ -182,8 +185,8 @@ describe("built-in tool static vs dynamic parity", () => {
       ["sleep", sleep],
       ["no_reply", noReply],
     ] as const) {
-      const staticDef = await resolveToolDefinition(name, entry, { approval });
-      const dynamicDef = await resolveToolDefinition(
+      const { live: staticDef } = await resolveTool(name, entry, { approval });
+      const { live: dynamicDef } = await resolveTool(
         name,
         defineDynamic(() => entry),
         { approval },
@@ -195,10 +198,42 @@ describe("built-in tool static vs dynamic parity", () => {
     }
   });
 
+  it("respects tool: false and non-workflow hosts for both static and dynamic agent()", async () => {
+    const { live: staticHidden } = await resolveTool("agent", agent(), { tool: false });
+    const { live: dynamicHidden } = await resolveTool(
+      "agent",
+      defineDynamic(() => agent()),
+      { tool: false },
+    );
+    expect(staticHidden).toBeUndefined();
+    expect(dynamicHidden).toBeUndefined();
+
+    const inProcessLifecycle = { bindNode: () => ({}) } as never;
+    const staticCore = createCoreAgent(
+      toServerCoreAgentInput(
+        { defaultTools: false, model: "openai/gpt-5.4", tools: { agent: agent() } },
+        "agent",
+        inProcessLifecycle,
+      ),
+    );
+    const dynamicCore = createCoreAgent(
+      toServerCoreAgentInput(
+        {
+          defaultTools: false,
+          model: "openai/gpt-5.4",
+          tools: { agent: defineDynamic(() => agent()) },
+        },
+        "agent",
+        inProcessLifecycle,
+      ),
+    );
+    expect((await resolveFromHarness(staticCore.harness, "agent")).live).toBeUndefined();
+    expect((await resolveFromHarness(dynamicCore.harness, "agent")).live).toBeUndefined();
+  });
+
   it("keeps agent({ models }) static-only at typecheck and runtime", async () => {
     const modelsTool = agent({ models: { "openai/gpt-5.4": "Hard tasks" } });
-    const staticDef = await resolveToolDefinition("agent", modelsTool);
-    expect(staticDef).toBeDefined();
+    expect((await resolveTool("agent", modelsTool)).live).toBeDefined();
 
     const verifyTypeError = () => {
       // @ts-expect-error agent({ models }) is static-only and cannot be returned from defineDynamic()
@@ -207,7 +242,7 @@ describe("built-in tool static vs dynamic parity", () => {
     expect(typeof verifyTypeError).toBe("function");
 
     await expect(
-      resolveToolDefinition(
+      resolveTool(
         "agent",
         defineDynamic(() => modelsTool as never),
       ),
@@ -232,22 +267,8 @@ describe("built-in tool static vs dynamic parity", () => {
         dynamic_tools: defineDynamic(() => ({ deploy: readFile })),
       },
     });
-    const harness = await sessionAgent.harness();
-    const ctx = new ContextContainer();
-    ctx.set(SessionIdKey, "parity-workflow-collision");
-    enterSessionProjection(ctx, undefined);
-    await expect(
-      contextStorage.run(ctx, () =>
-        resolveStep(
-          {
-            config: { harness },
-            ctx,
-            finalReplyOnly: false,
-            session: { history: [], state: {} } as never,
-          },
-          { evaluate: { conversation: [] } },
-        ),
-      ),
-    ).rejects.toThrow('collides with the workflow tool or agent "deploy"');
+    await expect(resolveFromHarness(await sessionAgent.harness(), "deploy")).rejects.toThrow(
+      'collides with the workflow tool or agent "deploy"',
+    );
   });
 });
