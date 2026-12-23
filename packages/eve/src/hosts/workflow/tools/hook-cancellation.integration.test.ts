@@ -1,22 +1,21 @@
-// @linux-only: workflow-tool hook cancellation; in-process
+// @linux-only: workflow-tool hook cancellation; Workflow World
 import { describe, expect, it, vi } from "vitest";
-import { startInProcessEntry } from "#testing/session-host/in-process-host.js";
+import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
+import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import {
-  confirmDeployBody,
-  confirmDeployWorkflow,
-  reportingDeployBody,
-  reportingDeployWorkflow,
-} from "#testing/workflow-tool-fixtures.js";
+import { confirmDeployWorkflow, reportingDeployWorkflow } from "#testing/workflow-tool-fixtures.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import {
   buildWorkflowToolSerializedContext,
   createWorkflowToolRuntime,
 } from "#testing/workflow-fixtures/workflow-tool-run-harness.js";
 
-const WORKFLOWS = [confirmDeployBody(), reportingDeployBody()];
+async function startWorkflowEntry(entry: InitialWorkflowEntryInput) {
+  return await startSessionOwner(workflowEntry, [entry]);
+}
 
 describe("workflow hook cancellation", () => {
   it.each(["button", "text"] as const)(
@@ -36,22 +35,19 @@ describe("workflow hook cancellation", () => {
           principalType: "user" as const,
           issuer: "test",
         };
-        const run = await startInProcessEntry(
-          {
-            kind: "initial",
-            ownerDeploymentId: "dpl_inline",
-            input: { message: 'Run confirm_deploy with service "api"' },
-            serializedContext: {
-              ...buildWorkflowToolSerializedContext({
-                acceptedDeploymentId: "dpl_inline",
-                continuationToken: `http:workflow-answer-delivery-${mode}`,
-                requestInput: true,
-              }),
-              "eve.auth": alice,
-            },
+        const run = await startWorkflowEntry({
+          kind: "initial",
+          ownerDeploymentId: "dpl_inline",
+          input: { message: 'Run confirm_deploy with service "api"' },
+          serializedContext: {
+            ...buildWorkflowToolSerializedContext({
+              acceptedDeploymentId: "dpl_inline",
+              continuationToken: `http:workflow-answer-delivery-${mode}`,
+              requestInput: true,
+            }),
+            "eve.auth": alice,
           },
-          { workflows: WORKFLOWS },
-        );
+        });
         const stream = captureTurnEvents(run);
         try {
           const asked = await stream.nextTurn();
@@ -128,18 +124,15 @@ describe("workflow hook cancellation", () => {
     });
 
     await runtime.run(async () => {
-      const run = await startInProcessEntry(
-        {
-          kind: "initial",
-          ownerDeploymentId: "dpl_inline",
-          input: { message: 'Run confirm_deploy with service "api"' },
-          serializedContext: buildWorkflowToolSerializedContext({
-            continuationToken: "http:workflow-tool-guarded-answer",
-            requestInput: true,
-          }),
-        },
-        { workflows: WORKFLOWS },
-      );
+      const run = await startWorkflowEntry({
+        kind: "initial",
+        ownerDeploymentId: "dpl_inline",
+        input: { message: 'Run confirm_deploy with service "api"' },
+        serializedContext: buildWorkflowToolSerializedContext({
+          continuationToken: "http:workflow-tool-guarded-answer",
+          requestInput: true,
+        }),
+      });
       const stream = captureTurnEvents(run);
       try {
         const asked = await stream.nextTurn();
@@ -186,18 +179,15 @@ describe("workflow hook cancellation", () => {
     });
 
     await runtime.run(async () => {
-      const run = await startInProcessEntry(
-        {
-          kind: "initial",
-          ownerDeploymentId: "dpl_inline",
-          input: { message: 'Run confirm_deploy with service "api"' },
-          serializedContext: buildWorkflowToolSerializedContext({
-            continuationToken: "http:workflow-tool-guarded-answer-with-note",
-            requestInput: true,
-          }),
-        },
-        { workflows: WORKFLOWS },
-      );
+      const run = await startWorkflowEntry({
+        kind: "initial",
+        ownerDeploymentId: "dpl_inline",
+        input: { message: 'Run confirm_deploy with service "api"' },
+        serializedContext: buildWorkflowToolSerializedContext({
+          continuationToken: "http:workflow-tool-guarded-answer-with-note",
+          requestInput: true,
+        }),
+      });
       const stream = captureTurnEvents(run);
       try {
         await stream.nextTurn();
@@ -253,17 +243,14 @@ describe("workflow hook cancellation", () => {
     });
 
     await runtime.run(async () => {
-      const run = await startInProcessEntry(
-        {
-          kind: "initial",
-          ownerDeploymentId: "dpl_inline",
-          input: { message: 'Run deploy_service with service "api"' },
-          serializedContext: buildWorkflowToolSerializedContext({
-            continuationToken: "http:workflow-tool-guarded-progress",
-          }),
-        },
-        { workflows: WORKFLOWS },
-      );
+      const run = await startWorkflowEntry({
+        kind: "initial",
+        ownerDeploymentId: "dpl_inline",
+        input: { message: 'Run deploy_service with service "api"' },
+        serializedContext: buildWorkflowToolSerializedContext({
+          continuationToken: "http:workflow-tool-guarded-progress",
+        }),
+      });
       const stream = captureTurnEvents(run);
       try {
         const settled = await stream.nextTurn();
@@ -315,21 +302,18 @@ describe("workflow typed answers", () => {
       });
 
       await runtime.run(async () => {
-        const run = await startInProcessEntry(
-          {
-            kind: "initial",
-            ownerDeploymentId: "dpl_inline",
-            input: { message: 'Run confirm_deploy with service "api"' },
-            serializedContext: {
-              ...buildWorkflowToolSerializedContext({
-                continuationToken: `http:workflow-tool-answer-auth-${label}`,
-                requestInput: true,
-              }),
-              "eve.auth": asker,
-            },
+        const run = await startWorkflowEntry({
+          kind: "initial",
+          ownerDeploymentId: "dpl_inline",
+          input: { message: 'Run confirm_deploy with service "api"' },
+          serializedContext: {
+            ...buildWorkflowToolSerializedContext({
+              continuationToken: `http:workflow-tool-answer-auth-${label}`,
+              requestInput: true,
+            }),
+            "eve.auth": asker,
           },
-          { workflows: WORKFLOWS },
-        );
+        });
         const stream = captureTurnEvents(run);
         try {
           await stream.nextTurn();
@@ -395,21 +379,18 @@ describe("workflow typed answers", () => {
       });
 
       await runtime.run(async () => {
-        const run = await startInProcessEntry(
-          {
-            kind: "initial",
-            ownerDeploymentId: "dpl_inline",
-            input: { message },
-            serializedContext: {
-              ...buildWorkflowToolSerializedContext({
-                continuationToken: `http:workflow-tool-foreign-answer-${toolName}`,
-                requestInput: true,
-              }),
-              "eve.auth": alice,
-            },
+        const run = await startWorkflowEntry({
+          kind: "initial",
+          ownerDeploymentId: "dpl_inline",
+          input: { message },
+          serializedContext: {
+            ...buildWorkflowToolSerializedContext({
+              continuationToken: `http:workflow-tool-foreign-answer-${toolName}`,
+              requestInput: true,
+            }),
+            "eve.auth": alice,
           },
-          { workflows: WORKFLOWS },
-        );
+        });
         const stream = captureTurnEvents(run);
         try {
           const asked = await stream.nextTurn();
