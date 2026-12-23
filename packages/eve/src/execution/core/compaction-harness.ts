@@ -86,7 +86,12 @@ export function defaultCompactionStrategy(
       threshold,
       () => native.compact({ threshold }),
       () => text(ctx, below),
-      () => native.preserveNativeRecords((sub) => text(sub, below)),
+      () =>
+        native.preserveNativeRecords((sub) =>
+          sub.requested || sub.overflow || sub.fixedTokens <= ctx.fixedTokens
+            ? text(sub, below)
+            : text({ ...sub, tokens: ctx.tokens }, below),
+        ),
       () => native.isEnabled(),
       options.thresholdTokens,
     );
