@@ -26,7 +26,6 @@ import {
   toPendingDelivery,
   type ChannelDeliveryMeta,
   type PendingDelivery,
-  type SessionAuthRecord,
   splitSessionContext,
   type SessionRecord,
 } from "./session-record.js";
@@ -79,6 +78,7 @@ export function cancelIntentMatchesTurn(intent: CancelIntent, turnId: string | u
 export interface BaseLocalSession<TResult extends ActorDeliverResult = ActorDeliverResult> {
   activeTurnAuth?: PrincipalAuth | null;
   activeTurnId?: string;
+  cancelDeliveryId?: string;
   claims: number;
   driving: number;
   fence?: number;
@@ -717,7 +717,11 @@ export function createActorControls<
   return {
     cancel: (
       sessionId: string,
-      options?: { readonly turnId?: string | null; readonly onMatch?: () => void },
+      options?: {
+        readonly deliveryId?: string;
+        readonly turnId?: string | null;
+        readonly onMatch?: () => void;
+      },
     ): Promise<ActorDeliverResult | undefined> =>
       claimed(sessionId, async (local) => {
         const turnId = options?.turnId;
@@ -725,6 +729,7 @@ export function createActorControls<
         if (local.driving > 0) {
           if (turnId !== undefined && local.activeTurnId !== turnId) return undefined;
           local.cancelling = cancelIntentOf(turnId ?? true);
+          local.cancelDeliveryId = options?.deliveryId;
           local.slice?.abort();
           options?.onMatch?.();
           return undefined;
@@ -737,6 +742,7 @@ export function createActorControls<
           return buildActorReport(claim.record, false, now());
         }
         local.cancelling = cancelIntentOf(turnId ?? true);
+        local.cancelDeliveryId = options?.deliveryId;
         options?.onMatch?.();
         return await drive(sessionId, claim, local);
       }),

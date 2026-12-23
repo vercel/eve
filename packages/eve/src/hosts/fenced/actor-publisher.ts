@@ -53,7 +53,7 @@ export function createActorPublisher({
     if (open === undefined) return;
     opening = setTimeout(() => {
       opening = undefined;
-      if (!buffered.at(-1)?.progress) return;
+      if (buffered.length === 0) return;
       open().catch((error) => log.warn("an opening checkpoint failed", { error, sessionId }));
     }, 0);
   };
@@ -67,6 +67,9 @@ export function createActorPublisher({
       if (!("type" in publication)) {
         hasFacts = true;
         buffered.push({ publication, messages, at: now(), progress: false });
+        if (progress && publication.some((fact) => fact.type === "model.started")) {
+          openSoon();
+        }
         return;
       }
       const entry = { publication, messages, progress: true } as const;

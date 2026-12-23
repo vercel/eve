@@ -114,6 +114,7 @@ import { admitDeliveries, endSession } from "#harness/session-machine/deliveries
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
   cancel,
+  controlled,
   controlDeliveryFor,
   fail,
   interruptStartedCalls,
@@ -202,6 +203,7 @@ export interface CoreSnapshot {
 
 export interface CoreStepInput {
   readonly agentIdentity?: AgentIdentity;
+  readonly cancelDeliveryId?: () => string | undefined;
   readonly harness: HarnessStack;
   readonly hitl?: HitlExecutionHandlers;
   readonly cacheScope?: string;
@@ -729,9 +731,16 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         const stopWith = async (stop: CoreStop, from: HarnessSession) => {
           const current = stop === "cancel" ? await cancelContinuations(from) : from;
           const view = sessionView(currentProjection(ctx), current.state);
+          const cancelId = stop === "cancel" ? input.cancelDeliveryId?.() : undefined;
           const stopped = await applyTransition(
             current,
-            stop === "cancel" ? cancel(view) : fail(view, stop),
+            stop === "cancel"
+              ? controlled(
+                  cancelId !== undefined ? { deliveryId: cancelId } : undefined,
+                  "cancel",
+                  (cause) => cancel(view, { cause }),
+                )
+              : fail(view, stop),
             publishDirect,
           );
           const { outputSchema: _clearedSchema, ...settled } = saveSessionProjection(stopped, ctx);

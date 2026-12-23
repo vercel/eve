@@ -321,7 +321,7 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
     signal: AbortSignal | undefined,
     waitUntil: ((p: Promise<unknown>) => void) | undefined,
     sessionEnded: boolean,
-    exec: (rt: TRuntime) => Promise<void>,
+    exec: (rt: TRuntime, deliveryId: string) => Promise<void>,
   ) => {
     assertNotAborted(signal);
     const deliveryId = `d_${crypto.randomUUID()}`;
@@ -331,7 +331,7 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
     assertNotAborted(signal);
     const run = track(
       (async () => {
-        await exec(rt);
+        await exec(rt, deliveryId);
         return { sessionEnded };
       })(),
       waitUntil,
@@ -342,9 +342,10 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
   return {
     agent: readerOf,
     cancel: (opts) =>
-      runControl(opts?.signal, opts?.waitUntil, false, async (rt) => {
+      runControl(opts?.signal, opts?.waitUntil, false, async (rt, deliveryId) => {
         let matched = false;
         await rt.cancel(sessionId, {
+          deliveryId,
           onMatch: () => {
             matched = true;
           },

@@ -157,6 +157,7 @@ export interface ActorDeliverOptions {
 }
 
 export interface ActorInterruptOptions {
+  readonly deliveryId?: string;
   readonly turnId?: string | null;
   readonly onMatch?: () => void;
 }

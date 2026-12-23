@@ -77,6 +77,7 @@ export function createActorSliceDriver(
           abortSignal: collectSliceAbortSignal(drive, plan, leaseLost, claimSignal),
           ...(config.agentIdentity !== undefined && { agentIdentity: config.agentIdentity }),
           ...(config.cacheScope !== undefined && { cacheScope: config.cacheScope }),
+          cancelDeliveryId: () => local.cancelDeliveryId,
           capabilities: config.capabilities,
           checkpoint: async (snapshot) => {
             if (!open) return;
@@ -174,6 +175,7 @@ export function createActorSliceDriver(
         (local.cancelling.kind === "turn" && local.cancelling.turnId !== afterTurnId)
       ) {
         local.cancelling = NO_CANCEL;
+        local.cancelDeliveryId = undefined;
       }
       const turn = finishSliceOutcome(
         drive,
