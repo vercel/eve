@@ -514,7 +514,7 @@ it("sends no usage once the session ended, since no one would count it", async (
 });
 
 it("ends the serve workflow cleanly when the idle child session expires on sessionTimeoutMs", async () => {
-  const { SESSION_EXPIRED_REPLY_ID } = await import("#execution/agent-sessions/start.js");
+  const { SESSION_EXPIRED_REPLY_ID } = await import("#execution/agent-sessions/reply-ids.js");
   const started = await startReview();
   agent.turns[0]?.(turnEnded({ kind: "succeeded", output: "Turn 1 done." }));
   await settle();

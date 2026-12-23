@@ -17,8 +17,6 @@ import { resolveConversationId } from "#context/conversation-identity.js";
 import { scopeContinuationToken } from "#execution/request-agent.js";
 import { stubToolPath } from "#tool-stubs/target.js";
 
-export const SESSION_EXPIRED_REPLY_ID = "__eve_session_expired__";
-
 export type AgentSessionAddress =
   | {
       readonly kind: "local";

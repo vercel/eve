@@ -8,11 +8,11 @@ import {
   forwardAgentSessionRequest,
   type AgentSessionRequest,
 } from "#execution/agent-sessions/requests.js";
-import {
-  SESSION_EXPIRED_REPLY_ID,
-  type AgentSessionMessage,
-  type AgentSessionReceipt,
-  type OpenedAgentSession,
+import { SESSION_EXPIRED_REPLY_ID } from "#execution/agent-sessions/reply-ids.js";
+import type {
+  AgentSessionMessage,
+  AgentSessionReceipt,
+  OpenedAgentSession,
 } from "#execution/agent-sessions/start.js";
 import type { RunUsageTally } from "#execution/agent-sessions/usage.js";
 import type { WorkflowToolRunContext } from "#execution/tools/workflow/run-context.js";

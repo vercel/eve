@@ -15,7 +15,7 @@ import type { AgentTurnOutcome } from "#shared/agent-turn-outcome.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
-import { SESSION_EXPIRED_REPLY_ID } from "#execution/agent-sessions/start.js";
+import { SESSION_EXPIRED_REPLY_ID } from "#execution/agent-sessions/reply-ids.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { postSessionCallbackRequest } from "#execution/session-callback-request.js";
 import {
