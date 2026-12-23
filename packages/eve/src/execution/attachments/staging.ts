@@ -197,15 +197,22 @@ export async function hydrateSandboxAttachments(
   }
 
   const read = sandboxRefReader(ctx.get(SandboxKey), ctx.get(SessionIdKey));
-  return Promise.all(
-    messages.map(async (message) => {
-      if (!messageContainsHydratableAttachment(message)) {
-        return message;
-      }
-      const content = await hydrateMessageContent(message.content, read, render);
-      return { ...message, content } as ModelMessage;
-    }),
-  );
+  const out = new Array<ModelMessage>(messages.length);
+  const work: Promise<void>[] = [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]!;
+    if (!messageContainsHydratableAttachment(message)) {
+      out[i] = message;
+      continue;
+    }
+    work.push(
+      hydrateMessageContent(message.content, read, render).then((content) => {
+        out[i] = { ...message, content } as ModelMessage;
+      }),
+    );
+  }
+  await Promise.all(work);
+  return out;
 }
 
 interface RefCacheScope {
