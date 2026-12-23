@@ -1,5 +1,5 @@
 import type { AlsContext } from "#context/container.js";
-import { AuthKey, InitiatorAuthKey, SteeredByKey } from "#context/keys.js";
+import { AuthKey, InitiatorAuthKey, SessionKey, SteeredByKey } from "#context/keys.js";
 import { runWithDetachedAuthSnapshot } from "#context/turn-authority.js";
 import * as cd from "#execution/core/continuation-driver.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
@@ -23,8 +23,10 @@ import {
   acceptAnswers,
   askInteractions,
   refuseAnswers,
+  saveContinuations,
   withdrawInteractions,
 } from "#harness/session-machine/transitions.js";
+import { detachedOwnerOfCall } from "#harness/session-machine/view.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import { decideApproval } from "#harness/tools.js";
 import {
@@ -37,6 +39,7 @@ import {
   type DetachedTaskWaitingOn,
   type ToolContinuation,
 } from "#kernel/continuation.js";
+import { taintSteeredBy } from "#kernel/principal.js";
 import type { InteractionOpenedData } from "#protocol/session-events/families/interaction.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { InteractionRow, ResponseRow } from "#protocol/session-projection/tables.js";
@@ -44,6 +47,7 @@ import { taskRequestKindsFor } from "#protocol/session-projection/task-requests.
 import type { AwaitingTask } from "#protocol/task-calls.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 
 const KIND = BUILTIN_DURABLE_CONTINUATION_KIND;
 const textEncoder = new TextEncoder();
@@ -288,6 +292,85 @@ export async function withDetachedAuthSnapshot<T>(
 ): Promise<T> {
   if (!detached || als === undefined) return await fn(als);
   return await runWithDetachedAuthSnapshot(als, snapshot, fn);
+}
+
+function isAuthContext(value: unknown): value is SessionAuthContext {
+  return (
+    isObject(value) &&
+    isObject(value.attributes) &&
+    typeof value.authenticator === "string" &&
+    typeof value.principalId === "string" &&
+    typeof value.principalType === "string"
+  );
+}
+
+function readAuthContexts(values: readonly JsonValue[] | undefined): readonly SessionAuthContext[] {
+  const out: SessionAuthContext[] = [];
+  for (const item of values ?? []) {
+    if (isAuthContext(item)) out.push(item);
+  }
+  return out;
+}
+
+function authContextToJson(auth: SessionAuthContext): JsonObject {
+  const attributes: Record<string, JsonValue> = {};
+  for (const [key, value] of Object.entries(auth.attributes)) {
+    attributes[key] = Array.isArray(value) ? [...value] : value;
+  }
+  return {
+    attributes,
+    authenticator: auth.authenticator,
+    ...(auth.issuer !== undefined && { issuer: auth.issuer }),
+    principalId: auth.principalId,
+    principalType: auth.principalType,
+    ...(auth.subject !== undefined && { subject: auth.subject }),
+  };
+}
+
+export async function taintDetachedOwnerForQuestionResponder(input: {
+  readonly callId: string;
+  readonly responder: SessionAuthContext | null | undefined;
+  readonly runtime: StepRuntime;
+  readonly store: SessionStore;
+}): Promise<ToolContinuation | undefined> {
+  const { callId, responder, runtime, store } = input;
+  if (responder === undefined || responder === null) return undefined;
+  const view = store.view();
+  const self = (view.turn.detached ?? []).find((entry) => entry.callId === callId);
+  const owner = self ?? detachedOwnerOfCall(view.turn).get(callId);
+  if (owner?.task?.authSnapshot === undefined) return undefined;
+  const prevSnapshot = owner.task.authSnapshot;
+  const prevSteered = readAuthContexts(prevSnapshot.steeredBy);
+  const caller = isAuthContext(prevSnapshot.current) ? prevSnapshot.current : null;
+  const nextSteered = taintSteeredBy(prevSteered, caller, responder);
+  if (nextSteered === prevSteered) return undefined;
+  const nextSnapshot = {
+    ...prevSnapshot,
+    steeredBy: nextSteered.map(authContextToJson),
+  };
+  const liveOwner = cd.findContinuation(store, owner.callId, owner.kind) ?? owner;
+  const nextOwner: ToolContinuation = {
+    ...liveOwner,
+    task: {
+      ...(liveOwner.task ?? owner.task),
+      authSnapshot: nextSnapshot,
+    },
+  };
+  await store.apply(saveContinuations(store.view(), [nextOwner]));
+  if (runtime.ctx !== undefined) {
+    runtime.ctx.set(SteeredByKey, [...nextSteered]);
+    const prevSession = runtime.ctx.get(SessionKey);
+    if (prevSession !== undefined) {
+      runtime.ctx.setVirtualContext(SessionKey, {
+        ...prevSession,
+        auth: {
+          ...prevSession.auth,
+          steeredBy: [...nextSteered],
+        },
+      });
+    }
+  }
+  return nextOwner;
 }
 
 export function waitingOnOfWait(wait: ToolWait | undefined): DetachedTaskWaitingOn | undefined {

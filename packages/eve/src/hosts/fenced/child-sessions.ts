@@ -1373,6 +1373,16 @@ export function createChildSessionsHost<
               ? ("declined" as const)
               : ("accepted" as const),
         }));
+      for (const entry of settledRelayed) {
+        if (entry.kind === "question" && entry.outcome === "accepted") {
+          await asks.taintDetachedOwnerForQuestionResponder({
+            callId,
+            responder: responders[entry.answer.responseId],
+            runtime,
+            store,
+          });
+        }
+      }
       if (settledRelayed.length)
         await asks.settleAsks(
           store,
