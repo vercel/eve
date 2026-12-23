@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EVE_DEV_ENV_FLAG } from "#internal/application/optional-package-install.js";
 import type { SandboxCommandResult, SandboxSession } from "#shared/sandbox-session.js";
 
+import { bindSandboxAbortSignal } from "./abort-bound-session.js";
 import { cancelBashJobOnSandbox, executeBashOnSandbox, pollBashJobOnSandbox } from "./bash.js";
+import { withSessionFastPaths } from "./internal-shell.js";
 import { bufferToStream } from "./stream-utils.js";
 import { MAX_OUTPUT_BYTES, truncateTail } from "./truncate-output.js";
 
@@ -233,6 +235,40 @@ describe("executeBashOnSandbox", () => {
     await expect(
       cancelBashJobOnSandbox(sandbox, { directory: "/tmp/unused", pid: -1 }),
     ).rejects.toThrow(RangeError);
+  });
+
+  it("executes cancelBashJobOnSandbox with a fresh cleanup signal even when the bound turn signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    const runSignals: (boolean | undefined)[] = [];
+    const baseRun = createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" });
+    const runBound = bindSandboxAbortSignal(
+      {
+        ...baseRun,
+        run: async (options) => {
+          runSignals.push(options.signal?.aborted);
+          return { exitCode: 0, stderr: "", stdout: "" };
+        },
+      },
+      controller.signal,
+    );
+    await cancelBashJobOnSandbox(runBound, { directory: "/tmp/.eve/jobs/j1", pid: 42 });
+    expect(runSignals).toEqual([false]);
+
+    const fastSignals: (boolean | undefined)[] = [];
+    const baseFast = withSessionFastPaths(
+      createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
+      {
+        runFast: async (options) => {
+          fastSignals.push(options.signal?.aborted);
+          return { exitCode: 0, stderr: "", stdout: "" };
+        },
+      },
+    );
+    const fastBound = bindSandboxAbortSignal(baseFast, controller.signal);
+    await cancelBashJobOnSandbox(fastBound, { directory: "/tmp/.eve/jobs/j2", pid: 43 });
+    expect(fastSignals).toEqual([false]);
   });
 });
 

@@ -570,7 +570,7 @@ export function createResumableToolDriver(
                 Promise.resolve(
                   spec.onCancel!(
                     rec.state,
-                    ctxOf(callId, rt.ctx, rt.config.abortSignal, undefined, extra, {
+                    ctxOf(callId, rt.ctx, AbortSignal.timeout(5_000), undefined, extra, {
                       runtime: rt,
                       store,
                     }),
@@ -892,7 +892,10 @@ export function createResumableToolDriver(
         if (spec.onCancel) {
           const state = "detach" in tr ? tr.detach.state : tr.state;
           await Promise.resolve(
-            spec.onCancel(state, ctxOf(c.callId, opts.ctx, opts.abortSignal, opts.toolDirectory)),
+            spec.onCancel(
+              state,
+              ctxOf(c.callId, opts.ctx, AbortSignal.timeout(5_000), opts.toolDirectory),
+            ),
           ).catch(() => {});
         }
         return { isError: true, kind: "done", output: DURABLE_CALL_CANCELLED };
@@ -908,6 +911,17 @@ export function createResumableToolDriver(
       return "detach" in tr
         ? { continuation, kind: "detach", receipt: tr.detach.receipt }
         : { continuation, kind: "continuation" };
+    },
+    async cancelInline(c, def, opts) {
+      const rec = readResumableContinuationState(c);
+      const spec = rec ? resumableSpecOf(specs, rec.toolName, def) : undefined;
+      if (!rec || !spec?.onCancel) return;
+      await Promise.resolve(
+        spec.onCancel(
+          rec.state,
+          ctxOf(c.callId, opts.ctx, AbortSignal.timeout(5_000), opts.toolDirectory),
+        ),
+      ).catch(() => {});
     },
   };
 }

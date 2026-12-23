@@ -69,6 +69,14 @@ export interface ContinuationDriver extends ContinuationTransitionHooks {
       readonly toolDirectory?: ToolDirectory;
     },
   ): Promise<InlineStartResult | undefined> | InlineStartResult | undefined;
+  cancelInline?(
+    continuation: ToolContinuation,
+    definition: HarnessToolDefinition,
+    options: {
+      readonly ctx?: import("#context/container.js").AlsContext;
+      readonly toolDirectory?: ToolDirectory;
+    },
+  ): Promise<void> | void;
   inspect(
     runtime: StepRuntime,
     store: SessionStore,

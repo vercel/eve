@@ -436,6 +436,7 @@ export async function runClearedToolCall(
             try {
               if (input.inlineStart) {
                 const startedInline = input.inlineStart();
+                input.trackExecution?.(startedInline);
                 startedInline.catch(() => {});
                 const res = await raceAbort(startedInline, abandon);
                 if (res.kind === "continuation") {
@@ -881,6 +882,24 @@ export async function executeCalls(
     const remove = () => pendingExecutions.delete(execution);
     void execution.then(remove, remove);
   };
+  const startedContinuations: {
+    readonly continuation: ToolContinuation;
+    readonly definition: HarnessToolDefinition;
+    readonly driver: ContinuationDriver;
+  }[] = [];
+  const cancelAbandonedContinuations = async () => {
+    if (startedContinuations.length === 0) return;
+    const toolDirectory =
+      "directory" in options.tools ? (options.tools as StepCatalog).directory : undefined;
+    await Promise.allSettled(
+      startedContinuations.map(({ continuation, definition, driver }) =>
+        driver.cancelInline?.(continuation, definition, {
+          ctx: options.ctx,
+          toolDirectory,
+        }),
+      ),
+    );
+  };
   let retainedResultBytes = 0;
   let budgetError: BatchResultBudgetError | undefined;
   const lockQueue =
@@ -972,6 +991,18 @@ export async function executeCalls(
       } else {
         releaseBarrier();
       }
+      if (outcome.continuation !== undefined && definition !== undefined) {
+        const driver = options.continuations?.find(
+          (entry) => entry.kind === outcome!.continuation!.kind,
+        );
+        if (driver?.cancelInline !== undefined) {
+          startedContinuations.push({
+            continuation: outcome.continuation,
+            definition,
+            driver,
+          });
+        }
+      }
       return {
         ask:
           outcome.awaitsApproval === true
@@ -1062,6 +1093,7 @@ export async function executeCalls(
   }
   if (budgetError !== undefined) {
     if (pendingExecutions.size > 0) await drainCancelledCalls(pendingExecutions);
+    await cancelAbandonedContinuations();
     throw budgetError;
   }
   const completed = finished.flatMap((e) => (e.status === "fulfilled" ? [e.value] : []));
@@ -1069,9 +1101,13 @@ export async function executeCalls(
   const aborted = options.abortSignal?.aborted === true;
   if (aborted && pendingExecutions.size > 0) await drainCancelledCalls(pendingExecutions);
   if (rejected?.status === "rejected" && (options.mode === "evaluate" || !aborted)) {
+    await cancelAbandonedContinuations();
     throw rejected.reason;
   }
-  if (aborted && options.mode === "evaluate") throwIfTurnAborted(options.abortSignal);
+  if (aborted && options.mode === "evaluate") {
+    await cancelAbandonedContinuations();
+    throwIfTurnAborted(options.abortSignal);
+  }
   const asks: ApprovalAsk[] = [];
   const clearances: Record<string, Clearance> = {};
   const continuations: ToolContinuation[] = [];
