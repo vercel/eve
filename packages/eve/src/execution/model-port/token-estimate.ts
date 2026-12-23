@@ -114,9 +114,135 @@ function measureArrayItem(item: unknown): Measurement {
   return measured.bytes === 0 ? NULL_ITEM : measured;
 }
 
+function stringifyIterative(
+  rootValue: unknown,
+  replacer: (key: string, value: unknown) => unknown,
+): string | undefined {
+  type Frame =
+    | {
+        readonly kind: "array";
+        readonly items: readonly unknown[];
+        readonly obj: object;
+        index: number;
+      }
+    | {
+        readonly kind: "object";
+        readonly entries: readonly (readonly [string, unknown])[];
+        readonly obj: object;
+        index: number;
+        wroteAny: boolean;
+      };
+
+  const applyReplacer = (key: string, raw: unknown): unknown => {
+    let val = raw;
+    if (
+      val !== null &&
+      typeof val === "object" &&
+      "toJSON" in val &&
+      typeof (val as { readonly toJSON?: unknown }).toJSON === "function"
+    ) {
+      val = (val as { readonly toJSON: (k: string) => unknown }).toJSON(key);
+    }
+    return replacer(key, val);
+  };
+
+  const parts: string[] = [];
+  const ancestors = new Set<object>();
+  const stack: Frame[] = [];
+
+  const emitOrPush = (val: unknown, inArray: boolean): boolean => {
+    if (val === null) {
+      parts.push("null");
+      return true;
+    }
+    switch (typeof val) {
+      case "string":
+        parts.push(JSON.stringify(val));
+        return true;
+      case "number":
+        parts.push(Number.isFinite(val) ? String(val) : "null");
+        return true;
+      case "boolean":
+        parts.push(val ? "true" : "false");
+        return true;
+      case "undefined":
+      case "function":
+      case "symbol":
+        if (inArray) {
+          parts.push("null");
+          return true;
+        }
+        return false;
+      case "bigint":
+        throw new TypeError("Do not know how to serialize a BigInt");
+      case "object": {
+        if (ancestors.has(val)) {
+          throw new TypeError("Converting circular structure to JSON");
+        }
+        ancestors.add(val);
+        if (Array.isArray(val)) {
+          parts.push("[");
+          stack.push({ index: 0, items: val, kind: "array", obj: val });
+        } else {
+          parts.push("{");
+          stack.push({
+            entries: Object.entries(val),
+            index: 0,
+            kind: "object",
+            obj: val,
+            wroteAny: false,
+          });
+        }
+        return true;
+      }
+      default:
+        return false;
+    }
+  };
+
+  const rootReplaced = applyReplacer("", rootValue);
+  if (!emitOrPush(rootReplaced, false)) return undefined;
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!;
+    if (frame.kind === "array") {
+      if (frame.index >= frame.items.length) {
+        parts.push("]");
+        ancestors.delete(frame.obj);
+        stack.pop();
+        continue;
+      }
+      const idx = frame.index;
+      frame.index += 1;
+      if (idx > 0) parts.push(",");
+      const nextVal = applyReplacer(String(idx), frame.items[idx]);
+      emitOrPush(nextVal, true);
+    } else {
+      if (frame.index >= frame.entries.length) {
+        parts.push("}");
+        ancestors.delete(frame.obj);
+        stack.pop();
+        continue;
+      }
+      const [key, rawChild] = frame.entries[frame.index]!;
+      frame.index += 1;
+      const nextVal = applyReplacer(key, rawChild);
+      if (nextVal === undefined || typeof nextVal === "function" || typeof nextVal === "symbol") {
+        continue;
+      }
+      if (frame.wroteAny) parts.push(",");
+      frame.wroteAny = true;
+      parts.push(`${JSON.stringify(key)}:`);
+      emitOrPush(nextVal, false);
+    }
+  }
+
+  return parts.join("");
+}
+
 function measure(value: unknown): Measurement {
   let mediaTokens = 0;
-  const serialized = JSON.stringify(value, (_key, candidate: unknown) => {
+  const replacer = (_key: string, candidate: unknown): unknown => {
     if (isOpaqueProviderPart(candidate)) return withoutEncryptedContent(candidate);
     const media = estimateFilePartTokens(candidate);
     if (media === undefined) return candidate;
@@ -126,7 +252,15 @@ function measure(value: unknown): Measurement {
       readonly type: unknown;
     };
     return { mediaType, type };
-  });
+  };
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(value, replacer);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    mediaTokens = 0;
+    serialized = stringifyIterative(value, replacer);
+  }
   const densityTokens =
     serialized !== undefined && serialized.length >= 1_024 && isToolMessage(value)
       ? denseTextTokens(serialized)

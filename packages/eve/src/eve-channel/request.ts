@@ -22,6 +22,7 @@ import { parseSessionCallback } from "#channel/session-callback.js";
 import { hasInternalRefScheme } from "#attachments/url-refs.js";
 import { isRunExpired, isRunMissing } from "#shared/run-errors.js";
 import {
+  emitNdjsonFrame,
   EVE_MESSAGE_STREAM_CONTENT_TYPE,
   EVE_MESSAGE_STREAM_FORMAT,
   EVE_MESSAGE_STREAM_VERSION,
@@ -31,6 +32,7 @@ import {
   EVE_STREAM_VERSION_HEADER,
   parseFollowParam,
   parseIncludeTailIndexParam,
+  parseOutputSchemaField,
   parseStartIndexValue,
   parseTurnMetadataValue,
   SESSION_STREAM_HEARTBEAT_MS,
@@ -655,19 +657,6 @@ async function startedOnEarlierEve(
   }
 }
 
-function parseOutputSchemaField(value: unknown): JsonObject | Response | undefined {
-  if (value === undefined) return undefined;
-
-  try {
-    return parseJsonObject(value);
-  } catch {
-    return Response.json(
-      { error: "Expected 'outputSchema' to be a JSON-serializable object.", ok: false },
-      { status: 400 },
-    );
-  }
-}
-
 function parseCallbackField(value: unknown): SessionCallback | Response | undefined {
   if (value === undefined) return undefined;
   const parsed = parseSessionCallback(value);
@@ -928,8 +917,6 @@ function serializeLines(
   signal: AbortSignal,
   lineLimit?: number,
 ): ReadableStream<Uint8Array> {
-  const encoder = new TextEncoder();
-  const record = (value: unknown) => encoder.encode(`${JSON.stringify(value)}\n`);
   let lineCount = 0;
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
   let lease: ReturnType<typeof setTimeout> | undefined;
@@ -944,7 +931,7 @@ function serializeLines(
     clearTimeout(heartbeat);
     heartbeat = setTimeout(() => {
       try {
-        controller.enqueue(record(HEARTBEAT_RECORD));
+        controller.enqueue(emitNdjsonFrame(HEARTBEAT_RECORD));
         scheduleHeartbeat(controller);
       } catch {
         clearTimers();
@@ -954,7 +941,7 @@ function serializeLines(
 
   const transform = new TransformStream<unknown, Uint8Array>({
     start(controller) {
-      controller.enqueue(record(HEARTBEAT_RECORD));
+      controller.enqueue(emitNdjsonFrame(HEARTBEAT_RECORD));
       if (lineLimit === 0) {
         controller.terminate();
         return;
@@ -963,13 +950,13 @@ function serializeLines(
       lease = setTimeout(() => {
         clearTimers();
         try {
-          controller.enqueue(record(LEASE_ENDED_RECORD));
+          controller.enqueue(emitNdjsonFrame(LEASE_ENDED_RECORD));
           controller.terminate();
         } catch {}
       }, SESSION_STREAM_LEASE_MS);
     },
     transform(line, controller) {
-      controller.enqueue(record(line));
+      controller.enqueue(emitNdjsonFrame(line));
       lineCount += 1;
       if (lineCount === lineLimit) {
         clearTimers();
@@ -980,7 +967,7 @@ function serializeLines(
     },
     flush(controller) {
       clearTimers();
-      controller.enqueue(record(STREAM_ENDED_RECORD));
+      controller.enqueue(emitNdjsonFrame(STREAM_ENDED_RECORD));
     },
   });
   void lines

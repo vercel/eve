@@ -1,5 +1,8 @@
 import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
-import { EVE_OBSERVATION_KEY_HEADER } from "#protocol/descendant-observation.js";
+import {
+  EVE_OBSERVATION_KEY_HEADER,
+  localObservationKey,
+} from "#protocol/descendant-observation.js";
 import { EVE_ROUTE_PREFIX, parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import {
   HEARTBEAT_RECORD,
@@ -10,6 +13,7 @@ import {
 } from "#protocol/session-events/envelope.js";
 import {
   acceptsNdjsonStream,
+  emitNdjsonFrame,
   EVE_DELIVERY_ID_HEADER,
   EVE_MESSAGE_STREAM_CONTENT_TYPE,
   EVE_MESSAGE_STREAM_FORMAT,
@@ -24,9 +28,11 @@ import {
   mergeExposeHeaders,
   parseFollowParam,
   parseIncludeTailIndexParam,
+  parseOutputSchemaField,
   parsePostStartIndex,
   parseStartIndexValue,
   parseTurnMetadataValue,
+  parseTurnPolicyField,
   SESSION_STREAM_HEARTBEAT_MS,
   SESSION_STREAM_LEASE_MS,
 } from "#protocol/session-http.js";
@@ -34,7 +40,6 @@ import type { Answer } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
-import type { TurnMode } from "#channel/types.js";
 import {
   buildBlobHttpResponse,
   isValidBlobId,
@@ -53,7 +58,6 @@ export type { FetchAttachmentOptions };
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_BUFFERED_TAIL_LINES = 512;
 const MAX_BUFFERED_TAIL_BYTES = 2 * 1024 * 1024;
-const utf8 = new TextEncoder();
 
 /** Authenticated caller identity returned by {@link FetchHandlerOptions.authorize}. */
 export interface AuthorizedCaller {
@@ -507,7 +511,7 @@ export function createFetchHandler(
         if (bufferedTail === undefined || seq < startIndex) continue;
         const transformed = transformLine(line);
         if (transformed === null) continue;
-        const bytes = utf8.encode(`${JSON.stringify(transformed)}\n`);
+        const bytes = emitNdjsonFrame(transformed);
         bufferedTail.push({ bytes, seq });
         bufferedBytes += bytes.byteLength;
         if (startIndex < 0 && bufferedTail.length > -startIndex) {
@@ -542,7 +546,7 @@ export function createFetchHandler(
     ) => {
       if (!liveProgress) advanceConsumedSeq(seq);
       if (seq > expectedSeq) {
-        controller.enqueue(utf8.encode(`${JSON.stringify({ $eve: "position", next: seq })}\n`));
+        controller.enqueue(emitNdjsonFrame({ $eve: "position", next: seq }));
       }
       if (!liveProgress) expectedSeq = seq + 1;
       controller.enqueue(bytes);
@@ -574,9 +578,7 @@ export function createFetchHandler(
     const flushTrailingPosition = (controller: ReadableStreamDefaultController<Uint8Array>) => {
       if (maxConsumedSeq + 1 > expectedSeq) {
         expectedSeq = maxConsumedSeq + 1;
-        controller.enqueue(
-          utf8.encode(`${JSON.stringify({ $eve: "position", next: expectedSeq })}\n`),
-        );
+        controller.enqueue(emitNdjsonFrame({ $eve: "position", next: expectedSeq }));
       }
     };
     let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
@@ -607,7 +609,7 @@ export function createFetchHandler(
         heartbeatTimer = undefined;
         if (closed || abort.signal.aborted) return;
         try {
-          controller.enqueue(utf8.encode(`${JSON.stringify(HEARTBEAT_RECORD)}\n`));
+          controller.enqueue(emitNdjsonFrame(HEARTBEAT_RECORD));
           scheduleHeartbeat(controller);
         } catch {
           cleanup();
@@ -618,7 +620,7 @@ export function createFetchHandler(
 
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(utf8.encode(`${JSON.stringify(HEARTBEAT_RECORD)}\n`));
+        controller.enqueue(emitNdjsonFrame(HEARTBEAT_RECORD));
         if (follow) {
           scheduleHeartbeat(controller);
           leaseTimer = setTimeout(() => {
@@ -629,7 +631,7 @@ export function createFetchHandler(
             void iterator.return?.().catch(() => undefined);
             try {
               flushTrailingPosition(controller);
-              controller.enqueue(utf8.encode(`${JSON.stringify(LEASE_ENDED_RECORD)}\n`));
+              controller.enqueue(emitNdjsonFrame(LEASE_ENDED_RECORD));
               controller.close();
             } catch {
               return;
@@ -648,7 +650,7 @@ export function createFetchHandler(
               cleanup();
               if (!abort.signal.aborted) {
                 flushTrailingPosition(controller);
-                controller.enqueue(utf8.encode(`${JSON.stringify(STREAM_ENDED_RECORD)}\n`));
+                controller.enqueue(emitNdjsonFrame(STREAM_ENDED_RECORD));
               }
               controller.close();
               return;
@@ -662,12 +664,7 @@ export function createFetchHandler(
               const liveProgress = isLiveProgress(entry.line);
               const transformed = transformLine(entry.line);
               if (transformed !== null) {
-                emitSeqLine(
-                  controller,
-                  entry.seq,
-                  utf8.encode(`${JSON.stringify(transformed)}\n`),
-                  liveProgress,
-                );
+                emitSeqLine(controller, entry.seq, emitNdjsonFrame(transformed), liveProgress);
                 emitted = true;
               } else if (!liveProgress) {
                 advanceConsumedSeq(entry.seq);
@@ -681,8 +678,8 @@ export function createFetchHandler(
                 void iterator.return?.().catch(() => undefined);
                 flushTrailingPosition(controller);
                 controller.enqueue(
-                  utf8.encode(
-                    `${JSON.stringify(boundary === "session-ended" ? STREAM_ENDED_RECORD : LEASE_ENDED_RECORD)}\n`,
+                  emitNdjsonFrame(
+                    boundary === "session-ended" ? STREAM_ENDED_RECORD : LEASE_ENDED_RECORD,
                   ),
                 );
                 controller.close();
@@ -901,8 +898,8 @@ export function createFetchHandler(
           }),
           deliveryId: parsedMulti.payload.deliveryId,
           ...(before.value.metadata !== undefined && { metadata: before.value.metadata }),
-          outputSchema: parsedMulti.payload.outputSchema as JsonObject | undefined,
-          turnPolicy: parsedMulti.payload.turnPolicy as TurnMode | undefined,
+          outputSchema: parsedMulti.payload.outputSchema,
+          turnPolicy: parsedMulti.payload.turnPolicy,
           waitUntil: ctx?.waitUntil,
         });
         trackEmptySession(delivery.sessionId);
@@ -948,6 +945,10 @@ export function createFetchHandler(
           },
         );
       }
+      const parsedOutputSchema = parseOutputSchemaField(parsed.body.outputSchema);
+      if (parsedOutputSchema instanceof Response) return parsedOutputSchema;
+      const parsedTurnPolicy = parseTurnPolicyField(parsed.body.turnPolicy);
+      if (parsedTurnPolicy instanceof Response) return parsedTurnPolicy;
       const parsedMeta = parseTurnMetadata(parsed.body.metadata);
       if (!parsedMeta.ok) return parsedMeta.response;
       const normalized = await normalizeAndSpillMessageContent({
@@ -995,8 +996,8 @@ export function createFetchHandler(
             }),
             deliveryId,
             ...(before.value.metadata !== undefined && { metadata: before.value.metadata }),
-            outputSchema: parsed.body.outputSchema as JsonObject | undefined,
-            turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
+            outputSchema: parsedOutputSchema,
+            turnPolicy: parsedTurnPolicy,
             waitUntil: ctx?.waitUntil,
           });
           trackEmptySession(delivery.sessionId);
@@ -1023,6 +1024,7 @@ export function createFetchHandler(
       captureCallbackBaseUrl(url, sessionId);
       if (isMultipartRequest(request)) {
         const parsedMulti = await parseMultipartUpload({
+          allowAnswers: true,
           blobs: backend.blobs,
           limits: attachmentLimits,
           request,
@@ -1030,11 +1032,14 @@ export function createFetchHandler(
         });
         if (!parsedMulti.ok) return parsedMulti.response;
         const answers = parseAnswers(parsedMulti.payload.answersRaw);
+        if (answers !== undefined && parsedMulti.payload.messageParts.length > 0) {
+          return jsonError(400, "'message' and 'answers' are mutually exclusive.");
+        }
         if (answers !== undefined) {
           const delivery = await runtime.session(sessionId).respond(answers, {
             ...(authResult.auth !== undefined && { auth: authResult.auth }),
             deliveryId: parsedMulti.payload.deliveryId,
-            outputSchema: parsedMulti.payload.outputSchema as JsonObject | undefined,
+            outputSchema: parsedMulti.payload.outputSchema,
             waitUntil: ctx?.waitUntil,
           });
           return acceptedTurn(url, sessionId, delivery.deliveryId);
@@ -1055,8 +1060,8 @@ export function createFetchHandler(
           }),
           deliveryId: parsedMulti.payload.deliveryId,
           ...(before.value.metadata !== undefined && { metadata: before.value.metadata }),
-          outputSchema: parsedMulti.payload.outputSchema as JsonObject | undefined,
-          turnPolicy: parsedMulti.payload.turnPolicy as TurnMode | undefined,
+          outputSchema: parsedMulti.payload.outputSchema,
+          turnPolicy: parsedMulti.payload.turnPolicy,
           waitUntil: ctx?.waitUntil,
         });
         return acceptedTurn(url, sessionId, delivery.deliveryId, parsedMulti.payload.storedBlobs);
@@ -1074,17 +1079,28 @@ export function createFetchHandler(
           },
         );
       }
+      const parsedOutputSchema = parseOutputSchemaField(parsed.body.outputSchema);
+      if (parsedOutputSchema instanceof Response) return parsedOutputSchema;
+      const parsedTurnPolicy = parseTurnPolicyField(parsed.body.turnPolicy);
+      if (parsedTurnPolicy instanceof Response) return parsedTurnPolicy;
       const deliveryId =
         typeof parsed.body.deliveryId === "string" && parsed.body.deliveryId.length > 0
           ? parsed.body.deliveryId
           : undefined;
       const answers = parseAnswers(parsed.body.answers);
+      const hasMessage =
+        parsed.body.message !== undefined &&
+        parsed.body.message !== "" &&
+        !(Array.isArray(parsed.body.message) && parsed.body.message.length === 0);
+      if (answers !== undefined && hasMessage) {
+        return jsonError(400, "'message' and 'answers' are mutually exclusive.");
+      }
       if (answers !== undefined) {
         return await postTurnResponse(request, url, authResult.caller, sessionId, [], () =>
           runtime.session(sessionId).respond(answers, {
             ...(authResult.auth !== undefined && { auth: authResult.auth }),
             deliveryId,
-            outputSchema: parsed.body.outputSchema as JsonObject | undefined,
+            outputSchema: parsedOutputSchema,
             waitUntil: ctx?.waitUntil,
           }),
         );
@@ -1127,8 +1143,8 @@ export function createFetchHandler(
             }),
             deliveryId,
             ...(before.value.metadata !== undefined && { metadata: before.value.metadata }),
-            outputSchema: parsed.body.outputSchema as JsonObject | undefined,
-            turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
+            outputSchema: parsedOutputSchema,
+            turnPolicy: parsedTurnPolicy,
             waitUntil: ctx?.waitUntil,
           }),
       );
@@ -1198,7 +1214,7 @@ export function createFetchHandler(
         targetSessionId,
         url,
         {
-          [EVE_OBSERVATION_KEY_HEADER]: `local:${targetSessionId}`,
+          [EVE_OBSERVATION_KEY_HEADER]: localObservationKey(targetSessionId),
         },
         { caller: authResult.caller, isChildStream: true },
       );
