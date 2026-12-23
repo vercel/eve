@@ -8,15 +8,18 @@ const requestAgents = new WeakMap<Request, string | undefined>();
 export function deriveHostedAgentId(input: {
   readonly agentName: string;
   readonly publicRoutePrefix?: string;
+  readonly workspaceMember?: boolean;
 }): string | undefined {
   const rawPrefix = input.publicRoutePrefix?.trim();
   if (rawPrefix !== undefined && rawPrefix.length > 0) {
-    const trimmed = rawPrefix.replace(/^\/+|\/+$/g, "");
-    const withoutEvePrefix = trimmed.startsWith("eve/") ? trimmed.slice("eve/".length) : trimmed;
-    if (withoutEvePrefix.length > 0 && withoutEvePrefix !== "eve") return withoutEvePrefix;
+    const normalized = `/${rawPrefix.replace(/^\/+|\/+$/g, "")}`;
+    if (normalized !== "/" && normalized !== "/eve") return `route:${normalized}`;
   }
-  const agentName = input.agentName.trim();
-  return agentName.length > 0 ? agentName : undefined;
+  if (input.workspaceMember === true) {
+    const agentName = input.agentName.trim();
+    if (agentName.length > 0) return `workspace:${agentName}`;
+  }
+  return undefined;
 }
 
 export function servedAgentId(source: RuntimeCompiledArtifactsSource): string {

@@ -110,13 +110,11 @@ export function createHostSpec(
   });
 
   const publicRoutePrefix = normalizePublicRoutePrefix(mode.publicRoutePrefix);
-  const agentId =
-    mode.workspaceMember === true || mode.vercelService === true || publicRoutePrefix !== undefined
-      ? deriveHostedAgentId({
-          agentName: hostMetadata.agentName,
-          publicRoutePrefix,
-        })
-      : undefined;
+  const agentId = deriveHostedAgentId({
+    agentName: hostMetadata.agentName,
+    publicRoutePrefix,
+    workspaceMember: mode.workspaceMember,
+  });
 
   return {
     ...(agentId !== undefined && { agentId }),
