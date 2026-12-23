@@ -145,10 +145,13 @@ export async function handleEventPost(input: {
         ? Promise.resolve()
         : dispatchSlackMessage({ ...dispatchInput(kind, message), codeChannelOnly, handler });
 
+  const codeChannels = config.codeChannels === true;
+  const ignoreIdentity = { appId, botUserId, codeChannels };
+
   if (payload.kind === "app_mention" || payload.kind === "direct_message") {
     const kind = payload.kind;
     const message = slackMessageFromWebhookPayload(payload, installationTeamId);
-    if (message !== null && !isIgnoredSlackMessage({ appId, botUserId }, message)) {
+    if (message !== null && !isIgnoredSlackMessage(ignoreIdentity, message)) {
       const specialized = kind === "app_mention" ? config.onAppMention : config.onDirectMessage;
       const handler = specialized ?? config.onMessage;
       if (handler !== undefined) dispatch = dispatchMessage(kind, message, handler);
@@ -157,7 +160,7 @@ export async function handleEventPost(input: {
   }
 
   const edit = parseMessageEditEvent(envelope);
-  if (edit !== null && !isIgnoredSlackMessage({ appId, botUserId }, edit.message)) {
+  if (edit !== null && !isIgnoredSlackMessage(ignoreIdentity, edit.message)) {
     const dispatchEdit = (handler: NonNullable<SlackChannelConfig["onMessageEdited"]>) => () =>
       dispatchSlackMessage({
         ...dispatchInput(slackEditKind(edit, botUserId), edit.message),
@@ -171,7 +174,7 @@ export async function handleEventPost(input: {
   const onMessage = config.onMessage;
   if (dispatch === null && builtinDefault === null) {
     const message = parseMessageEvent(envelope);
-    if (message !== null && !isIgnoredSlackMessage({ appId, botUserId }, message)) {
+    if (message !== null && !isIgnoredSlackMessage(ignoreIdentity, message)) {
       if (messageMentionsBot(message, botUserId)) {
         if (message.raw.channel_type !== "im") {
           const handler = config.onAppMention ?? onMessage;
@@ -194,19 +197,18 @@ export async function handleEventPost(input: {
             from: input.from,
             resolveSession: input.resolveSession,
             credentials: config.credentials,
-            codeChannels: config.codeChannels === true,
+            codeChannels,
             envelope,
             handler: onEvent,
             installationTeamId,
           });
 
-  if (dispatch === null && builtinDefault === null && config.codeChannels === true) {
+  if (dispatch === null && builtinDefault === null && codeChannels) {
     const message = parseMessageEvent(envelope);
     if (
       message !== null &&
       message.author?.isBot === false &&
-      !isIgnoredSlackMessage({ appId, botUserId }, message) &&
-      !isSlackCodeChannelOriginContext(message.raw) &&
+      !isIgnoredSlackMessage(ignoreIdentity, message) &&
       !messageMentionsBot(message, botUserId)
     ) {
       const onAppMention = config.onAppMention;
@@ -265,9 +267,16 @@ function isHandledMention(message: SlackMessage, handledEvents: Set<string>): bo
 const SLACK_SYSTEM_USER_IDS: ReadonlySet<string> = new Set(["USLACK", "USLACKBOT"]);
 
 function isIgnoredSlackMessage(
-  identity: { readonly appId: string | undefined; readonly botUserId: string | undefined },
+  identity: {
+    readonly appId: string | undefined;
+    readonly botUserId: string | undefined;
+    readonly codeChannels: boolean;
+  },
   message: SlackMessage,
 ): boolean {
+  if (identity.codeChannels && isSlackCodeChannelOriginContext(message.raw)) {
+    return true;
+  }
   const userId = message.author?.userId;
   if (
     userId !== undefined &&
