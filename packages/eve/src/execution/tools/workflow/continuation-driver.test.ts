@@ -1710,4 +1710,71 @@ describe("workflowToolContinuationDriver", () => {
     expect(afterCancel.outcome.kind).toBe("settled");
     expect(scripted.calls).toHaveLength(4);
   });
+
+  it("terminates idle serve workflow runs on clearSession and preserves handles when workflowRuns port is absent", async () => {
+    const { clearSession } = await import("#execution/core/kernel-host.js");
+    const { liveWorkflowRuns } = await import("#execution/tools/workflow/continuation-state.js");
+    const mock = createMockWorkflowRunsPort();
+    const { base, ctx, drain } = setupRunner({
+      port: mock.port,
+      tools: [makeWorkflowTool("worker", "serve")],
+      turns: [{ toolCall: { id: "start-1", input: {}, name: "worker" } }, "Started."],
+    });
+
+    const afterStart = await drain(base, { message: "Start serve worker." });
+    const [detached] = readWorkflowToolContinuations(afterStart.session.state).detached;
+    expect(detached).toBeDefined();
+
+    const afterReply = await drain(
+      afterStart.session,
+      wakeInput(detached!.state.hookToken, {
+        callIds: ["start-1"],
+        from: {
+          callId: "start-1",
+          input: {},
+          runId: detached!.state.runId,
+          sequence: 0,
+          stepIndex: 0,
+          taskId: detached!.state.taskId,
+          toolName: "worker",
+          turnId: "turn_0",
+        },
+        kind: "reply",
+        output: "ready",
+      }),
+    );
+    expect(liveWorkflowRuns(afterReply.session.state)).toHaveLength(1);
+
+    const makeRunnerForClear = (port: WorkflowRunsPort | undefined) =>
+      createBareStepRunner({
+        agent: { model: { id: "test" } },
+        control: clearSession,
+        ctx,
+        handleEvent: async (pub) => void foldPublication(ctx, pub),
+        hostPorts: { host: { ...(port !== undefined && { workflowRuns: port }) } },
+        resolveModel: async () => createScriptedModel([]).model,
+        tools: new Map(),
+      });
+
+    const clearedWithoutPort = await contextStorage.run(ctx, () => {
+      enterSessionProjection(ctx, afterReply.session.state);
+      return makeRunnerForClear(undefined)(afterReply.session);
+    });
+    expect(liveWorkflowRuns(clearedWithoutPort.session.state)).toHaveLength(1);
+
+    const clearedWithPort = await contextStorage.run(ctx, () => {
+      enterSessionProjection(ctx, afterReply.session.state);
+      return makeRunnerForClear(mock.port)(afterReply.session);
+    });
+    expect(liveWorkflowRuns(clearedWithPort.session.state)).toHaveLength(0);
+    expect(mock.stopped).toContainEqual({
+      stop: expect.objectContaining({ kind: "end" }),
+      targets: [
+        {
+          address: { hookToken: detached!.state.hookToken, runId: detached!.state.runId },
+          ends: true,
+        },
+      ],
+    });
+  });
 });
