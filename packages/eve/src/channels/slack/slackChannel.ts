@@ -76,10 +76,14 @@ function rebuildSlackContext(
   api: SlackTransportOptions | undefined,
   credentials: SlackChannelCredentials | undefined,
   unfurls: SlackChannelConfig["unfurls"],
-  sessionKey: SlackChannelConfig["sessionKey"],
+  options: {
+    readonly multiApp: boolean;
+    readonly sessionKey: SlackChannelConfig["sessionKey"];
+  },
 ): SlackChannelContext {
   const { thread, slack } = buildSlackBinding({
     api,
+    ...(state.appId && { appId: state.appId }),
     ...(unfurls !== undefined && { unfurls }),
     botToken: credentials?.botToken,
     channelId: state.channelId ?? "",
@@ -91,13 +95,21 @@ function rebuildSlackContext(
     onThreadTsChanged(ts) {
       state.threadTs = ts;
       markTypingCleared(state);
-      if (state.channelId && typeof sessionKey !== "function") {
+      if (state.channelId && typeof options.sessionKey !== "function") {
         session.continuation?.alias(
           deriveSlackContinuationToken({
             channelId: state.channelId,
             codeChannel: state.codeChannel === true,
             isDirectMessage: state.spaceType === "direct" || state.channelId.startsWith("D"),
-            sessionKey,
+            ...(options.multiApp &&
+              state.appId &&
+              state.installationTeamId && {
+                multiApp: {
+                  appId: state.appId,
+                  installationTeamId: state.installationTeamId,
+                },
+              }),
+            sessionKey: options.sessionKey,
             threadTs: ts,
             userId: state.triggeringUserId,
           }),
@@ -203,6 +215,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       channelId: null as string | null,
       threadTs: null as string | null,
       teamId: null as string | null,
+      appId: null as string | null,
       installationTeamId: null as string | null,
       triggeringUserId: null,
       triggeringMessageTs: null,
@@ -231,14 +244,10 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     space: ({ state }) => slackConversationSpace(state),
 
     context(state, session) {
-      return rebuildSlackContext(
-        state,
-        session,
-        api,
-        config.credentials,
-        config.unfurls,
-        config.sessionKey,
-      );
+      return rebuildSlackContext(state, session, api, config.credentials, config.unfurls, {
+        multiApp: config.multiApp === true,
+        sessionKey: config.sessionKey,
+      });
     },
 
     deliver(
@@ -302,6 +311,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
         api,
         codeChannels: config.codeChannels === true,
         credentials: config.credentials,
+        multiApp: config.multiApp === true,
       });
     },
 

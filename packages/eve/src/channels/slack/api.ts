@@ -32,8 +32,11 @@ import type { SlackSessionTarget } from "#channels/slack/types.js";
 const log = createLogger("slack.api");
 const MISSING_THREAD = Object.freeze({ ok: false, error: "message_not_found" });
 
-/** Slack app installation workspace available when eve resolves a bot token. */
+/** Slack app installation identity available when eve resolves a bot token. */
 export interface SlackBotTokenContext {
+  /** Receiving Slack app id (`api_app_id`), when known. */
+  readonly appId?: string;
+  /** Slack workspace id where the app is installed, when known. */
   readonly teamId?: string;
 }
 
@@ -72,11 +75,12 @@ export function deriveSlackContinuationToken(input: {
   readonly channelId: string;
   readonly codeChannel?: boolean;
   readonly isDirectMessage?: boolean;
+  readonly multiApp?: { readonly appId: string; readonly installationTeamId: string };
   readonly sessionKey?: "thread" | "speaker" | ((...args: never[]) => unknown);
   readonly threadTs: string;
   readonly userId?: string | null;
 }): string {
-  const base =
+  let token =
     input.codeChannel === true
       ? slackCodeChannelContinuationToken(input.channelId)
       : slackContinuationToken({ channelId: input.channelId, threadTs: input.threadTs });
@@ -87,9 +91,24 @@ export function deriveSlackContinuationToken(input: {
     input.userId !== null &&
     input.userId.length > 0
   ) {
-    return `${base}:speaker:${encodeURIComponent(input.userId)}`;
+    token = `${token}:speaker:${encodeURIComponent(input.userId)}`;
   }
-  return base;
+  if (input.multiApp !== undefined) {
+    return slackMultiAppContinuationToken({
+      appId: input.multiApp.appId,
+      baseToken: token,
+      installationTeamId: input.multiApp.installationTeamId,
+    });
+  }
+  return token;
+}
+
+export function slackMultiAppContinuationToken(input: {
+  readonly appId: string;
+  readonly baseToken: string;
+  readonly installationTeamId: string;
+}): string {
+  return `app:${encodeURIComponent(input.appId)}:${encodeURIComponent(input.installationTeamId)}:${input.baseToken}`;
 }
 
 export function slackSessionTargetOf(
@@ -418,6 +437,8 @@ export interface SlackHandle {
  * workspace identity and the raw Web API escape hatch.
  */
 export interface SlackWorkspaceHandle {
+  /** Receiving Slack app id (`api_app_id`), when known. */
+  readonly appId?: string;
   /** Slack workspace id where the app is installed, when known. */
   readonly installationTeamId?: string;
   /** Slack team id carried by the Events API envelope, when present. */
@@ -432,14 +453,19 @@ export interface SlackWorkspaceHandle {
 
 export function buildSlackWorkspaceHandle(input: {
   readonly api?: SlackTransportOptions;
+  readonly appId?: string;
   readonly botToken: SlackBotToken | undefined;
   readonly installationTeamId?: string;
   readonly teamId: string | undefined;
 }): SlackWorkspaceHandle {
   return {
+    ...(input.appId !== undefined && { appId: input.appId }),
     installationTeamId: input.installationTeamId,
     teamId: input.teamId,
-    request: createSlackRequester(input.api, input.botToken, { teamId: input.installationTeamId }),
+    request: createSlackRequester(input.api, input.botToken, {
+      ...(input.appId !== undefined && { appId: input.appId }),
+      teamId: input.installationTeamId,
+    }),
   };
 }
 
@@ -572,7 +598,10 @@ export function buildSlackBinding(input: {
   readonly threadCache?: SlackThreadCache;
   readonly unfurls?: SlackUnfurlOptions;
 }): SlackBinding {
-  const context = { teamId: input.installationTeamId };
+  const context: SlackBotTokenContext = {
+    ...(input.appId !== undefined && { appId: input.appId }),
+    teamId: input.installationTeamId,
+  };
   const token = () => resolveSlackBotToken(input.botToken, context);
   const apiOptions = slackApiOptions(input.api, token);
   const send = createSlackRequester(input.api, input.botToken, context);
