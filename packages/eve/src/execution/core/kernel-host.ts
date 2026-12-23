@@ -340,7 +340,7 @@ async function driveKernel(
   const hasWaking = hasWakingTurnInput(received) || hasQueuedTurnInput(store.view());
   const preSteerActions = await resolveSteerActions(hasWaking, received);
   const beforeTurn = snapshot(hasWaking, preSteerActions);
-  if (parksBeforeTurn(beforeTurn, decided.approved.length)) {
+  if (!decided.settledApprovals && parksBeforeTurn(beforeTurn, decided.approved.length)) {
     await store.apply(queueInput(store.view(), compactInput(received)));
     return parkSession(runtime, store, earliestWakeAt(beforeTurn.continuations), preSteerActions);
   }

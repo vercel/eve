@@ -113,11 +113,16 @@ export async function callSlackApi(input: {
   readonly context?: SlackBotTokenContext;
   readonly operation: string;
   readonly body: unknown;
+  readonly signal?: AbortSignal;
 }): Promise<SlackApiResponse> {
   return callSlackApiTrackingResponse(
     input.operation,
     normalizeSlackApiBody(input.body),
-    slackApiOptions(input.api, () => resolveSlackBotToken(input.botToken, input.context)),
+    slackApiOptions(
+      input.api,
+      () => resolveSlackBotToken(input.botToken, input.context),
+      input.signal !== undefined ? { signal: input.signal } : undefined,
+    ),
   );
 }
 

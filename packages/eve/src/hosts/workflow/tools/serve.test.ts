@@ -542,3 +542,67 @@ it.each(["workflow//eve//agentToolServeWorkflow", "workflow//eve//agentModelsSer
     }
   },
 );
+
+it("taints steeredBy on waiting serve calls when another user answers ctx.ask()", async () => {
+  const alice = {
+    attributes: {},
+    authenticator: "slack",
+    issuer: "T1",
+    principalId: "U_ALICE",
+    principalType: "user",
+  };
+  const bob = {
+    attributes: {},
+    authenticator: "slack",
+    issuer: "T1",
+    principalId: "U_BOB",
+    principalType: "user",
+  };
+  let observedSteeredBy: readonly string[] | undefined;
+  let observedCurrent: string | null | undefined;
+  mocks.serve.mockImplementation(
+    async (receive: WorkflowServeReceive<JsonValue>, ctx: WorkflowServeContext<JsonValue>) => {
+      await receive();
+      await ctx.ask({ display: "text", prompt: "Which branch?" });
+      observedCurrent = ctx.session.auth.current?.principalId ?? null;
+      observedSteeredBy = (ctx.session.auth.steeredBy ?? []).map((person) => person.principalId);
+      ctx.reply({ ok: true });
+      return { done: true };
+    },
+  );
+  const started = startServeBody({
+    ...input,
+    agentContext: {
+      ...input.agentContext,
+      capabilities: { ...input.agentContext.capabilities, requestInput: true },
+    },
+    session: {
+      ...input.session,
+      auth: { current: alice, initiator: alice },
+    },
+  });
+
+  await vi.waitFor(() =>
+    expect(
+      mocks.deliver.mock.calls.some(
+        ([, message]) => message.kind === "request" && message.request.kind === "ask",
+      ),
+    ).toBe(true),
+  );
+  const askMessage = mocks.deliver.mock.calls.find(
+    ([, message]) => message.kind === "request" && message.request.kind === "ask",
+  )?.[1];
+  expect(askMessage?.kind).toBe("request");
+  const requestId = askMessage?.kind === "request" ? askMessage.replyTo : "";
+  started.taintSteeredBy(bob);
+  started.asks.settle({
+    kind: "answer",
+    requestId,
+    responderAuth: bob,
+    response: { status: "answered", text: "main" },
+  });
+
+  await expect(started.outcome).resolves.toEqual({ output: { done: true }, status: "completed" });
+  expect(observedCurrent).toBe("U_ALICE");
+  expect(observedSteeredBy).toEqual(["U_BOB"]);
+});

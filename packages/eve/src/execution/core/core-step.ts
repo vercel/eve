@@ -474,12 +474,20 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         effectiveInput?.initiator !== undefined ? effectiveInput.initiator : pre.setInitiator;
       if (!hadInit && initAuth !== undefined) ctx.set(InitiatorAuthKey, initAuth);
       const preAuth = pre.turnAuth === undefined ? prevAuth : pre.turnAuth;
+      const openQuestionIds = new Set(
+        open.filter((r) => r.request.kind === "question").map((r) => r.interactionId),
+      );
+      const hasQuestionAnswers =
+        hasMatchingAnswers &&
+        !hasMsg &&
+        (effectiveInput?.answers ?? []).some((a) => openQuestionIds.has(a.interactionId));
       const post = resolvePostDeliverPrincipal({
         ...base,
         currentAuth: preAuth,
         deferCallerSteeredClear: pre.deferCallerSteeredClear,
         hadInitiator: hadInit,
         hasAnswers: hasMatchingAnswers && !hasMsg,
+        hasQuestionAnswers,
         ignoredActiveDelivery: false,
         resolvedHasMessage: hasMsg,
       });

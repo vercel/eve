@@ -256,6 +256,7 @@ async function startSuccessor(
       sessionState: checkpoint.sessionState,
       sessionTimeoutControl: createSessionTimeoutControl({
         deadline: input.reason === "prewarm" ? input.sessionTimeoutDeadline : undefined,
+        ...(checkpoint.retention !== undefined && { retention: checkpoint.retention }),
         sessionId,
         timeoutMs: checkpoint.sessionTimeoutMs,
       }),
