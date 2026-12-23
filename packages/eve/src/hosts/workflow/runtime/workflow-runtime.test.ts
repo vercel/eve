@@ -690,6 +690,33 @@ describe("createWorkflowRuntime#createSession", () => {
     });
   });
 
+  it("scopes continuation hooks and stamps $eve.session_agent when continuationScope is set", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
+    const compiledArtifactsSource = {
+      continuationScope: "alpha",
+      kind: "bundled",
+    } satisfies RuntimeCompiledArtifactsSource;
+    mockBundleAndRun(compiledArtifactsSource);
+    startMock.mockResolvedValue({ runId: OWNER_RUN_ID });
+
+    await buildRuntime(compiledArtifactsSource).createSession({
+      adapter,
+      auth: null,
+      continuationToken: "slack:C1:1700.001",
+      input: { message: "hello" },
+    });
+
+    expect(startMock.mock.calls[0]?.[2]).toMatchObject({
+      attributes: {
+        "$eve.session_address": "slack:C1:1700.001",
+        "$eve.session_agent": "alpha",
+      },
+      hook: {
+        token: sessionInboxHookToken("slack@alpha:C1:1700.001"),
+      },
+    });
+  });
+
   it("leaves a session unstamped when its source names no agent", async () => {
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
     const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
