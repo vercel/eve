@@ -116,11 +116,14 @@ export function createAgent(
           undefined,
           {
             appRoot: resolved.appRoot,
+            inProcessWorkflowRuns: true,
             resolveModel: resolved.resolveModel,
           },
         );
       }
-      return toServerCoreAgentInput(resolved, name, lifecycle);
+      return toServerCoreAgentInput(resolved, name, lifecycle, undefined, {
+        inProcessWorkflowRuns: true,
+      });
     },
   });
   const innerBackend = getRuntimeBackend(base);

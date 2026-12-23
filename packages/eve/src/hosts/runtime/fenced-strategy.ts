@@ -3,6 +3,7 @@ import { createCoreActorRuntime, type CoreActorRuntime } from "#embed/core-actor
 import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
 import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
 import { storedProjection } from "#harness/session-machine/view.js";
+import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import {
   createActorLineStore,
   storedLineCount,
@@ -127,7 +128,9 @@ async function buildActorRuntime(
   return createCoreActorRuntime(coreInput, {
     capabilities: init.capabilities,
     ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
-    ...(init.continuations !== undefined && { continuations: init.continuations }),
+    ...(init.continuations !== undefined && {
+      continuations: [createResumableToolDriver({ now: init.now }), ...init.continuations],
+    }),
     createAgent: createCoreAgent,
     handoverReserveMs: options.handoverReserveMs,
     hostPorts: init.hostPorts,

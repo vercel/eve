@@ -38,7 +38,7 @@ import { toolStubPlayback } from "#execution/tool-stub-host.js";
 import { observeToolOutput } from "#tool-stubs/execute.js";
 import { createInProcessToolStubs } from "#tool-stubs/in-process-host.js";
 import { eventsOf } from "#harness/publication.js";
-import { currentProjection } from "#harness/session-machine/current.js";
+import { currentProjection, liveProjection } from "#harness/session-machine/current.js";
 import type { AuthorizationCallbackInput, SignInCompletions } from "#harness/types.js";
 import type { WrittenEvent } from "#protocol/session-event.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
@@ -350,10 +350,11 @@ export function createRuntimeStepLifecycle(
     }
 
     const deploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();
+    const liveProj = liveProjection(ctx);
     await restoreStack(ctx, {
       conversation: hydratedSession.history,
       harness,
-      restoreLive: activeTurnIdOf(currentProjection(ctx)) !== undefined,
+      restoreLive: liveProj !== undefined && activeTurnIdOf(liveProj) !== undefined,
       revision: deploymentId ? `deployment:${deploymentId}` : undefined,
     });
 
