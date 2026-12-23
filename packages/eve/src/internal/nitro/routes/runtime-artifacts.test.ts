@@ -55,31 +55,31 @@ describe("resolveNitroCompiledArtifactsSource", () => {
     });
   });
 
-  it("preserves continuationScope on bundled and disk artifact sources", async () => {
+  it("preserves agentId on bundled and disk artifact sources", async () => {
     await withScopedRuntimeSession(async () => {
       await installEmptyBundledArtifacts();
 
       expect(
         resolveNitroCompiledArtifactsSource({
-          continuationScope: "alpha",
+          agentId: "alpha",
           kind: "production",
           sandboxScope: "test-sandbox-scope",
         }),
       ).toEqual({
-        continuationScope: "alpha",
+        agentId: "alpha",
         kind: "bundled",
         sandboxScope: "test-sandbox-scope",
       });
 
       expect(
         resolveNitroCompiledArtifactsSource({
+          agentId: "beta",
           appRoot: "/tmp/dev-app",
-          continuationScope: "beta",
           kind: "development",
         }),
       ).toMatchObject({
+        agentId: "beta",
         appRoot: "/tmp/dev-app",
-        continuationScope: "beta",
         kind: "disk",
         sandboxAppRoot: "/tmp/dev-app",
       });

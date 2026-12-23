@@ -6,9 +6,8 @@ import type { ContextAccessor } from "#context/key.js";
 import { ContinuationHookTokensKey, ContinuationTokenKey } from "#context/keys.js";
 import {
   bindRequestToAgent,
-  deriveAgentContinuationScope,
+  deriveHostedAgentId,
   requestMayReachSessionAgent,
-  resolveContinuationScope,
   scopeRuntimeContinuations,
   scopeContinuationToken,
   servedAgentId,
@@ -34,36 +33,23 @@ describe("unscopeContinuationToken", () => {
   });
 });
 
-describe("deriveAgentContinuationScope", () => {
+describe("deriveHostedAgentId", () => {
   it("prefers the normalized route prefix segment and strips leading /eve/", () => {
+    expect(deriveHostedAgentId({ agentName: "alpha", publicRoutePrefix: "/eve/alpha" })).toBe(
+      "alpha",
+    );
     expect(
-      deriveAgentContinuationScope({ agentName: "alpha", publicRoutePrefix: "/eve/alpha" }),
-    ).toBe("alpha");
-    expect(
-      deriveAgentContinuationScope({ agentName: "shared-agent", publicRoutePrefix: "/eve/sales" }),
+      deriveHostedAgentId({ agentName: "shared-agent", publicRoutePrefix: "/eve/sales" }),
     ).toBe("sales");
-    expect(
-      deriveAgentContinuationScope({ agentName: "shared-agent", publicRoutePrefix: "/support/" }),
-    ).toBe("support");
+    expect(deriveHostedAgentId({ agentName: "shared-agent", publicRoutePrefix: "/support/" })).toBe(
+      "support",
+    );
   });
 
   it("falls back to agentName when no distinct route prefix is configured", () => {
-    expect(deriveAgentContinuationScope({ agentName: "beta" })).toBe("beta");
-    expect(deriveAgentContinuationScope({ agentName: "beta", publicRoutePrefix: "/eve" })).toBe(
-      "beta",
-    );
-    expect(deriveAgentContinuationScope({ agentName: "  " })).toBeUndefined();
-  });
-});
-
-describe("resolveContinuationScope", () => {
-  it("prefers agentId over continuationScope and returns undefined when neither is set", () => {
-    expect(resolveContinuationScope({ agentId: "served", continuationScope: "alpha" })).toBe(
-      "served",
-    );
-    expect(resolveContinuationScope({ continuationScope: "alpha" })).toBe("alpha");
-    expect(resolveContinuationScope({})).toBeUndefined();
-    expect(resolveContinuationScope(undefined)).toBeUndefined();
+    expect(deriveHostedAgentId({ agentName: "beta" })).toBe("beta");
+    expect(deriveHostedAgentId({ agentName: "beta", publicRoutePrefix: "/eve" })).toBe("beta");
+    expect(deriveHostedAgentId({ agentName: "  " })).toBeUndefined();
   });
 });
 

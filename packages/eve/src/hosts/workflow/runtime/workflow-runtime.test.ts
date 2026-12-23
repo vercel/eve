@@ -506,7 +506,7 @@ describe("createWorkflowRuntime#resolveContinuation", () => {
     expect(getHookByTokenMock).toHaveBeenCalledWith(sessionInboxHookToken("slack:C1"));
   });
 
-  it("isolates continuation lookups across multi-agent runtimes sharing one world via continuationScope", async () => {
+  it("isolates continuation lookups across multi-agent runtimes sharing one world via agentId", async () => {
     const { HookNotFoundError } = await import("@workflow/errors");
     getHookByTokenMock.mockImplementation(async (token: string) => {
       if (token === sessionInboxHookToken("slack@alpha:C1:1700.001")) {
@@ -517,13 +517,13 @@ describe("createWorkflowRuntime#resolveContinuation", () => {
 
     const alpha = createWorkflowRuntime({
       compiledArtifactsSource: {
-        continuationScope: "alpha",
+        agentId: "alpha",
         kind: "bundled",
       },
     });
     const beta = createWorkflowRuntime({
       compiledArtifactsSource: {
-        continuationScope: "beta",
+        agentId: "beta",
         kind: "bundled",
       },
     });
@@ -690,10 +690,10 @@ describe("createWorkflowRuntime#createSession", () => {
     });
   });
 
-  it("scopes continuation hooks and stamps $eve.session_agent when continuationScope is set", async () => {
+  it("scopes continuation hooks and stamps $eve.session_agent when bundled agentId is set", async () => {
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
     const compiledArtifactsSource = {
-      continuationScope: "alpha",
+      agentId: "alpha",
       kind: "bundled",
     } satisfies RuntimeCompiledArtifactsSource;
     mockBundleAndRun(compiledArtifactsSource);
