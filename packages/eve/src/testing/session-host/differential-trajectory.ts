@@ -7,13 +7,12 @@ import { z } from "zod";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
-import { createAgent } from "#embed/create-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { sqlite } from "#embed/core-sqlite.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
-import { createSession } from "#hosts/local/dev-session.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { storage as storageStrategy } from "#hosts/runtime/fenced-strategy.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
@@ -31,7 +30,6 @@ import {
   toolCallStreamResult,
   type ScriptedUsage,
 } from "#testing/scripted-model.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -394,9 +392,8 @@ export async function runOnFencedHost(
   }
 }
 
-export async function runOnLocalHost(
+export async function runOnEmbeddedHost(
   commands: readonly TrajectoryCommand[],
-  options: { readonly stepHost?: "immediate" | "workflow" } = {},
 ): Promise<TrajectorySummary> {
   const toolRuns = { deploy: 0, ping: 0 };
   const model = markMockModel(
@@ -414,53 +411,51 @@ export async function runOnLocalHost(
               action.usage,
             );
       },
-      modelId: options.stepHost === "workflow" ? "diff-local-wf" : "diff-local",
+      modelId: "diff-embedded",
       provider: "eve-test",
     }),
   );
 
-  const agent = await createAgent({
-    instructions: "Follow commands.",
-    limits: { sessionUsage: DIFF_SESSION_USAGE_LIMIT },
-    model,
-    modelContextWindowTokens: 128_000,
-    name: options.stepHost === "workflow" ? "diff-local-wf" : "diff-local",
-    sandbox: JustBashSandbox.environment(),
-    tools: {
-      deploy: defineTool({
-        approval: always(),
-        description: "Deploy release.",
-        execute: async ({ id }: { readonly id: string }) => {
-          toolRuns.deploy += 1;
-          return { deployed: id, ok: true };
-        },
-        inputSchema: {
-          properties: { id: { type: "string" } },
-          required: ["id"],
-          type: "object",
-        },
-      }),
-      ping: defineTool({
-        description: "Ping target.",
-        execute: async ({ id }: { readonly id: string }) => {
-          toolRuns.ping += 1;
-          return { ok: true, pinged: id };
-        },
-        inputSchema: {
-          properties: { id: { type: "string" } },
-          required: ["id"],
-          type: "object",
-        },
-      }),
-    },
-  });
-
   const storage = memory();
-  const runtime = createLocalRuntime(
-    { agent },
-    options.stepHost === "workflow" ? { stepHost: workflowStepHost(), storage } : { storage },
+  const agent = createAgent(
+    {
+      instructions: "Follow commands.",
+      limits: { sessionUsage: DIFF_SESSION_USAGE_LIMIT },
+      model,
+      modelContextWindowTokens: 128_000,
+      name: "diff-embedded",
+      sandbox: JustBashSandbox.environment(),
+      tools: {
+        deploy: defineTool({
+          approval: always(),
+          description: "Deploy release.",
+          execute: async ({ id }: { readonly id: string }) => {
+            toolRuns.deploy += 1;
+            return { deployed: id, ok: true };
+          },
+          inputSchema: {
+            properties: { id: { type: "string" } },
+            required: ["id"],
+            type: "object",
+          },
+        }),
+        ping: defineTool({
+          description: "Ping target.",
+          execute: async ({ id }: { readonly id: string }) => {
+            toolRuns.ping += 1;
+            return { ok: true, pinged: id };
+          },
+          inputSchema: {
+            properties: { id: { type: "string" } },
+            required: ["id"],
+            type: "object",
+          },
+        }),
+      },
+    },
+    { storage: storageStrategy(storage) },
   );
-  const session = await createSession(agent, { runtime });
+  const session = agent.session("diff-embedded");
   let endedExplicitly = false;
   try {
     let serial = 0;
@@ -472,7 +467,7 @@ export async function runOnLocalHost(
         serial += 1;
         await (await session.send(`cmd:follow-up:${serial}`)).result();
       } else if (command.kind === "answer") {
-        const open = await session.pending();
+        const open = openInteractions((await session.snapshot()).view);
         if (open.length > 0) {
           await (
             await session.respond([
@@ -496,13 +491,13 @@ export async function runOnLocalHost(
     for await (const event of session.stream({ follow: false })) {
       events.push(event);
     }
-    const streamViolations = await checkStoredLines(storage, session.id);
+    const streamViolations = await checkStoredLines(storage, "diff-embedded");
     return summarizeEvents(events, toolRuns, streamViolations);
   } finally {
     if (!endedExplicitly) {
       await (await session.end()).result().catch(() => {});
     }
-    await runtime.dispose();
+    await agent.close();
   }
 }
 
