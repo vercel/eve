@@ -21,6 +21,7 @@ import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 import {
   buildAgentStack,
   compactionModelLayer,
+  dynamicCompactionModelLayer,
   loadDynamicModelLayer,
   parentModelLayerFor,
   resolveEveDynamicModel,
@@ -192,7 +193,8 @@ export async function agentPlanOf(bundle: CompiledBundle): Promise<AgentPlan> {
   const agent = bundle.resolvedAgent;
   const model = await loadDynamicModelLayer(bundle);
   const staticModel = staticModelLayer(bundle);
-  const compactionModel = compactionModelLayer(bundle.turnAgent.compactionModel);
+  const compactionModel =
+    compactionModelLayer(bundle.turnAgent.compactionModel) ?? dynamicCompactionModelLayer(bundle);
   const sandboxProvider = owningSandboxProviderFromBundle(bundle);
   const agentApproval =
     bundle.graph?.nodesByNodeId !== undefined

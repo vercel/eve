@@ -1,5 +1,5 @@
 import type { ControlDelivery } from "#harness/types.js";
-import type { DeliverHookPayload, TurnCaller } from "#channel/types.js";
+import type { DeliverHookPayload, SessionAuthContext, TurnCaller } from "#channel/types.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { WithSessionStateDelta } from "#execution/session/state-delta.js";
 import type { TurnPause } from "#execution/session/pending-turn-state.js";
@@ -25,6 +25,7 @@ export interface TurnStepPayload {
   readonly continuationWakes?: readonly ContinuationWakePayload[];
   readonly control?: "clear" | "compact";
   readonly controlDelivery?: ControlDelivery;
+  readonly controlAuth?: SessionAuthContext | null;
   readonly delivery?: DeliverHookPayload;
   readonly runtimeResults?: RuntimeActionResultStepInput;
 }

@@ -15,8 +15,20 @@ import { defineModel } from "#models/definition.js";
 import { agent } from "#public/tools/agent.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
-import { compactionModelLayer, parentModelLayerFor } from "#compiler/stack/compiled-stack.js";
-import { chooseModel, currentModel, stackOf } from "./harness/stack.js";
+import {
+  compactionModelLayer,
+  dynamicCompactionModelLayer,
+  parentModelLayerFor,
+} from "#compiler/stack/compiled-stack.js";
+import { defineDynamic } from "#dynamic/definition.js";
+import {
+  chooseModel,
+  currentModel,
+  DefinitionFailedError,
+  isDynamicModelSelectionError,
+  stackOf,
+} from "./harness/stack.js";
+import { isTurnCancellation, TurnCancelledError } from "#harness/turn-cancellation.js";
 import { defineHarness } from "#shared/harness-definition.js";
 
 it("records the chosen model through a writable context without requiring class identity", async () => {
@@ -514,6 +526,280 @@ describe("chooseModel with purpose: compaction", () => {
       id: "custom-live-turn",
       providerOptions: { custom: { compacted: true } },
     });
+  });
+
+  it("composes user defineHarness({ model }) over dynamicCompactionModelLayer without overwriting ChosenModelKey", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "s-dynamic-compaction-model");
+    enterSessionProjection(ctx, undefined);
+    let selectResult: { readonly model: string; readonly modelContextWindowTokens: number } | null =
+      { model: "anthropic/claude-haiku-4.5", modelContextWindowTokens: 200_000 };
+    const dynamicSeen: string[] = [];
+    const harnessSeen: { readonly below: unknown; readonly purpose: string }[] = [];
+
+    const dynamicLayer = dynamicCompactionModelLayer({
+      modelMetadata: async () => createModelMetadata(null),
+      resolvedAgent: {
+        config: {
+          compaction: {
+            dynamicModel: defineDynamic((dynCtx) => {
+              dynamicSeen.push(dynCtx.model.id);
+              return selectResult;
+            }),
+          },
+          source: { logicalPath: "agent.ts" },
+        },
+      },
+    } as never)!;
+
+    const userHarness = stackOf([
+      {
+        harness: defineHarness({
+          model: async (modelCtx, below) => {
+            const lower = await below();
+            harnessSeen.push({ below: lower, purpose: modelCtx.purpose });
+            if (
+              modelCtx.purpose === "compaction" &&
+              typeof lower === "object" &&
+              lower !== null &&
+              "model" in lower &&
+              lower.model === "anthropic/claude-haiku-4.5"
+            ) {
+              return "openai/gpt-5-mini";
+            }
+            return lower;
+          },
+        }),
+        label: "user",
+      },
+    ]);
+
+    const stack = {
+      activeStages: userHarness.activeStages,
+      layers: [
+        parentModelLayerFor(),
+        ...userHarness.layers,
+        dynamicLayer,
+        {
+          id: "eve.model",
+          label: "agent.ts#model",
+          resolveModel: (
+            run: { readonly where: { readonly model?: { readonly purpose: string } } },
+            below: () => Promise<unknown>,
+          ) =>
+            run.where.model?.purpose === "compaction"
+              ? (below() as never)
+              : { reference: { id: "anthropic/claude-sonnet-4.6" } },
+        },
+      ],
+      naked: false,
+    };
+
+    const turnChoice = await chooseModel(stack, ctx, {
+      container: ctx,
+      mode: "evaluate",
+      where: { history: [] },
+    });
+    expect(turnChoice?.reference.id).toBe("anthropic/claude-sonnet-4.6");
+    expect(dynamicSeen).toEqual([]);
+
+    const readCtx = new ContextContainer();
+    readCtx.set(SessionIdKey, "s-dynamic-compaction-model-read");
+    enterSessionProjection(readCtx, undefined);
+    const readCompaction = await chooseModel(
+      { activeStages: 0, layers: [parentModelLayerFor(), dynamicLayer], naked: false },
+      readCtx,
+      {
+        container: readCtx,
+        mode: "read",
+        where: {
+          history: [],
+          model: { purpose: "compaction", turnModel: turnChoice!.reference },
+        },
+      },
+    );
+    expect(readCompaction).toBeUndefined();
+    expect(dynamicSeen).toEqual([]);
+
+    const readDelegated = await chooseModel(stack, readCtx, {
+      container: readCtx,
+      mode: "read",
+      where: {
+        history: [],
+        model: { purpose: "compaction", turnModel: turnChoice!.reference },
+      },
+    });
+    expect(readDelegated).toBeUndefined();
+    expect(dynamicSeen).toEqual([]);
+
+    const overridden = await chooseModel(stack, ctx, {
+      container: ctx,
+      mode: "evaluate",
+      where: {
+        history: [],
+        model: { purpose: "compaction", turnModel: turnChoice!.reference },
+      },
+    });
+    expect(overridden?.reference.id).toBe("openai/gpt-5-mini");
+    expect(currentModel(ctx)?.id).toBe("anthropic/claude-sonnet-4.6");
+
+    selectResult = null;
+    const fellBack = await chooseModel(stack, ctx, {
+      container: ctx,
+      mode: "evaluate",
+      where: {
+        history: [],
+        model: { purpose: "compaction", turnModel: { id: "openai/gpt-5.4" } },
+      },
+    });
+    expect(fellBack?.reference).toMatchObject({
+      id: "openai/gpt-5.4",
+      sourceField: "compaction.model",
+    });
+    expect(currentModel(ctx)?.id).toBe("anthropic/claude-sonnet-4.6");
+    expect(dynamicSeen).toEqual(["anthropic/claude-sonnet-4.6", "openai/gpt-5.4"]);
+    expect(harnessSeen).toEqual([
+      { below: "anthropic/claude-sonnet-4.6", purpose: "turn" },
+      { below: "anthropic/claude-sonnet-4.6", purpose: "compaction" },
+      {
+        below: { model: "anthropic/claude-haiku-4.5", modelContextWindowTokens: 200_000 },
+        purpose: "compaction",
+      },
+      { below: "openai/gpt-5.4", purpose: "compaction" },
+    ]);
+  });
+
+  it("preserves error causes and passes through aborts from dynamicCompactionModelLayer", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const makeLayer = (definition: ReturnType<typeof defineDynamic>) =>
+      dynamicCompactionModelLayer({
+        modelMetadata: async () => createModelMetadata(null),
+        resolvedAgent: {
+          config: {
+            compaction: { dynamicModel: definition },
+            source: { logicalPath: "agent.ts" },
+          },
+        },
+      } as never)!;
+    const makeCtx = (sessionId: string) => {
+      const ctx = new ContextContainer();
+      ctx.set(SessionIdKey, sessionId);
+      enterSessionProjection(ctx, undefined);
+      return ctx;
+    };
+
+    const authorError = new Error("Tenant policy unavailable.");
+    const authorCtx = makeCtx("s-dyn-compact-author-err");
+    const caughtAuthor = await chooseModel(
+      {
+        activeStages: 0,
+        layers: [
+          makeLayer(
+            defineDynamic(() => {
+              throw authorError;
+            }),
+          ),
+        ],
+        naked: false,
+      },
+      authorCtx,
+      {
+        container: authorCtx,
+        mode: "evaluate",
+        where: {
+          history: [],
+          model: { purpose: "compaction", turnModel: { id: "openai/gpt-5.4" } },
+        },
+      },
+    ).catch((error: unknown) => error);
+    expect(caughtAuthor).toBeInstanceOf(DefinitionFailedError);
+    expect((caughtAuthor as Error).message).toContain("Tenant policy unavailable.");
+    expect((caughtAuthor as Error).cause).toBe(authorError);
+
+    const badSelectionCtx = makeCtx("s-dyn-compact-bad-sel");
+    const caughtSelection = await chooseModel(
+      {
+        activeStages: 0,
+        layers: [makeLayer(defineDynamic(() => ({ model: "" }) as never))],
+        naked: false,
+      },
+      badSelectionCtx,
+      {
+        container: badSelectionCtx,
+        mode: "evaluate",
+        where: {
+          history: [],
+          model: { purpose: "compaction", turnModel: { id: "openai/gpt-5.4" } },
+        },
+      },
+    ).catch((error: unknown) => error);
+    expect(caughtSelection).toBeInstanceOf(DefinitionFailedError);
+    expect(isDynamicModelSelectionError((caughtSelection as Error).cause)).toBe(true);
+    expect(((caughtSelection as Error).cause as Error).cause).toBeInstanceOf(Error);
+    expect((caughtSelection as Error).message).not.toBe(
+      'Could not select a compaction model. Check the authored "compaction.model" function.',
+    );
+
+    const controller = new AbortController();
+    const abortReason = new DOMException("Compaction selector aborted.", "AbortError");
+    const abortCtx = makeCtx("s-dyn-compact-abort");
+    const caughtAbort = await chooseModel(
+      {
+        activeStages: 0,
+        layers: [
+          makeLayer(
+            defineDynamic(async (dynCtx) => {
+              await dynCtx.memo("lookup", ({ abortSignal }) => {
+                controller.abort(abortReason);
+                throw abortSignal.reason;
+              });
+              return null;
+            }),
+          ),
+        ],
+        naked: false,
+      },
+      abortCtx,
+      {
+        container: abortCtx,
+        mode: "evaluate",
+        where: {
+          history: [],
+          model: { purpose: "compaction", turnModel: { id: "openai/gpt-5.4" } },
+          signal: controller.signal,
+        },
+      },
+    ).catch((error: unknown) => error);
+    expect(caughtAbort).toBe(abortReason);
+    expect(caughtAbort).not.toBeInstanceOf(DefinitionFailedError);
+
+    const cancelError = new TurnCancelledError("Cancelled compaction.");
+    const cancelCtx = makeCtx("s-dyn-compact-cancel");
+    const caughtCancel = await chooseModel(
+      {
+        activeStages: 0,
+        layers: [
+          makeLayer(
+            defineDynamic(() => {
+              throw cancelError;
+            }),
+          ),
+        ],
+        naked: false,
+      },
+      cancelCtx,
+      {
+        container: cancelCtx,
+        mode: "evaluate",
+        where: {
+          history: [],
+          model: { purpose: "compaction", turnModel: { id: "openai/gpt-5.4" } },
+        },
+      },
+    ).catch((error: unknown) => error);
+    expect(caughtCancel).toBe(cancelError);
+    expect(isTurnCancellation(caughtCancel)).toBe(true);
+    expect(caughtCancel).not.toBeInstanceOf(DefinitionFailedError);
   });
 
   it("refreshes model-dependent defineDynamic instructions and tools on below({ model }) fallback without clobbering primary cached slots", async () => {

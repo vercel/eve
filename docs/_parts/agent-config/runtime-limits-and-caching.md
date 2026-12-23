@@ -75,8 +75,40 @@ export default defineAgent({
 ```
 
 - `compaction.threshold`: fraction of the primary model's context window that triggers compaction (defaults to `0.9`).
-- `compaction.model`: optional static AI Gateway model ID or `EveLanguageModel` used only for generating compaction summaries. Omit it to summarize with the active turn model. Summary calls can't hold a turn for a sign-in, so `compaction.model` does not accept `defineModel` values. On OpenAI Responses models, setting `compaction.model` also switches from OpenAI native compaction to text summaries.
-- `compaction.modelContextWindowTokens`: optional override for the compaction summary model's context window, in tokens. When set, eve uses it verbatim and skips the AI Gateway catalog lookup (same escape hatch as the top-level `modelContextWindowTokens`).
+- `compaction.model`: optional static AI Gateway model ID, `EveLanguageModel`, or `defineDynamic(fn)` from `eve` used only for generating compaction summaries. Omit it to summarize with the active turn model. Summary calls can't hold a turn for a sign-in, so `compaction.model` does not accept `defineModel` values. On OpenAI Responses models, setting `compaction.model` also switches from OpenAI native compaction to text summaries.
+- `compaction.modelContextWindowTokens`: optional override for a static compaction summary model's context window, in tokens. When set, eve uses it verbatim and skips the AI Gateway catalog lookup (same escape hatch as the top-level `modelContextWindowTokens`). A dynamic `compaction.model` can't have a sibling `compaction.modelContextWindowTokens`; return it in a selection object instead.
+
+To choose the summary model per session, such as to keep each tenant's summaries with the provider its turns use, pass `defineDynamic(fn)` from `eve`. eve runs the function only when it compacts. It reads the session and `ctx.model`, the turn's model, and returns a model, a selection object, or `null` to summarize with the turn model:
+
+```ts title="agent/agent.ts"
+import { defineAgent, defineDynamic } from "eve";
+
+export default defineAgent({
+  model: "anthropic/claude-opus-5.5",
+  compaction: {
+    model: defineDynamic((ctx) =>
+      ctx.session.auth.current?.attributes.region === "eu" ? null : "anthropic/claude-haiku-4.5",
+    ),
+  },
+});
+```
+
+The function follows the [dynamic model](/docs/agent-config#choose-the-model-dynamically) rules,
+except that `null` falls back to the turn model. Return per-model `modelContextWindowTokens` and
+`modelOptions` in a selection object. A dynamic subagent's returned config can't set a dynamic
+`compaction.model`. For a user-requested compaction, `ctx.session.auth.current` is the verified
+caller of that request, not the previous turn's caller. A dynamic summary model inherits Gateway
+routing options, and an existing `gateway.zeroDataRetention: true` setting requires an AI Gateway
+model and stays enabled.
+
+eve picks the summary model in this order:
+
+1. A model the [compaction strategy](/docs/experimental/harness) passes itself, such as
+   `textCompaction({ model })`.
+2. What a dynamic `compaction.model` returns, composed through any `defineHarness({ model })`
+   layer for `purpose: "compaction"`. eve runs it only when a compaction call has no explicit
+   `model`.
+3. A static `compaction.model`, or the turn model when `null` came back or none is set.
 
 See [Default harness](/docs/concepts/default-harness#compaction) for how the loop applies compaction, and [Harness](/docs/experimental/harness) for custom compaction strategies (`textCompaction`, `nativeCompaction`, `referenceCompaction`).
 

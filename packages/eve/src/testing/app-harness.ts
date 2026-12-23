@@ -202,7 +202,18 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
   const name = descriptor.agent?.name ?? DEFAULT_AGENT_NAME;
   const graph = await buildAgentGraph(
     { appRoot: "/virtual/eve-memory-app", root },
-    { sourcePrefix: `memory:${name}:` },
+    {
+      sourcePrefix: `memory:${name}:`,
+      extraModules:
+        descriptor.agent?.definition === undefined
+          ? undefined
+          : [
+              {
+                logicalPath: "agent.ts",
+                loadNamespace: async () => ({ default: descriptor.agent!.definition }),
+              },
+            ],
+    },
   );
   if (graph.compiledArtifactsSource.kind !== "memory") {
     throw new Error("Expected in-memory compiled artifacts from buildAgentGraph().");
