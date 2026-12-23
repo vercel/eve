@@ -1,4 +1,3 @@
-import { MAX_FORCED_INLINE_BYTES } from "#shared/attachments/sandbox-refs.js";
 import {
   defineHarness,
   type AttachmentRenderDecision,
@@ -8,6 +7,11 @@ import {
 } from "#shared/harness-definition.js";
 
 const GEMINI_MODEL_ID = /(?:^|\/)gemini(?:[.-]|$)/i;
+const GEMINI_DEFAULT_INLINE_MEDIA_ENCODED_BUDGET = 12 * 1024 * 1024;
+
+function base64EncodedBytes(rawBytes: number): number {
+  return Math.ceil(rawBytes / 3) * 4;
+}
 
 function isGeminiModel(model: HarnessModelSnapshot | undefined): boolean {
   if (model === undefined) return false;
@@ -25,35 +29,43 @@ function isGeminiInlineMedia(mediaType: string): boolean {
   return mediaType.startsWith("video/") || mediaType.startsWith("audio/");
 }
 
-function renderAttachmentForModel(
-  file: AttachmentView,
+function createModelAttachmentRenderer(
   model: HarnessModelSnapshot | undefined,
-): AttachmentRenderDecision {
-  const name = file.storage === "sandbox" ? file.path : (file.filename ?? "file");
-  const label = `Attached file ${name} (${file.mediaType})`;
-  if (file.storage === "sandbox") {
-    const force =
-      !file.canInline &&
-      isGeminiModel(model) &&
-      isGeminiInlineMedia(file.mediaType) &&
-      file.size <= MAX_FORCED_INLINE_BYTES;
-    return file.canInline || force
-      ? {
-          fallback: `FileNotFound: Current snapshot may be newer and does not contain ${file.path}.`,
-          ...(force && { force: true }),
-          kind: "inline",
-          label,
+): (file: AttachmentView) => AttachmentRenderDecision {
+  const gemini = isGeminiModel(model);
+  let remainingGeminiEncodedBytes = GEMINI_DEFAULT_INLINE_MEDIA_ENCODED_BUDGET;
+  return (file) => {
+    const name = file.storage === "sandbox" ? file.path : (file.filename ?? "file");
+    const label = `Attached file ${name} (${file.mediaType})`;
+    if (file.storage === "sandbox") {
+      let force = false;
+      if (!file.canInline && gemini && isGeminiInlineMedia(file.mediaType)) {
+        const encoded = base64EncodedBytes(file.size);
+        if (encoded <= remainingGeminiEncodedBytes) {
+          remainingGeminiEncodedBytes -= encoded;
+          force = true;
         }
-      : { kind: "note", text: label };
-  }
-  return {
-    fallback: `Attachment ${name} (${file.mediaType}) could not be loaded from storage.`,
-    kind: "inline",
+      }
+      return file.canInline || force
+        ? {
+            fallback: `FileNotFound: Current snapshot may be newer and does not contain ${file.path}.`,
+            ...(force && { force: true }),
+            kind: "inline",
+            label,
+          }
+        : { kind: "note", text: label };
+    }
+    return {
+      fallback: `Attachment ${name} (${file.mediaType}) could not be loaded from storage.`,
+      kind: "inline",
+    };
   };
 }
 
+const DEFAULT_ATTACHMENT_RENDERER = /*#__PURE__*/ createModelAttachmentRenderer(undefined);
+
 export function renderDefaultAttachment(file: AttachmentView): AttachmentRenderDecision {
-  return renderAttachmentForModel(file, undefined);
+  return DEFAULT_ATTACHMENT_RENDERER(file);
 }
 
 export const sandboxAttachmentsHarness: Harness = /*#__PURE__*/ defineHarness({
@@ -65,7 +77,7 @@ export const sandboxAttachmentsHarness: Harness = /*#__PURE__*/ defineHarness({
   async request(ctx, below) {
     const req = await below();
     if (ctx.purpose === "turn" || ctx.purpose === "compaction") {
-      ctx.attachments?.renderWith((file) => renderAttachmentForModel(file, ctx.model));
+      ctx.attachments?.renderWith(createModelAttachmentRenderer(ctx.model));
     }
     return req;
   },
