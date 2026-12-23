@@ -11,8 +11,7 @@ import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import {
   buildSlackBinding,
   buildSlackWorkspaceHandle,
-  slackSessionTargetOf,
-  slackSessionToken,
+  deriveSlackContinuationToken,
 } from "#channels/slack/api.js";
 import { buildSlackAuthContext } from "#channels/slack/auth.js";
 import { isSlackCodeChannel } from "#channels/slack/code-channel.js";
@@ -95,7 +94,14 @@ export async function handleSlackSessionStopped(input: {
     teamId: stopEvent.teamId,
     threadTs,
   });
-  const token = slackSessionToken(slackSessionTargetOf(slack));
+  const token = deriveSlackContinuationToken({
+    channelId: stopEvent.channelId,
+    codeChannel,
+    isDirectMessage: stopEvent.channelId.startsWith("D"),
+    sessionKey: config.sessionKey,
+    threadTs,
+    userId: stopEvent.userId,
+  });
   const defaultAuth =
     stopEvent.userId === undefined
       ? null

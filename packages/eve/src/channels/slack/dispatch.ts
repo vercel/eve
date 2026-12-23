@@ -177,6 +177,16 @@ export async function dispatchSlackMessage(input: {
   const threadTs = codeChannel ? "" : input.message.threadTs;
   const isThreadReply = input.message.threadTs !== input.message.ts;
   const replyThreadTs = codeChannel && isThreadReply ? input.message.threadTs : null;
+  if (
+    input.sessionKey === "speaker" &&
+    input.kind !== "direct_message" &&
+    (!author?.userId || author.userId.length === 0)
+  ) {
+    log.warn("dropped Slack message: sessionKey speaker mode requires author user id", {
+      channelId: input.message.channelId,
+    });
+    return;
+  }
   const defaultKey = deriveSlackContinuationToken({
     channelId: input.message.channelId,
     codeChannel,

@@ -7,7 +7,7 @@ import { createSlackFetchFile } from "#channels/slack/attachments.js";
 import {
   buildSlackBinding,
   createSlackThreadCache,
-  slackContinuationToken,
+  deriveSlackContinuationToken,
 } from "#channels/slack/api.js";
 import {
   createDefaultSlackEvents,
@@ -94,18 +94,30 @@ function rebuildSlackContext(
       markTypingCleared(state);
       if (state.channelId) {
         const currentToken = session.continuation?.token;
-        const defaultPrevious = slackContinuationToken({
+        const isDirectMessage = state.spaceType === "direct" || state.channelId.startsWith("D");
+        const previousDefault = deriveSlackContinuationToken({
           channelId: state.channelId,
+          codeChannel: state.codeChannel === true,
+          isDirectMessage,
+          sessionKey,
           threadTs: previousThreadTs,
+          userId: state.triggeringUserId,
         });
-        const isDefaultOrThreadless =
-          sessionKey === undefined ||
+        const shouldAlias =
+          typeof sessionKey !== "function" ||
           currentToken === undefined ||
-          currentToken === defaultPrevious ||
+          currentToken === previousDefault ||
           (previousThreadTs === "" && currentToken.startsWith(`${state.channelId}:`));
-        if (isDefaultOrThreadless) {
+        if (shouldAlias) {
           session.continuation?.alias(
-            slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
+            deriveSlackContinuationToken({
+              channelId: state.channelId,
+              codeChannel: state.codeChannel === true,
+              isDirectMessage,
+              sessionKey,
+              threadTs: ts,
+              userId: state.triggeringUserId,
+            }),
           );
         }
       }
