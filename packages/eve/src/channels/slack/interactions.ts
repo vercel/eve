@@ -218,13 +218,20 @@ function readInstallationTeamId(value: unknown, strictMultiApp = false): string 
   const team = isObjectRecord(value.team) ? value.team : undefined;
   const user = isObjectRecord(value.user) ? value.user : undefined;
   const candidates = strictMultiApp
-    ? [view?.app_installed_team_id, value.app_installed_team_id, team?.id, view?.team_id]
+    ? [
+        view?.app_installed_team_id,
+        value.app_installed_team_id,
+        team?.id,
+        view?.team_id,
+        value.team_id,
+      ]
     : [
         view?.app_installed_team_id,
         value.app_installed_team_id,
         team?.id,
         user?.team_id,
         view?.team_id,
+        value.team_id,
       ];
   return candidates.find(
     (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,

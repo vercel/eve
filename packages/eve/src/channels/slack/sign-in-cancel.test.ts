@@ -196,7 +196,11 @@ describe("dispatchSignInCancel", () => {
 
     const bobTasks: Promise<unknown>[] = [];
     expect(
-      dispatchSignInCancel(click("U_BOB"), { from, waitUntil: (t) => bobTasks.push(t) }, "speaker"),
+      dispatchSignInCancel(
+        click("U_BOB"),
+        { from, waitUntil: (t) => bobTasks.push(t) },
+        { sessionKey: "speaker" },
+      ),
     ).toBe(true);
     await Promise.all(bobTasks);
     expect(dispatchContinuation).not.toHaveBeenCalled();
@@ -206,7 +210,7 @@ describe("dispatchSignInCancel", () => {
       dispatchSignInCancel(
         click("U_ALICE"),
         { from, waitUntil: (t) => aliceTasks.push(t) },
-        "speaker",
+        { sessionKey: "speaker" },
       ),
     ).toBe(true);
     await Promise.all(aliceTasks);
