@@ -11,6 +11,7 @@ import {
   runtimeResultCalls,
 } from "#execution/tool-port/coordination.js";
 import { projectToolSettlement } from "#execution/tool-port/project-tool-output.js";
+import { projectExecuteOutput } from "#execution/tools/workflow/continuation-output.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { toolOutput } from "#tools/model-output-builders.js";
@@ -469,6 +470,59 @@ describe("runtime results", () => {
         error: { code: "UPSTREAM_503", message: "Inventory service unavailable" },
         input: "",
         toolInput: { itemId: "sku-99" },
+      },
+    ]);
+  });
+
+  it("forwards errorName from foreground workflow tool failures into toolResult ctx.error", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "test-session-wf-error-name");
+    const observedErrors: unknown[] = [];
+    const stack = stackOf([
+      {
+        harness: defineHarness({
+          toolResult(toolCtx, below) {
+            observedErrors.push(toolCtx.error);
+            if (toolCtx.outcome === "error" && toolCtx.error?.name === "ServiceUnavailableError") {
+              return { type: "json", value: { ok: false, retryable: true } };
+            }
+            return below();
+          },
+        }),
+        label: "wf-error-mapper",
+      },
+    ]);
+    const runtime = {
+      config: { harness: stack },
+      ctx,
+      hostPorts: { host: { attachments: NOOP_ATTACHMENTS } },
+    };
+    const store = {
+      session: () => ({ history: [] }),
+      view: () => ({ projection: { view: emptySessionView() } }),
+    };
+
+    const out = await projectExecuteOutput(
+      runtime as never,
+      store as never,
+      {
+        callId: "call-wf-err",
+        errorName: "ServiceUnavailableError",
+        isError: true,
+        kind: "tool-result",
+        output: "upstream 503",
+        toolName: "sync_order",
+      },
+      undefined,
+      false,
+    );
+
+    expect(out).toEqual({ type: "error-json", value: { ok: false, retryable: true } });
+    expect(observedErrors).toEqual([
+      {
+        code: "ACTION_RESULT_FAILED",
+        message: "upstream 503",
+        name: "ServiceUnavailableError",
       },
     ]);
   });
