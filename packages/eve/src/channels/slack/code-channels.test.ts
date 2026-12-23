@@ -378,7 +378,6 @@ describe("slackChannel() code channels", () => {
         body: channelMessage({
           blocks: [{ block_id: "agent_channel_origin_context", type: "context" }],
           channel: "C_CODE_ON_MESSAGE",
-          text: "Quoted origin message",
           user: "U_ALICE",
         }),
       }),
