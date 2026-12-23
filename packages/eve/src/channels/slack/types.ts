@@ -913,7 +913,9 @@ export interface SlackChannelConfig {
   /**
    * Optional resolver that picks the channel-local session key for each
    * inbound Slack message. Return `null` or `undefined` to keep the default
-   * thread or code-channel key.
+   * thread or code-channel key. Native Slack Stop events
+   * (`agent_session_stopped` / `onStop`) do not invoke custom resolver
+   * functions because Slack Stop payloads carry no `SlackMessage`.
    */
   readonly sessionKey?: SlackSessionKeyResolver;
   /** Policy for accepted messages that arrive while a turn is active. */

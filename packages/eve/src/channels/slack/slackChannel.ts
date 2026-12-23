@@ -7,6 +7,7 @@ import { createSlackFetchFile } from "#channels/slack/attachments.js";
 import {
   buildSlackBinding,
   createSlackThreadCache,
+  isSlackThreadlessPlaceholderToken,
   slackContinuationToken,
 } from "#channels/slack/api.js";
 import {
@@ -102,7 +103,8 @@ function rebuildSlackContext(
           sessionKey === undefined ||
           currentToken === undefined ||
           currentToken === defaultPrevious ||
-          (previousThreadTs === "" && currentToken.startsWith(`${state.channelId}:`));
+          (previousThreadTs === "" &&
+            isSlackThreadlessPlaceholderToken(currentToken, state.channelId));
         if (isDefaultOrThreadless) {
           session.continuation?.alias(
             slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
