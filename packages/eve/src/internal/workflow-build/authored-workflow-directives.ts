@@ -1,9 +1,8 @@
-import {
-  mayContainWorkflowDirective,
-  readWorkflowDirective,
-} from "#internal/workflow-build/workflow-directive-ast.js";
+import { readWorkflowDirective } from "#internal/workflow-build/workflow-directive-ast.js";
 import { parseWorkflowSourceAst } from "#internal/workflow-build/workflow-source-ast.js";
-import { WORKFLOW_TOOL_ENTRY_POINTS } from "#execution/core/workflow-entry-point.js";
+import { WORKFLOW_TOOL_ENTRY_POINTS } from "#execution/core/tool-registration.js";
+
+export const WORKFLOW_DIRECTIVE_CODE_FILTER = /use step|\\|workflow|defineWorkflowTool/;
 
 function formatEntryPointMethods(): string {
   return new Intl.ListFormat("en", { type: "disjunction" }).format(
@@ -71,11 +70,7 @@ export async function prepareAuthoredWorkflowDirectives(input: {
   readonly filePath: string;
   readonly source: string;
 }): Promise<AuthoredWorkflowDirectiveSource> {
-  if (
-    !mayContainWorkflowDirective(input.source) &&
-    !input.source.includes("workflow") &&
-    !input.source.includes("defineWorkflowTool")
-  ) {
+  if (!WORKFLOW_DIRECTIVE_CODE_FILTER.test(input.source)) {
     return { hasDirectives: false, hasWorkflowDirective: false, source: input.source };
   }
   const parsePath = /\.[cm]?js$/.test(input.filePath) ? `${input.filePath}.jsx` : input.filePath;

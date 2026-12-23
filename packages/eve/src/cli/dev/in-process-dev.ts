@@ -528,6 +528,10 @@ export function createInProcessDevelopmentServer(
               await (await activeRuntime()).getLineStream(sessionId, opts),
             getStreamTailIndex: async (sessionId) =>
               await (await activeRuntime()).getStreamTailIndex(sessionId),
+            getTurnState: async (sessionId) =>
+              await (
+                await activeRuntime()
+              ).getTurnState!(sessionId),
             readChildBinding: async (sessionId, childSessionId) =>
               await (
                 await activeRuntime()

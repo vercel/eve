@@ -20,7 +20,7 @@ Pass a `HarnessMount` to `defineAgent({ experimental: { harness } })`:
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `harness` (`Harness`)  | Wraps eve's default operational harness stack outermost, so your stages run first and can delegate to defaults with `below()`.        |
 | `{ replace: harness }` | Replaces eve's default operational harness stack with `harness`. Include `defaultCoreHarness` or built-in layers via `use` if needed. |
-| `false`                | Disables eve's default operational harness stack (no automatic compaction, retries, step cap, continuation, or cache shaping).        |
+| `false`                | Disables eve's default operational harness stack (no automatic compaction, retries, continuation, or cache shaping).                  |
 
 ```ts title="agent/agent.ts"
 import { defineAgent } from "eve";
@@ -71,6 +71,7 @@ Stages compose like an onion: the outermost layer runs first, receives `(ctx, be
 | `request`      | Shapes the `HarnessRequest` before dispatch (`instructions`, `messages`, `tools`, `promptCache`, `headers`, model options) and registers stateful `ctx.announce(...)` messages. |
 | `call`         | Wraps each model call attempt; call `below(override?)` to retry, adjust options, rewrite history (`ctx.rewriteHistory`), or trigger `ctx.compact({ overflow: true })`.          |
 | `toolResult`   | Transforms settled tool outputs (`ctx.outcome`: `"ok" \| "error" \| "denied"`) before they commit to history.                                                                   |
+| `steerWork`    | Decides how in-flight foreground work handles a steering message (`"background"`, `"keep"`, `"cancel"`, or `{ action: "background", fallback }`).                               |
 | `next`         | Directs the turn loop after `"input"`, `"model"`, `"call"`, or `"tasks"` by returning a `HarnessAction` (`model`, `call`, `settle`, `fail`, `cancel`, or `wait: "tasks"`).      |
 | `on`           | Post-commit observer handlers keyed by `HookEventType`.                                                                                                                         |
 
@@ -112,8 +113,8 @@ export default defineAgent({
 2. **`defaultStructuredOutputHarness`** — enforces per-turn `outputSchema` delivery through `eve__reply`, retrying up to 2 times before failing with `OUTPUT_SCHEMA_NOT_FULFILLED`.
 3. **`defaultContinuationHarness`** — continues a turn up to 3 times when a model stops with `finishReason: "length"` before finishing.
 4. **`defaultCompactionHarness`** — runs compaction before turn model calls (provider-native compaction with text-summary fallback).
-5. **`defaultMaxStepsHarness`** — enforces a 50-step per-turn limit (`createMaxStepsHarness(50)`).
-6. **`defaultPromptCacheHarness`** — sets `promptCache: { mode: "auto" }` intent and announces Anthropic wait budgets when `modelOptions.experimentalCacheAwareWaits` is enabled.
+5. **`defaultPromptCacheHarness`** — sets `promptCache: { mode: "auto" }` intent and announces Anthropic wait budgets when `modelOptions.experimentalCacheAwareWaits` is enabled.
+6. **`defaultSteeringHarness`** — moves backgroundable foreground work (`bash`, `defineWorkflowTool({ execute })`, and Code Mode) to a background task when a steering message arrives so the model can read the message immediately.
 
 ### Built-in factories
 

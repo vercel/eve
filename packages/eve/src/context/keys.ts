@@ -1,5 +1,11 @@
 import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
-import type { BackgroundTaskOutputObserver as TaskOutputObserver } from "#harness/types.js";
+
+export type TaskOutputObserver = <T>(
+  tool: string,
+  calls: readonly { readonly callId: string; readonly turnId?: string }[],
+  project: () => T | Promise<T>,
+  recover?: (error: unknown) => T,
+) => Promise<T>;
 
 import type {
   ChannelInstrumentationProjection,

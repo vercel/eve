@@ -64,6 +64,19 @@ function setup(
       recorder.record(event);
       events.push(event);
     }),
+    hostPorts: {
+      host: {
+        workflowRuns: {
+          interrupt: async () => {},
+          send: async () => false,
+          start: async (request) => ({
+            hookToken: request.hookToken,
+            runId: `run-${request.callId}`,
+          }),
+          stop: async () => {},
+        },
+      },
+    },
     resolveModel: async () => model,
     tools: new Map(tools.map((tool) => [tool.name, tool])),
   };
@@ -320,7 +333,7 @@ describe("approval answers (real AI SDK)", () => {
       {
         output: {
           reason:
-            'Tool execution was denied. The person who denied it wrote: "use 900 instead of 1250"',
+            'The person asked to approve this call declined it, so it did not run. The person who denied it wrote: "use 900 instead of 1250"',
           type: "execution-denied",
         },
         toolCallId: "call-deploy",
@@ -459,15 +472,30 @@ describe("approval answers (real AI SDK)", () => {
     const fixture = setup([deployWorkflow()]);
     const parked = await fixture.step(fixture.session, { message: "Deploy release." });
 
-    const running = await fixture.step(
+    const running = await fixture.drain(
       parked.session,
       fixture.answer("deploy", "approve", { clientContext: ["Page: /deploy"], id: "approve" }),
     );
     expect(running.outcome.kind).not.toBe("continue");
 
-    const settled = await fixture.step(running.session, {
-      runtimeActionResults: [
-        { callId: "call-deploy", kind: "tool-result", output: "deployed", toolName: "deploy" },
+    const settled = await fixture.drain(running.session, {
+      continuationWakes: [
+        {
+          hookToken: "eve:wf-call:approval-answers:turn_0:call-deploy",
+          payload: {
+            from: {
+              callId: "call-deploy",
+              input: {},
+              runId: "run-call-deploy",
+              sequence: 0,
+              stepIndex: 0,
+              toolName: "deploy",
+              turnId: "turn_0",
+            },
+            kind: "outcome",
+            result: { output: "deployed", status: "completed" },
+          },
+        },
       ],
     });
     expect(settled.outcome.kind).not.toBe("continue");

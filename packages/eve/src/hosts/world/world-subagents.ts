@@ -1,9 +1,11 @@
+import { combineApproval } from "#approval/agent.js";
 import type { Approval } from "#approval/definition.js";
 import { contextStorage } from "#context/container.js";
 import { mergeCoreHost } from "#context/core-host.js";
-import { ContextKey } from "#context/key.js";
 import { SessionIdKey } from "#context/keys.js";
+import { createLogger } from "#context/logging.js";
 import {
+  bindCoreAgentStepLifecycle,
   composeModelResolver,
   coreAgentStepLifecycleOf,
   createCoreAgent,
@@ -11,25 +13,22 @@ import {
   type CoreModelResolver,
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
-import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
-import { sessionView } from "#harness/session-machine/commit.js";
+import { LiveStepScopeKey } from "#execution/core/step-session.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { createLogger } from "#context/logging.js";
-import { isObject } from "#shared/guards.js";
 import {
-  childIdOf,
-  CORE_SUBAGENT_CONTINUATION_KIND,
-  createSubagentDriver,
+  addUsage,
+  createChildSessionsHost,
   positiveUsageOf,
+  readChildSessionsState,
+  rootSessionIdOf,
   SUBAGENT_SESSION_MARKER,
+  subtractUsage,
   withSubagentTasks,
   type CoreActorRuntime,
-  type CoreSubagentDriver,
-  type CoreTask,
   type SubagentTaskRef,
-} from "#embed/core-subagents.js";
-import type { TokenUsage } from "#shared/token-usage.js";
+} from "#hosts/fenced/child-sessions.js";
 import type { SessionRecord } from "#hosts/fenced/session-record.js";
+import type { TokenUsage } from "#shared/token-usage.js";
 import {
   CHILD_CUTOFF_MARGIN_MS,
   createWorldActorRuntime,
@@ -42,7 +41,6 @@ import {
 
 const log = createLogger("execution.world-subagents");
 
-const TASKS_KEY = new ContextKey<Record<string, CoreTask>>("eve.worldTasks");
 const unchargedUsageCollectors = new WeakMap<
   object,
   (ownerId: string, visited: Set<string>) => Promise<TokenUsage | undefined>
@@ -57,103 +55,41 @@ export type WorldAgentOptions = Omit<
 
 export type WorldAgentRuntime = WorldActorRuntime & CoreActorRuntime;
 
-const tasksIn = (record: SessionRecord | undefined): Readonly<Record<string, CoreTask>> =>
-  (record?.harnessState?.[TASKS_KEY.name] as Record<string, CoreTask> | undefined) ?? {};
-
 const isEnded = (record: SessionRecord | undefined) =>
   record?.state !== undefined && storedProjection(record.state).view.session.status === "ended";
 
-const rootSessionIdOf = (sessionId: string): string | undefined => {
-  const index = sessionId.indexOf(SUBAGENT_SESSION_MARKER);
-  return index > 0 ? sessionId.slice(0, index) : undefined;
-};
-
-const USAGE_KEYS = ["cacheReadTokens", "cacheWriteTokens", "inputTokens", "outputTokens"] as const;
-
-function subtractUsage(
-  total: TokenUsage | undefined,
-  charged: TokenUsage | undefined,
-): TokenUsage | undefined {
-  if (total === undefined) return undefined;
-  const out: TokenUsage = {
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-  };
-  let any = false;
-  for (const key of USAGE_KEYS) {
-    const val = Math.max(0, total[key] - (charged?.[key] ?? 0));
-    out[key] = val;
-    if (val > 0) any = true;
-  }
-  const costUsd =
-    total.costUsd === undefined ? undefined : Math.max(0, total.costUsd - (charged?.costUsd ?? 0));
-  if (costUsd !== undefined) {
-    out.costUsd = costUsd;
-    if (costUsd > 0) any = true;
-  }
-  return any ? out : undefined;
-}
-
-function addUsage(a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUsage | undefined {
-  if (a === undefined) return b;
-  if (b === undefined) return a;
-  const out: TokenUsage = {
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-  };
-  for (const key of USAGE_KEYS) out[key] = a[key] + b[key];
-  if (a.costUsd !== undefined || b.costUsd !== undefined) {
-    out.costUsd = (a.costUsd ?? 0) + (b.costUsd ?? 0);
-  }
-  return out;
-}
-
-export function createWorldSubagentDriver(
+export function createWorldChildSessionsHost(
   subagents: Readonly<Record<string, CoreSubagentDefinition>>,
   options: WorldAgentOptions,
   records: (sessionId: string) => Promise<SessionRecord | undefined>,
   limits: (sessionId: string) => WorldDriveLimits | undefined = () => undefined,
   parentApproval?: Approval,
-): CoreSubagentDriver {
+) {
   const { continuations: _parentOnly, ...childOptions } = options;
-  const activeContext = (sessionId: string) => {
-    const ctx = contextStorage.getStore();
-    return ctx !== undefined && ctx.get(SessionIdKey) === sessionId ? ctx : undefined;
-  };
-  return createSubagentDriver(
-    subagents,
-    {
-      child: (_target, definition, route) =>
-        createWorldAgentRuntime(definition, { ...childOptions, route }),
-      childDriveOptions(parentSessionId, abortSignal): WorldDriveOptions {
-        const parentCutoff = limits(parentSessionId)?.cutoffAt;
-        const cap = parentCutoff === undefined ? undefined : parentCutoff - CHILD_CUTOFF_MARGIN_MS;
-        return { abortSignal, ...(cap !== undefined && { cutoffAt: cap, deadlineAt: cap }) };
-      },
-      history: (child, childSessionId) => (child as WorldAgentRuntime).history(childSessionId),
-      now: options.now,
-      parentRecord: records,
-      async readTasks(sessionId) {
-        const ctx = activeContext(sessionId);
-        return ctx === undefined ? tasksIn(await records(sessionId)) : (ctx.get(TASKS_KEY) ?? {});
-      },
-      async writeTask(sessionId, id, task) {
-        const ctx = activeContext(sessionId);
-        if (ctx === undefined) {
-          throw new Error(
-            `Cannot record background task "${id}" for session "${sessionId}" outside its running step; WorldActor keeps the task table in the parent's checkpoint.`,
-          );
-        }
-        ctx.set(TASKS_KEY, (current) => ({ ...current, [id]: task }));
-      },
+  return createChildSessionsHost(subagents, {
+    baseRoute: options.route ?? [],
+    child(target, definition, route) {
+      const approval = combineApproval(parentApproval, definition.approval);
+      const childDef = bindCoreAgentStepLifecycle(
+        {
+          ...definition,
+          ...(approval && { approval }),
+          id: definition.id ?? target,
+          name: definition.name ?? target,
+        },
+        coreAgentStepLifecycleOf(definition),
+      );
+      return createWorldAgentRuntime(childDef, { ...childOptions, route });
     },
-    options.route ?? [],
-    parentApproval,
-  );
+    childDriveOptions(parentSessionId, abortSignal): WorldDriveOptions {
+      const parentCutoff = limits(parentSessionId)?.cutoffAt;
+      const cap = parentCutoff === undefined ? undefined : parentCutoff - CHILD_CUTOFF_MARGIN_MS;
+      return { abortSignal, ...(cap !== undefined && { cutoffAt: cap, deadlineAt: cap }) };
+    },
+    history: (child, childSessionId) => (child as WorldAgentRuntime).history(childSessionId),
+    now: options.now,
+    parentRecord: records,
+  });
 }
 
 export function createWorldAgentRuntime(
@@ -161,74 +97,64 @@ export function createWorldAgentRuntime(
   options: WorldAgentOptions,
 ): WorldAgentRuntime {
   const core = createCoreAgent(agent);
-  const continuations: ContinuationDriver[] = [...(options.continuations ?? [])];
   const route = options.route ?? [];
   let base!: WorldActorRuntime;
   const { channelHost: _childChannelHost, ...subagentOptions } = options;
-  const driver =
-    agent.subagents !== undefined && Object.keys(agent.subagents).length > 0
-      ? createWorldSubagentDriver(
-          agent.subagents,
-          subagentOptions,
-          (sessionId) => base.getRecord(sessionId),
-          (sessionId) => base.driveLimits(sessionId),
-          agent.approval,
-        )
-      : undefined;
-  if (driver !== undefined) continuations.push(driver);
+  const sessionsHost = createWorldChildSessionsHost(
+    agent.subagents ?? {},
+    subagentOptions,
+    (sessionId) => base.getRecord(sessionId),
+    (sessionId) => base.driveLimits(sessionId),
+    agent.approval,
+  );
   const callerExternalUsage = options.externalUsage;
   const collectUnchargedWorldUsage = async (
     ownerId: string,
     visited: Set<string>,
   ): Promise<TokenUsage | undefined> => {
-    if (driver === undefined || visited.has(ownerId)) return undefined;
+    if (visited.has(ownerId)) return undefined;
     visited.add(ownerId);
     const activeCtx = contextStorage.getStore();
-    const liveTasks =
-      activeCtx !== undefined && activeCtx.get(SessionIdKey) === ownerId
-        ? activeCtx.get(TASKS_KEY)
+    const liveState =
+      activeCtx?.get(SessionIdKey) === ownerId
+        ? activeCtx.get(LiveStepScopeKey)?.store.session().state
         : undefined;
-    const tasks = liveTasks ?? tasksIn(await base.getRecord(ownerId));
+    const children = readChildSessionsState(liveState ?? (await base.getRecord(ownerId))?.state);
     let total: TokenUsage | undefined;
-    for (const [id, task] of Object.entries(tasks)) {
-      const child = driver.subagent(task.target);
-      if (child === undefined) continue;
-      const childSessionId = task.childSessionId ?? childIdOf(ownerId, id);
-      const childRecord = await child.getRecord(childSessionId);
-      const delta = subtractUsage(positiveUsageOf(childRecord), task.chargedUsage);
-      total = addUsage(total, delta);
-      const nested = await unchargedUsageCollectors.get(child)?.(childSessionId, visited);
-      total = addUsage(total, nested);
+    for (const rec of Object.values(children)) {
+      const child = sessionsHost.subagent(rec.target) ?? sessionsHost.dynamicTarget(rec.target);
+      if (!child) continue;
+      const childRecord = await child.getRecord(rec.childSessionId);
+      total = addUsage(total, subtractUsage(positiveUsageOf(childRecord), rec.chargedUsage));
+      total = addUsage(
+        total,
+        await unchargedUsageCollectors.get(child)?.(rec.childSessionId, visited),
+      );
     }
     return total;
   };
-  const externalUsage =
-    driver === undefined
-      ? callerExternalUsage
-      : async (sid: string): Promise<TokenUsage | undefined> => {
-          const [caller, children] = await Promise.all([
-            callerExternalUsage?.(sid),
-            collectUnchargedWorldUsage(sid, new Set()),
-          ]);
-          return addUsage(caller, children);
-        };
+  const externalUsage: WorldActorConfig["externalUsage"] = async (sid) =>
+    addUsage(await callerExternalUsage?.(sid), await collectUnchargedWorldUsage(sid, new Set()));
+
   let stopIfEnded: (sessionId: string) => Promise<void> = async () => undefined;
   const boundStepLifecycle = coreAgentStepLifecycleOf(agent);
-  const hostPorts =
-    boundStepLifecycle === undefined
-      ? options.hostPorts
-      : mergeCoreHost(options.hostPorts ?? {}, { host: { stepLifecycle: boundStepLifecycle } });
+  const hostPorts = mergeCoreHost(options.hostPorts ?? {}, {
+    host: {
+      sessions: sessionsHost,
+      ...(boundStepLifecycle !== undefined && { stepLifecycle: boundStepLifecycle }),
+    },
+  });
   base = createWorldActorRuntime({
     ...options,
     ...(core.actorName !== undefined && { actorName: core.actorName }),
     agentIdentity: core.agentIdentity,
     cacheScope: core.cacheScope,
-    continuations,
+    ...(options.continuations !== undefined && { continuations: options.continuations }),
     ...(core.defaultSettings !== undefined && { defaultSettings: core.defaultSettings }),
     ...(core.eagerToolExecution === true && { eagerToolExecution: true }),
-    ...(externalUsage !== undefined && { externalUsage }),
+    externalUsage,
     harness: core.harness,
-    ...(hostPorts !== undefined && { hostPorts }),
+    hostPorts,
     onDetachedSettled: async (result) => {
       if (result.exit?.kind === "ended") await stopIfEnded(result.sessionId);
     },
@@ -236,42 +162,23 @@ export function createWorldAgentRuntime(
     rootSessionIdOf: options.rootSessionIdOf ?? rootSessionIdOf,
     ...(core.sessionUsageLimit !== undefined && { sessionUsageLimit: core.sessionUsageLimit }),
   });
-  if (driver === undefined) {
-    return withSubagentTasks(base, {
-      now: options.now,
-      rootOf: async (id) => id,
-      subagentRuntime: route.length > 0,
-      tasksOf: async () => [],
-    });
-  }
 
   const tasksOf = async (sessionId: string): Promise<readonly SubagentTaskRef[]> => {
     const record = await base.getRecord(sessionId);
-    if (record === undefined) return [];
+    if (!record) return [];
     const refs: SubagentTaskRef[] = [];
-    const seen = new Set<string>();
-    const add = (target: string, childSessionId: string, taskId: string) => {
-      const child = driver.subagent(target);
-      if (child === undefined || seen.has(childSessionId)) return;
-      seen.add(childSessionId);
-      refs.push({ child, childSessionId, ownerId: sessionId, taskId });
-    };
-    for (const [id, task] of Object.entries(tasksIn(record))) {
-      add(task.target, task.childSessionId ?? childIdOf(sessionId, id), id);
-    }
-    const open = sessionView(storedProjection(record.state), record.state).turn.continuations;
-    for (const entry of open ?? []) {
-      const state = isObject(entry.state) ? entry.state : undefined;
-      if (entry.kind !== CORE_SUBAGENT_CONTINUATION_KIND || typeof state?.target !== "string") {
-        continue;
+    for (const [taskId, rec] of Object.entries(readChildSessionsState(record.state))) {
+      if (rec.closed) continue;
+      const child = sessionsHost.subagent(rec.target) ?? sessionsHost.dynamicTarget(rec.target);
+      if (child) {
+        refs.push({
+          child,
+          childSessionId: rec.childSessionId,
+          ownerId: sessionId,
+          relayApprovals: rec.relayApprovals,
+          taskId,
+        });
       }
-      add(
-        state.target,
-        typeof state.childSessionId === "string" && state.childSessionId.length > 0
-          ? state.childSessionId
-          : childIdOf(sessionId, entry.callId),
-        entry.callId,
-      );
     }
     return refs;
   };
@@ -279,13 +186,13 @@ export function createWorldAgentRuntime(
   const wrapped = withSubagentTasks(base, {
     now: options.now,
     rootOf: async (id) => id.split(SUBAGENT_SESSION_MARKER)[0],
-    subagent: (target) => driver.subagent(target),
+    subagent: (target) => sessionsHost.subagent(target) ?? sessionsHost.dynamicTarget(target),
     subagentRuntime: route.length > 0,
     tasksOf,
   });
   stopIfEnded = async (sessionId) => {
     const record = await base.getRecord(sessionId);
-    if (isEnded(record) && Object.keys(tasksIn(record)).length > 0) {
+    if (isEnded(record) && Object.keys(readChildSessionsState(record?.state)).length > 0) {
       await wrapped.stopTasks(sessionId);
     }
   };
@@ -317,8 +224,10 @@ export function createWorldAgentRuntime(
         }
         return result;
       }
-      const child = driver.subagent(next) as WorldAgentRuntime | undefined;
-      if (child === undefined) {
+      const child = (sessionsHost.subagent(next) ?? sessionsHost.dynamicTarget(next)) as
+        | WorldAgentRuntime
+        | undefined;
+      if (!child) {
         log.warn("dropped a WorldActor queue message for an unknown subagent", {
           route: isWakeInput(input) ? input.route : undefined,
         });

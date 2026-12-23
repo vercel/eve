@@ -5,6 +5,8 @@ import { INACTIVE_REQUEST_NOTICE } from "#channel/inactive-prompt.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
+import type { SessionEvent } from "#protocol/session-event.js";
+import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
 import type {
   Adapter,
   AdapterPostableMessage,
@@ -191,6 +193,45 @@ describe("chatSdkChannel typed answers", () => {
       answers: [{ interactionId: "request-1", optionId: "approve" }],
       context: ["Alice pasted the release notes."],
     });
+  });
+});
+
+describe("chatSdkChannel pressed card buttons", () => {
+  it("resolves a pressed button's key against the card it was posted on", async () => {
+    const bridge = chatSdkChannel({
+      adapters: { test: testAdapter() },
+      logger: "warn",
+      state: memoryState(),
+      userName: "bot",
+    });
+    if (!isCompiledChannel(bridge.channel)) throw new Error("Expected a compiled channel.");
+    const interactionId = "e216a297-6d46-43dc-9274-d84e9c0e8371";
+    const state: Pick<ChatSdkChannelState, "pendingInputCards"> = {
+      pendingInputCards: {
+        "message-1": {
+          requests: [
+            {
+              interactionId,
+              request: {
+                kind: "approval",
+                options: [
+                  { id: "approve", label: "Approve" },
+                  { id: "deny", label: "Deny" },
+                ],
+              },
+            } as never,
+          ],
+          resolved: {},
+        },
+      },
+    };
+
+    const delivered = await bridge.channel.adapter.deliver?.(
+      { answers: [{ interactionId: "chat_sdk_card:0.1:message-1", optionId: "0.1" }] },
+      { session: { auth: { current: null } }, state } as never,
+    );
+
+    expect(delivered).toMatchObject({ answers: [{ interactionId, optionId: "deny" }] });
   });
 });
 
@@ -533,6 +574,76 @@ describe("chatSdkChannel call status", () => {
       owner: { callId: "call_run" },
     });
     expect(adapter.typing).toEqual(["Run workflow..."]);
+  });
+});
+
+describe("chatSdkChannel prompts the platform did not post", () => {
+  it("posts the prompt again at the next commit when the post came back without an id", async () => {
+    const adapter = testAdapter();
+    const ids = ["", "posted-card"];
+    adapter.postMessage = async (threadId, message) => {
+      adapter.posted.push({ message, threadId });
+      return { id: ids.shift() ?? "posted-extra", raw: message, threadId };
+    };
+    const bridge = chatSdkChannel({
+      adapters: { test: adapter },
+      logger: "warn",
+      state: memoryState(),
+      userName: "bot",
+    });
+    const compiled = compiledChannel<ChatSdkChannelState>(bridge.channel);
+    const channel = { ...compiled.adapter, state: { thread: THREAD } };
+    const view = emptySessionView();
+    foldLine(
+      view,
+      {
+        at: "2026-01-01T00:00:00.000Z",
+        facts: [
+          { data: {}, type: "session.started" },
+          { data: { deliveryId: "d_0" }, type: "delivery.admitted" },
+          {
+            data: {
+              cause: { deliveryId: "d_0" },
+              follows: null,
+              turnId: "turn_0",
+            },
+            type: "turn.started",
+          },
+          {
+            data: {
+              interactionId: "q_1",
+              request: { kind: "approval", prompt: "Deploy?" },
+              subject: { turnId: "turn_0" },
+            },
+            type: "interaction.opened",
+          } as SessionEvent,
+        ],
+      },
+      0,
+    );
+    const ctx = {
+      ...buildAdapterContext(channel, stubSessionAccessor()),
+      view,
+    };
+    const commit = () =>
+      callChannelEvent(
+        channel,
+        { at: "2026-01-01T00:00:00.000Z", facts: [] } as never,
+        ctx as never,
+      );
+
+    await commit();
+    expect(adapter.posted).toHaveLength(1);
+    expect(channel.state).not.toHaveProperty("shownPromptId");
+
+    await commit();
+    expect(adapter.posted).toHaveLength(2);
+    expect(channel.state).toMatchObject({
+      pendingInputCards: {
+        "posted-card": { requests: [{ interactionId: "q_1" }] },
+      },
+      shownPromptId: "q_1",
+    });
   });
 });
 

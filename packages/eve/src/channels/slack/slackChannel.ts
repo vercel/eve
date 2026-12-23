@@ -2,6 +2,7 @@ import type { ChannelContext } from "#shared/channel-context.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { SessionAuthContext } from "#channel/types.js";
+import { registerSlackChannelAttachRuntime } from "#channels/slack/attach-files.js";
 import { createSlackFetchFile } from "#channels/slack/attachments.js";
 import {
   buildSlackBinding,
@@ -15,7 +16,7 @@ import {
 } from "#channels/slack/defaults.js";
 import { checkThreadRootGone, withFinalReplyDelivery } from "#channels/slack/reply-delivery.js";
 import {
-  resolveSlackTransportOptions,
+  resolveSlackChannelTransport,
   type SlackTransportOptions,
 } from "#channels/slack/transport.js";
 import {
@@ -31,7 +32,10 @@ import {
 import { compareSlackTs } from "#channels/slack/thread.js";
 import {
   hasActiveStatus,
+  markTypingCleared,
+  overdueStatusMs,
   refreshActiveStatus,
+  settleStatusWrites,
   STATUS_KEEPALIVE_INTERVAL_MS,
   STATUS_SUSPENDED_MAX_REFRESHES,
   stopStatusKeepalive,
@@ -49,7 +53,7 @@ import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { maxBytesOf } from "#attachments/limited-read.js";
 import { slackConversationSpace } from "#channels/slack/space.js";
-import { sessionTables } from "#protocol/session-projection/session-view.js";
+import { sessionTables, snapshotOf } from "#protocol/session-projection/session-view.js";
 import { isCompiledChannel, setChannelBuildMetadata } from "#channel/compiled-channel.js";
 import type {
   SlackAnswerContext,
@@ -85,6 +89,7 @@ function rebuildSlackContext(
     teamId: state.teamId ?? undefined,
     onThreadTsChanged(ts) {
       state.threadTs = ts;
+      markTypingCleared(state);
       if (state.channelId) {
         session.continuation?.alias(
           slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
@@ -94,6 +99,7 @@ function rebuildSlackContext(
     threadRootGone: () => checkThreadRootGone({ slack, state }),
     onPosted() {
       state.postedInThread = true;
+      markTypingCleared(state);
     },
     onSessionStatus(status) {
       state.agentSessionStatus = status === "active" ? null : { atMs: Date.now(), status };
@@ -111,7 +117,7 @@ function rebuildSlackContext(
  * replacing it.
  */
 export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
-  const api = resolveSlackTransportOptions(config.api);
+  const api = resolveSlackChannelTransport(config.api);
   const uploadPolicy = mergeUploadPolicy(config.uploadPolicy);
   const usersOption = config.messageContext?.users;
   const userResolver = createSlackUserResolver(usersOption);
@@ -207,6 +213,10 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
         installationTeamId: state.installationTeamId ?? null,
         triggeringMessageTs: state.triggeringMessageTs ?? null,
         ...(state.codeChannel === true && { codeChannel: true }),
+        ...(state.codeChannel === true &&
+          typeof state.replyThreadTs === "string" &&
+          state.replyThreadTs !== "" && { replyThreadTs: state.replyThreadTs }),
+        ...(state.postedInThread === true && { postedInThread: true }),
       };
     },
     audience: ({ state }) => state.audience ?? "unknown",
@@ -297,13 +307,24 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     channel.adapter.close = (state) => {
       stopStatusKeepalive(state as SlackChannelState, { close: true });
     };
+    channel.adapter.settle = (state) => settleStatusWrites(state as SlackChannelState);
     channel.adapter.statusKeepalive = {
+      firstRefreshMs: (state) => overdueStatusMs(state as SlackChannelState),
       intervalMs: STATUS_KEEPALIVE_INTERVAL_MS,
       maxRefreshes: STATUS_SUSPENDED_MAX_REFRESHES,
-      refresh: (ctx) => refreshActiveStatus(ctx as SlackEventContext),
+      refresh: (ctx, turn) =>
+        refreshActiveStatus(
+          ctx as SlackEventContext,
+          status,
+          turn && { turnId: turn.turnId, view: snapshotOf(turn.view) },
+        ),
       shouldRefresh: (state) => hasActiveStatus(state as SlackChannelState),
     };
   }
+  registerSlackChannelAttachRuntime(channel, {
+    api,
+    credentials: config.credentials,
+  });
   return channel;
 }
 

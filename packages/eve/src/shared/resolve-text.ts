@@ -9,16 +9,31 @@ interface TextResolvable {
   readonly request: Pick<InteractionRequest, "allowFreeform" | "options">;
 }
 
+export function allowsPositionalReply(options: readonly InteractionOption[] | undefined): boolean {
+  return options !== undefined && options.length > 0 && !options.some(isNumberNamed);
+}
+
+export function textReplyInstruction(
+  request: Pick<InteractionRequest, "allowFreeform" | "options">,
+): string {
+  const choice = allowsPositionalReply(request.options) ? "a number" : "an option";
+  return request.allowFreeform === true
+    ? `Reply with ${choice}, or with your own answer.`
+    : `Reply with ${choice} to choose.`;
+}
+
 export function renderTextInteraction(
   request: Pick<InteractionRequest, "options" | "prompt">,
 ): string {
   const lines = [request.prompt];
   if (request.options !== undefined && request.options.length > 0) {
+    const numbered = allowsPositionalReply(request.options);
     lines.push(
       "",
       ...request.options.map((option, index) => {
         const description = option.description ? ` - ${option.description}` : "";
-        return `${index + 1}. ${option.label}${description}`;
+        const marker = numbered ? `${index + 1}.` : "-";
+        return `${marker} ${option.label}${description}`;
       }),
     );
   }
@@ -42,7 +57,10 @@ export function answerFromText(text: string, interaction: TextResolvable): Answe
   }
 
   const acceptsFreeform =
-    request.allowFreeform === true || request.options === undefined || request.options.length === 0;
+    request.allowFreeform !== false &&
+    (request.allowFreeform === true ||
+      request.options === undefined ||
+      request.options.length === 0);
 
   if (acceptsFreeform) {
     return { interactionId, text: trimmed };
@@ -65,10 +83,19 @@ function matchOption(
     return byLabel;
   }
 
-  const numericIndex = Number(normalized);
-  if (Number.isInteger(numericIndex) && numericIndex > 0 && numericIndex <= options.length) {
-    return options[numericIndex - 1];
+  if (!POSITION_PATTERN.test(normalized) || !allowsPositionalReply(options)) {
+    return undefined;
+  }
+  const position = Number(normalized);
+  if (position > 0 && position <= options.length) {
+    return options[position - 1];
   }
 
   return undefined;
+}
+
+const POSITION_PATTERN = /^\d+$/;
+
+function isNumberNamed(option: InteractionOption): boolean {
+  return POSITION_PATTERN.test(option.id.trim()) || POSITION_PATTERN.test(option.label.trim());
 }

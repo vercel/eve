@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type { World } from "@workflow/world";
 import { z } from "zod";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import type { WorldDeliverResult } from "#hosts/world/world-actor.js";
 import { createWorldAgentRuntime, type WorldAgentRuntime } from "#hosts/world/world-subagents.js";
 import { storedProjection } from "#harness/session-machine/view.js";
@@ -396,13 +396,15 @@ async function runSeed(seed: number, stats: Stats, verbose = false): Promise<See
         },
         inputSchema: z.object({ subject: z.string() }),
       }),
-      poll_job: defineBuiltinDurableTool({
+      poll_job: defineResumableTool<{ readonly subject: string }, { readonly subject: string }>({
         description: "Poll a job, then wait.",
         inputSchema: z.object({ subject: z.string() }),
-        run: async (input, ctx) => {
-          await ctx.sleep(SLEEP_MS);
-          return { polled: `TOOL-${secret}-${(input as { subject: string }).subject}` };
-        },
+        onSteer: "keep",
+        resume: ({ subject }) => ({ done: { polled: `TOOL-${secret}-${subject}` } }),
+        start: ({ subject }, ctx) => ({
+          state: { subject },
+          wait: { wakeAt: ctx.now() + SLEEP_MS },
+        }),
       }),
       read_status: defineTool({
         description: "Read status.",

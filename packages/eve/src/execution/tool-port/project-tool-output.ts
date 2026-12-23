@@ -16,7 +16,11 @@ import {
   normalizeToolModelOutput,
   type ToolModelOutputContextOptions,
 } from "#execution/tool-port/tool-model-output.js";
-import { startsTasks, type HarnessToolDefinition } from "#harness/execute-tool.js";
+import {
+  isDetachingResumable,
+  startsTasks,
+  type HarnessToolDefinition,
+} from "#harness/execute-tool.js";
 import type { HarnessToolLookup } from "#harness/types.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
@@ -261,7 +265,7 @@ export async function projectAndFinalizeToolOutput(
     !skipProjectionOutputs.has(output) &&
     toolName !== REPLY_TOOL_NAME &&
     !definition?.frameworkAction &&
-    !startsTasks(definition) &&
+    (!startsTasks(definition) || isDetachingResumable(definition)) &&
     scope.stack !== undefined &&
     hasStage(scope.stack, "toolResult")
   ) {
@@ -382,7 +386,7 @@ export async function projectToolSettlement(input: ProjectToolSettlementInput): 
   const useDefinition =
     input.raw !== true &&
     definition !== undefined &&
-    !startsTasks(definition) &&
+    (!startsTasks(definition) || isDetachingResumable(definition)) &&
     (!isError || input.projectErrorOutput === true);
   let projected: Out;
   if (useDefinition) {

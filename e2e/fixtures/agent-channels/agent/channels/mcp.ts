@@ -12,6 +12,8 @@ export default mcpChannel({
     },
   },
   tools: {
+    include: ["confirm_status", "hand_off", "lookup_status"],
+    filter: ({ tools }) => tools.filter(({ name }) => name !== "hand_off").map(({ name }) => name),
     meta: {
       confirm_status: {
         ui: { resourceUri: STATUS_CARD_URI, visibility: ["app"] },

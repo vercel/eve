@@ -42,7 +42,6 @@ const WORKFLOW_CAPABILITIES: HostCapabilities = {
 
 export const workflowHost: SessionHostKind = {
   capabilities: WORKFLOW_CAPABILITIES,
-  dispatchStep: "publishDispatchedCallsStep",
   make: makeWorkflowHost,
 };
 

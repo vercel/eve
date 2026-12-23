@@ -1,4 +1,4 @@
-import { withAttachedStackContinuations } from "#execution/core/continuation-driver.js";
+import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
 import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
@@ -92,6 +92,7 @@ import {
   type WorldIoConfig,
   type WorldSessionRecord,
 } from "./world-actor-io.js";
+import { projectActiveTurnFromRecord } from "#hosts/fenced/active-turn.js";
 import type { WorldPort, WorldQueueOptions, WorldQueueResult } from "./world-port.js";
 
 const log = createLogger("execution.world-actor");
@@ -345,7 +346,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
   const runInRequest = config.runInRequest ?? true;
   const liveProgress = config.liveProgress ?? true;
   const now = config.now ?? (() => Date.now());
-  const continuations = withAttachedStackContinuations(config.continuations, config.harness, now);
+  const continuations = config.continuations ?? [createResumableToolDriver({ now })];
   const effectiveConfig =
     continuations === config.continuations ? config : { ...config, continuations };
   const ownerId = config.ownerId ?? `owner:${crypto.randomUUID()}`;
@@ -1815,6 +1816,8 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     end: (sessionId, reason) => controls.runControl(sessionId, { kind: "end", reason }),
 
     getRecord: readRecord,
+    getTurnState: async (sessionId) =>
+      projectActiveTurnFromRecord(await readRecord(sessionId), now()),
 
     async handleQueueMessage(message, meta, options) {
       const input = (message as { readonly input?: unknown } | null)?.input;

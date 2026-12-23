@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 interface Registry {
@@ -9,7 +9,7 @@ interface Registry {
 // output directories, so create them from the item names first.
 const docsRoot = join(import.meta.dirname, "..");
 const registryPath = join(docsRoot, "registry.json");
-const registry = (await import(registryPath, { with: { type: "json" } })).default as Registry;
+const registry = JSON.parse(await readFile(registryPath, "utf8")) as Registry;
 
 const outputDirs = new Set(
   registry.items.map((item) => dirname(join(docsRoot, "public/r", `${item.name}.json`))),

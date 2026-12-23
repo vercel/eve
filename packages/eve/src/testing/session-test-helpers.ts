@@ -88,7 +88,10 @@ export async function waitForParkedTurnStep(runId: string, count = 1): Promise<v
           globalThis,
           resolver.revivers,
         );
-        if (result.action === "parked" || (result.action === "paused" && result.on === "calls")) {
+        if (
+          result.action === "parked" ||
+          (result.action === "paused" && result.on === "continuations")
+        ) {
           parkedSteps++;
         }
       }

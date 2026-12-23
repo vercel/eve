@@ -18,17 +18,30 @@ export {
   type CoreSessionSendOptions,
   type CoreSessionStreamOptions,
 } from "#embed/core-session.js";
+export { subagentsHarness, type SubagentsHarnessOptions } from "#embed/subagents-harness.js";
 export {
-  createCoreSubagentDriver,
-  subagentsHarness,
+  childIdOf,
+  rootSessionIdOf,
+  SUBAGENT_SESSION_MARKER,
+  type ChildApprovalRelay,
+  type ChildSessionApprovalRequest,
+  type ChildSessionEvent,
+  type ChildSessionsHostPort,
+  type ChildSessionsPort,
+  type ChildSessionStatus,
+  type ChildSettlePolicy,
   type ChildUsageAttribution,
-  type CoreSubagentDriverOptions,
-  type SubagentsHarnessOptions,
-} from "#embed/core-subagents.js";
+  type OpenChildSessionOptions,
+} from "#execution/core/sessions-port.js";
 export {
-  defineBuiltinDurableTool,
-  type BuiltinDurableBody,
-  type BuiltinDurableContext,
+  defineResumableTool,
+  type ResumableToolConfig,
+  type ResumableToolContext,
+  type ResumableToolSpec,
+  type ToolQuestion,
+  type ToolTransition,
+  type ToolWait,
+  type ToolWakeEvent,
 } from "#hosts/fenced/durable-tools.js";
 export {
   createFencedActorRuntime,
@@ -38,6 +51,11 @@ export {
   type FencedActorConfig,
   type FencedActorRuntime,
 } from "#hosts/fenced/fenced-actor.js";
+export type {
+  ActiveTurnSnapshot,
+  ActiveTurnTaskSummary,
+  ActiveTurnWaitKind,
+} from "#shared/active-turn.js";
 export type { SessionRecord } from "#hosts/fenced/session-record.js";
 export type { SessionStorage, StoredEntry } from "#hosts/fenced/storage.js";
 export {
@@ -62,6 +80,10 @@ export {
   type StepLifecyclePort,
   type StepLifecycleScope,
   type TelemetryHost,
+  type WorkflowRunAddress,
+  type WorkflowRunEntry,
+  type WorkflowRunStartRequest,
+  type WorkflowRunsPort,
 } from "#context/core-host.js";
 export {
   runCoreStep,
@@ -82,6 +104,7 @@ export {
 export { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 export { defaultCoreHarness } from "#execution/core/default-harness.js";
+export { defaultSteeringHarness } from "#execution/core/steering-harness.js";
 export {
   createStructuredOutputHarness,
   defaultStructuredOutputHarness,
@@ -112,6 +135,7 @@ export {
   type HarnessPromptCacheIntent,
   type HarnessRequestContext,
   type HarnessStage,
+  type HarnessSteerWorkContext,
   type HarnessTaskEntry,
   type HarnessTasksSnapshot,
   type HarnessTool,
@@ -120,6 +144,7 @@ export {
   type InstructionsInput,
   type ModelCallError,
   type ModelErrorReason,
+  type SteerWorkDecision,
   type ToolDirectory,
   type ToolDirectoryEntry,
   type ToolDirectoryFilter,

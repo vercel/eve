@@ -33,7 +33,6 @@ import { registerStreamContractChecker } from "#protocol/session-events/checker.
 import { createEveAuthPorts } from "#runtime/auth-ports.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
-import { isTaskPromotion, readTaskPromotionCancel } from "#tools/task-handoff.js";
 import { eveLoggingTelemetrySink } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
 
 const registration = eveGlobal(`eve.core-host-registered${CORE_HOST_REALM}`, () => ({
@@ -50,16 +49,6 @@ export function createEveCoreHost(): CoreHost {
         stageAttachmentsToSandbox,
         stageHistoryAttachments,
         stageToolResultMedia,
-      },
-      inspectTaskPromotion: (value) => {
-        if (!isTaskPromotion(value)) return undefined;
-        const onCancel = readTaskPromotionCancel(value);
-        return {
-          handoff: value.handoff,
-          ...(onCancel !== undefined && { onCancel }),
-          ...(value.preview !== undefined && { preview: value.preview }),
-          workflowId: value.workflowId,
-        };
       },
       sandbox: {
         bindSandboxAbortSignal,

@@ -30,7 +30,7 @@ import {
 } from "#hosts/workflow/session/handoff-steps.js";
 import { migrateSessionCheckpoint } from "#backcompat/checkpoints/checkpoint-migrations.js";
 import { preV27Projection, withProjection } from "#backcompat/v26/pre-v27-checkpoint.js";
-import type { TaskRunAddress } from "#execution/tasks/table.js";
+import type { WorkflowRunAddress } from "#context/core-host.js";
 import {
   claimHandoffHooks,
   claimHandoffLease,
@@ -78,7 +78,7 @@ interface PreparedSuccessor {
   readonly checkpoint: SessionCheckpoint;
   readonly serializedContext: Record<string, unknown>;
   readonly importedTurnCount?: number;
-  readonly retiredTaskRuns?: readonly TaskRunAddress[];
+  readonly retiredTaskRuns?: readonly WorkflowRunAddress[];
 }
 
 async function prepareSuccessor(
@@ -256,6 +256,7 @@ async function startSuccessor(
       sessionState: checkpoint.sessionState,
       sessionTimeoutControl: createSessionTimeoutControl({
         deadline: input.reason === "prewarm" ? input.sessionTimeoutDeadline : undefined,
+        ...(checkpoint.retention !== undefined && { retention: checkpoint.retention }),
         sessionId,
         timeoutMs: checkpoint.sessionTimeoutMs,
       }),

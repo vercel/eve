@@ -2,10 +2,8 @@ import type { ModelMessage } from "ai";
 
 import type { AgentIdentity } from "#context/keys.js";
 import type { SessionCapabilities } from "#shared/session-types.js";
-import {
-  withAttachedStackContinuations,
-  type ContinuationDriver,
-} from "#execution/core/continuation-driver.js";
+import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
+import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import type { HostPorts } from "#context/core-host.js";
 import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
 import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
@@ -91,6 +89,8 @@ import {
   syncAlarmIndex,
 } from "./session-record.js";
 import type { SessionStorage } from "./storage.js";
+import type { ActiveTurnSnapshot } from "#shared/active-turn.js";
+import { projectActiveTurnFromRecord } from "./active-turn.js";
 
 const log = /*#__PURE__*/ createLogger("execution.fenced-actor");
 
@@ -187,6 +187,7 @@ export interface FencedActorRuntime {
   end(sessionId: string, reason?: string): Promise<ActorDeliverResult>;
   scanDueAlarms(at?: number): Promise<readonly string[]>;
   getRecord(sessionId: string): Promise<SessionRecord | undefined>;
+  getTurnState(sessionId: string): Promise<ActiveTurnSnapshot>;
 }
 
 type LocalSession = BaseLocalSession<ActorDeliverResult>;
@@ -204,7 +205,6 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     actorName,
     channelHost,
     handoverReserveMs = 5_000,
-    harness,
     isOwnerAlive,
     leaseMs = DEFAULT_LEASE_MS,
     lines,
@@ -217,7 +217,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     shutdownSignal,
     storage,
   } = config;
-  const continuations = withAttachedStackContinuations(config.continuations, harness, now);
+  const continuations = config.continuations ?? [createResumableToolDriver({ now })];
   const effectiveConfig =
     continuations === config.continuations ? config : { ...config, continuations };
   const ownerId = config.ownerId ?? `owner:${crypto.randomUUID()}`;
@@ -970,6 +970,8 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
 
     end: (sessionId, reason) => controls.runControl(sessionId, { kind: "end", reason }),
     getRecord: readRecord,
+    getTurnState: async (sessionId) =>
+      projectActiveTurnFromRecord(await readRecord(sessionId), now()),
 
     async interrupt(sessionId, interruptOptions) {
       const pending: {

@@ -4,6 +4,7 @@ import type { SessionAuthContext } from "#shared/session-types.js";
 import type { SkillLoadProvenance } from "#shared/step-catalog.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { HarnessStepInput, SessionStateMap } from "#harness/types.js";
+import type { ToolContinuation } from "#kernel/continuation.js";
 import type { GenericWorkPhase, WorkPhaseKind } from "#kernel/work-phase.js";
 import { SESSION_STATE_KEYS, sessionStateSlot } from "#kernel/session-state.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
@@ -87,6 +88,8 @@ export interface HarnessNextState {
 export interface TurnState {
   readonly queued?: HarnessStepInput;
   readonly batches: readonly Batch[];
+  readonly detached?: readonly ToolContinuation[];
+  readonly endingStepTurnId?: string;
   readonly remembered: Readonly<Record<string, RememberedApproval>>;
   readonly next?: HarnessNextState;
 }
@@ -98,7 +101,12 @@ const TURN_STATE = sessionStateSlot<TurnState>(SESSION_STATE_KEYS.turnState);
 export function readTurnState(state: SessionStateMap | undefined): TurnState {
   const raw = TURN_STATE.read(state);
   if (raw === undefined) return EMPTY_TURN_STATE;
-  if (!Array.isArray(raw.batches) || "suspended" in raw) {
+  if (
+    typeof raw !== "object" ||
+    raw === null ||
+    !Array.isArray(raw.batches) ||
+    "suspended" in raw
+  ) {
     throw new Error(
       `Session state "${TURN_STATE.key}" holds a pre-v20 turn shape without batches; migrate the checkpoint before reading it.`,
     );
@@ -113,11 +121,15 @@ export function writeTurnState<T extends { readonly state?: SessionStateMap }>(
   const persisted: TurnState = {
     batches: turn.batches,
     remembered: turn.remembered,
+    ...(turn.detached?.length && { detached: turn.detached }),
+    ...(turn.endingStepTurnId !== undefined && { endingStepTurnId: turn.endingStepTurnId }),
     ...(turn.queued !== undefined && { queued: turn.queued }),
     ...(turn.next !== undefined && { next: turn.next }),
   };
   const empty =
     persisted.batches.length === 0 &&
+    !persisted.detached?.length &&
+    persisted.endingStepTurnId === undefined &&
     persisted.queued === undefined &&
     persisted.next === undefined &&
     Object.keys(persisted.remembered).length === 0;

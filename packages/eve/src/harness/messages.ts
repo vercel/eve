@@ -8,6 +8,8 @@ import type { HarnessStepInput } from "#harness/types.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
 import { mediaTypeEssence } from "#shared/attachments/media-metadata.js";
+import { ANONYMOUS_PRINCIPAL, principalOf } from "#kernel/principal.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type {
   SessionHistoryAssistantPart,
@@ -296,8 +298,41 @@ function coalesceList<T>(
   return merged.length > 0 ? merged : undefined;
 }
 
+function hasTurnPayload(input: TurnInput): boolean {
+  return (
+    input.message !== undefined ||
+    (input.context !== undefined && input.context.length > 0) ||
+    (input.history !== undefined && input.history.length > 0)
+  );
+}
+
 export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
   const answers = coalesceList(a.answers, b.answers);
+  const aHasPayload = hasTurnPayload(a);
+  const bHasPayload = hasTurnPayload(b);
+  const auth =
+    a.auth === undefined ? b.auth : b.auth === undefined || !bHasPayload ? a.auth : b.auth;
+  const mergedSteeredBy: SessionAuthContext[] = [];
+  const seenPrincipals = new Set<string>();
+  const pushSteered = (candidate: SessionAuthContext | null | undefined) => {
+    if (candidate === undefined || candidate === null) return;
+    const key = principalOf(candidate);
+    if (key === ANONYMOUS_PRINCIPAL || seenPrincipals.has(key)) return;
+    seenPrincipals.add(key);
+    mergedSteeredBy.push(candidate);
+  };
+  for (const entry of a.steeredBy ?? []) pushSteered(entry);
+  if (
+    aHasPayload &&
+    bHasPayload &&
+    a.auth !== undefined &&
+    b.auth !== undefined &&
+    principalOf(a.auth) !== principalOf(b.auth)
+  ) {
+    pushSteered(a.auth);
+  }
+  for (const entry of b.steeredBy ?? []) pushSteered(entry);
+  const steeredBy = mergedSteeredBy.length > 0 ? mergedSteeredBy : undefined;
   const message = coalesceMessage(a.message, b.message);
   const context = coalesceList(a.context, b.context);
   const history = coalesceList(a.history, b.history);
@@ -310,6 +345,8 @@ export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
   const result = {
     ...(deliveries && { deliveries }),
     ...(answers && { answers }),
+    ...(auth !== undefined && { auth }),
+    ...(steeredBy !== undefined && { steeredBy }),
     ...(message !== undefined && { message }),
     ...(context && { context }),
     ...(history && { history }),

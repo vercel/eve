@@ -178,7 +178,7 @@ export default slackChannel({
 });
 ```
 
-When following a thread without mentions and using `no_reply`, return `principal: "retain"` only on messages directed at the agent (such as mentions). Setting channel-level `principal: "retain"` lets unmentioned side-chat interrupt a running turn, hold the caller's identity, or end the turn if the model calls `no_reply`.
+When following a thread without mentions and using `no_reply`, return `principal: "retain"` only on messages directed at the agent (such as mentions), or screen other participants' replies in `onMessage` using `ctx.activeTurn()`. Setting channel-level `principal: "retain"` lets unmentioned side-chat interrupt a running turn, hold the caller's identity, or end the turn if the model calls `no_reply`. See [Triage messages during an active turn](/docs/patterns/ambient-listening#triage-messages-during-an-active-turn).
 
 Message and interaction hooks expose the thread's session operations on `ctx`:
 
@@ -193,11 +193,12 @@ async onAppMention(ctx) {
   await ctx.clear();
   await ctx.end({ reason: "Start over" });
   const session = await ctx.resolveSession(); // pin later work to the current session ID
+  const active = await ctx.activeTurn(); // read active turn state without waking or creating a session
   return { auth: null };
 }
 ```
 
-`ctx.send()` uses the Slack sender's auth unless you pass `auth`. Each operation returns a `Delivery` receipt. `ctx.cancel()` does nothing on an idle session and throws `SessionNotActiveError` on a thread without a session.
+`ctx.send()` uses the Slack sender's auth unless you pass `auth`. Each operation returns a `Delivery` receipt. `ctx.cancel()` does nothing on an idle session and throws `SessionNotActiveError` on a thread without a session. `ctx.activeTurn()` returns a server-side, token-free `ActiveTurnSnapshot` without waking the session, or `undefined` when no session owns the thread; see [Active turn snapshots](/docs/channels/custom#active-turn-snapshots).
 
 <a id="reset-a-conversation" />
 
@@ -239,3 +240,18 @@ Images, PDFs, audio, video, and other files all reach the agent. See [Inbound at
 Private downloads use the session's app installation and need the `files:read` scope. Add it and reinstall the app before sending attachments. Downloads cover Slack's file hosts and URLs under [`api.fileBaseUrl`](#point-the-channel-at-a-different-slack-api-host), and use `api.fetch` when it's set. See [File uploads](/docs/channels/custom#file-uploads) for the `fetchFile` contract.
 
 eve saves files in the session sandbox under `/workspace/.eve/attachments`, and history keeps only that path. If eve can't reattach the original sandbox, later turns get a missing-file result. Store files outside the sandbox when the agent must keep them.
+
+#### Sending files from the sandbox
+
+Export `slackAttachFilesTool(slack)` from `agent/tools/attach_files.ts` to let the model attach files from the conversation's sandbox workspace to the active Slack thread or code channel:
+
+```ts title="agent/tools/attach_files.ts"
+import { slackAttachFilesTool } from "eve/channels/slack";
+import slack from "../channels/slack";
+
+export default slackAttachFilesTool(slack);
+```
+
+- Offered only on turns served by `slack` with a resolved destination, never in subagents. Pass `enabled` for extra per-turn gating, `sandbox` for a named sandbox environment, or `beforeAttach` for authorization checks before reading and before uploading.
+- Uses `slack`'s own credentials and `api` transport overrides, with an independent outbound limit (defaults to 5 files and 25 MiB per call, configurable via `maxFiles` and `maxBytes` up to those caps). Requires the `files:write` bot scope plus conversation history scopes (`channels:history`, `groups:history`, `im:history`, `mpim:history`) so delivery confirmation can poll the conversation before reporting success.
+- Call `attachSlackFiles(ctx, slack, files, options)` directly from a custom tool when you need to upload workspace files programmatically.

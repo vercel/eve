@@ -7,7 +7,8 @@ import {
   signInsEnded,
 } from "#execution/hitl/sign-in-callbacks.js";
 import { mergeCoreHost } from "#context/core-host.js";
-import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
+import { createSessionWorkflowRunsPort } from "#execution/tools/workflow/runs-port.js";
+import type { StartWorkflowToolRun } from "#execution/tools/workflow/start.js";
 import { createEveCoreHost } from "#runtime/register-eve-host.js";
 import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
@@ -17,6 +18,7 @@ import type { Commit, HandleEventFn } from "#harness/types.js";
 import { deriveSessionTitle } from "#execution/eve-workflow-attributes.js";
 import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
+import { withLiveChannelState } from "#channel/live-channel-state.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
 import { startSessionPrewarmers } from "#execution/session/step-scope/prewarm.js";
 import { readSessionSchedule, turnCapabilities } from "#context/session-schedule.js";
@@ -97,6 +99,7 @@ import { resolvePostDeliverPrincipal, resolvePreDeliverPrincipal } from "#kernel
 import { openRequests } from "#protocol/session-projection/reader.js";
 import type {
   DurableStepResult,
+  SuspendedStatusKeepalive,
   TurnStepInput,
   TurnStepResult,
 } from "#execution/session/turn-step-types.js";
@@ -245,6 +248,7 @@ export interface SessionStepHost {
   readonly callbackBaseUrl?: string;
   setAttributes(attributes: Record<string, EveAttributeValue>): Promise<void>;
   readonly createRuntime: CreateRuntime;
+  readonly startWorkflowRun?: StartWorkflowToolRun;
   readonly toolStubs?: ToolStubHost;
   readonly deliver?: DurableHost["deliver"];
 }
@@ -494,6 +498,9 @@ async function runSessionStepBody(
       }
       resolved =
         admission.inputs.length === 0 ? undefined : admission.inputs.reduce(coalesceTurnInputs);
+      if (resolved !== undefined && delivery.auth !== undefined && resolved.auth === undefined) {
+        resolved = { ...resolved, auth: delivery.auth };
+      }
     }
     const answers =
       delivery?.auth === undefined
@@ -507,6 +514,14 @@ async function runSessionStepBody(
     if (answers !== undefined) resolved = answers;
     const ignoredActiveDelivery =
       delivery !== undefined && resolved === undefined && !startedBetweenTurns;
+    const openQuestionIds = new Set(
+      openRequests(storedProjection(durableSession.state).view)
+        .filter((row) => row.request.kind === "question")
+        .map((row) => row.interactionId),
+    );
+    const hasQuestionAnswers =
+      answers !== undefined &&
+      (answers.answers ?? []).some((answer) => openQuestionIds.has(answer.interactionId));
     const postPrincipal = resolvePostDeliverPrincipal({
       currentAuth: ctx.get(AuthKey),
       deferCallerSteeredClear: prePrincipal.deferCallerSteeredClear,
@@ -514,6 +529,7 @@ async function runSessionStepBody(
       deliverySteeredBy: delivery?.steeredBy,
       hadInitiator,
       hasAnswers: answers !== undefined,
+      hasQuestionAnswers,
       hasDelivery: delivery !== undefined,
       ignoredActiveDelivery,
       preserveAuthAttributes: delivery?.preserveAuthAttributes,
@@ -555,6 +571,13 @@ async function runSessionStepBody(
         delegatedUsage: runtimeResults.delegatedUsage,
         runtimeActionResults: runtimeResults.results,
       };
+    }
+    const wakes = [
+      ...(input.input?.continuationWake !== undefined ? [input.input.continuationWake] : []),
+      ...(input.input?.continuationWakes ?? []),
+    ];
+    if (wakes.length > 0) {
+      resolved = { ...resolved, continuationWakes: wakes };
     }
 
     if (rawDelivery !== undefined) {
@@ -739,6 +762,18 @@ async function runSessionStepBody(
       lastCall: boolean,
       deferCallerSteeredClear: boolean,
     ): Promise<StepResult> => {
+      let startedWorkflowRun = false;
+      const workflowRuns =
+        host.startWorkflowRun === undefined
+          ? undefined
+          : createSessionWorkflowRunsPort({
+              ctx,
+              onRunActivity: () => {
+                startedWorkflowRun = true;
+              },
+              session: () => lifecycleSession,
+              startRun: host.startWorkflowRun,
+            });
       const step = createKernel({
         abortSignal,
         capabilities,
@@ -763,9 +798,10 @@ async function runSessionStepBody(
         handleEvent,
         harness,
         hitl: defaultHitlHandlers,
-        hostPorts: mergeCoreHost(createEveCoreHost(), {
-          host: { backgroundTasks: defaultBackgroundTasksPort },
-        }),
+        hostPorts:
+          workflowRuns === undefined
+            ? createEveCoreHost()
+            : mergeCoreHost(createEveCoreHost(), { host: { workflowRuns } }),
         instrumentation: instrumentation?.prepareExecution(),
         resolveModel,
         runtimeIdentity,
@@ -778,7 +814,12 @@ async function runSessionStepBody(
         steeringSignal: input.steeringSignal,
         typedAnswers,
       });
-      return await step(lifecycleSession, stepInput);
+      const result = await step(lifecycleSession, stepInput);
+      if (!startedWorkflowRun) return result;
+      return {
+        ...result,
+        session: markSandboxRunning(result.session, await sandboxIdleTimeoutMs(result.session)),
+      };
     };
 
     let completedModelCall: CompletedModelCallCheckpoint | undefined;
@@ -812,7 +853,12 @@ async function runSessionStepBody(
                 ctx.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
               }
               ctx.setVirtualContext(ToolChannelKey, {
-                channel: channelOf(ctx),
+                get channel() {
+                  return withLiveChannelState(channelOf(ctx), {
+                    getState: () => adapterCtx.state,
+                    persist: publisher.dispatcher.saveChannelState,
+                  });
+                },
                 to: createToolChannelTo({
                   createRuntime: host.createRuntime,
                   delegated: hasDelegatedSessionContext(input.serializedContext),
@@ -912,8 +958,8 @@ async function runSessionStepBody(
 function suspendedStatusKeepaliveFor(
   ctx: ContextContainer,
   result: DurableStepResult,
-): { readonly intervalMs: number; readonly maxRefreshes: number } | undefined {
-  if (result.action !== "paused" || (result.on !== "tasks" && result.on !== "calls")) {
+): SuspendedStatusKeepalive | undefined {
+  if (result.action !== "paused" || (result.on !== "continuations" && result.on !== "tasks")) {
     return undefined;
   }
   const adapter = ctx.get(ChannelKey);
@@ -922,7 +968,9 @@ function suspendedStatusKeepaliveFor(
   if (keepalive.shouldRefresh !== undefined && !keepalive.shouldRefresh(adapter?.state ?? {})) {
     return undefined;
   }
+  const firstRefreshMs = keepalive.firstRefreshMs?.(adapter?.state ?? {});
   return {
+    ...(firstRefreshMs !== undefined && { firstRefreshMs }),
     intervalMs: keepalive.intervalMs,
     maxRefreshes: keepalive.maxRefreshes,
   };

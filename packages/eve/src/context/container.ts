@@ -115,6 +115,28 @@ interface AsyncContextGlobals {
   };
 }
 
+const PARENT_CONTEXT = Symbol.for("eve.parent-context");
+
+export function parentContextOf<T extends object>(ctx: T): T | undefined {
+  if (!(PARENT_CONTEXT in ctx)) return undefined;
+  const parent = (ctx as { readonly [PARENT_CONTEXT]?: T })[PARENT_CONTEXT];
+  return parent === undefined || parent === ctx ? undefined : parent;
+}
+
+export function rootContextOf<T extends object>(ctx: T): T {
+  let current: T = ctx;
+  for (;;) {
+    const parent = parentContextOf(current);
+    if (parent === undefined) return current;
+    current = parent;
+  }
+}
+
+export function attachParentContext<T extends AlsContext>(child: T, parent: AlsContext): T {
+  Object.defineProperty(child, PARENT_CONTEXT, { enumerable: false, value: parent });
+  return child;
+}
+
 function scopesConflict(incoming: unknown, active: unknown): boolean {
   const a = incoming as {
     readonly context?: unknown;
@@ -124,8 +146,12 @@ function scopesConflict(incoming: unknown, active: unknown): boolean {
     readonly context?: unknown;
     readonly values?: ReadonlyMap<symbol, unknown>;
   };
-  if (a?.context !== undefined && b?.context !== undefined && a.context !== b.context) {
-    return true;
+  if (a?.context !== undefined && b?.context !== undefined) {
+    const rootA =
+      typeof a.context === "object" && a.context !== null ? rootContextOf(a.context) : a.context;
+    const rootB =
+      typeof b.context === "object" && b.context !== null ? rootContextOf(b.context) : b.context;
+    if (rootA !== rootB) return true;
   }
   if (a?.values !== undefined && b?.values !== undefined) {
     for (const [key, value] of a.values) {

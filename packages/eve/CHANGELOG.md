@@ -1,5 +1,68 @@
 # eve
 
+## 1.25.0
+
+Released 2026-12-22 · [Compare with 1.24.0](https://github.com/vercel/eve/compare/eve%401.24.0...eve%401.25.0)
+
+### Features
+
+- Add `slackAttachFilesTool` and `attachSlackFiles` to `eve/channels/slack` so agents can attach sandbox workspace files to the active Slack thread or code channel using the channel's own credentials, transport, upload limits, and delivery confirmation. ([#8193](https://github.com/vercel/eve/pull/8193))
+
+### Bug Fixes
+
+- Evaluate JSON Schema `pattern` and `patternProperties` regular expressions in bounded linear time so complex patterns finish quickly without backtracking stalls. ([#8150](https://github.com/vercel/eve/pull/8150))
+- Post approval and question cards on Telegram through `chatSdkChannel` by encoding short card button keys that fit within Telegram's 64-byte callback data limit.
+  Button presses now resolve against the posted card in channel state instead of embedding full UUID interaction IDs in callback data. Thanks @Mahmoud-Qassem for reporting this in #8139. ([#8140](https://github.com/vercel/eve/pull/8140))
+- Resume a code-mode program when every pending approval in its batch is denied, so the call rejects with a catchable `ToolError` instead of leaving the turn parked. ([#8212](https://github.com/vercel/eve/pull/8212))
+- Build Docker sandbox templates with resources when the Docker daemon cannot see the agent's local filesystem, such as an agent running inside a container against the host Docker socket.
+  The template build container now receives resources through `docker cp` instead of a bind mount. Thanks @justAnArthur for reporting this in #8195. ([#8197](https://github.com/vercel/eve/pull/8197))
+- Stop reading typed numbers as option positions when any option is itself named by a number, and accept only plain digits as positions.
+  Number-named option lists now render with bullets and non-positional reply hints instead of numbered lists. Thanks @rajdeepkhandelwal for reporting this in #8133. ([#8134](https://github.com/vercel/eve/pull/8134))
+- Record cross-principal responders in `steeredBy` when another authenticated user answers an open `ctx.ask()` or `ask_question` prompt, and refuse unauthenticated answers to questions on authenticated turns so `turn_steered` guards remain enforced without blocking collaborative answers. ([#8210](https://github.com/vercel/eve/pull/8210))
+- Share Slack Web API HTTP 429 cooldowns per method and installation across `slackChannel()` traffic, and fail fast without retrying throttled status writes (`assistant.threads.setStatus`, `agents.sessions.setStatus`). ([#8082](https://github.com/vercel/eve/pull/8082))
+- Show a tool approval's call input under the prompt in Telegram, as Slack does: the first 10 fields as `name: value` lines, a `+N more fields` line, and a non-object input as pretty JSON, within the 4,000-character prompt limit. ([#8196](https://github.com/vercel/eve/pull/8196))
+
+## 1.24.0
+
+Released 2026-12-22 · [Compare with 1.23.0](https://github.com/vercel/eve/compare/eve%401.23.0...eve%401.24.0)
+
+### Features
+
+- Support returning `workflow()` from `eve/tools/workflow` (`mode: "execute"` with or without `tools: true`, and `mode: "task"`) inside `defineDynamic()` so agents can gate runtime workflow programs per turn or surface, deferring the isolated QuickJS workflow sandbox in Nitro builds through the lazy sandbox loader when dynamic tools are declared. ([#8129](https://github.com/vercel/eve/pull/8129))
+
+### Bug Fixes
+
+- Send the native compaction block first for Anthropic and OpenAI: recalled memory and other client context placed ahead of it now follow it, so Anthropic requests after a native compaction no longer fail with "`compaction` block must be sent first". ([#8185](https://github.com/vercel/eve/pull/8185))
+- Fix builds failing with a missing export error when an extension imports `getCurrentAuth` from `eve/context`. ([#8190](https://github.com/vercel/eve/pull/8190))
+- MCP `tools/list` pagination now follows an empty-string `nextCursor` instead of stopping early and dropping tools on later pages.
+  Only an omitted or `null` `nextCursor` ends pagination, as the MCP specification requires. ([#8089](https://github.com/vercel/eve/pull/8089))
+- Raise the default per-turn step limit from 50 to 200 steps so long multi-step turns do not fail prematurely with `TURN_STEP_LIMIT`. ([#8191](https://github.com/vercel/eve/pull/8191))
+- Linear and Chat SDK channels now post an approval or question again at the next commit when the platform did not accept it, instead of treating it as shown and leaving the session waiting on a prompt nobody can see. ([#8126](https://github.com/vercel/eve/pull/8126))
+- Strip `**bold**` and `*italic*` markers from reasoning status text when the emphasized span contains an underscore, such as a snake_case tool name. ([#8091](https://github.com/vercel/eve/pull/8091))
+
+## 1.23.0
+
+Released 2026-12-21 · [Compare with 1.22.0](https://github.com/vercel/eve/compare/eve%401.22.0...eve%401.23.0)
+
+### Features
+
+- Configure MCP server instructions per channel or authenticated caller, with the option to replace the built-in agent tool guidance. ([#8175](https://github.com/vercel/eve/pull/8175))
+- The MCP channel can now limit which agent tools clients can list and call using a static allowlist, a per-caller filter, or both. ([#8176](https://github.com/vercel/eve/pull/8176))
+- Authored tools can declare a display title and boolean MCP annotations that appear in `mcpChannel` tool listings without changing tool execution or approval. ([#8174](https://github.com/vercel/eve/pull/8174))
+- Add `replaceSession(snapshot, options)` on `SessionStore` and `useEveAgent` (React, Vue, Svelte, Solid) to switch between persisted sessions in place without remounting components. ([#8049](https://github.com/vercel/eve/pull/8049))
+- Keep Slack's assistant thread status indicator visible while turns are suspended waiting on subagent tasks or durable workflow tools by waking on bounded durable timers to refresh the status. ([#7959](https://github.com/vercel/eve/pull/7959))
+
+### Bug Fixes
+
+- Preserve custom `toModelOutput` formatting when durable tools settle with an error outcome. ([#8164](https://github.com/vercel/eve/pull/8164))
+- Allow incoming steering messages to interrupt later model steps before they emit output, even when an earlier step in the same turn already streamed narration text. ([#8164](https://github.com/vercel/eve/pull/8164))
+- Combine follow-ups that one person sends while a turn is running into one turn again when they differ only in attributes listed in `preserveAuthAttributes`, such as Slack's per-message `action_token`. ([#8173](https://github.com/vercel/eve/pull/8173))
+- Restore the Slack thread status after a renderer posts in the thread while the turn is still working. ([#8179](https://github.com/vercel/eve/pull/8179))
+- Run a Slack renderer's `status` hook again each time eve refreshes the thread status, so a hook that waits before it opens an Agent Session is respected while a turn is suspended and can open the session during one long tool call. ([#8179](https://github.com/vercel/eve/pull/8179))
+- Send fewer Slack thread status updates by not repeating unchanged text at every model step and by keeping each tool label for at least three seconds before the next step's label replaces it. ([#8179](https://github.com/vercel/eve/pull/8179))
+- Avoid repeating already-delivered messages in Slack thread context when follow-up messages arrive before the agent replies under `threadContext: { since: "last-agent-reply" }`. ([#8164](https://github.com/vercel/eve/pull/8164))
+- Let a steering message that waited for another turn to end join its sender's next turn, instead of waiting behind that turn while it runs or is paused on an approval, question, or sign-in. ([#8173](https://github.com/vercel/eve/pull/8173))
+
 ## 1.22.0
 
 Released 2026-12-21 · [Compare with 1.21.0](https://github.com/vercel/eve/compare/eve%401.21.0...eve%401.22.0)

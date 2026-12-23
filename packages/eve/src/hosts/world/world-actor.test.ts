@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { createCoreAgent } from "#embed/core-agent.js";
-import { positiveUsageOf } from "#embed/core-subagents.js";
-import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
+import { positiveUsageOf } from "#hosts/fenced/child-sessions.js";
+import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createWorldActorRuntime } from "#hosts/world/world-actor.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
 import { createWorldAgentRuntime } from "#hosts/world/world-subagents.js";
@@ -304,7 +304,10 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
             instructions: "Inspect tools.",
             model: createScriptedModel((opts) => {
               seenChildToolNames.push((opts.tools ?? []).map((t) => t.name));
-              return { toolCall: { id: "try-admin", input: {}, name: "root_admin" } };
+              if (seenChildToolNames.length === 1) {
+                return { toolCall: { id: "try-admin", input: {}, name: "root_admin" } };
+              }
+              return "Root admin unavailable.";
             }).model,
             modelContextWindowTokens: 128_000,
             tools: { root_admin: restrictedTool, safe_tool: safeTool },
@@ -653,7 +656,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       {
         agentKey: "agent-key-a",
         continuations: [
-          createBuiltinDurableDriver({ durable_sleep: sleepA.body }, { now: () => clock }),
+          createResumableToolDriver({ durable_sleep: sleepA.spec }, { now: () => clock }),
         ],
         now: () => clock,
         world,
@@ -672,7 +675,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       {
         agentKey: "agent-key-b",
         continuations: [
-          createBuiltinDurableDriver({ durable_sleep: sleepB.body }, { now: () => clock }),
+          createResumableToolDriver({ durable_sleep: sleepB.spec }, { now: () => clock }),
         ],
         now: () => clock,
         world,
@@ -695,7 +698,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       },
       {
         continuations: [
-          createBuiltinDurableDriver({ durable_sleep: sleepUnkeyed.body }, { now: () => clock }),
+          createResumableToolDriver({ durable_sleep: sleepUnkeyed.spec }, { now: () => clock }),
         ],
         now: () => clock,
         world,

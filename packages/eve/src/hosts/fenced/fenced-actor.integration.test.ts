@@ -7,7 +7,7 @@ import { z } from "zod";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession } from "#embed/core-session.js";
 import { sqlite } from "#embed/core-sqlite.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { parseSessionRecord, sessionStorageKey } from "#hosts/fenced/session-record.js";
 import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
@@ -133,16 +133,20 @@ describe("FencedActor with node:sqlite persistence", () => {
           ).model,
           modelContextWindowTokens: 128_000,
           tools: {
-            fetch_order: defineBuiltinDurableTool({
+            fetch_order: defineResumableTool<
+              { readonly orderId: string },
+              { readonly id: string; readonly run: number }
+            >({
               description: "Fetch once then sleep.",
               inputSchema: z.object({ orderId: z.string() }),
-              run: async ({ orderId }: { readonly orderId: string }, ctx) => {
-                const record = await ctx.step("fetch", () => {
-                  fetchRuns += 1;
-                  return { id: orderId, run: fetchRuns };
-                });
-                await ctx.sleep(5_000);
-                return record;
+              onSteer: "keep",
+              resume: (record) => ({ done: record }),
+              start: ({ orderId }, ctx) => {
+                fetchRuns += 1;
+                return {
+                  state: { id: orderId, run: fetchRuns },
+                  wait: { wakeAt: ctx.now() + 5_000 },
+                };
               },
             }),
           },
@@ -239,12 +243,16 @@ describe("FencedActor with node:sqlite persistence", () => {
                   },
                   inputSchema: z.object({}),
                 }),
-                pick_region: defineBuiltinDurableTool({
+                pick_region: defineResumableTool({
                   description: "Ask for a region.",
                   inputSchema: z.object({}),
-                  run: async (_input, ctx) => {
+                  onSteer: "keep",
+                  resume: (_state, event) => ({
+                    done: { region: event.kind === "answer" ? (event.answer.text ?? "") : "" },
+                  }),
+                  start: () => {
                     asked += 1;
-                    return { region: (await ctx.ask({ prompt: "Which region?" })).text ?? "" };
+                    return { state: null, wait: { ask: { prompt: "Which region?" } } };
                   },
                 }),
               },
@@ -281,7 +289,7 @@ describe("FencedActor with node:sqlite persistence", () => {
       expect(finished.status).toBe("idle");
       expect(finished.settledTurn?.output).toBe("Parent final: deployed to eu-west.");
       expect(ran).toBe(1);
-      expect(asked).toBe(2);
+      expect(asked).toBe(1);
       expect(await third.pending()).toEqual([]);
       await third.close();
     } finally {

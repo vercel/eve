@@ -1,10 +1,9 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { AlsContext } from "#context/container.js";
+import { AuthKey, SteeredByKey } from "#context/keys.js";
 import { runOutsideWorkflowStep } from "#context/workflow-step.js";
-import {
-  inspectContinuations,
-  withAttachedStackContinuations,
-} from "#execution/core/continuation-driver.js";
+import { evaluateSteerWork, hasSteerWorkStage } from "#definitions/harness/stack.js";
+import { ContinuationWakesKey, inspectContinuations } from "#execution/core/continuation-driver.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { withCoreHost, type HostPorts } from "#context/core-host.js";
 import {
@@ -26,6 +25,7 @@ import {
   type SessionStore,
   type StepRuntime,
   waitOf,
+  workingTaskIdsOf,
 } from "#execution/core/step-session.js";
 import { GenerationSteering } from "#harness/generation-steering.js";
 import {
@@ -57,6 +57,7 @@ import type {
 } from "#harness/types.js";
 import { withUsageSink } from "#harness/usage-sink.js";
 import {
+  attachClientContext,
   hasEphemeralClientContext,
   hasWakingTurnInput,
   readClientContext,
@@ -67,11 +68,18 @@ import {
   queueTurnInputFirst,
   type KernelSnapshot,
 } from "#kernel/decide.js";
-import { earliestWakeAt } from "#kernel/continuation.js";
+import {
+  earliestWakeAt,
+  isRunnableContinuation,
+  type ContinuationSteerPolicy,
+  type ToolContinuation,
+} from "#kernel/continuation.js";
+import { principalOf } from "#kernel/principal.js";
 import { dueContinuations } from "#kernel/wait.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 
 const EMPTY_HOST_PORTS: HostPorts = {};
+const MAX_WORKING_TASKS = 32;
 
 class MissingContinuationDriverError extends Error {
   constructor(kind: string, callId: string) {
@@ -81,30 +89,44 @@ class MissingContinuationDriverError extends Error {
 }
 
 export async function clearSession(runtime: StepRuntime, store: SessionStore): Promise<StepResult> {
+  const detached = [...(store.view().turn.detached ?? [])];
+  const preservedDetached: ToolContinuation[] = [];
+  for (const entry of detached) {
+    const driver = runtime.config.continuations?.find((d) => d.kind === entry.kind);
+    if (driver?.terminate !== undefined) {
+      const terminated = await driver.terminate(runtime, store, entry.callId);
+      if (!terminated) {
+        const latest = store.view().turn.detached?.find((d) => d.callId === entry.callId);
+        preservedDetached.push(latest ?? entry);
+      }
+    } else if (driver !== undefined) {
+      await driver.cancel(runtime, store, entry.callId);
+    } else {
+      preservedDetached.push(entry);
+    }
+  }
   const delivery = controlDeliveryFor(store.view(), runtime.config.controlDelivery);
-  await store.apply(controlled(delivery, "clear", (cause) => clear(store.view(), { cause })));
+  await store.apply(
+    controlled(delivery, "clear", (cause) =>
+      clear(store.view(), {
+        cause,
+        ...(preservedDetached.length > 0 && { preservedDetached }),
+      }),
+    ),
+  );
   return {
     outcome: { kind: "idle" },
-    session:
-      runtime.hostPorts.host.backgroundTasks?.clearResults(store.session()) ?? store.session(),
+    session: store.session(),
   };
 }
 
 export function createKernel(inputConfig: KernelConfig): StepFn {
-  const attachedContinuations = withAttachedStackContinuations(
-    inputConfig.continuations,
-    inputConfig.harness,
-    inputConfig.now,
-  );
   const hitl = resolveHitlHandlers({
-    continuations: attachedContinuations,
+    continuations: inputConfig.continuations,
     harness: inputConfig.harness,
     hitl: inputConfig.hitl,
   });
-  const config: KernelConfig =
-    attachedContinuations === inputConfig.continuations && hitl === inputConfig.hitl
-      ? inputConfig
-      : { ...inputConfig, continuations: attachedContinuations, hitl };
+  const config: KernelConfig = hitl === inputConfig.hitl ? inputConfig : { ...inputConfig, hitl };
   const environment = config.environment ?? "unknown";
   const eveVersion = config.eveVersion ?? "0.0.0";
   config.instrumentation?.installAiSdkWarningLogger();
@@ -188,14 +210,133 @@ async function driveKernel(
   if (isReplyInput(store, input)) return await replyDirectly(runtime, store, input!);
 
   const ending = endingStepKeys(store.view());
-  const snapshot = (hasQueued = false): KernelSnapshot => {
+  let resolvedSteerDecisions:
+    | Record<
+        string,
+        { readonly action: ContinuationSteerPolicy; readonly fallback: "keep" | "cancel" }
+      >
+    | undefined;
+  const resolveSteerActions = async (
+    steered: boolean,
+    incoming?: HarnessStepInput,
+  ): Promise<Record<string, ContinuationSteerPolicy> | undefined> => {
+    if (!steered) return undefined;
+    const view = store.view();
+    const activeTurnId = activeTurnIdOf(view.projection);
+    const nowMs = runtime.config.now?.() ?? Date.now();
+    const continuations = dueContinuations(
+      inspectContinuations(runtime, store, activeTurnId),
+      nowMs,
+    );
+    const foreground = continuations.filter((c) => c.detached !== true);
+    if (foreground.length === 0) return undefined;
+    const hasHook = hasSteerWorkStage(runtime.config.harness);
+    if (!hasHook && !foreground.some((c) => c.onSteer === "background")) return undefined;
+    const cached = resolvedSteerDecisions ?? {};
+    const actions: Record<string, ContinuationSteerPolicy> = {};
+    const turnCallerAuth = runtime.ctx.get(AuthKey) ?? null;
+    const incomingHasTurn = hasWakingTurnInput(incoming);
+    const queuedHasTurn = hasWakingTurnInput(view.turn.queued);
+    const explicitAuth =
+      incomingHasTurn && incoming?.auth !== undefined
+        ? incoming.auth
+        : queuedHasTurn && view.turn.queued?.auth !== undefined
+          ? view.turn.queued.auth
+          : incoming?.auth !== undefined
+            ? incoming.auth
+            : input?.auth;
+    const candidateSteeredBy = [
+      ...(incoming?.steeredBy ?? []),
+      ...(view.turn.queued?.steeredBy ?? []),
+      ...(runtime.ctx.get(SteeredByKey) ?? []),
+    ];
+    const crossPrincipalSteerer = candidateSteeredBy.find(
+      (entry) => principalOf(entry) !== principalOf(turnCallerAuth),
+    );
+    const incomingAuth =
+      explicitAuth !== undefined && principalOf(explicitAuth) !== principalOf(turnCallerAuth)
+        ? explicitAuth
+        : crossPrincipalSteerer !== undefined
+          ? crossPrincipalSteerer
+          : (explicitAuth ?? turnCallerAuth);
+    const isCrossPrincipal = principalOf(incomingAuth) !== principalOf(turnCallerAuth);
+    let workingTaskCount = workingTaskIdsOf(runtime, store).length;
+    for (const c of foreground) {
+      if (Object.hasOwn(cached, c.callId)) {
+        const entry = cached[c.callId]!;
+        if (entry.action === "background") {
+          if (workingTaskCount < MAX_WORKING_TASKS) {
+            actions[c.callId] = "background";
+            workingTaskCount += 1;
+          } else {
+            actions[c.callId] = entry.fallback;
+            cached[c.callId] = { action: entry.fallback, fallback: entry.fallback };
+          }
+        } else {
+          actions[c.callId] = entry.action;
+        }
+        continue;
+      }
+      const defaultAction: "keep" | "cancel" = c.onSteer === "keep" ? "keep" : "cancel";
+      const toolName =
+        view.turn.batches.find((b) => Object.hasOwn(b.work, c.callId))?.work[c.callId]?.call
+          .toolName ??
+        c.task?.toolName ??
+        c.kind;
+      const canBackground =
+        c.canBackground === true &&
+        runtime.config.continuations?.find((entry) => entry.kind === c.kind)?.detach !== undefined;
+      const decision = hasHook
+        ? await evaluateSteerWork(
+            runtime.config.harness,
+            {
+              callId: c.callId,
+              canBackground,
+              ...(c.startedAtMs !== undefined && {
+                elapsedMs: Math.max(0, nowMs - c.startedAtMs),
+              }),
+              incomingAuth,
+              isCrossPrincipal,
+              kind: c.kind === "workflow-tool" ? "workflow" : "resumable",
+              toolName,
+              workingTaskCount,
+            },
+            defaultAction,
+          )
+        : c.onSteer;
+      if (decision === "keep" || decision === "cancel") {
+        actions[c.callId] = decision;
+        cached[c.callId] = { action: decision, fallback: defaultAction };
+      } else {
+        const fallback = typeof decision === "object" ? decision.fallback : defaultAction;
+        if (canBackground && workingTaskCount < MAX_WORKING_TASKS) {
+          actions[c.callId] = "background";
+          cached[c.callId] = { action: "background", fallback };
+          workingTaskCount += 1;
+        } else {
+          actions[c.callId] = fallback;
+          cached[c.callId] = { action: fallback, fallback };
+        }
+      }
+    }
+    resolvedSteerDecisions = cached;
+    return actions;
+  };
+  const snapshot = (
+    hasQueued = false,
+    steerActions?: Readonly<Record<string, ContinuationSteerPolicy>>,
+  ): KernelSnapshot => {
     const view = store.view();
     const session = store.session();
     const activeTurnId = activeTurnIdOf(view.projection);
     return {
       activeTurnId,
       awaitsProviderToolResult: awaitsProviderToolResult(session.history),
-      blocked: waitOf(runtime, store, { hasQueuedTurnInput: hasQueued }).kind === "waiting",
+      blocked:
+        waitOf(runtime, store, {
+          hasQueuedTurnInput: hasQueued,
+          ...(steerActions && { steerActions }),
+        }).kind === "waiting",
       continuations: dueContinuations(
         inspectContinuations(runtime, store, activeTurnId),
         runtime.config.now?.() ?? Date.now(),
@@ -204,12 +345,25 @@ async function driveKernel(
       hasQueuedClientContext: hasEphemeralClientContext(view.turn.queued),
       hasQueuedTurnInput: hasQueuedTurnInput(view),
       queuedMessagePresent: view.turn.queued?.message !== undefined,
-      workingTaskIds: runtime.hostPorts.host.backgroundTasks?.workingTaskIds(session) ?? [],
+      ...(steerActions !== undefined && { steerActions }),
+      workingTaskIds: workingTaskIdsOf(runtime, store),
     };
   };
   const idle = (): StepResult => ({ outcome: { kind: "idle" }, session: store.session() });
 
-  const runtimeWork = await settleRuntimeWork(runtime, store, input);
+  const wakes = input?.continuationWakes;
+  let stepInput = input;
+  if (wakes !== undefined && wakes.length > 0) {
+    const existing = runtime.ctx.get(ContinuationWakesKey);
+    runtime.ctx.setVirtualContext(
+      ContinuationWakesKey,
+      existing !== undefined ? [...existing, ...wakes] : [...wakes],
+    );
+    const { continuationWakes: _wakes, ...rest } = input!;
+    stepInput = Object.keys(rest).length === 0 ? undefined : rest;
+  }
+
+  const runtimeWork = await settleRuntimeWork(runtime, store, stepInput);
   if (runtimeWork === undefined) return idle();
   const hitl = resolveHitlHandlers(runtime.config);
   const intake =
@@ -223,9 +377,28 @@ async function driveKernel(
   if (intake.kind === "stop") return intake.result;
   let received = intake.input;
   let message = intake.message;
+  const earlySteerActions =
+    intake.steer && store.view().turn.batches.some((b) => b.owner !== undefined)
+      ? await resolveSteerActions(true, received)
+      : undefined;
+  const preserveBatchOwners =
+    earlySteerActions === undefined
+      ? undefined
+      : new Set(
+          Object.entries(earlySteerActions)
+            .filter(([, policy]) => policy === "background" || policy === "keep")
+            .map(([id]) => id),
+        );
   const decided: HumanDecisions =
     hitl !== undefined
-      ? await hitl.settleHumanInput(runtime, store, intake)
+      ? await hitl.settleHumanInput(
+          runtime,
+          store,
+          intake,
+          preserveBatchOwners !== undefined && preserveBatchOwners.size > 0
+            ? { preserveBatchOwners }
+            : undefined,
+        )
       : { approved: [], settledApprovals: false };
   const settled = snapshot();
   if (
@@ -238,10 +411,12 @@ async function driveKernel(
     received = withoutTurnInput(received);
     message = undefined;
   }
-  const beforeTurn = snapshot(hasWakingTurnInput(received) || hasQueuedTurnInput(store.view()));
-  if (parksBeforeTurn(beforeTurn, decided.approved.length)) {
+  const hasWaking = hasWakingTurnInput(received) || hasQueuedTurnInput(store.view());
+  const preSteerActions = await resolveSteerActions(hasWaking, received);
+  const beforeTurn = snapshot(hasWaking, preSteerActions);
+  if (!decided.settledApprovals && parksBeforeTurn(beforeTurn, decided.approved.length)) {
     await store.apply(queueInput(store.view(), compactInput(received)));
-    return parkSession(runtime, store, earliestWakeAt(beforeTurn.continuations));
+    return parkSession(runtime, store, earliestWakeAt(beforeTurn.continuations), preSteerActions);
   }
   const turn = await prepareTurnInput(store, received, {
     attachments: runtime.hostPorts.host.attachments,
@@ -249,6 +424,11 @@ async function driveKernel(
     ctx: runtime.ctx,
   });
   const deliveries = deliveriesOf(input, received);
+  const driverFor = (kind: string, callId: string) => {
+    const driver = runtime.config.continuations?.find((entry) => entry.kind === kind);
+    if (driver === undefined) throw new MissingContinuationDriverError(kind, callId);
+    return driver;
+  };
   if (intake.opensTurn) {
     const turnMetadata = received?.metadata ?? input?.metadata;
     const failed = await openTurn(runtime, store, {
@@ -260,7 +440,14 @@ async function driveKernel(
     if (failed !== undefined) return failed;
   } else {
     if (deliveries !== undefined) await store.apply(join(store.view(), { deliveries }));
-    if (activeTurnIdOf(store.view().projection) === undefined) return idle();
+    if (activeTurnIdOf(store.view().projection) === undefined) {
+      const detached = snapshot().continuations.find(
+        (entry) => entry.detached === true && isRunnableContinuation(entry),
+      );
+      return detached
+        ? await driverFor(detached.kind, detached.callId).resume(runtime, store, detached.callId)
+        : idle();
+    }
   }
   const stopped =
     (await failTurnForEffect(runtime, store)) ??
@@ -272,18 +459,25 @@ async function driveKernel(
         : undefined);
   if (stopped !== undefined) return stopped;
 
-  const driverFor = (kind: string, callId: string) => {
-    const driver = runtime.config.continuations?.find((entry) => entry.kind === kind);
-    if (driver === undefined) throw new MissingContinuationDriverError(kind, callId);
-    return driver;
-  };
   const step = { hasTurnMessages: turn.messages.length > 0, runtimeEndsTurn: runtimeWork.endsTurn };
-  let next = decideNext(snapshot(), step);
-  while (next.kind === "cancel_continuation") {
-    await driverFor(next.continuationKind, next.callId).cancel(runtime, store, next.callId);
-    next = decideNext(snapshot(), step);
+  const steered = step.hasTurnMessages || store.view().turn.queued?.message !== undefined;
+  const steerActions = await resolveSteerActions(steered, received);
+  let next = decideNext(snapshot(false, steerActions), step);
+  while (next.kind === "cancel_continuation" || next.kind === "detach_continuation") {
+    const driver = driverFor(next.continuationKind, next.callId);
+    if (next.kind === "detach_continuation") {
+      if (driver.detach !== undefined) await driver.detach(runtime, store, next.callId);
+      else await driver.cancel(runtime, store, next.callId);
+    } else {
+      await driver.cancel(runtime, store, next.callId);
+    }
+    if (steerActions !== undefined) steerActions[next.callId] = "keep";
+    next = decideNext(snapshot(false, steerActions), step);
   }
-  const explicitTaskWake = consumeTaskWake(runtime, store);
+  const explicitTaskWake =
+    next.kind === "resume_continuation" || next.kind === "park"
+      ? false
+      : consumeTaskWake(runtime, store);
   const callWake = store.view().turn.next?.lastReason === "call";
   const freshInput = turn.messages.length > 0 || intake.opensTurn;
   const nextReason: "tasks" | "call" | "input" | undefined = explicitTaskWake
@@ -324,10 +518,21 @@ async function driveKernel(
     store.apply(
       queueInput(store.view(), turnInputOnly(received && { ...received, message: turn.message })),
     );
+  const requeueClientContext = async () => {
+    if (turn.clientContext !== undefined && turn.clientContext.length > 0) {
+      await store.apply(queueInput(store.view(), attachClientContext({}, turn.clientContext)));
+    }
+  };
   switch (next.kind) {
     case "resume_continuation": {
+      if (decided.settledApprovals && next.continuationKind === "workflow-tool") {
+        if (next.requeueTurnInput) await requeue();
+        else await requeueClientContext();
+        return { outcome: { kind: "continue" }, session: store.session() };
+      }
       const driver = driverFor(next.continuationKind, next.callId);
       if (next.requeueTurnInput) await requeue();
+      else await requeueClientContext();
       return await driver.resume(runtime, store, next.callId);
     }
     case "call_model": {
@@ -343,7 +548,9 @@ async function driveKernel(
         : await runNext(() => ({ model: true }), nextReason);
     }
     case "park":
-      return parkSession(runtime, store, next.wakeAt);
+      if (step.hasTurnMessages) await requeue();
+      else await requeueClientContext();
+      return parkSession(runtime, store, next.wakeAt, steerActions);
     case "yield_queued":
       await requeue();
       return { outcome: { kind: "continue" }, session: store.session() };

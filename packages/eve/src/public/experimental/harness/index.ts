@@ -29,6 +29,7 @@ export {
   defaultMaxStepsHarness,
   type MaxStepsHarnessOptions,
 } from "#execution/core/max-steps-harness.js";
+export { defaultSteeringHarness } from "#execution/core/steering-harness.js";
 export {
   createStructuredOutputHarness,
   defaultStructuredOutputHarness,
@@ -73,6 +74,7 @@ export {
   type HarnessRequest,
   type HarnessRequestContext,
   type HarnessStage,
+  type HarnessSteerWorkContext,
   type HarnessTaskEntry,
   type HarnessTasksSnapshot,
   type HarnessTool,
@@ -84,6 +86,7 @@ export {
   type InstructionBlock,
   type ModelCallError,
   type ModelErrorReason,
+  type SteerWorkDecision,
   type ToolDirectory,
   type ToolDirectoryEntry,
   type ToolDirectoryFilter,

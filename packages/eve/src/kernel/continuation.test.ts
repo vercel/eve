@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   earliestWakeAt,
   hasRunnableContinuation,
+  holdingDetachedTaskIds,
   nextContinuationForStep,
   type ContinuationSummary,
 } from "#kernel/continuation.js";
@@ -51,7 +52,112 @@ describe("ToolContinuation helpers", () => {
 
   it("returns the earliest wakeAt across waiting continuations", () => {
     const laterWait = { ...earlierWait, callId: "c-late", waiting: { wakeAt: 2_000 } };
-    expect(earliestWakeAt([codeMode])).toBeUndefined();
-    expect(earliestWakeAt([waitingTool, laterWait, earlierWait, codeMode])).toBe(1_000);
+    const askWait: ContinuationSummary = {
+      callId: "c-ask",
+      kind: "builtin-durable",
+      onSteer: "cancel",
+      version: 1,
+      waiting: { askIds: ["ask-1"] },
+    };
+    expect(earliestWakeAt([codeMode, askWait])).toBeUndefined();
+    expect(earliestWakeAt([waitingTool, askWait, laterWait, earlierWait, codeMode])).toBe(1_000);
+  });
+
+  it("collects holding detached task IDs with holdsTurn defaulting to true", () => {
+    const holding: ContinuationSummary = {
+      callId: "call-bash-1",
+      detached: true,
+      kind: "builtin-durable",
+      onSteer: "keep",
+      task: { holdsTurn: true, taskId: "task-bash-1", taskKind: "tool", toolName: "bash" },
+      version: 1,
+    };
+    const nonHolding: ContinuationSummary = {
+      callId: "call-bg-2",
+      detached: true,
+      kind: "builtin-durable",
+      onSteer: "keep",
+      task: { holdsTurn: false, taskId: "task-bg-2", taskKind: "tool", toolName: "bg" },
+      version: 1,
+    };
+    expect(holdingDetachedTaskIds([codeMode, holding, nonHolding])).toEqual(["task-bash-1"]);
+  });
+
+  it("detaches background ancestors before cancelling inner continuations when steered", () => {
+    const innerWorkflow: ContinuationSummary = {
+      callId: "inner-wf",
+      kind: "workflow-tool",
+      onSteer: "cancel",
+      version: 1,
+      waiting: { hookTokens: ["wf-1"] },
+    };
+    const outerCodeMode: ContinuationSummary = {
+      callId: "outer-cm",
+      canBackground: true,
+      kind: "builtin-durable",
+      onSteer: "cancel",
+      version: 1,
+      waiting: { hookTokens: ["batch:outer-cm"] },
+    };
+    expect(
+      nextContinuationForStep([innerWorkflow, outerCodeMode], {
+        steerActions: { "inner-wf": "cancel", "outer-cm": "background" },
+        steered: true,
+      }),
+    ).toEqual({
+      action: "detach",
+      continuation: outerCodeMode,
+    });
+  });
+
+  it("does not let non-woken detached continuations preempt foreground keep continuations when steered", () => {
+    const detachedNotWoken: ContinuationSummary = {
+      callId: "det-1",
+      detached: true,
+      kind: "builtin-durable",
+      onSteer: "keep",
+      version: 1,
+    };
+    const detachedWoken: ContinuationSummary = {
+      ...detachedNotWoken,
+      callId: "det-2",
+      woken: true,
+    };
+    const fgKeepRunnable: ContinuationSummary = {
+      callId: "fg-keep-runnable",
+      kind: "builtin-durable",
+      onSteer: "keep",
+      version: 1,
+    };
+    const fgKeepWaiting: ContinuationSummary = {
+      callId: "fg-keep",
+      kind: "builtin-durable",
+      onSteer: "keep",
+      version: 1,
+      waiting: { wakeAt: 10_000 },
+    };
+    expect(
+      nextContinuationForStep([detachedNotWoken], {
+        steered: true,
+      }),
+    ).toBeUndefined();
+    expect(
+      nextContinuationForStep([detachedNotWoken, fgKeepRunnable], {
+        steerActions: { "fg-keep-runnable": "keep" },
+        steered: true,
+      }),
+    ).toEqual({
+      action: "resume",
+      continuation: fgKeepRunnable,
+    });
+    expect(
+      nextContinuationForStep([detachedNotWoken, detachedWoken, fgKeepWaiting], {
+        steerActions: { "fg-keep": "keep" },
+        steered: true,
+      }),
+    ).toEqual({
+      action: "resume",
+      continuation: detachedWoken,
+    });
   });
 });

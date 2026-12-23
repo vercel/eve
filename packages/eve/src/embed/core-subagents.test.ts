@@ -4,13 +4,19 @@ import { z } from "zod";
 import { createBareCoreAgent } from "#embed/bare-core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import {
-  CORE_SUBAGENT_CONTINUATION_KIND,
   createCoreActorRuntime,
-  createCoreSubagentDriver,
-  subagentsHarness,
+  createFencedChildSessionsHost,
   type ChildUsageAttribution,
-} from "#embed/core-subagents.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+} from "#embed/core-actor.js";
+import { readChildSessionsState } from "#hosts/fenced/child-sessions.js";
+import { subagentsHarness } from "#embed/subagents-harness.js";
+import {
+  BUILTIN_DURABLE_CONTINUATION_KIND,
+  createResumableToolDriver,
+  defineResumableTool,
+} from "#hosts/fenced/durable-tools.js";
+import { defaultHitlHandlers } from "#execution/hitl/intake.js";
+import { stackOf } from "#definitions/harness/stack.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
@@ -155,16 +161,20 @@ describe("durable core subagents", () => {
               description: "Durable job poller.",
               model: worker.model,
               tools: {
-                poll_job: defineBuiltinDurableTool({
+                poll_job: defineResumableTool<
+                  { readonly job: string },
+                  { readonly ticket: { readonly id: string } }
+                >({
                   description: "Fetch once, then sleep before completing.",
                   inputSchema: z.object({ job: z.string() }),
-                  run: async ({ job }: { readonly job: string }, ctx) => {
-                    const ticket = await ctx.step("fetch", () => {
-                      fetchRuns += 1;
-                      return { id: `${job}-ticket-${fetchRuns}` };
-                    });
-                    await ctx.sleep(10_000);
-                    return { done: true, ticket };
+                  onSteer: "keep",
+                  resume: ({ ticket }) => ({ done: { done: true, ticket } }),
+                  start: ({ job }, ctx) => {
+                    fetchRuns += 1;
+                    return {
+                      state: { ticket: { id: `${job}-ticket-${fetchRuns}` } },
+                      wait: { wakeAt: ctx.now() + 10_000 },
+                    };
                   },
                 }),
               },
@@ -228,13 +238,12 @@ describe("durable core subagents", () => {
               "Woke up",
             ]).model,
             tools: {
-              nap: defineBuiltinDurableTool({
+              nap: defineResumableTool({
                 description: "Nap.",
                 inputSchema: z.object({}),
-                run: async (_input, ctx) => {
-                  await ctx.sleep(10_000);
-                  return "rested";
-                },
+                onSteer: "keep",
+                resume: () => ({ done: "rested" }),
+                start: (_input, ctx) => ({ state: null, wait: { wakeAt: ctx.now() + 10_000 } }),
               }),
             },
           },
@@ -354,13 +363,12 @@ describe("durable core subagents", () => {
             description: "Sleeps 3s.",
             model: alpha.model,
             tools: {
-              nap: defineBuiltinDurableTool({
+              nap: defineResumableTool({
                 description: "Sleep 3s.",
                 inputSchema: z.object({}),
-                run: async (_input, ctx) => {
-                  await ctx.sleep(3_000);
-                  return "a-ok";
-                },
+                onSteer: "keep",
+                resume: () => ({ done: "a-ok" }),
+                start: (_input, ctx) => ({ state: null, wait: { wakeAt: ctx.now() + 3_000 } }),
               }),
             },
           },
@@ -372,13 +380,12 @@ describe("durable core subagents", () => {
                 description: "Sleeps 7s.",
                 model: grandchild.model,
                 tools: {
-                  gnap: defineBuiltinDurableTool({
+                  gnap: defineResumableTool({
                     description: "Sleep 7s.",
                     inputSchema: z.object({}),
-                    run: async (_input, ctx) => {
-                      await ctx.sleep(7_000);
-                      return "g-ok";
-                    },
+                    onSteer: "keep",
+                    resume: () => ({ done: "g-ok" }),
+                    start: (_input, ctx) => ({ state: null, wait: { wakeAt: ctx.now() + 7_000 } }),
                   }),
                 },
               },
@@ -642,13 +649,16 @@ describe("durable core subagents", () => {
                 : { toolCall: { id: "pick-1", input: {}, name: "pick_region" } },
             ).model,
             tools: {
-              pick_region: defineBuiltinDurableTool({
+              pick_region: defineResumableTool({
                 description: "Ask for a region.",
                 inputSchema: z.object({}),
-                run: async (_input, ctx) => {
+                onSteer: "keep",
+                resume: (_state, event) => ({
+                  done: { region: event.kind === "answer" ? (event.answer.text ?? "") : "" },
+                }),
+                start: () => {
                   asked += 1;
-                  const answer = await ctx.ask({ prompt: "Which region?" });
-                  return { region: answer.text ?? "" };
+                  return { state: null, wait: { ask: { prompt: "Which region?" } } };
                 },
               }),
             },
@@ -666,7 +676,7 @@ describe("durable core subagents", () => {
     });
     const finished = await session.answer(question!.interactionId, { text: "eu-west" });
     expect(finished.settledTurn?.output).toBe("Parent final.");
-    expect(asked).toBe(2);
+    expect(asked).toBe(1);
     expect(await session.pending()).toEqual([]);
   });
 
@@ -675,13 +685,12 @@ describe("durable core subagents", () => {
     model: createScriptedModel([{ toolCall: { id: "nap-1", input: {}, name: "nap" } }, "Rested."])
       .model,
     tools: {
-      nap: defineBuiltinDurableTool({
+      nap: defineResumableTool({
         description: "Nap.",
         inputSchema: z.object({}),
-        run: async (_input, ctx) => {
-          await ctx.sleep(60_000);
-          return "rested";
-        },
+        onSteer: "keep",
+        resume: () => ({ done: "rested" }),
+        start: (_input, ctx) => ({ state: null, wait: { wakeAt: ctx.now() + 60_000 } }),
       }),
     },
   });
@@ -728,9 +737,10 @@ describe("durable core subagents", () => {
     expect(result.settledTurn?.output).toBe("Parent final: 7.");
     expect(JSON.stringify(parent.calls[1]?.prompt)).toContain("Task bg-1 started.");
     expect(JSON.stringify(parent.calls[2]?.prompt)).toContain("Worker report: 7.");
-    expect(await storage.get("tasks:bg-parent")).toBeDefined();
-    const total = storedProjection((await session.runtime.getRecord("bg-parent"))?.state).view.usage
-      .total;
+    expect(await storage.get("tasks:bg-parent")).toBeUndefined();
+    const bgRec = await session.runtime.getRecord("bg-parent");
+    expect(storedProjection(bgRec?.state).view.tasks["bg-1"]?.status).toBe("ended");
+    const total = storedProjection(bgRec?.state).view.usage.total;
     expect(total.inputTokens).toBeGreaterThanOrEqual(50);
   });
 
@@ -949,13 +959,12 @@ describe("durable core subagents", () => {
                   "Grandchild rested.",
                 ]).model,
                 tools: {
-                  nap: defineBuiltinDurableTool({
+                  nap: defineResumableTool({
                     description: "Sleep.",
                     inputSchema: z.object({}),
-                    run: async (_input, ctx) => {
-                      await ctx.sleep(60_000);
-                      return { ok: true };
-                    },
+                    onSteer: "keep",
+                    resume: () => ({ done: { ok: true } }),
+                    start: (_input, ctx) => ({ state: null, wait: { wakeAt: ctx.now() + 60_000 } }),
                   }),
                 },
               },
@@ -977,29 +986,35 @@ describe("durable core subagents", () => {
   });
 
   it("starts a core subagent continuation from the call input without an ambient session", () => {
-    const driver = createCoreSubagentDriver(
+    const stack = stackOf([
       {
-        worker: {
-          description: "Worker.",
-          model: createScriptedModel(["ok"]).model,
-        },
+        harness: subagentsHarness({
+          worker: {
+            description: "Worker.",
+            model: createScriptedModel(["ok"]).model,
+          },
+        }),
+        label: "subagents",
       },
-      { storage: memory() },
-    );
+    ]);
+    const driver = createResumableToolDriver();
+    const def = stack.layers
+      .flatMap((l) => [...(l.staticTools?.entries() ?? [])])
+      .find(([k]) => k === "worker")?.[1].definition;
 
     expect(
       driver.start!({
         callId: "call-no-parent",
-        definition: undefined,
+        definition: def,
         event: { sequence: 1, stepIndex: 0, turnId: "turn_0" },
         input: { prompt: "hi" },
         toolName: "worker",
       }),
-    ).toEqual({
+    ).toMatchObject({
       callId: "call-no-parent",
-      kind: CORE_SUBAGENT_CONTINUATION_KIND,
+      kind: BUILTIN_DURABLE_CONTINUATION_KIND,
       onSteer: "cancel",
-      state: { prompt: "hi", target: "worker", turnId: "turn_0" },
+      state: { input: { prompt: "hi" }, toolName: "worker", turnId: "turn_0" },
       version: 1,
     });
   });
@@ -1210,14 +1225,19 @@ describe("durable core subagents", () => {
       `${label} finished.`,
     ]).model,
     tools: {
-      prompt_user: defineBuiltinDurableTool({
+      prompt_user: defineResumableTool<{ readonly label: string }, { readonly who: string }>({
         description: "Ask user.",
         inputSchema: z.object({ label: z.string() }),
-        run: async ({ label: who }: { readonly label: string }, ctx) => {
-          const reply = await ctx.ask({ allowFreeform: true, prompt: `Question from ${who}?` });
-          answersByChild.set(who, reply.text ?? "");
-          return { answered: reply.text ?? "" };
+        onSteer: "keep",
+        resume: ({ who }, event) => {
+          const text = event.kind === "answer" ? (event.answer.text ?? "") : "";
+          answersByChild.set(who, text);
+          return { done: { answered: text } };
         },
+        start: ({ label: who }) => ({
+          state: { who },
+          wait: { ask: { allowFreeform: true, prompt: `Question from ${who}?` } },
+        }),
       }),
     },
   });
@@ -1488,8 +1508,13 @@ describe("durable core subagents", () => {
 
     expect((await session.send("Start")).settledTurn?.output).toBe("Launched.");
     await expect
-      .poll(async () => JSON.parse((await disk.get("tasks:bg-fail"))?.value ?? "{}")["bg-x"]?.error)
+      .poll(
+        async () =>
+          readChildSessionsState((await session.runtime.getRecord("bg-fail"))?.state)["bg-x"]
+            ?.error,
+      )
       .toBe("child storage offline");
+    expect(await disk.get("tasks:bg-fail")).toBeUndefined();
     const collected = await session.send("Collect");
     expect(collected.settledTurn?.output).toBe("Reported the failure.");
     expect(JSON.stringify(parent.calls[3]?.prompt)).toContain("child storage offline");
@@ -1630,14 +1655,15 @@ describe("durable core subagents", () => {
               "Rested.",
             ]).model,
             tools: {
-              nap: defineBuiltinDurableTool({
+              nap: defineResumableTool({
                 description: "Sleep.",
                 inputSchema: z.object({}),
-                run: async (_input, ctx) => {
-                  await ctx.sleep(60_000);
+                onSteer: "keep",
+                resume: () => {
                   resumed += 1;
-                  return { ok: true };
+                  return { done: { ok: true } };
                 },
+                start: (_input, ctx) => ({ state: null, wait: { wakeAt: ctx.now() + 60_000 } }),
               }),
             },
           },
@@ -1681,10 +1707,14 @@ describe("durable core subagents", () => {
         "Launched.",
       ]).model,
       tools: {
-        confirm: defineBuiltinDurableTool({
+        confirm: defineResumableTool({
           description: "Confirm with the user.",
           inputSchema: z.object({}),
-          run: async (_input, ctx) => (await ctx.ask({ prompt: "Keep going?" })).text ?? "",
+          onSteer: "keep",
+          resume: (_state, event) => ({
+            done: event.kind === "answer" ? (event.answer.text ?? "") : "",
+          }),
+          start: () => ({ state: null, wait: { ask: { prompt: "Keep going?" } } }),
         }),
       },
       subagents: {
@@ -1818,7 +1848,7 @@ describe("durable core subagents", () => {
         },
       },
     };
-    const driver = createCoreSubagentDriver(defs, { storage }, ({ toolName }) =>
+    const sessionsHost = createFencedChildSessionsHost(defs, { storage }, ({ toolName }) =>
       toolName === "deploy" ? "user-approval" : undefined,
     );
     const parent = createBareCoreAgent({
@@ -1839,8 +1869,9 @@ describe("durable core subagents", () => {
       agentIdentity: parent.agentIdentity,
       cacheScope: parent.cacheScope,
       capabilities: { requestInput: true },
-      continuations: [driver],
       harness: parent.harness,
+      hitl: defaultHitlHandlers,
+      hostPorts: { host: { sessions: sessionsHost } },
       resolveModel: parent.resolveModel,
       storage,
     });

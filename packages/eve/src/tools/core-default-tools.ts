@@ -1,7 +1,11 @@
 import { builtinJsonSchema } from "#embed/builtin-schema.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { isObject } from "#shared/guards.js";
-import type { JsonValue } from "#shared/json.js";
+import {
+  ASK_QUESTION_SPEC,
+  SLEEP_SPEC,
+  type CoreAskQuestionInput,
+} from "#tools/core-default-specs.js";
 import {
   ASK_QUESTION_OUTPUT_SCHEMA_DATA,
   ASK_QUESTION_SCHEMA,
@@ -10,22 +14,16 @@ import {
   SLEEP_OUTPUT_SCHEMA_DATA,
   SLEEP_SCHEMA,
   SLEEP_TOOL_DESCRIPTION,
-  sleepDurationMs,
   toInterruptibleToolModelOutput,
 } from "#tools/schema.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 
 export { builtinJsonSchema, objectSchema } from "#embed/builtin-schema.js";
+export { ASK_QUESTION_SPEC, SLEEP_SPEC, type CoreAskQuestionInput };
 
-export const DEFAULT_ASK_QUESTION = /*#__PURE__*/ defineBuiltinDurableTool<{
-  readonly question: string;
-  readonly options?: readonly {
-    readonly id?: string;
-    readonly label: string;
-    readonly description: string;
-  }[];
-}>({
+export const DEFAULT_ASK_QUESTION = /*#__PURE__*/ defineResumableTool({
+  ...ASK_QUESTION_SPEC,
   description: ASK_QUESTION_TOOL_DESCRIPTION,
   inputSchema: /*#__PURE__*/ builtinJsonSchema(ASK_QUESTION_SCHEMA, (value) => {
     if (!isObject(value) || !Array.isArray(value.options)) return undefined;
@@ -36,43 +34,19 @@ export const DEFAULT_ASK_QUESTION = /*#__PURE__*/ defineBuiltinDurableTool<{
     );
     return new Set(ids).size !== ids.length ? "Option ids must be unique." : undefined;
   }),
-  onSteer: "cancel",
   outputSchema: /*#__PURE__*/ builtinJsonSchema(ASK_QUESTION_OUTPUT_SCHEMA_DATA),
-  run: async ({ options, question }, ctx): Promise<JsonValue> => {
-    const a = await ctx.ask({
-      allowFreeform: true,
-      ...(options && {
-        options: options.map((o) => ({
-          description: o.description,
-          id: o.id ?? o.label,
-          label: o.label,
-        })),
-      }),
-      prompt: question,
-    });
-    if (a.unavailable === true) return { status: "unavailable" };
-    const chosen = options?.find((o) => (o.id ?? o.label) === a.optionId);
-    return {
-      answer: a.text ?? (chosen !== undefined ? (chosen.id ?? chosen.label) : a.optionId) ?? "",
-      status: "answered",
-    };
-  },
   toModelOutput: toInterruptibleToolModelOutput,
 });
 
-export const DEFAULT_SLEEP = /*#__PURE__*/ defineBuiltinDurableTool<{ readonly seconds: number }>({
+export const DEFAULT_SLEEP = /*#__PURE__*/ defineResumableTool({
+  ...SLEEP_SPEC,
   description: SLEEP_TOOL_DESCRIPTION,
   inputSchema: /*#__PURE__*/ builtinJsonSchema(SLEEP_SCHEMA, (value) =>
     isObject(value) && typeof value.seconds === "number" && Number.isFinite(value.seconds)
       ? undefined
       : "Expected finite number",
   ),
-  onSteer: "cancel",
   outputSchema: /*#__PURE__*/ builtinJsonSchema(SLEEP_OUTPUT_SCHEMA_DATA),
-  run: async ({ seconds }, ctx) => {
-    await ctx.sleep(sleepDurationMs(seconds));
-    return { waitedSeconds: seconds };
-  },
   toModelOutput: toInterruptibleToolModelOutput,
 });
 

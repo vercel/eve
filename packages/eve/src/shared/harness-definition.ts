@@ -9,6 +9,7 @@ import type { EveModelMessage } from "#shared/eve-message.js";
 import type { HookEvent, HookEventType } from "#shared/hook-events.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { DynamicToolEntry } from "#tools/definition.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 import { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
@@ -46,6 +47,7 @@ export const HARNESS_STAGE = {
   request: 1 << 8,
   scheduleToolCalls: 1 << 11,
   selectTools: 1 << 9,
+  steerWork: 1 << 13,
   toolResult: 1 << 10,
   tools: 1 << 7,
   turnContext: 1 << 2,
@@ -567,8 +569,37 @@ export interface HarnessDefinition {
     ctx: HarnessToolResultContext,
     below: Below<ToolModelOutput>,
   ) => Maybe<ToolModelOutput>;
+  readonly steerWork?: (
+    ctx: HarnessSteerWorkContext,
+    below: Below<SteerWorkDecision>,
+  ) => Maybe<SteerWorkDecision>;
   readonly next?: (ctx: HarnessNextContext, below: Below<HarnessAction>) => Maybe<HarnessAction>;
   readonly on?: HarnessOn;
+}
+
+/**
+ * Policy decision returned by a harness `steerWork` stage when a steering message arrives
+ * during in-flight foreground work: `"keep"` finishes in the foreground, `"cancel"` aborts
+ * or interrupts it, `"background"` detaches it into a background task (falling back to the
+ * work's default steering policy when detaching is unavailable), or
+ * `{ action: "background", fallback }` specifies the fallback explicitly.
+ */
+export type SteerWorkDecision =
+  | "keep"
+  | "cancel"
+  | "background"
+  | { readonly action: "background"; readonly fallback: "keep" | "cancel" };
+
+/** Context passed to a harness `steerWork` stage when a steering message arrives during foreground work. */
+export interface HarnessSteerWorkContext {
+  readonly callId: string;
+  readonly canBackground: boolean;
+  readonly elapsedMs?: number;
+  readonly incomingAuth: SessionAuthContext | null;
+  readonly isCrossPrincipal: boolean;
+  readonly kind: "resumable" | "workflow";
+  readonly toolName: string;
+  readonly workingTaskCount: number;
 }
 
 export interface InternalHarnessDefinition extends HarnessDefinition {

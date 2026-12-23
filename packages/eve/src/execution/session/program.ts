@@ -30,9 +30,17 @@ import {
   type TurnControl,
 } from "#execution/session/turn-control.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
-import { cancelWorkingTasks, retireIdleTasks } from "#execution/session/task-steps.js";
-import { sessionTaskTable } from "#execution/tasks/session.js";
-import { workingTasks } from "#execution/tasks/table.js";
+import {
+  takeLeadingContinuationWakeMessages,
+  withdrawOutcomeRunQuestions,
+} from "#execution/session/workflow-tool-run.js";
+import {
+  hasWorkingDetachedTasks,
+  idleResumableWorkflowTasks,
+  isContinuationWakeMessage,
+  toContinuationWake,
+} from "#execution/tools/workflow/continuation-state.js";
+import { runMessageBatchBudget } from "#execution/tools/workflow/messages.js";
 import type { TurnOutcome, TurnStepPayload } from "#execution/session/turn-step-types.js";
 import { settleCancelledTurnStep } from "#hosts/workflow/runtime/settle-cancelled-turn-step.js";
 import { finalizeSession, type SessionTerminalOutcome } from "#execution/session/finalization.js";
@@ -305,7 +313,7 @@ async function runSessionLoop(
     readDurableSession(cursor.sessionState).sandboxState?.running ?? prewarmedSandbox;
   const sessionBusy = (): boolean =>
     queue.pendingCount > 0 ||
-    workingTasks(sessionTaskTable(cursor)).length > 0 ||
+    hasWorkingDetachedTasks(cursor.sessionState.snapshot.session.state) ||
     !isBetweenTurns(storedProjection(cursor.sessionState.snapshot.session.state));
   const beforeInbox = async (other: Promise<unknown>): Promise<boolean> =>
     await Promise.race([inbox.whenPending().then(() => false), other.then(() => true)]);
@@ -339,6 +347,10 @@ async function runSessionLoop(
 
   const nextParkedActivity = async (): Promise<
     | Exclude<NextTurnInstruction, { kind: "workflow" | "cancel-working-tasks" | "prewarm" }>
+    | {
+        readonly kind: "continuation-wakes";
+        readonly wakes: NonNullable<TurnStepPayload["continuationWakes"]>;
+      }
     | { readonly kind: "transferred" }
   > => {
     while (true) {
@@ -346,7 +358,7 @@ async function runSessionLoop(
       const delivery = nextTurnDelivery({
         cursor,
         emitData,
-        hasWorkingTasks: () => workingTasks(sessionTaskTable(cursor)).length > 0,
+        hasWorkingTasks: () => hasWorkingDetachedTasks(cursor.sessionState.snapshot.session.state),
         ignore,
         inbox,
         queue,
@@ -359,7 +371,7 @@ async function runSessionLoop(
           prewarmSettled &&
           unstartedData.length === 0 &&
           progress.caller === undefined &&
-          workingTasks(sessionTaskTable(cursor)).length === 0 &&
+          !hasWorkingDetachedTasks(cursor.sessionState.snapshot.session.state) &&
           queue.pendingCount === 0 &&
           !inbox.hasPending()
         ) {
@@ -374,11 +386,18 @@ async function runSessionLoop(
         continue;
       }
       if (next.kind === "workflow") {
+        if (isContinuationWakeMessage(next.message)) {
+          const admits = runMessageBatchBudget();
+          admits(next.message);
+          const batch = [next.message, ...takeLeadingContinuationWakeMessages(inbox, admits)];
+          await withdrawOutcomeRunQuestions(cursor, batch);
+          return { kind: "continuation-wakes", wakes: batch.map(toContinuationWake) };
+        }
         await execution.handleWorkflowMessage(next.message);
         continue;
       }
       if (next.kind === "cancel-working-tasks") {
-        await cancelWorkingTasks(cursor, "turn-cancelled");
+        await execution.cancelWorkingTasks("turn-cancelled");
         if (next.origin !== undefined) {
           const control = controlDeliveryOf(next.origin);
           await cursor.advance((state) =>
@@ -427,7 +446,7 @@ async function runSessionLoop(
   const compactionHandoffReady = (): boolean =>
     compactionHandoffDue &&
     progress.caller === undefined &&
-    workingTasks(sessionTaskTable(cursor)).length === 0;
+    !hasWorkingDetachedTasks(cursor.sessionState.snapshot.session.state);
   const tryCompactionHandoff = async (): Promise<SessionLoopOutcome | undefined> => {
     if (!compactionHandoffReady() || queue.pendingCount > 0 || inbox.hasPending()) return undefined;
     const transfer = await handoff.tryCompactionTransfer(transferState());
@@ -482,14 +501,20 @@ async function runSessionLoop(
           continue;
         case "turn":
           return await runDeliveredTurn(next);
+        case "continuation-wakes":
+          return { action: await runTurn({ continuationWakes: next.wakes }), kind: "action" };
         case "cancel-turn":
           continue;
       }
     }
   };
   const runInitialAction = async (): Promise<SessionActionResult> => {
-    if (boot.retireIdleTasks === true) {
-      await retireIdleTasks(cursor);
+    if (
+      boot.retireIdleTasks === true &&
+      host.retireIdleTasks !== undefined &&
+      idleResumableWorkflowTasks(cursor.sessionState.snapshot.session.state).length > 0
+    ) {
+      await cursor.advance((state) => host.retireIdleTasks!(state));
       const end = pendingSessionEnd(cursor.serializedContext);
       if (end !== undefined) return { kind: "terminal", outcome: hookEnded(end.hook) };
     }
@@ -621,7 +646,7 @@ async function runSessionLoop(
         case "clear":
         case "compact":
           if (next.kind === "clear")
-            await cancelWorkingTasks(cursor, "turn-cancelled", { turnCalls: true });
+            await execution.cancelWorkingTasks("turn-cancelled", { turnCalls: true });
           action = await runTurn(
             next.origin === undefined
               ? { control: next.kind }
@@ -636,6 +661,9 @@ async function runSessionLoop(
           );
           sessionTimeout?.recordActivity();
           action = { ...action, settled: undefined };
+          continue;
+        case "continuation-wakes":
+          action = await runTurn({ continuationWakes: next.wakes });
           continue;
         case "turn": {
           const result = await runDeliveredTurn(next);

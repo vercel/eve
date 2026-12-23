@@ -11,8 +11,6 @@ import {
   reportingDeployWorkflow,
 } from "#testing/workflow-tool-fixtures.js";
 import { defineHook } from "#definitions/authoring/hook.js";
-import { ASK_QUESTION_INPUT_SCHEMA } from "#tools/provided/ask-question.js";
-import { executeAskQuestionTool } from "#hosts/workflow/tools/provided/ask-question-workflow.js";
 import {
   buildWorkflowToolSerializedContext,
   createWorkflowToolRuntime,
@@ -365,14 +363,6 @@ describe("workflow typed answers", () => {
       message: 'Run confirm_deploy with service "api"',
       output: { approved: true, service: "api" },
       toolName: "confirm_deploy",
-    },
-    {
-      answers: { alice: "us-east", bob: "eu-west" },
-      execute: executeAskQuestionTool,
-      inputSchema: ASK_QUESTION_INPUT_SCHEMA,
-      message: "Run ask_question and ask which region to deploy to.",
-      output: { answer: "us-east", status: "answered" },
-      toolName: "ask_question",
     },
   ])(
     "keeps another principal's typed answer out of the turn that asked through $toolName",

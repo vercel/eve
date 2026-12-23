@@ -93,10 +93,9 @@ import {
   frameworkTool,
   isFrameworkTool,
   isInteractionOnly,
-  isPromotesToTask,
   markInteractionOnly,
-  markPromotesToTask,
 } from "#tools/provided/framework-tool.js";
+import { registrationOf, withRegistration } from "#execution/core/tool-registration.js";
 import { WEB_SEARCH_TOOL_DESCRIPTION } from "#tools/provided/web-search.js";
 import { isToolSchema, toInputSchema, toOutputSchema } from "#tools/schema.js";
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
@@ -352,6 +351,7 @@ export function resolveToolValue(
         : { ...def.behavior, shape }
       : { availability: [], handling: { kind: "workflow-tool", ...def.workflow }, shape };
   const base = {
+    ...(def.annotations !== undefined && { annotations: def.annotations }),
     availableInSubagents: def.availableInSubagents,
     behavior,
     deferred: def.deferred,
@@ -360,6 +360,7 @@ export function resolveToolValue(
     ...(def.modelInputSchema !== undefined && { modelInputSchema: def.modelInputSchema }),
     name: toolName,
     owner,
+    ...(def.title !== undefined && { title: def.title }),
     ...sourceRefOf(source),
   };
   if (!def.hasExecute) {
@@ -384,8 +385,12 @@ export function resolveToolValue(
   );
   const handling = behavior.handling;
   const wp = def.workflowProgram;
+  const reg = registrationOf(record);
   const execute =
-    handling?.kind === "workflow-tool" || handling?.kind === "dispatch" || wp?.tools === true
+    handling?.kind === "workflow-tool" ||
+    handling?.kind === "dispatch" ||
+    wp?.tools === true ||
+    reg !== undefined
       ? undefined
       : (expectFunction(
           record.execute,
@@ -416,10 +421,9 @@ export function resolveToolValue(
   const marked = isFrameworkTool(record) ? frameworkTool(resolved) : resolved;
   const withInteraction = isInteractionOnly(record.execute) ? markInteractionOnly(marked) : marked;
   return {
-    definition: isPromotesToTask(record.execute)
-      ? markPromotesToTask(withInteraction)
-      : withInteraction,
-    hasExecute: true,
+    definition:
+      reg !== undefined ? Object.assign(withInteraction, withRegistration(reg)) : withInteraction,
+    hasExecute: execute !== undefined || isWorkflowLike || wp !== undefined || reg !== undefined,
     kind: "tool",
   };
 }

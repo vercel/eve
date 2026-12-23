@@ -8,8 +8,7 @@ import {
 } from "#execution/publish-session-events.js";
 import { type SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { applyTaskRunMessage, type TaskRunMessage } from "#hosts/workflow/tasks/steps.js";
-import { isActiveTaskRun, readTaskTable } from "#execution/tasks/table.js";
+import { isActiveWorkflowTaskRun } from "#execution/tools/workflow/continuation-state.js";
 import type {
   WorkflowToolRunAgentSentMessage,
   WorkflowToolRunAgentStartedMessage,
@@ -17,7 +16,7 @@ import type {
   WorkflowToolRunRef,
 } from "#execution/tools/workflow/messages.js";
 import { callProgress } from "#harness/call-facts.js";
-import { openChild, recordChildSent } from "#harness/session-machine/children.js";
+import { openChild, recordChildSent } from "#harness/session-machine/host-transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { Commit, SessionPublication } from "#harness/types.js";
 import type { Progress } from "#protocol/session-events/facts.js";
@@ -78,9 +77,10 @@ function childSentEvent({ deliveryId, from, sessionId }: WorkflowToolRunAgentSen
   );
 }
 
-export type AppliedRunMessage =
-  | Extract<WorkflowToolRunMessage, { readonly kind: "agent-started" | "agent-sent" | "report" }>
-  | (TaskRunMessage & { readonly from: { readonly taskId: string } });
+export type AppliedRunMessage = Extract<
+  WorkflowToolRunMessage,
+  { readonly kind: "agent-started" | "agent-sent" | "report" }
+>;
 
 export interface RunMessageChildren {
   stopLate(opened: OpenedAgentSession): Promise<void>;
@@ -118,8 +118,7 @@ export function applyRunMessagesOn(
         const sessionState = readDurableSession(state.sessionState).state;
         const ended =
           taskId !== undefined &&
-          (!isActiveTaskRun(readTaskTable(sessionState), taskId, message.from.runId) ||
-            storedProjection(sessionState).view?.tasks[taskId]?.status === "ended");
+          !isActiveWorkflowTaskRun(sessionState, taskId, message.from.runId);
         if (message.kind === "agent-started") {
           if (ended) {
             await children.stopLate({
@@ -135,9 +134,6 @@ export function applyRunMessagesOn(
         } else if (message.kind === "report") {
           if (!ended)
             events.push(...workflowToolRunReportEvents(state, message.from, message.update));
-        } else {
-          await publish();
-          state = { ...state, ...(await applyTaskRunMessage({ ...state, message })) };
         }
       }
       await publish();

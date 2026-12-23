@@ -6,10 +6,8 @@ vi.mock("#hosts/workflow/dynamic-workflow/workflow.js", async (importOriginal) =
   runJsProgram: mocks.runJsProgram,
 }));
 
-import { toolsLayer } from "#compiler/stack/tools.js";
-import { withAttachedStackContinuations } from "#execution/core/continuation-driver.js";
+import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
-import { withStackDurableBatchContinuation } from "#execution/durable/index.js";
 import {
   runWorkflowProgramExecute,
   runWorkflowProgramTask,
@@ -125,9 +123,7 @@ describe("workflow", () => {
     expect(isWorkflowToolDefinition(definition)).toBe(true);
     expect(typeof definition.execute).toBe("function");
     const reg = registrationOf(definition);
-    expect(reg?.kind === "durable" && reg.mode === "full" ? reg.build : undefined).toBe(
-      withStackDurableBatchContinuation,
-    );
+    expect(reg?.kind === "durable" && reg.batch).toBe(true);
     expect(definition.description).toContain("tools.<name>(input)");
     expect(definition.description).toContain("search({ query })");
     expect(definition.description).toContain("ctx.agent(name, { message, outputSchema? })");
@@ -145,13 +141,11 @@ describe("workflow", () => {
       },
     });
 
-    const dynamicLayer = toolsLayer({ logicalPath: "tools/dyn.ts", slug: "dyn" }, () => definition);
-    const attached = withAttachedStackContinuations(undefined, {
-      activeStages: 0,
-      layers: [dynamicLayer],
-      naked: false,
-    });
-    expect(attached?.some((driver) => driver.kind === "builtin-durable")).toBe(true);
+    expect(
+      defaultContinuationDrivers().some(
+        (driver) => driver.kind === "builtin-durable" && driver.resumeBatch !== undefined,
+      ),
+    ).toBe(true);
   });
 
   it("caps model-facing outputs over 10,000 estimated tokens while leaving smaller outputs untouched", async () => {
