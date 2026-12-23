@@ -22,9 +22,7 @@ export function compiledDelegates(
     if (description !== undefined) agents.set(name, { description });
   }
 
-  for (const selection of Object.values(
-    readDynamicSubagentSelections(ctx, { includeBindings: false }),
-  )) {
+  for (const selection of Object.values(readDynamicSubagentSelections(ctx))) {
     agents.set(selection.prepared.name, {
       description:
         selection.kind === "subagent"

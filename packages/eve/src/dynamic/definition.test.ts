@@ -10,7 +10,6 @@ import {
 } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
-import { createMaxStepsHarness } from "#execution/core/max-steps-harness.js";
 import { defineDynamic as defineDynamicTools, defineTool } from "#public/tools/index.js";
 import {
   assertDynamicSentinelKeys,
@@ -79,13 +78,6 @@ describe("defineDynamic", () => {
     defineDynamicAgent(() => retained);
     // @ts-expect-error: returning null on some calls does not permit experimental settings.
     defineDynamicAgent(async (ctx) => (ctx.turn ? retained : null));
-    // @ts-expect-error: a union experimental value containing workflow is still rejected.
-    defineDynamicAgent((ctx) =>
-      defineAgent({
-        ...child,
-        experimental: ctx.turn ? { harness: false } : { workflow: { retention: "default" } },
-      }),
-    );
     // @ts-expect-error: packaging is fixed at build time.
     defineDynamicAgent(() => defineAgent({ ...child, build: {} }));
     // @ts-expect-error: a dynamic subagent cannot change the default tools.
@@ -99,24 +91,13 @@ describe("defineDynamic", () => {
       ctx.turn
         ? defineAgent({
             ...child,
-            experimental: {
-              eagerToolExecution: true,
-              harness: createMaxStepsHarness(500),
-            },
+            experimental: undefined,
             model: ctx.model.id,
             limits: { sessionTimeoutMs: false },
           })
         : null,
     );
     expectTypeOf(selected).toExtend<DynamicSentinel<DynamicSubagentResult>>();
-
-    const undefinedExperimental = defineDynamicAgent(() =>
-      defineAgent({
-        ...child,
-        experimental: undefined,
-      }),
-    );
-    expectTypeOf(undefinedExperimental).toExtend<DynamicSentinel<DynamicSubagentResult>>();
   });
 
   it("types the parent lineage for every kind, including connections and model selection", () => {

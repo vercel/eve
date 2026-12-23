@@ -10,21 +10,29 @@ import { normalizeDynamicRemoteAgent } from "#runtime/subagents/dynamic-remote-a
 import type { RemoteAgentCredentials } from "#runtime/subagents/dynamic-remote-agent-config.js";
 import type { ResolvedDynamicSubagentResolver } from "#runtime/subagents/registry.js";
 
-export async function evaluateBoundDynamicSubagent(input: {
+export async function remoteAgentCredentials(input: {
+  readonly resolvers: readonly ResolvedDynamicSubagentResolver[];
+  readonly nodeId: string;
+  readonly binding: DynamicRemoteBinding | undefined;
+  readonly destination: { readonly name: string; readonly url: string };
   readonly abortSignal?: AbortSignal;
-  readonly binding: DynamicRemoteBinding;
-  readonly purpose: string;
-  readonly resolver: ResolvedDynamicSubagentResolver;
-}): Promise<unknown> {
-  const { binding, purpose, resolver } = input;
+}): Promise<RemoteAgentCredentials> {
+  const resolver = input.resolvers.find(({ nodeId }) => nodeId === input.nodeId);
+  const { binding } = input;
+  if (resolver === undefined || binding === undefined) {
+    throw new Error(
+      `Remote agent "${input.destination.name}" carries credentials, but this deployment can't build them from what the session kept for its child.`,
+    );
+  }
   const label = resolver.logicalPath;
   const view = await foldSessionViewTo(binding.session.id, binding.position, input.abortSignal);
   const memos = openMemos({
     abortSignal: input.abortSignal ?? new AbortController().signal,
     kept: binding.memos,
     label,
-    restoring: `${purpose} are built from the memos its child was opened with, and this memo isn't one of them. Key the memo on what the child was opened with`,
-    scope: `subagent:${resolver.nodeId}`,
+    restoring:
+      "a remote agent's credentials are built from the memos its child was opened with, and this memo isn't one of them. Key the memo on what the child was opened with",
+    scope: `subagent:${input.nodeId}`,
     sessionId: binding.session.id,
   });
   const markerIdx = binding.session.id.lastIndexOf("::sub::");
@@ -44,45 +52,23 @@ export async function evaluateBoundDynamicSubagent(input: {
     ...frame,
     memo: memos.memo,
     messages: async () => {
-      if (binding.messages !== undefined) return binding.messages;
       throw new Error(
-        `"${label}" read ctx.messages() while eve rebuilt ${purpose} for its child, where the conversation as it was isn't available. Decide from the conversation inside a memo, so the child keeps the decision.`,
+        `"${label}" read ctx.messages() while eve rebuilt a remote agent's credentials for its child, where the conversation as it was isn't available. Decide from the conversation inside a memo, so the child keeps the decision.`,
       );
     },
     getSandbox: () => {
       throw new Error(
-        `"${label}" called ctx.getSandbox() while eve rebuilt ${purpose} for its child, where the parent's sandbox isn't available. Read the sandbox inside a memo, so the child keeps what it read.`,
+        `"${label}" called ctx.getSandbox() while eve rebuilt a remote agent's credentials for its child, where the parent's sandbox isn't available. Read the sandbox inside a memo, so the child keeps what it read.`,
       );
     },
     model: { id: binding.model ?? "" },
   };
+  let value: unknown;
   try {
-    return await (resolver.evaluate as (ctx: DynamicContext) => unknown)(context);
+    value = await (resolver.evaluate as (ctx: DynamicContext) => unknown)(context);
   } finally {
     memos.close();
   }
-}
-
-export async function remoteAgentCredentials(input: {
-  readonly resolvers: readonly ResolvedDynamicSubagentResolver[];
-  readonly nodeId: string;
-  readonly binding: DynamicRemoteBinding | undefined;
-  readonly destination: { readonly name: string; readonly url: string };
-  readonly abortSignal?: AbortSignal;
-}): Promise<RemoteAgentCredentials> {
-  const resolver = input.resolvers.find(({ nodeId }) => nodeId === input.nodeId);
-  const { binding } = input;
-  if (resolver === undefined || binding === undefined) {
-    throw new Error(
-      `Remote agent "${input.destination.name}" carries credentials, but this deployment can't build them from what the session kept for its child.`,
-    );
-  }
-  const value = await evaluateBoundDynamicSubagent({
-    abortSignal: input.abortSignal,
-    binding,
-    purpose: "a remote agent's credentials",
-    resolver,
-  });
   if (value === null || value === undefined || (value as { kind?: unknown }).kind !== "remote") {
     throw destinationChanged(input.destination.name);
   }
