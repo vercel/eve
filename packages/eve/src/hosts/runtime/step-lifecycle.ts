@@ -14,7 +14,12 @@ import {
 } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
-import { installStack, readDefinitionsState, runEffects } from "#definitions/cached-slot.js";
+import {
+  forgetSessionLive,
+  readDefinitionsState,
+  restoreStack,
+  runEffects,
+} from "#definitions/cached-slot.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { ResumeSignInKey } from "#execution/hitl/sign-in-callbacks.js";
 import {
@@ -328,7 +333,13 @@ export function createRuntimeStepLifecycle(
       }
     }
 
-    await installStack(ctx, harness);
+    const deploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();
+    await restoreStack(ctx, {
+      conversation: hydratedSession.history,
+      harness,
+      restoreLive: activeTurnIdOf(currentProjection(ctx)) !== undefined,
+      revision: deploymentId ? `deployment:${deploymentId}` : undefined,
+    });
 
     const syncSandboxState = async () => {
       if (sandboxCreated) {
@@ -336,10 +347,15 @@ export function createRuntimeStepLifecycle(
       }
     };
 
+    let keepLive = false;
+
     return definedFields<StepLifecycleScope>({
       checkpoint: syncSandboxState,
       async commit(nextSession) {
         dropClosedSignInResults(ctx);
+        const commitProj = currentProjection(ctx);
+        keepLive =
+          activeTurnIdOf(commitProj) !== undefined && commitProj.view.session.status !== "ended";
         let committed = nextSession;
         if (sandboxCreated && sandboxProvider.commit) {
           committed = await sandboxProvider.commit(sandboxCreated.value, committed);
@@ -391,6 +407,9 @@ export function createRuntimeStepLifecycle(
         if (sandboxCreated) await sandboxProvider.dispose?.(sandboxCreated.value);
         if (connectionRegistry) await connectionProvider.dispose?.(connectionRegistry);
         await boundInstrumentation?.flush?.();
+        if (!keepLive && activeSessionId !== undefined && activeSessionId.length > 0) {
+          forgetSessionLive(activeSessionId);
+        }
       },
       idleWakeAt: () => computedIdleWakeAt,
       instrumentation: boundInstrumentation?.prepareExecution(),
