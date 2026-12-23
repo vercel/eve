@@ -615,4 +615,30 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
       await store.apply(endContinuation(store.view(), continuation.callId, "cancelled"));
     }
   },
+
+  async terminate(runtime, store, callId): Promise<boolean> {
+    const port = runtime.hostPorts.host.workflowRuns;
+    if (port === undefined) return false;
+    const { detached } = readWorkflowToolContinuations(store.session().state);
+    const found = detached.find(
+      ({ continuation, state }) => continuation.callId === callId || state.taskId === callId,
+    );
+    if (found === undefined) return true;
+    const { continuation, state } = found;
+    const address: WorkflowRunAddress = { hookToken: state.hookToken, runId: state.runId };
+    const outcome: TaskCallOutcome = { reason: "turn-cancelled", status: "cancelled" };
+    if (state.activeCalls.length > 0) {
+      await store.apply(settleTask(store.view(), { calls: state.activeCalls, outcome }));
+    }
+    if (!state.cancelled) {
+      await store.apply(endTask(store.view(), { outcome, taskId: state.taskId }));
+    }
+    await port.stop(
+      [{ address, ends: true }],
+      { kind: "end", reason: TASK_CANCEL_REASON },
+      { waitForEnd: false },
+    );
+    await store.apply(endContinuation(store.view(), continuation.callId, "cancelled"));
+    return true;
+  },
 };

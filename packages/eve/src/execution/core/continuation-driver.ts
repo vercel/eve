@@ -115,6 +115,7 @@ export interface ContinuationDriver extends ContinuationTransitionHooks {
   ): readonly ContinuationSummary[];
   resume(runtime: StepRuntime, store: SessionStore, callId: string): Promise<StepResult>;
   cancel(runtime: StepRuntime, store: SessionStore, callId: string): Promise<void>;
+  terminate?(runtime: StepRuntime, store: SessionStore, callId: string): Promise<boolean>;
 }
 
 export function inspectContinuations(
