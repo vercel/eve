@@ -1,5 +1,4 @@
 import {
-  boundToolHistoryMessages,
   boundToolModelOutput,
   validateToolOutputMaxBytes,
 } from "#execution/tool-port/output-budget.js";
@@ -12,7 +11,6 @@ export interface ToolOutputBudgetHarnessOptions {
 }
 
 const activeToolResultBudget = new WeakSet<object>();
-const activeRequestBudget = new WeakSet<object>();
 
 /** Creates a composable harness layer that bounds model-facing tool text outputs to a UTF-8 byte budget. */
 export function createToolOutputBudgetHarness(
@@ -20,18 +18,6 @@ export function createToolOutputBudgetHarness(
 ): Harness {
   const maxBytes = validateToolOutputMaxBytes(options.maxBytes);
   return defineHarness({
-    request: async (ctx, below) => {
-      if (activeRequestBudget.has(ctx)) return await below();
-      activeRequestBudget.add(ctx);
-      try {
-        const req = await below();
-        if (maxBytes === Number.POSITIVE_INFINITY) return req;
-        const messages = boundToolHistoryMessages(req.messages, maxBytes);
-        return messages === req.messages ? req : { ...req, messages };
-      } finally {
-        activeRequestBudget.delete(ctx);
-      }
-    },
     toolResult: async (ctx, below) => {
       if (activeToolResultBudget.has(ctx)) return await below();
       activeToolResultBudget.add(ctx);

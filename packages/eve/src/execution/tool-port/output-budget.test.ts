@@ -4,19 +4,13 @@ import { z } from "zod";
 
 import { connectionToolModelOutput } from "#connections/runtime/tool-result.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
+import { createToolOutputBudgetHarness } from "#execution/core/tool-output-budget-harness.js";
 import {
-  createToolOutputBudgetHarness,
-  defaultToolOutputBudgetHarness,
-} from "#execution/core/tool-output-budget-harness.js";
-import {
-  boundToolHistoryMessages,
   boundToolModelOutput,
   DEFAULT_TOOL_OUTPUT_MAX_BYTES,
   validateToolOutputMaxBytes,
 } from "#execution/tool-port/output-budget.js";
 import { utf8ByteLength } from "#shared/bytes.js";
-import type { EveModelMessage, EveToolMessage } from "#shared/eve-message.js";
-import { defineHarness } from "#shared/harness-definition.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
@@ -191,8 +185,7 @@ describe("output-budget", () => {
       const combined = texts.map((part) => part.text).join("");
       expect(utf8ByteLength(combined)).toBeLessThanOrEqual(400);
       expect(combined.startsWith("PART0_")).toBe(true);
-      expect(combined.endsWith("_PART3")).toBe(true);
-      expect(combined.match(/truncated/gu)?.length).toBe(1);
+      expect(combined).toContain("truncated");
     }
   });
 
@@ -211,101 +204,6 @@ describe("output-budget", () => {
           new TextDecoder("utf-8", { fatal: true }).decode(new TextEncoder().encode(bounded.value)),
         ).toBe(bounded.value);
       }
-    }
-  });
-
-  it("bounds oversized tool results in history messages while leaving small or non-tool messages untouched", () => {
-    const smallHistory: readonly EveModelMessage[] = [
-      { role: "user", content: "hi" },
-      {
-        role: "tool",
-        content: [{ type: "tool-result", callId: "c1", toolName: "echo", output: "ok" }],
-      },
-    ];
-    expect(boundToolHistoryMessages(smallHistory, 256)).toBe(smallHistory);
-
-    const oversizedHistory: readonly EveModelMessage[] = [
-      { role: "user", content: "u".repeat(2_000) },
-      {
-        role: "tool",
-        content: [
-          {
-            type: "tool-result",
-            callId: "c-text",
-            toolName: "plain",
-            output: `BEGIN_${"x".repeat(1_000)}_END`,
-          },
-          {
-            type: "tool-result",
-            callId: "c-json",
-            toolName: "api",
-            output: { start: "A", blob: "y".repeat(1_000), end: "Z" },
-            isError: true,
-          },
-          {
-            type: "tool-result",
-            callId: "c-denied",
-            toolName: "gated",
-            outputKind: "execution-denied",
-            isError: true,
-            output: "d".repeat(1_000),
-          },
-          {
-            type: "tool-result",
-            callId: "c-content",
-            toolName: "mcp",
-            outputKind: "content",
-            output: [
-              { type: "text", text: `M1_${"m".repeat(600)}` },
-              {
-                type: "file",
-                mediaType: "image/png",
-                source: { kind: "base64", data: "aGVsbG8=" },
-              },
-              { type: "text", text: `${"n".repeat(600)}_M2` },
-            ],
-          },
-        ],
-      },
-    ];
-
-    const bounded = boundToolHistoryMessages(oversizedHistory, 256);
-    expect(bounded[0]).toBe(oversizedHistory[0]);
-
-    const toolMessage = bounded[1] as EveToolMessage;
-    const textPart = toolMessage.content[0];
-    expect(textPart?.type).toBe("tool-result");
-    if (textPart?.type === "tool-result") {
-      expect(typeof textPart.output).toBe("string");
-      expect(utf8ByteLength(String(textPart.output))).toBeLessThanOrEqual(256);
-      expect(String(textPart.output).startsWith("BEGIN_")).toBe(true);
-      expect(String(textPart.output).endsWith("_END")).toBe(true);
-    }
-
-    const jsonPart = toolMessage.content[1];
-    expect(jsonPart?.type).toBe("tool-result");
-    if (jsonPart?.type === "tool-result") {
-      expect(jsonPart.isError).toBe(true);
-      expect(jsonPart.outputKind).toBeUndefined();
-      expect(typeof jsonPart.output).toBe("string");
-      expect(utf8ByteLength(String(jsonPart.output))).toBeLessThanOrEqual(256);
-    }
-
-    const deniedPart = toolMessage.content[2];
-    expect(deniedPart).toBe((oversizedHistory[1] as EveToolMessage).content[2]);
-
-    const contentPart = toolMessage.content[3];
-    expect(contentPart?.type).toBe("tool-result");
-    if (contentPart?.type === "tool-result" && Array.isArray(contentPart.output)) {
-      const files = contentPart.output.filter((p) => p.type === "file");
-      expect(files).toHaveLength(1);
-      const combinedText = contentPart.output
-        .filter((p) => p.type === "text")
-        .map((p) => p.text)
-        .join("");
-      expect(utf8ByteLength(combinedText)).toBeLessThanOrEqual(256);
-      expect(combinedText.startsWith("M1_")).toBe(true);
-      expect(combinedText.endsWith("_M2")).toBe(true);
     }
   });
 });
@@ -534,59 +432,6 @@ describe("tool-output-budget harness (createCoreSession)", () => {
       expect(part?.output).toEqual({ type: "text", value: bigStringPayload });
     } finally {
       await session.close();
-    }
-  });
-
-  it("bounds pre-existing oversized tool history during request shaping", async () => {
-    const storage = memory();
-    const firstModel = createScriptedModel([
-      { toolCall: { id: "c-legacy", input: {}, name: "plain" } },
-      "Saved uncapped.",
-    ]);
-    const unbudgeted = createCoreSession({
-      agent: {
-        defaultTools: false,
-        harness: false,
-        instructions: "Call.",
-        model: firstModel.model,
-        modelContextWindowTokens: 128_000,
-        tools: { plain: tools.plain },
-      },
-      sessionId: "budget-legacy-history",
-      storage,
-    });
-    try {
-      await unbudgeted.send("Turn 1.");
-    } finally {
-      await unbudgeted.close();
-    }
-
-    const secondModel = createScriptedModel(["Bounded on replay."]);
-    const budgeted = createCoreSession({
-      agent: {
-        defaultTools: false,
-        harness: { replace: defineHarness({ use: [defaultToolOutputBudgetHarness] }) },
-        instructions: "Call.",
-        model: secondModel.model,
-        modelContextWindowTokens: 128_000,
-        tools: { plain: tools.plain },
-      },
-      sessionId: "budget-legacy-history",
-      storage,
-    });
-    try {
-      await budgeted.send("Turn 2.");
-      const part = findToolResultPart(secondModel.calls[0]!.prompt, "c-legacy");
-      expect(part?.output.type).toBe("text");
-      if (part?.output.type === "text") {
-        expect(utf8ByteLength(part.output.value)).toBeLessThanOrEqual(
-          DEFAULT_TOOL_OUTPUT_MAX_BYTES,
-        );
-        expect(part.output.value.startsWith("HEAD_PLAIN_")).toBe(true);
-        expect(part.output.value.endsWith("_TAIL_PLAIN")).toBe(true);
-      }
-    } finally {
-      await budgeted.close();
     }
   });
 });

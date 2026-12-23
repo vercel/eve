@@ -1,7 +1,6 @@
 import type { ToolResultPart } from "ai";
 
 import { utf8ByteLength } from "#shared/bytes.js";
-import type { EveModelMessage, EvePart, EveToolResultPart } from "#shared/eve-message.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 
 export const DEFAULT_TOOL_OUTPUT_MAX_BYTES = 48_000;
@@ -21,72 +20,47 @@ export function validateToolOutputMaxBytes(maxBytes: number | undefined): number
   return maxBytes;
 }
 
-function isHighSurrogate(code: number): boolean {
-  return code >= 0xd800 && code <= 0xdbff;
-}
-
-function isLowSurrogate(code: number): boolean {
-  return code >= 0xdc00 && code <= 0xdfff;
-}
-
-function takePrefixByUtf8Bytes(
+function utf8CodePointBytes(
   text: string,
-  maxBytes: number,
-): { readonly bytes: number; readonly text: string } {
-  if (maxBytes <= 0 || text.length === 0) return { bytes: 0, text: "" };
-  let bytes = 0;
-  let index = 0;
-  while (index < text.length) {
-    const code = text.charCodeAt(index);
-    let step = 1;
-    let charBytes: number;
-    if (code < 0x80) {
-      charBytes = 1;
-    } else if (code < 0x800) {
-      charBytes = 2;
-    } else if (
-      isHighSurrogate(code) &&
+  index: number,
+  reverse: boolean,
+): { readonly bytes: number; readonly step: number } {
+  const code = text.charCodeAt(index);
+  if (code < 0x80) return { bytes: 1, step: 1 };
+  if (code < 0x800) return { bytes: 2, step: 1 };
+  const isPair = reverse
+    ? code >= 0xdc00 &&
+      code <= 0xdfff &&
+      index >= 1 &&
+      text.charCodeAt(index - 1) >= 0xd800 &&
+      text.charCodeAt(index - 1) <= 0xdbff
+    : code >= 0xd800 &&
+      code <= 0xdbff &&
       index + 1 < text.length &&
-      isLowSurrogate(text.charCodeAt(index + 1))
-    ) {
-      step = 2;
-      charBytes = 4;
-    } else {
-      charBytes = 3;
-    }
-    if (bytes + charBytes > maxBytes) break;
-    bytes += charBytes;
-    index += step;
-  }
-  return { bytes, text: text.slice(0, index) };
+      text.charCodeAt(index + 1) >= 0xdc00 &&
+      text.charCodeAt(index + 1) <= 0xdfff;
+  return isPair ? { bytes: 4, step: 2 } : { bytes: 3, step: 1 };
 }
 
-function takeSuffixByUtf8Bytes(
+function takeUtf8Slice(
   text: string,
   maxBytes: number,
+  reverse = false,
 ): { readonly bytes: number; readonly text: string } {
   if (maxBytes <= 0 || text.length === 0) return { bytes: 0, text: "" };
   let bytes = 0;
-  let index = text.length;
-  while (index > 0) {
-    const code = text.charCodeAt(index - 1);
-    let step = 1;
-    let charBytes: number;
-    if (code < 0x80) {
-      charBytes = 1;
-    } else if (code < 0x800) {
-      charBytes = 2;
-    } else if (isLowSurrogate(code) && index >= 2 && isHighSurrogate(text.charCodeAt(index - 2))) {
-      step = 2;
-      charBytes = 4;
-    } else {
-      charBytes = 3;
-    }
+  let index = reverse ? text.length : 0;
+  while (reverse ? index > 0 : index < text.length) {
+    const { bytes: charBytes, step } = utf8CodePointBytes(
+      text,
+      reverse ? index - 1 : index,
+      reverse,
+    );
     if (bytes + charBytes > maxBytes) break;
     bytes += charBytes;
-    index -= step;
+    index += reverse ? -step : step;
   }
-  return { bytes, text: text.slice(index) };
+  return { bytes, text: reverse ? text.slice(index) : text.slice(0, index) };
 }
 
 function formatTruncationNotice(
@@ -97,52 +71,26 @@ function formatTruncationNotice(
   return `\n... [truncated] (${omittedBytes} of ${totalBytes} bytes omitted; budget ${maxBytes} bytes) ...\n`;
 }
 
-function planTruncationBudget(
-  totalBytes: number,
-  maxBytes: number,
-): {
-  readonly buildNotice: (omittedBytes: number) => string;
-  readonly headBudget: number;
-  readonly tailBudget: number;
-} {
-  const maxFullNotice = formatTruncationNotice(totalBytes, totalBytes, maxBytes);
-  const fullNoticeBytes = utf8ByteLength(maxFullNotice);
-  if (fullNoticeBytes <= maxBytes) {
-    const available = maxBytes - fullNoticeBytes;
-    const headBudget = Math.ceil(available / 2);
-    return {
-      buildNotice: (omittedBytes) => formatTruncationNotice(omittedBytes, totalBytes, maxBytes),
-      headBudget,
-      tailBudget: available - headBudget,
-    };
-  }
-  const shortNoticeBytes = utf8ByteLength(SHORT_TRUNCATION_NOTICE);
-  if (shortNoticeBytes <= maxBytes) {
-    const available = maxBytes - shortNoticeBytes;
-    const headBudget = Math.ceil(available / 2);
-    return {
-      buildNotice: () => SHORT_TRUNCATION_NOTICE,
-      headBudget,
-      tailBudget: available - headBudget,
-    };
-  }
-  const minimalNotice = takePrefixByUtf8Bytes(SHORT_TRUNCATION_NOTICE, maxBytes).text;
-  return {
-    buildNotice: () => minimalNotice,
-    headBudget: 0,
-    tailBudget: 0,
-  };
-}
-
 function truncateTextHeadTail(text: string, maxBytes: number): string {
   if (text.length * 4 <= maxBytes) return text;
   const totalBytes = utf8ByteLength(text);
   if (totalBytes <= maxBytes) return text;
-  const { buildNotice, headBudget, tailBudget } = planTruncationBudget(totalBytes, maxBytes);
-  const head = takePrefixByUtf8Bytes(text, headBudget);
-  const tail = takeSuffixByUtf8Bytes(text, tailBudget);
-  const omittedBytes = totalBytes - head.bytes - tail.bytes;
-  return `${head.text}${buildNotice(omittedBytes)}${tail.text}`;
+
+  const fullNoticeBytes = utf8ByteLength(formatTruncationNotice(totalBytes, totalBytes, maxBytes));
+  if (fullNoticeBytes <= maxBytes) {
+    const available = maxBytes - fullNoticeBytes;
+    const head = takeUtf8Slice(text, Math.ceil(available / 2));
+    const tail = takeUtf8Slice(text, available - head.bytes, true);
+    return `${head.text}${formatTruncationNotice(totalBytes - head.bytes - tail.bytes, totalBytes, maxBytes)}${tail.text}`;
+  }
+  const shortBytes = utf8ByteLength(SHORT_TRUNCATION_NOTICE);
+  if (shortBytes <= maxBytes) {
+    const available = maxBytes - shortBytes;
+    const head = takeUtf8Slice(text, Math.ceil(available / 2));
+    const tail = takeUtf8Slice(text, available - head.bytes, true);
+    return `${head.text}${SHORT_TRUNCATION_NOTICE}${tail.text}`;
+  }
+  return takeUtf8Slice(SHORT_TRUNCATION_NOTICE, maxBytes).text;
 }
 
 function safeJsonStringify(value: unknown): string {
@@ -153,12 +101,7 @@ function safeJsonStringify(value: unknown): string {
   }
 }
 
-interface TextPartLike {
-  readonly text: string;
-  readonly type: "text";
-}
-
-function isTextPartLike(part: unknown): part is TextPartLike {
+function isTextPartLike(part: unknown): part is { readonly text: string; readonly type: "text" } {
   return (
     typeof part === "object" &&
     part !== null &&
@@ -168,89 +111,27 @@ function isTextPartLike(part: unknown): part is TextPartLike {
 }
 
 function boundContentParts<TPart>(parts: readonly TPart[], maxBytes: number): readonly TPart[] {
-  const textIndices: number[] = [];
-  const textByteLengths: number[] = [];
   let totalTextBytes = 0;
-
-  for (let i = 0; i < parts.length; i += 1) {
-    const part = parts[i];
-    if (!isTextPartLike(part)) continue;
-    const bytes = utf8ByteLength(part.text);
-    textIndices.push(i);
-    textByteLengths.push(bytes);
-    totalTextBytes += bytes;
+  for (const part of parts) {
+    if (isTextPartLike(part)) totalTextBytes += utf8ByteLength(part.text);
   }
+  if (totalTextBytes <= maxBytes) return parts;
 
-  if (totalTextBytes <= maxBytes || textIndices.length === 0) return parts;
-
-  const { buildNotice, headBudget, tailBudget } = planTruncationBudget(totalTextBytes, maxBytes);
-
-  let headUsed = 0;
-  let headPos = 0;
-  let headPrefix = "";
-  let totalHeadBytes = 0;
-  for (let j = 0; j < textIndices.length; j += 1) {
-    const bytes = textByteLengths[j]!;
-    if (headUsed + bytes <= headBudget) {
-      headUsed += bytes;
-      totalHeadBytes += bytes;
-      continue;
-    }
-    headPos = j;
-    const part = parts[textIndices[j]!] as TextPartLike;
-    const prefix = takePrefixByUtf8Bytes(part.text, headBudget - headUsed);
-    headPrefix = prefix.text;
-    totalHeadBytes += prefix.bytes;
-    break;
-  }
-
-  let tailUsed = 0;
-  let tailPos = textIndices.length - 1;
-  let tailSuffix = "";
-  let totalTailBytes = 0;
-  for (let j = textIndices.length - 1; j >= 0; j -= 1) {
-    const bytes = textByteLengths[j]!;
-    if (tailUsed + bytes <= tailBudget) {
-      tailUsed += bytes;
-      totalTailBytes += bytes;
-      continue;
-    }
-    tailPos = j;
-    const part = parts[textIndices[j]!] as TextPartLike;
-    const suffix = takeSuffixByUtf8Bytes(part.text, tailBudget - tailUsed);
-    tailSuffix = suffix.text;
-    totalTailBytes += suffix.bytes;
-    break;
-  }
-
-  const notice = buildNotice(totalTextBytes - totalHeadBytes - totalTailBytes);
-  const textPositionByIndex = new Map<number, number>();
-  for (let j = 0; j < textIndices.length; j += 1) {
-    textPositionByIndex.set(textIndices[j]!, j);
-  }
-
+  let remaining = maxBytes;
   const result: TPart[] = [];
-  for (let i = 0; i < parts.length; i += 1) {
-    const part = parts[i]!;
-    const pos = textPositionByIndex.get(i);
-    if (pos === undefined) {
+  for (const part of parts) {
+    if (!isTextPartLike(part)) {
       result.push(part);
       continue;
     }
-    if (pos < headPos || pos > tailPos) {
+    if (remaining <= 0) continue;
+    const partBytes = utf8ByteLength(part.text);
+    if (partBytes <= remaining) {
+      remaining -= partBytes;
       result.push(part);
-      continue;
-    }
-    if (pos === headPos && pos === tailPos) {
-      result.push({ ...part, text: `${headPrefix}${notice}${tailSuffix}` });
-      continue;
-    }
-    if (pos === headPos) {
-      result.push({ ...part, text: `${headPrefix}${notice}` });
-      continue;
-    }
-    if (pos === tailPos && tailSuffix.length > 0) {
-      result.push({ ...part, text: tailSuffix });
+    } else {
+      result.push({ ...part, text: truncateTextHeadTail(part.text, remaining) });
+      remaining = 0;
     }
   }
   return result;
@@ -290,49 +171,4 @@ export function boundToolModelOutput(
     case "execution-denied":
       return output;
   }
-}
-
-function boundEveToolResultPart(part: EveToolResultPart, maxBytes: number): EveToolResultPart {
-  if (part.outputKind === "execution-denied") return part;
-  if (part.outputKind === "content" && Array.isArray(part.output)) {
-    const bounded = boundContentParts(part.output as readonly EvePart[], maxBytes);
-    return bounded === part.output ? part : { ...part, output: bounded };
-  }
-  const asText =
-    part.outputKind === "text" || (part.outputKind !== "json" && typeof part.output === "string");
-  if (asText) {
-    const text = typeof part.output === "string" ? part.output : String(part.output);
-    const bounded = truncateTextHeadTail(text, maxBytes);
-    return bounded === text && typeof part.output === "string"
-      ? part
-      : { ...part, output: bounded };
-  }
-  const serialized = safeJsonStringify(part.output);
-  if (utf8ByteLength(serialized) <= maxBytes) return part;
-  const { outputKind: _outputKind, ...rest } = part;
-  return { ...rest, output: truncateTextHeadTail(serialized, maxBytes) };
-}
-
-export function boundToolHistoryMessages(
-  messages: readonly EveModelMessage[],
-  maxBytes: number = DEFAULT_TOOL_OUTPUT_MAX_BYTES,
-): readonly EveModelMessage[] {
-  const limit = validateToolOutputMaxBytes(maxBytes);
-  if (limit === Number.POSITIVE_INFINITY) return messages;
-  let changed = false;
-  const nextMessages = messages.map((message) => {
-    if (message.role !== "tool") return message;
-    let messageChanged = false;
-    const nextContent = message.content.map((part) => {
-      if (part.type !== "tool-result") return part;
-      const bounded = boundEveToolResultPart(part, limit);
-      if (bounded === part) return part;
-      messageChanged = true;
-      return bounded;
-    });
-    if (!messageChanged) return message;
-    changed = true;
-    return { ...message, content: nextContent };
-  });
-  return changed ? nextMessages : messages;
 }
