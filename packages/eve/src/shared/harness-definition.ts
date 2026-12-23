@@ -276,6 +276,8 @@ export interface HarnessCompactContext extends HarnessContext {
   }) => Promise<SandboxSession | undefined>;
   readonly requested: boolean;
   readonly overflow: boolean;
+  /** Exact projected conversation messages of the triggering model step. */
+  readonly promptMessages?: readonly EveModelMessage[];
   readonly tokens: number;
   readonly fixedTokens: number;
   readonly threshold?: number;

@@ -1178,4 +1178,45 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
     expect(folded[3]).toMatchObject({ content: "Loaded memory", kind: "memory.load" });
     expect(folded[4]).toMatchObject({ content: "Actual user prompt", kind: "user" });
   });
+
+  it("round-trips skillLoad provenance on EveToolResultPart without degrading to provider-opaque", () => {
+    const skillLoad = {
+      identity: "skills/deploy/SKILL.md",
+      revision: "rev-42",
+      scope: '["application",null]',
+    } as const;
+    const raw: ModelMessage[] = [
+      {
+        content: [
+          {
+            output: { type: "text", value: "# Deploy Procedure\nRun smoke checks first." },
+            skillLoad,
+            toolCallId: "skill-call-1",
+            toolName: "eve__skill",
+            type: "tool-result",
+          } as never,
+        ],
+        role: "tool",
+      },
+    ];
+
+    const eve = fromAiSdkMessages(raw);
+    const jsonRoundTripped = JSON.parse(JSON.stringify(eve)) as EveModelMessage[];
+
+    expect(jsonRoundTripped).toEqual([
+      {
+        content: [
+          {
+            callId: "skill-call-1",
+            output: "# Deploy Procedure\nRun smoke checks first.",
+            skillLoad,
+            toolName: "eve__skill",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ]);
+    expect(toAiSdkMessages(jsonRoundTripped)).toEqual(raw);
+  });
 });

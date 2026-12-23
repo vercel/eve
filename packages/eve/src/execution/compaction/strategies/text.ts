@@ -32,11 +32,19 @@ import {
   type CompactionStage,
   compactMessages,
   extractPreviousCheckpoint,
+  isSkillLoadResultPart,
+  RetainedSkillsOverLimitError,
 } from "./default-engine.js";
 
 const log = /*#__PURE__*/ createLogger("harness.compaction");
 
 const RECENT_WINDOW_SIZE = 10;
+
+function assertPositiveInteger(name: string, value: number): void {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    throw new Error(`"${name}" must be a positive finite integer, not ${String(value)}.`);
+  }
+}
 
 function emptySummaryError(finishReason: string): Error {
   const stopped = `The compaction model returned an empty summary (finish reason: ${finishReason}).`;
@@ -56,6 +64,17 @@ export interface TextCompactionOptions {
   readonly model?: PublicAgentStaticModelDefinition;
   readonly instructions?: string;
   readonly threshold?: number;
+  /**
+   * Absolute token ceiling for triggering compaction; combines with `threshold` as
+   * `min(thresholdTokens, floor(window * threshold))`, recomputed per model selection.
+   */
+  readonly thresholdTokens?: number;
+  /**
+   * Token budget for the verbatim recent tail kept after the checkpoint, built backward in whole
+   * exchanges without splitting tool calls from their results. When set, lifts the 10-message tail
+   * cap and clamps safely to leave room for the summary.
+   */
+  readonly keepRecentTokens?: number;
   readonly placement?: CheckpointPlacement;
   /** Provider-specific options forwarded to the compaction summary model call. */
   readonly providerOptions?: Readonly<Record<string, JsonObject>>;
@@ -69,6 +88,12 @@ export function textCompactionStrategy(
   options: TextCompactionOptions = {},
 ): HarnessCompactionStrategy {
   if (options.threshold !== undefined) assertThreshold(options.threshold);
+  if (options.thresholdTokens !== undefined) {
+    assertPositiveInteger("thresholdTokens", options.thresholdTokens);
+  }
+  if (options.keepRecentTokens !== undefined) {
+    assertPositiveInteger("keepRecentTokens", options.keepRecentTokens);
+  }
   const placement = options.placement ?? "top";
   if (placement !== "top" && placement !== "bottom") {
     throw new Error(`"placement" must be "top" or "bottom", not ${JSON.stringify(placement)}.`);
@@ -96,13 +121,17 @@ export function textCompactionStrategy(
       history,
       {
         estimate: (messages) => own(messages),
+        ...(options.keepRecentTokens !== undefined && {
+          keepRecentTokens: Math.max(1, Math.floor(options.keepRecentTokens / ratio)),
+        }),
         placement,
         lastStage:
           ctx.tuning?.recompacting === true && !ctx.requested
             ? stageOfPreviousResult(history)
             : undefined,
         ...(!forced && { nextStepRoom }),
-        recentWindowSize: RECENT_WINDOW_SIZE,
+        recentWindowSize:
+          options.keepRecentTokens !== undefined ? Number.POSITIVE_INFINITY : RECENT_WINDOW_SIZE,
         target: reactive
           ? Math.max(1, Math.min(fitted.target, Math.floor(ctx.tokens * 0.5)))
           : fitted.target,
@@ -144,7 +173,7 @@ export function textCompactionStrategy(
     const fraction = options.threshold ?? ctx.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
     assertThreshold(fraction);
     const window = ctx.model.contextWindowTokens;
-    const own = budgetAt(window, fraction);
+    const own = budgetAt(window, fraction, options.thresholdTokens);
     const scope = { sessionId: ctx.session.id };
     try {
       return await compactWithin(
@@ -156,6 +185,7 @@ export function textCompactionStrategy(
       if (!(error instanceof CompactionOverLimitError)) throw error;
       if (ctx.requested) throw error;
       if (window === undefined) {
+        if (error instanceof RetainedSkillsOverLimitError) throw error;
         log.warn(
           `${error.message} eve doesn't know this model's context window, so it sends the request as it is. Set \`modelContextWindowTokens\` in \`agent.ts\` to compact against it.`,
           scope,
@@ -171,8 +201,10 @@ export function textCompactionStrategy(
           return await compactWithin(ctx, budgetAgainstWindow(window), "optional");
         } catch (overWindow) {
           if (!(overWindow instanceof CompactionOverLimitError)) throw overWindow;
+          if (overWindow instanceof RetainedSkillsOverLimitError) throw overWindow;
         }
       }
+      if (error instanceof RetainedSkillsOverLimitError) throw error;
       throw new CompactionOverLimitError(
         `The agent's system prompt, tools, memory and context leave no room for the conversation in this model's ~${window}-token context window. Shorten the instructions, remove tools or trim memory.`,
       );
@@ -188,5 +220,12 @@ export function textCompaction(options: TextCompactionOptions = {}): Harness {
 function stageOfPreviousResult(history: readonly ModelMessage[]): CompactionStage | undefined {
   const { conversation, previousCheckpoint } = extractPreviousCheckpoint(history);
   if (previousCheckpoint === undefined) return undefined;
-  return conversation.some((message) => message.role === "tool") ? "tail" : "text-tail";
+  return conversation.some(
+    (message) =>
+      message.role === "tool" &&
+      (!Array.isArray(message.content) ||
+        message.content.some((part) => !isSkillLoadResultPart(part))),
+  )
+    ? "tail"
+    : "text-tail";
 }

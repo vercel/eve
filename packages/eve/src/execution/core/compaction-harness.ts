@@ -34,9 +34,15 @@ export async function nativeThenText<T>(
   runText: () => Promise<T | undefined> | T | undefined,
   fallback: () => Promise<T | undefined> | T | undefined,
   isEnabled?: () => Promise<boolean>,
+  maxThresholdTokens?: number,
 ): Promise<T | undefined> {
   if (isEnabled !== undefined) {
-    if (belowThreshold(ctx, thresholdTokens(ctx.model.contextWindowTokens, threshold))) {
+    if (
+      belowThreshold(
+        ctx,
+        thresholdTokens(ctx.model.contextWindowTokens, threshold, maxThresholdTokens),
+      )
+    ) {
       return undefined;
     }
     if (!(await isEnabled())) return await runText();
@@ -74,6 +80,7 @@ export function defaultCompactionStrategy(
       () => text(ctx, below),
       () => native.preserveNativeRecords((sub) => text(sub, below)),
       () => native.isEnabled(),
+      options.thresholdTokens,
     );
   };
 }

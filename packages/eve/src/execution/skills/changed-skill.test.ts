@@ -242,7 +242,7 @@ describe("a skill a new deployment changed", () => {
     for (const { prompt } of prompts) expect(notices(prompt)).toBe(0);
   });
 
-  it("says nothing about a load that compaction already summarized", async () => {
+  it("preserves activated skill instructions through compaction without substituting current source, and removes them on explicit clear", async () => {
     const { model, prompts } = recordingModel((input) =>
       input === "Load foo." ? loadSkill("foo", "call-foo") : textStreamResult("Ok."),
     );
@@ -258,11 +258,21 @@ describe("a skill a new deployment changed", () => {
       });
       await redeploy(first, second);
       await say("What next?");
+      await runtime.dispatchSession({
+        command: { deliveryId: "compacted-skill-clear", kind: "clear" },
+        sessionId,
+      });
+      await say("After clear.");
     });
 
-    const last = prompts.at(-1)!;
-    expect(last.input).toBe("What next?");
-    expect(last.prompt).not.toContain("Foo procedure v1.");
-    expect(notices(last.prompt)).toBe(0);
+    const afterCompact = prompts.find((entry) => entry.input === "What next?")!;
+    expect(afterCompact.prompt).toContain("Foo procedure v1.");
+    expect(afterCompact.prompt).not.toContain("Foo procedure v2.");
+    expect(notices(afterCompact.prompt)).toBe(1);
+
+    const afterClear = prompts.find((entry) => entry.input === "After clear.")!;
+    expect(afterClear.prompt).not.toContain("Foo procedure v1.");
+    expect(afterClear.prompt).not.toContain("Foo procedure v2.");
+    expect(notices(afterClear.prompt)).toBe(0);
   });
 });

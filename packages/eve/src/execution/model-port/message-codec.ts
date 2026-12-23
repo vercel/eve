@@ -336,19 +336,43 @@ function fromAiSdkPart(raw: unknown): EvePart {
         type: "tool-call",
       };
     }
+    const skillLoad = raw.skillLoad !== undefined ? readSkillLoad(raw.skillLoad) : undefined;
     if (
-      raw.skillLoad !== undefined ||
+      (raw.skillLoad !== undefined && skillLoad === undefined) ||
       (isObject(raw.output) && raw.output.providerOptions !== undefined)
     ) {
       return opaquePart(raw);
     }
-    return fromAiSdkToolResult(raw.toolCallId, raw.toolName, raw.output);
+    return fromAiSdkToolResult(raw.toolCallId, raw.toolName, raw.output, skillLoad);
   }
   return opaquePart(raw);
 }
 
-function fromAiSdkToolResult(callId: string, toolName: string, output: unknown): EveToolResultPart {
-  const base = { callId, toolName, type: "tool-result" as const };
+function readSkillLoad(raw: unknown): EveToolResultPart["skillLoad"] {
+  if (
+    !isObject(raw) ||
+    typeof raw.identity !== "string" ||
+    typeof raw.revision !== "string" ||
+    typeof raw.scope !== "string" ||
+    Object.keys(raw).length !== 3
+  ) {
+    return undefined;
+  }
+  return { identity: raw.identity, revision: raw.revision, scope: raw.scope };
+}
+
+function fromAiSdkToolResult(
+  callId: string,
+  toolName: string,
+  output: unknown,
+  skillLoad?: EveToolResultPart["skillLoad"],
+): EveToolResultPart {
+  const base = {
+    callId,
+    ...(skillLoad !== undefined && { skillLoad }),
+    toolName,
+    type: "tool-result" as const,
+  };
   if (!isObject(output) || typeof output.type !== "string") return { ...base, output };
   const t = output.type;
   if (t === "text" || t === "error-text") {
@@ -514,6 +538,13 @@ function toAiSdkPart(part: EvePart): unknown {
     case "tool-result":
       return {
         output: toAiSdkToolResultOutput(part),
+        ...(part.skillLoad !== undefined && {
+          skillLoad: {
+            identity: part.skillLoad.identity,
+            revision: part.skillLoad.revision,
+            scope: part.skillLoad.scope,
+          },
+        }),
         toolCallId: part.callId,
         toolName: part.toolName,
         type: "tool-result",

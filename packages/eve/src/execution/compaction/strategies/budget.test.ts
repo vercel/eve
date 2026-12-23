@@ -31,6 +31,13 @@ describe("thresholdTokens", () => {
   it("is at least one token", () => {
     expect(thresholdTokens(1_000, 0)).toBe(1);
   });
+
+  it("combines thresholdTokens ceiling with window fraction", () => {
+    expect(thresholdTokens(1_000_000, 0.9, 400_000)).toBe(400_000);
+    expect(thresholdTokens(200_000, 0.9, 400_000)).toBe(180_000);
+    expect(thresholdTokens(undefined, 0.9, 40_000)).toBe(40_000);
+    expect(thresholdTokens(undefined, 0.9, 400_000)).toBe(100_000);
+  });
 });
 
 describe("budgetAt", () => {
@@ -40,6 +47,11 @@ describe("budgetAt", () => {
 
   it("never aims above the threshold", () => {
     expect(budgetAt(200_000, 0.4)).toEqual({ target: 80_000, threshold: 80_000 });
+  });
+
+  it("caps threshold and target when thresholdTokens is below the window share", () => {
+    expect(budgetAt(1_000_000, 0.9, 400_000)).toEqual({ target: 400_000, threshold: 400_000 });
+    expect(budgetAt(200_000, 0.9, 400_000)).toEqual({ target: 100_000, threshold: 180_000 });
   });
 
   it("aims for 50k tokens when the window is unknown", () => {

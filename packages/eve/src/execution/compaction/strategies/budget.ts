@@ -17,14 +17,22 @@ export interface CompactionBudget {
   readonly threshold: number;
 }
 
-export function thresholdTokens(window: number | undefined, fraction: number): number {
-  return window === undefined
-    ? UNKNOWN_WINDOW_THRESHOLD
-    : Math.max(1, Math.floor(window * fraction));
+export function thresholdTokens(
+  window: number | undefined,
+  fraction: number,
+  maxTokens?: number,
+): number {
+  const byWindow =
+    window === undefined ? UNKNOWN_WINDOW_THRESHOLD : Math.max(1, Math.floor(window * fraction));
+  return maxTokens === undefined ? byWindow : Math.min(maxTokens, byWindow);
 }
 
-export function budgetAt(window: number | undefined, fraction: number): CompactionBudget {
-  const threshold = thresholdTokens(window, fraction);
+export function budgetAt(
+  window: number | undefined,
+  fraction: number,
+  maxTokens?: number,
+): CompactionBudget {
+  const threshold = thresholdTokens(window, fraction, maxTokens);
   return {
     target: Math.min(threshold, Math.floor((window ?? UNKNOWN_WINDOW_THRESHOLD) * TARGET_SHARE)),
     threshold,
