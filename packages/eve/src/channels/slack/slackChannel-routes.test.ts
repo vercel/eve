@@ -3083,4 +3083,50 @@ describe("slackChannel thread context in the model input", () => {
     await Promise.allSettled(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
     expect(respondedTokens).toEqual([]);
   });
+
+  it("admits flat slash-command payloads with top-level team_id and api_app_id in multiApp mode", async () => {
+    const slashCalls: Array<{ readonly appId?: string; readonly teamId?: string }> = [];
+    const channel = slackChannel({
+      api: { fetch: async () => Response.json({ ok: true }) },
+      credentials: { botToken: "xoxb-test", webhookVerifier: () => true },
+      multiApp: true,
+      onSlashCommand: async (_cmd, ctx) => {
+        slashCalls.push({ appId: ctx.slack.appId, teamId: ctx.slack.installationTeamId });
+      },
+    });
+    if (!isCompiledChannel(channel)) throw new Error("Expected compiled Slack channel.");
+    const post = channel.routes.find((route) => route.method === "POST");
+    if (!post || !isHttpRouteDefinition(post)) throw new Error("Expected Slack POST route.");
+
+    const waitUntil = vi.fn();
+    await post.handler(
+      new Request("https://example.com/eve/v1/slack", {
+        body: new URLSearchParams({
+          api_app_id: "A_CMD",
+          channel_id: "C01",
+          channel_name: "general",
+          command: "/ask",
+          team_id: "T_SHARED",
+          text: "status",
+          trigger_id: "trig_1",
+          user_id: "U_ALICE",
+          user_name: "alice",
+        }).toString(),
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        method: "POST",
+      }),
+      {
+        ...mockAgentRouteArgs(),
+        attachSession: vi.fn() as never,
+        from: vi.fn() as never,
+        params: {},
+        requestIp: null,
+        resolveSession: async () => undefined,
+        to: vi.fn() as never,
+        waitUntil,
+      },
+    );
+    await Promise.allSettled(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
+    expect(slashCalls).toEqual([{ appId: "A_CMD", teamId: "T_SHARED" }]);
+  });
 });
