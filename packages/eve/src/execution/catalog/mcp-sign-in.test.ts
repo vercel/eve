@@ -31,6 +31,7 @@ type ServerMode =
   | "public-list-meta"
   | "token-everywhere"
   | "private-skills"
+  | "broken-tools"
   | "broken-skills";
 
 interface SeenRequest {
@@ -45,6 +46,8 @@ async function setup(
   setupOptions: { readonly beforeComplete?: () => Promise<void> } = {},
 ) {
   const seen: SeenRequest[] = [];
+  const hasSkills =
+    mode === "private-skills" || mode === "broken-skills" || mode === "broken-tools";
   vi.stubGlobal("fetch", async (input: string | globalThis.URL | Request, init?: RequestInit) => {
     const request = new Request(input, init);
     if (request.method !== "POST") return new Response(null, { status: 405 });
@@ -64,14 +67,13 @@ async function setup(
     switch (message.method) {
       case "initialize":
         return reply({
-          capabilities:
-            mode === "private-skills" || mode === "broken-skills"
-              ? {
-                  ...(mode === "broken-skills" && { tools: {} }),
-                  resources: {},
-                  extensions: { "io.modelcontextprotocol/skills": {} },
-                }
-              : { tools: {} },
+          capabilities: hasSkills
+            ? {
+                ...(mode !== "private-skills" && { tools: {} }),
+                resources: {},
+                extensions: { "io.modelcontextprotocol/skills": {} },
+              }
+            : { tools: {} },
           protocolVersion: "2025-06-18",
           serverInfo: { name: "kennel", version: "1.0.0" },
         });
@@ -90,6 +92,7 @@ async function setup(
           ],
         });
       case "tools/list":
+        if (mode === "broken-tools") return new Response("Forbidden", { status: 403 });
         return reply({
           tools: [
             { name: "find_pet", description: "Find a pet.", inputSchema: { type: "object" } },
@@ -143,7 +146,7 @@ async function setup(
     },
     protocol: "mcp",
     protocolVersionDiscovery: false,
-    skills: mode === "private-skills" || mode === "broken-skills",
+    skills: hasSkills,
     url: URL,
   } as ResolvedConnectionDefinition;
 
@@ -272,6 +275,22 @@ describe("MCP connections sign in only when the server asks", () => {
     await expect(kennel.execute("kennel")).resolves.toContain("available");
     expect(kennel.seen.some((request) => request.method === "skills/list")).toBe(true);
     await expect(kennel.execute("kennel__find_pet")).resolves.toBe("find_pet ok");
+  });
+
+  it("can sign in for skills even when the tool catalog returns 403", async () => {
+    const kennel = await setup("broken-tools");
+    expect(await kennel.search("kennel__")).toMatchObject({
+      results: [{ tool: "kennel" }],
+      unavailable: [{ connection: "kennel" }],
+    });
+    expect(isAuthorizationSignal(await kennel.execute("kennel"))).toBe(true);
+    kennel.finishSignIn();
+    await expect(kennel.execute("kennel")).resolves.toContain("Signed in");
+    expect(await kennel.search("kennel__")).toMatchObject({
+      results: [{ skill: "kennel__care" }],
+      searched: 1,
+      unavailable: [{ connection: "kennel" }],
+    });
   });
 
   it("starts sign-in when only the skill catalog needs a token", async () => {

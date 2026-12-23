@@ -215,19 +215,19 @@ async function connect(
 ): Promise<string | AuthorizationSignal> {
   const session = await completeConnectionSignIn(registry, connection, options.ctx);
   const listing = await listConnectionTools(connection, session, { refresh: true });
-  if ("failure" in listing) throw new Error(listing.failure);
   if ("authorization" in listing) {
     return await session.auth.handleError(listing.error, listing.authorization);
   }
   const includeSkills = connection.skills && options.toolDirectory?.has(SKILL_TOOL_NAME);
-  if (includeSkills) {
-    const skills = await listConnectionSkills(connection, session);
-    if ("failure" in skills && listing.tools.length === 0) {
-      if (isConnectionAuthorizationFailedError(skills.error)) throw skills.error;
-      throw new Error(skills.failure);
-    }
-    if ("authorization" in skills)
-      return await session.auth.handleError(skills.error, skills.authorization);
+  const skills = includeSkills ? await listConnectionSkills(connection, session) : { skills: [] };
+  if ("authorization" in skills)
+    return await session.auth.handleError(skills.error, skills.authorization);
+  if ("failure" in listing && !("skills" in skills && skills.skills.length > 0)) {
+    throw new Error(listing.failure);
+  }
+  if ("failure" in skills && !("tools" in listing && listing.tools.length > 0)) {
+    if (isConnectionAuthorizationFailedError(skills.error)) throw skills.error;
+    throw new Error(skills.failure);
   }
   const displayName = displayProperName(connection.connectionName);
   const search = `${SEARCH_TOOL_NAME}({ query: "${connection.connectionName}__" })`;
