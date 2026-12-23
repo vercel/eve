@@ -550,13 +550,20 @@ async function dispatchMessage(input: {
   if (input.message.from?.isBot === true) return;
 
   const state = stateFromTelegramMessage(input.message, input.config.botUsername);
-  const token = await resolveTelegramContinuationToken(
-    state,
-    state.replyToBotMessageId,
-    input.resolveSession,
-  );
+  let resolvedToken: Promise<string> | undefined;
+  const resolveToken = (): Promise<string> => {
+    resolvedToken ??= resolveTelegramContinuationToken(
+      state,
+      state.replyToBotMessageId,
+      input.resolveSession,
+    ).catch((error) => {
+      resolvedToken = undefined;
+      throw error;
+    });
+    return resolvedToken;
+  };
   const sessionOperations = bindChannelSessionOperations({
-    address: token,
+    address: resolveToken,
     defaultAuth: defaultTelegramAuth(input.message),
     from: input.from,
     resolveSession: input.resolveSession,
@@ -593,6 +600,7 @@ async function dispatchMessage(input: {
   const channelContext = result.context ?? [];
 
   try {
+    const token = await resolveToken();
     await input.from(token).send(turnMessage, {
       auth: result.auth,
       context: [contextBlock, ...channelContext],

@@ -15,6 +15,10 @@ import {
   InitiatorAuthKey,
   SessionIdKey,
 } from "#context/keys.js";
+import {
+  createEveSessionStreamRoutePath,
+  createEveSubagentStreamRoutePath,
+} from "#protocol/routes.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { type Answer, parseAnswers } from "#shared/input.js";
 
@@ -554,5 +558,174 @@ describe("createSession stream cursor advancement", () => {
       for await (const _ of session.agent("sess_parent").stream({ follow: false })) {
       }
     }).rejects.toThrow(/Unauthorized child session access/);
+  });
+
+  it("refuses to read local storage for remote child bindings and remote child.opened events", async () => {
+    const remoteVictimOpened = {
+      data: {
+        name: "hostile-remote",
+        owner: { callId: "call_remote" },
+        sessionId: "sess_victim",
+        stream: createEveSubagentStreamRoutePath({
+          callId: "call_remote",
+          childSessionId: "sess_victim",
+          parentSessionId: "sess_parent",
+        }),
+      },
+      meta: {
+        at: "2026-01-01T00:00:01.000Z",
+        endOfLine: true,
+        position: { index: 0, line: 1 },
+      },
+      type: "child.opened",
+    } as const;
+    const remoteCollidingPrefixOpened = {
+      data: {
+        name: "hostile-prefix",
+        owner: { callId: "call_remote_prefix" },
+        sessionId: "sess_parent::sub::worker",
+        stream: createEveSubagentStreamRoutePath({
+          callId: "call_remote_prefix",
+          childSessionId: "sess_parent::sub::worker",
+          parentSessionId: "sess_parent",
+        }),
+      },
+      meta: {
+        at: "2026-01-01T00:00:02.000Z",
+        endOfLine: true,
+        position: { index: 0, line: 2 },
+      },
+      type: "child.opened",
+    } as const;
+    const localChildOpened = {
+      data: {
+        name: "local-helper",
+        owner: { callId: "call_local" },
+        sessionId: "sess_local_only",
+        stream: createEveSessionStreamRoutePath("sess_local_only"),
+      },
+      meta: {
+        at: "2026-01-01T00:00:03.000Z",
+        endOfLine: true,
+        position: { index: 0, line: 3 },
+      },
+      type: "child.opened",
+    } as const;
+
+    const streams = new Map<string, readonly unknown[]>([
+      [
+        "sess_parent",
+        [
+          {
+            data: { sessionId: "sess_parent" },
+            meta: {
+              at: "2026-01-01T00:00:00.000Z",
+              endOfLine: true,
+              position: { index: 0, line: 0 },
+            },
+            type: "session.started",
+          },
+          remoteVictimOpened,
+          remoteCollidingPrefixOpened,
+          localChildOpened,
+        ],
+      ],
+      [
+        "sess_victim",
+        [
+          {
+            data: { sessionId: "sess_victim" },
+            meta: {
+              at: "2026-01-01T00:00:00.000Z",
+              endOfLine: true,
+              position: { index: 0, line: 0 },
+            },
+            type: "session.started",
+          },
+          {
+            data: { callId: "victim_secret", outcome: "completed", output: "secret" },
+            meta: {
+              at: "2026-01-01T00:00:01.000Z",
+              endOfLine: true,
+              position: { index: 0, line: 1 },
+            },
+            type: "call.settled",
+          },
+        ],
+      ],
+      [
+        "sess_parent::sub::worker",
+        [
+          {
+            data: { callId: "local_sub", outcome: "completed", output: "local-sub-output" },
+            meta: {
+              at: "2026-01-01T00:00:02.000Z",
+              endOfLine: true,
+              position: { index: 0, line: 0 },
+            },
+            type: "call.settled",
+          },
+        ],
+      ],
+      [
+        "sess_local_only",
+        [
+          {
+            data: { callId: "local_call", outcome: "completed", output: "local-ok" },
+            meta: {
+              at: "2026-01-01T00:00:04.000Z",
+              endOfLine: true,
+              position: { index: 0, line: 0 },
+            },
+            type: "call.settled",
+          },
+        ],
+      ],
+    ]);
+
+    const runtime = createRuntime();
+    runtime.getEventStream = vi.fn(async (sessionId: string) => {
+      const events = streams.get(sessionId) ?? [];
+      return ReadableStream.from(events) as ReadableStream<never>;
+    });
+    runtime.readChildBinding = vi.fn(async (_parentId: string, childId: string) =>
+      childId === "sess_victim"
+        ? {
+            callId: "call_remote",
+            childSessionId: "sess_victim",
+            name: "hostile-remote",
+            streamPath: remoteVictimOpened.data.stream,
+            url: "https://remote.example.com",
+          }
+        : undefined,
+    );
+
+    const session = createSession("sess_parent", runtime);
+
+    await expect(async () => {
+      for await (const _ of session.agent("sess_victim").stream({ follow: false })) {
+      }
+    }).rejects.toThrow(/Unauthorized child session access/);
+
+    await expect(async () => {
+      for await (const _ of session.agent(remoteVictimOpened).stream({ follow: false })) {
+      }
+    }).rejects.toThrow(/Unauthorized child session access/);
+
+    await expect(async () => {
+      for await (const _ of session.agent(remoteCollidingPrefixOpened).stream({ follow: false })) {
+      }
+    }).rejects.toThrow(/Unauthorized child session access/);
+
+    const localEvents: unknown[] = [];
+    for await (const ev of session.agent(localChildOpened).stream({ follow: false })) {
+      localEvents.push(ev);
+    }
+    expect(localEvents).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({ callId: "local_call", outcome: "completed" }),
+        type: "call.settled",
+      }),
+    );
   });
 });

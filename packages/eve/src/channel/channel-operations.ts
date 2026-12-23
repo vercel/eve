@@ -145,7 +145,7 @@ export interface BoundChannelSessionOperations<TState = undefined> {
 }
 
 export function bindChannelSessionOperations<TState>(input: {
-  readonly address: string;
+  readonly address: string | (() => Promise<string> | string);
   readonly defaultAuth: SessionAuthContext | null;
   readonly from: ChannelFrom<TState>;
   readonly resolveSession: ChannelResolveSession;
@@ -155,13 +155,19 @@ export function bindChannelSessionOperations<TState>(input: {
   ) => Partial<TState> | undefined;
   readonly state: TState;
 }): BoundChannelSessionOperations<TState> {
-  const source = input.from(input.address);
+  const resolveAddress =
+    typeof input.address === "string"
+      ? async () => input.address as string
+      : async () => await (input.address as () => Promise<string> | string)();
+  const source = async () => input.from(await resolveAddress());
   const auth = (value: SessionAuthContext | null | undefined) =>
     value === undefined ? input.defaultAuth : value;
 
   return {
     async send(message, options = {}) {
-      return await source.send(message, {
+      return await (
+        await source()
+      ).send(message, {
         ...options,
         auth: auth(options.auth),
         state: input.state,
@@ -169,29 +175,31 @@ export function bindChannelSessionOperations<TState>(input: {
     },
     async respond(answers, options = {}) {
       const responder = auth(options.auth);
-      return await source.respond(answers, {
+      return await (
+        await source()
+      ).respond(answers, {
         ...options,
         auth: responder,
         state: input.respondState?.(options.state, responder) ?? options.state,
       });
     },
     async cancel(options) {
-      return await source.cancel(options);
+      return await (await source()).cancel(options);
     },
     async compact() {
-      return await source.compact();
+      return await (await source()).compact();
     },
     async clear() {
-      return await source.clear();
+      return await (await source()).clear();
     },
     async end(options) {
-      return await source.end(options);
+      return await (await source()).end(options);
     },
     async resolveSession() {
-      return await input.resolveSession(input.address);
+      return await input.resolveSession(await resolveAddress());
     },
     async activeTurn() {
-      const session = await input.resolveSession(input.address);
+      const session = await input.resolveSession(await resolveAddress());
       if (session === undefined) return undefined;
       return await session.getTurnState();
     },

@@ -1,12 +1,17 @@
 import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
+import { createEveSessionStreamRoutePath } from "#protocol/routes.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { ChildSessionReader, SessionStreamOptions } from "#shared/session.js";
 
 const MAX_DESCENDANT_LINEAGE_DEPTH = 16;
 
 export interface ChildSessionReaderOptions {
-  readonly parentSessionId?: string;
-  readonly readChildBinding?: (parentSessionId: string, childSessionId: string) => Promise<unknown>;
+  readonly parentSessionId: string;
+}
+
+interface ChildHop {
+  readonly remoteStream?: true;
+  readonly sessionId: string;
 }
 
 async function readStartedParentSessionId(
@@ -34,7 +39,7 @@ async function readStartedParentSessionId(
   }
 }
 
-async function parentOpenedChild(
+async function parentOpenedLocalChild(
   openStream: (
     sessionId: string,
     options?: SessionStreamOptions,
@@ -42,13 +47,18 @@ async function parentOpenedChild(
   parentSessionId: string,
   childSessionId: string,
 ): Promise<boolean> {
+  const expectedLocalStream = createEveSessionStreamRoutePath(childSessionId);
   const iterable = openStream(parentSessionId, { follow: false });
   const iterator = iterable[Symbol.asyncIterator]();
   try {
     for (;;) {
       const next = await iterator.next();
       if (next.done) return false;
-      if (next.value.type === "child.opened" && next.value.data.sessionId === childSessionId) {
+      if (
+        next.value.type === "child.opened" &&
+        next.value.data.sessionId === childSessionId &&
+        next.value.data.stream === expectedLocalStream
+      ) {
         return true;
       }
     }
@@ -59,23 +69,16 @@ async function parentOpenedChild(
   }
 }
 
-async function isVerifiedDescendant(
+async function isVerifiedLocalDescendant(
   openStream: (
     sessionId: string,
     options?: SessionStreamOptions,
   ) => AsyncIterable<SessionStreamEvent>,
   parentSessionId: string,
   childSessionId: string,
-  readChildBinding?: (parentSessionId: string, childSessionId: string) => Promise<unknown>,
 ): Promise<boolean> {
   if (!childSessionId || childSessionId === parentSessionId) return false;
   if (childSessionId.startsWith(`${parentSessionId}${SUBAGENT_SESSION_MARKER}`)) return true;
-  if (
-    readChildBinding !== undefined &&
-    (await readChildBinding(parentSessionId, childSessionId)) !== undefined
-  ) {
-    return true;
-  }
   const visited = new Set<string>([childSessionId]);
   let cursor: string | undefined = childSessionId;
   for (let depth = 0; depth < MAX_DESCENDANT_LINEAGE_DEPTH && cursor !== undefined; depth += 1) {
@@ -86,7 +89,15 @@ async function isVerifiedDescendant(
     visited.add(parentId);
     cursor = parentId;
   }
-  return await parentOpenedChild(openStream, parentSessionId, childSessionId);
+  return await parentOpenedLocalChild(openStream, parentSessionId, childSessionId);
+}
+
+function targetStreamPath(
+  target: { readonly data: { readonly sessionId: string } } | string,
+): string | undefined {
+  if (typeof target === "string") return undefined;
+  const data = target.data as { readonly sessionId: string; readonly stream?: unknown };
+  return typeof data.stream === "string" ? data.stream : undefined;
 }
 
 export function createChildSessionReader(
@@ -94,10 +105,10 @@ export function createChildSessionReader(
     sessionId: string,
     options?: SessionStreamOptions,
   ) => AsyncIterable<SessionStreamEvent>,
-  options?: ChildSessionReaderOptions,
+  options: ChildSessionReaderOptions,
 ): (target: { readonly data: { readonly sessionId: string } } | string) => ChildSessionReader {
   const makeReader = (
-    ancestors: readonly string[],
+    ancestors: readonly ChildHop[],
   ): ((
     target: { readonly data: { readonly sessionId: string } } | string,
   ) => ChildSessionReader) => {
@@ -105,25 +116,30 @@ export function createChildSessionReader(
       target: { readonly data: { readonly sessionId: string } } | string,
     ): ChildSessionReader => {
       const childId = typeof target === "string" ? target : target.data.sessionId;
-      const chain = ancestors.length > 0 ? [...ancestors, childId] : [];
+      const streamPath = targetStreamPath(target);
+      const isRemote =
+        streamPath !== undefined && streamPath !== createEveSessionStreamRoutePath(childId);
+      const chain: readonly ChildHop[] = [
+        ...ancestors,
+        isRemote ? { remoteStream: true, sessionId: childId } : { sessionId: childId },
+      ];
       return {
         agent: makeReader(chain),
         id: childId,
         stream(streamOptions) {
-          if (chain.length < 2) return openStream(childId, streamOptions);
           return (async function* () {
             for (let i = 0; i < chain.length - 1; i += 1) {
-              const parentId = chain[i]!;
-              const nextChildId = chain[i + 1]!;
-              const ok = await isVerifiedDescendant(
-                openStream,
-                parentId,
-                nextChildId,
-                options?.readChildBinding,
-              );
+              const parentId = chain[i]!.sessionId;
+              const nextChild = chain[i + 1]!;
+              if (nextChild.remoteStream === true) {
+                throw new Error(
+                  `Unauthorized child session access: "${nextChild.sessionId}" is a remote child session and cannot be read from local storage.`,
+                );
+              }
+              const ok = await isVerifiedLocalDescendant(openStream, parentId, nextChild.sessionId);
               if (!ok) {
                 throw new Error(
-                  `Unauthorized child session access: "${nextChildId}" is not a descendant of session "${parentId}".`,
+                  `Unauthorized child session access: "${nextChild.sessionId}" is not a descendant of session "${parentId}".`,
                 );
               }
             }
@@ -136,5 +152,5 @@ export function createChildSessionReader(
     };
     return readerOf;
   };
-  return makeReader(options?.parentSessionId !== undefined ? [options.parentSessionId] : []);
+  return makeReader([{ sessionId: options.parentSessionId }]);
 }

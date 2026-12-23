@@ -22,7 +22,11 @@ import {
   createEveSessionStreamRoutePath,
 } from "#protocol/routes.js";
 import { isStoredLine, type StoredLine } from "#protocol/session-events/envelope.js";
-import { ACTIVE_TURN_INITIAL_TAIL_LINES, foldActiveTurnTail } from "#execution/active-turn-tail.js";
+import {
+  ACTIVE_TURN_EXPANDED_TAIL_LINES,
+  ACTIVE_TURN_INITIAL_TAIL_LINES,
+  foldActiveTurnTail,
+} from "#execution/active-turn-tail.js";
 import { IDLE_ACTIVE_TURN, type ActiveTurnSnapshot } from "#shared/active-turn.js";
 import type {
   CancelTurnResult,
@@ -490,6 +494,13 @@ export async function cancelRemoteAgentTurn(input: {
 }
 
 const MAX_REMOTE_STATUS_BYTES = 1_048_576;
+const MAX_REMOTE_STATUS_SCAN_BYTES = 32 * MAX_REMOTE_STATUS_BYTES;
+
+interface RemoteTailRead {
+  readonly droppedPrefix: boolean;
+  readonly lines: readonly StoredLine[];
+  readonly totalLines: number;
+}
 
 export async function readRemoteAgentTurnState(input: {
   readonly remote: Pick<
@@ -498,62 +509,185 @@ export async function readRemoteAgentTurnState(input: {
   >;
   readonly sessionId: string;
 }): Promise<ActiveTurnSnapshot> {
-  const base = createRemoteAgentRouteUrl(
+  const baseUrl = createRemoteAgentRouteUrl(
     await resolveRemoteNodeUrl(input.remote),
     createEveSessionStreamRoutePath(input.sessionId),
   );
-  const url = new URL(base);
+
+  const firstWindow = await fetchRemoteTailWindow({
+    baseUrl,
+    remote: input.remote,
+    windowLines: ACTIVE_TURN_INITIAL_TAIL_LINES,
+  });
+  if (firstWindow === undefined) return IDLE_ACTIVE_TURN;
+
+  const firstStartIndex =
+    firstWindow.droppedPrefix || firstWindow.totalLines >= ACTIVE_TURN_INITIAL_TAIL_LINES ? 1 : 0;
+  const first = foldActiveTurnTail(firstWindow.lines, { startIndex: firstStartIndex });
+  if (!first.needsStepBack || firstWindow.droppedPrefix) {
+    return first.snapshot;
+  }
+
+  const expandedWindow = await fetchRemoteTailWindow({
+    baseUrl,
+    remote: input.remote,
+    windowLines: ACTIVE_TURN_EXPANDED_TAIL_LINES,
+  });
+  if (expandedWindow === undefined) return IDLE_ACTIVE_TURN;
+
+  const expandedStartIndex =
+    expandedWindow.droppedPrefix || expandedWindow.totalLines >= ACTIVE_TURN_EXPANDED_TAIL_LINES
+      ? 1
+      : 0;
+  return foldActiveTurnTail(expandedWindow.lines, { startIndex: expandedStartIndex }).snapshot;
+}
+
+async function fetchRemoteTailWindow(input: {
+  readonly baseUrl: string;
+  readonly remote: Pick<ResolvedRuntimeRemoteAgentNode, "auth" | "headers" | "name">;
+  readonly windowLines: number;
+}): Promise<RemoteTailRead | undefined> {
+  const url = new URL(input.baseUrl);
   url.searchParams.set("follow", "false");
-  url.searchParams.set("startIndex", String(-ACTIVE_TURN_INITIAL_TAIL_LINES));
+  url.searchParams.set("startIndex", String(-input.windowLines));
   const response = await fetch(url.toString(), {
     headers: await resolveRemoteAgentRequestHeaders(input.remote),
     method: "GET",
     redirect: "error",
   });
   if (response.status === 404 || response.status === 410) {
-    return IDLE_ACTIVE_TURN;
+    return undefined;
   }
   if (!response.ok) {
     throw new Error(
       `Remote agent "${input.remote.name}" status request failed with HTTP ${response.status}.`,
     );
   }
-  const text = await readBoundedText(response, MAX_REMOTE_STATUS_BYTES);
-  const lines: StoredLine[] = [];
-  for (const raw of text.split("\n")) {
-    const trimmed = raw.trim();
-    if (trimmed.length === 0) continue;
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (isStoredLine(parsed)) lines.push(parsed);
-    } catch {}
-  }
-  return foldActiveTurnTail(lines, { startIndex: 0 }).snapshot;
+  return await readRemoteTailLines(
+    response,
+    MAX_REMOTE_STATUS_BYTES,
+    MAX_REMOTE_STATUS_SCAN_BYTES,
+    input.remote.name,
+  );
 }
 
-async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
-  if (response.body === null) return "";
+async function readRemoteTailLines(
+  response: Response,
+  maxBytes: number,
+  maxScanBytes: number,
+  remoteName: string,
+): Promise<RemoteTailRead> {
+  if (response.body === null) {
+    return { droppedPrefix: false, lines: [], totalLines: 0 };
+  }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  let bytes = 0;
-  let text = "";
+  let scannedBytes = 0;
+  let totalLines = 0;
+  let droppedPrefix = false;
+  let currentChunks: Uint8Array[] = [];
+  let currentBytes = 0;
+  let discardCurrent = false;
+  const kept: ({ readonly bytes: number; readonly line: StoredLine } | undefined)[] = [];
+  let keptHead = 0;
+  let keptBytes = 0;
+
+  const pushSegment = (slice: Uint8Array): void => {
+    if (slice.byteLength === 0 || discardCurrent) return;
+    if (currentBytes + slice.byteLength > maxBytes) {
+      currentChunks = [];
+      currentBytes = 0;
+      discardCurrent = true;
+      if (keptHead < kept.length) {
+        kept.length = 0;
+        keptHead = 0;
+        keptBytes = 0;
+      }
+      droppedPrefix = true;
+      return;
+    }
+    currentChunks.push(slice);
+    currentBytes += slice.byteLength;
+  };
+
+  const finishLine = (): void => {
+    if (discardCurrent) {
+      discardCurrent = false;
+      totalLines += 1;
+      return;
+    }
+    if (currentBytes === 0) return;
+    const rawBytes = concatBytes(currentChunks, currentBytes);
+    currentChunks = [];
+    currentBytes = 0;
+    const trimmed = decoder.decode(rawBytes).trim();
+    if (trimmed.length === 0) return;
+    totalLines += 1;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    if (!isStoredLine(parsed)) return;
+    while (keptHead < kept.length && keptBytes + rawBytes.byteLength > maxBytes) {
+      const evicted = kept[keptHead];
+      if (evicted !== undefined) keptBytes -= evicted.bytes;
+      kept[keptHead] = undefined;
+      keptHead += 1;
+      droppedPrefix = true;
+    }
+    if (keptHead >= 1024 && keptHead * 2 >= kept.length) {
+      kept.splice(0, keptHead);
+      keptHead = 0;
+    }
+    kept.push({ bytes: rawBytes.byteLength, line: parsed });
+    keptBytes += rawBytes.byteLength;
+  };
+
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      bytes += value.byteLength;
-      if (bytes > maxBytes) {
-        const overflow = bytes - maxBytes;
-        text += decoder.decode(value.subarray(0, value.byteLength - overflow), { stream: false });
-        break;
+      scannedBytes += value.byteLength;
+      if (scannedBytes > maxScanBytes) {
+        throw new Error(
+          `Remote agent "${remoteName}" status response exceeded ${String(maxScanBytes)} bytes.`,
+        );
       }
-      text += decoder.decode(value, { stream: true });
+      let offset = 0;
+      while (offset < value.byteLength) {
+        const newline = value.indexOf(0x0a, offset);
+        if (newline === -1) {
+          pushSegment(value.subarray(offset));
+          break;
+        }
+        pushSegment(value.subarray(offset, newline));
+        finishLine();
+        offset = newline + 1;
+      }
     }
-    text += decoder.decode();
-    return text;
+    finishLine();
+    const lines: StoredLine[] = [];
+    for (let i = keptHead; i < kept.length; i += 1) {
+      const entry = kept[i];
+      if (entry !== undefined) lines.push(entry.line);
+    }
+    return { droppedPrefix, lines, totalLines };
   } finally {
     await reader.cancel().catch(() => undefined);
   }
+}
+
+function concatBytes(chunks: readonly Uint8Array[], totalBytes: number): Uint8Array {
+  if (chunks.length === 1) return chunks[0]!;
+  const out = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 function readHeader(headers: Record<string, string>, name: string): string | undefined {

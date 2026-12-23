@@ -152,12 +152,7 @@ export function createSession(
 
   const agent = createChildSessionReader(
     (targetSessionId, streamOptions) => openSessionStream(targetSessionId, streamOptions),
-    {
-      parentSessionId: id,
-      readChildBinding: runtime.readChildBinding
-        ? (parentId, childId) => runtime.readChildBinding!(parentId, childId)
-        : undefined,
-    },
+    { parentSessionId: id },
   );
 
   return {
