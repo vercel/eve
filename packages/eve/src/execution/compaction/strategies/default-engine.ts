@@ -265,11 +265,7 @@ export async function compactMessages(
   if (start !== "summary-only") {
     const summary = await stageSummary("text-tail");
     const strippedTail = keepNonToolResultMessages(recent);
-    const stripped = withResumptionGuard(
-      withCheckpoint(summary, strippedTail),
-      replays,
-      limit,
-    );
+    const stripped = withResumptionGuard(withCheckpoint(summary, strippedTail), replays, limit);
     if (reachesTarget(stripped)) {
       const cappedSummary = capSummaryText(summary, checkpointCap, config.estimate);
       const result =
