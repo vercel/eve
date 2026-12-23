@@ -23,6 +23,7 @@ import {
 } from "#harness/execute-tool.js";
 import type { HarnessToolLookup } from "#harness/types.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
+import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { estimateBase64ByteLength, utf8ByteLength } from "#shared/bytes.js";
 import type { HarnessToolResultOutcome } from "#shared/harness-definition.js";
@@ -219,18 +220,55 @@ function capInlineOutput(output: Out, toolName: string): Out {
   }
 }
 
+function errorInfoFromOutput(output: Out | ToolModelOutput): ErrorInfo | undefined {
+  if (output.type === "error-text") {
+    return { code: "ACTION_RESULT_FAILED", message: output.value };
+  }
+  if (output.type === "error-json") {
+    const value = output.value;
+    if (value !== null && typeof value === "object") {
+      const rec = value as Record<string, unknown>;
+      if (
+        typeof rec.code === "string" &&
+        rec.code.length > 0 &&
+        typeof rec.message === "string" &&
+        rec.message.length > 0
+      ) {
+        return { code: rec.code, message: rec.message };
+      }
+    }
+    const serialized = JSON.stringify(value);
+    return {
+      code: "ACTION_RESULT_FAILED",
+      message:
+        typeof serialized === "string" && serialized.length > 0 ? serialized : "Action failed.",
+    };
+  }
+  return undefined;
+}
+
 export const projectModelOutput = (
   scope: Pick<ProjectToolOutputScope, "ctx" | "history" | "stack" | "view">,
   input: {
     readonly authoredProjection: boolean;
     readonly callId: string;
+    readonly error?: ErrorInfo;
     readonly outcome?: HarnessToolResultOutcome;
     readonly output: ToolModelOutput;
+    readonly toolInput?: unknown;
     readonly toolName: string;
     readonly withStorage?: boolean;
   },
-) =>
-  runProjectToolOutput(
+) => {
+  const outcome = input.outcome ?? outcomeOf(input.output);
+  const callRow = scope.view?.calls[input.callId];
+  const toolInput = input.toolInput !== undefined ? input.toolInput : callRow?.input;
+  const error =
+    input.error ??
+    (outcome === "error"
+      ? (callRow?.error ?? callRow?.inputError ?? errorInfoFromOutput(input.output))
+      : undefined);
+  return runProjectToolOutput(
     scope.stack,
     (storage) =>
       definedFields({
@@ -240,12 +278,15 @@ export const projectModelOutput = (
         ),
         authoredProjection: input.authoredProjection,
         callId: input.callId,
-        outcome: input.outcome ?? outcomeOf(input.output),
+        error,
+        outcome,
         storage: input.withStorage === false ? undefined : storage,
+        toolInput,
         toolName: input.toolName,
       }),
     input.output,
   );
+};
 
 export async function projectAndFinalizeToolOutput(
   scope: ProjectToolOutputScope,
@@ -253,7 +294,9 @@ export async function projectAndFinalizeToolOutput(
     readonly authoredProjection?: boolean;
     readonly callId: string;
     readonly definition?: HarnessToolDefinition;
+    readonly error?: ErrorInfo;
     readonly output: Out;
+    readonly toolInput?: unknown;
     readonly toolName: string;
   },
 ): Promise<Out> {
@@ -279,13 +322,21 @@ export async function projectAndFinalizeToolOutput(
             : output.type === "execution-denied"
               ? { type: "text", value: output.reason ?? "" }
               : { type: "text", value: "" };
+    const callRow = scope.view?.calls[callId];
+    const resolvedError =
+      input.error ??
+      (outcome === "error"
+        ? (callRow?.error ?? callRow?.inputError ?? errorInfoFromOutput(output))
+        : undefined);
     const projected = await projectModelOutput(scope, {
       authoredProjection:
         input.authoredProjection ??
         (authoredToolOutputs.has(output) || definition?.toModelOutput !== undefined),
       callId,
+      ...(resolvedError !== undefined && { error: resolvedError }),
       outcome,
       output: view,
+      ...(input.toolInput !== undefined && { toolInput: input.toolInput }),
       toolName,
     });
     mode = projected.inlineFileStorage;
@@ -372,11 +423,13 @@ export interface ProjectToolSettlementInput {
   readonly contextOptions?: ToolModelOutputContextOptions;
   readonly ctx: Pick<ContextAccessor, "get" | "set">;
   readonly definition?: HarnessToolDefinition;
+  readonly error?: ErrorInfo;
   readonly isError?: boolean;
   readonly output: unknown;
   readonly projectErrorOutput?: boolean;
   readonly raw?: boolean;
   readonly scope?: ProjectToolOutputScope;
+  readonly toolInput?: unknown;
   readonly toolName: string;
 }
 
@@ -412,7 +465,9 @@ export async function projectToolSettlement(input: ProjectToolSettlementInput): 
   return await projectAndFinalizeToolOutput(scope, {
     callId,
     definition,
+    ...(input.error !== undefined && { error: input.error }),
     output: projected,
+    ...(input.toolInput !== undefined && { toolInput: input.toolInput }),
     toolName,
   });
 }
@@ -423,6 +478,13 @@ export async function finalizeToolResultMessages<T extends ModelMessage>(
   tools?: HarnessToolLookup,
 ): Promise<T[]> {
   if (!messages.some((m) => m.role === "tool")) return [...messages];
+  const callInputs = new Map<string, unknown>();
+  for (const m of messages) {
+    if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
+    for (const part of m.content) {
+      if (part.type === "tool-call") callInputs.set(part.toolCallId, part.input);
+    }
+  }
   return Promise.all(
     messages.map(async (m) => {
       if (m.role !== "tool") return m;
@@ -434,6 +496,7 @@ export async function finalizeToolResultMessages<T extends ModelMessage>(
             callId: p.toolCallId,
             definition: tools?.get(p.toolName),
             output: p.output,
+            ...(callInputs.has(p.toolCallId) && { toolInput: callInputs.get(p.toolCallId) }),
             toolName: p.toolName,
           });
           if (out === p.output) return p;

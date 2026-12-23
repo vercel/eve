@@ -20,6 +20,7 @@ import {
   type WorkflowToolTaskCallRef,
 } from "#execution/tools/workflow/continuation-state.js";
 import { isAuthorizationPendingModelOutput } from "#harness/authorization.js";
+import { callOutcomeOf } from "#harness/call-outcome.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import type { TaskCallOutcome } from "#harness/session-machine/host-transitions.js";
@@ -131,10 +132,12 @@ export async function projectExecuteOutput(
   definition: HarnessToolDefinition | undefined,
   raw: boolean,
 ): Promise<ToolResultPart["output"]> {
+  const error = result.isError === true ? callOutcomeOf(result).error : undefined;
   return await projectToolSettlement({
     callId: result.callId,
     ctx: runtime.ctx,
     definition,
+    ...(error !== undefined && { error }),
     isError: result.isError === true,
     output: result.output,
     projectErrorOutput: true,
