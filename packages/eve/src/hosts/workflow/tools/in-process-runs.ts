@@ -1,3 +1,4 @@
+import type { RuntimeActionResultHookPayload } from "#channel/types.js";
 import { withoutActiveContextScope } from "#context/container.js";
 import type { WorkflowRunAddress, WorkflowRunsPort } from "#context/core-host.js";
 import { createLogger, logError } from "#context/logging.js";
@@ -10,8 +11,37 @@ import { FRAMEWORK_WORKFLOW_BODIES } from "#hosts/workflow/runtime/framework-wor
 import { runWithInProcessWorkflowHost } from "#hosts/workflow/tools/in-process-shim.js";
 import { runWorkflowToolRun } from "#hosts/workflow/tools/run.js";
 import type { ContinuationWakePayload } from "#kernel/continuation.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { MessageContent } from "#shared/message-content.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
+import type { TokenUsage } from "#shared/token-usage.js";
 import { createUlid } from "#shared/ulid.js";
+
+const ZERO_USAGE: TokenUsage = {
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+};
+
+export interface InProcessWorkflowAgentRuntime {
+  readonly agents?: Readonly<Record<string, { readonly description: string }>>;
+  send(
+    sessionId: string,
+    message: MessageContent,
+    options?: {
+      readonly auth?: SessionAuthContext | null;
+      readonly outputSchema?: JsonObject;
+    },
+  ): Promise<{
+    readonly data?: unknown;
+    readonly error?: unknown;
+    readonly reply?: string;
+    readonly status: string;
+  }>;
+  cancel(sessionId: string): Promise<void>;
+  end(sessionId: string): Promise<void>;
+}
 
 const log = createLogger("hosts.workflow.in-process-runs");
 const OWNER_INBOX_PREFIX = "eve:fenced-workflow:";
@@ -92,6 +122,7 @@ function createHookBroker() {
 }
 
 export function createInProcessWorkflowRunsPort(options: {
+  readonly agentRuntime?: InProcessWorkflowAgentRuntime;
   readonly onWake: (sessionId: string, wake: ContinuationWakePayload) => Promise<void> | void;
 }): { readonly port: WorkflowRunsPort; close(): Promise<void> } {
   const hooks = createHookBroker();
@@ -102,19 +133,145 @@ export function createInProcessWorkflowRunsPort(options: {
 
   const runHostFor = (runId: string): RunHost => {
     let seq = 0;
-    const unsupportedAgentSessions: RunHost["agentSessions"] = {
-      async open() {
-        throw new Error("ctx.agent inside defineWorkflowTool requires the Workflow host.");
+    const agentRt = options.agentRuntime;
+    const dispatchChild = (
+      childSessionId: string,
+      input: {
+        readonly auth: { readonly current: SessionAuthContext | null };
+        readonly callId?: string;
+        readonly key: string;
+        readonly message: MessageContent<string | URL>;
+        readonly name: string;
+        readonly outputSchema?: JsonObject;
+        readonly replyId?: string;
+        readonly replyTo: string;
       },
-      async send() {
-        throw new Error("ctx.agent inside defineWorkflowTool requires the Workflow host.");
-      },
-      async cancelTurn() {},
-      async end() {},
-      async stopLate() {},
+    ): string => {
+      const deliveryId = `wf_del_${createUlid()}`;
+      if (agentRt === undefined) return deliveryId;
+      void withoutActiveContextScope(() =>
+        agentRt.send(childSessionId, input.message as MessageContent, {
+          auth: input.auth.current,
+          ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
+        }),
+      )
+        .then((turn) => {
+          const succeededOutput = (
+            input.outputSchema !== undefined ? (turn.data ?? null) : (turn.reply ?? null)
+          ) as JsonValue;
+          const payload: RuntimeActionResultHookPayload = {
+            kind: "runtime-action-result",
+            results: [
+              {
+                callId: input.callId ?? input.key,
+                kind: "subagent-result",
+                origin: "child",
+                outcome: {
+                  kind: "parked",
+                  result:
+                    turn.status === "completed"
+                      ? { kind: "succeeded", output: succeededOutput }
+                      : turn.status === "cancelled"
+                        ? { kind: "cancelled" }
+                        : {
+                            error:
+                              turn.error instanceof Error
+                                ? turn.error.message
+                                : typeof turn.error === "object" &&
+                                    turn.error !== null &&
+                                    "message" in turn.error
+                                  ? String((turn.error as { readonly message: unknown }).message)
+                                  : "Agent turn failed.",
+                            kind: "failed",
+                          },
+                  usageDelta: ZERO_USAGE,
+                },
+                output:
+                  turn.status === "completed"
+                    ? { type: "json", value: succeededOutput }
+                    : { type: "error-text", value: "Agent turn failed." },
+                ...(input.replyId !== undefined && { replyId: input.replyId }),
+                subagentName: input.name,
+              },
+            ],
+          };
+          hooks.deliver(input.replyTo, payload);
+        })
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          const payload: RuntimeActionResultHookPayload = {
+            kind: "runtime-action-result",
+            results: [
+              {
+                callId: input.callId ?? input.key,
+                kind: "subagent-result",
+                origin: "child",
+                outcome: {
+                  kind: "parked",
+                  result: { error: message, kind: "failed" },
+                  usageDelta: ZERO_USAGE,
+                },
+                output: { type: "error-text", value: message },
+                ...(input.replyId !== undefined && { replyId: input.replyId }),
+                subagentName: input.name,
+              },
+            ],
+          };
+          hooks.deliver(input.replyTo, payload);
+        });
+      return deliveryId;
     };
+    const agentSessions: RunHost["agentSessions"] =
+      agentRt === undefined
+        ? {
+            async open() {
+              throw new Error("ctx.agent inside defineWorkflowTool requires the Workflow host.");
+            },
+            async send() {
+              throw new Error("ctx.agent inside defineWorkflowTool requires the Workflow host.");
+            },
+            async cancelTurn() {},
+            async end() {},
+            async stopLate() {},
+          }
+        : {
+            async open(input) {
+              const childSessionId = `wf_agent_${createUlid()}`;
+              const deliveryId = dispatchChild(childSessionId, input);
+              return {
+                address: {
+                  continuationToken: `subagent:${childSessionId}`,
+                  kind: "local",
+                  name: input.name,
+                  nodeId: input.name,
+                  sessionId: childSessionId,
+                },
+                deliveryId,
+              };
+            },
+            async send(input) {
+              const childSessionId = input.address.sessionId;
+              const deliveryId = dispatchChild(childSessionId, {
+                ...input,
+                key: input.key,
+                name: input.address.name,
+              });
+              return { deliveryId, sessionId: childSessionId };
+            },
+            async cancelTurn(opened) {
+              await agentRt.cancel(opened.address.sessionId);
+            },
+            async end({ sessions }) {
+              await Promise.all(
+                sessions.map((s) => agentRt.end(s.address.sessionId).catch(() => {})),
+              );
+            },
+            async stopLate(opened) {
+              await agentRt.end(opened.address.sessionId).catch(() => {});
+            },
+          };
     return {
-      agentSessions: unsupportedAgentSessions,
+      agentSessions,
       runId: () => runId,
       createHook: <T>(token = `eve:in-process:${runId}:${String(seq++)}`) => hooks.open<T>(token),
       createRemoteReplyHook: async <T>() =>
@@ -142,6 +299,8 @@ export function createInProcessWorkflowRunsPort(options: {
                 msg.kind === "reply" ||
                 msg.kind === "usage" ||
                 msg.kind === "outcome" ||
+                msg.kind === "agent-started" ||
+                msg.kind === "agent-sent" ||
                 (msg.kind === "request" && msg.request.kind === "ask") ||
                 msg.kind === "withdraw")
             ) {
@@ -173,7 +332,7 @@ export function createInProcessWorkflowRunsPort(options: {
       const workflowInput: WorkflowToolRunInput = {
         agentContext: {
           agent: { id: sessionId, kind: "runtime" },
-          agents: {},
+          agents: options.agentRuntime?.agents ?? {},
           ...(request.capabilities !== undefined && { capabilities: request.capabilities }),
           dynamicSelections: {},
           parent: { callId: request.callId, rootSessionId: sessionId, sessionId, turn },

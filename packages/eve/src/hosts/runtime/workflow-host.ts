@@ -69,7 +69,27 @@ export async function runWithInProcessWorkflowHost<T>(
   return run(host, fn);
 }
 
+export interface InProcessWorkflowAgentRuntime {
+  readonly agents?: Readonly<Record<string, { readonly description: string }>>;
+  send(
+    sessionId: string,
+    message: MessageContent,
+    options?: {
+      readonly auth?: SessionAuthContext | null;
+      readonly outputSchema?: import("#shared/json.js").JsonObject;
+    },
+  ): Promise<{
+    readonly data?: unknown;
+    readonly error?: unknown;
+    readonly reply?: string;
+    readonly status: string;
+  }>;
+  cancel(sessionId: string): Promise<void>;
+  end(sessionId: string): Promise<void>;
+}
+
 export async function createInProcessWorkflowRunsPort(options: {
+  readonly agentRuntime?: InProcessWorkflowAgentRuntime;
   readonly onWake: (
     sessionId: string,
     wake: import("#kernel/continuation.js").ContinuationWakePayload,

@@ -12,6 +12,7 @@ import { storedProjection } from "#harness/session-machine/view.js";
 import { createActorLineStore } from "#hosts/fenced/session-lines.js";
 import { parseSessionRecord } from "#hosts/fenced/session-record.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
+import { isDefinedModel } from "#models/definition.js";
 import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
 import { storage as storageStrategy, type PlatformPubSub } from "#hosts/runtime/fenced-strategy.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
@@ -126,7 +127,10 @@ export function createDevAgentRuntime(
       ...(options.callbackBaseUrl !== undefined && { callbackBaseUrl: options.callbackBaseUrl }),
       ...(channels !== undefined &&
         Object.keys(channels).length > 0 && { channels: channels as never }),
-      resolveModel: (id) => (source.resolveModel ?? resolveRuntimeModelReference)({ id }),
+      resolveModel: async (id) => {
+        const resolved = await (source.resolveModel ?? resolveRuntimeModelReference)({ id });
+        return isDefinedModel(resolved) ? resolved.id : resolved;
+      },
       storage: store,
     });
     const channel = createEmbeddedRuntime(eve, { continuationGenerations });

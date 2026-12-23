@@ -1,4 +1,4 @@
-import { workflowAskPayload } from "#execution/tools/workflow/continuation-output.js";
+import { workflowAskPayload } from "#execution/tools/workflow/ask-payload.js";
 import {
   workflowToolRunFailureOutput,
   workflowToolRunOutcomeToToolResult,

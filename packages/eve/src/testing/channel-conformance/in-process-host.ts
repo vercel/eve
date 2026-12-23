@@ -5,6 +5,7 @@ import {
   type RuntimeCompiledArtifactsSource,
 } from "#execution/session/runtime-artifacts-source.js";
 import { registerCodeWorkflow } from "#execution/tools/workflow/code-workflows.js";
+import { isDefinedModel } from "#models/definition.js";
 import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
 import { getRuntimeBackend } from "#hosts/runtime/internal.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
@@ -37,7 +38,10 @@ export async function inProcessConformanceHost(
     callbackBaseUrl: IN_PROCESS_CALLBACK_BASE_URL,
     ...(channels !== undefined &&
       Object.keys(channels).length > 0 && { channels: channels as never }),
-    resolveModel: (id) => (agent.resolveModel ?? resolveRuntimeModelReference)({ id }),
+    resolveModel: async (id) => {
+      const resolved = await (agent.resolveModel ?? resolveRuntimeModelReference)({ id });
+      return isDefinedModel(resolved) ? resolved.id : resolved;
+    },
   });
   const backend = getRuntimeBackend(embedded);
   const inner = createEmbeddedRuntime(embedded);

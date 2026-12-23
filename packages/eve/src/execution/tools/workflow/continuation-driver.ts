@@ -29,6 +29,7 @@ import {
   programAgentExecuteInput,
   sendHeldCommands,
 } from "#execution/tools/workflow/continuation-launch.js";
+import { workflowAskPayload } from "#execution/tools/workflow/ask-payload.js";
 import {
   captureCallAuth,
   deltaUsage,
@@ -36,7 +37,6 @@ import {
   projectExecuteOutput,
   projectTaskResultBody,
   runRequestIds,
-  workflowAskPayload,
 } from "#execution/tools/workflow/continuation-output.js";
 import {
   generateTaskId,
@@ -67,17 +67,21 @@ import {
   type TaskCallOutcome,
 } from "#harness/session-machine/host-transitions.js";
 import { lateTaskSpend, taskSpend } from "#harness/session-machine/runs.js";
+import { unchangedBy } from "#harness/session-machine/commit.js";
 import {
   acceptAnswers,
   CANCELLED_CALL_RESULT,
   endContinuation,
   finishRun,
+  openChild,
+  recordChildSent,
   saveContinuations,
   withdrawInteractions,
 } from "#harness/session-machine/transitions.js";
 import type { StepResult } from "#harness/types.js";
 import { earliestWakeAt, type ContinuationSummary } from "#kernel/continuation.js";
 import { nextTaskHold } from "#kernel/session-state.js";
+import { createEveSessionStreamRoutePath } from "#protocol/routes.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { ResponseRow } from "#protocol/session-projection/tables.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
@@ -108,13 +112,14 @@ async function syncWorkflowAskWaitIds(store: SessionStore): Promise<void> {
     ) {
       continue;
     }
-    const { askIds: _prev, ...restWaiting } = continuation.waiting ?? {};
     const nextWaiting =
-      openAskIds.length > 0 ? { ...restWaiting, askIds: openAskIds } : restWaiting;
+      openAskIds.length > 0
+        ? ({ askIds: [openAskIds[0]!, ...openAskIds.slice(1)] } as const)
+        : ({ hookTokens: [state.hookToken] } as const);
     const { waiting: _existingWaiting, ...baseContinuation } = continuation;
     await replaceContinuation(store, {
       ...baseContinuation,
-      ...(Object.keys(nextWaiting).length > 0 && { waiting: nextWaiting }),
+      waiting: nextWaiting,
     });
   }
 }
@@ -488,7 +493,12 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
           m.from.runId === state.runId,
       );
       const hasAskWake = wakes.some(
-        (m) => (m.kind === "request" || m.kind === "withdraw") && m.from.runId === state.runId,
+        (m) =>
+          (m.kind === "request" ||
+            m.kind === "withdraw" ||
+            m.kind === "agent-started" ||
+            m.kind === "agent-sent") &&
+          m.from.runId === state.runId,
       );
       if (hasOutcome || hasAskWake || hasAnsweredAsk) {
         const { canBackground: _bg, waiting: _waiting, ...runnable } = summary;
@@ -501,7 +511,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
         const { canBackground: _bg, ...nonBackgroundable } = summary;
         summaries.push({
           ...nonBackgroundable,
-          waiting: { ...nonBackgroundable.waiting, askIds: openAskIds },
+          waiting: { askIds: [openAskIds[0]!, ...openAskIds.slice(1)] },
         });
       } else {
         summaries.push(summary);
@@ -527,7 +537,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
       } else if (openAskIds.length > 0) {
         summaries.push({
           ...summary,
-          waiting: { ...summary.waiting, askIds: openAskIds },
+          waiting: { askIds: [openAskIds[0]!, ...openAskIds.slice(1)] },
         });
       } else {
         summaries.push(summary);
@@ -551,6 +561,40 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
 
     let endedTurn = false;
     for (const message of wakes) {
+      if (message.kind === "agent-started") {
+        const turnId = message.from.turnId ?? activeTurnIdOf(store.view().projection);
+        if (
+          turnId !== undefined &&
+          store.view().projection.view.children[message.session.sessionId] === undefined
+        ) {
+          const commit = openChild(
+            {
+              name: message.session.name,
+              owner: { callId: message.from.callId },
+              sessionId: message.session.sessionId,
+              stream: createEveSessionStreamRoutePath(message.session.sessionId),
+            },
+            { taskId: message.from.taskId, turnId },
+          );
+          await store.apply(unchangedBy(commit, store.view().turn));
+        }
+        continue;
+      }
+      if (message.kind === "agent-sent") {
+        const turnId = message.from.turnId ?? activeTurnIdOf(store.view().projection);
+        if (turnId !== undefined) {
+          const commit = recordChildSent(
+            {
+              callId: message.from.callId,
+              childDeliveryId: message.deliveryId,
+              sessionId: message.sessionId,
+            },
+            { taskId: message.from.taskId, turnId },
+          );
+          await store.apply(unchangedBy(commit, store.view().turn));
+        }
+        continue;
+      }
       if (message.kind === "request") {
         if (message.request.kind === "ask") {
           await store.apply(
@@ -596,6 +640,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
         const ans = standingAdmittedAnswer(store, askId);
         if (ans === undefined) continue;
         const responderAuth = responders[ans.responseId] ?? undefined;
+        const responder = store.view().projection.view.deliveries[ans.deliveryId]?.principal;
         await workflowRuns.send(
           { hookToken: route.workflowAsk.control, runId: route.runId },
           packJsonRecord({
@@ -604,7 +649,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
             ...(responderAuth !== undefined && { responderAuth }),
             response: {
               ...(ans.value?.optionId !== undefined && { optionId: ans.value.optionId }),
-              ...(ans.responder !== undefined && { responder: ans.responder }),
+              ...(responder !== undefined && { responder }),
               status: "answered",
               ...(ans.value?.text !== undefined && { text: ans.value.text }),
             },

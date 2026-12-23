@@ -45,7 +45,10 @@ export type WorkflowToolWakeMessage = Extract<
 
 export type WorkflowToolDriverWakeMessage =
   | WorkflowToolWakeMessage
-  | Extract<WorkflowToolRunMessage, { readonly kind: "request" | "withdraw" }>;
+  | Extract<
+      WorkflowToolRunMessage,
+      { readonly kind: "agent-started" | "agent-sent" | "request" | "withdraw" }
+    >;
 
 export interface WorkflowToolTaskCallRef {
   readonly callId: string;
@@ -356,6 +359,8 @@ export function parseWorkflowToolWake(
     kind === "reply" ||
     kind === "usage" ||
     kind === "outcome" ||
+    kind === "agent-started" ||
+    kind === "agent-sent" ||
     kind === "request" ||
     kind === "withdraw"
   ) {

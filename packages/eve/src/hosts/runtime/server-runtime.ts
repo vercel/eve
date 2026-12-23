@@ -35,11 +35,52 @@ export function createAgent(
       await backend.deliverAuthorizationCallback?.(sessionId, callback);
     },
   });
+  let baseRuntime!: EveRuntime;
   let workflowRunsHandle:
     | Promise<{ readonly port: WorkflowRunsPort; close(): Promise<void> }>
     | undefined;
+  const resolveStaticAgents = (): Readonly<Record<string, { readonly description: string }>> => {
+    const out: Record<string, { readonly description: string }> = {
+      agent: { description: "Delegate a task to a copy of this agent." },
+    };
+    if (typeof input !== "function") {
+      const resolved = unwrapAgent(input);
+      const def = "model" in resolved ? resolved : resolved.config;
+      if (def.subagents !== undefined) {
+        for (const [subName, subDef] of Object.entries(def.subagents)) {
+          const desc =
+            typeof subDef === "object" &&
+            subDef !== null &&
+            "description" in subDef &&
+            typeof subDef.description === "string"
+              ? subDef.description
+              : `Delegate to ${subName}.`;
+          out[subName] = { description: desc };
+        }
+      }
+    }
+    return out;
+  };
   const ensureWorkflowRuns = () => {
     workflowRunsHandle ??= createInProcessWorkflowRunsPort({
+      agentRuntime: {
+        agents: resolveStaticAgents(),
+        cancel: async (id) => {
+          await baseRuntime.session(id).cancel();
+        },
+        end: async (id) => {
+          await baseRuntime.session(id).end();
+        },
+        send: async (id, message, sendOptions) => {
+          const delivery = await baseRuntime.session(id).send(message, {
+            ...(sendOptions?.auth !== undefined && { auth: sendOptions.auth }),
+            ...(sendOptions?.outputSchema !== undefined && {
+              outputSchema: sendOptions.outputSchema,
+            }),
+          });
+          return await delivery.result();
+        },
+      },
       onWake: async (sessionId, wake) => {
         await backend.deliverContinuationWake?.(sessionId, wake);
       },
@@ -83,6 +124,7 @@ export function createAgent(
     },
   });
   const innerBackend = getRuntimeBackend(base);
+  baseRuntime = base;
   backend = {
     ...innerBackend,
     handleAuthorizationCallback: (request, params, ctx) =>

@@ -1035,6 +1035,8 @@ function createServerLoweringHooks(
               if (workflowRuns) staticHarnessTools.set(toolName, lowered);
               else extraStaticToolEntries.push([toolName, lowered]);
             }
+          } else if (agentToolModels === undefined && selfAgentTool !== undefined) {
+            extraStaticToolEntries.push([toolName, selfAgentTool]);
           } else {
             selfCopyToolNames.push(toolName);
           }
