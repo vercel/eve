@@ -1,11 +1,12 @@
 import type { ModelMessage } from "ai";
+import { groupMessageExchanges } from "ai";
 
 import { readSandboxRefMeta } from "#shared/attachments/media-metadata.js";
 import { utf8ByteLength } from "#shared/bytes.js";
 
 export const COMPACTION_RESUMPTION_MESSAGE = "Continue.";
 
-export const COMPACTION_PROMPT_OVERHEAD_TOKENS = 406;
+export const COMPACTION_PROMPT_OVERHEAD_TOKENS = 566;
 
 const COMPACTION_SYSTEM_PROMPT = `You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.
 
@@ -18,14 +19,17 @@ Include:
 
 Be concise, structured, and focused on helping the next LLM seamlessly continue the work. Write in the same language as the conversation. Do not continue the conversation, answer its questions, or invent facts. Only output the handoff summary.`;
 
-const COMPACTION_CHECKPOINT_PROMPT = `Update the previous checkpoint with the newer information in the conversation. If there is no previous checkpoint, create one from the conversation.
+const COMPACTION_CHECKPOINT_PROMPT = `Write a standalone checkpoint that completely replaces the previous checkpoint, incorporating newer information from the conversation (or create one from the conversation if there is no previous checkpoint). The previous checkpoint is discarded and the next model will not see it, so carry forward everything still needed and never refer back to an earlier checkpoint (such as "as before" or "unchanged from earlier checkpoint").
+
+Carry forward active user instructions, rules, and constraints verbatim until the user changes or cancels them. Do not omit earlier rules, replace them with references, or rewrite them to justify a violation — record any violation separately.
 
 Make completed work explicit so the next model does not repeat it. Keep completed work separate from current and remaining work, and do not describe completed work as pending unless later messages show it must be redone. Preserve exact file paths, function names, commands, error messages, identifiers, and measured values when they are needed to continue.
 
-Large tool outputs are the main thing to compress: reduce each to the findings the next model needs — what was searched or read, what it established, and the exact identifiers involved — rather than reproducing the output. The next model cannot see the originals, so nothing it would need to act on may be lost.`;
+Large tool outputs are the main thing to compress: reduce each to the findings the next model needs — what was searched or read, what it established, and the exact identifiers involved — rather than reproducing the output. The next model cannot see the originals, so nothing it would need to act on may be lost. Aim for about 1,000 words, expanding when needed for user instructions and critical continuation details.`;
 
 const DEGRADED_TEXT_LIMIT = 2_000;
 const DEGRADE_SLACK_CHARS = 64;
+const MIN_CHECKPOINT_CLIP_CHARS = 40;
 
 interface CompactionTranscriptEntry {
   readonly content: string;
@@ -42,23 +46,60 @@ export const COMPACTION_PROMPT_ENVELOPE = {
   system: COMPACTION_SYSTEM_PROMPT,
 } satisfies CompactionPrompt;
 
+export function estimateCompactionPromptTokens(
+  estimate: (messages: readonly ModelMessage[]) => number,
+  previousCheckpoint: string,
+  transcript = "(empty)",
+): number {
+  return estimate([
+    { content: COMPACTION_SYSTEM_PROMPT, role: "system" },
+    {
+      content: formatCompactionPrompt({ previousCheckpoint, transcript }),
+      role: "user",
+    },
+  ]);
+}
+
 export function createCompactionPrompt(input: {
   readonly estimate: (messages: readonly ModelMessage[]) => number;
   readonly messages: readonly ModelMessage[];
   readonly previousCheckpoint: string | undefined;
   readonly transcriptBudgetTokens?: number;
-}): CompactionPrompt {
+}): CompactionPrompt | undefined {
   const entries = input.messages.map((message) => ({
     content: renderCompactionMessageContent(message),
     role: message.role,
   }));
+  const initialCheckpoint = input.previousCheckpoint?.trim() ?? "(none)";
 
-  degradeOversizedTranscript(input, entries);
+  if (input.transcriptBudgetTokens === undefined) {
+    return {
+      prompt: formatCompactionPrompt({
+        previousCheckpoint: initialCheckpoint,
+        transcript: formatCompactionTranscript(entries),
+      }),
+      system: COMPACTION_SYSTEM_PROMPT,
+    };
+  }
+
+  const degraded = degradeOversizedTranscript(
+    {
+      estimate: input.estimate,
+      messages: input.messages,
+      previousCheckpoint: input.previousCheckpoint,
+      transcriptBudgetTokens: input.transcriptBudgetTokens,
+    },
+    initialCheckpoint,
+    entries,
+  );
+  if (degraded === undefined) {
+    return undefined;
+  }
 
   return {
     prompt: formatCompactionPrompt({
-      previousCheckpoint: input.previousCheckpoint?.trim() ?? "(none)",
-      transcript: formatCompactionTranscript(entries),
+      previousCheckpoint: degraded.previousCheckpoint,
+      transcript: formatCompactionTranscript(degraded.entries),
     }),
     system: COMPACTION_SYSTEM_PROMPT,
   };
@@ -69,21 +110,56 @@ function degradeOversizedTranscript(
     readonly estimate: (messages: readonly ModelMessage[]) => number;
     readonly messages: readonly ModelMessage[];
     readonly previousCheckpoint: string | undefined;
-    readonly transcriptBudgetTokens?: number;
+    readonly transcriptBudgetTokens: number;
   },
+  initialCheckpoint: string,
   entries: { content: string; role: ModelMessage["role"] }[],
-): void {
+):
+  | {
+      readonly entries: readonly CompactionTranscriptEntry[];
+      readonly previousCheckpoint: string;
+    }
+  | undefined {
   const budget = input.transcriptBudgetTokens;
-  if (budget === undefined) {
-    return;
+  const measurePrompt = (
+    checkpointText: string,
+    transcriptEntries: readonly CompactionTranscriptEntry[],
+  ): number =>
+    estimateCompactionPromptTokens(
+      input.estimate,
+      checkpointText,
+      formatCompactionTranscript(transcriptEntries),
+    );
+
+  const envelopeTokens = measurePrompt("(none)", []);
+  if (envelopeTokens > budget) {
+    return undefined;
   }
 
-  const fullPrompt = formatCompactionPrompt({
-    previousCheckpoint: input.previousCheckpoint?.trim() ?? "(none)",
-    transcript: formatCompactionTranscript(entries),
-  });
-  let excessTokens = input.estimate([{ content: fullPrompt, role: "user" }]) - budget;
+  let checkpointText = initialCheckpoint;
+  if (measurePrompt(checkpointText, entries) <= budget) {
+    return { entries, previousCheckpoint: checkpointText };
+  }
 
+  const checkpointLimit =
+    entries.length === 0
+      ? budget
+      : Math.max(
+          envelopeTokens,
+          Math.min(budget, Math.floor(envelopeTokens + (budget - envelopeTokens) * 0.75)),
+        );
+  if (
+    input.previousCheckpoint !== undefined &&
+    checkpointText.length > 0 &&
+    measurePrompt(checkpointText, []) > checkpointLimit
+  ) {
+    checkpointText = clipCheckpointToFit(
+      checkpointText,
+      (candidate) => measurePrompt(candidate, []) <= checkpointLimit,
+    );
+  }
+
+  let excessTokens = measurePrompt(checkpointText, entries) - budget;
   for (let index = 0; index < entries.length && excessTokens > 0; index += 1) {
     const entry = entries[index];
     const message = input.messages[index];
@@ -100,9 +176,54 @@ function degradeOversizedTranscript(
       continue;
     }
 
-    excessTokens -= (utf8ByteLength(entry.content) - utf8ByteLength(degraded)) / 4;
+    const byteDelta = (utf8ByteLength(entry.content) - utf8ByteLength(degraded)) / 4;
     entries[index] = { content: degraded, role: entry.role };
+    excessTokens =
+      excessTokens - byteDelta <= 0
+        ? measurePrompt(checkpointText, entries) - budget
+        : excessTokens - byteDelta;
   }
+
+  if (measurePrompt(checkpointText, entries) <= budget) {
+    return { entries, previousCheckpoint: checkpointText };
+  }
+
+  const exchanges = groupMessageExchanges(input.messages);
+  let low = 1;
+  let high = exchanges.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    const startIndex = exchanges[mid]?.startIndex ?? entries.length;
+    if (measurePrompt(checkpointText, entries.slice(startIndex)) <= budget) {
+      high = mid;
+    } else {
+      low = mid + 1;
+    }
+  }
+  const keptStart = exchanges[low]?.startIndex ?? entries.length;
+  const keptEntries = entries.slice(keptStart);
+  if (measurePrompt(checkpointText, keptEntries) <= budget) {
+    return { entries: keptEntries, previousCheckpoint: checkpointText };
+  }
+  return measurePrompt(checkpointText, []) <= budget
+    ? { entries: [], previousCheckpoint: checkpointText }
+    : undefined;
+}
+
+function clipCheckpointToFit(checkpointText: string, fits: (candidate: string) => boolean): string {
+  const render = (chars: number) =>
+    chars < MIN_CHECKPOINT_CLIP_CHARS
+      ? sliceUtf16Safe(checkpointText, chars)
+      : clipMiddleUtf16Safe(checkpointText, chars);
+  if (!fits(render(0))) return "(none)";
+  let low = 0;
+  let high = checkpointText.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(render(mid))) low = mid;
+    else high = mid - 1;
+  }
+  return render(low);
 }
 
 function formatCompactionPrompt(input: {
@@ -151,7 +272,8 @@ function renderCompactionMessageContent(message: ModelMessage, textLimit?: numbe
         const status =
           (part as { readonly isError?: boolean }).isError === true ||
           t === "error-text" ||
-          t === "error-json"
+          t === "error-json" ||
+          t === "execution-denied"
             ? "errored"
             : "returned";
         const parts = contentToolOutputParts(part.output);

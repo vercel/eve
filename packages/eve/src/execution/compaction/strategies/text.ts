@@ -53,6 +53,15 @@ function emptySummaryError(finishReason: string): Error {
   );
 }
 
+function incompleteSummaryError(finishReason: string): Error {
+  const stopped = `The compaction model returned an incomplete summary (finish reason: ${finishReason}).`;
+  return new Error(
+    finishReason === "length"
+      ? `${stopped} It reached its output token limit before finishing the summary. Raise \`maxOutputTokens\` or use a compaction model with a larger output limit.`
+      : stopped,
+  );
+}
+
 function thresholdClearingTrigger(threshold: number): number {
   return Math.max(1, threshold - COMPACTION_PROMPT_OVERHEAD_TOKENS);
 }
@@ -115,6 +124,10 @@ export function textCompactionStrategy(
     });
     const reactive = ctx.overflow && !ctx.requested;
     const forced = ctx.requested || ctx.overflow;
+    const effectiveThreshold = thresholdClearingTrigger(fitted.threshold);
+    const effectiveTarget =
+      effectiveThreshold > 1 ? Math.max(1, Math.min(fitted.target, effectiveThreshold - 1)) : 1;
+    const summaryBudget = Math.max(1, Math.floor(budget.threshold / ratio));
     const { messages } = await compactMessages(
       history,
       {
@@ -131,9 +144,9 @@ export function textCompactionStrategy(
         recentWindowSize:
           options.keepRecentTokens !== undefined ? Number.POSITIVE_INFINITY : RECENT_WINDOW_SIZE,
         target: reactive
-          ? Math.max(1, Math.min(fitted.target, Math.floor(ctx.tokens * 0.5)))
-          : fitted.target,
-        threshold: thresholdClearingTrigger(fitted.threshold),
+          ? Math.max(1, Math.min(effectiveTarget, Math.floor(ctx.tokens * 0.5)))
+          : effectiveTarget,
+        threshold: effectiveThreshold,
       },
       async (prompt) => {
         const { finishReason, text } = await ctx.call({
@@ -153,16 +166,20 @@ export function textCompactionStrategy(
         });
         if (finishReason === "content-filter") throw new ContentFilteredModelResponseError();
         if (text.trim().length === 0) throw emptySummaryError(finishReason);
+        if (finishReason !== "stop") throw incompleteSummaryError(finishReason);
         return text;
       },
-      forced,
+      ctx.overflow,
       !ctx.requested,
       reactive
         ? Math.max(
             1,
-            Math.min(thresholdClearingTrigger(fitted.threshold), Math.floor(own(history) * 0.75)),
+            Math.min(
+              summaryBudget,
+              Math.floor(own(history) * 0.75) + COMPACTION_PROMPT_OVERHEAD_TOKENS,
+            ),
           )
-        : undefined,
+        : summaryBudget,
     );
     return fromAiSdkMessages(messages);
   };

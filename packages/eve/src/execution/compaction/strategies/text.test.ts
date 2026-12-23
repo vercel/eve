@@ -241,6 +241,126 @@ describe("textCompaction()", () => {
     },
   );
 
+  it.each([
+    { finishReason: "length", hint: /reached its output token limit/ },
+    { finishReason: "tool-calls", hint: /\(finish reason: tool-calls\)\.$/ },
+    { finishReason: "error", hint: /\(finish reason: error\)\.$/ },
+  ])(
+    "rejects a non-empty summary when finishReason is $finishReason instead of stop",
+    async (incomplete) => {
+      const { call, ctx } = context("automatic");
+      call.mockResolvedValueOnce({
+        finishReason: incomplete.finishReason,
+        messages: [answer("Truncated partial summary...")],
+        text: "Truncated partial summary...",
+      });
+
+      await expect(
+        compact(
+          [user("First."), answer(filler), user("Second."), answer(filler), user("Now.")],
+          ctx,
+        ),
+      ).rejects.toThrow(incomplete.hint);
+    },
+  );
+
+  it("keeps the configured recent window during manual compaction while omitting Continue.", async () => {
+    const turns = Array.from({ length: 30 }, (_, index): EveModelMessage[] => [
+      user(`Turn ${index} request`),
+      answer(`Turn ${index} reply`),
+    ]).flat();
+    const { ctx } = context("manual", false, 5_000, {
+      contextWindowTokens: 30_000,
+      fixedTokens: 0,
+    });
+
+    const kept = [...(await runText({ threshold: 0.9 })(withHistory(ctx, turns)))!];
+
+    expect(kept.slice(0, 1)).toEqual(eveCheckpointHead("SUMMARY"));
+    expect(kept.slice(1)).toEqual(turns.slice(-10));
+    expect(kept.some((message) => message.content === "Continue.")).toBe(false);
+  });
+
+  it("preserves all trailing unanswered user messages during overflow compaction", async () => {
+    const history: EveModelMessage[] = [
+      user("Earlier question"),
+      answer("Earlier answer"),
+      user("First unanswered message"),
+      user("Second unanswered message"),
+    ];
+    const { ctx } = context("overflow", false, 1_900, {
+      contextWindowTokens: 2_000,
+      fixedTokens: 0,
+    });
+
+    const kept = await compact(history, ctx);
+
+    expect(kept).toEqual([
+      ...eveCheckpointHead("SUMMARY"),
+      user("First unanswered message"),
+      user("Second unanswered message"),
+    ]);
+  });
+
+  it("keeps the recent tail under high fixedTokens with default summaryRatio and drops heavy tails when threshold <= 0.5", async () => {
+    const turns = Array.from({ length: 12 }, (_, index): EveModelMessage[] => [
+      user(`Turn ${index} request`),
+      answer(`Turn ${index} reply`),
+    ]).flat();
+    const highFixed = context("automatic", false, 95_000, {
+      contextWindowTokens: 200_000,
+      fixedTokens: 60_000,
+    });
+    highFixed.ctx = {
+      ...highFixed.ctx,
+      tuning: { estimateRatio: 1, recompacting: false, summaryRatio: 1.6 },
+    };
+
+    const keptHighFixed = [
+      ...(await runText({ threshold: 0.45 })(withHistory(highFixed.ctx, turns)))!,
+    ];
+    expect(keptHighFixed.length).toBeGreaterThan(2);
+
+    const lowThreshold = context("automatic", false, 9_500, {
+      contextWindowTokens: 20_000,
+      fixedTokens: 0,
+    });
+    lowThreshold.call.mockResolvedValue({
+      finishReason: "stop",
+      messages: [answer("s".repeat(16_000))],
+      text: "s".repeat(16_000),
+    });
+    const heavyTailHistory: EveModelMessage[] = [
+      user("Old request"),
+      answer("Old reply"),
+      user("Read heavy tools"),
+      ...Array.from({ length: 4 }, (_, index): EveModelMessage[] => [
+        {
+          content: [{ callId: `c${index}`, input: {}, toolName: "read", type: "tool-call" }],
+          role: "assistant",
+        },
+        {
+          content: [
+            {
+              callId: `c${index}`,
+              output: "z".repeat(2_000),
+              outputKind: "text",
+              toolName: "read",
+              type: "tool-result",
+            },
+          ],
+          role: "tool",
+        },
+      ]).flat(),
+      user("Next step"),
+    ];
+
+    const keptLowThreshold = [
+      ...(await runText({ threshold: 0.45 })(withHistory(lowThreshold.ctx, heavyTailHistory)))!,
+    ];
+    expect(keptLowThreshold.some((message) => message.role === "tool")).toBe(false);
+  });
+
   it("summarizes a tool result bigger than the history budget instead of failing the turn", async () => {
     const request = user("Read the export.");
     const history: EveModelMessage[] = [
@@ -272,7 +392,10 @@ describe("textCompaction()", () => {
       },
     );
 
-    expect(await compact(history, ctx)).toEqual([...eveCheckpointHead("SUMMARY"), request]);
+    const kept = await compact(history, ctx);
+    expect(kept.slice(0, 1)).toEqual(eveCheckpointHead("SUMMARY"));
+    expect(kept.at(-1)).toEqual(request);
+    expect(estimateTokens(toAiSdkMessages(kept))).toBeLessThan(10_000);
     expect(call).toHaveBeenCalledOnce();
   });
 

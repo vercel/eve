@@ -54,8 +54,7 @@ export function checkHistory(
   let head = system.length + custom.length;
   while (head < messages.length && holdsNativeCompactionHead(messages[head])) head += 1;
   const atTail = (index: number) =>
-    index + 1 === messages.length ||
-    (index + 2 === messages.length && messages.at(-1)?.role === "user");
+    messages.slice(index + 1).every((message) => message.role === "user");
   if (summaries.length > 1 || summaries.some((index) => index !== head && !atTail(index))) {
     throw new Error(
       `${subject} has a checkpoint in the middle of the messages. A checkpoint goes first, right after the provider-opaque items that open the history, or last, followed by at most one user message.`,

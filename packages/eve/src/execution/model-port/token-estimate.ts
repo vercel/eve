@@ -49,7 +49,7 @@ function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown
 function measureRecord(record: Readonly<Record<string, unknown>>): Measurement {
   const shell: Record<string, unknown> = Object.create(null);
   let bytes = 0;
-  if (record.role === "tool") return measure(record);
+  if (record.role === "tool" || record.role === "user") return measure(record);
   let mediaTokens = 0;
   const denseTools: DenseToolMeasurement[] = [];
   for (const [key, item] of Object.entries(record)) {
@@ -261,11 +261,15 @@ function measure(value: unknown): Measurement {
     mediaTokens = 0;
     serialized = stringifyIterative(value, replacer);
   }
-  const densityTokens =
-    serialized !== undefined && serialized.length >= 1_024 && isToolMessage(value)
-      ? denseTextTokens(serialized)
-      : 0;
   const bytes = utf8ByteLength(serialized ?? "");
+  const densityTokens =
+    serialized !== undefined && serialized.length >= 1_024
+      ? isToolMessage(value)
+        ? denseTextTokens(serialized, 32)
+        : isUserMessage(value)
+          ? denseTextTokens(serialized, Math.max(32, Math.floor((bytes / 4) * 0.15)))
+          : 0
+      : 0;
   return {
     bytes,
     mediaTokens,
@@ -281,11 +285,20 @@ function isToolMessage(value: unknown): boolean {
   return message.role === "tool" && Array.isArray(message.content);
 }
 
+function isUserMessage(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
+  const message = value as { readonly role?: unknown; readonly content?: unknown };
+  return (
+    message.role === "user" &&
+    (typeof message.content === "string" || Array.isArray(message.content))
+  );
+}
+
 const DENSE_TEXT_CHUNK_CHARS = 65_536;
 
-function denseTextTokens(text: string): number {
+function denseTextTokens(text: string, minBonus: number): number {
   const spans =
-    /[A-Za-z0-9+/_=-]{20,}|\d+|[{}[\],":]+|\\[nrt]|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+    /[A-Za-z0-9+/_=-]{20,}|(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{8,}|\d+|[{}[\],":]+|\\[nrt]|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
   let bonus = 0;
   for (let offset = 0; offset < text.length;) {
     let end = Math.min(text.length, offset + DENSE_TEXT_CHUNK_CHARS);
@@ -301,7 +314,7 @@ function denseTextTokens(text: string): number {
       const bytes = utf8ByteLength(span);
       let tokens: number;
       if (/^\d+$/.test(span)) tokens = Math.ceil(span.length / 3);
-      else if (span.length >= 20 && /[0-9]/.test(span) && /[A-Za-z]/.test(span)) {
+      else if (span.length >= 8 && /[0-9]/.test(span) && /[A-Za-z]/.test(span)) {
         tokens = span.length / 1.35;
       } else if (/^[{}[\],":\\]/.test(span)) tokens = Math.ceil(span.length / 2);
       else if (bytes !== span.length) tokens = bytes / 2.7;
@@ -310,7 +323,7 @@ function denseTextTokens(text: string): number {
     }
     offset = end;
   }
-  return bonus >= 32 ? bonus : 0;
+  return bonus >= minBonus ? bonus : 0;
 }
 
 interface OpaqueProviderPart {
