@@ -137,6 +137,7 @@ export function createBashTool(
         },
         BashToolOutput
       >({
+        builtinId: "eve:bash",
         canBackground: true,
         description: `Execute a shell command in the workspace. Pass an explicit \`timeout\` (up to ${BASH_MAX_YIELD_SECONDS}s) to kill on expiry, or omit / pass >${BASH_MAX_YIELD_SECONDS}s to wait up to ${yieldSeconds}s then continue as a background task whose result arrives on completion. Returns stdout, then any stderr under \`[stderr]\` (or \`(no output)\`); non-zero exits end with \`[exit code: N]\`.`,
         detaches: true,

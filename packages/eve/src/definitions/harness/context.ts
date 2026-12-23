@@ -9,6 +9,7 @@ import { sessionFrameOf } from "#definitions/frame.js";
 import { declarationVersionFor, overrideDeclarationVersion } from "#definitions/memo-version.js";
 import {
   FRAMEWORK_TOOL,
+  isInteractionOnly,
   programOf,
   registrationOf,
   TOOL_REGISTRATION,
@@ -530,6 +531,7 @@ export function coreToolDefinition(
   if (outputSchema !== undefined) out.outputSchema = outputSchema;
   const get = (k: symbol) => Reflect.get(def, k);
   if (get(FRAMEWORK_TOOL) === true) out.frameworkTool = true;
+  if (isInteractionOnly(def) || isInteractionOnly(def.execute)) out.interactionOnly = true;
   if (reg !== undefined) {
     out[TOOL_REGISTRATION] = reg;
     out.registration = reg;

@@ -33,7 +33,12 @@ import { renderInstructionsBlock } from "#compiler/stack/compose-prompt.js";
 import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
 import { connectionLayer, connectionsLayer } from "#compiler/stack/connections.js";
 import { hookLayer } from "#compiler/stack/hooks.js";
-import { staticToolsLayerFor, toolLayerFor } from "#compiler/stack/tools.js";
+import {
+  lowerSelfAgentFrameworkTool,
+  staticToolsLayerFor,
+  toolLayerFor,
+  type DynamicToolNodeInfo,
+} from "#compiler/stack/tools.js";
 import type {
   MemoryDefinition,
   ResolvedChannelDefinition,
@@ -58,7 +63,10 @@ import {
   type InstructionsDefinition,
 } from "#definitions/authoring/instructions.js";
 import { authoredEvaluate } from "#definitions/cached-slot.js";
-import { coreToolDefinition } from "#definitions/harness/context.js";
+import {
+  coreToolDefinition,
+  webSearchHarnessToolDefinition,
+} from "#definitions/harness/context.js";
 import type { HarnessLayer, ModelChoice, ToolEntry } from "#definitions/harness/stack.js";
 import { createSessionAgent } from "#definitions/session-agent.js";
 import { dynamicEvaluate, isDynamicSentinel } from "#dynamic/definition.js";
@@ -128,26 +136,19 @@ import {
   createRuntimeSubagentRegistry,
   type RuntimeSubagentRegistry,
 } from "#subagents/registry.js";
+import { workflowIdForHandling } from "#subagents/workflow-reference.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
-import { readToolBehavior } from "#tools/behavior.js";
 import { lowerPortableTool } from "#tools/core-default-tools.js";
 import { isDisabledToolSentinel, type ToolDefinition } from "#tools/definition.js";
 import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
 import { agent as defaultAgentTool } from "#tools/framework/agent-entry.js";
 import { isFrameworkTool } from "#tools/provided/framework-tool.js";
-import {
-  isWebSearchToolDefinition,
-  resolveWebSearchActivityLabel,
-  WEB_SEARCH_TOOL_DESCRIPTION,
-} from "#tools/provided/web-search.js";
+import { isWebSearchToolDefinition } from "#tools/provided/web-search.js";
 import {
   PORTABLE_BUILTIN_TOOL,
-  serializeInputSchema,
-  serializeOutputSchema,
   toInputSchema,
   toOutputSchema,
   UNSPECIFIED_INPUT_SCHEMA,
-  type ToolSchemaSource,
 } from "#tools/schema.js";
 import {
   isWorkflowToolDefinition,
@@ -685,55 +686,6 @@ function buildInlineModelLayers(
   return layers;
 }
 
-function lowerSelfAgentFrameworkTool(
-  toolName: string,
-  entry: unknown,
-  nodeId: string,
-  deferSelfAgent: boolean,
-): ToolEntry["definition"] | undefined {
-  if (!isObject(entry)) return undefined;
-  const behavior = readToolBehavior(entry);
-  if (behavior?.handling?.kind !== "dispatch" || behavior.handling.action !== "self-agent") {
-    return undefined;
-  }
-  const approval = Reflect.get(entry, "approval") as ToolDefinition["approval"] | undefined;
-  const description = Reflect.get(entry, "description");
-  const deferred = Reflect.get(entry, "deferred") as boolean | undefined;
-  const inputSchema = Reflect.get(entry, "inputSchema") as ToolSchemaSource | undefined;
-  const outputSchema = Reflect.get(entry, "outputSchema") as ToolSchemaSource | undefined;
-  const toModelOutput = Reflect.get(entry, "toModelOutput") as
-    | ToolDefinition["toModelOutput"]
-    | undefined;
-  return {
-    ...createPreparedWorkflowToolHarnessDefinition({
-      behavior: {
-        availability: behavior.availability,
-        handling: {
-          kind: "dispatch",
-          target: {
-            kind: "self-agent-call",
-            nodeId: nodeId.startsWith("inline:") ? ROOT_RUNTIME_AGENT_NODE_ID : nodeId,
-            subagentName: AGENT_TOOL_NAME,
-          },
-        },
-      },
-      deferred: deferred ?? (deferSelfAgent || undefined),
-      description: typeof description === "string" ? description : `Self-agent tool ${toolName}.`,
-      inputSchema: serializeInputSchema(inputSchema) ?? null,
-      kind: "authored-tool",
-      logicalPath: `tools/${toolName}.ts`,
-      name: toolName,
-      outputSchema: outputSchema !== undefined ? serializeOutputSchema(outputSchema) : undefined,
-      owner: { feature: "eve:defaults", kind: "framework" },
-      rootOnly: true,
-      sourceId: `framework:tools/${toolName}.ts`,
-      ...(toModelOutput !== undefined && { toModelOutput }),
-    }),
-    ...(approval !== undefined && { approval }),
-    availableInSubagents: false,
-  };
-}
-
 function lowerServerWorkflowTool(
   toolName: string,
   entry: unknown,
@@ -1037,7 +989,7 @@ function createServerLoweringHooks(
       const disabledToolNames: string[] = [...(def.disabledTools ?? [])];
       const staticTools: Record<string, ToolDefinition<any, any>> = {};
       const staticHarnessTools = new Map<string, HarnessToolDefinition>();
-      const dynamicTools: HarnessLayer[] = [];
+      const pendingDynamicTools: ResolvedDynamicDefinition<"tool">[] = [];
       const extraStaticToolEntries: [string, ToolEntry["definition"]][] = [];
 
       for (const [toolName, entry] of Object.entries(rawTools)) {
@@ -1048,15 +1000,13 @@ function createServerLoweringHooks(
         }
         if (isDynamicSentinel(entry)) {
           const extensionNamespace = extensionNamespaceOf(toolName);
-          dynamicTools.push(
-            toolLayerFor({
-              ...inlineMeta(`tools/${toolName}.ts`),
-              evaluate: dynamicEvaluate(entry) as ResolvedDynamicDefinition<"tool">["evaluate"],
-              ...(extensionNamespace !== undefined && { extensionNamespace }),
-              kind: "tool",
-              slug: toolName,
-            }),
-          );
+          pendingDynamicTools.push({
+            ...inlineMeta(`tools/${toolName}.ts`),
+            evaluate: dynamicEvaluate(entry) as ResolvedDynamicDefinition<"tool">["evaluate"],
+            ...(extensionNamespace !== undefined && { extensionNamespace }),
+            kind: "tool",
+            slug: toolName,
+          });
           continue;
         }
         if (isWebSearchToolDefinition(entry)) {
@@ -1064,24 +1014,14 @@ function createServerLoweringHooks(
             entry,
             `Inline agent "${name}" tool "${toolName}":`,
           );
-          const webSearchTool: HarnessToolDefinition = {
-            behavior: { availability: [], handling: { kind: "provider-tool", ...selection } },
-            description: WEB_SEARCH_TOOL_DESCRIPTION,
-            frameworkTool: true,
-            inputSchema: UNSPECIFIED_INPUT_SCHEMA,
-            label: { start: resolveWebSearchActivityLabel },
-            name: toolName,
-          };
+          const webSearchTool = webSearchHarnessToolDefinition(toolName, selection);
           if (workflowRuns) staticHarnessTools.set(toolName, webSearchTool);
           else extraStaticToolEntries.push([toolName, webSearchTool]);
           continue;
         }
-        const selfAgentTool = lowerSelfAgentFrameworkTool(
-          toolName,
-          entry,
-          resolvedNodeId,
-          def.tool === "deferred",
-        );
+        const selfAgentTool = lowerSelfAgentFrameworkTool(toolName, entry, resolvedNodeId, {
+          deferSelfAgent: def.tool === "deferred",
+        });
         const agentToolModels = readAgentToolModels(entry);
         if (selfAgentTool !== undefined || agentToolModels !== undefined) {
           if (def.tool === false || !isRootNode) continue;
@@ -1125,8 +1065,25 @@ function createServerLoweringHooks(
 
       const staticToolNames = new Set([
         ...Object.keys(staticTools),
+        ...staticHarnessTools.keys(),
         ...extraStaticToolEntries.map(([t]) => t),
       ]);
+      const reservedWorkflowNames = new Set([
+        ...[...staticHarnessTools.values(), ...extraStaticToolEntries.map(([, d]) => d)]
+          .filter((d) => workflowIdForHandling(d.behavior?.handling) !== undefined)
+          .map((d) => d.name),
+        ...base.subagents.registry.preparedTools.map((tool) => tool.name),
+        ...base.subagents.registry.dynamicResolvers.map((dynamic) => dynamic.name),
+      ]);
+      const dynamicToolNode: DynamicToolNodeInfo = {
+        allowSelfAgent: def.tool !== false && (workflowRuns || durableWorkflow),
+        nodeId: resolvedNodeId,
+        reservedWorkflowNames,
+        staticToolNames,
+      };
+      const dynamicTools: HarnessLayer[] = pendingDynamicTools.map((resolver) =>
+        toolLayerFor(resolver, dynamicToolNode),
+      );
       const extraToolsLayer: HarnessLayer | undefined =
         extraStaticToolEntries.length === 0
           ? undefined

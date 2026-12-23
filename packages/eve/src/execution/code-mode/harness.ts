@@ -505,6 +505,7 @@ export function codeModeTool(
   return Object.assign(
     defineBatchResumableTool<CodeModeToolInput, CodeModeState, JsonValue>({
       admission,
+      builtinId: "eve:code_mode",
       canBackground: true,
       description,
       inputSchema: codeModeInputSchema,

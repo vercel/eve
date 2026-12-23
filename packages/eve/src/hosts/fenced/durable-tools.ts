@@ -33,8 +33,10 @@ import {
   DEFAULT_DURABLE_JOURNAL_MAX_BYTES,
   DURABLE_CALL_CANCELLED,
   DurableJournalLimitError,
+  liveRegistrationFields,
   readResumableContinuationState,
   registrationOf,
+  resolveBuiltinResumableFallback,
   settleResumableStart,
   type DurableBatchCallRecord,
   type DurableCancelProjection,
@@ -62,6 +64,8 @@ import { saveContinuations } from "#harness/session-machine/transitions.js";
 import { detachedOwnerOfCall } from "#harness/session-machine/view.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import { SessionLimitDeclinedError } from "#harness/turn-cancellation.js";
+import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
+import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { StepResult } from "#harness/types.js";
 import {
   cancelInlineResumableContinuation,
@@ -278,7 +282,13 @@ export function createResumableToolDriver(
     return ctx;
   };
 
-  const loadDef = async (rt: StepRuntime, store: SessionStore, name?: string, input?: unknown) => {
+  const loadDef = async (
+    rt: StepRuntime,
+    store: SessionStore,
+    name?: string,
+    input?: unknown,
+    rec?: ResumableContinuationRecord,
+  ) => {
     const catalog =
       rt.ctx && typeof store.session === "function"
         ? await stepCatalog(stepSourceOf(rt, store))
@@ -289,10 +299,31 @@ export function createResumableToolDriver(
       : regDefs && Object.hasOwn(regDefs, name)
         ? regDefs[name]
         : staticDurableDefinition(rt.config?.harness, name);
-    const def =
-      catalogDef && registrationOf(catalogDef)?.kind === "durable"
-        ? catalogDef
-        : (registeredDef ?? catalogDef);
+    const matchesDurable = (candidate: HarnessToolDefinition | undefined): boolean => {
+      const reg = candidate && registrationOf(candidate);
+      if (reg?.kind !== "durable") return false;
+      return rec?.builtinId === undefined || reg.builtinId === rec.builtinId;
+    };
+    const fallbackDef = (): HarnessToolDefinition | undefined => {
+      if (!name || rec?.builtinId === undefined) return undefined;
+      const tool = resolveBuiltinResumableFallback(rec.builtinId, rec.builtinMeta);
+      const reg = tool && registrationOf(tool);
+      if (reg?.kind !== "durable") return undefined;
+      return {
+        description: "",
+        inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+        name,
+        ...liveRegistrationFields(reg),
+        ...(tool?.toModelOutput !== undefined && {
+          toModelOutput: tool.toModelOutput as HarnessToolDefinition["toModelOutput"],
+        }),
+      };
+    };
+    const def = matchesDurable(catalogDef)
+      ? catalogDef
+      : matchesDurable(registeredDef)
+        ? registeredDef
+        : (fallbackDef() ?? catalogDef ?? registeredDef);
     return { catalog, def };
   };
 
@@ -336,7 +367,13 @@ export function createResumableToolDriver(
         async (scopedCtx) => {
           const stepRt =
             scopedCtx !== undefined && scopedCtx !== rt.ctx ? { ...rt, ctx: scopedCtx } : rt;
-          const { catalog: baseCat, def } = await loadDef(stepRt, store, rec.toolName, rec.input);
+          const { catalog: baseCat, def } = await loadDef(
+            stepRt,
+            store,
+            rec.toolName,
+            rec.input,
+            rec,
+          );
           const afterSettle: string[] = [];
           const settle = (v: JsonValue, err: boolean, u?: TokenUsage) =>
             cd.settleProjectedContinuationCall(stepRt, store, callId, rec.toolName, def, v, err, u);
