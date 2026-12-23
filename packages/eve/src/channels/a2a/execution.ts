@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { isAnonymousPrincipal } from "#shared/principal-identity.js";
-import { answerFromText } from "#shared/resolve-text.js";
+import { allowsPositionalReply, answerFromText } from "#shared/resolve-text.js";
 import type { ChannelResolveSession } from "#channel/channel-operations.js";
 import type { AttachSessionFn } from "#channel/routes.js";
 import type { Session } from "#channel/session.js";
@@ -386,8 +386,10 @@ export class A2aTaskExecution {
     const text = message.parts.map((part) => part.text).join("\n");
     const answer = answerFromText(text, prompt);
     if (answer === undefined) {
-      const options = (prompt.request.options ?? []).map(
-        (option, index) => `${index + 1}. ${option.label}`,
+      const requestOptions = prompt.request.options ?? [];
+      const numbered = allowsPositionalReply(requestOptions);
+      const options = requestOptions.map((option, index) =>
+        numbered ? `${index + 1}. ${option.label}` : option.label,
       );
       throw new A2aError(
         A2A_JSON_RPC_ERRORS.invalidParams,

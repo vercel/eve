@@ -75,4 +75,21 @@ describe("startWorkflowToolRun", () => {
     });
     expect(startWorkflowOnCurrentDeployment).not.toHaveBeenCalled();
   });
+
+  it.each([0, "default"] as const)(
+    "forwards retention=%j as experimental_retention without altering the workflow payload",
+    async (retention) => {
+      vi.mocked(getHookByToken).mockRejectedValueOnce(new HookNotFoundError("not-found"));
+      const start = vi.mocked(startWorkflowOnCurrentDeployment);
+      start.mockResolvedValueOnce({ runId: "run-retained" } as never);
+
+      const address = await startWorkflowToolRun(input, { retention });
+
+      expect(start).toHaveBeenCalledExactlyOnceWith(
+        workflowToolRunWorkflowReference,
+        [{ ...input, hookToken: address.hookToken }],
+        { experimental_retention: retention },
+      );
+    },
+  );
 });

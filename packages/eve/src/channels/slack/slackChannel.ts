@@ -2,6 +2,7 @@ import type { ChannelContext } from "#shared/channel-context.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { SessionAuthContext } from "#channel/types.js";
+import { registerSlackChannelAttachRuntime } from "#channels/slack/attach-files.js";
 import { createSlackFetchFile } from "#channels/slack/attachments.js";
 import {
   buildSlackBinding,
@@ -15,7 +16,7 @@ import {
 } from "#channels/slack/defaults.js";
 import { checkThreadRootGone, withFinalReplyDelivery } from "#channels/slack/reply-delivery.js";
 import {
-  resolveSlackTransportOptions,
+  resolveSlackChannelTransport,
   type SlackTransportOptions,
 } from "#channels/slack/transport.js";
 import {
@@ -116,7 +117,7 @@ function rebuildSlackContext(
  * replacing it.
  */
 export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
-  const api = resolveSlackTransportOptions(config.api);
+  const api = resolveSlackChannelTransport(config.api);
   const uploadPolicy = mergeUploadPolicy(config.uploadPolicy);
   const usersOption = config.messageContext?.users;
   const userResolver = createSlackUserResolver(usersOption);
@@ -212,6 +213,10 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
         installationTeamId: state.installationTeamId ?? null,
         triggeringMessageTs: state.triggeringMessageTs ?? null,
         ...(state.codeChannel === true && { codeChannel: true }),
+        ...(state.codeChannel === true &&
+          typeof state.replyThreadTs === "string" &&
+          state.replyThreadTs !== "" && { replyThreadTs: state.replyThreadTs }),
+        ...(state.postedInThread === true && { postedInThread: true }),
       };
     },
     audience: ({ state }) => state.audience ?? "unknown",
@@ -316,6 +321,10 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       shouldRefresh: (state) => hasActiveStatus(state as SlackChannelState),
     };
   }
+  registerSlackChannelAttachRuntime(channel, {
+    api,
+    credentials: config.credentials,
+  });
   return channel;
 }
 

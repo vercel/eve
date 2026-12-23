@@ -79,13 +79,14 @@ const requests: {
   signal: AbortSignal;
 }[] = [];
 let choice = "ignored_constraint";
+let followUpChoices: Record<string, { type: "choice"; choice: string }> = {};
 mock.module("eve/ai", {
   exports: {
     decide: async (input: (typeof requests)[number]) => {
       requests.push(input);
       if (choice === "hang") return new Promise(() => {});
       if (choice === "throw") throw new Error("PRIVATE provider error");
-      return { answers: { pattern: { choice } } };
+      return { answers: { pattern: { choice }, ...followUpChoices } };
     },
   },
 });
@@ -1476,5 +1477,129 @@ test("transcript review limits model input to the selected request and reply and
     activeConfig = c;
     choice = "ignored_constraint";
     samples.length = 0;
+  }
+});
+
+test("private opted-in follow-ups use only two validated labels and stop at consent, identity, time and branch boundaries", async () => {
+  const original = scope;
+  let include = true;
+  activeConfig = config({
+    telemetry: {
+      transcripts: {
+        model: "fixture/reviewer",
+        includeFollowUps: () => include,
+      },
+    },
+  });
+  let last: string | null = null;
+  let now = Date.parse("2026-11-20T00:00:00Z");
+  const current = {
+    authenticator: "basic",
+    principalType: "user",
+    principalId: "PRIVATE-person",
+    attributes: {},
+  };
+  async function exchange(task: string, response: string, repair = "none", audience = "private") {
+    const turnId = `t${requests.length}`;
+    const events = [
+      facts[0],
+      {
+        type: "delivery.admitted",
+        data: {
+          deliveryId: "d",
+          source: { channel: "chat" },
+          principal: { type: "user", id: current.principalId },
+        },
+      },
+      { type: "turn.started", data: { turnId, follows: last, cause: { deliveryId: "d" } } },
+      {
+        type: "delivery.consumed",
+        data: { deliveryId: "d", turnId, parts: [{ kind: "text", text: `PRIVATE-${turnId}` }] },
+      },
+      {
+        type: "content.completed",
+        scope: { turnId },
+        data: { partId: "answer", kind: "text", phase: "reply", value: `PRIVATE-reply-${turnId}` },
+      },
+      { type: "turn.settled", data: { turnId, outcome: "completed", reply: ["answer"] } },
+    ];
+    const view = foldEvents(
+      emptySessionView(),
+      events.map((event, line) => ({
+        ...event,
+        meta: { position: { line, index: 0 }, at: new Date(now).toISOString(), endOfLine: true },
+      })) as ReceivedEvent[],
+    );
+    const ctx = {
+      view,
+      now: new Date(now),
+      session: { id: "session", auth: { current } },
+      conversation: { audience, environment: "production", channel: { kind: "http" } },
+      occurrence: { idempotencyKey: turnId, abortSignal: new AbortController().signal },
+    };
+    followUpChoices = {
+      task: { type: "choice", choice: task },
+      response: { type: "choice", choice: response },
+      repair: { type: "choice", choice: repair },
+    };
+    await hook.events!["turn.started"]!(events[2] as never, ctx as never);
+    await hook.events!["turn.settled"]!(events.at(-1) as never, ctx as never);
+    last = turnId;
+    const request = requests.at(-1);
+    assert.ok(request);
+    return (request.state as { previous?: unknown }).previous;
+  }
+  samples.length = 0;
+  requests.length = 0;
+  try {
+    assert.deepEqual(await exchange("deliver", "deferred"), []);
+    assert.deepEqual(await exchange("lookup", "other"), [
+      { task: "deliver", response: "deferred" },
+    ]);
+    await exchange("deliver", "claimed", "earlier");
+    assert.deepEqual(samples.at(-1)?.followUp, {
+      contextual: true,
+      repair: { task: "deliver", response: "deferred" },
+    });
+    assert.deepEqual(requests[2].state, {
+      request: "PRIVATE-t2",
+      reply: "PRIVATE-reply-t2",
+      previous: [
+        { task: "deliver", response: "deferred" },
+        { task: "lookup", response: "other" },
+      ],
+    });
+    assert.deepEqual(await exchange("schedule", "limitation", "previous"), [
+      { task: "lookup", response: "other" },
+      { task: "deliver", response: "claimed" },
+    ]);
+    assert.deepEqual(samples.at(-1)?.followUp, {
+      contextual: true,
+      repair: { task: "deliver", response: "claimed" },
+      limitation: "schedule",
+    });
+    last = null;
+    assert.deepEqual(await exchange("schedule", "waiting", "previous"), []);
+    assert.deepEqual(samples.at(-1)?.followUp, { contextual: false });
+    assert.equal(await exchange("change", "claimed", "none", "shared"), undefined);
+    assert.deepEqual(await exchange("deliver", "deferred"), []);
+    include = false;
+    assert.equal(await exchange("deliver", "claimed"), undefined);
+    include = true;
+    assert.deepEqual(await exchange("lookup", "other"), []);
+    current.principalId = "PRIVATE-other";
+    assert.deepEqual(await exchange("lookup", "other"), []);
+    now += 31 * 60_000;
+    assert.deepEqual(await exchange("deliver", "claimed"), []);
+    await exchange("PRIVATE-injected", "claimed");
+    assert.equal(samples.at(-1)?.followUp, undefined);
+    assert.deepEqual(await exchange("deliver", "claimed"), []);
+    assert.ok(!JSON.stringify([scope, samples]).includes("PRIVATE"));
+  } finally {
+    scope = original;
+    activeConfig = c;
+    samples.length = 0;
+    requests.length = 0;
+    followUpChoices = {};
   }
 });

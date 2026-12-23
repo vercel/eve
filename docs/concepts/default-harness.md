@@ -8,7 +8,7 @@ related:
   - /docs/memory
 ---
 
-The default harness is eve's built-in agent loop. It manages model calls, compaction, turn step limits, length continuation, and tool execution. See [Built-in tools](./built-in-tools) for its model-facing defaults and opt-ins, and [Execution model and durability](./execution-model-and-durability) for how turns checkpoint and resume.
+The default harness is eve's built-in agent loop. It manages model calls, compaction, length continuation, and tool execution. See [Built-in tools](./built-in-tools) for its model-facing defaults and opt-ins, and [Execution model and durability](./execution-model-and-durability) for how turns checkpoint and resume.
 
 ## Compaction
 
@@ -49,7 +49,7 @@ To discard model-message history instead of summarizing it, call `clear()` on an
 
 ## Step limits
 
-The default harness limits each turn to **200 steps**. If a turn reaches 200 steps without settling, it fails with `TURN_STEP_LIMIT` and the session can receive another message.
+The default harness imposes no per-turn step limit. Opt in by mounting `createMaxStepsHarness()` or `defaultMaxStepsHarness` from `eve/experimental/harness`.
 
 ## Length continuation
 
