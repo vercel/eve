@@ -57,6 +57,7 @@ import type { RuntimeBackend } from "./internal.js";
 import type { EveRuntime, RuntimeChannelInput } from "./types.js";
 
 export interface RuntimeChannelRegistry {
+  find?(key: string): CompiledChannel<any, any, any> | undefined;
   require(key: string, sessionId?: string): CompiledChannel<any, any, any>;
 }
 
@@ -76,7 +77,10 @@ export const MAX_CHANNEL_META_BYTES = 64 * 1024;
 const utf8 = new TextEncoder();
 const log = createLogger("hosts.channel-dispatch");
 
-export function toReadable<T>(iterable: AsyncIterable<T>): ReadableStream<T> {
+export function toReadable<T>(
+  iterable: AsyncIterable<T>,
+  onCancel?: () => void,
+): ReadableStream<T> {
   const iterator = iterable[Symbol.asyncIterator]();
   return new ReadableStream<T>({
     async pull(controller) {
@@ -85,6 +89,7 @@ export function toReadable<T>(iterable: AsyncIterable<T>): ReadableStream<T> {
       else controller.enqueue(next.value);
     },
     async cancel() {
+      onCancel?.();
       await iterator.return?.();
     },
   });
@@ -130,6 +135,9 @@ export function createRuntimeChannelRegistry(
     compiled.set(key, ch);
   }
   return {
+    find(key) {
+      return compiled.get(key);
+    },
     require(key, sessionId) {
       const channel = compiled.get(key);
       if (channel === undefined) {
@@ -217,6 +225,7 @@ interface EmbeddedChannel extends Pick<
       readonly continuationToken?: string;
       readonly deliveryId?: string;
       readonly principalPolicy?: PrincipalPolicy;
+      readonly reply?: true;
       readonly turnPolicy?: TurnMode;
     },
   ) => Promise<Delivery>;
@@ -237,11 +246,24 @@ export function createEmbeddedChannelRuntime(
   ): Promise<SessionCommandResult<TCommand>> => {
     const handle = runtime.session(sessionId);
     if (command.kind === "prewarm") {
+      if (channel.hasRunnableOwner !== undefined && !(await channel.hasRunnableOwner(sessionId))) {
+        return { status: "no_active_session" } as SessionCommandResult<TCommand>;
+      }
       await backend.prewarm(sessionId);
       return { status: "ready" } as SessionCommandResult<TCommand>;
     }
     if (command.kind === "reset") {
-      const delivery = await handle.end({ waitUntil });
+      if (channel.hasRunnableOwner !== undefined && !(await channel.hasRunnableOwner(sessionId))) {
+        return { status: "no_active_session" } as SessionCommandResult<TCommand>;
+      }
+      const delivery =
+        backend.endSession !== undefined
+          ? await backend.endSession(sessionId, {
+              ...(command.deliveryId !== undefined && { deliveryId: command.deliveryId }),
+              ...(command.reason !== undefined && { reason: command.reason }),
+              waitUntil,
+            })
+          : await handle.end({ waitUntil });
       await delivery.result().catch(() => undefined);
       return attachCommandDelivery(
         { previousSessionId: sessionId, status: "reset" } as SessionCommandResult<TCommand>,
@@ -261,11 +283,18 @@ export function createEmbeddedChannelRuntime(
         delivery,
       );
     }
+    if (command.kind === "emit-data") {
+      const emitted = (await backend.emitData?.(sessionId, command.data)) ?? false;
+      return (
+        emitted ? { sessionId, status: "accepted" } : { status: "session_not_active" }
+      ) as SessionCommandResult<TCommand>;
+    }
     if (command.kind === "send") {
-      if ("reply" in command && command.reply === true) {
-        throw new Error(
-          'Embedded channel runtime does not support reply-only sends ("session.reply()").',
-        );
+      const isReply = "reply" in command && command.reply === true;
+      if (isReply && channel.hasRunnableOwner !== undefined) {
+        if (!(await channel.hasRunnableOwner(sessionId))) {
+          return { status: "session_not_active" } as SessionCommandResult<TCommand>;
+        }
       }
       const deliveryId = command.idempotencyKey ?? command.delivery?.deliveryId;
       const delivery = await channel.send(sessionId, command.payload, adapterOverride, {
@@ -273,6 +302,7 @@ export function createEmbeddedChannelRuntime(
         continuationToken,
         deliveryId,
         principalPolicy: command.principalPolicy,
+        ...(isReply && { reply: true as const }),
         turnPolicy: command.turnPolicy,
       });
       return attachCommandDelivery(
@@ -301,19 +331,45 @@ export function createEmbeddedChannelRuntime(
       return await dispatch(existingId, command, successor?.adapter, continuationToken);
     },
     dispatchSession: ({ command, sessionId }) => dispatch(sessionId, command),
-    getEventStream: async (sessionId, streamOptions): Promise<ReadableStream<SessionStreamEvent>> =>
-      toReadable(runtime.session(sessionId).stream(streamOptions)),
-    getLineStream: async (sessionId, streamOptions): Promise<ReadableStream<unknown>> =>
-      toReadable(
+    getEventStream: async (
+      sessionId,
+      streamOptions,
+    ): Promise<ReadableStream<SessionStreamEvent>> => {
+      const cancelController = new AbortController();
+      const signal =
+        streamOptions?.signal === undefined
+          ? cancelController.signal
+          : AbortSignal.any([streamOptions.signal, cancelController.signal]);
+      return toReadable(runtime.session(sessionId).stream({ ...streamOptions, signal }), () =>
+        cancelController.abort(),
+      );
+    },
+    getLineStream: async (sessionId, streamOptions): Promise<ReadableStream<unknown>> => {
+      const cancelController = new AbortController();
+      const signal =
+        streamOptions?.signal === undefined
+          ? cancelController.signal
+          : AbortSignal.any([streamOptions.signal, cancelController.signal]);
+      return toReadable(
         (async function* () {
-          for await (const { line } of backend.streamLines(sessionId, streamOptions)) yield line;
+          for await (const { line } of backend.streamLines(sessionId, {
+            ...streamOptions,
+            signal,
+          })) {
+            yield line;
+          }
         })(),
-      ),
+        () => cancelController.abort(),
+      );
+    },
     getStreamTailIndex: channel.getStreamTailIndex,
     getTurnState: async (sessionId) =>
       projectActiveTurnFromRecord(await backend.readRecord(sessionId)),
     ...(channel.hasRunnableOwner !== undefined && { hasRunnableOwner: channel.hasRunnableOwner }),
     async prewarmSession(sessionId) {
+      if (channel.hasRunnableOwner !== undefined && !(await channel.hasRunnableOwner(sessionId))) {
+        return { status: "no_active_session" };
+      }
       await backend.prewarm(sessionId);
       return { status: "ready" };
     },

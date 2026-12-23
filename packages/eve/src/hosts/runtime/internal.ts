@@ -43,6 +43,7 @@ export interface RuntimeStepDeliveryInput {
   readonly outputSchema?: JsonObject;
   readonly preserveAuthAttributes?: readonly string[];
   readonly principalPolicy?: PrincipalPolicy;
+  readonly reply?: true;
   readonly signal?: AbortSignal;
   readonly turnPolicy?: TurnMode;
   readonly uploadPolicy?: UploadPolicy;
@@ -107,6 +108,18 @@ export interface RuntimeBackend {
     sessionId: string,
     wake: import("#kernel/continuation.js").ContinuationWakePayload,
   ): Promise<void>;
+  emitData?(
+    sessionId: string,
+    data: import("#protocol/session-events/families/data.js").DataEmittedData,
+  ): Promise<boolean>;
+  endSession?(
+    sessionId: string,
+    options?: {
+      readonly deliveryId?: string;
+      readonly reason?: string;
+      readonly waitUntil?: (promise: Promise<unknown>) => void;
+    },
+  ): Promise<Delivery>;
   deliverStepInput(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
   readRecord(
     sessionId: string,

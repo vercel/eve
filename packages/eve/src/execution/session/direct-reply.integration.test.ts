@@ -8,18 +8,16 @@ import { createSession } from "#channel/session.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
+import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult } from "#testing/scripted-model.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { delivery } from "#protocol/session-projection/public-view.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { schemaViolation } from "#protocol/session-events/schemas.js";
-import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 
 const REPLY = "Bob from support here: your refund went out today.";
 
@@ -91,13 +89,8 @@ describe("Session.reply()", () => {
         provider: "eve-test",
       }),
     );
-    const test = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
-        }),
-        name: "direct-reply",
-      },
+    const agent = createAgent({
+      defaultTools: false,
       hooks: {
         record: defineHook({
           events: {
@@ -114,39 +107,43 @@ describe("Session.reply()", () => {
           },
         }),
       },
+      model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+      name: "direct-reply",
     });
-    await test.run(async () => {
-      const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-      const inProcess = createLocalRuntime({ compiledArtifactsSource });
-      try {
-        const run = await takeover(inProcess, "alice-reply-in-process", prompts);
+    const inProcess = createEmbeddedRuntime(agent);
+    try {
+      const run = await takeover(inProcess, "alice-reply-in-process", prompts);
 
-        expect(run.replied).toMatchObject({ reply: REPLY, status: "completed" });
-        expect(run.callsAfterReply).toBe(1);
-        expect(posted).toEqual(["The model answers.", REPLY, "The model answers."]);
-        expect(assistantTexts(prompts[1]!)).toContain(REPLY);
-        expect(replyTurns).toEqual([false, true, false]);
-        expect(replyDeliveries).toEqual([false, true, false]);
-        expect(
-          run.events.filter((event) => event.type === "delivery.admitted" && event.data.reply),
-        ).toHaveLength(1);
-        const reply = run.events.find(
-          (event) => event.type === "content.completed" && event.data.value === REPLY,
-        );
-        expect(reply).toMatchObject({ data: { kind: "text", phase: "reply" } });
-        expect(reply?.data).not.toHaveProperty("runId");
-        expect(run.violations).toEqual([]);
-      } finally {
-        await inProcess.dispose();
-      }
-    });
+      expect(run.replied).toMatchObject({ reply: REPLY, status: "completed" });
+      expect(run.callsAfterReply).toBe(1);
+      expect(posted).toEqual(["The model answers.", REPLY, "The model answers."]);
+      expect(assistantTexts(prompts[1]!)).toContain(REPLY);
+      expect(replyTurns).toEqual([false, true, false]);
+      expect(replyDeliveries).toEqual([false, true, false]);
+      expect(
+        run.events.filter((event) => event.type === "delivery.admitted" && event.data.reply),
+      ).toHaveLength(1);
+      const reply = run.events.find(
+        (event) => event.type === "content.completed" && event.data.value === REPLY,
+      );
+      expect(reply).toMatchObject({ data: { kind: "text", phase: "reply" } });
+      expect(reply?.data).not.toHaveProperty("runId");
+      expect(run.violations).toEqual([]);
+    } finally {
+      await agent.close();
+    }
   });
 
   it("lets a hook stop a reply before it posts", async () => {
     const posted: string[] = [];
     let withdraw = false;
-    const test = await createTestRuntime({
-      agent: { name: "direct-reply-withdrawn" },
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async () => textStreamResult("The model answers."),
+      }),
+    );
+    const agent = createAgent({
+      defaultTools: false,
       hooks: {
         gate: defineHook({
           events: {
@@ -160,33 +157,30 @@ describe("Session.reply()", () => {
           },
         }),
       },
+      model,
+      modelContextWindowTokens: 200_000,
+      name: "direct-reply-withdrawn",
     });
-    await test.run(async () => {
-      const inProcess = createLocalRuntime({
-        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+    const inProcess = createEmbeddedRuntime(agent);
+    try {
+      const alice = createChannelAddress({
+        adapter: { kind: "http" },
+        channelName: "http",
+        continuationToken: "alice-reply-withdrawn",
+        runtime: inProcess,
       });
-      try {
-        const alice = createChannelAddress({
-          adapter: { kind: "http" },
-          channelName: "http",
-          continuationToken: "alice-reply-withdrawn",
-          runtime: inProcess,
-        });
-        const asked = await (
-          await alice.send("Alice asks for an update.", { auth: null })
-        ).result();
-        withdraw = true;
-        const replied = await (
-          await createSession(asked.sessionId, inProcess).reply(REPLY, { auth: null })
-        ).result();
+      const asked = await (await alice.send("Alice asks for an update.", { auth: null })).result();
+      withdraw = true;
+      const replied = await (
+        await createSession(asked.sessionId, inProcess).reply(REPLY, { auth: null })
+      ).result();
 
-        expect(replied.status).toBe("cancelled");
-        expect(posted).not.toContain(REPLY);
-        expect(await violations(inProcess, asked.sessionId)).toEqual([]);
-      } finally {
-        await inProcess.dispose();
-      }
-    });
+      expect(replied.status).toBe("cancelled");
+      expect(posted).not.toContain(REPLY);
+      expect(await violations(inProcess, asked.sessionId)).toEqual([]);
+    } finally {
+      await agent.close();
+    }
   });
 
   it.each(["turn.started", "delivery.consumed"] as const)(
@@ -194,8 +188,13 @@ describe("Session.reply()", () => {
     async (hookEvent) => {
       const posted: string[] = [];
       let rejectReply = false;
-      const test = await createTestRuntime({
-        agent: { name: `direct-reply-hook-throws-${hookEvent}` },
+      const model = markMockModel(
+        new MockLanguageModelV4({
+          doStream: async () => textStreamResult("The model answers."),
+        }),
+      );
+      const agent = createAgent({
+        defaultTools: false,
         hooks: {
           gate: defineHook({
             events: {
@@ -209,59 +208,57 @@ describe("Session.reply()", () => {
             },
           }),
         },
+        model,
+        modelContextWindowTokens: 200_000,
+        name: `direct-reply-hook-throws-${hookEvent}`,
       });
-      await test.run(async () => {
-        const inProcess = createLocalRuntime({
-          compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      const inProcess = createEmbeddedRuntime(agent);
+      try {
+        const alice = createChannelAddress({
+          adapter: { kind: "http" },
+          channelName: "http",
+          continuationToken: `alice-reply-hook-throws-${hookEvent}`,
+          runtime: inProcess,
         });
-        try {
-          const alice = createChannelAddress({
-            adapter: { kind: "http" },
-            channelName: "http",
-            continuationToken: `alice-reply-hook-throws-${hookEvent}`,
-            runtime: inProcess,
-          });
-          const asked = await (
-            await alice.send("Alice asks for an update.", { auth: null })
-          ).result();
-          rejectReply = true;
-          const replied = await (
-            await createSession(asked.sessionId, inProcess).reply(REPLY, { auth: null })
-          ).result();
+        const asked = await (
+          await alice.send("Alice asks for an update.", { auth: null })
+        ).result();
+        rejectReply = true;
+        const replied = await (
+          await createSession(asked.sessionId, inProcess).reply(REPLY, { auth: null })
+        ).result();
 
-          expect(replied.status).toBe("failed");
-          expect(posted).not.toContain(REPLY);
-          const events = await recorded(inProcess, asked.sessionId);
-          expect(
-            events.some(
-              (event) => event.type === "content.completed" && event.data.value === REPLY,
-            ),
-          ).toBe(false);
-          expect(await violations(inProcess, asked.sessionId)).toEqual([]);
-        } finally {
-          await inProcess.dispose();
-        }
-      });
+        expect(replied.status).toBe("failed");
+        expect(posted).not.toContain(REPLY);
+        const events = await recorded(inProcess, asked.sessionId);
+        expect(
+          events.some((event) => event.type === "content.completed" && event.data.value === REPLY),
+        ).toBe(false);
+        expect(await violations(inProcess, asked.sessionId)).toEqual([]);
+      } finally {
+        await agent.close();
+      }
     },
   );
 
   it("rejects empty text and sessions that aren't active", async () => {
-    const test = await createTestRuntime({ agent: { name: "direct-reply-inactive" } });
-    await test.run(async () => {
-      const inProcess = createLocalRuntime({
-        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-      });
-      try {
-        const session = createSession("session_unknown", inProcess);
-        await expect(session.reply("  ", { auth: null })).rejects.toThrow(
-          "reply() requires nonempty text.",
-        );
-        await expect(session.reply(REPLY, { auth: null })).rejects.toBeInstanceOf(
-          SessionNotActiveError,
-        );
-      } finally {
-        await inProcess.dispose();
-      }
+    const agent = createAgent({
+      defaultTools: false,
+      model: markMockModel(new MockLanguageModelV4()),
+      modelContextWindowTokens: 200_000,
+      name: "direct-reply-inactive",
     });
+    const inProcess = createEmbeddedRuntime(agent);
+    try {
+      const session = createSession("session_unknown", inProcess);
+      await expect(session.reply("  ", { auth: null })).rejects.toThrow(
+        "reply() requires nonempty text.",
+      );
+      await expect(session.reply(REPLY, { auth: null })).rejects.toBeInstanceOf(
+        SessionNotActiveError,
+      );
+    } finally {
+      await agent.close();
+    }
   });
 });

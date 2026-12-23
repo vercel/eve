@@ -1,6 +1,7 @@
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreActorRuntime, type CoreActorRuntime } from "#embed/core-actor.js";
 import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
+import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import {
   createActorLineStore,
@@ -17,15 +18,19 @@ import {
   saveHistoryChunks,
   scanAlarmIndex,
   sessionStorageKey,
+  type SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import { createBlobSpillStorage } from "#hosts/storage/blob-spill-storage.js";
 import { createChunkedKvBlobStore, type PlatformBlobStore } from "#hosts/storage/blobs.js";
 import { encryptedBlobStore, encryptedStorage } from "#hosts/storage/encryption.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { DataEmittedData } from "#protocol/session-events/families/data.js";
+import { bytesToBase64 } from "#shared/bytes.js";
 import type { SessionStreamOptions } from "#shared/session.js";
 import { createKvRuntimeBlobBackend } from "./attachments.js";
 import { toCoreAgentInput } from "./blueprint.js";
+import { createControlDelivery } from "./delivery.js";
 import { createIndexedDbStorage } from "./indexeddb-storage.js";
 import { registerSessionStrategy, type RuntimeBackend, type StrategyInit } from "./internal.js";
 
@@ -157,20 +162,77 @@ export function createStorageStrategy(
       const pubsub = options.createPubSub?.();
       const lines = createActorLineStore(storage);
       const subscribeSession = pubsub?.subscribe.bind(pubsub);
-      const actorLines: ActorLineStore =
-        pubsub === undefined
-          ? lines
-          : {
-              ...lines,
-              async drain(record, progress) {
-                try {
-                  await lines.drain(record, progress);
-                } finally {
-                  if (record.pendingLines?.length || record.linesClosed)
-                    inflight.track(pubsub.publish(record.sessionId));
-                }
-              },
-            };
+      const deferredData = new Map<string, DataEmittedData[]>();
+      const appendOutOfBandData = async (
+        sessionId: string,
+        items: readonly DataEmittedData[],
+      ): Promise<boolean> => {
+        if (items.length === 0) return true;
+        let updated: SessionRecord | undefined;
+        let deferred = false;
+        const ok = await casSessionRecord(storage, sessionId, (existing) => {
+          if (
+            existing === undefined ||
+            existing.linesClosed === true ||
+            (existing.state !== undefined &&
+              storedProjection(existing.state).view.session.status === "ended")
+          ) {
+            return { kind: "done", result: false };
+          }
+          if ((existing.nextLineSeq ?? 0) === 0) {
+            deferred = true;
+            return { kind: "done", result: true };
+          }
+          let seq = existing.nextLineSeq!;
+          const at = new Date(init.now()).toISOString();
+          const appended = items.map((item) => ({
+            encoded: bytesToBase64(buildOutOfBandDataLineBytes(item, at)),
+            seq: seq++,
+          }));
+          updated = {
+            ...existing,
+            nextLineSeq: seq,
+            pendingLines: [...(existing.pendingLines ?? []), ...appended],
+            updatedAt: init.now(),
+          };
+          return { kind: "write", record: updated, result: true };
+        });
+        if (!ok) return false;
+        if (deferred) {
+          let queue = deferredData.get(sessionId);
+          if (queue === undefined) {
+            queue = [];
+            deferredData.set(sessionId, queue);
+          }
+          queue.push(...items);
+          return true;
+        }
+        if (updated !== undefined) {
+          await actorLines.drain(updated);
+        }
+        return true;
+      };
+      const flushDeferredData = async (sessionId: string) => {
+        const queued = deferredData.get(sessionId);
+        if (queued === undefined || queued.length === 0) return;
+        deferredData.delete(sessionId);
+        await appendOutOfBandData(sessionId, queued);
+      };
+      const actorLines: ActorLineStore = {
+        ...lines,
+        async drain(record, progress) {
+          try {
+            await lines.drain(record, progress);
+          } finally {
+            if (pubsub !== undefined && (record.pendingLines?.length || record.linesClosed)) {
+              inflight.track(pubsub.publish(record.sessionId));
+            }
+          }
+          if ((record.nextLineSeq ?? 0) > 0 && deferredData.has(record.sessionId)) {
+            await flushDeferredData(record.sessionId);
+          }
+        },
+      };
       const rootOf = (sessionId: string) => sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
 
       const cache = createAgentRuntimeCache(init, rootOf, (resolved) =>
@@ -262,6 +324,30 @@ export function createStorageStrategy(
             streamEvents: streamEventsFor,
             track: inflight.track,
           }),
+        emitData: (sessionId, data) => appendOutOfBandData(sessionId, [data]),
+        endSession: async (sessionId, endOpts) => {
+          const rt = await cache.runtimeFor(sessionId);
+          const deliveryId = endOpts?.deliveryId ?? `end_${crypto.randomUUID()}`;
+          const startIndex = await storedLineCount(storage, sessionId);
+          const drivePromise = inflight.track(
+            (async () => {
+              try {
+                await rt.stopTasks(sessionId);
+                await rt.end(sessionId, endOpts?.reason, deliveryId);
+              } finally {
+                cache.forget(sessionId);
+              }
+            })(),
+            endOpts?.waitUntil,
+          );
+          return createControlDelivery({
+            deliveryId,
+            openStream: (streamOptions) => streamEventsFor(sessionId, streamOptions),
+            run: drivePromise.then(() => ({ sessionEnded: true })),
+            sessionId,
+            startIndex,
+          });
+        },
         readRecord,
         async seedHistory(sessionId, history, channel) {
           if ((await storage.get(sessionStorageKey(sessionId))) !== undefined) {

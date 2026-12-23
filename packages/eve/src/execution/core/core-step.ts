@@ -192,7 +192,12 @@ export type CoreStop = "cancel" | { readonly code: string; readonly message: str
 export type CoreControl =
   | "clear"
   | "compact"
-  | { readonly hook?: string; readonly kind: "end"; readonly reason?: string };
+  | {
+      readonly deliveryId?: string;
+      readonly hook?: string;
+      readonly kind: "end";
+      readonly reason?: string;
+    };
 
 export interface CoreSnapshot {
   readonly activeUploadPolicy?: UploadPolicy;
@@ -660,6 +665,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           from: HarnessSession,
           cause: { readonly hook: string } | { readonly policy: string } | undefined,
           stepsRun: number,
+          deliveryId?: string,
         ) => {
           const current = await cancelContinuations(from);
           const projection = currentProjection(ctx);
@@ -671,9 +677,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                 unchangedBy(
                   endSession(
                     projection,
-                    cause !== undefined
-                      ? { cause, outcome: "completed" }
-                      : { control: controlDeliveryFor(view), outcome: "completed" },
+                    deliveryId !== undefined
+                      ? { control: { deliveryId }, outcome: "completed" }
+                      : cause !== undefined
+                        ? { cause, outcome: "completed" }
+                        : { control: controlDeliveryFor(view), outcome: "completed" },
                   ),
                   { batches: [], remembered: view.turn.remembered },
                 ),
@@ -687,7 +695,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             return;
           }
           if (typeof control === "object") {
-            const { hook, reason } = control;
+            const { deliveryId, hook, reason } = control;
             await endNow(
               session,
               hook !== undefined
@@ -696,6 +704,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                   ? { policy: reason }
                   : undefined,
               0,
+              deliveryId,
             );
             return;
           }
@@ -796,6 +805,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                       ...((d.principal ?? defaultPrincipal) !== undefined && {
                         principal: d.principal ?? defaultPrincipal,
                       }),
+                      ...(d.reply === true && { reply: true }),
                       ...((d.source ?? defaultSource) !== undefined && {
                         source: d.source ?? defaultSource,
                       }),
