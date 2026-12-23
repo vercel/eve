@@ -397,13 +397,13 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
       if (turnId === undefined) {
         const first = record.pendingInputs[0];
         if (first !== undefined) {
-          taken = first;
+          let current: PendingDelivery = first;
           const firstId = deliveryIdOf(first);
           if (firstId !== undefined) takenIds.push(firstId);
           const canBatchStart = (entry: PendingDelivery): boolean =>
             hasTurnPayload(entry) &&
             entry.turnPolicy !== "queue" &&
-            entry.reply !== true &&
+            !entry.deliveries?.some((d) => d.reply === true) &&
             entry.answers === undefined &&
             entry.authorizationCallbacks === undefined &&
             entry.continuationWakes === undefined &&
@@ -415,13 +415,14 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
               for (let i = 1; i < record.pendingInputs.length; i++) {
                 const next = record.pendingInputs[i]!;
                 if (!canBatchStart(next) || principalOf(next.auth) !== firstPrincipal) break;
-                const merged = coalesceTurnInputs(taken, next);
-                taken = { ...taken, ...merged };
+                const merged = coalesceTurnInputs(current, next);
+                current = { ...current, ...merged };
                 const nextId = deliveryIdOf(next);
                 if (nextId !== undefined) takenIds.push(nextId);
               }
             }
           }
+          taken = current;
         }
       } else {
         taken = record.pendingInputs.find((entry) =>
