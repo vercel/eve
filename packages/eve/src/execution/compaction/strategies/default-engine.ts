@@ -1,4 +1,4 @@
-import type { ModelMessage, ToolCallPart, ToolResultPart } from "ai";
+import type { ModelMessage, ToolResultPart } from "ai";
 import {
   extractSummary,
   groupMessageExchanges,
@@ -12,7 +12,6 @@ type ToolResultOutput = ToolResultPart["output"];
 
 import { COMPACTION_CHECKPOINT_MARKER } from "#shared/compaction-checkpoint.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
-import { isObject } from "#shared/guards.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 import {
   clipMiddleUtf16Safe,
@@ -37,8 +36,6 @@ export type CompactionStage = "summary-only" | "tail" | "text-tail";
 
 /** Where a text compaction summary checkpoint is placed in compacted history. */
 export type CheckpointPlacement = "top" | "bottom";
-
-export class RetainedSkillsOverLimitError extends CompactionOverLimitError {}
 
 export interface CompactionBudget {
   readonly estimate: (messages: readonly ModelMessage[]) => number;
@@ -108,13 +105,7 @@ export async function compactMessages(
         ? "text-tail"
         : "summary-only";
 
-  const capped = mapToolResults(conversation, ({ messageIndex, output, partIndex }) => {
-    const message = conversation[messageIndex];
-    const rawPart = Array.isArray(message?.content) ? message.content[partIndex] : undefined;
-    return isSkillLoadResultPart(rawPart) ? output : capToolResult(output);
-  });
-  const { latest: activatedSkills, supersededCallIds } = collectActivatedSkills(capped);
-  const allRetainedSkills = retainedSkillMessagesFor(activatedSkills, []);
+  const capped = mapToolResults(conversation, ({ output }) => capToolResult(output));
   const currentIndex = resume ? findLastRealUserIndex(capped) : -1;
   const current = currentIndex < 0 ? undefined : capped[currentIndex];
   const fit =
@@ -130,25 +121,10 @@ export async function compactMessages(
     config.estimate([floorCut]) < config.estimate([noFiles])
       ? floorCut
       : noFiles;
-  const floorWithoutSkills = withResumptionGuard(
-    withCheckpoint("", []),
-    floorRequest,
-    Number.POSITIVE_INFINITY,
-  );
-  const floor = withResumptionGuard(
-    withCheckpoint("", allRetainedSkills),
-    floorRequest,
-    Number.POSITIVE_INFINITY,
-  );
+  const floor = withResumptionGuard(withCheckpoint("", []), floorRequest, Number.POSITIVE_INFINITY);
   const floorTokens = config.estimate(floor);
   const shrinks = floorTokens <= progressLimit;
   if (floorTokens > config.threshold || (!shrinks && config.nextStepRoom === "required")) {
-    if (allRetainedSkills.length > 0 && config.estimate(floorWithoutSkills) <= config.threshold) {
-      const skillTokens = Math.round(config.estimate(allRetainedSkills));
-      throw new RetainedSkillsOverLimitError(
-        `Retained activated skill instructions (~${skillTokens} tokens) do not fit in the ~${config.threshold}-token conversation budget for this model. Use a model with a larger context window, clear the session history, or shorten the activated skills.`,
-      );
-    }
     throw new CompactionOverLimitError(
       `The agent's system prompt, tools and memory leave only ~${config.threshold} tokens for the conversation, too few to compact it. Shorten the instructions, remove tools or trim memory, or raise \`compaction.threshold\`.`,
     );
@@ -219,22 +195,14 @@ export async function compactMessages(
 
   if (start === "tail") {
     const summary = await stageSummary("tail");
-    const dedupedRecent = stripSupersededSkillLoads(recent, supersededCallIds);
-    const retainedForRecent = retainedSkillMessagesFor(activatedSkills, dedupedRecent);
-    const verbatim = withResumptionGuard(
-      withCheckpoint(summary, [...retainedForRecent, ...dedupedRecent]),
-      replay,
-      limit,
-    );
+    const verbatim = withResumptionGuard(withCheckpoint(summary, recent), replay, limit);
     if (reachesTarget(verbatim)) return { messages: verbatim, stage: "tail" };
   }
 
   if (start !== "summary-only") {
     const summary = await stageSummary("text-tail");
-    const strippedTail = keepNonToolResultMessages(recent);
-    const retainedForTextTail = retainedSkillMessagesFor(activatedSkills, strippedTail);
     const stripped = withResumptionGuard(
-      withCheckpoint(summary, [...retainedForTextTail, ...strippedTail]),
+      withCheckpoint(summary, keepNonToolResultMessages(recent)),
       replay,
       limit,
     );
@@ -242,7 +210,7 @@ export async function compactMessages(
   }
 
   const summary = await stageSummary("summary-only");
-  const noTail = withResumptionGuard(withCheckpoint(summary, allRetainedSkills), replay, limit);
+  const noTail = withResumptionGuard(withCheckpoint(summary, []), replay, limit);
   if (fits(noTail)) return { messages: noTail, stage: "summary-only" };
 
   const withClippedSummary = (request: ModelMessage | undefined): ModelMessage[] | undefined => {
@@ -252,7 +220,7 @@ export async function compactMessages(
           chars < MIN_CLIP_CHARS
             ? sliceUtf16Safe(summary, chars)
             : clipMiddleUtf16Safe(summary, chars),
-          allRetainedSkills,
+          [],
         ),
         request,
         limit,
@@ -272,8 +240,7 @@ export async function compactMessages(
   if (clipped !== undefined) return { messages: clipped, stage: "summary-only" };
 
   const requestBudget =
-    limit -
-    config.estimate(withResumptionGuard(withCheckpoint("", allRetainedSkills), undefined, limit));
+    limit - config.estimate(withResumptionGuard(withCheckpoint("", []), undefined, limit));
   const request =
     noFiles === undefined
       ? undefined
@@ -508,118 +475,3 @@ const isFrameworkMessage = (m: ModelMessage): boolean => {
   const { kind } = m as { readonly kind?: string };
   return kind !== undefined && kind !== "user";
 };
-
-interface ActivatedSkillRecord {
-  readonly call: ToolCallPart;
-  readonly identity: string;
-  readonly result: ToolResultPart;
-}
-
-function readSkillLoadIdentity(part: unknown): string | undefined {
-  if (!isObject(part) || part.type !== "tool-result") return undefined;
-  const load = (part as { readonly skillLoad?: unknown }).skillLoad;
-  if (
-    !isObject(load) ||
-    typeof load.identity !== "string" ||
-    typeof load.revision !== "string" ||
-    typeof load.scope !== "string"
-  ) {
-    return undefined;
-  }
-  return load.identity;
-}
-
-export function isSkillLoadResultPart(part: unknown): boolean {
-  return readSkillLoadIdentity(part) !== undefined;
-}
-
-function collectActivatedSkills(messages: readonly ModelMessage[]): {
-  readonly latest: readonly ActivatedSkillRecord[];
-  readonly supersededCallIds: ReadonlySet<string>;
-} {
-  const callsById = new Map<string, ToolCallPart>();
-  const latestByIdentity = new Map<string, ActivatedSkillRecord>();
-  const supersededCallIds = new Set<string>();
-  for (const message of messages) {
-    if (!Array.isArray(message.content)) continue;
-    if (message.role === "assistant") {
-      for (const part of message.content) {
-        if (part.type === "tool-call") {
-          callsById.set(part.toolCallId, part);
-        }
-      }
-      continue;
-    }
-    if (message.role !== "tool") continue;
-    for (const part of message.content) {
-      const identity = readSkillLoadIdentity(part);
-      if (identity === undefined) continue;
-      const result = part as ToolResultPart;
-      const call = callsById.get(result.toolCallId);
-      if (call === undefined) continue;
-      const previous = latestByIdentity.get(identity);
-      if (previous !== undefined) {
-        supersededCallIds.add(previous.call.toolCallId);
-        latestByIdentity.delete(identity);
-      }
-      latestByIdentity.set(identity, { call, identity, result });
-    }
-  }
-  return { latest: [...latestByIdentity.values()], supersededCallIds };
-}
-
-function stripSupersededSkillLoads(
-  messages: readonly ModelMessage[],
-  supersededCallIds: ReadonlySet<string>,
-): ModelMessage[] {
-  if (supersededCallIds.size === 0) return [...messages];
-  const callsInTail = new Set<string>();
-  const resultsInTail = new Set<string>();
-  for (const message of messages) {
-    if (!Array.isArray(message.content)) continue;
-    for (const part of message.content) {
-      if (part.type === "tool-call" && supersededCallIds.has(part.toolCallId)) {
-        callsInTail.add(part.toolCallId);
-      } else if (part.type === "tool-result" && supersededCallIds.has(part.toolCallId)) {
-        resultsInTail.add(part.toolCallId);
-      }
-    }
-  }
-  const removable = new Set([...callsInTail].filter((id) => resultsInTail.has(id)));
-  if (removable.size === 0) return [...messages];
-  return messages.flatMap((message): ModelMessage[] => {
-    if (!Array.isArray(message.content)) return [message];
-    if (message.role !== "assistant" && message.role !== "tool") return [message];
-    const kept = message.content.filter(
-      (part) =>
-        !(
-          (part.type === "tool-call" || part.type === "tool-result") &&
-          removable.has(part.toolCallId)
-        ),
-    );
-    if (kept.length === message.content.length) return [message];
-    return kept.length === 0 ? [] : [{ ...message, content: kept } as ModelMessage];
-  });
-}
-
-function retainedSkillMessagesFor(
-  latest: readonly ActivatedSkillRecord[],
-  tail: readonly ModelMessage[],
-): ModelMessage[] {
-  if (latest.length === 0) return [];
-  const presentCallIds = new Set<string>();
-  for (const message of tail) {
-    if (message.role !== "tool" || !Array.isArray(message.content)) continue;
-    for (const part of message.content) {
-      if (readSkillLoadIdentity(part) !== undefined) {
-        presentCallIds.add((part as ToolResultPart).toolCallId);
-      }
-    }
-  }
-  const missing = latest.filter((record) => !presentCallIds.has(record.call.toolCallId));
-  if (missing.length === 0) return [];
-  return [
-    { content: missing.map((record) => record.call), role: "assistant" },
-    { content: missing.map((record) => record.result), role: "tool" },
-  ];
-}

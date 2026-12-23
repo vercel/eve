@@ -32,8 +32,6 @@ import {
   type CompactionStage,
   compactMessages,
   extractPreviousCheckpoint,
-  isSkillLoadResultPart,
-  RetainedSkillsOverLimitError,
 } from "./default-engine.js";
 
 const log = /*#__PURE__*/ createLogger("harness.compaction");
@@ -200,10 +198,8 @@ export function textCompactionStrategy(
           return await compactWithin(ctx, budgetAgainstWindow(window), "optional");
         } catch (overWindow) {
           if (!(overWindow instanceof CompactionOverLimitError)) throw overWindow;
-          if (overWindow instanceof RetainedSkillsOverLimitError) throw overWindow;
         }
       }
-      if (error instanceof RetainedSkillsOverLimitError) throw error;
       throw new CompactionOverLimitError(
         `The agent's system prompt, tools, memory and context leave no room for the conversation in this model's ~${window}-token context window. Shorten the instructions, remove tools or trim memory.`,
       );
@@ -219,12 +215,5 @@ export function textCompaction(options: TextCompactionOptions = {}): Harness {
 function stageOfPreviousResult(history: readonly ModelMessage[]): CompactionStage | undefined {
   const { conversation, previousCheckpoint } = extractPreviousCheckpoint(history);
   if (previousCheckpoint === undefined) return undefined;
-  return conversation.some(
-    (message) =>
-      message.role === "tool" &&
-      (!Array.isArray(message.content) ||
-        message.content.some((part) => !isSkillLoadResultPart(part))),
-  )
-    ? "tail"
-    : "text-tail";
+  return conversation.some((message) => message.role === "tool") ? "tail" : "text-tail";
 }

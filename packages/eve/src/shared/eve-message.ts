@@ -39,12 +39,6 @@ export interface EveToolResultPart {
   readonly output: unknown;
   readonly isError?: boolean;
   readonly outputKind?: "text" | "json" | "content" | "execution-denied";
-  /** Provenance metadata identifying an activated skill instruction body. */
-  readonly skillLoad?: {
-    readonly identity: string;
-    readonly revision: string;
-    readonly scope: string;
-  };
 }
 
 export interface EveProviderOpaquePart {
