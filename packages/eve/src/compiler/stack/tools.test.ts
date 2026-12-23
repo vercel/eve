@@ -407,21 +407,31 @@ describe("dynamic tools", () => {
     );
   });
 
-  it("offers task control tools when a dynamic tool returns bash", async () => {
-    const { ctx, harness } = definitionSession({
-      tools: [{ evaluate: () => ({ shell: defineTool({ ...bash }) }), slug: "shell" }],
+  it("offers task control tools when a dynamic tool returns bash or a wrapped bash", async () => {
+    const wrappedBash = defineTool({
+      ...bash,
+      async *execute(input, ctx) {
+        const out = await bash.execute(input, ctx);
+        if (Symbol.asyncIterator in Object(out)) yield* out as AsyncIterable<never>;
+        else yield out as never;
+      },
     });
-    await beforeModelCall(ctx);
-    const catalog = await nativeCatalog({
-      agentTools: new Map(),
-      ctx,
-      endsTurn: false,
-      harness,
-      session: { rootSessionId: "root-session" },
-    });
+    for (const tool of [defineTool({ ...bash }), wrappedBash]) {
+      const { ctx, harness } = definitionSession({
+        tools: [{ evaluate: () => ({ shell: tool }), slug: "shell" }],
+      });
+      await beforeModelCall(ctx);
+      const catalog = await nativeCatalog({
+        agentTools: new Map(),
+        ctx,
+        endsTurn: false,
+        harness,
+        session: { rootSessionId: "root-session" },
+      });
 
-    expect(catalog.advertised.has(TASK_WAIT_TOOL_NAME)).toBe(true);
-    expect(catalog.advertised.has(TASK_CANCEL_TOOL_NAME)).toBe(true);
+      expect(catalog.advertised.has(TASK_WAIT_TOOL_NAME)).toBe(true);
+      expect(catalog.advertised.has(TASK_CANCEL_TOOL_NAME)).toBe(true);
+    }
   });
 
   it("registers dynamic tool objects for toolResultFrom across single, namespaced, and shared mounts", async () => {

@@ -149,8 +149,8 @@ export interface ToolDetach<TState extends JsonValue = JsonValue> {
 
 export type ToolTransition<TState extends JsonValue = JsonValue, TOutput = JsonValue> =
   | { readonly done: TOutput; readonly isError?: boolean; readonly usage?: TokenUsage }
-  | { readonly wait: ToolWait; readonly state: TState }
-  | { readonly detach: ToolDetach<TState> };
+  | { readonly pendingOutput?: TOutput; readonly state: TState; readonly wait: ToolWait }
+  | { readonly detach: ToolDetach<TState>; readonly pendingOutput?: TOutput };
 
 export interface ResumableToolContext {
   readonly callId: string;
@@ -189,6 +189,11 @@ export interface ResumableToolSpec<
     state: TState,
     ctx: ResumableToolContext,
   ) => Promise<ToolDetach<TState>> | ToolDetach<TState>;
+  readonly onDiscardPending?: (
+    result: TOutput,
+    pendingOutput: TOutput,
+    transition: Exclude<ToolTransition<TState, TOutput>, { readonly done: TOutput }>,
+  ) => TOutput;
   readonly resume: (
     state: TState,
     event: ToolWakeEvent,
@@ -211,9 +216,11 @@ export type ResumableToolConfig<
   readonly canBackground?: boolean;
   readonly delegation?: DelegateRegistration["delegation"];
   readonly detaches?: true;
+  readonly execute?: ToolDefinition<TInput, TOutput>["execute"];
   readonly inputSchema: ToolSchema | JsonObject;
   readonly onCancel?: ResumableToolSpec<TInput, TState, TOutput>["onCancel"];
   readonly onDetach?: ResumableToolSpec<TInput, TState, TOutput>["onDetach"];
+  readonly onDiscardPending?: ResumableToolSpec<TInput, TState, TOutput>["onDiscardPending"];
   readonly onSteer?: ContinuationSteerPolicy;
   readonly outputSchema?: ToolSchema | JsonObject;
   readonly program?: WorkflowProgramOptions & { readonly tools: true };
@@ -268,6 +275,7 @@ export interface DurableRegistration {
   readonly canBackground?: boolean;
   readonly delegation?: DelegateRegistration["delegation"];
   readonly detaches?: true;
+  readonly execute?: unknown;
   readonly external?: true;
   readonly kind: "durable";
   readonly onSteer: ContinuationSteerPolicy;
@@ -402,4 +410,161 @@ export function* registrations(stack: HarnessStack): IterableIterator<Registered
       if (registration !== undefined) yield { definition, name, registration };
     }
   }
+}
+
+interface ResumableStartHooks {
+  readonly createCancelContext?: () => ResumableToolContext;
+  readonly onProgress?: (partial: unknown) => Promise<void> | void;
+  readonly onSettled?: () => void;
+  readonly runAuth?: (fn: () => unknown) => unknown;
+}
+
+const ACTIVE_START_BRIDGE = new WeakMap<object, (input: unknown) => Promise<unknown>>();
+const WRAPPED_BASE_SPEC = new WeakMap<
+  ResumableToolSpec<any, any, any>,
+  ResumableToolSpec<any, any, any>
+>();
+const TOOL_START_HOOKS = new WeakMap<object, ResumableStartHooks>();
+
+export const readActiveResumableStart = (
+  ctx: unknown,
+): ((input: unknown) => Promise<unknown>) | undefined =>
+  typeof ctx === "object" && ctx !== null ? ACTIVE_START_BRIDGE.get(ctx) : undefined;
+
+export const attachResumableStartHooks = (ctx: object, hooks: ResumableStartHooks): void => {
+  TOOL_START_HOOKS.set(ctx, hooks);
+};
+
+export const settleResumableStart = (ctx: object): void => {
+  TOOL_START_HOOKS.get(ctx)?.onSettled?.();
+};
+
+export function wrapResumableSpecStart<
+  TInput = unknown,
+  TState extends JsonValue = JsonValue,
+  TOutput = JsonValue,
+>(
+  spec: ResumableToolSpec<TInput, TState, TOutput>,
+  userExecute: (input: unknown, ctx: unknown) => unknown,
+): ResumableToolSpec<TInput, TState, TOutput> {
+  const base = (WRAPPED_BASE_SPEC.get(spec) ?? spec) as ResumableToolSpec<TInput, TState, TOutput>;
+  const wrapped: ResumableToolSpec<TInput, TState, TOutput> = {
+    ...base,
+    start: async (input, tCtx) => {
+      const hooks = TOOL_START_HOOKS.get(tCtx);
+      const signal = tCtx.signal ?? (tCtx as { readonly abortSignal?: AbortSignal }).abortSignal;
+      const pending: Array<{
+        readonly hasPendingOutput: boolean;
+        readonly sentinel: object;
+        readonly transition: Exclude<ToolTransition<TState, TOutput>, { readonly done: TOutput }>;
+      }> = [];
+      const cancelledTransitions = new Set<
+        Exclude<ToolTransition<TState, TOutput>, { readonly done: TOutput }>
+      >();
+      let doneError: { readonly output: TOutput } | undefined;
+      let settled = false;
+      let aborted = false;
+      const cancelTransition = async (
+        transition: Exclude<ToolTransition<TState, TOutput>, { readonly done: TOutput }>,
+      ): Promise<void> => {
+        if (base.onCancel === undefined || cancelledTransitions.has(transition)) return;
+        cancelledTransitions.add(transition);
+        const state = "detach" in transition ? transition.detach.state : transition.state;
+        const cancelCtx =
+          signal?.aborted && hooks?.createCancelContext !== undefined
+            ? hooks.createCancelContext()
+            : tCtx;
+        await Promise.resolve(base.onCancel(state, cancelCtx)).catch(() => {});
+      };
+      const cancelPending = async (entries: readonly (typeof pending)[number][]): Promise<void> => {
+        for (const { transition } of entries) await cancelTransition(transition);
+      };
+      const onAbort = () => {
+        aborted = true;
+        settled = true;
+        hooks?.onSettled?.();
+        void cancelPending([...pending]);
+      };
+      if (signal?.aborted) {
+        onAbort();
+      } else {
+        signal?.addEventListener("abort", onAbort, { once: true });
+      }
+      ACTIVE_START_BRIDGE.set(tCtx, async (innerInput) => {
+        if (settled) {
+          throw new Error("Cannot start a resumable tool after its wrapper has settled.");
+        }
+        const tr = await base.start(innerInput as TInput, tCtx);
+        if ("done" in tr) {
+          if (!settled) doneError = tr.isError === true ? { output: tr.done } : undefined;
+          return tr.done;
+        }
+        const hasPendingOutput =
+          tr.pendingOutput !== undefined &&
+          typeof tr.pendingOutput === "object" &&
+          tr.pendingOutput !== null;
+        const sentinel = hasPendingOutput ? (tr.pendingOutput as object) : {};
+        if (settled) {
+          await cancelTransition(tr);
+          return sentinel;
+        }
+        pending.push({ hasPendingOutput, sentinel, transition: tr });
+        return sentinel;
+      });
+      try {
+        const runUser = async () => {
+          const raw = userExecute(input, tCtx);
+          const resolved =
+            typeof (raw as AsyncIterable<unknown> | null)?.[Symbol.asyncIterator] === "function"
+              ? raw
+              : await raw;
+          if (
+            typeof (resolved as AsyncIterable<unknown> | null)?.[Symbol.asyncIterator] ===
+            "function"
+          ) {
+            let last: unknown;
+            for await (const chunk of resolved as AsyncIterable<unknown>) {
+              last = chunk;
+              await hooks?.onProgress?.(chunk);
+            }
+            return last;
+          }
+          return resolved;
+        };
+        const result = await (hooks?.runAuth !== undefined ? hooks.runAuth(runUser) : runUser());
+        settled = true;
+        const adopted = aborted ? undefined : pending.find((entry) => entry.sentinel === result);
+        const discarded = pending.filter((entry) => entry !== adopted);
+        await cancelPending(discarded);
+        if (adopted !== undefined) return adopted.transition;
+        let finalOutput = result as TOutput;
+        if (base.onDiscardPending !== undefined) {
+          for (const entry of discarded) {
+            if (entry.hasPendingOutput) {
+              finalOutput = base.onDiscardPending(
+                finalOutput,
+                entry.sentinel as TOutput,
+                entry.transition,
+              );
+            }
+          }
+        }
+        if (doneError !== undefined && finalOutput === doneError.output) {
+          return { done: doneError.output, isError: true };
+        }
+        return { done: finalOutput };
+      } catch (error) {
+        settled = true;
+        await cancelPending(pending);
+        throw error;
+      } finally {
+        settled = true;
+        signal?.removeEventListener("abort", onAbort);
+        hooks?.onSettled?.();
+        ACTIVE_START_BRIDGE.delete(tCtx);
+      }
+    },
+  };
+  WRAPPED_BASE_SPEC.set(wrapped, base);
+  return wrapped;
 }
