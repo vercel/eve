@@ -10,9 +10,8 @@ import type { SandboxAccess } from "#shared/sandbox-session.js";
 import type { AuthoredSkillsSnapshot } from "#execution/skills/harness.js";
 import { skillFilePath } from "#execution/skills/instructions.js";
 import { announcementDigest } from "#harness/announcements.js";
-import { owningSandboxDefinition } from "#sandbox/registry.js";
-import { compiledBundleOf, type CompiledBundle } from "#execution/session/session-agent-key.js";
-import { declared, type ResolvedDynamicDefinition } from "#compiler/types.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
+import type { ResolvedDynamicDefinition } from "#compiler/types.js";
 import type { SandboxState } from "#sandbox/state.js";
 import { SKILL_NAME_PATTERN, SKILL_NAME_RULE } from "#shared/grammar.js";
 import { parseJsonValue } from "#shared/json.js";
@@ -31,18 +30,24 @@ import { authoredEvaluate, dynamicLayer, mergeSkills, slotsOf } from "#definitio
 import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
 
-export function owningSandboxProviderFromBundle(
-  bundle: Pick<CompiledBundle, "graph" | "resolvedAgent"> | undefined,
-): string | undefined {
-  if (bundle === undefined) return undefined;
-  const registered = bundle.graph?.root?.sandboxRegistry?.sandbox;
-  const sandbox =
-    registered != null ? owningSandboxDefinition(registered) : bundle.resolvedAgent?.sandbox;
-  return sandbox?.kind === "independent" ? sandbox.environment.provider : undefined;
-}
-
 export function owningSandboxProviderOf(container: Pick<ContextReader, "get">): string | undefined {
-  return owningSandboxProviderFromBundle(compiledBundleOf(container));
+  const sandbox = container.get(SessionAgentKey)?.config?.sandbox;
+  if (sandbox !== null && typeof sandbox === "object" && "provider" in sandbox) {
+    return typeof sandbox.provider === "string" ? sandbox.provider : undefined;
+  }
+  if (
+    sandbox !== null &&
+    typeof sandbox === "object" &&
+    "environment" in sandbox &&
+    sandbox.environment !== null &&
+    typeof sandbox.environment === "object" &&
+    "provider" in sandbox.environment
+  ) {
+    return typeof sandbox.environment.provider === "string"
+      ? sandbox.environment.provider
+      : undefined;
+  }
+  return undefined;
 }
 
 export function modelSkillRootForProvider(provider: string | undefined): string {
@@ -73,10 +78,8 @@ function resolveStaticSkillEntries(
   ctx: Pick<ContextReader, "get"> | undefined,
   options?: SkillsLayerOptions,
 ): { readonly entries: Map<string, CatalogSkill>; readonly skillRoot: string } {
-  const bundle = options === undefined && ctx !== undefined ? compiledBundleOf(ctx) : undefined;
-  const own: readonly StaticSkillEntry[] =
-    options !== undefined ? (options.skills ?? []) : (bundle?.resolvedAgent.skills ?? []);
-  const nodeId = options !== undefined ? (options.nodeId ?? null) : (bundle?.nodeId ?? null);
+  const own: readonly StaticSkillEntry[] = options?.skills ?? [];
+  const nodeId = options?.nodeId ?? ctx?.get(SessionAgentKey)?.nodeId ?? null;
   const skillRoot =
     options !== undefined
       ? modelSkillRootForProvider(options.sandboxProvider)
@@ -241,14 +244,7 @@ function ownedSkills(
 }[] {
   const owners = new Set<string>();
   const allSlots = slotsOf(ctx, "skill");
-  const ids =
-    orderedSkillIds ??
-    (() => {
-      const bundle = compiledBundleOf(ctx);
-      return bundle === undefined
-        ? undefined
-        : declared(bundle.resolvedAgent, "skill").map(skillId);
-    })();
+  const ids = orderedSkillIds;
   const ordered =
     ids !== undefined
       ? (() => {

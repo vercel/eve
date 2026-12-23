@@ -2,7 +2,7 @@ import type { SpanContext } from "@opentelemetry/api";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { SessionTraceSeed } from "#context/keys.js";
 import { ANONYMOUS_PRINCIPAL } from "#execution/session/principal.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type {
   ManagedEventSubscribeInput,
   ManagedEventSubscription,
@@ -88,7 +88,7 @@ export interface SubscriptionOccurrence {
 
 export interface SubscriptionEventOrigin {
   readonly deploymentId: string;
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
 }
 
 export interface SubscriptionEvent extends SubscriptionOccurrence {

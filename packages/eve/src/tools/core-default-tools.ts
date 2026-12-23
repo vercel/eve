@@ -58,13 +58,14 @@ export const DEFAULT_CORE_TOOLS = {
 export function lowerPortableTool(
   toolName: string,
   entry: unknown,
+  allowWorkflowTools = false,
 ): ToolDefinition<any, any> | undefined {
   if (isObject(entry)) {
     const marker = Reflect.get(entry, PORTABLE_BUILTIN_TOOL);
     if (marker === "ask_question") return DEFAULT_ASK_QUESTION;
     if (marker === "sleep") return DEFAULT_SLEEP;
   }
-  if (isWorkflowToolDefinition(entry)) {
+  if (!allowWorkflowTools && isWorkflowToolDefinition(entry)) {
     throw new Error(
       `Tool "${toolName}" uses defineWorkflowTool(), which requires the Workflow runtime (eve dev / eve start). In createAgent(), define ordinary tools with defineTool().`,
     );

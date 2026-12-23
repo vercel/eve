@@ -13,15 +13,15 @@ import { defineDynamicSchedules, schedules as scheduleClient } from "#public/sch
 import { inMemoryScheduleProvider } from "#public/schedules/testing.js";
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { ScheduleRecord } from "#schedules/subscription.js";
-import { compileAgent } from "#compiler/compile-agent.js";
+import { buildStaticManifest } from "#compiler/build-manifest.js";
+import { resolveInlineScheduleCollections } from "#schedules/tools/layers.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import {
   getRuntimeCompiledArtifactsCacheKey,
+  resolveSessionAgentFromSource,
   type RuntimeDiskCompiledArtifactsSource,
-} from "#compiler/resolve/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
+} from "#execution/session/runtime-artifacts-source.js";
 import { createRuntimeSession, withRuntimeSession } from "#execution/session/runtime-session.js";
-import { declared } from "#compiler/types.js";
 import {
   readScheduleCollectionSource,
   stampScheduleCollectionSource,
@@ -81,13 +81,13 @@ async function compiledApp(
     join(app.appRoot, "node_modules", "zod"),
     "junction",
   );
-  await compileAgent({ startPath: app.appRoot });
+  await buildStaticManifest({ startPath: app.appRoot });
   return app.appRoot;
 }
 
 const load = (source: RuntimeDiskCompiledArtifactsSource) =>
   withRuntimeSession(createRuntimeSession("host-schedules"), () =>
-    getCompiledRuntimeAgentBundle({ compiledArtifactsSource: source }),
+    resolveSessionAgentFromSource({ compiledArtifactsSource: source }),
   );
 
 describe("schedule collections of a bundle served by another deployment", () => {
@@ -104,16 +104,20 @@ describe("schedule collections of a bundle served by another deployment", () => 
     };
 
     const alone = await load(bot);
-    const aloneWake = declared(alone.resolvedAgent, "schedules").find(
-      ({ name }) => name === "wake",
-    );
+    const aloneWake = resolveInlineScheduleCollections(
+      alone.config?.schedules,
+      alone.config?.name ?? "agent",
+    ).find(({ name }) => name === "wake");
     expect(readScheduleCollectionSource(aloneWake!.definition)?.application).toBe("builder");
 
     const served = await load({ ...bot, scheduleCollectionsSource: host });
-    const schedules = declared(served.resolvedAgent, "schedules");
+    const schedules = resolveInlineScheduleCollections(
+      served.config?.schedules,
+      served.config?.name ?? "agent",
+    );
     const wake = schedules.find(({ name }) => name === "wake");
 
-    expect(served.resolvedAgent.config?.name).toBe("builder");
+    expect(served.config?.name ?? "agent").toBe("builder");
     expect(readScheduleCollectionSource(wake!.definition)).toMatchObject({
       application: "shared-service",
       collection: "wake",
@@ -137,11 +141,16 @@ describe("schedule collections of a bundle served by another deployment", () => 
       kind: "disk",
       scheduleCollectionsSource: host,
     });
-    const wake = declared(served.resolvedAgent, "schedules").find(({ name }) => name === "wake")!;
+    const wake = resolveInlineScheduleCollections(
+      served.config?.schedules,
+      served.config?.name ?? "agent",
+    ).find(({ name }) => name === "wake")!;
     expect(wake.namedScope).toBeUndefined();
-    const hostWake = declared((await load(host)).resolvedAgent, "schedules").find(
-      ({ name }) => name === "wake",
-    )!;
+    const hostAgent = await load(host);
+    const hostWake = resolveInlineScheduleCollections(
+      hostAgent.config?.schedules,
+      hostAgent.config?.name ?? "agent",
+    ).find(({ name }) => name === "wake")!;
 
     const runtime = await createTestRuntime();
     await runtime.runAsSession(undefined, async () => {
@@ -183,7 +192,10 @@ describe("schedule collections of a bundle served by another deployment", () => 
       kind: "disk",
       scheduleCollectionsSource: host,
     });
-    const [wakes] = declared(served.resolvedAgent, "schedules");
+    const [wakes] = resolveInlineScheduleCollections(
+      served.config?.schedules,
+      served.config?.name ?? "agent",
+    );
     expect(wakes).toMatchObject({
       name: "shared-wakes",
       namedScope: { name: "shared", description: "the shared scope" },

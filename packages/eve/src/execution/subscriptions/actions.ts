@@ -14,7 +14,8 @@ import type {
 } from "@ai-sdk/mcp";
 import { contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionTraceSeedKey } from "#context/keys.js";
-import { requireCompiledBundle, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { resolveSubscriptionTarget } from "#execution/subscriptions/runtime-target.js";
 import type { ResolvedConnectionDefinition, ResolvedConnectionEvents } from "#compiler/types.js";
 import type { ChannelEventDefinition } from "#shared/channel-subscriptions.js";
 import type { ConnectionToolExecuteOptions } from "#shared/connection-types.js";
@@ -288,7 +289,11 @@ export class ConnectionEventActions {
         auth: structuredClone(ctx.get(AuthKey) ?? null),
         traceSeed: ctx.get(SessionTraceSeedKey),
       };
-      const opened = await owners.start(binding, requireCompiledBundle(ctx), options.abortSignal);
+      const opened = await owners.start(
+        binding,
+        resolveSubscriptionTarget(ctx),
+        options.abortSignal,
+      );
       return opened?.upstream === undefined
         ? pendingResult(binding)
         : subscriptionResult(id, opened.upstream);

@@ -9,7 +9,7 @@ import { decideApproval, invokeTool, isRunnableTool } from "#harness/tools.js";
 import { mintClearance } from "#harness/clearance.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import {
-  catalogBundle,
+  catalogAgent,
   catalogContext,
   nativeCatalog,
   connectionTool,
@@ -33,7 +33,6 @@ import { toolStubPlayback } from "#execution/tool-stub-host.js";
 import { createInProcessToolStubs } from "#hosts/local/tool-stubs.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { ToolStub } from "#tool-stubs/types.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { defineJsonSchema, serializeInputSchema, type ToolSchemaSource } from "#tools/schema.js";
 import { always } from "#tools/approval/policies.js";
@@ -195,19 +194,9 @@ describe("buildStepCatalog", () => {
     });
 
     it("gives an agent no catalog tools for dynamic resolvers that returned nothing they reach", async () => {
-      const bundle = catalogBundle({ dynamicSubagents: ["helper"] });
       const ctx = new ContextContainer();
       enterSessionProjection(ctx, undefined);
-      ctx.set(
-        SessionAgentKey,
-        fromCompiledBundle({
-          ...bundle,
-          resolvedAgent: {
-            ...bundle.resolvedAgent,
-            definitions: [{ kind: "connection" }, { kind: "skill" }, { kind: "tool" }],
-          } as never,
-        }),
-      );
+      ctx.set(SessionAgentKey, catalogAgent({ dynamicSubagents: ["helper"] }));
       const catalog = await nativeCatalog({
         agentTools: toolMap(inlineTool("add")),
         ctx,
@@ -275,7 +264,7 @@ describe("buildStepCatalog", () => {
           async () => undefined,
         ),
       );
-      ctx.set(SessionAgentKey, fromCompiledBundle(catalogBundle({})));
+      ctx.set(SessionAgentKey, catalogAgent({}));
       ctx.delete(ConnectionRegistryKey);
       const later = await nativeCatalog({
         agentTools: toolMap(inlineTool("add")),

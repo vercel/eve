@@ -3,8 +3,10 @@ import { lstat, open, readdir, realpath } from "node:fs/promises";
 import nodePath from "node:path";
 
 import type { WorkspaceResourceRoot } from "#compiler/types.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#compiler/resolve/bundled-artifacts.js";
+import {
+  resolveRuntimeCompilerArtifactPaths,
+  type RuntimeCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
 import { getActiveRuntimeSession } from "#execution/session/runtime-session.js";
 
 export const MAX_SKILL_FILE_BYTES = 512 * 1024;

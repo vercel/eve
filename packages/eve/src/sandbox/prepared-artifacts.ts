@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import { readBundledCompiledArtifacts } from "#compiler/resolve/bundled-artifacts.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#compiler/resolve/bundled-artifacts.js";
+import {
+  readBundledCompiledArtifacts,
+  resolveRuntimeCompilerArtifactPaths,
+  type RuntimeCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
 import {
   createSandboxPreparedArtifactsManifest,
   type SandboxPreparedArtifactEntry,

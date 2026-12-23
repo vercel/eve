@@ -6,9 +6,8 @@
   "rule23_unknownCastByFile": {},
   "rule25_installRuntimeArtifactsAllowlist": [
     "packages/eve/src/testing/app-harness.ts",
-    "packages/eve/src/compiler/resolve/bundled-artifacts.ts",
-    "packages/eve/src/internal/nitro/routes/runtime-artifacts.test.ts",
-    "packages/eve/test/scenarios/runtime-loaders.scenario.test.ts"
+    "packages/eve/src/execution/session/runtime-artifacts-source.ts",
+    "packages/eve/src/internal/nitro/routes/runtime-artifacts.test.ts"
   ],
   "rule45_providedToolPrivateImportAllowlist": [
     "packages/eve/src/tools/provided/agent-router.ts",

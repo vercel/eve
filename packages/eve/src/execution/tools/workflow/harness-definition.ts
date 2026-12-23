@@ -58,6 +58,8 @@ export function createPreparedWorkflowToolHarnessDefinition(
       name: tool.name,
       outputSchema: toOutputSchema(tool.outputSchema),
       rootOnly: tool.rootOnly,
+      ...(tool.kind === "authored-tool" &&
+        tool.toModelOutput !== undefined && { toModelOutput: tool.toModelOutput }),
       ...(tool.kind === "authored-tool" && programFields(tool.workflowProgram)),
     },
     workflowId,

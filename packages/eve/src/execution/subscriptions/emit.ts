@@ -1,6 +1,6 @@
 import { installedDurableHost } from "#execution/hosts.js";
 import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import {
   SCOPE_RESOLUTION,
   type ChannelSubscriptionsDefinition,
@@ -10,7 +10,7 @@ import {
 export function createEmitChannelEventFn(
   channelName: string,
   catalog: ChannelSubscriptionsDefinition["catalog"] | undefined,
-  compiledArtifactsSource: () => RuntimeCompiledArtifactsSource,
+  compiledArtifactsSource?: () => RuntimeCompiledArtifactsSource,
 ): EmitChannelEventFn {
   return async (event, input, occurrence) => {
     const [
@@ -30,17 +30,16 @@ export function createEmitChannelEventFn(
       (Array.isArray(input) ? input : [input]).map((one) => checkEventInput(definition, one)),
     );
     const owners =
-      installedDurableHost()?.subscriptions ??
       ((globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-subscriptions")] as
         | SubscriptionOwners
-        | undefined);
+        | undefined) ?? installedDurableHost()?.subscriptions;
     if (owners === undefined)
       throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
-    const source = compiledArtifactsSource();
+    const source = compiledArtifactsSource?.();
     const { id, data } = occurrence;
     const delivered = await owners.emit(
       channelName,
-      scopes.map((scope) => channelEventKey(event, scope, source.agentId)),
+      scopes.map((scope) => channelEventKey(event, scope, source?.agentId)),
       { id, data },
       source,
     );
@@ -51,7 +50,7 @@ export function createEmitChannelEventFn(
       if (group) {
         const queued = await owners.emit(
           channelName,
-          [resolutionKey(event, group, source.agentId)],
+          [resolutionKey(event, group, source?.agentId)],
           { id, data, resolveEvent: event },
           source,
         );

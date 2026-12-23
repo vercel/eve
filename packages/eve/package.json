@@ -68,14 +68,6 @@
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "imports": {
-    "#hosts/runtime/load-agent-modules.js": {
-      "eve-source": "./src/hosts/runtime/load-agent-modules.ts",
-      "default": "./dist/src/hosts/runtime/load-agent-modules.dist.js"
-    },
-    "#hosts/runtime/inline-agent-layers-loader.js": {
-      "eve-source": "./src/hosts/runtime/inline-agent-layers-loader.ts",
-      "default": "./dist/src/hosts/runtime/inline-agent-layers-loader.js"
-    },
     "#hosts/workflow/default-world-modules.js": {
       "eve-source": "./src/hosts/workflow/default-world-modules.ts",
       "default": "./dist/src/hosts/workflow/default-world-modules.dist.js"
@@ -741,10 +733,10 @@
       "default": "./dist/src/public/internal/channels.js"
     },
     "./internal/compiled-artifacts-override": {
-      "eve-source": "./dist/src/compiler/resolve/compiled-artifacts-override.js",
-      "types": "./dist/src/compiler/resolve/compiled-artifacts-override.d.ts",
-      "import": "./dist/src/compiler/resolve/compiled-artifacts-override.js",
-      "default": "./dist/src/compiler/resolve/compiled-artifacts-override.js"
+      "eve-source": "./dist/src/execution/session/runtime-artifacts-source.js",
+      "types": "./dist/src/execution/session/runtime-artifacts-source.d.ts",
+      "import": "./dist/src/execution/session/runtime-artifacts-source.js",
+      "default": "./dist/src/execution/session/runtime-artifacts-source.js"
     },
     "./internal/git": {
       "eve-source": "./dist/src/public/internal/git.js",

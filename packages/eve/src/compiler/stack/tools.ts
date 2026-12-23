@@ -16,8 +16,7 @@ import { startsTasks } from "#harness/execute-tool.js";
 import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { registerDynamicDefinitionSource } from "#internal/authored-definition/source-identity.js";
-import { compiledBundleOf, type CompiledBundle } from "#execution/session/session-agent-key.js";
-import { workflowIdForHandling } from "#subagents/workflow-reference.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import type { ResolvedDynamicDefinition } from "#compiler/types.js";
 import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#shared/grammar.js";
@@ -69,23 +68,6 @@ import { namedEntries, type EntryKind } from "#definitions/named.js";
 export interface DynamicToolNodeInfo {
   readonly reservedWorkflowNames?: ReadonlySet<string>;
   readonly staticToolNames?: ReadonlySet<string>;
-}
-
-export function dynamicToolNodeInfoOf(
-  bundle: Pick<CompiledBundle, "subagentRegistry" | "toolRegistry">,
-): DynamicToolNodeInfo {
-  const toolsByName = bundle.toolRegistry?.toolsByName;
-  const subagentRegistry = bundle.subagentRegistry;
-  return {
-    reservedWorkflowNames: new Set([
-      ...[...(toolsByName?.values() ?? [])]
-        .filter(({ prepared }) => workflowIdForHandling(prepared.behavior?.handling) !== undefined)
-        .map(({ prepared }) => prepared.name),
-      ...(subagentRegistry?.preparedTools ?? []).map((tool) => tool.name),
-      ...(subagentRegistry?.dynamicResolvers ?? []).map((dynamic) => dynamic.name),
-    ]),
-    staticToolNames: new Set(toolsByName?.keys() ?? []),
-  };
 }
 
 export function staticToolsLayerFor(tools?: HarnessToolMap): HarnessLayer {
@@ -296,7 +278,9 @@ export function contributeTools(
   });
   if (built.length === 0) return { value: null };
   const staticToolNames =
-    node !== undefined ? node.staticToolNames : compiledBundleOf(ctx)?.toolRegistry.toolsByName;
+    node !== undefined
+      ? node.staticToolNames
+      : new Set(Object.keys(ctx.get(SessionAgentKey)?.config?.tools ?? {}));
   for (const { entry, name } of built) {
     if (staticToolNames?.has(name) === true) continue;
     registerDynamicDefinitionSource(entry, { kind: "tool", logicalPath: source.logicalPath, name });
@@ -396,13 +380,10 @@ function assertToolNameAvailable(
     }
     return;
   }
-  const bundle = compiledBundleOf(ctx);
-  if (bundle === undefined) return;
-  const { subagentRegistry, toolRegistry } = bundle;
+  const agent = ctx.get(SessionAgentKey);
+  const subagentRegistry = agent?.roster({}).remote;
+  if (subagentRegistry === undefined) return;
   const workflowNames = new Set([
-    ...[...toolRegistry.toolsByName.values()]
-      .filter(({ prepared }) => workflowIdForHandling(prepared.behavior?.handling) !== undefined)
-      .map(({ prepared }) => prepared.name),
     ...subagentRegistry.preparedTools.map((tool) => tool.name),
     ...subagentRegistry.dynamicResolvers.map((dynamic) => dynamic.name),
   ]);
@@ -451,12 +432,14 @@ function liveTool(
   const workflowProgram = readWorkflowProgramOptions(entry);
   if (isWorkflowToolDefinition(entry) && workflowProgram?.tools !== true) {
     const { entryPoint, workflowId } = compiledWorkflow(source, name, entry, workflowProgram);
+    const rootOnly = entry.availableInSubagents === false ? true : undefined;
     return createWorkflowToolHarnessDefinition({
       definition: {
         ...common,
         ...programFields(workflowProgram),
+        ...(rootOnly === true && { rootOnly: true }),
         behavior: {
-          availability: [],
+          availability: rootOnly === true ? ["root-session"] : [],
           handling: {
             kind: "dispatch",
             target: {

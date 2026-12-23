@@ -218,7 +218,7 @@ export function assembleCoreAgent(
       resolveTools: async (_run, below) => {
         const lower = await below();
         const entries = new Map(lower.entries);
-        for (const [name, entry] of staticEntries) if (!entries.has(name)) entries.set(name, entry);
+        for (const [name, entry] of staticEntries) entries.set(name, entry);
         return { ...lower, entries };
       },
       staticTools: staticEntries,

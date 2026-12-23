@@ -7,9 +7,14 @@ import type { NitroEventHandler } from "nitro/types";
 
 import { isBuiltInHealthHandler } from "#eve-channel/support.js";
 import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
+import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import {
+  flattenAgentConfigExtensions,
+  resolveChannelsFromConfig,
+} from "#hosts/runtime/lower-agent-config.js";
+import { resolveInlineScheduleCollections } from "#schedules/tools/layers.js";
 import type { ChannelRoutePlan } from "#shared/host-metadata.js";
-import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
-import { declared } from "#compiler/types.js";
 import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import {
   EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
@@ -93,8 +98,8 @@ export interface HostRouteTable {
 }
 
 interface HostRouteTableInput {
+  readonly agentConfig: RuntimeAgentDefinition;
   readonly channelRoutes: ChannelRoutePlan;
-  readonly graph: Pick<ResolvedAgentGraphBundle, "root">;
   readonly mode: "development" | "production";
   readonly scheduleRegistrations: readonly ScheduleRegistration[];
   readonly vercel: boolean;
@@ -102,12 +107,13 @@ interface HostRouteTableInput {
 }
 
 export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable {
-  const { channelRoutes, graph } = input;
-  const rootAgent = graph.root.agent;
-  const agentName = rootAgent.config?.name ?? "agent";
+  const { channelRoutes } = input;
+  const flatConfig = flattenAgentConfigExtensions(input.agentConfig);
+  const agentName = flatConfig.name ?? flatConfig.id ?? "agent";
   const development = input.mode === "development";
+  const resolvedChannels = resolveChannelsFromConfig(flatConfig.channels, agentName);
   const builtInHealthKeys = new Set(
-    (Array.isArray(graph.root.channels) ? graph.root.channels : [])
+    resolvedChannels
       .filter(
         (channel) =>
           (channel.method.toUpperCase() === "GET" || channel.method.toUpperCase() === "HEAD") &&
@@ -132,16 +138,29 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
       path: route.urlPath,
     })),
   ];
-  for (const connection of rootAgent.connections) {
-    if (connection.experimental_events === undefined) continue;
-    const path = connectionEventRoute(connection.connectionName);
+  for (const [connectionName, entry] of Object.entries(flatConfig.connections ?? {})) {
+    const resolved = resolveConnectionValue(
+      {
+        connectionName,
+        exportName: "default",
+        logicalPath: `connections/${connectionName}.ts`,
+        sourceId: `inline:${agentName}:connection:${connectionName}`,
+        sourceKind: "module",
+      },
+      entry,
+      { kind: "application" },
+    );
+    if (resolved.kind !== "connection" || resolved.definition.experimental_events === undefined) {
+      continue;
+    }
+    const path = connectionEventRoute(resolved.definition.connectionName);
     if (routes.some((route) => route.path === path))
       throw new Error(`Connection event receiver conflicts with an existing route: ${path}`);
     routes.push({
       kind: "connection-event",
       method: "POST",
       path,
-      connectionName: connection.connectionName,
+      connectionName: resolved.definition.connectionName,
     });
   }
   if (development) {
@@ -158,9 +177,11 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
       },
     );
   }
-  const scheduleCollections = declared(rootAgent, "schedules").map((c) => ({
-    providerKind: c.definition.provider.kind,
-  }));
+  const scheduleCollections = resolveInlineScheduleCollections(flatConfig.schedules, agentName).map(
+    (c) => ({
+      providerKind: c.definition.provider.kind,
+    }),
+  );
   if (!development && input.vercel && hasVercelScheduleCollections({ scheduleCollections })) {
     routes.push({
       kind: "schedule-consumer",
@@ -210,12 +231,12 @@ function assertUniqueScheduleNames(tasks: readonly HostScheduleTask[]): void {
 }
 
 function hasDirectWorkflowQueue(input: HostRouteTableInput): boolean {
-  const configuredWorld = input.graph.root.agent.config?.experimental?.workflow?.world;
+  const configuredWorld = input.agentConfig.experimental?.workflow?.world;
   return input.mode === "production" && !input.vercel && configuredWorld !== undefined;
 }
 
 function servesWorkflowBacklog(input: HostRouteTableInput): boolean {
-  const configuredWorld = input.graph.root.agent.config?.experimental?.workflow?.world;
+  const configuredWorld = input.agentConfig.experimental?.workflow?.world;
   return hasDirectWorkflowQueue(input) && configuredWorld === WORLD_POSTGRES_PACKAGE;
 }
 

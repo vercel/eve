@@ -23,7 +23,7 @@ import { emitSandboxLifecycle } from "#sandbox/runtime/lifecycle.js";
 import { isToolSessionId } from "#execution/tool-session/id.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { snapshotValue } from "#shared/value-delta.js";
-import { getRuntimeCompiledArtifactsSandboxAppRoot } from "#compiler/resolve/compiled-artifacts-source.js";
+import { getRuntimeCompiledArtifactsSandboxAppRoot } from "#execution/session/runtime-artifacts-source.js";
 import type { AgentSandboxTemplate } from "#execution/session/session-agent.js";
 import { loadSandboxPreparedArtifact } from "#sandbox/prepared-artifacts.js";
 import { owningSandboxDefinition, type RuntimeSandboxRegistry } from "#sandbox/registry.js";

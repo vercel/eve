@@ -26,10 +26,8 @@ import { checkToolCallInput, toolCallModelOutput } from "#execution/tool-port/to
 import { normalizeToolJsonOutput } from "#execution/tool-port/tool-model-output.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { createLogger, logError } from "#context/logging.js";
-import type { AgentNodeBundle } from "#compiler/resolve/graph.js";
-import type { AgentSandboxTemplate } from "#execution/session/session-agent.js";
+import type { AgentSandboxTemplate, SessionAgent } from "#execution/session/session-agent.js";
 import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
-import { compiledSessionAgent } from "#execution/session/compiled-session-agent.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import { toErrorMessage } from "#shared/errors.js";
@@ -48,7 +46,7 @@ import type { ToolModelOutput } from "#tools/model-output.js";
 const log = createLogger("invoke-tool");
 
 export interface InvokeToolRuntime extends AgentSandboxTemplate {
-  readonly bundle?: AgentNodeBundle;
+  readonly agent?: SessionAgent;
   readonly callbackBaseUrl: string;
   readonly manifest: InvokeToolManifest;
   readonly nodeId: string;
@@ -168,8 +166,8 @@ async function runInvocation(input: {
     sessionId,
   });
   context.setVirtualContext(SandboxKey, sandbox.access);
-  if (runtime.bundle !== undefined) {
-    context.setVirtualContext(SessionAgentKey, await compiledSessionAgent(runtime.bundle));
+  if (runtime.agent !== undefined) {
+    context.setVirtualContext(SessionAgentKey, runtime.agent);
   }
 
   try {

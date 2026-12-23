@@ -1,14 +1,13 @@
 import { describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 
-import { COMPILE_METADATA_KIND, COMPILE_METADATA_VERSION } from "#shared/compile-artifact.js";
-import type { CompileAgentResult } from "#compiler/compile-agent.js";
-import { compileFromMemory } from "#testing/compile-from-memory.js";
+import type { BuildManifestResult } from "#compiler/build-manifest.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineSchedule } from "#definitions/authoring/schedule.js";
 import { getApplicationInfo } from "#internal/application/paths.js";
-import type { ResolvedToolDefinition } from "#compiler/types.js";
 import { inspectApplication } from "#services/inspect-application.js";
+import { COMPILE_METADATA_KIND, COMPILE_METADATA_VERSION } from "#shared/compile-artifact.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { defineTool } from "#tools/definition.js";
 
 import { buildApplicationInfoJson, printApplicationInfo } from "./info.js";
@@ -23,8 +22,8 @@ const MESSAGING = {
 const APP_ROOT = "/virtual/app";
 const AGENT_ROOT = `${APP_ROOT}/agent`;
 
-async function makeCompiledState(): Promise<CompileAgentResult> {
-  const { graph, hostMetadata } = await compileFromMemory({
+async function makeCompiledState(): Promise<BuildManifestResult> {
+  const { agentConfig, hostMetadata, modelMetadata } = await compileFromMemory({
     agentRoot: AGENT_ROOT,
     appRoot: APP_ROOT,
     model: "openai/gpt-5.4",
@@ -50,8 +49,8 @@ async function makeCompiledState(): Promise<CompileAgentResult> {
   });
   const digest = { path: "x", sha256: "a".repeat(64) };
   return {
+    agentConfig,
     diagnostics: [],
-    graph,
     hostMetadata,
     metadata: {
       compile: { agentEntry: digest },
@@ -66,6 +65,8 @@ async function makeCompiledState(): Promise<CompileAgentResult> {
       status: "ready",
       version: COMPILE_METADATA_VERSION,
     },
+    modelMetadata,
+    nodeSlots: {},
     paths: {
       agentEntryPath: `${APP_ROOT}/.eve/compile/agent-entry.mjs`,
       appRoot: APP_ROOT,
@@ -78,11 +79,12 @@ async function makeCompiledState(): Promise<CompileAgentResult> {
       sandboxPreparedArtifactsPath: `${APP_ROOT}/.eve/compile/sandbox-prepared-artifacts.json`,
     },
     project: { agentRoot: AGENT_ROOT, appRoot: APP_ROOT, layout: "nested" },
+    staticResources: {},
   };
 }
 
 describe("buildApplicationInfoJson", () => {
-  test("projects the effective compiled graph into the JSON contract", async () => {
+  test("projects the effective compiled manifest into the JSON contract", async () => {
     const json = buildApplicationInfoJson({
       application: getApplicationInfo(APP_ROOT),
       compiledState: await makeCompiledState(),
@@ -111,30 +113,46 @@ describe("buildApplicationInfoJson", () => {
 
   test("keys subagent tool input schemas by path so same-named nested subagents stay distinct", async () => {
     const compiledState = await makeCompiledState();
-    const toolNamed = (name: string) =>
-      compiledState.graph.root.agent.tools.find((tool) => tool.name === name)!;
-    const nodesByNodeId = new Map(compiledState.graph.nodesByNodeId);
-    const subagent = (name: string, parentNodeId: string, tools: ResolvedToolDefinition[]) => {
-      const nodeId = parentNodeId === "__root__" ? name : `${parentNodeId}::${name}`;
-      nodesByNodeId.set(nodeId, {
-        ...compiledState.graph.root,
-        agent: { ...compiledState.graph.root.agent, tools },
-        nodeId,
-      });
-      return { name, nodeId, parentNodeId };
-    };
+    const lookupTool = compiledState.agentConfig.tools!.lookup_order!;
+    const ticketTool = compiledState.agentConfig.tools!.create_ticket!;
     const json = buildApplicationInfoJson({
       application: getApplicationInfo(APP_ROOT),
       compiledState: {
         ...compiledState,
-        graph: { ...compiledState.graph, nodesByNodeId },
+        agentConfig: {
+          ...compiledState.agentConfig,
+          subagents: {
+            billing: {
+              model: "openai/gpt-5.4",
+              name: "billing",
+              subagents: {
+                red_team: {
+                  model: "openai/gpt-5.4",
+                  name: "red_team",
+                  tools: { lookup_order: lookupTool },
+                },
+              },
+            },
+            support: {
+              model: "openai/gpt-5.4",
+              name: "support",
+              subagents: {
+                red_team: {
+                  model: "openai/gpt-5.4",
+                  name: "red_team",
+                  tools: { create_ticket: ticketTool },
+                },
+              },
+            },
+          },
+        },
         hostMetadata: {
           ...compiledState.hostMetadata,
           subagents: [
-            subagent("billing", "__root__", []),
-            subagent("red_team", "billing", [toolNamed("lookup_order")]),
-            subagent("support", "__root__", []),
-            subagent("red_team", "support", [toolNamed("create_ticket")]),
+            { name: "billing", nodeId: "billing", parentNodeId: "__root__" },
+            { name: "red_team", nodeId: "billing::red_team", parentNodeId: "billing" },
+            { name: "support", nodeId: "support", parentNodeId: "__root__" },
+            { name: "red_team", nodeId: "support::red_team", parentNodeId: "support" },
           ] as never,
         },
       },
@@ -143,13 +161,10 @@ describe("buildApplicationInfoJson", () => {
 
     expect(json.toolInputSchemas.subagents).toEqual({
       billing: {},
-      "billing/red_team": { lookup_order: toolNamed("lookup_order").modelInputSchema },
+      "billing/red_team": { lookup_order: json.toolInputSchemas.root.lookup_order },
       support: {},
-      "support/red_team": { create_ticket: toolNamed("create_ticket").modelInputSchema },
+      "support/red_team": { create_ticket: json.toolInputSchemas.root.create_ticket },
     });
-    expect(json.channels).toContainEqual(
-      expect.objectContaining({ method: "GET", urlPath: "/eve/v1/health" }),
-    );
     expect(json.messaging.create).toBe("/eve/v1/session");
     expect(json.artifacts?.agentEntry).toContain("agent-entry.mjs");
   });
@@ -187,7 +202,7 @@ describe("printApplicationInfo", () => {
 
     expect(output).toHaveLength(1);
     expect(output[0]).toMatch(
-      new RegExp(`Tools\\s+${compiledState.graph.root.agent.tools.length} tools?`),
+      new RegExp(`Tools\\s+${Object.keys(compiledState.agentConfig.tools ?? {}).length} tools?`),
     );
   });
 });

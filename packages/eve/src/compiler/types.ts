@@ -1,48 +1,34 @@
-import type { SessionEvent } from "#protocol/session-event.js";
+import type { Approval } from "#approval/definition.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import type { CompiledChannel } from "#channel/compiled-channel.js";
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
-import type { HeadersValue } from "#client/types.js";
-import type { DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
-import type { ChannelRouteMethod, RouteContext } from "#definitions/authoring/channel.js";
 import type { RouteHandler, WebSocketRouteHandler } from "#channel/routes.js";
-import type { OutboundAuthFn } from "#shared/outbound-auth.js";
+import type { HeadersValue } from "#client/types.js";
+import type { SandboxEnvironmentIdentity, SandboxSelector } from "#context/sandbox-environment.js";
+import type { ChannelRouteMethod, RouteContext } from "#definitions/authoring/channel.js";
 import type { StreamEventHook } from "#definitions/authoring/hook.js";
 import type { ScheduleRunHandler } from "#definitions/authoring/schedule.js";
-import type { ApprovalPolicy, Approval } from "#approval/definition.js";
-import type { ToolModelOutput, ToolModelOutputContext } from "#tools/definition.js";
-import type { WorkflowProgramOptions } from "#tools/workflow-program-input.js";
-import type { WorkspaceRuntimeSpec } from "#sandbox/workspace-types.js";
-import type { JsonObject, JsonValue } from "#shared/json.js";
-import type { Optional } from "#shared/optional.js";
-import type { Node } from "#shared/node.js";
-import type {
-  SourceRef,
-  ModuleSourceRef,
-  SkillPackageSourceRef,
-  MarkdownSourceRef,
-} from "#shared/source-ref.js";
-import type { NamedSkillDefinition } from "#shared/skill-definition.js";
-import type {
-  AgentBuildDefinition,
-  AgentExperimentalDefinition,
-  AgentLimitsDefinition,
-  InternalAgentDefinition,
-  AgentToolExposure,
-  ModelRouting,
-} from "#shared/agent-definition.js";
-import type { RuntimeDynamicModelReference, RuntimeModelReference } from "#models/bootstrap.js";
-import type { InternalToolDefinitionWithExecuteFn } from "#tools/definition.js";
-import type { CompiledToolBehavior } from "#tools/behavior.js";
-import type { SandboxEnvironmentIdentity, SandboxSelector } from "#context/sandbox-environment.js";
-import type { ToolSchema } from "#tools/schema.js";
-import type { AgentSourceOwner } from "#shared/agent-source.js";
-import type { DynamicSchedulesDefinition } from "#schedules/subscription.js";
 import type { MemoryDefinition } from "#memory/index.js";
-export type { MemoryDefinition };
+import type { SessionEvent } from "#protocol/session-event.js";
+import type { DynamicSchedulesDefinition } from "#schedules/subscription.js";
+import type { AgentToolExposure } from "#shared/agent-definition.js";
+import type { AgentSourceOwner } from "#shared/agent-source.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { Node } from "#shared/node.js";
+import type { Optional } from "#shared/optional.js";
+import type { OutboundAuthFn } from "#shared/outbound-auth.js";
+import type { MarkdownSourceRef, ModuleSourceRef, SourceRef } from "#shared/source-ref.js";
 import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
-import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
+import type { CompiledToolBehavior } from "#tools/behavior.js";
+import type {
+  InternalToolDefinitionWithExecuteFn,
+  ToolModelOutput,
+  ToolModelOutputContext,
+} from "#tools/definition.js";
+import type { ToolSchema } from "#tools/schema.js";
+import type { WorkflowProgramOptions } from "#tools/workflow-program-input.js";
 
+export type { MemoryDefinition };
 export type {
   CoreConnectionDescriptor,
   ResolvedConnectionDefinition,
@@ -56,23 +42,6 @@ export interface WorkspaceResourceRoot {
 }
 
 export type ResolvedModuleSourceRef = Readonly<ModuleSourceRef>;
-
-export type ResolvedInstructionsDefinition = Readonly<
-  SourceRef & {
-    content: string;
-    name: string;
-    owner: AgentSourceOwner;
-    role: "system" | "user";
-  } & (Omit<MarkdownSourceRef<undefined>, "definition"> | ModuleSourceRef)
->;
-
-export type ResolvedSkillDefinition = Readonly<
-  NamedSkillDefinition &
-    (Omit<MarkdownSourceRef<undefined>, "definition"> | ModuleSourceRef | SkillPackageSourceRef) & {
-      metadata?: Readonly<Record<string, string>>;
-      owner?: AgentSourceOwner;
-    }
->;
 
 export type ResolvedScheduleDefinition = Readonly<
   SourceRef & {
@@ -160,14 +129,8 @@ export type ResolvedRuntimeSubagentNode = Readonly<
       name: string;
       tool?: AgentToolExposure;
     } & (
-      | {
-          description: string;
-          dynamic?: never;
-        }
-      | {
-          description?: never;
-          dynamic: ResolvedDynamicSubagentDefinition;
-        }
+      | { description: string; dynamic?: never }
+      | { description?: never; dynamic: ResolvedDynamicSubagentDefinition }
     )
 >;
 
@@ -181,6 +144,7 @@ export type ResolvedRuntimeRemoteAgentNode = Readonly<
       kind: "remote";
       name: string;
       path: string;
+      resolveUrl?: () => string | Promise<string>;
       tool?: AgentToolExposure;
       url: string;
     }
@@ -191,38 +155,6 @@ export type ResolvedRuntimeDelegationNode =
   | ResolvedRuntimeSubagentNode;
 
 export type ResolvedDynamicSubagentDefinition = ResolvedDynamicSource;
-
-type ResolvedAgentDefinitionBase = Omit<
-  InternalAgentDefinition,
-  "approval" | "build" | "experimental" | "limits" | "model" | "source"
-> & {
-  approval?: ApprovalPolicy;
-  build?: AgentBuildDefinition;
-  experimental?: AgentExperimentalDefinition;
-  limits?: AgentLimitsDefinition;
-  modelRouting?: ModelRouting;
-  source?: Readonly<NonNullable<InternalAgentDefinition["source"]>>;
-};
-
-export type ResolvedAgentDefinition = Readonly<
-  ResolvedAgentDefinitionBase &
-    (
-      | {
-          dynamicModel?: never;
-          model: RuntimeModelReference;
-        }
-      | {
-          dynamicModel: RuntimeDynamicModelReference;
-          model?: never;
-        }
-    )
->;
-
-interface ResolvedAgentMetadata {
-  readonly agentRoot: string;
-  readonly appRoot: string;
-  readonly diagnosticsSummary: DiscoverDiagnosticsSummary;
-}
 
 export type ResolvedMemoryDefinition = Readonly<
   MemoryDefinition &
@@ -252,35 +184,4 @@ export interface ResolvedDynamicDefinition<
   readonly kind: K;
   readonly slug: string;
   readonly extensionNamespace?: string;
-}
-
-export type ResolvedDefinition =
-  | { [K in DynamicDefinitionKind]: ResolvedDynamicDefinition<K> }[DynamicDefinitionKind]
-  | (ResolvedHookDefinition & { readonly kind: "hook" })
-  | (ResolvedMemoryDefinition & { readonly kind: "memory" })
-  | (ResolvedScheduleCollection & { readonly kind: "schedules" });
-
-export function declared<K extends ResolvedDefinition["kind"]>(
-  agent: Pick<ResolvedAgent, "definitions">,
-  kind: K,
-): readonly Extract<ResolvedDefinition, { readonly kind: K }>[] {
-  return agent.definitions.filter(
-    (definition): definition is Extract<ResolvedDefinition, { readonly kind: K }> =>
-      definition.kind === kind,
-  );
-}
-
-export interface ResolvedAgent {
-  readonly channels: readonly ResolvedChannelDefinition[];
-  readonly config?: ResolvedAgentDefinition;
-  readonly connections: readonly ResolvedConnectionDefinition[];
-  readonly definitions: readonly ResolvedDefinition[];
-  readonly metadata: ResolvedAgentMetadata;
-  readonly instructions: readonly ResolvedInstructionsDefinition[];
-  readonly sandbox: ResolvedSandboxDefinition;
-  readonly schedules?: readonly ResolvedScheduleDefinition[];
-  readonly workspaceResourceRoot: WorkspaceResourceRoot;
-  readonly skills: readonly ResolvedSkillDefinition[];
-  readonly tools: readonly ResolvedToolDefinition[];
-  readonly workspaceSpec: WorkspaceRuntimeSpec;
 }

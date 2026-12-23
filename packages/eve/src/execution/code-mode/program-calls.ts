@@ -9,7 +9,6 @@ import type { JsonObject } from "#shared/json.js";
 export type ProgramCallKind = "inline" | "workflow" | "agent" | "serve" | "program";
 
 export function programCallKind(definition: HarnessToolDefinition): ProgramCallKind {
-  if (definition.execute !== undefined) return "inline";
   if (
     isAgentTool(definition) ||
     isAgentModelsWorkflowId(definition.workflowId) ||
@@ -17,6 +16,7 @@ export function programCallKind(definition: HarnessToolDefinition): ProgramCallK
   ) {
     return "agent";
   }
+  if (definition.execute !== undefined) return "inline";
   if (definition.workflowProgram !== undefined) return "program";
   return entryPointOf(definition) === "serve" ? "serve" : "workflow";
 }
