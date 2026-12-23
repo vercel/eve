@@ -96,7 +96,7 @@ import {
   createWorkflowToolHarnessDefinition,
 } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { registerCodeWorkflow } from "#hosts/local/code-workflows.js";
+import { registerCodeWorkflow } from "#execution/tools/workflow/code-workflows.js";
 import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
 import { isDefinedModel } from "#models/definition.js";
 import { configuredModelIdOf, matchConfiguredModel, selectionModel } from "#models/options.js";

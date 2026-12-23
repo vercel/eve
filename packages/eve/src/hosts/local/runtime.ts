@@ -69,7 +69,7 @@ import { isHookNotFound } from "#shared/run-errors.js";
 import { createUlid } from "#shared/ulid.js";
 import { createLocalActor, type DeliveryScheduler } from "./actor.js";
 import { createInProcessRuns, type WorkflowFunction } from "./runs.js";
-import { createInProcessToolStubs } from "./tool-stubs.js";
+import { createInProcessToolStubs } from "#tool-stubs/in-process-host.js";
 
 export interface LocalStep {
   readonly name: string;

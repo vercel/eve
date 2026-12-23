@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createInProcessToolStubs } from "#hosts/local/tool-stubs.js";
+import { createInProcessToolStubs } from "#tool-stubs/in-process-host.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import { readInProcessStubFailure } from "#tool-stubs/in-process-state.js";
 import { parseToolStubs } from "#tool-stubs/rules.js";
