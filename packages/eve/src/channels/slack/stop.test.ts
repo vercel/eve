@@ -6,6 +6,7 @@ import { isHttpRouteDefinition } from "#channel/routes.js";
 import type { Session } from "#channel/session.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { setSlackSessionStatus } from "#channels/slack/session-status.js";
+import { handleSlackSessionStopped } from "#channels/slack/stop.js";
 import {
   slackChannel,
   type SlackChannelState,
@@ -453,5 +454,48 @@ describe("setSlackSessionStatus", () => {
     expect(
       records.filter((entry) => entry.message.includes("not subscribed to agent_session_stopped")),
     ).toHaveLength(1);
+  });
+});
+
+describe("handleSlackSessionStopped speaker mode", () => {
+  it("resolves the speaker-scoped token and drops shared-channel stops missing userId", async () => {
+    const resolveSession = vi.fn(async () => undefined);
+    const api = { fetch: vi.fn(async () => Response.json({ ok: true })) };
+    const config = {
+      credentials: { botToken: "xoxb-test" },
+      onStop: async () => null,
+      sessionKey: "speaker" as const,
+    };
+
+    await handleSlackSessionStopped({
+      api,
+      config,
+      event: {
+        channelId: "C_SHARED",
+        raw: {},
+        streamingMessageTs: [],
+        teamId: "T01",
+        threadTs: "1700.001",
+        userId: "U_ALICE",
+      },
+      resolveSession,
+    });
+    expect(resolveSession).toHaveBeenCalledWith("C_SHARED:1700.001:speaker:U_ALICE");
+
+    resolveSession.mockClear();
+    await handleSlackSessionStopped({
+      api,
+      config,
+      event: {
+        channelId: "C_SHARED",
+        raw: {},
+        streamingMessageTs: [],
+        teamId: "T01",
+        threadTs: "1700.001",
+        userId: undefined,
+      },
+      resolveSession,
+    });
+    expect(resolveSession).not.toHaveBeenCalled();
   });
 });

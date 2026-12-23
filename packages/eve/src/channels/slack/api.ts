@@ -103,6 +103,18 @@ export function deriveSlackContinuationToken(input: {
   return base;
 }
 
+const SLACK_THREADLESS_SUFFIX_RE =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|key-[0-9a-f]{32})$/iu;
+
+export function isSlackThreadlessPlaceholderToken(
+  token: string,
+  channelId: string,
+  prefix = "",
+): boolean {
+  const head = `${prefix}${channelId}:`;
+  return token.startsWith(head) && SLACK_THREADLESS_SUFFIX_RE.test(token.slice(head.length));
+}
+
 export function slackSessionTargetOf(
   slack: Pick<SlackHandle, "channelId" | "codeChannel" | "threadTs">,
 ): SlackSessionTarget {

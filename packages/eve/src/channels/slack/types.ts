@@ -921,7 +921,9 @@ export interface SlackChannelConfig {
   /**
    * Session-keying strategy for inbound Slack messages. Defaults to `"thread"`.
    * Pass `"speaker"` to isolate sessions per user in shared threads, or a
-   * resolver function to supply custom channel-local keys.
+   * resolver function to supply custom channel-local keys. Native Slack Stop
+   * events (`agent_session_stopped` / `onStop`) do not invoke custom resolver
+   * functions because Slack Stop payloads carry no `SlackMessage`.
    */
   readonly sessionKey?: SlackSessionKey;
   /** Policy for accepted messages that arrive while a turn is active. */

@@ -8,6 +8,7 @@ import {
   buildSlackBinding,
   createSlackThreadCache,
   deriveSlackContinuationToken,
+  isSlackThreadlessPlaceholderToken,
 } from "#channels/slack/api.js";
 import {
   createDefaultSlackEvents,
@@ -107,7 +108,8 @@ function rebuildSlackContext(
           typeof sessionKey !== "function" ||
           currentToken === undefined ||
           currentToken === previousDefault ||
-          (previousThreadTs === "" && currentToken.startsWith(`${state.channelId}:`));
+          (previousThreadTs === "" &&
+            isSlackThreadlessPlaceholderToken(currentToken, state.channelId));
         if (shouldAlias) {
           session.continuation?.alias(
             deriveSlackContinuationToken({

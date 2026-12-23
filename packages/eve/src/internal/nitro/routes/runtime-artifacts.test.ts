@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import { compileFromMemory } from "#testing/compile-from-memory.js";
-import { installBundledCompiledArtifacts } from "#execution/session/runtime-artifacts-source.js";
+import {
+  installBundledCompiledArtifacts,
+  resolveSessionAgentFromSource,
+} from "#execution/session/runtime-artifacts-source.js";
 import { createRuntimeSession, withRuntimeSession } from "#execution/session/runtime-session.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
 
@@ -83,6 +86,30 @@ describe("resolveNitroCompiledArtifactsSource", () => {
         kind: "disk",
         sandboxAppRoot: "/tmp/dev-app",
       });
+    });
+  });
+
+  it("pins resolved session agent id to the derived agentId for prefixed builds and preserves compiled id when unset", async () => {
+    await withScopedRuntimeSession(async () => {
+      await installEmptyBundledArtifacts();
+
+      const prefixed = await resolveSessionAgentFromSource({
+        compiledArtifactsSource: resolveNitroCompiledArtifactsSource({
+          agentId: "route:/eve/sales",
+          kind: "production",
+          sandboxScope: "test-sandbox-scope",
+        }),
+      });
+      const standalone = await resolveSessionAgentFromSource({
+        compiledArtifactsSource: resolveNitroCompiledArtifactsSource({
+          kind: "production",
+          sandboxScope: "test-sandbox-scope",
+        }),
+      });
+
+      expect(prefixed.id).toBe("route:/eve/sales");
+      expect(standalone.id).toBe("test-agent");
+      expect(prefixed.id).not.toBe(standalone.id);
     });
   });
 

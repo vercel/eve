@@ -9,6 +9,7 @@ import { responderOf } from "#protocol/session-projection/ui-selectors.js";
 import { createLogger, logError } from "#context/logging.js";
 import {
   extractSlackSpeakerSuffix,
+  isSlackThreadlessPlaceholderToken,
   slackSessionTargetOf,
   slackSessionToken,
 } from "#channels/slack/api.js";
@@ -111,7 +112,7 @@ function routeForChannel(channel: RequestCardContext["channel"], forceRoute: boo
     base.codeChannel !== true &&
     base.threadTs === "" &&
     activeToken !== undefined &&
-    activeToken.startsWith(`${base.channelId}:`);
+    isSlackThreadlessPlaceholderToken(activeToken, base.channelId);
   if (
     activeToken !== undefined &&
     activeToken !== slackSessionToken(base) &&
