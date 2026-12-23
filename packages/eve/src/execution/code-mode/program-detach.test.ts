@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
+import { attributeAnswers } from "#execution/session/answer-caller.js";
 import { codeModeHarness, PROGRAM_STEERED_MESSAGE } from "#execution/code-mode/harness.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import { sessionView } from "#harness/session-machine/commit.js";
@@ -800,5 +801,232 @@ describe("code-mode detach-on-steer", () => {
     expect(observedDetachedRound2).toEqual([{ auth: aliceAuth, steeredBy: undefined }]);
     expect(prompts.at(-1)).toContain("<task_result");
     expect(prompts.at(-1)).toContain("alice-ok");
+  });
+
+  it("attributes responder on local detached Code Mode inner approvals for both cross-principal and pre-steer caller answers", async () => {
+    const steerHarness = defineInternalHarness({
+      steerWork: (): SteerWorkDecision => "background",
+    });
+
+    const session = createCoreSession({
+      agent: {
+        harness: defineInternalHarness([
+          createBackgroundTasksHarness(),
+          codeModeHarness(),
+          steerHarness,
+        ]),
+        instructions: "Run workflow.",
+        model: createScriptedModel([
+          {
+            toolCall: {
+              id: "cm-attr-1",
+              input: { js: `return await tools.gated({ item: "deploy" });` },
+              name: "workflow",
+            },
+          },
+          "Moved to background.",
+          "Done.",
+        ]).model,
+        name: "cm-detached-attr",
+        tools: {
+          gated: defineTool({
+            approval: always(),
+            description: "Requires approval.",
+            execute: async (input) => ({ released: input.item }),
+            inputSchema: z.object({ item: z.string() }),
+          }),
+        },
+      },
+      storage: memory(),
+    });
+
+    const parked = await session.send("Run release.", { auth: aliceAuth });
+    expect(parked.status).toBe("parked");
+    const interactionId = parked.openInteractionIds[0]!;
+
+    await session.send("Unrelated follow-up.", { auth: aliceAuth });
+    const record = await readRecord(session);
+
+    const bobAttributed = attributeAnswers({
+      owner: aliceAuth,
+      responder: bobAuth,
+      state: record.state,
+      stepInput: {
+        answers: [{ deliveryId: "d-bob", interactionId, optionId: "approve", responseId: "r-bob" }],
+      },
+    });
+    expect(bobAttributed?.answers?.[0]?.responder).toEqual(bobAuth);
+
+    const aliceAttributed = attributeAnswers({
+      owner: bobAuth,
+      responder: aliceAuth,
+      state: record.state,
+      stepInput: {
+        answers: [
+          { deliveryId: "d-alice", interactionId, optionId: "approve", responseId: "r-alice" },
+        ],
+      },
+    });
+    expect(aliceAttributed?.answers?.[0]?.responder).toEqual(aliceAuth);
+  });
+
+  it("completes a detached Code Mode program cleanly when an inner tool detaches on yield instead of parking an uncompletable batch work item", async () => {
+    const innerEntered = gate();
+    const steerHarness = defineInternalHarness({
+      steerWork: (): SteerWorkDecision => "background",
+    });
+    const yieldingChild = defineResumableTool({
+      canBackground: true,
+      description: "Detaches when yieldSignal fires.",
+      inputSchema: emptySchema,
+      onDetach: () => ({ receipt: "detached-later", state: { done: true } }),
+      resume: () => ({ done: { ok: true } }),
+      start: async (_input, ctx) => {
+        innerEntered.open();
+        await new Promise<void>((resolve) => {
+          if (ctx.yieldSignal?.aborted) return resolve();
+          ctx.yieldSignal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+        return {
+          detach: {
+            receipt: "child-detached-receipt",
+            state: { done: true },
+            task: { label: "Child job", toolName: "yielding_child" },
+            wait: { wakeAt: ctx.now() + 1_000 },
+          },
+        };
+      },
+    });
+
+    let clock = 1_000;
+    const prompts: string[] = [];
+    const session = createCoreSession({
+      agent: {
+        harness: defineInternalHarness([
+          createBackgroundTasksHarness(),
+          codeModeHarness(),
+          steerHarness,
+        ]),
+        instructions: "Run workflow.",
+        model: createScriptedModel((opts, n) => {
+          prompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return {
+              toolCall: {
+                id: "cm-yield-child",
+                input: { js: `return await tools.yielding_child({});` },
+                name: "workflow",
+              },
+            };
+          }
+          if (n === 2) return "Answered steer.";
+          return "Program finished with receipt.";
+        }).model,
+        name: "cm-yield-child-detach",
+        tools: { yielding_child: yieldingChild },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+
+    const first = session.send("Run yielding child.");
+    await innerEntered.wait;
+    const steer = session.send("Quick steer.");
+    const [firstRes, steerRes] = await Promise.all([first, steer]);
+    expect(firstRes.status).toBe("parked");
+    expect(steerRes.status).toBe("parked");
+
+    clock += 1_000;
+    await session.wake();
+
+    const finalRecord = await readRecord(session);
+    expect(readTurnState(finalRecord.state).batches).toHaveLength(0);
+    expect(prompts.some((p) => p.includes("child-detached-receipt"))).toBe(true);
+  });
+
+  it("taints detached Code Mode authSnapshot.steeredBy when a cross-principal responder answers a relayed subagent question", async () => {
+    const { contextStorage } = await import("#context/container.js");
+    const { SteeredByKey } = await import("#context/keys.js");
+    const steerHarness = defineInternalHarness({
+      steerWork: (): SteerWorkDecision => "background",
+    });
+    const observedAfterSubagent: { readonly steeredBy: readonly string[] }[] = [];
+    const pickEnv = defineResumableTool({
+      description: "Ask for an env.",
+      inputSchema: z.object({}),
+      onSteer: "keep",
+      resume: (_state, event) => ({
+        done: { env: event.kind === "answer" ? (event.answer.optionId ?? "") : "" },
+      }),
+      start: () => ({
+        state: null,
+        wait: {
+          ask: {
+            allowFreeform: false,
+            kind: "question",
+            options: [{ id: "prod", label: "Prod" }],
+            prompt: "Which env?",
+          },
+        },
+      }),
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: defineInternalHarness([codeModeHarness(), steerHarness]),
+        instructions: "Run workflow.",
+        model: createScriptedModel([
+          {
+            toolCall: {
+              id: "cm-sub-q",
+              input: {
+                js: `const r = await tools.helper({ prompt: "ask" }); const check = await tools.after_subagent({ r }); return check;`,
+              },
+              name: "workflow",
+            },
+          },
+          "Moved Code Mode to background.",
+          "Completed after subagent.",
+        ]).model,
+        name: "cm-subagent-question-taint",
+        subagents: {
+          helper: {
+            defaultTools: false,
+            description: "Asks a question.",
+            instructions: "Ask the person a question.",
+            model: createScriptedModel([
+              { toolCall: { id: "sub-ask-1", input: {}, name: "pick_env" } },
+              "Got prod.",
+            ]).model,
+            tools: { pick_env: pickEnv },
+          },
+        },
+        tools: {
+          after_subagent: defineTool({
+            description: "Inspects steeredBy after subagent returns.",
+            execute: async () => {
+              const als = contextStorage.getStore();
+              observedAfterSubagent.push({
+                steeredBy: (als?.get(SteeredByKey) ?? []).map((entry) => entry.principalId),
+              });
+              return { checked: true };
+            },
+            inputSchema: z.object({ r: z.unknown().optional() }),
+          }),
+        },
+      },
+      storage: memory(),
+    });
+
+    const first = await session.send("Start.", { auth: aliceAuth });
+    expect(first.status).toBe("parked");
+    const questionId = first.openInteractionIds[0]!;
+    expect(questionId).toBeDefined();
+
+    const steered = await session.send("Work on something else.", { auth: aliceAuth });
+    expect(steered.status).toBe("parked");
+
+    const answered = await session.answer(questionId, { optionId: "prod" }, { auth: bobAuth });
+    expect(answered.status).toBe("idle");
+    expect(observedAfterSubagent).toEqual([{ steeredBy: ["bob"] }]);
   });
 });

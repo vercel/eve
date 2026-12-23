@@ -80,14 +80,21 @@ function createScopedAuthContext(
   snapshot: DetachedTaskAuthSnapshot | undefined,
 ): AlsContext {
   const overrides = new Map<string, unknown>();
+  const overrideKeys = new Map<string, ContextKey<unknown>>();
   const deleted = new Set<string>(ISOLATED_CREDENTIAL_CACHE_KEYS);
   const nextCurrent = (snapshot?.current ?? null) as SessionAuthContext | null;
   const nextInitiator = (snapshot?.initiator ?? nextCurrent) as SessionAuthContext | null;
   const nextSteeredBy = snapshot?.steeredBy as readonly SessionAuthContext[] | undefined;
   overrides.set(AuthKey.name, nextCurrent);
+  overrideKeys.set(AuthKey.name, AuthKey);
   overrides.set(InitiatorAuthKey.name, nextInitiator);
-  if (nextSteeredBy?.length) overrides.set(SteeredByKey.name, [...nextSteeredBy]);
-  else deleted.add(SteeredByKey.name);
+  overrideKeys.set(InitiatorAuthKey.name, InitiatorAuthKey);
+  if (nextSteeredBy?.length) {
+    overrides.set(SteeredByKey.name, [...nextSteeredBy]);
+    overrideKeys.set(SteeredByKey.name, SteeredByKey);
+  } else {
+    deleted.add(SteeredByKey.name);
+  }
   const prevSession = parent.get(SessionKey);
   if (prevSession !== undefined) {
     overrides.set(SessionKey.name, {
@@ -98,6 +105,7 @@ function createScopedAuthContext(
         ...(nextSteeredBy?.length && { steeredBy: [...nextSteeredBy] }),
       },
     });
+    overrideKeys.set(SessionKey.name, SessionKey);
   }
   const scoped: AlsContext = {
     get localDevRequest() {
@@ -125,6 +133,7 @@ function createScopedAuthContext(
             : valueOrUpdater;
         deleted.delete(key.name);
         overrides.set(key.name, value);
+        overrideKeys.set(key.name, key as ContextKey<unknown>);
         return value;
       }
       return parent.set(key, valueOrUpdater);
@@ -137,6 +146,7 @@ function createScopedAuthContext(
       if (SCOPED_AUTH_KEYS.has(key.name)) {
         const existed = scoped.has(key);
         overrides.delete(key.name);
+        overrideKeys.delete(key.name);
         deleted.add(key.name);
         return existed;
       }
@@ -146,6 +156,7 @@ function createScopedAuthContext(
       if (SCOPED_AUTH_KEYS.has(key.name)) {
         deleted.delete(key.name);
         overrides.set(key.name, value);
+        overrideKeys.set(key.name, key as ContextKey<unknown>);
         return;
       }
       parent.setVirtualContext(key, value);
@@ -157,10 +168,10 @@ function createScopedAuthContext(
         yielded.add(key.name);
         yield [key, overrides.has(key.name) ? overrides.get(key.name) : value] as const;
       }
-      for (const key of [AuthKey, InitiatorAuthKey, SteeredByKey] as const) {
-        if (!yielded.has(key.name) && overrides.has(key.name)) {
-          yield [key as ContextKey<unknown>, overrides.get(key.name)] as const;
-        }
+      for (const [name, value] of overrides) {
+        if (yielded.has(name)) continue;
+        const key = overrideKeys.get(name);
+        if (key !== undefined) yield [key, value] as const;
       }
     },
   };

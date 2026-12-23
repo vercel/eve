@@ -1108,7 +1108,6 @@ export function createChildSessionsHost<
                   message,
                 }),
               );
-              if (prev) await prev.catch(() => {});
             } catch (error) {
               const msg = error instanceof Error ? error.message : String(error);
               liveErrors.set(rec.childSessionId, msg);
@@ -1117,16 +1116,11 @@ export function createChildSessionsHost<
                 sessionId: rec.childSessionId,
                 taskId: name,
               });
-              if (env.store)
-                await writeEntry(
-                  p,
-                  name,
-                  { ...((await readMap(p, env.store))[name] ?? updated), error: msg },
-                  env.store,
-                );
               await adapter
                 .patchStoredChild?.(p, name, (c) => ({ ...(c ?? updated), error: msg }))
                 .catch(() => {});
+            } finally {
+              if (prev) await prev.catch(() => {});
             }
           })();
           const tracked = work.finally(
@@ -1247,7 +1241,12 @@ export function createChildSessionsHost<
             );
             throwIfTurnAborted(signal);
             if (winner === "timeout") return await done([], true);
-            targetName = winner && !claimedWaits.has(`${pid}:${winner}`) ? winner : candidates[0]!;
+            const chosen =
+              winner && !claimedWaits.has(`${pid}:${winner}`)
+                ? winner
+                : candidates.find((n) => !claimedWaits.has(`${pid}:${n}`));
+            if (!chosen) return await done([]);
+            targetName = chosen;
           } finally {
             clearTimeout(timer);
           }
@@ -1374,6 +1373,16 @@ export function createChildSessionsHost<
               ? ("declined" as const)
               : ("accepted" as const),
         }));
+      for (const entry of settledRelayed) {
+        if (entry.kind === "question" && entry.outcome === "accepted") {
+          await asks.taintDetachedOwnerForQuestionResponder({
+            callId,
+            responder: responders[entry.answer.responseId],
+            runtime,
+            store,
+          });
+        }
+      }
       if (settledRelayed.length)
         await asks.settleAsks(
           store,

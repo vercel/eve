@@ -645,8 +645,15 @@ async function runSessionLoop(
           return { kind: "terminal", outcome: { kind: "expired" } };
         case "clear":
         case "compact":
-          if (next.kind === "clear")
+          if (next.kind === "clear") {
             await execution.cancelWorkingTasks("turn-cancelled", { turnCalls: true });
+            if (
+              host.retireIdleTasks !== undefined &&
+              idleResumableWorkflowTasks(cursor.sessionState.snapshot.session.state).length > 0
+            ) {
+              await cursor.advance((state) => host.retireIdleTasks!(state));
+            }
+          }
           action = await runTurn(
             next.origin === undefined
               ? { control: next.kind }
