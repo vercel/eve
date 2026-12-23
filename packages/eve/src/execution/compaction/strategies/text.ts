@@ -193,7 +193,10 @@ export function textCompactionStrategy(
     assertThreshold(fraction);
     const window = ctx.model.contextWindowTokens;
     const own = budgetAt(window, fraction, options.thresholdTokens);
-    const summaryWindowTokens = Math.max(own.threshold, thresholdTokens(window, fraction));
+    const summaryWindowTokens =
+      options.model === undefined
+        ? Math.max(own.threshold, thresholdTokens(window, fraction))
+        : own.threshold;
     const scope = { sessionId: ctx.session.id };
     try {
       return await compactWithin(
