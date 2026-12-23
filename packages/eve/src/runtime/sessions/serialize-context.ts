@@ -55,6 +55,7 @@ export async function deserializeContext(
     if (agent.compiled !== undefined && data[STATE_LAYOUT_KEY] === undefined) {
       data = await adoptLegacyStateLayout(data, agent.compiled);
     }
+    await agent.harness().catch(() => undefined);
     ctx.set(SessionAgentKey, agent);
     const defaultModelId = agent.compiled?.turnAgent?.model?.id;
     ctx.setVirtualContext(AgentIdentityKey, {

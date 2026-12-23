@@ -3,6 +3,7 @@ import type { SessionAuthContext } from "#channel/types.js";
 import type { ModelMessage } from "ai";
 
 import { activeAlsContext, ContextContainer } from "#context/container.js";
+import { runOutsideReadOnlyState } from "#context/read-only-state.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import type { ContextReader } from "#context/key.js";
 import type { SessionFrame } from "#dynamic/definition.js";
@@ -287,7 +288,9 @@ export function createMemoryHarness(
       };
       const [req, current] = await Promise.all([
         below(),
-        evaluateRecallFor(container, scopeCtx, toAiSdkMessages(ctx.history), recallState.get()),
+        runOutsideReadOnlyState(() =>
+          evaluateRecallFor(container, scopeCtx, toAiSdkMessages(ctx.history), recallState.get()),
+        ),
       ]);
       latestEvaluated.set(container, current);
       if (current.batches.length === 0) return req;

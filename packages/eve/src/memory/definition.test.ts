@@ -9,13 +9,20 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createAgentRun, otelTelemetry } from "@vercel/agent-runs";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { AuthKey, SteeredByKey } from "#context/keys.js";
+import { AuthKey, SessionIdKey, SessionKey, SteeredByKey } from "#context/keys.js";
+import { defineState } from "#definitions/authoring/state.js";
+import { writeDefinitionsState } from "#definitions/cached-slot.js";
+import { runRequestStage, stackOf } from "#definitions/harness/stack.js";
+import { enterSessionProjection } from "#harness/session-machine/current.js";
+import { emptySessionView } from "#protocol/session-projection/public-view.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { byPrincipal } from "#public/memory/scope.js";
 import { withModelCall } from "#connections/runtime/identity-hold.js";
 import { defineTool } from "#tools/definition.js";
 
 import {
   accumulate,
+  createMemoryHarness,
   formatRecalledMemoryMessage,
   memoryTools,
   memoryToolsLayer,
@@ -483,4 +490,86 @@ describe("resolveMemoryScope", () => {
       }
     },
   );
+});
+
+describe("createMemoryHarness request", () => {
+  it("lets scope and recall update state when the request stage recalls on a cache miss, while other request layers stay read-only", async () => {
+    const probe = defineState("test.memory.request-recall.probe", () => 0);
+    const readOnlyErrors: unknown[] = [];
+    const userLayer = defineHarness({
+      request: async (_ctx, below) => {
+        try {
+          probe.update((n) => n + 1);
+        } catch (error) {
+          readOnlyErrors.push(error);
+        }
+        return await below();
+      },
+    });
+    const scopeCalls = defineState("test.memory.request-recall.scope", () => 0);
+    const recallCalls = defineState("test.memory.request-recall.recall", () => 0);
+    const harness = createMemoryHarness({
+      logicalPath: "memory/request-recall.ts",
+      provider: {
+        recall: {
+          "turn.started": () => {
+            recallCalls.update((n) => n + 1);
+            return { messages: [{ content: "recalled fact", id: "m1" }] };
+          },
+        },
+      },
+      scope: () => {
+        scopeCalls.update((n) => n + 1);
+        return "tenant-1";
+      },
+      slot: "request_recall",
+    } as never);
+    const auth = {
+      attributes: {},
+      authenticator: "test",
+      issuer: "test",
+      principalId: "u1",
+      principalType: "user" as const,
+    };
+    const container = new ContextContainer();
+    enterSessionProjection(container, undefined);
+    container.set(SessionIdKey, "sess-request-recall");
+    container.set(AuthKey, auth);
+    container.setVirtualContext(SessionKey, {
+      auth: { current: auth, initiator: auth },
+      sessionId: "sess-request-recall",
+      turn: { id: "turn_0", sequence: 0 },
+    } as never);
+    writeDefinitionsState(container, { latest: { "turn.started": 1 }, revision: "rev-1" } as never);
+
+    const request = await contextStorage.run(container, () =>
+      runRequestStage(
+        stackOf([
+          { harness, label: "memory/request-recall.ts" },
+          { harness: userLayer, label: "harness/user.ts" },
+        ]),
+        () =>
+          ({
+            abortSignal: new AbortController().signal,
+            channel: { kind: "channel:eve", metadata: {} },
+            history: [{ content: "hello", kind: "user", role: "user" }],
+            purpose: "turn",
+            session: { auth: { current: auth, initiator: auth }, id: "sess-request-recall" },
+            step: 1,
+            turn: { id: "turn_0", sequence: 0 },
+            view: emptySessionView(),
+          }) as never,
+        async () => ({
+          instructions: [],
+          messages: [{ content: "hello", kind: "user", role: "user" }] as never,
+          tools: {},
+        }),
+      ),
+    );
+
+    expect(JSON.stringify(request.messages)).toContain("recalled fact");
+    expect(contextStorage.run(container, () => [scopeCalls.get(), recallCalls.get()])).toEqual([
+      1, 1,
+    ]);
+  });
 });
