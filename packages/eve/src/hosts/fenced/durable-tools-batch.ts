@@ -79,7 +79,6 @@ export interface ResumableDriverHelperContext {
     store: SessionStore,
     name?: string,
     input?: unknown,
-    rec?: ResumableContinuationRecord,
   ) => Promise<{
     readonly catalog: StepCatalog | undefined;
     readonly def: HarnessToolDefinition | undefined;
@@ -103,7 +102,6 @@ export function brandResumableTool<
 ): ToolDefinition<TInput, TOutput> {
   const {
     admission,
-    builtinId,
     canBackground,
     delegation,
     detaches,
@@ -130,7 +128,6 @@ export function brandResumableTool<
   const reg: DurableRegistration = {
     ...(admission && { admission }),
     ...(extra?.batch && { batch: true }),
-    ...(builtinId !== undefined && { builtinId }),
     ...(canBackground !== undefined && { canBackground }),
     ...(delegation && { delegation }),
     ...(detaches && { detaches }),
@@ -215,13 +212,7 @@ export async function cancelResumableContinuation(
   const rec = cur && readResumableContinuationState(cur);
   const work = store.view().turn.batches.find((b) => callId in b.work)?.work[callId];
   const name = rec?.toolName ?? work?.call.toolName;
-  const { def } = await helper.loadDef(
-    rt,
-    store,
-    name,
-    rec?.input ?? work?.call.input ?? null,
-    rec,
-  );
+  const { def } = await helper.loadDef(rt, store, name, rec?.input ?? work?.call.input ?? null);
   if (cur && !cur.detached && rec) {
     await durableBatchHooks.startParent(rt, store, callId, def, rec.input);
   }
@@ -287,7 +278,7 @@ export async function detachResumableContinuation(
   const cur = cd.findContinuation(store, callId, KIND);
   const rec = cur && readResumableContinuationState(cur);
   if (!cur || cur.detached || !rec) return;
-  const { catalog, def } = await helper.loadDef(rt, store, rec.toolName, rec.input, rec);
+  const { catalog, def } = await helper.loadDef(rt, store, rec.toolName, rec.input);
   const spec = resumableSpecOf(helper.specs, rec.toolName, def);
   if (!spec?.onDetach) {
     await cancelResumableContinuation(helper, rt, store, callId);
@@ -383,13 +374,6 @@ export function startResumableContinuation(
   const authSnapshot = packAuthSnapshot(authSnapshotOf(ctx));
   const state = {
     ...(authSnapshot !== undefined && { authSnapshot }),
-    ...(reg.builtinId !== undefined && { builtinId: reg.builtinId }),
-    ...(reg.program !== undefined && {
-      builtinMeta: {
-        ...(reg.program.exclude !== undefined && { exclude: [...reg.program.exclude] }),
-        maxSubagents: reg.program.maxSubagents,
-      },
-    }),
     ...(event && { event }),
     ...(excludedTools?.length && { excludedTools }),
     input: (rawInput ?? null) as JsonValue,
