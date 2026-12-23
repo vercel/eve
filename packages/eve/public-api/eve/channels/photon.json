@@ -13,6 +13,9 @@
   "PhotonInboundMessageContext",
   "PhotonInboundResult",
   "PhotonProjectCredentials",
+  "PhotonRespondOptions",
+  "PhotonSendOptions",
+  "PhotonSessionOperations",
   "defaultPhotonAuth",
   "photonIMessageChannel"
 ]

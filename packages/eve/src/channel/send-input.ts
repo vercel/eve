@@ -7,6 +7,15 @@ export type { SessionHistoryMessage };
 import type { SendPayload } from "#channel/routes.js";
 import { serializeUrlFilePart } from "#attachments/url-refs.js";
 
+export function assertSendHasContent(
+  message: MessageContent | undefined,
+  context: readonly string[] | undefined,
+): void {
+  if (message === undefined && (context === undefined || context.length === 0)) {
+    throw new Error("send() with message `undefined` requires a non-empty `context` array.");
+  }
+}
+
 export function normalizeSendInput(input: MessageContent | SendPayload): SendPayload {
   return isMessageContent(input) ? { message: input } : input;
 }

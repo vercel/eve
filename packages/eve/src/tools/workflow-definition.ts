@@ -1,3 +1,4 @@
+import type { ActiveTurnSnapshot } from "#shared/active-turn.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { Approval } from "#approval/definition.js";
@@ -105,11 +106,27 @@ export interface AgentResponse<TOutput = unknown> {
   result(): Promise<AgentMessageResult<TOutput>>;
 }
 
+/** Options for cancelling a turn on an {@link AgentSession}. */
+export interface AgentSessionCancelOptions {
+  /** Cancel only this turn ID when given, or the active turn when omitted. */
+  readonly turnId?: string | null;
+}
+
 /**
  * A session the workflow run owns, opened by its first `send` and ended when
  * the run finishes. Only the run can address it.
  */
 export interface AgentSession {
+  /**
+   * The child or remote session ID once the first `send()` has opened the session, or `undefined`
+   * before the session opens.
+   */
+  readonly sessionId: string | undefined;
+  /**
+   * Resolves once the underlying agent session terminates (for example on idle timeout or explicit
+   * session end).
+   */
+  readonly ended: Promise<void>;
   /**
    * Delivers a message. It joins the session's running turn, whose result the
    * response resolves, or starts the next turn when the session is idle or the
@@ -119,6 +136,16 @@ export interface AgentSession {
     message: MessageContent<string | URL>,
     options?: AgentSendOptions<TOutput>,
   ): Promise<AgentResponse<TOutput>>;
+  /**
+   * Reads a token-free snapshot of the session's active turn state without waking a parked
+   * session. Returns `{ status: "idle" }` before the session opens.
+   */
+  status(): Promise<ActiveTurnSnapshot>;
+  /**
+   * Cooperatively cancels the active turn (or `options.turnId` when given) on the opened session.
+   * No-op before the session opens.
+   */
+  cancel(options?: AgentSessionCancelOptions): Promise<void>;
 }
 
 /**

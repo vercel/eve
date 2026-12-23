@@ -9,7 +9,7 @@ import type {
 import { parseAnswers, type Answer } from "#shared/input.js";
 
 export type ObservedChannelDelivery<TState> =
-  | (ChannelSendOptions<TState> & { readonly message: MessageContent })
+  | (ChannelSendOptions<TState> & { readonly message: MessageContent | undefined })
   | (ChannelRespondOptions<TState> & { readonly answers: readonly Answer[] });
 
 type DeliveryObserver<TState> = (

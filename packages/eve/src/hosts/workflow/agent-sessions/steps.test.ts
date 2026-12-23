@@ -647,4 +647,53 @@ describe("agentSessionsOver", () => {
     );
     expect(local.start).not.toHaveBeenCalled();
   });
+
+  it("reads local turn status via local.getTurnState and forwards turnId on cancelTurn", async () => {
+    const getTurnState = vi.fn().mockResolvedValue({
+      status: "running",
+      turnId: "turn_child",
+      waitingOn: ["approval"],
+      workingTasks: [],
+    });
+    const local = {
+      command: vi.fn().mockResolvedValue({ status: "accepted" }),
+      commandLate: vi.fn(),
+      getTurnState,
+      start: vi.fn(),
+    };
+    const sessions = agentSessionsOver({
+      deliveryId: (kind, sessionId) => `in-process:${sessionId}:${kind}`,
+      local,
+      remote: undefined,
+    });
+    const opened = {
+      address: {
+        continuationToken: "child-cont",
+        kind: "local" as const,
+        name: "reviewer",
+        nodeId: "reviewer",
+        sessionId: "child-1",
+      },
+      context: message.context,
+      key: "run:0:reviewer",
+    };
+
+    await expect(sessions.status!(opened)).resolves.toEqual({
+      status: "running",
+      turnId: "turn_child",
+      waitingOn: ["approval"],
+      workingTasks: [],
+    });
+    expect(getTurnState).toHaveBeenCalledWith("child-1");
+
+    await sessions.cancelTurn({ ...opened, turnId: "turn_child" });
+    expect(local.command).toHaveBeenCalledWith(
+      expect.objectContaining({ address: opened.address }),
+      {
+        deliveryId: "in-process:child-1:cancel",
+        kind: "cancel",
+        turnId: "turn_child",
+      },
+    );
+  });
 });

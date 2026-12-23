@@ -32,6 +32,9 @@ export type WorkflowFunction = (...args: never[]) => unknown;
 
 export function createInProcessRuns(host: {
   readonly callbackBaseUrl?: string;
+  readonly getTurnState?: (
+    sessionId: string,
+  ) => Promise<import("#shared/active-turn.js").ActiveTurnSnapshot>;
   readonly mailbox: ActorMailbox;
   cross<T>(value: T): Promise<T>;
   readonly timers: ActorTimers;
@@ -61,6 +64,7 @@ export function createInProcessRuns(host: {
       host.dispatchSession({ command, sessionId: session.address.sessionId }),
     commandLate: async (sessionId, command) =>
       void (await host.dispatchSession({ command, sessionId })),
+    ...(host.getTurnState !== undefined && { getTurnState: host.getTurnState }),
   };
   const { stopLate } = agentSessionsOver({
     deliveryId: (kind, sessionId) => `agent-session:late:${createUlid()}:${sessionId}:${kind}`,

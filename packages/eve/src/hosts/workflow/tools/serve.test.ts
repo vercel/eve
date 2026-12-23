@@ -48,6 +48,7 @@ vi.mock("#hosts/workflow/tools/resume-hook-step.js", () => ({
 vi.mock("#hosts/workflow/agent-sessions/steps.js", () => ({
   cancelAgentSessionTurnStep: async () => {},
   endAgentSessionsStep: async () => {},
+  getAgentSessionStatusStep: async () => ({ status: "idle" }),
   stopLateAgentSessionStep: async () => {},
   openAgentSessionStep: mocks.openAgent,
   sendAgentSessionMessageStep: mocks.sendAgent,

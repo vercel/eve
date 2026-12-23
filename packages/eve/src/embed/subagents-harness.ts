@@ -156,8 +156,9 @@ export function subagentToolsHarness(subagents: SubagentsMap, parentApproval?: A
         resume: () => ({ done: "" }),
         start: async ({ taskId }, ctx) => {
           const s = sessionsOf(ctx.sessions, BA.CORE_TASK_CANCEL_TOOL_NAME);
-          if (!(await s.status(taskId)).length)
-            return { done: `Unknown task "${taskId}".`, isError: true };
+          const [st] = await s.status(taskId);
+          if (!st || st.state === "closed")
+            return { done: `${TT.UNKNOWN_TASK_CODE}: Unknown task "${taskId}".`, isError: true };
           await s.cancel(taskId);
           return { done: `Cancelled task ${taskId}.` };
         },

@@ -8,6 +8,9 @@ export {
   type LinqCredentialValue,
   type LinqInboundMessageContext,
   type LinqInboundResult,
+  type LinqRespondOptions,
+  type LinqSendOptions,
+  type LinqSessionOperations,
   type LinqWebhookVerifier,
 } from "#channels/linq/linqChannel.js";
 export {

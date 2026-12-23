@@ -21,8 +21,12 @@ export {
   type TelegramContext,
   type TelegramEventContext,
   type TelegramHandle,
+  type TelegramInboundMessageContext,
   type TelegramInboundResult,
   type TelegramReceiveTarget,
+  type TelegramRespondOptions,
+  type TelegramSendOptions,
+  type TelegramSessionOperations,
 } from "#channels/telegram/telegramChannel.js";
 
 export {

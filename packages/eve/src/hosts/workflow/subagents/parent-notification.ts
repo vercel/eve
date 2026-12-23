@@ -15,6 +15,7 @@ import type { AgentTurnOutcome } from "#shared/agent-turn-outcome.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+import { SESSION_EXPIRED_REPLY_ID } from "#execution/agent-sessions/start.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { postSessionCallbackRequest } from "#execution/session-callback-request.js";
 import {
@@ -106,6 +107,29 @@ export async function notifyCancelledTaskCallerStep(input: {
     });
     return;
   }
+  await resumeSettledTurnHook(input.caller.replyTo.token, result);
+}
+
+export async function notifySessionExpiredCallerStep(input: {
+  readonly caller: TurnCaller;
+  readonly sessionId: string;
+}): Promise<void> {
+  "use step";
+
+  if (input.caller.replyTo.kind !== "hook") return;
+  const result: RuntimeSubagentChildResult = {
+    callId: input.caller.callId,
+    kind: "subagent-result",
+    origin: "child",
+    outcome: {
+      kind: "terminal",
+      result: { kind: "succeeded", output: "" },
+      usageDelta: ZERO_TOKEN_USAGE,
+    },
+    output: "",
+    replyId: SESSION_EXPIRED_REPLY_ID,
+    subagentName: input.caller.subagentName,
+  };
   await resumeSettledTurnHook(input.caller.replyTo.token, result);
 }
 

@@ -1,9 +1,12 @@
 import { NonRetryableError } from "#shared/run-errors.js";
+import { IDLE_ACTIVE_TURN, type ActiveTurnSnapshot } from "#shared/active-turn.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import type { SessionCommand, SessionCommandResult } from "#channel/types.js";
 import {
   cancelRemoteSessionTurn,
   endRemoteSession,
+  getRemoteSessionTurnState,
   sendRemoteSessionMessage,
   startRemoteSession,
 } from "#execution/agent-sessions/remote-session.js";
@@ -35,6 +38,7 @@ export interface LocalAgentSessions {
     command: TCommand,
   ): Promise<SessionCommandResult<TCommand>>;
   commandLate(sessionId: string, command: SessionCommand): Promise<void>;
+  getTurnState?(sessionId: string): Promise<ActiveTurnSnapshot>;
 }
 
 export interface RemoteAgentAccess {
@@ -49,6 +53,17 @@ export interface AgentSessionsHost {
     sessionId: string,
     send?: AgentSessionSendInput,
   ): string;
+}
+
+export function isSessionEndedError(error: unknown): boolean {
+  if (SessionNotActiveError.is(error)) return true;
+  if (!(error instanceof Error)) return false;
+  const message = error.message.toLowerCase();
+  return (
+    message.includes("its session ended") ||
+    message.includes("session ended") ||
+    message.includes("is no longer running")
+  );
 }
 
 export function agentSessionsOver(host: AgentSessionsHost): RunAgentSessions {
@@ -118,18 +133,33 @@ export function agentSessionsOver(host: AgentSessionsHost): RunAgentSessions {
       }
       return { deliveryId, sessionId: result.sessionId };
     },
+    async status(opened) {
+      const { address, context, steeredBy } = opened;
+      if (address.kind === "remote") {
+        return await getRemoteSessionTurnState(context, address, { steeredBy });
+      }
+      if (local.getTurnState !== undefined) {
+        return await local.getTurnState(address.sessionId);
+      }
+      return IDLE_ACTIVE_TURN;
+    },
     async cancelTurn(opened) {
-      const { address, context } = opened;
+      const { address, context, steeredBy, turnId } = opened;
       try {
         if (address.kind === "remote") {
-          await cancelRemoteSessionTurn(context, address);
+          await cancelRemoteSessionTurn(context, address, { steeredBy, turnId });
           return;
         }
         await local.command(
           { ...opened, address },
-          { kind: "cancel", deliveryId: host.deliveryId("cancel", address.sessionId) },
+          {
+            deliveryId: host.deliveryId("cancel", address.sessionId),
+            kind: "cancel",
+            ...(turnId !== undefined && { turnId }),
+          },
         );
       } catch (error) {
+        if (error instanceof NonRetryableError) throw error;
         logError(log, "failed to cancel an agent session turn", error, {
           name: address.name,
           sessionId: address.sessionId,

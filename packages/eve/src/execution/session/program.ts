@@ -103,6 +103,7 @@ type SessionActionResult =
 
 interface SessionProgress {
   caller: TurnCaller | undefined;
+  lastLocalCaller?: TurnCaller;
   turnId?: string;
 }
 
@@ -150,7 +151,10 @@ export async function runPreparedSession(
     serializedContext: boot.serializedContext,
     sessionState: boot.sessionState,
   });
-  const progress: SessionProgress = { caller: boot.caller };
+  const progress: SessionProgress = {
+    caller: boot.caller,
+    ...(boot.caller?.replyTo.kind === "hook" && { lastLocalCaller: boot.caller }),
+  };
   const handoff = host.moves ?? RETAINED;
   let result: WorkflowEntryResult = { output: "", isError: true };
   let loop: SessionLoopOutcome | undefined;
@@ -171,6 +175,7 @@ export async function runPreparedSession(
       result = await finalizeSession(loop.outcome, {
         caller: progress.caller,
         cursor,
+        idleCaller: progress.lastLocalCaller,
         sessionWritable: boot.sessionWritable,
       });
       return result;
@@ -433,7 +438,10 @@ async function runSessionLoop(
     if (control !== undefined) turnControl ??= nextTurnControl(control);
     progress.turnId = undefined;
     sessionTimeout?.recordActivity();
-    if (outcome.caller !== undefined) progress.caller = outcome.caller;
+    if (outcome.caller !== undefined) {
+      progress.caller = outcome.caller;
+      if (outcome.caller.replyTo.kind === "hook") progress.lastLocalCaller = outcome.caller;
+    }
     if (outcome.compacted === true) compactionHandoffDue = true;
     return outcome;
   };
@@ -460,7 +468,12 @@ async function runSessionLoop(
         ? { kind: "continue" as const }
         : await handoff.tryTransfer(next, transferState());
     if (transfer.kind === "transferred") return transfer;
-    if (next.delivery.caller !== undefined) progress.caller = next.delivery.caller;
+    if (next.delivery.caller !== undefined) {
+      progress.caller = next.delivery.caller;
+      if (next.delivery.caller.replyTo.kind === "hook") {
+        progress.lastLocalCaller = next.delivery.caller;
+      }
+    }
     const payload = next.context === undefined ? {} : { context: next.context };
     return { action: await runTurn({ ...payload, delivery: next.delivery }), kind: "action" };
   };

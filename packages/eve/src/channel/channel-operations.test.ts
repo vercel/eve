@@ -201,4 +201,75 @@ describe("createChannelOperations", () => {
       sessionId: "sess_2",
     });
   });
+
+  it("delivers context-only input without message on ChannelSource and Session and rejects empty send(undefined)", async () => {
+    const runtime = createRuntime();
+    const { from } = createChannelOperations({
+      adapter: { kind: "linq" },
+      channelName: "linq",
+      runtime,
+    });
+
+    await from("chat:1").send(undefined, {
+      auth: null,
+      context: ["OAuth account connected in browser."],
+    });
+
+    expect(runtime.dispatchContinuation).toHaveBeenCalledWith({
+      command: {
+        auth: null,
+        delivery: {
+          channelKind: "channel:linq",
+          channelName: "linq",
+          deliveryId: expect.any(String),
+        },
+        kind: "send",
+        payload: {
+          context: ["OAuth account connected in browser."],
+          message: undefined,
+        },
+        requestId: undefined,
+        turnPolicy: undefined,
+      },
+      continuationToken: "linq:chat:1",
+      successor: expect.objectContaining({
+        input: expect.objectContaining({
+          context: ["OAuth account connected in browser."],
+        }),
+      }),
+    });
+    const successor = vi.mocked(runtime.dispatchContinuation).mock.calls[0]?.[0]?.successor;
+    expect(successor?.input.message).toBeUndefined();
+
+    const session = createSession("sess_ctx", runtime);
+    await session.send(undefined, {
+      auth: null,
+      context: ["Background sync completed."],
+    });
+    expect(runtime.dispatchSession).toHaveBeenCalledWith({
+      command: expect.objectContaining({
+        kind: "send",
+        payload: {
+          context: ["Background sync completed."],
+          message: undefined,
+        },
+        turnPolicy: undefined,
+      }),
+      inbox: undefined,
+      sessionId: "sess_ctx",
+    });
+
+    await expect(from("chat:1").send(undefined, { auth: null })).rejects.toThrow(
+      /non-empty `context` array/,
+    );
+    await expect(from("chat:1").send(undefined, { auth: null, context: [] })).rejects.toThrow(
+      /non-empty `context` array/,
+    );
+    await expect(session.send(undefined, { auth: null })).rejects.toThrow(
+      /non-empty `context` array/,
+    );
+    await expect(session.send(undefined, { auth: null, context: [] })).rejects.toThrow(
+      /non-empty `context` array/,
+    );
+  });
 });

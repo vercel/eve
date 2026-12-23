@@ -1,11 +1,16 @@
+import {
+  createChildSessionReader,
+  type ChildSessionReaderOptions,
+} from "#channel/child-session-reader.js";
 import { pickTurnDeliveryFields } from "#shared/delivery.js";
+export { createChildSessionReader, type ChildSessionReaderOptions };
 import { readHitlState } from "#harness/hitl/index.js";
 import type { AuthorizationCallbackInput } from "#harness/types.js";
 import type { FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { Delivery } from "#shared/delivery.js";
 import { attachInputText } from "#shared/input-text.js";
-import type { ChildSessionReader, SessionStreamOptions } from "#shared/session.js";
+import type { SessionStreamOptions } from "#shared/session.js";
 import { sha256HexAsync } from "#shared/sha256.js";
 import {
   buildSnapshot,
@@ -98,25 +103,6 @@ export function createAgentRuntimeCache<TRuntime>(
       return created;
     },
   };
-}
-
-export function createChildSessionReader(
-  openStream: (
-    sessionId: string,
-    options?: SessionStreamOptions,
-  ) => AsyncIterable<SessionStreamEvent>,
-): (target: { readonly data: { readonly sessionId: string } } | string) => ChildSessionReader {
-  const readerOf = (
-    target: { readonly data: { readonly sessionId: string } } | string,
-  ): ChildSessionReader => {
-    const childId = typeof target === "string" ? target : target.data.sessionId;
-    return {
-      agent: readerOf,
-      id: childId,
-      stream: (streamOptions) => openStream(childId, streamOptions),
-    };
-  };
-  return readerOf;
 }
 
 async function awaitAcceptance(
@@ -309,7 +295,7 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
 
   const getRuntime = () => runtimeFor(sessionId);
   const openStream = (opts?: SessionStreamOptions) => openStreamFor(sessionId, opts);
-  const readerOf = createChildSessionReader(openStreamFor);
+  const readerOf = createChildSessionReader(openStreamFor, { parentSessionId: sessionId });
 
   const assertNotAborted = (signal: AbortSignal | undefined) => {
     if (signal?.aborted === true) {

@@ -8,6 +8,7 @@ import {
   RemoteAgentSessionGoneError,
   cancelRemoteAgentTurn,
   continueRemoteAgentSession,
+  readRemoteAgentTurnState,
   resetRemoteAgentSession,
   resolveRemoteAgentStreamHeaders,
   respondToRemoteAgentSession,
@@ -1434,6 +1435,7 @@ describe("cancelRemoteAgentTurn", () => {
           "x-static": "yes",
         },
         method: "POST",
+        redirect: "error",
       },
     );
     expect(fetchMock.mock.calls[1]?.[1]?.headers).toEqual({
@@ -1558,6 +1560,71 @@ describe("resetRemoteAgentSession", () => {
         sessionId: "remote-session",
       }),
     ).rejects.toThrow("response was invalid");
+  });
+});
+
+describe("readRemoteAgentTurnState", () => {
+  it("folds bounded NDJSON tail into ActiveTurnSnapshot with redirect: error and returns idle on 404", async () => {
+    const line = JSON.stringify({
+      at: "2026-10-10T00:00:00.000Z",
+      facts: [
+        {
+          data: {
+            cause: { deliveryId: "del-1" },
+            sequence: 1,
+            turnId: "turn-remote-1",
+          },
+          type: "turn.started",
+        },
+        {
+          data: {
+            interactionId: "req-1",
+            request: { kind: "approval", prompt: "Approve?" },
+            subject: { turnId: "turn-remote-1" },
+          },
+          type: "interaction.opened",
+        },
+      ],
+      v: 27,
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(`${line}\n`, {
+          headers: { "content-type": "application/x-ndjson" },
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(new Response("not found", { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const paused = await readRemoteAgentTurnState({
+      remote: createRemoteAgent(),
+      sessionId: "remote-session",
+    });
+    expect(paused).toMatchObject({
+      status: "paused",
+      turnId: "turn-remote-1",
+      waitingOn: ["approval"],
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "https://remote.example.com/eve/v1/session/remote-session/stream?follow=false&startIndex=-64",
+      {
+        headers: {
+          authorization: "Bearer remote-token",
+          "x-static": "yes",
+        },
+        method: "GET",
+        redirect: "error",
+      },
+    );
+
+    const missing = await readRemoteAgentTurnState({
+      remote: createRemoteAgent(),
+      sessionId: "gone-session",
+    });
+    expect(missing).toEqual({ status: "idle" });
   });
 });
 

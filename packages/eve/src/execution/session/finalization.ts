@@ -28,6 +28,7 @@ import { storedProjection } from "#harness/session-machine/view.js";
 import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
 import {
   notifyCancelledTaskCallerStep,
+  notifySessionExpiredCallerStep,
   notifyTurnCallerStep,
 } from "#hosts/workflow/subagents/parent-notification.js";
 
@@ -53,6 +54,7 @@ interface SessionFinalizationContext {
     readonly serializedContext: Record<string, unknown>;
     readonly sessionState: DurableSessionState | undefined;
   };
+  readonly idleCaller?: TurnCaller;
   readonly sessionWritable: WritableStream<Uint8Array>;
 }
 
@@ -180,6 +182,11 @@ export async function finalizeSession(
         settled: notification,
       });
     }
+  } else if (outcome.kind === "expired" && context.idleCaller !== undefined) {
+    await notifySessionExpiredCallerStep({
+      caller: context.idleCaller,
+      sessionId,
+    });
   }
   return entryResult(outcome, settled);
 }

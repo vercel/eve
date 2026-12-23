@@ -191,4 +191,75 @@ describe("telegramChannel press no session takes", () => {
     });
     expect(methods).toEqual(["editMessageText", "answerCallbackQuery"]);
   });
+
+  it("exposes ctx.activeTurn(), ctx.resolveSession(), and ctx.isSubscribed() in onMessage without waking parked sessions", async () => {
+    const getTurnState = vi.fn().mockResolvedValue({
+      status: "running",
+      turnId: "turn_tg",
+      waitingOn: ["approval"],
+      workingTasks: [],
+    });
+    const fakeSession = { getTurnState, id: "sess_tg" };
+    const resolveSession = vi.fn().mockResolvedValue(fakeSession);
+    const send = vi.fn().mockResolvedValue(undefined);
+    let observedTurn: unknown;
+    let observedSubscribed: boolean | undefined;
+    let observedSessionId: string | undefined;
+
+    const channel = telegramChannel({
+      api: { fetch: async () => Response.json({ ok: true, result: true }) },
+      botUsername: BOT.username,
+      credentials: { botToken: "bot-token", webhookSecretToken: SECRET },
+      async onMessage(ctx) {
+        observedTurn = await ctx.activeTurn();
+        observedSubscribed = await ctx.isSubscribed();
+        observedSessionId = (await ctx.resolveSession())?.id;
+        return null;
+      },
+    });
+
+    if (!isCompiledChannel(channel)) throw new Error("Expected a compiled channel.");
+    const post = channel.routes.find((route) => route.method === "POST");
+    if (!post || !isHttpRouteDefinition(post)) throw new Error("Expected a POST route.");
+    const waitUntil = vi.fn();
+    await post.handler(
+      new Request("https://example.com/eve/v1/telegram", {
+        body: JSON.stringify({
+          message: {
+            chat: { id: 42, type: "supergroup" },
+            from: ALICE,
+            message_id: 77,
+            text: "status?",
+          },
+        }),
+        headers: {
+          "content-type": "application/json",
+          "x-telegram-bot-api-secret-token": SECRET,
+        },
+        method: "POST",
+      }),
+      {
+        ...mockAgentRouteArgs(),
+        attachSession: vi.fn() as never,
+        ...mockChannelContext(send),
+        resolveSession,
+        to: vi.fn() as never,
+        params: {},
+        requestIp: null,
+        waitUntil,
+      },
+    );
+    await Promise.allSettled(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
+
+    expect(observedTurn).toEqual({
+      status: "running",
+      turnId: "turn_tg",
+      waitingOn: ["approval"],
+      workingTasks: [],
+    });
+    expect(observedSubscribed).toBe(true);
+    expect(observedSessionId).toBe("sess_tg");
+    expect(getTurnState).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
 });

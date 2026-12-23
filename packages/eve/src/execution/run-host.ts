@@ -5,7 +5,9 @@ import type {
   OpenedAgentSession,
   StartedAgentSession,
 } from "#execution/agent-sessions/start.js";
+import type { SessionAuth } from "#context/keys.js";
 import type { ToolStubHost } from "#execution/tool-stub-host.js";
+import type { ActiveTurnSnapshot } from "#shared/active-turn.js";
 
 export interface RunHook<T> extends AsyncIterable<T> {
   readonly token: string;
@@ -13,10 +15,20 @@ export interface RunHook<T> extends AsyncIterable<T> {
   dispose(): Promise<void>;
 }
 
+export interface AgentSessionStatusInput extends OpenedAgentSession {
+  readonly steeredBy?: SessionAuth["steeredBy"];
+}
+
+export interface AgentSessionCancelInput extends OpenedAgentSession {
+  readonly steeredBy?: SessionAuth["steeredBy"];
+  readonly turnId?: string | null;
+}
+
 export interface RunAgentSessions {
   open(input: AgentSessionOpenInput): Promise<StartedAgentSession>;
   send(input: AgentSessionSendInput): Promise<AgentSessionReceipt>;
-  cancelTurn(opened: OpenedAgentSession): Promise<void>;
+  status?(input: AgentSessionStatusInput): Promise<ActiveTurnSnapshot>;
+  cancelTurn(opened: AgentSessionCancelInput): Promise<void>;
   end(input: { readonly sessions: readonly OpenedAgentSession[] }): Promise<void>;
   stopLate(opened: OpenedAgentSession): Promise<void>;
 }

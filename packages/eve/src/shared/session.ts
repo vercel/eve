@@ -86,10 +86,17 @@ export interface SessionCancelOptions {
   readonly turnId?: string | null;
 }
 
+/** Capability to open a read-only stream handle for a descendant subagent session. */
 export interface SubagentReadable {
+  /**
+   * Returns a read-only reader for a descendant child session identified by a `child.opened` event
+   * or its session ID. Opening the stream verifies that the target belongs to this session's
+   * descendant lineage.
+   */
   agent(target: { readonly data: { readonly sessionId: string } } | string): ChildSessionReader;
 }
 
+/** Read-only handle for a descendant child session, supporting nested subagent traversal. */
 export interface ChildSessionReader extends SessionReader, SubagentReadable {}
 
 export interface SessionHandle extends SessionReader {
@@ -114,8 +121,13 @@ export interface SessionRespondOptions {
 export type SessionReplyOptions = Pick<SessionSendOptions, "auth" | "idempotencyKey">;
 
 /** Immutable-ID handle for one exact durable session. */
-export interface Session extends SessionReader {
-  send(message: MessageContent, options: SessionSendOptions): Promise<Delivery>;
+export interface Session extends SessionReader, SubagentReadable {
+  /**
+   * Sends a user message, or passes `undefined` with a non-empty `options.context` array for a
+   * context-only delivery that queues behind open approvals without steering them and opens a turn
+   * when idle.
+   */
+  send(message: MessageContent | undefined, options: SessionSendOptions): Promise<Delivery>;
   /**
    * Posts `text` as the agent's reply without calling the model. It runs as its own turn once the
    * session is idle: the session's channel delivers it like a model reply, and later turns see it

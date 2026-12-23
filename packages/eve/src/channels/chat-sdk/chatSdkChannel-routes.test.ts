@@ -883,4 +883,70 @@ describe("chatSdkChannel uploadPolicy and fetchFile", () => {
     await expect(compiled.adapter.fetchFile!(ref.toString())).rejects.toThrow("upload limit");
     expect(customFetchFile).toHaveBeenCalledTimes(1);
   });
+
+  it("exposes sessionOperations().activeTurn() and resolveSession() inside webhooks without waking parked sessions", async () => {
+    const adapter = testAdapter();
+    const bridge = chatSdkChannel({
+      adapters: { test: adapter },
+      concurrency: "concurrent",
+      logger: "warn",
+      state: memoryState(),
+      userName: "bot",
+    });
+
+    const getTurnState = vi.fn().mockResolvedValue({
+      status: "running",
+      turnId: "turn_sdk",
+      waitingOn: [],
+      workingTasks: [],
+    });
+    const fakeSession = { getTurnState, id: "sess_sdk" };
+    const resolveSession = vi.fn().mockResolvedValue(fakeSession);
+    const send = vi.fn();
+    let observedTurn: unknown;
+    let observedSessionId: string | undefined;
+
+    bridge.bot.onAction(async (event) => {
+      if (!event.thread) return;
+      const ops = bridge.sessionOperations({ defaultAuth: null, thread: event.thread });
+      observedTurn = await ops.activeTurn();
+      observedSessionId = (await ops.resolveSession())?.id;
+    });
+
+    const compiled = compiledChannel(bridge.channel);
+    const post = compiled.routes.find(
+      (route) => route.method === "POST" && route.path === "/eve/v1/test",
+    );
+    if (!post || !isHttpRouteDefinition(post)) throw new Error("Expected POST /eve/v1/test.");
+    const waitUntil = vi.fn();
+    await post.handler(
+      new Request("https://example.com/eve/v1/test", {
+        body: JSON.stringify({ actionId: "custom_probe", kind: "action", value: "ok" }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+      {
+        ...mockAgentRouteArgs(),
+        attachSession: vi.fn() as never,
+        ...mockChannelContext(send),
+        params: {},
+        requestIp: null,
+        resolveSession,
+        to: vi.fn() as never,
+        waitUntil,
+      },
+    );
+    await Promise.allSettled(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
+
+    expect(resolveSession).toHaveBeenCalledWith(THREAD_ID);
+    expect(getTurnState).toHaveBeenCalledTimes(1);
+    expect(observedTurn).toEqual({
+      status: "running",
+      turnId: "turn_sdk",
+      waitingOn: [],
+      workingTasks: [],
+    });
+    expect(observedSessionId).toBe("sess_sdk");
+    expect(send).not.toHaveBeenCalled();
+  });
 });

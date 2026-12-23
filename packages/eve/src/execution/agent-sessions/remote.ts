@@ -19,7 +19,11 @@ import {
   createEveSessionCancelRoutePath,
   createEveSessionResetRoutePath,
   createEveSessionRoutePath,
+  createEveSessionStreamRoutePath,
 } from "#protocol/routes.js";
+import { isStoredLine, type StoredLine } from "#protocol/session-events/envelope.js";
+import { ACTIVE_TURN_INITIAL_TAIL_LINES, foldActiveTurnTail } from "#execution/active-turn-tail.js";
+import { IDLE_ACTIVE_TURN, type ActiveTurnSnapshot } from "#shared/active-turn.js";
 import type {
   CancelTurnResult,
   SessionAuthContext,
@@ -443,12 +447,19 @@ export async function cancelRemoteAgentTurn(input: {
     "auth" | "headers" | "name" | "resolveUrl" | "url"
   >;
   readonly sessionId: string;
+  readonly turnId?: string | null;
 }): Promise<CancelTurnResult> {
+  const headers = await resolveRemoteAgentRequestHeaders(input.remote);
   const response = await fetch(
     await createRemoteAgentCancelTurnUrl(input.remote, input.sessionId),
     {
-      headers: await resolveRemoteAgentRequestHeaders(input.remote),
+      ...(input.turnId !== undefined && {
+        body: JSON.stringify({ turnId: input.turnId }),
+        headers: { "content-type": "application/json", ...headers },
+      }),
+      ...(input.turnId === undefined && { headers }),
       method: "POST",
+      redirect: "error",
     },
   );
 
@@ -476,6 +487,73 @@ export async function cancelRemoteAgentTurn(input: {
   return result.data.status === "accepted"
     ? { sessionId: result.data.sessionId, status: "accepted" }
     : { status: "no_active_turn" };
+}
+
+const MAX_REMOTE_STATUS_BYTES = 1_048_576;
+
+export async function readRemoteAgentTurnState(input: {
+  readonly remote: Pick<
+    ResolvedRuntimeRemoteAgentNode,
+    "auth" | "headers" | "name" | "resolveUrl" | "url"
+  >;
+  readonly sessionId: string;
+}): Promise<ActiveTurnSnapshot> {
+  const base = createRemoteAgentRouteUrl(
+    await resolveRemoteNodeUrl(input.remote),
+    createEveSessionStreamRoutePath(input.sessionId),
+  );
+  const url = new URL(base);
+  url.searchParams.set("follow", "false");
+  url.searchParams.set("startIndex", String(-ACTIVE_TURN_INITIAL_TAIL_LINES));
+  const response = await fetch(url.toString(), {
+    headers: await resolveRemoteAgentRequestHeaders(input.remote),
+    method: "GET",
+    redirect: "error",
+  });
+  if (response.status === 404 || response.status === 410) {
+    return IDLE_ACTIVE_TURN;
+  }
+  if (!response.ok) {
+    throw new Error(
+      `Remote agent "${input.remote.name}" status request failed with HTTP ${response.status}.`,
+    );
+  }
+  const text = await readBoundedText(response, MAX_REMOTE_STATUS_BYTES);
+  const lines: StoredLine[] = [];
+  for (const raw of text.split("\n")) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) continue;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (isStoredLine(parsed)) lines.push(parsed);
+    } catch {}
+  }
+  return foldActiveTurnTail(lines, { startIndex: 0 }).snapshot;
+}
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+  if (response.body === null) return "";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        const overflow = bytes - maxBytes;
+        text += decoder.decode(value.subarray(0, value.byteLength - overflow), { stream: false });
+        break;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return text;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
 }
 
 function readHeader(headers: Record<string, string>, name: string): string | undefined {

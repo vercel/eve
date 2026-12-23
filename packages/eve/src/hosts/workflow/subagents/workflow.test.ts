@@ -30,6 +30,7 @@ vi.mock("#hosts/workflow/runtime/workflow-registry.js", async () => {
 vi.mock("#hosts/workflow/agent-sessions/steps.js", () => ({
   cancelAgentSessionTurnStep: async () => {},
   endAgentSessionsStep: async () => {},
+  getAgentSessionStatusStep: async () => ({ status: "idle" }),
   stopLateAgentSessionStep: async () => {},
   openAgentSessionStep: async ({
     message,
@@ -510,4 +511,36 @@ it("sends no usage once the session ended, since no one would count it", async (
   await started.outcome;
 
   expect(usageMessages()).toEqual([]);
+});
+
+it("ends the serve workflow cleanly when the idle child session expires on sessionTimeoutMs", async () => {
+  const { SESSION_EXPIRED_REPLY_ID } = await import("#execution/agent-sessions/start.js");
+  const started = await startReview();
+  agent.turns[0]?.(turnEnded({ kind: "succeeded", output: "Turn 1 done." }));
+  await settle();
+  expect(replies()).toEqual([{ callId: "call-1", output: "Turn 1 done." }]);
+
+  agent.turns[1]?.({
+    kind: "runtime-action-result",
+    results: [
+      {
+        callId: "child-call",
+        kind: "subagent-result",
+        origin: "child",
+        outcome: {
+          kind: "terminal",
+          result: { kind: "succeeded", output: "" },
+          usageDelta: usage(0, 0),
+        },
+        output: "",
+        replyId: SESSION_EXPIRED_REPLY_ID,
+        subagentName: "reviewer",
+      },
+    ],
+  });
+
+  await expect(started.outcome).resolves.toMatchObject({
+    output: "",
+    status: "completed",
+  });
 });

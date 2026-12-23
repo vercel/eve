@@ -780,4 +780,114 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
       expect.stringContaining('Child session "guarded" is already open for target'),
     ]);
   });
+
+  it("retires the parent task and rejects sends with UNKNOWN_TASK after child expires on sessionTimeoutMs", async () => {
+    let clock = 1_000;
+    const workerAgent = {
+      defaultTools: false as const,
+      description: "Short-lived worker.",
+      limits: { sessionTimeoutMs: 50 },
+      model: createScriptedModel(["worker-turn-1", "worker-reopened"]).model,
+      modelContextWindowTokens: 128_000,
+    };
+
+    const observations: {
+      sendError?: string;
+      statusAfterExpiry?: string;
+      reopenedId?: string;
+      firstId?: string;
+    } = {};
+
+    const harness = defineHarness({
+      tools: {
+        start_worker: defineTool({
+          description: "Open worker in background and start turn 1.",
+          execute: async (_input, ctx) => {
+            const opened = await ctx.sessions!.open("echo", {
+              agent: workerAgent,
+              onSettle: "deliver",
+            });
+            observations.firstId = opened.childSessionId;
+            await ctx.sessions!.send("echo", "turn 1");
+            return "started";
+          },
+          inputSchema: z.object({}),
+        }),
+        probe_worker: defineTool({
+          description: "Inspect and try sending to echo after expiry.",
+          execute: async (_input, ctx) => {
+            const [st] = await ctx.sessions!.status("echo");
+            observations.statusAfterExpiry = st?.state;
+            try {
+              await ctx.sessions!.send("echo", "turn 2");
+            } catch (error) {
+              observations.sendError = error instanceof Error ? error.message : String(error);
+            }
+            return "probed";
+          },
+          inputSchema: z.object({}),
+        }),
+        reopen_worker: defineTool({
+          description: "Reopen echo after expiry.",
+          execute: async (_input, ctx) => {
+            const reopened = await ctx.sessions!.open("echo", {
+              agent: workerAgent,
+              onSettle: "deliver",
+            });
+            observations.reopenedId = reopened.childSessionId;
+            return "reopened";
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness,
+        model: createScriptedModel([
+          { toolCall: { id: "c1", input: {}, name: "start_worker" } },
+          "started",
+          { toolCall: { id: "c2", input: {}, name: "probe_worker" } },
+          "probed",
+          { toolCall: { id: "c3", input: {}, name: "reopen_worker" } },
+          "reopened",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      now: () => clock,
+      sessionId: "timeout-parent",
+      storage: memory(),
+    });
+
+    const turn1 = await session.send("Run echo.");
+    expect(turn1.status).toBe("idle");
+    expect(observations.firstId).toBeDefined();
+    const recAfterTurn1 = await session.runtime.getRecord("timeout-parent");
+    expect(storedProjection(recAfterTurn1?.state).view.tasks.echo?.status).toBe("running");
+
+    clock += 100;
+    const childRuntime = session.runtime.subagent?.("echo");
+    expect(childRuntime).toBeDefined();
+    await childRuntime!.end(observations.firstId!, "session-timeout");
+
+    const turn2 = await session.send("Check echo.");
+    expect(turn2.status).toBe("idle");
+    expect(observations.statusAfterExpiry).toBe("closed");
+    expect(observations.sendError).toContain("UNKNOWN_TASK");
+
+    const recAfterTurn2 = await session.runtime.getRecord("timeout-parent");
+    expect(storedProjection(recAfterTurn2?.state).view.tasks.echo).toBeUndefined();
+    const endedEvents: string[] = [];
+    for await (const ev of session.stream({ follow: false })) {
+      if (ev.type === "task.ended") endedEvents.push(ev.data.taskId);
+    }
+    expect(endedEvents).toContain("echo");
+
+    const turn3 = await session.send("Reopen echo.");
+    expect(turn3.status).toBe("idle");
+    expect(observations.reopenedId).toBeDefined();
+    expect(observations.reopenedId).not.toBe(observations.firstId);
+  });
 });

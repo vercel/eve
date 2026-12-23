@@ -78,6 +78,12 @@ vi.mock("#hosts/workflow/agent-sessions/steps.js", () => ({
   createRemoteReplyTokenStep: mocks.createRemoteReplyToken,
   cancelAgentSessionTurnStep: vi.fn(async () => {}),
   endAgentSessionsStep: vi.fn(async () => {}),
+  getAgentSessionStatusStep: vi.fn(async () => ({
+    status: "running" as const,
+    turnId: "turn-child-1",
+    waitingOn: [],
+    workingTasks: [],
+  })),
   stopLateAgentSessionStep: vi.fn(async () => {}),
   openAgentSessionStep: vi.fn(
     async (input: { readonly replyId?: string; readonly replyTo: string }) => {
@@ -543,4 +549,45 @@ it("scopes each opened handle key to the agent name so speculative branches open
     .mock.calls.map(([input]) => input.key);
   expect(reviewerOpen).toBe("run:0:reviewer");
   expect(auditorOpen).toBe("run:0:auditor");
+});
+
+it("exposes sessionId, status(), and cancel() on AgentSession before and after opening", async () => {
+  const { cancelAgentSessionTurnStep, getAgentSessionStatusStep } =
+    await import("#hosts/workflow/agent-sessions/steps.js");
+  vi.mocked(cancelAgentSessionTurnStep).mockClear();
+  vi.mocked(getAgentSessionStatusStep).mockClear();
+
+  const { sessions } = serveRun();
+  const reviewer = sessions.open("reviewer");
+
+  expect(reviewer.sessionId).toBeUndefined();
+  await expect(reviewer.status()).resolves.toEqual({ status: "idle" });
+  await reviewer.cancel();
+  expect(getAgentSessionStatusStep).not.toHaveBeenCalled();
+  expect(cancelAgentSessionTurnStep).not.toHaveBeenCalled();
+
+  await reviewer.send("Start remote work");
+  expect(reviewer.sessionId).toBe("child");
+
+  const status = await reviewer.status();
+  expect(status).toEqual({
+    status: "running",
+    turnId: "turn-child-1",
+    waitingOn: [],
+    workingTasks: [],
+  });
+  expect(getAgentSessionStatusStep).toHaveBeenCalledWith(
+    expect.objectContaining({
+      address: expect.objectContaining({ sessionId: "child" }),
+    }),
+  );
+
+  await reviewer.cancel({ turnId: "turn-child-1" });
+  expect(cancelAgentSessionTurnStep).toHaveBeenCalledWith(
+    expect.objectContaining({
+      address: expect.objectContaining({ sessionId: "child" }),
+      turnId: "turn-child-1",
+    }),
+  );
+  await sessions.close();
 });

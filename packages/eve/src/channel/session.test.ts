@@ -414,4 +414,145 @@ describe("createSession stream cursor advancement", () => {
       signal: undefined,
     });
   });
+
+  it("reads a relayed subagent's call.settled events via session.agent() and blocks unrelated sessions (IDOR)", async () => {
+    const streams = new Map<string, readonly Record<string, unknown>[]>([
+      [
+        "sess_parent",
+        [
+          {
+            data: { sessionId: "sess_parent" },
+            meta: {
+              at: "2026-01-01T00:00:00.000Z",
+              endOfLine: true,
+              position: { index: 0, line: 0 },
+            },
+            type: "session.started",
+          },
+        ],
+      ],
+      [
+        "sess_child_uuid",
+        [
+          {
+            data: {
+              parent: { callId: "call_delegate", sessionId: "sess_parent" },
+              sessionId: "sess_child_uuid",
+            },
+            meta: {
+              at: "2026-01-01T00:00:01.000Z",
+              endOfLine: true,
+              position: { index: 0, line: 0 },
+            },
+            type: "session.started",
+          },
+          {
+            data: { callId: "call_approved_send", outcome: "completed", output: "sent" },
+            meta: {
+              at: "2026-01-01T00:00:02.000Z",
+              endOfLine: true,
+              position: { index: 0, line: 1 },
+            },
+            type: "call.settled",
+          },
+        ],
+      ],
+      [
+        "sess_parent::sub::worker",
+        [
+          {
+            data: { callId: "call_fenced", outcome: "completed", output: "ok" },
+            meta: {
+              at: "2026-01-01T00:00:02.000Z",
+              endOfLine: true,
+              position: { index: 0, line: 0 },
+            },
+            type: "call.settled",
+          },
+        ],
+      ],
+      [
+        "sess_unrelated",
+        [
+          {
+            data: { sessionId: "sess_unrelated" },
+            meta: {
+              at: "2026-01-01T00:00:00.000Z",
+              endOfLine: true,
+              position: { index: 0, line: 0 },
+            },
+            type: "session.started",
+          },
+          {
+            data: { callId: "secret_call", outcome: "completed", output: "secret" },
+            meta: {
+              at: "2026-01-01T00:00:01.000Z",
+              endOfLine: true,
+              position: { index: 0, line: 1 },
+            },
+            type: "call.settled",
+          },
+        ],
+      ],
+      [
+        "sess_unrelated::sub::worker",
+        [
+          {
+            data: { callId: "secret_nested", outcome: "completed", output: "secret-nested" },
+            meta: {
+              at: "2026-01-01T00:00:02.000Z",
+              endOfLine: true,
+              position: { index: 0, line: 0 },
+            },
+            type: "call.settled",
+          },
+        ],
+      ],
+    ]);
+
+    const runtime = createRuntime();
+    runtime.getEventStream = vi.fn(async (sessionId: string) => {
+      const events = streams.get(sessionId) ?? [];
+      return ReadableStream.from(events) as ReadableStream<never>;
+    });
+
+    const session = createSession("sess_parent", runtime);
+
+    const relayedEvents: unknown[] = [];
+    for await (const ev of session
+      .agent({ data: { sessionId: "sess_child_uuid" } })
+      .stream({ follow: false })) {
+      relayedEvents.push(ev);
+    }
+    expect(relayedEvents).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({ callId: "call_approved_send", outcome: "completed" }),
+        type: "call.settled",
+      }),
+    );
+
+    const fencedEvents: unknown[] = [];
+    for await (const ev of session.agent("sess_parent::sub::worker").stream({ follow: false })) {
+      fencedEvents.push(ev);
+    }
+    expect(fencedEvents).toHaveLength(1);
+
+    await expect(async () => {
+      for await (const _ of session.agent("sess_unrelated").stream({ follow: false })) {
+      }
+    }).rejects.toThrow(/Unauthorized child session access/);
+
+    await expect(async () => {
+      for await (const _ of session
+        .agent("sess_unrelated")
+        .agent("sess_unrelated::sub::worker")
+        .stream({ follow: false })) {
+      }
+    }).rejects.toThrow(/Unauthorized child session access/);
+
+    await expect(async () => {
+      for await (const _ of session.agent("sess_parent").stream({ follow: false })) {
+      }
+    }).rejects.toThrow(/Unauthorized child session access/);
+  });
 });

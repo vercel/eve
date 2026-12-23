@@ -325,6 +325,7 @@ async function driveKernel(
   const snapshot = (
     hasQueued = false,
     steerActions?: Readonly<Record<string, ContinuationSteerPolicy>>,
+    hasSteering = hasQueued,
   ): KernelSnapshot => {
     const view = store.view();
     const session = store.session();
@@ -334,6 +335,7 @@ async function driveKernel(
       awaitsProviderToolResult: awaitsProviderToolResult(session.history),
       blocked:
         waitOf(runtime, store, {
+          hasQueuedSteeringInput: hasSteering,
           hasQueuedTurnInput: hasQueued,
           ...(steerActions && { steerActions }),
         }).kind === "waiting",
@@ -412,8 +414,9 @@ async function driveKernel(
     message = undefined;
   }
   const hasWaking = hasWakingTurnInput(received) || hasQueuedTurnInput(store.view());
-  const preSteerActions = await resolveSteerActions(hasWaking, received);
-  const beforeTurn = snapshot(hasWaking, preSteerActions);
+  const hasSteering = intake.steer || store.view().turn.queued?.message !== undefined;
+  const preSteerActions = await resolveSteerActions(hasSteering, received);
+  const beforeTurn = snapshot(hasWaking, preSteerActions, hasSteering);
   if (!decided.settledApprovals && parksBeforeTurn(beforeTurn, decided.approved.length)) {
     await store.apply(queueInput(store.view(), compactInput(received)));
     return parkSession(runtime, store, earliestWakeAt(beforeTurn.continuations), preSteerActions);

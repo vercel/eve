@@ -1,5 +1,6 @@
 import type { WorkflowRunAddress, WorkflowRunsPort } from "#context/core-host.js";
 import { createLogger, logError } from "#context/logging.js";
+import { isSessionEndedError } from "#execution/agent-sessions/sessions-over.js";
 import {
   programAgentCallWorkflowReference,
   type ProgramAgentCallInput,
@@ -21,6 +22,7 @@ import {
   captureCallAgentContext,
   detachedContinuationEntry,
   projectExecuteOutput,
+  runRequestIds,
 } from "#execution/tools/workflow/continuation-output.js";
 import {
   executeRunHookToken,
@@ -47,7 +49,11 @@ import {
   startTask,
   type TaskCallOutcome,
 } from "#harness/session-machine/host-transitions.js";
-import { saveContinuations } from "#harness/session-machine/transitions.js";
+import {
+  endContinuation,
+  finishRun,
+  saveContinuations,
+} from "#harness/session-machine/transitions.js";
 import {
   holdingDetachedTaskIds,
   type DetachedTaskAuthSnapshot,
@@ -93,9 +99,10 @@ export async function sendHeldCommands(
   port: WorkflowRunsPort | undefined,
   address: WorkflowRunAddress,
   commands: readonly WorkflowToolHeldCommand[] | undefined,
-): Promise<readonly string[]> {
-  if (!commands?.length) return [];
+): Promise<{ readonly failedCallIds: readonly string[]; readonly runDead: boolean }> {
+  if (!commands?.length) return { failedCallIds: [], runDead: false };
   const failedCallIds: string[] = [];
+  let runDead = false;
   for (const command of commands) {
     if (command.kind === "call" && (!port || !isValidAuthSnapshot(command.auth))) {
       failedCallIds.push(command.callId);
@@ -105,14 +112,16 @@ export async function sendHeldCommands(
     let sent = false;
     try {
       sent = await port.send(address, packJsonRecord(command));
-    } catch {
+      if (!sent) runDead = true;
+    } catch (error) {
       sent = false;
+      if (isSessionEndedError(error)) runDead = true;
     }
     if (!sent && command.kind === "call") {
       failedCallIds.push(command.callId);
     }
   }
-  return failedCallIds;
+  return { failedCallIds, runDead };
 }
 
 export async function settleRefusal(
@@ -404,6 +413,7 @@ export async function launchStartingBatch(
             const sent = await port.send(op.address, packJsonRecord(op.command));
             if (!sent) {
               return {
+                dead: true as const,
                 error: new Error(
                   `Task "${op.taskId}" is no longer running and could not receive the message.`,
                 ),
@@ -412,7 +422,12 @@ export async function launchStartingBatch(
               };
             }
           } catch (error) {
-            return { error, kind: "failed" as const, op };
+            return {
+              dead: isSessionEndedError(error),
+              error,
+              kind: "failed" as const,
+              op,
+            };
           }
         }
         return { kind: "ok" as const, op };
@@ -544,12 +559,43 @@ export async function launchStartingBatch(
           taskId: op.taskId,
           toolName: op.entry.toolName,
         });
+        const target = readWorkflowToolContinuations(store.session().state).detached.find(
+          ({ state }) => state.taskId === op.taskId,
+        );
+        if ("dead" in outcome && outcome.dead) {
+          await settleRefusal(runtime, store, op.entry, "task-unavailable", {
+            code: UNKNOWN_TASK_CODE,
+            message: renderUnknownTaskError(op.taskId, op.entry.toolName),
+          });
+          if (target !== undefined) {
+            const otherCalls = target.state.activeCalls.filter(
+              (call) => call.callId !== op.entry.callId,
+            );
+            if (otherCalls.length > 0) {
+              await store.apply(
+                settleTask(store.view(), {
+                  calls: otherCalls,
+                  outcome: { error: err.message, status: "failed" },
+                }),
+              );
+            }
+            const requestIds = runRequestIds(store.session(), target.state.runId);
+            await store.apply(finishRun(store.view(), { requestIds, taskId: op.taskId }));
+            await store.apply(
+              endTask(store.view(), {
+                outcome: { output: "", status: "completed" },
+                taskId: op.taskId,
+              }),
+            );
+            await store.apply(
+              endContinuation(store.view(), target.continuation.callId, "completed"),
+            );
+          }
+          continue;
+        }
         const failOutcome: TaskCallOutcome = { error: err.message, status: "failed" };
         await store.apply(
           settleTask(store.view(), { calls: [{ callId: op.entry.callId }], outcome: failOutcome }),
-        );
-        const target = readWorkflowToolContinuations(store.session().state).detached.find(
-          ({ state }) => state.taskId === op.taskId,
         );
         if (target !== undefined) {
           const remainingCalls = target.state.activeCalls.filter(

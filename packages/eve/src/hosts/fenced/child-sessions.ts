@@ -50,6 +50,7 @@ import {
   openInteractions,
 } from "#protocol/session-projection/selectors.js";
 import type { CallRow, InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
+import { UNKNOWN_TASK_CODE } from "#protocol/task-tools.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -650,6 +651,7 @@ export function createChildSessionsHost<
   const dynamicDefs = new Map<string, TDef>();
   const running = new Map<string, Promise<unknown>>();
   const liveErrors = new Map<string, string>();
+  const endedChildren = new Set<string>();
   const claimedWaits = new Set<string>();
   const baseRoute = adapter.baseRoute ?? [];
   const now = adapter.now ?? (() => Date.now());
@@ -771,9 +773,48 @@ export function createChildSessionsHost<
       ),
     );
   };
+  const retireExpiredChild = async (
+    pid: string,
+    name: string,
+    rec: ChildSessionRecord,
+    cr: SessionRecord | undefined,
+    store: SessionStore | undefined,
+    chargeCallId?: string,
+  ): Promise<boolean> => {
+    if (rec.closed || running.has(rec.childSessionId) || !isEnded(cr)) return false;
+    endedChildren.add(rec.childSessionId);
+    const total = positiveUsageOf(cr);
+    const delta = subtractUsage(total, rec.chargedUsage);
+    const canBill = store !== undefined || hasActiveUsageSink();
+    await writeEntry(
+      pid,
+      name,
+      {
+        ...rec,
+        ...(total && canBill && { chargedUsage: total }),
+        closed: true,
+        collected: true,
+      },
+      store,
+    );
+    if (delta && canBill) {
+      const owner = store?.view().projection.view.children[rec.childSessionId]?.owner;
+      const callId =
+        chargeCallId ?? (owner && "callId" in owner ? owner.callId : taskIdOf(name, rec));
+      await chargeChildUsage(pid, callId, rec.childSessionId, delta, store);
+    }
+    await emitEnded(store, taskIdOf(name, rec), "completed", undefined, "session-ended");
+    return true;
+  };
   const statusOf = async (
     name: string,
     rec: ChildSessionRecord,
+    retireContext?: {
+      readonly callId?: string;
+      readonly harvestUncollected?: boolean;
+      readonly pid: string;
+      readonly store?: SessionStore;
+    },
   ): Promise<SP.ChildSessionStatus> => {
     const base = { childSessionId: rec.childSessionId, name, target: rec.target };
     const err = liveErrors.get(rec.childSessionId) ?? rec.error;
@@ -798,6 +839,24 @@ export function createChildSessionsHost<
           .sort((a, b) => a.introducedAt - b.introducedAt)
           .at(-1)
       : undefined;
+    const preserveUncollected =
+      retireContext?.harvestUncollected === true &&
+      rec.collected !== true &&
+      lastTurn !== undefined;
+    if (isEnded(cr) && !preserveUncollected) {
+      endedChildren.add(rec.childSessionId);
+      if (retireContext !== undefined) {
+        await retireExpiredChild(
+          retireContext.pid,
+          name,
+          rec,
+          cr,
+          retireContext.store,
+          retireContext.callId,
+        );
+      }
+      return { ...base, state: "closed" };
+    }
     if (!lastTurn) return { ...base, state: "idle" };
     if (lastTurn.status !== "settled") return { ...base, state: "working" };
     const out = await childOutputOf(
@@ -856,7 +915,7 @@ export function createChildSessionsHost<
           deliveries: [{ deliveryId, parts: [] }],
         }),
       );
-      return await statusOf(name, rec);
+      return await statusOf(name, rec, { callId: env.callId, pid: pid(), store: env.store });
     };
 
     return {
@@ -935,7 +994,7 @@ export function createChildSessionsHost<
       deny: (n, id, reason) => answerChild(n, id, "deny", reason),
       async open(name, options) {
         const p = pid();
-        const existing = (await readMap(p, env.store))[name];
+        let existing = (await readMap(p, env.store))[name];
         const target =
           typeof options.agent === "string"
             ? options.agent
@@ -945,6 +1004,15 @@ export function createChildSessionsHost<
           typeof options.agent === "string" ? undefined : (options.agent as TDef),
         );
         if (!child) throw new Error(`Unknown subagent "${target}".`);
+        if (existing && !existing.closed && !running.has(existing.childSessionId)) {
+          const existingChild = runtimeFor(existing.target);
+          const existingRecord = existingChild
+            ? await existingChild.getRecord(existing.childSessionId)
+            : undefined;
+          if (await retireExpiredChild(p, name, existing, existingRecord, env.store, env.callId)) {
+            existing = { ...existing, closed: true, collected: true };
+          }
+        }
         const turnTag =
           env.store?.position().turnId ?? `seq_${env.store?.position().sequence ?? 0}`;
         const relayApprovals = options.relayApprovals ?? existing?.relayApprovals ?? "human";
@@ -962,7 +1030,7 @@ export function createChildSessionsHost<
             );
           }
         }
-        const epoch = reopening ? (existing.epoch ?? 0) + 1 : existing?.epoch;
+        const epoch = reopening && existing ? (existing.epoch ?? 0) + 1 : existing?.epoch;
         let cid = reopening
           ? SP.childIdOf(p, `${turnTag}:${name}:r${epoch}`)
           : (existing?.childSessionId ?? SP.childIdOf(p, name));
@@ -1022,17 +1090,23 @@ export function createChildSessionsHost<
           }
         }
         await writeEntry(p, name, rec, env.store);
-        return await statusOf(name, rec);
+        return await statusOf(name, rec, { callId: env.callId, pid: p, store: env.store });
       },
       async ready(names) {
-        const map = await readMap(pid(), env.store);
+        const p = pid();
+        const map = await readMap(p, env.store);
         const entries = names
           ? names.flatMap((n) => (map[n] ? [[n, map[n]!] as const] : []))
           : Object.entries(map);
         const events: SP.ChildSessionEvent[] = [];
         for (const [name, rec] of entries) {
           if (rec.closed || rec.collected) continue;
-          const st = await statusOf(name, rec);
+          const st = await statusOf(name, rec, {
+            callId: env.callId,
+            harvestUncollected: true,
+            pid: p,
+            store: env.store,
+          });
           const base = { childSessionId: rec.childSessionId, name, target: rec.target };
           if (st.state === "waiting_approval" && st.pendingApprovals?.length)
             events.push({ ...base, approval: st.pendingApprovals[0], kind: "approval_needed" });
@@ -1056,9 +1130,17 @@ export function createChildSessionsHost<
       async send(name, message) {
         const p = pid();
         const rec = (await readMap(p, env.store))[name];
-        if (!rec || rec.closed) throw new Error(`Unknown or closed child session "${name}".`);
+        if (!rec || rec.closed)
+          throw new Error(`${UNKNOWN_TASK_CODE}: Unknown or closed child session "${name}".`);
         const child = runtimeFor(rec.target);
         if (!child) throw new Error(`Unknown subagent "${rec.target}".`);
+        const existingRecord = await child.getRecord(rec.childSessionId);
+        if (isEnded(existingRecord)) {
+          await retireExpiredChild(p, name, rec, existingRecord, env.store, env.callId);
+          throw new Error(
+            `${UNKNOWN_TASK_CODE}: Child session "${name}" has ended and can no longer receive messages.`,
+          );
+        }
         const turnTag =
           rec.turnId ??
           env.store?.position().turnId ??
@@ -1131,12 +1213,14 @@ export function createChildSessionsHost<
         return { childSessionId: rec.childSessionId, name, state: "working", target: rec.target };
       },
       async status(name) {
-        const map = await readMap(pid(), env.store);
+        const p = pid();
+        const map = await readMap(p, env.store);
+        const retireContext = { callId: env.callId, pid: p, store: env.store };
         return name !== undefined
           ? map[name]
-            ? [await statusOf(name, map[name]!)]
+            ? [await statusOf(name, map[name]!, retireContext)]
             : []
-          : await Promise.all(Object.entries(map).map(([k, v]) => statusOf(k, v)));
+          : await Promise.all(Object.entries(map).map(([k, v]) => statusOf(k, v, retireContext)));
       },
     };
   };
@@ -1148,9 +1232,29 @@ export function createChildSessionsHost<
       Object.keys(predefined).length > 0 || dynamicDefs.size > 0 || runtimes.size > 0,
     inspectChildWaits(runtime, store, summaries) {
       const cbs = runtime.ctx.get(RelayedAuthorizationCallbacksKey);
-      if (!cbs?.length) return summaries;
       const { interactions } = store.view().projection.view;
+      const children = readChildSessionsState(store.session().state);
+      const contByCallId = new Map(
+        (store.view().turn.continuations ?? []).map((c) => [c.callId, c]),
+      );
       return summaries.map((s) => {
+        const cont = contByCallId.get(s.callId);
+        const waitChildNames =
+          isObject(cont?.state) && isObject(cont.state.wait) && Array.isArray(cont.state.wait.child)
+            ? cont.state.wait.child.filter((n): n is string => typeof n === "string")
+            : undefined;
+        if (
+          waitChildNames?.some((n) => {
+            const rec = children[n];
+            return (
+              rec !== undefined && (rec.closed === true || endedChildren.has(rec.childSessionId))
+            );
+          })
+        ) {
+          const { waiting: _w, ...runnable } = s;
+          return runnable;
+        }
+        if (!cbs?.length) return s;
         const p = `${s.callId}~`;
         const hit = s.waiting?.askIds?.some((id) => {
           const row = interactions[id];
@@ -1265,14 +1369,20 @@ export function createChildSessionsHost<
       if (!rec) return await done([]);
       const child = runtimeFor(rec.target);
       if (!child) throw new Error(`Unknown subagent "${rec.target}".`);
-      const collectUsage = async (cr?: SessionRecord) => {
-        const total = positiveUsageOf(cr ?? (await child.getRecord(rec.childSessionId)));
+      const collectUsage = async (cr?: SessionRecord, closed?: true) => {
+        const record = cr ?? (await child.getRecord(rec.childSessionId));
+        const total = positiveUsageOf(record);
         const delta = subtractUsage(total, rec.chargedUsage);
-        if (total || !rec.collected)
+        if (total || !rec.collected || (closed && !rec.closed))
           await writeEntry(
             pid,
             targetName!,
-            { ...rec, ...(total && { chargedUsage: total }), collected: true },
+            {
+              ...rec,
+              ...(total && { chargedUsage: total }),
+              ...(closed && { closed: true }),
+              collected: true,
+            },
             store,
           );
         await chargeChildUsage(pid, callId, rec.childSessionId, delta, store);
@@ -1475,7 +1585,9 @@ export function createChildSessionsHost<
         cr,
         view,
       );
-      const usage = await collectUsage(cr);
+      const childEnded = isEnded(cr);
+      if (childEnded) endedChildren.add(rec.childSessionId);
+      const usage = await collectUsage(cr, childEnded ? true : undefined);
       const errStr = out.isError ? toErrStr(out.value) : undefined;
       await emitEnded(
         store,

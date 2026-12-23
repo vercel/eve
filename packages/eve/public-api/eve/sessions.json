@@ -2,6 +2,7 @@
   "ActiveTurnSnapshot",
   "ActiveTurnTaskSummary",
   "ActiveTurnWaitKind",
+  "ChildSessionReader",
   "Delivery",
   "DeliveryReadOptions",
   "DeliveryResult",
@@ -13,5 +14,6 @@
   "SessionReplyOptions",
   "SessionRespondOptions",
   "SessionSendOptions",
-  "SessionStreamOptions"
+  "SessionStreamOptions",
+  "SubagentReadable"
 ]

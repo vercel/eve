@@ -194,7 +194,28 @@ async function handleDetachedWake(
       store,
       detachedContinuationEntry(startedState, continuation.task?.authSnapshot),
     );
-    const failedCallIds = await sendHeldCommands(port, address, held);
+    const { failedCallIds, runDead } = await sendHeldCommands(port, address, held);
+    if (runDead) {
+      const deadOutcome: TaskCallOutcome = {
+        error: `Task "${taskId}" is no longer running and could not receive the follow-up message.`,
+        status: "failed",
+      };
+      if (startedState.activeCalls.length > 0) {
+        await store.apply(
+          settleTask(store.view(), {
+            calls: startedState.activeCalls,
+            outcome: deadOutcome,
+          }),
+        );
+      }
+      const requestIds = runRequestIds(store.session(), state.runId);
+      await store.apply(finishRun(store.view(), { requestIds, taskId }));
+      await store.apply(
+        endTask(store.view(), { outcome: { output: "", status: "completed" }, taskId }),
+      );
+      await store.apply(endContinuation(store.view(), continuation.callId, "completed"));
+      return;
+    }
     if (failedCallIds.length > 0) {
       const failedSet = new Set(failedCallIds);
       const failedCalls = startedState.activeCalls.filter((call) => failedSet.has(call.callId));

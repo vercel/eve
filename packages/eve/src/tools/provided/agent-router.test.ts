@@ -108,7 +108,13 @@ describe("agentRouter", () => {
       }),
     }));
     const ctx = workflowContext({
-      agent: vi.fn(() => ({ send })),
+      agent: vi.fn(() => ({
+        cancel: vi.fn(async () => {}),
+        ended: new Promise<void>(() => {}),
+        send,
+        sessionId: undefined,
+        status: vi.fn(async () => ({ status: "idle" as const })),
+      })),
       agents: { researcher: { description: "Investigate and explain." } },
     });
 
@@ -182,7 +188,16 @@ function replyingAgent(message: string) {
       status: "completed" as const,
     }),
   }));
-  return { agent: vi.fn(() => ({ send })), send };
+  return {
+    agent: vi.fn(() => ({
+      cancel: vi.fn(async () => {}),
+      ended: new Promise<void>(() => {}),
+      send,
+      sessionId: undefined,
+      status: vi.fn(async () => ({ status: "idle" as const })),
+    })),
+    send,
+  };
 }
 
 function workflowContext(

@@ -1,3 +1,8 @@
+import type {
+  BoundChannelRespondOptions,
+  BoundChannelSendOptions,
+  BoundChannelSessionOperations,
+} from "#channel/channel-operations.js";
 import type { ChannelInboundResult } from "#channel/inbound-result.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import { sameEnvironmentVercelOidc } from "#channel/auth/same-environment-oidc.js";
@@ -6,6 +11,7 @@ import {
   type ChatSdkChannel,
   type ChatSdkChannelBridge,
   type ChatSdkChannelEvents,
+  type ChatSdkChannelState,
 } from "#channels/chat-sdk/index.js";
 import {
   dispatchIMessageTapbacks,
@@ -103,8 +109,22 @@ export interface PhotonProjectCredentials {
  */
 export type PhotonIMessageWebhookVerifier = (request: Request, rawBody: string) => unknown;
 
+/** Options for a message send already bound to one Photon iMessage conversation. */
+export type PhotonSendOptions = BoundChannelSendOptions<ChatSdkChannelState>;
+
+/** Options for an input response already bound to one Photon iMessage conversation. */
+export type PhotonRespondOptions = BoundChannelRespondOptions<ChatSdkChannelState>;
+
+/**
+ * Operations on the session that owns one Photon iMessage conversation, keyed by the same
+ * continuation token eve dispatches the message to. `auth` defaults to the message's author.
+ */
+export interface PhotonSessionOperations extends BoundChannelSessionOperations<ChatSdkChannelState> {}
+
 /** Context passed to {@link PhotonIMessageChannelConfig.onMessage}. */
-export interface PhotonInboundMessageContext {
+export interface PhotonInboundMessageContext extends PhotonSessionOperations {
+  /** Returns whether this conversation has an active eve session. */
+  isSubscribed(): Promise<boolean>;
   /** Low-level Chat SDK thread for iMessage-specific operations. */
   readonly thread: Thread;
 }
@@ -267,7 +287,16 @@ async function dispatchMessage(
   thread: Thread,
   message: Message,
 ): Promise<void> {
-  const result = await onMessage({ thread }, message);
+  const sessionOperations = bridge.sessionOperations({
+    defaultAuth: defaultPhotonAuth(message),
+    thread,
+  });
+  const ctx: PhotonInboundMessageContext = {
+    ...sessionOperations,
+    isSubscribed: async () => (await sessionOperations.resolveSession()) !== undefined,
+    thread,
+  };
+  const result = await onMessage(ctx, message);
   if (result === null) return;
   const adapter = bridge.bot.getAdapter("imessage");
   await markReadBestEffort(adapter, thread, message);

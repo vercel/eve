@@ -21,7 +21,7 @@ interface AgentTurn {
 export async function agentToolServeWorkflow(
   receive: WorkflowServeReceive<AgentToolInput>,
   ctx: WorkflowServeContext<string>,
-): Promise<never> {
+): Promise<string> {
   "use workflow";
 
   return await serveAgentTool(receive, ctx);
@@ -30,15 +30,21 @@ export async function agentToolServeWorkflow(
 export async function serveAgentTool(
   receive: WorkflowServeReceive<AgentToolInput>,
   ctx: WorkflowServeContext<string>,
-): Promise<never> {
+): Promise<string> {
   const agent = ctx.agent(ctx.toolName);
-  return await serveAgentLoop(await receive(), receive, ctx, (call) => sendToAgent(agent, call));
+  return await serveAgentLoop(
+    await receive(),
+    receive,
+    ctx,
+    (call) => sendToAgent(agent, call),
+    agent.ended,
+  );
 }
 
 export async function agentModelsServeWorkflow(
   receive: WorkflowServeReceive<AgentModelsToolInput>,
   ctx: WorkflowServeContext<string>,
-): Promise<never> {
+): Promise<string> {
   "use workflow";
 
   const first = await receive();
@@ -52,19 +58,25 @@ export async function agentModelsServeWorkflow(
           ...(reasoning !== undefined && { reasoning }),
         };
   const agent = ctx.agent("agent", options);
-  return await serveAgentLoop(first, receive, ctx, (call) => {
-    if (call.input.model !== undefined && call.input.model !== model) {
-      throw new Error(
-        "An agent task keeps the model it started with. This task has ended; start a new task to use another model.",
-      );
-    }
-    if (call.input.reasoning !== undefined && call.input.reasoning !== reasoning) {
-      throw new Error(
-        "An agent task keeps the reasoning effort it started with. This task has ended; start a new task to use another reasoning effort.",
-      );
-    }
-    return sendToAgent(agent, call);
-  });
+  return await serveAgentLoop(
+    first,
+    receive,
+    ctx,
+    (call) => {
+      if (call.input.model !== undefined && call.input.model !== model) {
+        throw new Error(
+          "An agent task keeps the model it started with. This task has ended; start a new task to use another model.",
+        );
+      }
+      if (call.input.reasoning !== undefined && call.input.reasoning !== reasoning) {
+        throw new Error(
+          "An agent task keeps the reasoning effort it started with. This task has ended; start a new task to use another reasoning effort.",
+        );
+      }
+      return sendToAgent(agent, call);
+    },
+    agent.ended,
+  );
 }
 
 async function serveAgentLoop<TCall extends AgentToolCall>(
@@ -72,7 +84,8 @@ async function serveAgentLoop<TCall extends AgentToolCall>(
   receive: () => Promise<TCall>,
   ctx: WorkflowServeContext<string>,
   send: (call: TCall) => AgentTurn,
-): Promise<never> {
+  ended: Promise<void>,
+): Promise<string> {
   let turn = send(first);
   let next = receive();
   for (;;) {
@@ -88,6 +101,11 @@ async function serveAgentLoop<TCall extends AgentToolCall>(
     }
     if (!turn.signal.aborted) {
       const reply = turnReply(event.result, ctx.toolName);
+      if (event.result.sessionEnded) {
+        ctx.reply(reply);
+        next.catch(() => undefined);
+        return "";
+      }
       const following = receive();
       if (following !== next) {
         turn = send(await next);
@@ -96,7 +114,15 @@ async function serveAgentLoop<TCall extends AgentToolCall>(
       }
       ctx.reply(reply);
     }
-    turn = send(await next);
+    const idle = await Promise.race([
+      next.then((call) => ({ call, kind: "call" }) as const),
+      ended.then(() => ({ kind: "ended" }) as const),
+    ]);
+    if (idle.kind === "ended") {
+      next.catch(() => undefined);
+      return "";
+    }
+    turn = send(idle.call);
     next = receive();
   }
 }

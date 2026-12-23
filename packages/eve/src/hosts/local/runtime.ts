@@ -202,6 +202,7 @@ export function createLocalRuntime(
   const runs = createInProcessRuns({
     callbackBaseUrl,
     dispatchSession,
+    getTurnState: async (id) => (await adoptStored(id), await readSessionActiveTurn(id)),
     mailbox,
     runtimeFor: (child) => runtimeFor(child),
     cross,

@@ -7,6 +7,7 @@ import type { ChannelDeliverySource } from "#channel/delivery-metadata.js";
 import { type ChannelCreateResult, createChannelAddressFn } from "#channel/channel-address.js";
 
 export type { ChannelCreateResult } from "#channel/channel-address.js";
+import { assertSendHasContent } from "#channel/send-input.js";
 import type { SessionSendOptions, Session } from "#channel/session.js";
 import type {
   Runtime,
@@ -61,8 +62,12 @@ export interface ChannelSource<TState = undefined> {
    * address, then create again.
    */
   create(options: ChannelCreateOptions<TState>): Promise<ChannelCreateResult>;
-  /** Starts or resumes a turn with a user message. May create a session. */
-  send(message: MessageContent, options: ChannelSendOptions<TState>): Promise<Delivery>;
+  /**
+   * Starts or resumes a turn with a user message, or passes `undefined` with a non-empty
+   * `options.context` array for a context-only delivery that queues behind open approvals without
+   * steering them. May create a session.
+   */
+  send(message: MessageContent | undefined, options: ChannelSendOptions<TState>): Promise<Delivery>;
   /** Answers pending input requests. Never creates a session. */
   respond<const TResponses extends readonly Answer[]>(
     answers: StrictAnswers<TResponses>,
@@ -108,8 +113,15 @@ export type BoundChannelRespondOptions<TState = undefined> = Omit<
 
 /** Operations on whichever session currently owns one conversation, already bound to its address. */
 export interface BoundChannelSessionOperations<TState = undefined> {
-  /** Starts or resumes a turn with a user message, creating a session when none owns the conversation. */
-  send(message: MessageContent, options?: BoundChannelSendOptions<TState>): Promise<Delivery>;
+  /**
+   * Starts or resumes a turn with a user message, or passes `undefined` with a non-empty
+   * `options.context` array for a context-only delivery that queues behind open approvals without
+   * steering them. Creates a session when none owns the conversation.
+   */
+  send(
+    message: MessageContent | undefined,
+    options?: BoundChannelSendOptions<TState>,
+  ): Promise<Delivery>;
   /** Answers pending input requests. Never creates a session. */
   respond<const TResponses extends readonly Answer[]>(
     answers: StrictAnswers<TResponses>,
@@ -200,6 +212,7 @@ export function createChannelOperations<TState = undefined>(input: {
       const bound = channelAddress(address);
       const source: ChannelSource<TState> = {
         async send(message, options) {
+          assertSendHasContent(message, options.context);
           return await bound.deliver(
             attachInputText(
               {

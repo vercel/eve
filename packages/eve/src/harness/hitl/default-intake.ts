@@ -69,9 +69,15 @@ export function resolveHumanIntake(ctx: HumanIntakeInput): HumanIntakeResult {
   if (!ctx.typedAnswersAllowed) return normalized;
   const typed = resolveTypedApproval(ctx.view, normalized.input);
   const answered = ctx.hasOpenLimit ? resolveTextInput(tables, typed) : typed;
+  const preservedContext =
+    answered?.messageConsumed === true &&
+    (ctx.queued?.context?.length ?? 0) > 0 &&
+    (answered.context?.length ?? 0) === 0
+      ? { ...answered, context: ctx.queued!.context }
+      : answered;
   return {
     ...normalized,
-    input: answered,
+    input: preservedContext,
     rawInput: normalized.rawInput ?? normalized.input,
     typedMessage: typed?.message,
   };

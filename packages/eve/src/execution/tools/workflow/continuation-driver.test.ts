@@ -1684,10 +1684,13 @@ describe("workflowToolContinuationDriver", () => {
 
     expect(sendCalls).toBe(1);
     const [detachedAfter] = readWorkflowToolContinuations(afterStarted.session.state).detached;
-    expect(detachedAfter?.state.activeCalls.map((c) => c.callId)).not.toContain("follow-1");
+    expect(detachedAfter).toBeUndefined();
+    expect(
+      storedProjection(afterStarted.session.state).view.tasks[detached1!.state.taskId]?.status,
+    ).toBe("ended");
   });
 
-  it("cleans up activeCalls, settles projection, and returns error when receive port.send returns false without aborting sibling launches", async () => {
+  it("retires the detached task and returns UNKNOWN_TASK when receive port.send returns false without aborting sibling launches", async () => {
     const mock = createMockWorkflowRunsPort();
     let sendCalls = 0;
     mock.port.send = async () => {
@@ -1739,10 +1742,16 @@ describe("workflowToolContinuationDriver", () => {
     const workerAfter = readWorkflowToolContinuations(afterReceive.session.state).detached.find(
       ({ state }) => state.taskId === detached1!.state.taskId,
     );
-    expect(workerAfter?.state.activeCalls.map((c) => c.callId)).not.toContain("recv-1");
+    expect(workerAfter).toBeUndefined();
+    expect(
+      storedProjection(afterReceive.session.state).view.tasks[detached1!.state.taskId]?.status,
+    ).toBe("ended");
     expect(storedProjection(afterReceive.session.state).view.calls["recv-1"]?.status).toBe(
       "settled",
     );
+    expect(storedProjection(afterReceive.session.state).view.calls["recv-1"]?.error).toMatchObject({
+      code: "UNKNOWN_TASK",
+    });
   });
 
   it("preserves endsTurn when an endsTurn workflow finishes before a builtin-durable sibling", async () => {
@@ -1929,5 +1938,58 @@ describe("workflowToolContinuationDriver", () => {
     );
     expect(liveWorkflowRuns(afterLateOutcome.session.state)).toHaveLength(0);
     expect(sessionUsage(afterLateOutcome.session).inputTokens).toBeGreaterThanOrEqual(120);
+  });
+
+  it("retires detached task and returns UNKNOWN_TASK when receive port.send throws NonRetryableError for session ended", async () => {
+    const { NonRetryableError } = await import("#shared/run-errors.js");
+    const mock = createMockWorkflowRunsPort();
+    mock.port.send = async () => {
+      throw new NonRetryableError(
+        'Agent "worker" can no longer receive messages; its session ended.',
+      );
+    };
+    const { base, drain } = setupRunner({
+      port: mock.port,
+      tools: [makeAgentServeTool("worker")],
+      turns: [
+        { toolCall: { id: "start-1", input: { message: "hi" }, name: "worker" } },
+        "Started.",
+        () => {
+          const entry = mock.started[0]!.entry;
+          const taskId = entry.entryPoint === "execute" ? "" : entry.taskId;
+          return {
+            toolCall: { id: "recv-expired", input: { message: "again", taskId }, name: "worker" },
+          };
+        },
+        "Handled expired task.",
+      ],
+    });
+
+    const afterFirst = await drain(base, { message: "Start worker." });
+    const [detached1] = readWorkflowToolContinuations(afterFirst.session.state).detached;
+    expect(detached1).toBeDefined();
+    const afterStarted = await drain(
+      afterFirst.session,
+      wakeInput(detached1!.state.hookToken, {
+        from: {
+          callId: "start-1",
+          input: {},
+          runId: detached1!.state.runId,
+          sequence: 0,
+          stepIndex: 0,
+          taskId: detached1!.state.taskId,
+          toolName: "worker",
+          turnId: "turn_0",
+        },
+        kind: "started",
+      }),
+    );
+
+    const afterReceive = await drain(afterStarted.session, { message: "Continue worker." });
+    const view = storedProjection(afterReceive.session.state).view;
+    expect(readWorkflowToolContinuations(afterReceive.session.state).detached).toHaveLength(0);
+    expect(view.tasks[detached1!.state.taskId]?.status).toBe("ended");
+    expect(view.calls["recv-expired"]?.status).toBe("settled");
+    expect(view.calls["recv-expired"]?.error).toMatchObject({ code: "UNKNOWN_TASK" });
   });
 });
