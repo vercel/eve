@@ -89,6 +89,7 @@ export interface TurnState {
   readonly queued?: HarnessStepInput;
   readonly batches: readonly Batch[];
   readonly detached?: readonly ToolContinuation[];
+  readonly endingStepTurnId?: string;
   readonly remembered: Readonly<Record<string, RememberedApproval>>;
   readonly next?: HarnessNextState;
 }
@@ -121,12 +122,14 @@ export function writeTurnState<T extends { readonly state?: SessionStateMap }>(
     batches: turn.batches,
     remembered: turn.remembered,
     ...(turn.detached?.length && { detached: turn.detached }),
+    ...(turn.endingStepTurnId !== undefined && { endingStepTurnId: turn.endingStepTurnId }),
     ...(turn.queued !== undefined && { queued: turn.queued }),
     ...(turn.next !== undefined && { next: turn.next }),
   };
   const empty =
     persisted.batches.length === 0 &&
     !persisted.detached?.length &&
+    persisted.endingStepTurnId === undefined &&
     persisted.queued === undefined &&
     persisted.next === undefined &&
     Object.keys(persisted.remembered).length === 0;

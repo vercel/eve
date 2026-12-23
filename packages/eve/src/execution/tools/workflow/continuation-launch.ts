@@ -93,12 +93,26 @@ export async function sendHeldCommands(
   port: WorkflowRunsPort | undefined,
   address: WorkflowRunAddress,
   commands: readonly WorkflowToolHeldCommand[] | undefined,
-): Promise<void> {
-  if (!port || !commands?.length) return;
+): Promise<readonly string[]> {
+  if (!commands?.length) return [];
+  const failedCallIds: string[] = [];
   for (const command of commands) {
-    if (command.kind === "call" && !isValidAuthSnapshot(command.auth)) continue;
-    await port.send(address, packJsonRecord(command));
+    if (command.kind === "call" && (!port || !isValidAuthSnapshot(command.auth))) {
+      failedCallIds.push(command.callId);
+      continue;
+    }
+    if (!port) continue;
+    let sent = false;
+    try {
+      sent = await port.send(address, packJsonRecord(command));
+    } catch {
+      sent = false;
+    }
+    if (!sent && command.kind === "call") {
+      failedCallIds.push(command.callId);
+    }
   }
+  return failedCallIds;
 }
 
 export async function settleRefusal(
@@ -346,11 +360,19 @@ export async function launchStartingBatch(
       stepIndex: state.stepIndex,
       turnId: state.turnId,
     };
+    const hasActiveCall = existing.state.activeCalls.some((c) => c.callId === state.callId);
+    const hasHeldCommand = (existing.state.heldCommands ?? []).some(
+      (c) => c.kind === "call" && c.callId === state.callId,
+    );
     const updatedState: WorkflowToolDetachedState = {
       ...existing.state,
-      activeCalls: [...existing.state.activeCalls, { callId: state.callId, turnId: state.turnId }],
+      activeCalls: hasActiveCall
+        ? existing.state.activeCalls
+        : [...existing.state.activeCalls, { callId: state.callId, turnId: state.turnId }],
       ...(!existing.state.started && {
-        heldCommands: [...(existing.state.heldCommands ?? []), command],
+        heldCommands: hasHeldCommand
+          ? existing.state.heldCommands
+          : [...(existing.state.heldCommands ?? []), command],
       }),
     };
     await store.apply(
@@ -378,7 +400,20 @@ export async function launchStartingBatch(
     ops.map(async (op) => {
       if (op.kind === "receive") {
         if (op.command !== undefined) {
-          await port.send(op.address, packJsonRecord(op.command));
+          try {
+            const sent = await port.send(op.address, packJsonRecord(op.command));
+            if (!sent) {
+              return {
+                error: new Error(
+                  `Task "${op.taskId}" is no longer running and could not receive the message.`,
+                ),
+                kind: "failed" as const,
+                op,
+              };
+            }
+          } catch (error) {
+            return { error, kind: "failed" as const, op };
+          }
         }
         return { kind: "ok" as const, op };
       }
@@ -495,6 +530,34 @@ export async function launchStartingBatch(
           settleTask(store.view(), { calls: [{ callId: op.entry.callId }], outcome: failOutcome }),
         );
         await store.apply(endTask(store.view(), { outcome: failOutcome, taskId: op.taskId }));
+      } else if (op.kind === "receive") {
+        logError(log, "workflow task follow-up failed to send", outcome.error, {
+          callId: op.entry.callId,
+          taskId: op.taskId,
+          toolName: op.entry.toolName,
+        });
+        const target = readWorkflowToolContinuations(store.session().state).detached.find(
+          ({ state }) => state.taskId === op.taskId,
+        );
+        if (target !== undefined) {
+          const remainingCalls = target.state.activeCalls.filter(
+            (call) => call.callId !== op.entry.callId,
+          );
+          const remainingHeld = target.state.heldCommands?.filter(
+            (cmd) => cmd.kind !== "call" || cmd.callId !== op.entry.callId,
+          );
+          const { heldCommands: _prevHeld, ...restState } = target.state;
+          const nextState: WorkflowToolDetachedState = {
+            ...restState,
+            activeCalls: remainingCalls,
+            ...(remainingHeld?.length && { heldCommands: remainingHeld }),
+          };
+          await store.apply(
+            saveContinuations(store.view(), [
+              detachedContinuationEntry(nextState, target.continuation.task?.authSnapshot),
+            ]),
+          );
+        }
       } else {
         logError(log, "workflow tool run failed to start", outcome.error, {
           callId: op.entry.callId,
