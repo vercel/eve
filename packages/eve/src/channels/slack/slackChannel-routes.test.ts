@@ -2855,5 +2855,20 @@ describe("slackChannel thread context in the model input", () => {
       user: { id: "U_ALICE" },
     });
     expect(respondedTokens).toEqual([aliceTok]);
+
+    await runInteraction({
+      actions: [
+        {
+          action_id: "eve_input:code:C_CODE:req_2:button:0",
+          value: "yes",
+        },
+      ],
+      channel: { id: "C_CODE" },
+      message: { thread_ts: "1700.001", ts: "1700.010" },
+      team: { id: "T01" },
+      type: "block_actions",
+      user: { id: "U_BOB" },
+    });
+    expect(respondedTokens).toEqual([aliceTok, "code:C_CODE"]);
   });
 });

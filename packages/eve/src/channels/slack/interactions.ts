@@ -11,6 +11,7 @@ import {
   buildSlackWorkspaceHandle,
   callSlackApi,
   deriveSlackContinuationToken,
+  extractSlackSpeakerSuffix,
   hasSlackSpeakerSuffix,
   resolveSlackBotToken,
   slackSessionToken,
@@ -521,6 +522,7 @@ function matchesSlackSpeakerOwnership(
   userId: string | undefined,
 ): boolean {
   if (config.sessionKey !== "speaker" || channelId.startsWith("D")) return true;
+  if (extractSlackSpeakerSuffix(token) === undefined) return true;
   return typeof userId === "string" && hasSlackSpeakerSuffix(token, userId);
 }
 
