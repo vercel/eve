@@ -149,8 +149,8 @@ export interface ToolDetach<TState extends JsonValue = JsonValue> {
 
 export type ToolTransition<TState extends JsonValue = JsonValue, TOutput = JsonValue> =
   | { readonly done: TOutput; readonly isError?: boolean; readonly usage?: TokenUsage }
-  | { readonly wait: ToolWait; readonly state: TState }
-  | { readonly detach: ToolDetach<TState> };
+  | { readonly pendingOutput?: TOutput; readonly state: TState; readonly wait: ToolWait }
+  | { readonly detach: ToolDetach<TState>; readonly pendingOutput?: TOutput };
 
 export interface ResumableToolContext {
   readonly callId: string;
@@ -406,21 +406,36 @@ export function* registrations(stack: HarnessStack): IterableIterator<Registered
   }
 }
 
+interface ResumableStartHooks {
+  readonly onProgress?: (partial: unknown) => Promise<void> | void;
+  readonly runAuth?: (fn: () => unknown) => unknown;
+}
+
 const ACTIVE_START_BRIDGE = new WeakMap<object, (input: unknown) => Promise<unknown>>();
 const WRAPPED_BASE_SPEC = new WeakMap<
   ResumableToolSpec<any, any, any>,
   ResumableToolSpec<any, any, any>
 >();
-const TOOL_AUTH_RUN = new WeakMap<object, (fn: () => unknown) => unknown>();
+const TOOL_START_HOOKS = new WeakMap<object, ResumableStartHooks>();
 
 export const readActiveResumableStart = (
   ctx: unknown,
 ): ((input: unknown) => Promise<unknown>) | undefined =>
   typeof ctx === "object" && ctx !== null ? ACTIVE_START_BRIDGE.get(ctx) : undefined;
 
-export const attachToolAuthRun = (ctx: object, run: (fn: () => unknown) => unknown): void => {
-  TOOL_AUTH_RUN.set(ctx, run);
+export const attachResumableStartHooks = (ctx: object, hooks: ResumableStartHooks): void => {
+  TOOL_START_HOOKS.set(ctx, hooks);
 };
+
+function isShallowEqualRecord(a: object, b: unknown): boolean {
+  if (typeof b !== "object" || b === null || Array.isArray(b)) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  const aRec = a as Record<string, unknown>;
+  const bRec = b as Record<string, unknown>;
+  return aKeys.every((key) => Object.hasOwn(bRec, key) && Object.is(aRec[key], bRec[key]));
+}
 
 export function wrapResumableSpecStart<
   TInput = unknown,
@@ -435,6 +450,7 @@ export function wrapResumableSpecStart<
     ...base,
     start: async (input, tCtx) => {
       const pending: Array<{
+        readonly matchByValue: boolean;
         readonly sentinel: object;
         readonly transition: Exclude<ToolTransition<TState, TOutput>, { readonly done: TOutput }>;
       }> = [];
@@ -452,27 +468,41 @@ export function wrapResumableSpecStart<
           doneError = tr.isError === true ? { output: tr.done } : undefined;
           return tr.done;
         }
-        const sentinel = {};
-        pending.push({ sentinel, transition: tr });
+        const hasPendingOutput =
+          tr.pendingOutput !== undefined &&
+          typeof tr.pendingOutput === "object" &&
+          tr.pendingOutput !== null;
+        const sentinel = hasPendingOutput ? (tr.pendingOutput as object) : {};
+        pending.push({ matchByValue: hasPendingOutput, sentinel, transition: tr });
         return sentinel;
       });
       try {
-        const runAuth = TOOL_AUTH_RUN.get(tCtx);
-        const invoke = () => userExecute(input, tCtx);
-        const raw = runAuth !== undefined ? runAuth(invoke) : invoke();
-        const resolved =
-          typeof (raw as AsyncIterable<unknown> | null)?.[Symbol.asyncIterator] === "function"
-            ? raw
-            : await raw;
-        let result: unknown;
-        if (
-          typeof (resolved as AsyncIterable<unknown> | null)?.[Symbol.asyncIterator] === "function"
-        ) {
-          for await (const chunk of resolved as AsyncIterable<unknown>) result = chunk;
-        } else {
-          result = resolved;
-        }
-        const adopted = pending.find((entry) => entry.sentinel === result);
+        const hooks = TOOL_START_HOOKS.get(tCtx);
+        const runUser = async () => {
+          const raw = userExecute(input, tCtx);
+          const resolved =
+            typeof (raw as AsyncIterable<unknown> | null)?.[Symbol.asyncIterator] === "function"
+              ? raw
+              : await raw;
+          if (
+            typeof (resolved as AsyncIterable<unknown> | null)?.[Symbol.asyncIterator] ===
+            "function"
+          ) {
+            let last: unknown;
+            for await (const chunk of resolved as AsyncIterable<unknown>) {
+              last = chunk;
+              await hooks?.onProgress?.(chunk);
+            }
+            return last;
+          }
+          return resolved;
+        };
+        const result = await (hooks?.runAuth !== undefined ? hooks.runAuth(runUser) : runUser());
+        const adopted =
+          pending.find((entry) => entry.sentinel === result) ??
+          pending.findLast(
+            (entry) => entry.matchByValue && isShallowEqualRecord(entry.sentinel, result),
+          );
         await cancelPending(pending.filter((entry) => entry !== adopted));
         if (adopted !== undefined) return adopted.transition;
         if (doneError !== undefined && result === doneError.output) {

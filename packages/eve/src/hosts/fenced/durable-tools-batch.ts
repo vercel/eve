@@ -45,7 +45,9 @@ import { SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import { isObject } from "#shared/guards.js";
 import type { ToolDirectory } from "#shared/harness-definition.js";
+import type { HistoryMessage } from "#shared/history-message.js";
 import type { JsonValue } from "#shared/json.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { ToolDefinition } from "#tools/definition.js";
@@ -65,6 +67,13 @@ export interface ResumableDriverOptions {
   ) => readonly DurableBatchCallRecord[];
 }
 
+export interface ResumableCallMeta {
+  readonly messages?: readonly HistoryMessage[];
+  readonly onProgress?: (partial: unknown) => Promise<void> | void;
+  readonly responder?: SessionAuthContext;
+  readonly toolName?: string;
+}
+
 export interface ResumableDriverHelperContext {
   readonly ctxOf: (
     callId: string,
@@ -73,7 +82,7 @@ export interface ResumableDriverHelperContext {
     toolDirectory?: ToolDirectory,
     extra?: Partial<ResumableToolContext>,
     env?: { readonly runtime: StepRuntime; readonly store: SessionStore },
-    toolName?: string,
+    meta?: ResumableCallMeta,
   ) => ResumableToolContext;
   readonly loadDef: (
     rt: StepRuntime,
@@ -434,7 +443,12 @@ export async function startInlineResumableContinuation(
         ? { yieldSignal: opts.yieldSignal }
         : undefined,
       undefined,
-      base.toolName,
+      {
+        ...(opts.messages !== undefined && { messages: opts.messages }),
+        ...(opts.onProgress !== undefined && { onProgress: opts.onProgress }),
+        ...(opts.responder !== undefined && { responder: opts.responder }),
+        toolName: base.toolName,
+      },
     ),
   );
   if ("done" in tr) return { ...(tr.isError && { isError: true }), kind: "done", output: tr.done };

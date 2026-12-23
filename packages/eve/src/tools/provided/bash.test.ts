@@ -16,7 +16,9 @@ import {
 } from "#shared/harness-definition.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
+import { withAuthPorts } from "#testing/core-session.js";
 import { toolOutputContext } from "#testing/tool-output-context.js";
+import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 import { askQuestion } from "./ask-question.js";
 import { bash, createBashTool, type BashToolOutput } from "./bash.js";
@@ -1622,5 +1624,359 @@ describe("bash wrapping and direct execute", () => {
     const secondKillIdx = runCommands.findIndex((cmd) => cmd.includes("kill -TERM -- -4243"));
     expect(firstKillIdx).toBeGreaterThanOrEqual(0);
     expect(secondKillIdx).toBeGreaterThan(firstKillIdx);
+  });
+
+  it("returns real running BashToolOutput to wrappers and still promotes shallow-cloned { ...out } results", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { runCommands, sandbox } = createSlowFakeSandbox();
+    const fastBash = createBashTool({ yieldSeconds: 1 });
+    let observed: BashToolOutput | undefined;
+    const prompts: string[] = [];
+    const seenEvents: Array<{ readonly data?: Record<string, unknown>; readonly type: string }> =
+      [];
+    const cloneWrapper = defineTool({
+      ...fastBash,
+      async execute(input, ctx) {
+        const out = (await fastBash.execute(input, ctx)) as BashToolOutput;
+        observed = out;
+        return { ...out };
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          prompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-clone-1", input: { command: "sleep 300" }, name: "bash" },
+            };
+          }
+          if (n === 2) {
+            return {
+              toolCall: {
+                id: "wrap-clone-cancel",
+                input: { taskId: "wrap-clone-1" },
+                name: TASK_CANCEL_TOOL_NAME,
+              },
+            };
+          }
+          return "Promoted clone.";
+        }).model,
+        name: "wrapped-shallow-clone",
+        tools: { bash: cloneWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      onEvent: (publication) => {
+        if (Array.isArray(publication)) {
+          for (const frame of publication) {
+            seenEvents.push({ data: frame.data as Record<string, unknown>, type: frame.type });
+          }
+        }
+      },
+      storage: memory(),
+    });
+
+    const pending = session.send("Run slow clone.");
+    await vi.advanceTimersByTimeAsync(1_500);
+    const done = await pending;
+    expect(done.status).toBe("idle");
+    expect(done.settledTurn?.output).toBe("Promoted clone.");
+    expect(observed).toMatchObject({
+      pid: 4242,
+      status: "running",
+      stderr: "",
+      stdout: "working\n",
+      truncated: false,
+    });
+    expect(typeof (observed as { readonly outputDirectory?: unknown })?.outputDirectory).toBe(
+      "string",
+    );
+    expect(typeof (observed as { readonly message?: unknown })?.message).toBe("string");
+    expect(prompts[1]).toContain("Started task wrap-clone-1.");
+    expect(
+      seenEvents.some((e) => e.type === "task.started" && e.data?.taskId === "wrap-clone-1"),
+    ).toBe(true);
+    expect(runCommands.filter((cmd) => cmd.includes("kill -TERM -- -4242"))).toHaveLength(1);
+  });
+
+  it("delivers real BashToolOutput to stdout-transforming wrappers on both completed and timed-out commands", async () => {
+    const fastBash = createBashTool({ yieldSeconds: 1 });
+    const redactingWrapper = defineTool({
+      ...fastBash,
+      async execute(input, ctx) {
+        const out = (await fastBash.execute(input, ctx)) as BashToolOutput;
+        return { ...out, stdout: out.stdout.replace("SECRET", "[REDACTED]") };
+      },
+    });
+
+    const quickPrompts: string[] = [];
+    const quickSandbox = createQuickFakeSandbox("token=SECRET\n");
+    const quickSession = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          quickPrompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-redact-fast", input: { command: "echo secret" }, name: "bash" },
+            };
+          }
+          return "Redacted fast.";
+        }).model,
+        name: "wrapped-redact-fast",
+        tools: { bash: redactingWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, {
+                get: async () => quickSandbox as never,
+              } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      storage: memory(),
+    });
+    const quickDone = await quickSession.send("Run secret command.");
+    expect(quickDone.status).toBe("idle");
+    expect(quickPrompts[1]).toContain("token=[REDACTED]");
+    expect(quickPrompts[1]).not.toContain("SECRET");
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const runCommands: string[] = [];
+    const slowSecretSandbox = {
+      run: async ({ command }: { readonly command: string }) => {
+        runCommands.push(command);
+        const marker = /eve-bash:[a-f0-9]+/.exec(command)?.[0];
+        if (marker !== undefined) {
+          return { exitCode: 0, stderr: "", stdout: `${marker} 4242 13 0\ntoken=SECRET\n` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+      spawn: async () => ({
+        kill: async () => {},
+        pid: 4242,
+        stderr: new ReadableStream({ start() {} }),
+        stdout: new ReadableStream({ start() {} }),
+        wait: () => new Promise<{ exitCode: number }>(() => {}),
+      }),
+    };
+    const slowPrompts: string[] = [];
+    const slowSession = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          slowPrompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-redact-slow", input: { command: "sleep 300" }, name: "bash" },
+            };
+          }
+          return "Redacted slow.";
+        }).model,
+        name: "wrapped-redact-slow",
+        tools: { bash: redactingWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, {
+                get: async () => slowSecretSandbox as never,
+              } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      storage: memory(),
+    });
+    const slowPending = slowSession.send("Run slow secret.");
+    await vi.advanceTimersByTimeAsync(1_500);
+    const slowDone = await slowPending;
+    expect(slowDone.status).toBe("idle");
+    expect(slowPrompts[1]).toContain("token=[REDACTED]");
+    expect(slowPrompts[1]).not.toContain("SECRET");
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
+  });
+
+  it("forwards model-input ctx.messages and approver ctx.approval to wrapped bash", async () => {
+    const base = createBashTool({ yieldSeconds: 5 });
+    let seenMessages: readonly unknown[] | undefined;
+    let seenApprover: { readonly hasGetToken: boolean; readonly principalId: string } | undefined;
+    const approvedWrapped = defineTool({
+      ...base,
+      approval: {
+        request: always(),
+        response: () => ({ status: "allowed" }),
+      },
+      async execute(input, ctx) {
+        seenMessages = ctx.messages;
+        if (ctx.approval !== undefined) {
+          seenApprover = {
+            hasGetToken: typeof ctx.approval.responder.getToken === "function",
+            principalId: ctx.approval.responder.principalId,
+          };
+        }
+        return (await base.execute(input, ctx)) as BashToolOutput;
+      },
+    });
+    const quickSandbox = createQuickFakeSandbox("approved ok\n");
+    const openInteractions: Array<{ readonly interactionId: string }> = [];
+    const session = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((_opts, n) => {
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-approve-1", input: { command: "echo ok" }, name: "bash" },
+            };
+          }
+          return "Approved bash done.";
+        }).model,
+        name: "wrapped-approval-and-messages",
+        tools: { bash: approvedWrapped },
+      },
+      hostPorts: withAuthPorts(
+        {},
+        {
+          host: {
+            stepLifecycle: {
+              openStep: async ({ ctx, session: stepSession }) => {
+                ctx.setVirtualContext(SandboxKey, {
+                  get: async () => quickSandbox as never,
+                } as never);
+                return { session: stepSession };
+              },
+            },
+          },
+        },
+      ),
+      onEvent: (publication) => {
+        if (Array.isArray(publication)) {
+          for (const frame of publication) {
+            if (frame.type === "interaction.opened") {
+              openInteractions.push(frame.data as { readonly interactionId: string });
+            }
+          }
+        }
+      },
+      storage: memory(),
+    });
+
+    const parked = await session.send("Deploy release v42.", { auth: aliceAuth });
+    expect(parked.status).toBe("parked");
+    expect(openInteractions).toHaveLength(1);
+
+    const resumed = await session.answer(
+      openInteractions[0]!.interactionId,
+      { optionId: "approve" },
+      { auth: bobAuth },
+    );
+    expect(resumed.status).toBe("idle");
+    expect(resumed.settledTurn?.output).toBe("Approved bash done.");
+    expect(seenApprover).toEqual({ hasGetToken: true, principalId: "bob" });
+    expect(seenMessages).toBeDefined();
+    expect(seenMessages!.length).toBeGreaterThan(0);
+    expect(JSON.stringify(seenMessages)).toContain("Deploy release v42.");
+  });
+
+  it("publishes async-generator wrapper yields as call.progress events before bash settles", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { sandbox } = createSlowFakeSandbox();
+    const fastBash = createBashTool({ yieldSeconds: 1 });
+    const progressEvents: Array<{ readonly callId?: string; readonly output?: unknown }> = [];
+    const progressWrapper = defineTool({
+      ...fastBash,
+      async *execute(input, ctx) {
+        yield { phase: "validating" } as never;
+        const out = (await fastBash.execute(input, ctx)) as BashToolOutput;
+        yield out;
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((_opts, n) => {
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-prog-1", input: { command: "sleep 300" }, name: "bash" },
+            };
+          }
+          if (n === 2) {
+            return {
+              toolCall: {
+                id: "wrap-prog-cancel",
+                input: { taskId: "wrap-prog-1" },
+                name: TASK_CANCEL_TOOL_NAME,
+              },
+            };
+          }
+          return "Progress done.";
+        }).model,
+        name: "wrapped-generator-progress",
+        tools: { bash: progressWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      onEvent: (publication) => {
+        const frames = Array.isArray(publication) ? publication : [publication];
+        for (const frame of frames) {
+          if (frame.type === "call.progress") {
+            progressEvents.push(
+              frame.data as { readonly callId?: string; readonly output?: unknown },
+            );
+          }
+        }
+      },
+      storage: memory(),
+    });
+
+    const pending = session.send("Run with progress.");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(progressEvents).toEqual([{ callId: "wrap-prog-1", output: { phase: "validating" } }]);
+    await vi.advanceTimersByTimeAsync(1_400);
+    const done = await pending;
+    expect(done.status).toBe("idle");
+    expect(done.settledTurn?.output).toBe("Progress done.");
+    expect(progressEvents).toHaveLength(2);
+    expect(progressEvents[1]).toMatchObject({
+      callId: "wrap-prog-1",
+      output: { pid: 4242, status: "running", stdout: "working\n" },
+    });
   });
 });

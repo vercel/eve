@@ -28,7 +28,7 @@ import {
   type StepRuntime,
 } from "#execution/core/step-session.js";
 import {
-  attachToolAuthRun,
+  attachResumableStartHooks,
   BUILTIN_DURABLE_CONTINUATION_KIND,
   DEFAULT_DURABLE_JOURNAL_MAX_BYTES,
   DURABLE_CALL_CANCELLED,
@@ -73,6 +73,7 @@ import {
   startInlineResumableContinuation,
   startResumableContinuation,
   staticDurableDefinition,
+  type ResumableCallMeta,
   type ResumableDriverHelperContext,
   type ResumableDriverOptions,
 } from "#hosts/fenced/durable-tools-batch.js";
@@ -205,8 +206,9 @@ export function createResumableToolDriver(
     toolDirectory: ToolDirectory = EMPTY_TOOL_DIRECTORY,
     extra?: Partial<ResumableToolContext>,
     env?: { readonly runtime: StepRuntime; readonly store: SessionStore },
-    toolName?: string,
+    meta?: ResumableCallMeta,
   ): ResumableToolContext => {
+    const toolName = meta?.toolName;
     const callback = als?.get(SessionKey) !== undefined ? buildCallbackContext(als) : undefined;
     const scope = toolName ?? callId;
     const deny = (what: string) => () => {
@@ -215,7 +217,10 @@ export function createResumableToolDriver(
     const toolChannel = als?.get(ToolChannelKey);
     const toolAuth =
       als !== undefined && toolName !== undefined
-        ? hostOf(als).auth?.authorization?.createToolAuth?.({ scope: toolName })
+        ? hostOf(als).auth?.authorization?.createToolAuth?.({
+            ...(meta?.responder !== undefined && { responder: meta.responder }),
+            scope: toolName,
+          })
         : undefined;
     const emitData =
       als === undefined
@@ -235,13 +240,14 @@ export function createResumableToolDriver(
           };
     const ctx = {
       ...(callback !== undefined && callback),
+      ...(toolAuth?.approval !== undefined && { approval: toolAuth.approval }),
       abortSignal: sig,
       callId,
       channel: toolChannel?.channel ?? { kind: "unknown", metadata: {} },
       emitData,
       getSandbox: boundSandboxOf(als, sig),
       getToken: toolAuth?.getToken ?? (async () => deny("OAuth token")()),
-      messages: [],
+      messages: meta?.messages ?? [],
       now,
       requireAuth: toolAuth?.requireAuth ?? deny("OAuth authorization"),
       sessions: boundSessionsOf(als, callId, env),
@@ -251,7 +257,12 @@ export function createResumableToolDriver(
       ...(toolName !== undefined && { toolName }),
       ...extra,
     } as ResumableToolContext;
-    if (toolAuth?.run !== undefined) attachToolAuthRun(ctx, toolAuth.run);
+    if (toolAuth?.run !== undefined || meta?.onProgress !== undefined) {
+      attachResumableStartHooks(ctx, {
+        ...(meta?.onProgress !== undefined && { onProgress: meta.onProgress }),
+        ...(toolAuth?.run !== undefined && { runAuth: toolAuth.run }),
+      });
+    }
     return ctx;
   };
 
@@ -429,7 +440,7 @@ export function createResumableToolDriver(
               tasks: boundTasksOf(stepRt, store, afterSettle),
             },
             { runtime: stepRt, store },
-            rec.toolName,
+            { toolName: rec.toolName },
           );
           const park = (wakeAt?: number): StepResult =>
             inDetachedTree

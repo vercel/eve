@@ -237,12 +237,14 @@ export function createBashTool(
               ctx.yieldSignal !== undefined && { yieldSignal: ctx.yieldSignal }),
           });
           if (result.status === "completed") return { done: result };
+          const { yieldedBySignal, ...runningOutput } = result;
           const waitSeconds = resolveBashWaitSeconds(bashInput.timeout, yieldSeconds);
           const nowMs = ctx.now();
           const deadlineMs = nowMs + MAX_BASH_TASK_MS;
-          if (result.yieldedBySignal === true) {
+          if (yieldedBySignal === true) {
             const yieldDeadlineMs = Math.min(startedAtMs + waitSeconds * 1_000, deadlineMs);
             return {
+              pendingOutput: runningOutput,
               state: {
                 deadlineMs,
                 directory: result.outputDirectory,
@@ -261,6 +263,7 @@ export function createBashTool(
               state: { deadlineMs, directory: result.outputDirectory, pid: result.pid },
               wait: { wakeAt: Math.min(nowMs + 2_000, deadlineMs) },
             },
+            pendingOutput: runningOutput,
           };
         },
         toModelOutput: bashModelOutput,
