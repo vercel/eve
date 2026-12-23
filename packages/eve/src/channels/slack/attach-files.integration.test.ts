@@ -169,18 +169,6 @@ async function runAttachHarness(
   });
 
   const model = markMockModel(createScriptedModel(input.steps, { modelId: input.name }).model);
-  const tools =
-    input.useCustomTool === true
-      ? {
-          custom_attach: defineTool({
-            description: "Attach files via attachSlackFiles directly.",
-            execute: async ({ path }, ctx) => await attachSlackFiles(ctx, channel, [{ path }]),
-            inputSchema: z.object({ path: z.string() }),
-          }),
-        }
-      : {
-          attach_files: slackAttachFilesTool(channel),
-        };
 
   const appRoot = await createAppRoot(`eve-slack-attach-${input.name}-`);
   const agent = createAgent(
@@ -207,7 +195,18 @@ async function runAttachHarness(
       model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
       name: input.name,
       sandbox: sandboxEnv,
-      tools,
+      tools:
+        input.useCustomTool === true
+          ? {
+              custom_attach: defineTool({
+                description: "Attach files via attachSlackFiles directly.",
+                execute: async ({ path }, ctx) => await attachSlackFiles(ctx, channel, [{ path }]),
+                inputSchema: z.object({ path: z.string() }),
+              }),
+            }
+          : {
+              attach_files: slackAttachFilesTool(channel),
+            },
     },
     { channels: { slack: channel } },
   );

@@ -168,13 +168,13 @@ export interface StepLifecycleScope {
   idleWakeAt?(): number | undefined;
   wrapHandleEvent?(
     handleEvent: (
-      publication: import("#harness/session-machine/commit.js").SessionPublication,
+      publication: import("#harness/types.js").SessionPublication,
       messages?: readonly import("ai").ModelMessage[],
     ) => Promise<void>,
   ): (
-    publication: import("#harness/session-machine/commit.js").SessionPublication,
+    publication: import("#harness/types.js").SessionPublication,
     messages?: readonly import("ai").ModelMessage[],
-  ) => Promise<void>;
+  ) => Promise<void> | void;
 }
 
 export interface StepLifecyclePort {

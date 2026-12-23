@@ -395,7 +395,8 @@ export function createRuntimeStepLifecycle(
       idleWakeAt: () => computedIdleWakeAt,
       instrumentation: boundInstrumentation?.prepareExecution(),
       ...(boundInstrumentation !== undefined && {
-        wrapHandleEvent: (handleEvent) => boundInstrumentation.createHandleEvent({ handleEvent }),
+        wrapHandleEvent: (handleEvent) =>
+          boundInstrumentation.createHandleEvent({ handleEvent }) ?? handleEvent,
       }),
       async onEnd(reason) {
         if (activeSessionId !== undefined) sessionCallbackBaseUrls.delete(activeSessionId);

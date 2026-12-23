@@ -123,7 +123,7 @@ export function createActorSliceDriver(
                 config.channelHost!.seedStepContext!(ctx, {
                   binding: stepChannel,
                   drive,
-                  sessionId: drive.sessionId,
+                  sessionId: drive.record.sessionId,
                 }),
             }),
           serializedContext,

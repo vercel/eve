@@ -155,14 +155,17 @@ function continuationToStepInput(
   const deliveries =
     metaList !== undefined && metaList.length > 0
       ? metaList.map((meta, index) => {
-          const payload = continuation.payloads[meta.payloadIndex] ?? continuation.payloads[index];
+          const payload =
+            (meta.payloadIndex !== undefined
+              ? continuation.payloads[meta.payloadIndex]
+              : undefined) ?? continuation.payloads[index];
           const source = definedFields({
             channel: meta.channelKind ?? "runtime",
             channelName: meta.channelName,
             hook: meta.hook,
           });
           return {
-            deliveryId: meta.deliveryId,
+            deliveryId: meta.deliveryId ?? deliveryId,
             parts: textPartsOf(payload?.message),
             source,
           };

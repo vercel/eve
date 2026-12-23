@@ -610,7 +610,16 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
               eveVersion: "",
             }
           : undefined;
-      const publishDirect = lifecycleScope?.wrapHandleEvent?.(publish) ?? publish;
+      const wrappedPublish = lifecycleScope?.wrapHandleEvent?.(publish);
+      const publishDirect: (
+        publication: SessionPublication,
+        messages?: readonly import("ai").ModelMessage[],
+      ) => Promise<void> =
+        wrappedPublish !== undefined
+          ? async (publication, messages) => {
+              await wrappedPublish(publication, messages);
+            }
+          : publish;
       const activeKernelConfig: KernelConfig = {
         ...kernelConfig,
         ...(lifecycleScope?.instrumentation !== undefined && {
