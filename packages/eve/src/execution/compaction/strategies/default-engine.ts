@@ -166,7 +166,17 @@ export async function compactMessages(
   }
   let whole: Promise<string> | undefined;
   const stageSummary = async (stage: CompactionStage): Promise<string> => {
-    if (removed !== undefined && stage === "tail") return await summarizeMessages(removed);
+    if (removed !== undefined && removed.length > 0 && stage === "tail") {
+      return await summarizeMessages(removed);
+    }
+    if (
+      removed !== undefined &&
+      removed.length === 0 &&
+      stage === "tail" &&
+      previousCheckpoint !== undefined
+    ) {
+      return previousCheckpoint;
+    }
     return await (whole ??= summarizeMessages(everything));
   };
 

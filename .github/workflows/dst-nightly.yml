@@ -60,6 +60,7 @@ jobs:
             src/hosts/world/world-actor-part2.dst.test.ts \
             src/hosts/world/world-actor-part3.dst.test.ts \
             src/hosts/world/world-actor-part4.dst.test.ts \
+            src/hosts/actor-differential.dst.test.ts \
             src/definitions/harness/harness-adversarial.dst.test.ts \
             src/execution/core-host.dst.test.ts \
             src/client/session-store-fuzz.dst.test.ts

@@ -91,7 +91,9 @@ export function hasAdmittablePendingInput(
 export const cancelMatchesTurn = (
   cancel: boolean | string | undefined,
   turnId: string | undefined,
-): boolean => cancel === true || (turnId !== undefined && cancel === turnId);
+): boolean =>
+  cancel === true ||
+  (turnId !== undefined && typeof cancel === "string" && cancel.length > 0 && cancel === turnId);
 
 export const hasActiveCancel = (
   record: Pick<SessionRecord, "cancelRequested" | "state">,

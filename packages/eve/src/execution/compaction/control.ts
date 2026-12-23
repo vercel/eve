@@ -1,5 +1,5 @@
 import { hasStage } from "#definitions/harness/stack.js";
-import { compactionConfig } from "#execution/compaction/config.js";
+import { compactionConfig } from "#execution/compaction/engine.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { decideHistory, lazyChange } from "#execution/compaction/step.js";
 import { effectiveSessionUsage } from "#execution/core/budget.js";
