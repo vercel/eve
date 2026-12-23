@@ -7,11 +7,7 @@ import {
 } from "#channel/interaction-prompts.js";
 import { responderOf } from "#protocol/session-projection/ui-selectors.js";
 import { createLogger, logError } from "#context/logging.js";
-import {
-  extractSlackSpeakerSuffix,
-  slackSessionTargetOf,
-  slackSessionToken,
-} from "#channels/slack/api.js";
+import { slackSessionTargetOf, slackSessionToken } from "#channels/slack/api.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
@@ -98,8 +94,7 @@ function compactSlackRouteToken(
   if (encodeURIComponent(activeToken).length <= MAX_INLINE_ROUTE_TOKEN_CHARS) {
     return activeToken;
   }
-  const speakerSuffix = extractSlackSpeakerSuffix(activeToken) ?? "";
-  const compact = `k:${createHash("sha256").update(activeToken).digest("hex").slice(0, 24)}${speakerSuffix}`;
+  const compact = `k:${createHash("sha256").update(activeToken).digest("hex").slice(0, 24)}`;
   channel.continuation?.alias(compact);
   return compact;
 }
