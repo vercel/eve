@@ -969,6 +969,8 @@ function teamsConversationTokenPrefix(
   return `${encodeURIComponent(tenantId ?? "_")}:${encodeURIComponent(normalized)}:`;
 }
 
+const TEAMS_SPEAKER_SUFFIX_RE = /:speaker:[^:]+$/u;
+
 function isSharedSpeakerSessionKey(sessionKey: TeamsChannelConfig["sessionKey"]): boolean {
   return (
     sessionKey === "speaker" ||
@@ -984,46 +986,33 @@ function cardContinuationToken(
   sessionKey?: TeamsChannelConfig["sessionKey"],
 ): string | null {
   const requiresSpeaker = activity.scope !== "personal" && isSharedSpeakerSessionKey(sessionKey);
-  const senderId = activity.from.aadObjectId ?? activity.from.id;
-  const requiredSpeakerSuffix = requiresSpeaker
-    ? senderId
-      ? `:speaker:${encodeURIComponent(senderId)}`
-      : null
-    : undefined;
-  if (requiredSpeakerSuffix === null) {
-    log.warn("dropped Teams card callback: speaker mode requires sender identity");
-    return null;
-  }
   if (explicitToken !== null && explicitToken.length > 0) {
     const requiredPrefix = teamsConversationTokenPrefix(
       activity.tenantId ?? state.tenantId,
       activity.conversation.id,
     );
-    if (
-      explicitToken.startsWith(requiredPrefix) &&
-      (requiredSpeakerSuffix === undefined || explicitToken.endsWith(requiredSpeakerSuffix))
-    ) {
-      return explicitToken;
+    if (!explicitToken.startsWith(requiredPrefix)) {
+      log.warn(
+        "dropped Teams card callback: continuationToken outside activity conversation scope",
+      );
+      return null;
     }
-    log.warn("dropped Teams card callback: continuationToken outside activity scope");
-    return null;
+    if (requiresSpeaker && TEAMS_SPEAKER_SUFFIX_RE.test(explicitToken)) {
+      const senderId = activity.from.aadObjectId ?? activity.from.id;
+      if (!senderId || !explicitToken.endsWith(`:speaker:${encodeURIComponent(senderId)}`)) {
+        log.warn("dropped Teams card callback: continuationToken outside sender speaker scope");
+        return null;
+      }
+    }
+    return explicitToken;
   }
-  const baseToken =
-    replyToActivityId === null
-      ? stateToken(state)
-      : teamsContinuationToken({
-          conversationId: activity.conversation.id,
-          replyToActivityId,
-          tenantId: activity.tenantId,
-        });
-  return requiresSpeaker
-    ? deriveTeamsContinuationToken({
-        baseToken,
-        isPersonal: false,
-        sessionKey,
-        speakerId: senderId,
-      })
-    : baseToken;
+  return replyToActivityId === null
+    ? stateToken(state)
+    : teamsContinuationToken({
+        conversationId: activity.conversation.id,
+        replyToActivityId,
+        tenantId: activity.tenantId,
+      });
 }
 
 function answerStatePatch(

@@ -1069,6 +1069,30 @@ describe("teamsChannel session scoping presets", () => {
       { from: from as never },
     );
     expect(respondedTokens).toEqual(["TENANT:CONV:ROOT_1:speaker:AAD_ALICE"]);
+
+    await firePost(
+      channel,
+      {
+        ...baseActivity({ conversationType: "channel" }),
+        from: { aadObjectId: "AAD_BOB", id: "U_BOB", name: "Bob" },
+        id: "CLICK_PROACTIVE",
+        name: "adaptiveCard/action",
+        type: "invoke",
+        value: {
+          action: {
+            data: {
+              eve_input: {
+                optionId: "approve",
+                replyToActivityId: "ROOT_1",
+                requestId: "req_2",
+              },
+            },
+          },
+        },
+      },
+      { from: from as never },
+    );
+    expect(respondedTokens).toEqual(["TENANT:CONV:ROOT_1:speaker:AAD_ALICE", "TENANT:CONV:ROOT_1"]);
   });
 });
 
