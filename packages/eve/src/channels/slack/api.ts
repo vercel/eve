@@ -71,11 +71,38 @@ export function slackCodeChannelContinuationToken(channelId: string): string {
   return `code:${channelId}`;
 }
 
+export interface SlackMultiAppIdentity {
+  readonly appId: string;
+  readonly installationTeamId: string;
+}
+
+export function slackMultiAppPrefix(identity: SlackMultiAppIdentity): string {
+  return `app:${encodeURIComponent(identity.appId)}:${encodeURIComponent(identity.installationTeamId)}:`;
+}
+
+export function ensureSlackMultiAppToken(token: string, identity: SlackMultiAppIdentity): string {
+  const prefix = slackMultiAppPrefix(identity);
+  return token.startsWith(prefix) ? token : `${prefix}${token}`;
+}
+
+export function hasSlackMultiAppPrefix(token: string, identity: SlackMultiAppIdentity): boolean {
+  return token.startsWith(slackMultiAppPrefix(identity));
+}
+
+export function extractSlackMultiAppPrefix(token: string): string | undefined {
+  if (!token.startsWith("app:")) return undefined;
+  const second = token.indexOf(":", 4);
+  if (second <= 4) return undefined;
+  const third = token.indexOf(":", second + 1);
+  if (third <= second + 1) return undefined;
+  return token.slice(0, third + 1);
+}
+
 export function deriveSlackContinuationToken(input: {
   readonly channelId: string;
   readonly codeChannel?: boolean;
   readonly isDirectMessage?: boolean;
-  readonly multiApp?: { readonly appId: string; readonly installationTeamId: string };
+  readonly multiApp?: SlackMultiAppIdentity;
   readonly sessionKey?: "thread" | "speaker" | ((...args: never[]) => unknown);
   readonly threadTs: string;
   readonly userId?: string | null;
@@ -94,11 +121,7 @@ export function deriveSlackContinuationToken(input: {
     token = `${token}:speaker:${encodeURIComponent(input.userId)}`;
   }
   if (input.multiApp !== undefined) {
-    return slackMultiAppContinuationToken({
-      appId: input.multiApp.appId,
-      baseToken: token,
-      installationTeamId: input.multiApp.installationTeamId,
-    });
+    return ensureSlackMultiAppToken(token, input.multiApp);
   }
   return token;
 }
@@ -108,7 +131,10 @@ export function slackMultiAppContinuationToken(input: {
   readonly baseToken: string;
   readonly installationTeamId: string;
 }): string {
-  return `app:${encodeURIComponent(input.appId)}:${encodeURIComponent(input.installationTeamId)}:${input.baseToken}`;
+  return ensureSlackMultiAppToken(input.baseToken, {
+    appId: input.appId,
+    installationTeamId: input.installationTeamId,
+  });
 }
 
 export function slackSessionTargetOf(
@@ -393,6 +419,8 @@ export interface SlackThread {
  * (`ctx.thread`).
  */
 export interface SlackHandle {
+  /** Receiving Slack app id (`api_app_id`), when known. */
+  readonly appId?: string;
   /** Slack channel id. */
   readonly channelId: string;
   /**
@@ -495,8 +523,9 @@ export function slackThreadCacheKey(
   teamId: string | undefined,
   channelId: string,
   threadTs: string,
+  appId?: string,
 ): string {
-  return `${teamId ?? ""}:${channelId}:${threadTs}`;
+  return `${appId ?? ""}:${teamId ?? ""}:${channelId}:${threadTs}`;
 }
 
 export function createSlackThreadCache(options?: {
@@ -779,6 +808,7 @@ export function buildSlackBinding(input: {
         input.installationTeamId ?? input.teamId,
         input.channelId,
         currentThreadTs,
+        input.appId,
       );
       const cached = input.threadCache?.get(cacheKey);
       const cachedStartTs = cached?.windowStartTs;
@@ -987,6 +1017,7 @@ export function buildSlackBinding(input: {
   };
 
   const slack: SlackHandle = {
+    ...(input.appId !== undefined && { appId: input.appId }),
     channelId: input.channelId,
     get threadTs() {
       return currentThreadTs;

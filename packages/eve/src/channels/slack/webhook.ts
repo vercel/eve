@@ -99,6 +99,7 @@ export async function handleEventPost(input: {
     const runStop = () =>
       handleSlackSessionStopped({
         api: input.api,
+        ...(appId !== undefined && { appId }),
         config,
         event: stopEvent,
         resolveSession: input.resolveSession,

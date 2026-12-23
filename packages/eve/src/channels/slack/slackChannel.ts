@@ -8,6 +8,7 @@ import {
   buildSlackBinding,
   createSlackThreadCache,
   deriveSlackContinuationToken,
+  slackMultiAppPrefix,
 } from "#channels/slack/api.js";
 import {
   createDefaultSlackEvents,
@@ -76,10 +77,14 @@ function rebuildSlackContext(
   api: SlackTransportOptions | undefined,
   credentials: SlackChannelCredentials | undefined,
   unfurls: SlackChannelConfig["unfurls"],
-  sessionKey: SlackChannelConfig["sessionKey"],
+  options: {
+    readonly multiApp: boolean;
+    readonly sessionKey: SlackChannelConfig["sessionKey"];
+  },
 ): SlackChannelContext {
   const { thread, slack } = buildSlackBinding({
     api,
+    ...(state.appId && { appId: state.appId }),
     ...(unfurls !== undefined && { unfurls }),
     botToken: credentials?.botToken,
     channelId: state.channelId ?? "",
@@ -95,26 +100,33 @@ function rebuildSlackContext(
       if (state.channelId) {
         const currentToken = session.continuation?.token;
         const isDirectMessage = state.spaceType === "direct" || state.channelId.startsWith("D");
+        const multiApp =
+          options.multiApp && state.appId && state.installationTeamId
+            ? { appId: state.appId, installationTeamId: state.installationTeamId }
+            : undefined;
         const previousDefault = deriveSlackContinuationToken({
           channelId: state.channelId,
           codeChannel: state.codeChannel === true,
           isDirectMessage,
-          sessionKey,
+          ...(multiApp !== undefined && { multiApp }),
+          sessionKey: options.sessionKey,
           threadTs: previousThreadTs,
           userId: state.triggeringUserId,
         });
+        const threadlessPrefix = `${multiApp === undefined ? "" : slackMultiAppPrefix(multiApp)}${state.channelId}:`;
         const shouldAlias =
-          typeof sessionKey !== "function" ||
+          typeof options.sessionKey !== "function" ||
           currentToken === undefined ||
           currentToken === previousDefault ||
-          (previousThreadTs === "" && currentToken.startsWith(`${state.channelId}:`));
+          (previousThreadTs === "" && currentToken.startsWith(threadlessPrefix));
         if (shouldAlias) {
           session.continuation?.alias(
             deriveSlackContinuationToken({
               channelId: state.channelId,
               codeChannel: state.codeChannel === true,
               isDirectMessage,
-              sessionKey,
+              ...(multiApp !== undefined && { multiApp }),
+              sessionKey: options.sessionKey,
               threadTs: ts,
               userId: state.triggeringUserId,
             }),
@@ -221,6 +233,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       channelId: null as string | null,
       threadTs: null as string | null,
       teamId: null as string | null,
+      appId: null as string | null,
       installationTeamId: null as string | null,
       triggeringUserId: null,
       triggeringMessageTs: null,
@@ -249,14 +262,10 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     space: ({ state }) => slackConversationSpace(state),
 
     context(state, session) {
-      return rebuildSlackContext(
-        state,
-        session,
-        api,
-        config.credentials,
-        config.unfurls,
-        config.sessionKey,
-      );
+      return rebuildSlackContext(state, session, api, config.credentials, config.unfurls, {
+        multiApp: config.multiApp === true,
+        sessionKey: config.sessionKey,
+      });
     },
 
     deliver(
@@ -320,6 +329,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
         api,
         codeChannels: config.codeChannels === true,
         credentials: config.credentials,
+        multiApp: config.multiApp === true,
       });
     },
 
