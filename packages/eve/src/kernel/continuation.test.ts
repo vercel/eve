@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   earliestWakeAt,
   hasRunnableContinuation,
+  holdingDetachedTaskIds,
   nextContinuationForStep,
   type ContinuationSummary,
 } from "#kernel/continuation.js";
@@ -51,7 +52,34 @@ describe("ToolContinuation helpers", () => {
 
   it("returns the earliest wakeAt across waiting continuations", () => {
     const laterWait = { ...earlierWait, callId: "c-late", waiting: { wakeAt: 2_000 } };
-    expect(earliestWakeAt([codeMode])).toBeUndefined();
-    expect(earliestWakeAt([waitingTool, laterWait, earlierWait, codeMode])).toBe(1_000);
+    const askWait: ContinuationSummary = {
+      callId: "c-ask",
+      kind: "builtin-durable",
+      onSteer: "cancel",
+      version: 1,
+      waiting: { askIds: ["ask-1"] },
+    };
+    expect(earliestWakeAt([codeMode, askWait])).toBeUndefined();
+    expect(earliestWakeAt([waitingTool, askWait, laterWait, earlierWait, codeMode])).toBe(1_000);
+  });
+
+  it("collects holding detached task IDs with holdsTurn defaulting to true", () => {
+    const holding: ContinuationSummary = {
+      callId: "call-bash-1",
+      detached: true,
+      kind: "builtin-durable",
+      onSteer: "keep",
+      task: { holdsTurn: true, taskId: "task-bash-1", taskKind: "tool", toolName: "bash" },
+      version: 1,
+    };
+    const nonHolding: ContinuationSummary = {
+      callId: "call-bg-2",
+      detached: true,
+      kind: "builtin-durable",
+      onSteer: "keep",
+      task: { holdsTurn: false, taskId: "task-bg-2", taskKind: "tool", toolName: "bg" },
+      version: 1,
+    };
+    expect(holdingDetachedTaskIds([codeMode, holding, nonHolding])).toEqual(["task-bash-1"]);
   });
 });

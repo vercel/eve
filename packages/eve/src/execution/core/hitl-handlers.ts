@@ -20,7 +20,6 @@ import type {
   BackgroundTaskDispatchInput,
   HarnessStepInput,
   HarnessToolLookup,
-  PromotedTaskCall,
   StepResult,
 } from "#harness/types.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
@@ -62,7 +61,6 @@ export interface ParkBatchInput {
   readonly asks?: readonly ApprovalAsk[];
   readonly clearances?: Readonly<Record<string, Clearance>>;
   readonly continuations?: readonly ToolContinuation[];
-  readonly promoted?: readonly PromotedTaskCall[];
   readonly signIns?: readonly ToolSignIn[];
   readonly workflowCalls?: readonly CoordinationToolCall[];
 }
@@ -158,7 +156,7 @@ export async function commitParkedStep(
   runtime: StepRuntime,
   store: SessionStore,
   step: ParkBatchStep,
-  batch: Pick<ParkBatchInput, "clearances" | "continuations" | "promoted" | "workflowCalls">,
+  batch: Pick<ParkBatchInput, "clearances" | "continuations" | "workflowCalls">,
   options?: {
     readonly applyParked?: (
       parked: Pick<
@@ -176,7 +174,6 @@ export async function commitParkedStep(
         calls: batch.workflowCalls ?? [],
         clearances: batch.clearances ?? {},
         ...(step.program && { owner: step.program.callId }),
-        promoted: batch.promoted,
         tools: step.tools,
         turnId: step.event.turnId,
       });

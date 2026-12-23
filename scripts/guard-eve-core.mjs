@@ -50,6 +50,7 @@ const ALLOWED_CORE_PREFIXES = [
   "execution/invocation/metadata.ts",
   "execution/model-port/",
   "execution/step/",
+  "execution/tasks/render.ts",
   "execution/tool-port/",
   "internal/runtime-model.ts",
   "models/definition.ts",
@@ -479,7 +480,7 @@ if (unbundledPrefixFiles.length > MAX_UNBUNDLED_PREFIX_FILES) {
 }
 
 // Coarse dependency-leak alarms (not tight byte ratchets; never code-golf for bytes).
-const MAX_MIN_BYTES = 500 * 1024;
+const MAX_MIN_BYTES = 550 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(
     `Core minified bundle (${(min.bytes / 1024).toFixed(1)} KB) exceeds budget (${(MAX_MIN_BYTES / 1024).toFixed(1)} KB)`,

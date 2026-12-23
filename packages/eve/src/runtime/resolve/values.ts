@@ -93,10 +93,9 @@ import {
   frameworkTool,
   isFrameworkTool,
   isInteractionOnly,
-  isPromotesToTask,
   markInteractionOnly,
-  markPromotesToTask,
 } from "#tools/provided/framework-tool.js";
+import { registrationOf, withRegistration } from "#execution/core/tool-registration.js";
 import { WEB_SEARCH_TOOL_DESCRIPTION } from "#tools/provided/web-search.js";
 import { isToolSchema, toInputSchema, toOutputSchema } from "#tools/schema.js";
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
@@ -386,8 +385,12 @@ export function resolveToolValue(
   );
   const handling = behavior.handling;
   const wp = def.workflowProgram;
+  const reg = registrationOf(record);
   const execute =
-    handling?.kind === "workflow-tool" || handling?.kind === "dispatch" || wp?.tools === true
+    handling?.kind === "workflow-tool" ||
+    handling?.kind === "dispatch" ||
+    wp?.tools === true ||
+    reg !== undefined
       ? undefined
       : (expectFunction(
           record.execute,
@@ -418,10 +421,9 @@ export function resolveToolValue(
   const marked = isFrameworkTool(record) ? frameworkTool(resolved) : resolved;
   const withInteraction = isInteractionOnly(record.execute) ? markInteractionOnly(marked) : marked;
   return {
-    definition: isPromotesToTask(record.execute)
-      ? markPromotesToTask(withInteraction)
-      : withInteraction,
-    hasExecute: true,
+    definition:
+      reg !== undefined ? Object.assign(withInteraction, withRegistration(reg)) : withInteraction,
+    hasExecute: execute !== undefined || isWorkflowLike || wp !== undefined || reg !== undefined,
     kind: "tool",
   };
 }

@@ -8,7 +8,7 @@ import {
   runClearedToolCall,
   settleFailedCall,
 } from "./call-executor.js";
-import { cancelPromotedTasks, type HarnessToolDefinition } from "#harness/execute-tool.js";
+import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { InterruptedCall } from "#harness/interrupted-attempt.js";
 import type { JsonValue } from "#shared/json.js";
 import {
@@ -24,7 +24,7 @@ import {
   type RunnableTool,
 } from "#harness/tools.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
-import type { HandleEventFn, HarnessToolLookup, PromotedTaskCall } from "#harness/types.js";
+import type { HandleEventFn, HarnessToolLookup } from "#harness/types.js";
 import type {
   ScheduledToolCallInput,
   ToolCallScheduleDirective,
@@ -89,24 +89,9 @@ function isEagerEligible(
 ): definition is RunnableTool {
   return (
     isRunnableTool(definition) &&
+    definition.registration?.kind !== "durable" &&
     (definition.endsTurn === undefined || definition.endsTurn === false)
   );
-}
-
-function collectPromoted(
-  results: readonly PromiseSettledResult<EagerCallResolution>[],
-): PromotedTaskCall[] {
-  const promoted: PromotedTaskCall[] = [];
-  for (const result of results) {
-    if (
-      result.status === "fulfilled" &&
-      result.value.kind === "executed" &&
-      result.value.outcome.promoted !== undefined
-    ) {
-      promoted.push(result.value.outcome.promoted);
-    }
-  }
-  return promoted;
 }
 
 export function createEagerInlineCalls(input: {
@@ -268,7 +253,6 @@ export function createEagerInlineCalls(input: {
           { callId, input: toolCall.input, toolName: toolCall.toolName },
           {
             abortSignal: executionSignal,
-            allowTaskPromotion: true,
             beforeExecute: input.beforeExecute,
             beforeToolStart: input.beforeToolStart,
             ctx: input.ctx,
@@ -389,8 +373,6 @@ export function createEagerInlineCalls(input: {
         return { calls: [], hasSignIn: false };
       }
       const settled = await Promise.allSettled(remaining.map((entry) => entry.promise));
-      const promoted = collectPromoted(settled);
-      if (promoted.length > 0) await cancelPromotedTasks(promoted);
       const calls: SettledEagerCall[] = [];
       let hasSignIn = false;
       const fail = (entry: EagerInlineCallEntry, err: unknown) =>
@@ -417,16 +399,6 @@ export function createEagerInlineCalls(input: {
         }
         const resolution = (result as PromiseFulfilledResult<EagerCallResolution>).value;
         if (resolution.kind === "executed") {
-          if (resolution.outcome.promoted !== undefined) {
-            calls.push({
-              call: entry.call,
-              outcome: await fail(
-                entry,
-                "The background task was cancelled because the model response ended early.",
-              ),
-            });
-            continue;
-          }
           if (resolution.outcome.signIn !== undefined) hasSignIn = true;
           calls.push({ call: entry.call, outcome: resolution.outcome });
         }
@@ -443,14 +415,12 @@ export function createEagerInlineCalls(input: {
       abortGate(reason);
       if (!attemptAbort.signal.aborted) attemptAbort.abort(reason);
       const settled = await Promise.allSettled(remaining.map((entry) => entry.promise));
-      const promoted = collectPromoted(settled);
       let streamError = deadStreamError;
       for (const result of settled) {
         if (result.status === "rejected") {
           streamError ??= findSessionStreamWriteError(result.reason);
         }
       }
-      if (promoted.length > 0) await cancelPromotedTasks(promoted);
       return streamError;
     },
   };

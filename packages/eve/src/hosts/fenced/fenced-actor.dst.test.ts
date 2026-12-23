@@ -5,7 +5,7 @@ import { z } from "zod";
 import { contextStorage } from "#context/container.js";
 import { CapabilitiesKey } from "#context/keys.js";
 import { createCoreSession, type CoreSessionHandle } from "#embed/core-session.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import type { ActorDeliverResult } from "#hosts/fenced/fenced-actor.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
 import {
@@ -297,7 +297,9 @@ function tapeFoldedLine(_view: unknown, line: Line, position: number): void {
 function receiptsIn(value: unknown, into: Set<string>): void {
   if (value === null || typeof value !== "object") return;
   for (const [key, inner] of Object.entries(value)) {
-    if (key === "completedSteps" && inner !== null && typeof inner === "object") {
+    if (key === "ticket" && typeof inner === "string") {
+      into.add(inner);
+    } else if (key === "completedSteps" && inner !== null && typeof inner === "object") {
       for (const step of Object.keys(inner)) into.add(step);
     } else receiptsIn(inner, into);
   }
@@ -373,7 +375,7 @@ function createSimulatedStorage(
           entry.position >= simulation.committedPosition &&
           entry.position < position,
       );
-      const slice = folded.at(-1)?.slice;
+      const slice = folded.findLast((entry) => entry.position === position - 1)?.slice;
       if (slice === undefined)
         simulation.violations.push(`a commit advanced to ${position} without folding a line`);
       for (const entry of folded) {
@@ -705,23 +707,27 @@ async function runSimulation(seed: number): Promise<Simulation> {
             execute: async (_input, ctx) => ({ deployed: await ran(toolRuns, ctx.callId, "tool") }),
             inputSchema: z.object({ subject: z.string() }),
           }),
-          nap: defineBuiltinDurableTool({
+          nap: defineResumableTool({
             description: "Pause durably.",
             inputSchema: z.object({ subject: z.string() }),
-            run: async (_input: unknown, ctx) => {
-              await ctx.sleep(2_000);
-              return { rested: true };
-            },
+            onSteer: "keep",
+            resume: () => ({ done: { rested: true } }),
+            start: (_input, ctx) => ({ state: null, wait: { wakeAt: ctx.now() + 2_000 } }),
           }),
-          poll_job: defineBuiltinDurableTool({
+          poll_job: defineResumableTool<
+            { readonly subject: string },
+            { readonly subject: string; readonly ticket: string }
+          >({
             description: "Poll a background job durably.",
             inputSchema: z.object({ subject: z.string() }),
-            run: async ({ subject }: { readonly subject: string }, ctx) => {
-              const ticket = await ctx.step(`reserve:${subject}`, () => step(`reserve:${subject}`));
-              await ctx.sleep(1_500);
-              const receipt = await ctx.step(`finish:${subject}`, () => step(`finish:${subject}`));
-              return { receipt, ticket };
-            },
+            onSteer: "keep",
+            resume: async ({ subject, ticket }) => ({
+              done: { receipt: await step(`finish:${subject}`), ticket },
+            }),
+            start: async ({ subject }, ctx) => ({
+              state: { subject, ticket: await step(`reserve:${subject}`) },
+              wait: { wakeAt: ctx.now() + 1_500 },
+            }),
           }),
           read_status: defineTool({
             description: "Read current status.",

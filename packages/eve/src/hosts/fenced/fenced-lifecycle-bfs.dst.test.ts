@@ -11,10 +11,7 @@ import {
   type ActorDriveState,
   type BaseLocalSession,
 } from "#hosts/fenced/actor-shared.js";
-import {
-  createBuiltinDurableDriver,
-  defineBuiltinDurableTool,
-} from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime, type ActorDeliverResult } from "#hosts/fenced/fenced-actor.js";
 import {
   activeTurnOf,
@@ -27,8 +24,8 @@ import {
   type PendingDelivery,
   type SessionRecord,
 } from "#hosts/fenced/session-record.js";
-import { createMemoryStorage } from "#hosts/fenced/storage.js";
-import { applyTransition, sessionView, unchangedBy } from "#harness/session-machine/commit.js";
+import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
+import { sessionView, applyTransition, unchangedBy } from "#harness/session-machine/commit.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import {
   cancel,
@@ -95,6 +92,7 @@ function continuationsFrom(s: KernelBfsState): ContinuationSummary[] {
   if (s.bg === "waiting") {
     out.push({
       callId: "bg",
+      detached: true,
       kind: "builtin-durable",
       onSteer: "keep",
       version: 1,
@@ -103,6 +101,7 @@ function continuationsFrom(s: KernelBfsState): ContinuationSummary[] {
   } else if (s.bg === "due") {
     out.push({
       callId: "bg",
+      detached: true,
       kind: "builtin-durable",
       onSteer: "keep",
       version: 1,
@@ -345,7 +344,7 @@ describe("exhaustive small-scope BFS state-space explorer for kernel, FencedActo
         transitionsChecked += 1;
 
         if (contDecision?.action === "cancel") {
-          expect(contDecision.continuation.callId).not.toBe("bg");
+          expect(contDecision.continuation.detached).not.toBe(true);
           expect(contDecision.continuation.onSteer).toBe("cancel");
         }
         if (effect.kind === "cancel_continuation") {
@@ -965,32 +964,96 @@ describe("exhaustive small-scope BFS state-space explorer for kernel, FencedActo
     expect(rInt0?.settledTurn?.output).toBe("turn-0-natural");
   });
 
-  it("cancels parked durable sleep waits on steer and terminates durable continuations on session cancel", async () => {
-    let clock5 = 5_000;
-    const storage5 = createMemoryStorage();
-    const waitBody = async (
-      { ms }: { readonly ms: number },
-      ctx: { sleep(durationMs: number): Promise<void> },
-    ) => {
-      await ctx.sleep(ms);
-      return { slept: ms };
+  it("never executes spec.start() before a durable call.started checkpoint is committed", async () => {
+    const baseStorage4 = createMemoryStorage();
+    const observedStartStatus: (string | undefined)[] = [];
+    const spyStorage4: SessionStorage = {
+      cas: (k, v, val) => baseStorage4.cas(k, v, val),
+      delete: (k) => baseStorage4.delete(k),
+      deletePrefix: (p) => baseStorage4.deletePrefix?.(p) ?? Promise.resolve(),
+      get: (k) => baseStorage4.get(k),
+      list: (p) => baseStorage4.list(p),
     };
-    const waitTool = defineBuiltinDurableTool<{ readonly ms: number }>({
-      description: "Durable sleep wait tool.",
-      inputSchema: z.object({ ms: z.number() }),
+    const keepStartTool = defineResumableTool({
+      description: "Keep-on-steer resumable tool verifying durable start checkpoint.",
+      inputSchema: z.object({ tag: z.string() }),
+      onSteer: "keep",
+      resume: () => ({ done: { ok: true } }),
+      start: async (_input, ctx) => {
+        const entry = await baseStorage4.get(sessionStorageKey("sess-start-ckpt"));
+        const parsed = entry ? parseSessionRecord(entry.value) : undefined;
+        const callRow = parsed ? storedProjection(parsed.state).view.calls[ctx.callId] : undefined;
+        observedStartStatus.push(callRow?.status);
+        return { done: { ok: true } };
+      },
+    });
+    const session4 = createCoreSession({
+      agent: {
+        instructions: "Call keep_start.",
+        model: createScriptedModel(
+          [
+            { toolCall: { id: "call-keep-1", input: { tag: "a" }, name: "keep_start" } },
+            "finished",
+          ],
+          { chunkDelayInMs: null },
+        ).model,
+        modelContextWindowTokens: 128_000,
+        name: "start-ckpt-agent",
+        tools: { keep_start: keepStartTool },
+      },
+      sessionId: "sess-start-ckpt",
+      storage: spyStorage4,
+    });
+    const res4 = await session4.send("go");
+    expect(res4.settledTurn?.output).toBe("finished");
+    expect(observedStartStatus).toEqual(["running"]);
+  });
+
+  it("never cancels detached tasks on steer, always cancels onSteer:cancel foreground waits, and terminates all continuations on session cancel", async () => {
+    const cancelledHooks: string[] = [];
+    const clock5 = 5_000;
+    const storage5 = createMemoryStorage();
+    const waitTool = defineResumableTool({
+      description: "Foreground cancellable wait tool.",
+      inputSchema: z.object({ id: z.string() }),
+      onCancel: () => {
+        cancelledHooks.push("fg");
+        return { output: { cancelled: true } };
+      },
       onSteer: "cancel",
-      run: waitBody,
+      resume: () => ({ done: { resumed: true } }),
+      start: (_input, ctx) => ({ state: "waiting", wait: { wakeAt: ctx.now() + 60_000 } }),
+    });
+    const detachTool = defineResumableTool({
+      description: "Detached background tool.",
+      detaches: true,
+      inputSchema: z.object({ id: z.string() }),
+      onCancel: () => {
+        cancelledHooks.push("bg");
+      },
+      onSteer: "keep",
+      resume: () => ({ done: { bgDone: true } }),
+      start: (_input, ctx) => ({
+        detach: {
+          receipt: "bg-started",
+          state: "bg-running",
+          wait: { wakeAt: ctx.now() + 60_000 },
+        },
+      }),
     });
     let step5 = 0;
     const session5 = createCoreSession({
       agent: {
-        instructions: "Run fg_wait.",
+        instructions: "Run bg then fg.",
         model: createScriptedModel(
           () => {
             step5 += 1;
-            if (step5 === 1 || step5 === 2) {
+            if (step5 === 1) {
               return {
-                toolCall: { id: `c-fg-${step5}`, input: { ms: 60_000 }, name: "fg_wait" },
+                toolCalls: [
+                  { id: "c-bg", input: { id: "bg1" }, name: "bg_task" },
+                  { id: "c-fg", input: { id: "fg1" }, name: "fg_wait" },
+                ],
               };
             }
             return `after-steer-${step5}`;
@@ -999,25 +1062,27 @@ describe("exhaustive small-scope BFS state-space explorer for kernel, FencedActo
         ).model,
         modelContextWindowTokens: 128_000,
         name: "steer-cancel-agent",
-        tools: { fg_wait: waitTool },
+        tools: { bg_task: detachTool, fg_wait: waitTool },
       },
-      continuations: [createBuiltinDurableDriver({ fg_wait: waitBody }, { now: () => clock5 })],
       now: () => clock5,
       sessionId: "sess-steer-cancel",
       storage: storage5,
     });
-    const parked1 = await session5.send("start first");
-    expect(parked1.status).toBe("parked");
-    const parked2 = await session5.send("steer now");
-    expect(parked2.status).toBe("parked");
+    const parked = await session5.send("start both");
+    expect(parked.status).toBe("parked");
+    const steered = await session5.send("steer now");
+    expect(steered.status).toBe("parked");
+    expect(steered.settledTurn).toBeUndefined();
+    expect(cancelledHooks).toEqual(["fg"]);
     const recAfterSteer = await storage5.get(sessionStorageKey("sess-steer-cancel"));
     const parsedAfterSteer = parseSessionRecord(recAfterSteer!.value);
     const contsAfterSteer =
       sessionView(storedProjection(parsedAfterSteer.state), parsedAfterSteer.state).turn
         .continuations ?? [];
-    expect(contsAfterSteer.map((c) => c.callId)).toEqual(["c-fg-2"]);
+    expect(contsAfterSteer.map((c) => c.callId)).toEqual(["c-bg"]);
 
     await session5.cancel();
+    expect(cancelledHooks).toEqual(["fg", "bg"]);
     const recAfterCancel = await storage5.get(sessionStorageKey("sess-steer-cancel"));
     const parsedAfterCancel = parseSessionRecord(recAfterCancel!.value);
     const contsAfterCancel =

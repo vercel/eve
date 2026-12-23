@@ -1,4 +1,4 @@
-import { SUBAGENT_SESSION_MARKER } from "#embed/core-subagents.js";
+import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
 import { EVE_OBSERVATION_KEY_HEADER } from "#protocol/descendant-observation.js";
 import { EVE_ROUTE_PREFIX, parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import {

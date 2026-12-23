@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { createCoreAgent } from "#embed/core-agent.js";
-import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
+import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { projectActorCheckpoint } from "#hosts/fenced/actor-shared.js";
@@ -266,7 +266,7 @@ describe("FencedActor + chunked SessionRecord", () => {
     });
     const actor = createFencedActorRuntime({
       ...core,
-      continuations: [createBuiltinDurableDriver({ sleep: sleepTool.body }, { now: () => clock })],
+      continuations: [createResumableToolDriver({ sleep: sleepTool.spec }, { now: () => clock })],
       now: () => clock,
       storage,
     });
@@ -681,7 +681,7 @@ describe("FencedActor + chunked SessionRecord", () => {
     });
     const actor = createFencedActorRuntime({
       ...core,
-      continuations: [createBuiltinDurableDriver({ sleep: sleepTool.body }, { now: () => clock })],
+      continuations: [createResumableToolDriver({ sleep: sleepTool.spec }, { now: () => clock })],
       now: () => clock,
       storage: createMemoryStorage(),
     });
@@ -1293,7 +1293,7 @@ describe("FencedActor + chunked SessionRecord", () => {
     });
     const actor = createFencedActorRuntime({
       ...core,
-      continuations: [createBuiltinDurableDriver({ sleep: sleepTool.body }, { now: () => clock })],
+      continuations: [createResumableToolDriver({ sleep: sleepTool.spec }, { now: () => clock })],
       now: () => clock,
       storage,
     });

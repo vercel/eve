@@ -26,6 +26,7 @@ import {
   type SessionStore,
   type StepRuntime,
   waitOf,
+  workingTaskIdsOf,
 } from "#execution/core/step-session.js";
 import { GenerationSteering } from "#harness/generation-steering.js";
 import {
@@ -67,7 +68,7 @@ import {
   queueTurnInputFirst,
   type KernelSnapshot,
 } from "#kernel/decide.js";
-import { earliestWakeAt } from "#kernel/continuation.js";
+import { earliestWakeAt, isRunnableContinuation } from "#kernel/continuation.js";
 import { dueContinuations } from "#kernel/wait.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 
@@ -204,7 +205,7 @@ async function driveKernel(
       hasQueuedClientContext: hasEphemeralClientContext(view.turn.queued),
       hasQueuedTurnInput: hasQueuedTurnInput(view),
       queuedMessagePresent: view.turn.queued?.message !== undefined,
-      workingTaskIds: runtime.hostPorts.host.backgroundTasks?.workingTaskIds(session) ?? [],
+      workingTaskIds: workingTaskIdsOf(runtime, store),
     };
   };
   const idle = (): StepResult => ({ outcome: { kind: "idle" }, session: store.session() });
@@ -249,6 +250,11 @@ async function driveKernel(
     ctx: runtime.ctx,
   });
   const deliveries = deliveriesOf(input, received);
+  const driverFor = (kind: string, callId: string) => {
+    const driver = runtime.config.continuations?.find((entry) => entry.kind === kind);
+    if (driver === undefined) throw new MissingContinuationDriverError(kind, callId);
+    return driver;
+  };
   if (intake.opensTurn) {
     const turnMetadata = received?.metadata ?? input?.metadata;
     const failed = await openTurn(runtime, store, {
@@ -260,7 +266,14 @@ async function driveKernel(
     if (failed !== undefined) return failed;
   } else {
     if (deliveries !== undefined) await store.apply(join(store.view(), { deliveries }));
-    if (activeTurnIdOf(store.view().projection) === undefined) return idle();
+    if (activeTurnIdOf(store.view().projection) === undefined) {
+      const detached = snapshot().continuations.find(
+        (entry) => entry.detached === true && isRunnableContinuation(entry),
+      );
+      return detached
+        ? await driverFor(detached.kind, detached.callId).resume(runtime, store, detached.callId)
+        : idle();
+    }
   }
   const stopped =
     (await failTurnForEffect(runtime, store)) ??
@@ -272,11 +285,6 @@ async function driveKernel(
         : undefined);
   if (stopped !== undefined) return stopped;
 
-  const driverFor = (kind: string, callId: string) => {
-    const driver = runtime.config.continuations?.find((entry) => entry.kind === kind);
-    if (driver === undefined) throw new MissingContinuationDriverError(kind, callId);
-    return driver;
-  };
   const step = { hasTurnMessages: turn.messages.length > 0, runtimeEndsTurn: runtimeWork.endsTurn };
   let next = decideNext(snapshot(), step);
   while (next.kind === "cancel_continuation") {

@@ -243,13 +243,6 @@ export interface GatewayModelPort {
   ): LanguageModel;
 }
 
-export interface TaskPromotionInfo {
-  readonly handoff: JsonObject;
-  readonly onCancel?: () => Promise<void> | void;
-  readonly preview?: string;
-  readonly workflowId: string;
-}
-
 export interface ProviderHostPort {
   readonly gateway?: GatewayModelPort;
   readonly modelErrors?: ModelErrorsPort;
@@ -270,8 +263,8 @@ export interface AuthHostPort {
 export interface ExecutionHostPort {
   readonly attachments?: AttachmentStager;
   readonly backgroundTasks?: BackgroundTasksPort;
-  readonly inspectTaskPromotion?: (value: unknown) => TaskPromotionInfo | undefined;
   readonly sandbox?: SandboxLifecyclePort;
+  readonly sessions?: import("#execution/core/sessions-port.js").ChildSessionsHostPort;
   readonly stepLifecycle?: StepLifecyclePort;
 }
 

@@ -63,7 +63,6 @@ import {
   type ToolModelOutput,
   type ToolModelOutputContext,
 } from "#tools/model-output.js";
-import type { PromotedTaskCall } from "#tools/task-handoff.js";
 
 export {
   clearTaskResults,
@@ -160,7 +159,6 @@ export interface BackgroundDispatch {
   readonly calls: readonly CoordinationToolCall[];
   readonly clearances: Readonly<Record<string, Clearance>>;
   readonly owner?: string;
-  readonly promoted?: readonly PromotedTaskCall[];
   readonly tools: HarnessToolLookup;
   readonly turnId: string;
 }
@@ -372,38 +370,7 @@ export function dispatchCalls(
     tools: dispatch.tools,
     turnId: dispatch.turnId,
   });
-  let nextSession = dispatched.session;
-  const requests: RuntimeWorkflowTaskRequest[] = [...dispatched.workflowRequests];
-  for (const promoted of dispatch.promoted ?? []) {
-    requireClearance(promoted.clearance, promoted.callId);
-    const resolvedInput = resolveToolCallInputObject(promoted.input, {
-      callId: promoted.callId,
-      toolName: promoted.toolName,
-    });
-    const committed = commitTask(
-      nextSession,
-      { callId: promoted.callId, toolName: promoted.toolName, turnId: dispatch.turnId },
-      "task",
-      resolvedInput,
-    );
-    nextSession = committed.session;
-    requests.push(
-      admitWorkflowTask(
-        {
-          callId: promoted.callId,
-          entry: committed.entry,
-          executeInput: promoted.handoff,
-          input: committed.input,
-          kind: "workflow-task",
-          ...(promoted.preview !== undefined && { preview: promoted.preview }),
-          toolName: promoted.toolName,
-          workflowId: promoted.workflowId,
-        },
-        promoted.clearance,
-      ),
-    );
-  }
-  return { requests, session: nextSession };
+  return { requests: dispatched.workflowRequests, session: dispatched.session };
 }
 
 export function collectWorkflowCalls(input: {

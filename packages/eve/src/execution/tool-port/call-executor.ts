@@ -1,4 +1,4 @@
-import { CoreHostKey, type ExecutionHostPort } from "#context/core-host.js";
+import { CoreHostKey } from "#context/core-host.js";
 import {
   attachStepToolProvenance,
   StepToolProvenanceKey,
@@ -34,14 +34,15 @@ import {
 } from "#harness/approval-outcome.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import {
-  startContinuation,
   type ContinuationDriver,
   type ContinuationStartInput,
+  type InlineStartResult,
 } from "#execution/core/continuation-driver.js";
-import { cancelPromotedTasks, isWorkflowTool } from "#harness/execute-tool.js";
+import { isWorkflowTool } from "#harness/execute-tool.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import { projectToolSettlement } from "#execution/tool-port/project-tool-output.js";
 import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
+import { skipProjectionOutputs } from "#execution/tool-port/tool-call-io.js";
 import { isInvalidToolCall } from "#execution/tool-port/tool-call-input-errors.js";
 import {
   attachApprovalToolDirectory,
@@ -71,7 +72,6 @@ import { withModelCall } from "#context/model-call-scope.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import { toError } from "#shared/errors.js";
 import { resolveModelSchema } from "#tools/schema.js";
-import type { PromotedTaskCall } from "#harness/types.js";
 import { projectToolLabel } from "#execution/tool-port/action-presentation.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
 import { snapshotValue } from "#shared/value-delta.js";
@@ -111,7 +111,11 @@ export interface ToolSignIn {
 
 type CallTarget =
   | { readonly kind: "inline" }
-  | { readonly kind: "continuation"; readonly continuation: ToolContinuation }
+  | {
+      readonly kind: "continuation";
+      readonly continuation: ToolContinuation;
+      readonly driver: ContinuationDriver;
+    }
   | { readonly kind: "workflow" };
 
 function callTarget(
@@ -122,9 +126,13 @@ function callTarget(
 ): CallTarget | undefined {
   const { definition, event } = start;
   if (definition === undefined) return undefined;
-  const continuation =
-    event === undefined ? undefined : startContinuation(drivers, { ...start, event });
-  if (continuation !== undefined) return { continuation, kind: "continuation" };
+  if (event !== undefined && drivers !== undefined) {
+    const startInput: ContinuationStartInput = { ...start, event };
+    for (const driver of drivers) {
+      const continuation = driver.start?.(startInput);
+      if (continuation !== undefined) return { continuation, driver, kind: "continuation" };
+    }
+  }
   if (isRunnableTool(definition)) return { kind: "inline" };
   if (isWorkflowTool(definition)) return { kind: "workflow" };
   return undefined;
@@ -136,7 +144,6 @@ export interface CallOutcome {
   readonly clearance?: Clearance;
   readonly continuation?: ToolContinuation;
   readonly denied?: true;
-  readonly promoted?: PromotedTaskCall;
   readonly settled: readonly CallResult[];
   readonly toolResults: readonly TypedToolResult<ToolSet>[];
   readonly awaitsApproval?: true;
@@ -147,7 +154,6 @@ export interface CallOutcome {
 interface RunnableToolCallInput {
   readonly abortSignal: AbortSignal | undefined;
   readonly trackExecution?: (execution: Promise<unknown>) => void;
-  readonly allowTaskPromotion?: boolean;
   readonly approvalMemory?: ApprovalMemory;
   readonly beforeToolStart?: () => Promise<void>;
   readonly ctx: AlsContext;
@@ -158,7 +164,7 @@ interface RunnableToolCallInput {
   readonly telemetry?: TelemetryOptions;
   readonly modelCallId?: string;
   readonly beforeExecute?: () => void;
-  readonly view?: () => Pick<SessionView, "projection">;
+  readonly view?: () => Pick<SessionView, "projection"> & { readonly turn?: SessionView["turn"] };
   readonly responder?: SessionAuthContext;
   readonly toolDirectory?: ToolDirectory;
   readonly beforeResult?: (result: {
@@ -176,7 +182,6 @@ export async function executeToolCall(
   },
   input: {
     readonly abortSignal: AbortSignal | undefined;
-    readonly allowTaskPromotion?: boolean;
     readonly approvalMemory?: ApprovalMemory;
     readonly beforeToolStart?: () => Promise<void>;
     readonly continuations?: readonly ContinuationDriver[];
@@ -191,7 +196,7 @@ export async function executeToolCall(
     readonly telemetry?: TelemetryOptions;
     readonly modelCallId?: string;
     readonly beforeExecute?: () => void;
-    readonly view?: () => Pick<SessionView, "projection">;
+    readonly view?: () => Pick<SessionView, "projection"> & { readonly turn?: SessionView["turn"] };
     readonly responder?: SessionAuthContext;
     readonly toolDirectory?: ToolDirectory;
     readonly beforeResult?: (result: {
@@ -222,11 +227,17 @@ export async function executeToolCall(
   if (approval === "recheck" && changedSinceOffered(call, definition)) {
     return deniedOutcome(changedToolMessage(toolName), { denied: true });
   }
+  const view = input.view?.();
+  const detached = view?.turn?.detached;
   const target = callTarget(input.continuations, {
     callId,
     definition,
+    ...(detached && { detached }),
     event: input.event,
     ...(input.excludedTools !== undefined && { excludedTools: input.excludedTools }),
+    ...(input.ctx.get(CoreHostKey)?.host.backgroundTasks !== undefined && {
+      hasHostBackgroundTasks: true,
+    }),
     input: args,
     toolName,
   });
@@ -276,7 +287,12 @@ export async function executeToolCall(
     }
     const resolved = approved ?? decision.clearance;
     if (resolved === undefined) throw new Error(`Call "${callId}" has no clearance to run.`);
-    if (target?.kind !== "inline" || !isRunnableTool(definition)) {
+    const canStartInline =
+      target?.kind === "continuation" &&
+      target.driver.startInline !== undefined &&
+      (target.continuation.onSteer !== "keep" ||
+        (definition.registration?.kind === "durable" && definition.registration.detaches === true));
+    if (!canStartInline && (target?.kind !== "inline" || !isRunnableTool(definition))) {
       return {
         clearance: resolved,
         ...(target?.kind === "continuation" && { continuation: target.continuation }),
@@ -303,7 +319,19 @@ export async function executeToolCall(
   }
   return await runClearedToolCall(
     { ...call, input: args },
-    { ...input, definition },
+    {
+      ...input,
+      definition: definition as RunnableTool,
+      ...(target?.kind === "continuation" &&
+        target.driver.startInline && {
+          inlineStart: async () =>
+            (await target.driver.startInline!(target.continuation, definition, {
+              abortSignal: input.abortSignal,
+              ctx: input.ctx,
+              toolDirectory: input.toolDirectory,
+            })) ?? { continuation: target.continuation, kind: "continuation" as const },
+        }),
+    },
     approval,
     clearance,
   );
@@ -311,17 +339,23 @@ export async function executeToolCall(
 
 export async function runClearedToolCall(
   call: { readonly callId: string; readonly input: unknown; readonly toolName: string },
-  input: RunnableToolCallInput & { readonly onStarted?: () => void },
+  input: RunnableToolCallInput & {
+    readonly inlineStart?: () => Promise<InlineStartResult>;
+    readonly onStarted?: () => void;
+  },
   approval: CallApproval,
   clearance: Clearance,
 ): Promise<CallOutcome> {
   const { callId, toolName, input: args } = call;
   const { definition } = input;
-  const inspectTaskPromotion = input.ctx.get(CoreHostKey)?.host.inspectTaskPromotion;
   const settled: CallResult[] = [];
   const toolResults: TypedToolResult<ToolSet>[] = [];
   let started = false;
   let invoked = false;
+  let inlineContinuation: ToolContinuation | undefined;
+  let inlineDetached = false;
+  let inlineDoneError = false;
+  let inlineParked = false;
   let completed: CallResult | undefined;
   const abandon = approval === "evaluate" ? input.abortSignal : undefined;
   try {
@@ -375,7 +409,7 @@ export async function runClearedToolCall(
     };
     const publishProgress = (partial: unknown) => {
       if (!progressActive || abandon?.aborted === true) return;
-      const visible = withoutSignInSecrets(partial, inspectTaskPromotion);
+      const visible = withoutSignInSecrets(partial);
       pendingProgress = callProgress(
         callId,
         visible,
@@ -385,7 +419,6 @@ export async function runClearedToolCall(
     };
     const executeOptions = definedFields({
       abortSignal: input.abortSignal,
-      allowTaskPromotion: input.allowTaskPromotion === true,
       approval: input.responder !== undefined ? { responder: input.responder } : undefined,
       ctx: input.ctx,
       excludedTools: input.excludedTools,
@@ -401,11 +434,35 @@ export async function runClearedToolCall(
           const run = async () => {
             invoked = true;
             try {
+              if (input.inlineStart) {
+                const startedInline = input.inlineStart();
+                input.trackExecution?.(startedInline);
+                startedInline.catch(() => {});
+                const res = await raceAbort(startedInline, abandon);
+                if (res.kind === "continuation") {
+                  inlineContinuation = res.continuation;
+                  inlineParked = true;
+                  return;
+                }
+                if (res.kind === "detach") {
+                  inlineContinuation = res.continuation;
+                  inlineDetached = true;
+                  output = res.receipt;
+                } else {
+                  output = res.output;
+                }
+                if (res.kind === "done" && res.isError) {
+                  failed = true;
+                  inlineDoneError = true;
+                  failure = typeof output === "string" ? output : JSON.stringify(output);
+                }
+                return;
+              }
               const executed = invokeTool(definition, args, executeOptions, clearance);
               if (isAsyncIterable(executed)) {
-                for await (const partial of untilAborted(executed, abandon, inspectTaskPromotion)) {
+                for await (const partial of untilAborted(executed, abandon)) {
                   output = partial;
-                  const visible = withoutSignInSecrets(partial, inspectTaskPromotion);
+                  const visible = withoutSignInSecrets(partial);
                   await input.publish(
                     callProgress(
                       callId,
@@ -417,7 +474,7 @@ export async function runClearedToolCall(
               } else {
                 const execution = Promise.resolve(executed);
                 input.trackExecution?.(execution);
-                output = await raceAbort(execution, abandon, inspectTaskPromotion);
+                output = await raceAbort(execution, abandon);
               }
             } finally {
               progressActive = false;
@@ -446,11 +503,14 @@ export async function runClearedToolCall(
       output = thrown.message;
       failure = modelFacingError(error);
     }
+    if (inlineParked) {
+      return { clearance, continuation: inlineContinuation, settled, toolResults };
+    }
     if (!failed) {
       await telemetry.ended(
         {
           input: args,
-          output: withoutSignInSecrets(output, inspectTaskPromotion),
+          output: withoutSignInSecrets(output),
           toolCallId: callId,
           toolName,
           type: "tool-result",
@@ -467,37 +527,6 @@ export async function runClearedToolCall(
         toolResults,
       };
     }
-    const promotion = failed ? undefined : inspectTaskPromotion?.(output);
-    if (promotion !== undefined) {
-      const { onCancel } = promotion;
-      const runCancel = () => Promise.resolve(onCancel?.()).catch(() => {});
-      if (input.allowTaskPromotion !== true) {
-        await runCancel();
-        throw new Error(
-          `Tool "${toolName}" attempted to promote call "${callId}" to a task outside a promotable turn step.`,
-        );
-      }
-      try {
-        await input.beforeResult?.({ failure: undefined, invoked });
-      } catch (error) {
-        await runCancel();
-        throw error;
-      }
-      return {
-        promoted: definedFields({
-          callId,
-          clearance,
-          handoff: promotion.handoff,
-          input: args,
-          onCancel,
-          preview: promotion.preview,
-          toolName,
-          workflowId: promotion.workflowId,
-        }),
-        settled,
-        toolResults,
-      };
-    }
     toolResults.push({
       input: args,
       output,
@@ -505,14 +534,18 @@ export async function runClearedToolCall(
       toolName,
       type: "tool-result",
     } as TypedToolResult<ToolSet>);
-    const modelOutput = await projectToolSettlement({
-      callId,
-      ctx: input.ctx,
-      definition,
-      isError: failed,
-      output: failed ? failure : output,
-      toolName,
-    });
+    const modelOutput = inlineDetached
+      ? { type: "text" as const, value: String(output) }
+      : await projectToolSettlement({
+          callId,
+          ctx: input.ctx,
+          definition,
+          isError: failed,
+          output: failed && !inlineDoneError ? failure : output,
+          projectErrorOutput: inlineDoneError,
+          toolName,
+        });
+    if (inlineDetached) skipProjectionOutputs.add(modelOutput);
     const skillLoad =
       !failed && modelOutput.type === "text" ? definition.skillLoad?.(args) : undefined;
     completed = {
@@ -539,7 +572,11 @@ export async function runClearedToolCall(
         },
       ),
     );
-    return { settled, toolResults };
+    return {
+      ...(inlineContinuation && { clearance, continuation: inlineContinuation }),
+      settled,
+      toolResults,
+    };
   } catch (error) {
     throwIfSessionStreamDead(error);
     if (input.abortSignal?.aborted === true) {
@@ -554,25 +591,10 @@ export async function runClearedToolCall(
 export async function raceAbort<T>(
   promise: Promise<T>,
   signal: AbortSignal | undefined,
-  inspectTaskPromotion?: ExecutionHostPort["inspectTaskPromotion"],
 ): Promise<T> {
   if (signal === undefined) return await promise;
   promise.catch(() => {});
-  const cancelLatePromotion = () => {
-    void promise.then(
-      (value) => {
-        const cancel = inspectTaskPromotion?.(value)?.onCancel;
-        if (cancel !== undefined) {
-          void Promise.resolve(cancel()).catch(() => {});
-        }
-      },
-      () => {},
-    );
-  };
-  if (signal.aborted) {
-    cancelLatePromotion();
-    signal.throwIfAborted();
-  }
+  if (signal.aborted) signal.throwIfAborted();
   let onAbort: (() => void) | undefined;
   const aborted = new Promise<never>((_resolve, reject) => {
     onAbort = () => reject(signal.reason);
@@ -580,9 +602,6 @@ export async function raceAbort<T>(
   });
   try {
     return await Promise.race([promise, aborted]);
-  } catch (error) {
-    if (signal.aborted) cancelLatePromotion();
-    throw error;
   } finally {
     signal.removeEventListener("abort", onAbort!);
   }
@@ -591,13 +610,12 @@ export async function raceAbort<T>(
 async function* untilAborted<T>(
   iterable: AsyncIterable<T>,
   signal: AbortSignal | undefined,
-  inspectTaskPromotion?: ExecutionHostPort["inspectTaskPromotion"],
 ): AsyncIterable<T> {
   const iterator = iterable[Symbol.asyncIterator]();
   let done = false;
   try {
     while (true) {
-      const next = await raceAbort(iterator.next(), signal, inspectTaskPromotion);
+      const next = await raceAbort(iterator.next(), signal);
       if (next.done === true) {
         done = true;
         return;
@@ -606,7 +624,7 @@ async function* untilAborted<T>(
     }
   } finally {
     if (!done && iterator.return !== undefined)
-      await raceAbort(Promise.resolve(iterator.return()), signal, inspectTaskPromotion);
+      await raceAbort(Promise.resolve(iterator.return()), signal);
   }
 }
 
@@ -617,20 +635,8 @@ function modelFacingError(error: unknown): string {
   return JSON.stringify(error);
 }
 
-function withoutSignInSecrets(
-  output: unknown,
-  inspectTaskPromotion?: ExecutionHostPort["inspectTaskPromotion"],
-): unknown {
-  if (isAuthorizationSignal(output)) return modelFacingAuthorizationOutput(output);
-  const promotion = inspectTaskPromotion?.(output);
-  if (promotion !== undefined) {
-    return {
-      handoff: promotion.handoff,
-      ...(promotion.preview !== undefined && { preview: promotion.preview }),
-      workflowId: promotion.workflowId,
-    };
-  }
-  return output;
+function withoutSignInSecrets(output: unknown): unknown {
+  return isAuthorizationSignal(output) ? modelFacingAuthorizationOutput(output) : output;
 }
 
 function interruptedResult(callId: string, toolName: string): CallResult {
@@ -741,7 +747,6 @@ export interface CallBatch {
   readonly denied: readonly CallResult[];
   readonly continuations: readonly ToolContinuation[];
   readonly workflow: readonly WorkflowCall[];
-  readonly promoted: readonly PromotedTaskCall[];
   readonly signIns: readonly ToolSignIn[];
   readonly clearances: Readonly<Record<string, Clearance>>;
 }
@@ -783,7 +788,6 @@ function measureBatchOutcomeBytes(outcome: CallOutcome): number {
 export interface ExecuteCallsOptions {
   readonly mode: CallApproval;
   readonly abortSignal: AbortSignal | undefined;
-  readonly allowTaskPromotion?: boolean;
   readonly approvalMemory?: ApprovalMemory;
   readonly beforeExecute?: () => void;
   readonly beforeToolStart?: () => Promise<void>;
@@ -802,7 +806,7 @@ export interface ExecuteCallsOptions {
   readonly schedule?: ReadonlyMap<string, ToolCallScheduleDirective>;
   readonly telemetry?: TelemetryOptions;
   readonly tools: HarnessToolLookup;
-  readonly view?: () => Pick<SessionView, "projection">;
+  readonly view?: () => Pick<SessionView, "projection"> & { readonly turn?: SessionView["turn"] };
 }
 
 function awaitingApprovalOutcome(
@@ -872,12 +876,29 @@ export async function executeCalls(
   }
   const effectiveAbortSignal = budgetController?.signal ?? options.abortSignal;
   const searchable = options.tools.get(SEARCH_TOOL_NAME) !== undefined;
-  const allowTaskPromotion = options.allowTaskPromotion ?? options.mode === "evaluate";
   const pendingExecutions = new Set<Promise<unknown>>();
   const trackExecution = (execution: Promise<unknown>) => {
     pendingExecutions.add(execution);
     const remove = () => pendingExecutions.delete(execution);
     void execution.then(remove, remove);
+  };
+  const startedContinuations: {
+    readonly continuation: ToolContinuation;
+    readonly definition: HarnessToolDefinition;
+    readonly driver: ContinuationDriver;
+  }[] = [];
+  const cancelAbandonedContinuations = async () => {
+    if (startedContinuations.length === 0) return;
+    const toolDirectory =
+      "directory" in options.tools ? (options.tools as StepCatalog).directory : undefined;
+    await Promise.allSettled(
+      startedContinuations.map(({ continuation, definition, driver }) =>
+        driver.cancelInline?.(continuation, definition, {
+          ctx: options.ctx,
+          toolDirectory,
+        }),
+      ),
+    );
   };
   let retainedResultBytes = 0;
   let budgetError: BatchResultBudgetError | undefined;
@@ -946,7 +967,6 @@ export async function executeCalls(
               ...options,
               abortSignal: effectiveAbortSignal,
               ...definedFields({
-                allowTaskPromotion,
                 beforeResult: call.beforeResult,
                 definition,
                 responder: call.responder,
@@ -970,6 +990,18 @@ export async function executeCalls(
         }
       } else {
         releaseBarrier();
+      }
+      if (outcome.continuation !== undefined && definition !== undefined) {
+        const driver = options.continuations?.find(
+          (entry) => entry.kind === outcome!.continuation!.kind,
+        );
+        if (driver?.cancelInline !== undefined) {
+          startedContinuations.push({
+            continuation: outcome.continuation,
+            definition,
+            driver,
+          });
+        }
       }
       return {
         ask:
@@ -1061,20 +1093,20 @@ export async function executeCalls(
   }
   if (budgetError !== undefined) {
     if (pendingExecutions.size > 0) await drainCancelledCalls(pendingExecutions);
+    await cancelAbandonedContinuations();
     throw budgetError;
   }
   const completed = finished.flatMap((e) => (e.status === "fulfilled" ? [e.value] : []));
-  const promoted = completed.flatMap(({ outcome }) => (outcome.promoted ? [outcome.promoted] : []));
   const rejected = finished.find((e) => e.status === "rejected");
   const aborted = options.abortSignal?.aborted === true;
   if (aborted && pendingExecutions.size > 0) await drainCancelledCalls(pendingExecutions);
   if (rejected?.status === "rejected" && (options.mode === "evaluate" || !aborted)) {
-    await cancelPromotedTasks(promoted);
+    await cancelAbandonedContinuations();
     throw rejected.reason;
   }
-  if (aborted) {
-    await cancelPromotedTasks(promoted);
-    if (options.mode === "evaluate") throwIfTurnAborted(options.abortSignal);
+  if (aborted && options.mode === "evaluate") {
+    await cancelAbandonedContinuations();
+    throwIfTurnAborted(options.abortSignal);
   }
   const asks: ApprovalAsk[] = [];
   const clearances: Record<string, Clearance> = {};
@@ -1098,7 +1130,6 @@ export async function executeCalls(
     clearances,
     continuations,
     denied,
-    promoted: aborted ? [] : promoted,
     settled,
     signIns,
     toolResults,
@@ -1112,7 +1143,6 @@ export interface InlineCallResults {
   readonly parts: readonly ToolResultPart[];
   readonly toolResults: readonly TypedToolResult<ToolSet>[];
   readonly approvals: readonly ApprovalAsk[];
-  readonly promotedTasks: readonly PromotedTaskCall[];
   readonly signIns: readonly ToolSignIn[];
   readonly policyApprovals?: Readonly<Record<string, Clearance>>;
 }
@@ -1121,7 +1151,6 @@ export const NO_INLINE_CALLS: InlineCallResults = {
   approvals: [],
   continuations: [],
   parts: [],
-  promotedTasks: [],
   signIns: [],
   toolResults: [],
   workflow: [],
@@ -1145,6 +1174,7 @@ export async function executeInlineCalls(input: {
   readonly beforeExecute: () => void;
   readonly eager?: EagerInlineCalls;
   readonly schedule?: ReadonlyMap<string, ToolCallScheduleDirective>;
+  readonly view?: ExecuteCallsOptions["view"];
 }): Promise<InlineCallResults> {
   const calls = input.toolCalls
     .filter(
@@ -1161,7 +1191,6 @@ export async function executeInlineCalls(input: {
     continuations: batch.continuations,
     parts: [...batch.settled, ...batch.denied].map((result) => result.part),
     policyApprovals: batch.clearances,
-    promotedTasks: batch.promoted,
     signIns: batch.signIns,
     toolResults: batch.toolResults,
     workflow: batch.workflow,

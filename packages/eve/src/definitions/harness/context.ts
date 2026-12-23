@@ -14,7 +14,7 @@ import {
   TOOL_REGISTRATION,
 } from "#execution/core/tool-registration.js";
 import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
-import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
+import { isRootOnlyTool, startsTasks, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import { appliedSession, currentView, enteredView } from "#harness/session-machine/current.js";
 import type { BackgroundTasksPort, HarnessSession } from "#harness/types.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
@@ -32,11 +32,13 @@ import {
   type HarnessContext,
   type HarnessModelSnapshot,
   type HarnessObserverContext,
+  type HarnessTaskEntry,
   type HarnessTasksSnapshot,
   type HarnessTool,
   type InstructionBlock,
   type InstructionsInput,
 } from "#shared/harness-definition.js";
+import { detachedContinuations } from "#harness/session-machine/view.js";
 import {
   assertWebSearchToolName,
   isBrandedWebSearchTool,
@@ -119,11 +121,27 @@ export function tasksSnapshotOf(
   if (container === undefined) return undefined;
   const session = options?.session ?? appliedSession<HarnessSession>(container);
   if (session === undefined) return undefined;
-  return (options?.backgroundTasks ?? hostOf(container).host?.backgroundTasks)?.snapshot?.(
+  const base = (options?.backgroundTasks ?? hostOf(container).host?.backgroundTasks)?.snapshot?.(
     session,
     options?.view ?? enteredView(container),
     { finalReplyOnly: options?.finalReplyOnly },
   );
+  const detached = detachedContinuations(session.state);
+  if (!detached.length) return base;
+  const detachedWorking: HarnessTaskEntry[] = detached.map((entry) => ({
+    id: entry.task?.taskId ?? entry.callId,
+    status:
+      entry.task?.waitingOn === "person" || (entry.waiting?.askIds?.length ?? 0) > 0
+        ? "waiting_on_person"
+        : "working",
+    tool: entry.task?.toolName ?? entry.kind,
+  }));
+  return {
+    ...(options?.finalReplyOnly !== undefined && { finalReplyOnly: options.finalReplyOnly }),
+    idle: base?.idle ?? [],
+    pendingResults: base?.pendingResults ?? 0,
+    working: [...(base?.working ?? []), ...detachedWorking],
+  };
 }
 
 export function harnessObserverContext(
@@ -187,20 +205,13 @@ export function harnessContext(container: ContextReader, where: HarnessWhere): H
   };
 }
 
-function definitionStartsTasks(definition: HarnessToolDefinition): boolean {
-  if (definition.promotesToTask === true) return true;
-  const handling = definition.behavior?.handling;
-  if (handling?.kind !== "dispatch") return false;
-  return handling.target.kind !== "workflow-tool-call" || handling.target.entryPoint !== "execute";
-}
-
 export function toPublicTool(name: string, { definition, source }: ToolEntry): HarnessTool {
   const src = source ?? definition.source;
   return {
     description: definition.description,
     name,
     ...(src !== undefined && { source: src }),
-    ...(definitionStartsTasks(definition) && { startsTasks: true }),
+    ...(startsTasks(definition) && { startsTasks: true }),
     visibility: definition.deferred === true ? "deferred" : "direct",
   };
 }
@@ -498,7 +509,6 @@ export function coreToolDefinition(
     "endsTurn",
     "frameworkAction",
     "label",
-    "promotesToTask",
     "skillLoad",
     "toModelOutput",
   ] as const) {

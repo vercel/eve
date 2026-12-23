@@ -216,7 +216,6 @@ describe("dynamic tools", () => {
     expect(program?.workflowId).toBeUndefined();
     expect(registrationOf(program!)).toMatchObject({
       kind: "durable",
-      mode: "full",
       program: {
         exclude: ["secret_lookup"],
         maxSubagents: 6,

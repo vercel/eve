@@ -16,7 +16,7 @@ import { createStructuredOutputHarness } from "#execution/core/structured-output
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { eventsOf } from "#harness/publication.js";
 import { foldPublication } from "#harness/session-machine/current.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
@@ -391,13 +391,12 @@ describe("createCoreAgent", () => {
     const core = createCoreAgent({
       harness: defineHarness({
         tools: {
-          sleep: defineBuiltinDurableTool<{ readonly ms: number }>({
+          sleep: defineResumableTool<{ readonly ms: number }, { readonly ms: number }>({
             description: "Custom durable sleep.",
             inputSchema: z.object({ ms: z.number() }),
-            run: async ({ ms }, ctx) => {
-              await ctx.sleep(ms);
-              return { customMs: ms };
-            },
+            onSteer: "keep",
+            resume: ({ ms }) => ({ done: { customMs: ms } }),
+            start: ({ ms }, ctx) => ({ state: { ms }, wait: { wakeAt: ctx.now() + ms } }),
           }),
         },
       }),
@@ -811,10 +810,11 @@ describe("agent-level Approval configuration", () => {
   });
 
   it("populates plain registration field on HarnessToolDefinition so struct spreads preserve it", () => {
-    const durable = defineBuiltinDurableTool({
+    const durable = defineResumableTool({
       description: "Wait briefly.",
       inputSchema: z.object({}),
-      run: async () => "ok",
+      resume: () => ({ done: "ok" }),
+      start: () => ({ done: "ok" }),
     });
     const core = createCoreAgent({
       defaultTools: false,

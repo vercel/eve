@@ -1,13 +1,28 @@
 import { commitAfterTurnCall, createStickyState } from "#execution/catalog/sticky-state.js";
-import { FRAMEWORK_TOOL } from "#execution/core/tool-registration.js";
+import {
+  continuationsOfKind,
+  findContinuation,
+  replaceContinuation,
+  settleContinuationCall,
+  type ContinuationDriver,
+} from "#execution/core/continuation-driver.js";
+import { parkSession } from "#execution/core/step-session.js";
+import { FRAMEWORK_TOOL, withRegistration } from "#execution/core/tool-registration.js";
 import {
   FINAL_REPLY_TASK_SYSTEM_BLOCK,
   renderTasksNote,
   TASK_SYSTEM_BLOCK,
 } from "#execution/tasks/render.js";
+import { earliestWakeAt } from "#kernel/continuation.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
-import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
+import {
+  TASK_CANCEL_TOOL_NAME,
+  TASK_WAIT_TOOL_NAME,
+  UNKNOWN_TASK_CODE,
+} from "#protocol/task-tools.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
+import { isObject } from "#shared/guards.js";
+import type { JsonValue } from "#shared/json.js";
 import {
   defineHarness,
   type Harness,
@@ -18,6 +33,124 @@ import { taskCancelTool } from "#tools/provided/task-cancel.js";
 import { taskWaitTool } from "#tools/provided/task-wait.js";
 
 const DEFAULT_STICKY_STATE_KEY = "eve/tasks-offered";
+const DETACHED_TASK_CONTROL_KIND = "detached-task-control";
+
+function createDetachedTaskControlDriver(now: () => number): ContinuationDriver {
+  return {
+    async cancel(rt, store, callId) {
+      const current = findContinuation(store, callId, DETACHED_TASK_CONTROL_KIND);
+      const toolName =
+        current && isObject(current.state) && typeof current.state.toolName === "string"
+          ? current.state.toolName
+          : TASK_WAIT_TOOL_NAME;
+      await settleContinuationCall(rt, store, callId, toolName, {
+        type: "json",
+        value: { interrupted: true },
+      });
+    },
+    inspect: (_rt, store) => continuationsOfKind(store, DETACHED_TASK_CONTROL_KIND),
+    kind: DETACHED_TASK_CONTROL_KIND,
+    async resume(rt, store, callId) {
+      const current = findContinuation(store, callId, DETACHED_TASK_CONTROL_KIND);
+      const state = current && isObject(current.state) ? current.state : undefined;
+      const toolName = typeof state?.toolName === "string" ? state.toolName : undefined;
+      const cont = () => ({ outcome: { kind: "continue" as const }, session: store.session() });
+      if (!current || !state || !toolName) return cont();
+      const done = async (value: JsonValue, isError = false) => {
+        await settleContinuationCall(
+          rt,
+          store,
+          callId,
+          toolName,
+          isError
+            ? { type: "error-json", value }
+            : typeof value === "string"
+              ? { type: "text", value }
+              : { type: "json", value },
+          undefined,
+          {
+            callId,
+            ...(isError && { isError: true as const }),
+            kind: "tool-result",
+            output: value,
+            toolName,
+          },
+        );
+        return cont();
+      };
+      const active = store.view().turn.detached ?? [];
+      if (toolName === TASK_CANCEL_TOOL_NAME) {
+        const id =
+          isObject(state.input) && typeof state.input.taskId === "string" ? state.input.taskId : "";
+        const target = active.find((c) => (c.task?.taskId ?? c.callId) === id);
+        if (!target)
+          return await done({ code: UNKNOWN_TASK_CODE, message: `No active task "${id}".` }, true);
+        const owner = rt.config.continuations?.find((d) => d.kind === target.kind);
+        if (owner) await owner.cancel(rt, store, target.callId);
+        return await done(`Cancelled background task "${id}".`);
+      }
+      if (typeof state.completed === "string") return await done(state.completed);
+      if (!active.length) return await done("No background tasks running.");
+      const secs =
+        isObject(state.input) && typeof state.input.timeoutSeconds === "number"
+          ? state.input.timeoutSeconds
+          : undefined;
+      const deadline =
+        typeof state.deadline === "number"
+          ? state.deadline
+          : secs !== undefined
+            ? now() + secs * 1_000
+            : undefined;
+      if (deadline !== undefined && now() >= deadline)
+        return await done("Timed out waiting for background tasks.");
+      const nextWake = earliestWakeAt(active);
+      const wakeAt =
+        nextWake !== undefined && deadline !== undefined
+          ? Math.min(nextWake, deadline)
+          : (nextWake ?? deadline);
+      const { waiting: _w, ...unparked } = current;
+      await replaceContinuation(store, {
+        ...unparked,
+        state: { ...state, ...(deadline !== undefined && { deadline }) },
+        waiting: wakeAt !== undefined ? { wakeAt } : { hookTokens: ["detached-task-done"] },
+      });
+      return parkSession(rt, store, wakeAt);
+    },
+    start({ callId, definition, detached, hasHostBackgroundTasks, input, toolName }) {
+      if (
+        (toolName !== TASK_WAIT_TOOL_NAME && toolName !== TASK_CANCEL_TOOL_NAME) ||
+        definition?.behavior?.handling?.kind === "dispatch"
+      )
+        return undefined;
+      const active = detached ?? [];
+      if (hasHostBackgroundTasks) {
+        if (toolName === TASK_CANCEL_TOOL_NAME) {
+          const id = isObject(input) && typeof input.taskId === "string" ? input.taskId : "";
+          if (!active.some((c) => (c.task?.taskId ?? c.callId) === id)) return undefined;
+        } else if (active.length === 0) {
+          return undefined;
+        }
+      }
+      return {
+        callId,
+        kind: DETACHED_TASK_CONTROL_KIND,
+        onSteer: "cancel",
+        state: { input: (input ?? null) as JsonValue, toolName },
+        version: 1,
+      };
+    },
+  };
+}
+
+function withDetachedTaskControlContinuation(
+  continuations: readonly ContinuationDriver[] | undefined,
+  _stack: unknown,
+  now?: () => number,
+): readonly ContinuationDriver[] {
+  const existing = continuations ?? [];
+  if (existing.some((d) => d.kind === DETACHED_TASK_CONTROL_KIND)) return existing;
+  return [...existing, createDetachedTaskControlDriver(now ?? (() => Date.now()))];
+}
 
 export interface BackgroundTasksHarnessOptions {
   readonly hasDynamicSubagents?: boolean;
@@ -34,6 +167,12 @@ const wrapTaskTool = (tool: typeof taskWaitTool | typeof taskCancelTool): Dynami
       description: tool.description,
       execute: undefined as never,
       inputSchema: tool.inputSchema as never,
+    }),
+    withRegistration({
+      build: withDetachedTaskControlContinuation,
+      external: true,
+      kind: "durable",
+      onSteer: "cancel",
     }),
     {
       frameworkAction: tool.frameworkAction,

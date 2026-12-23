@@ -1,4 +1,4 @@
-import { TASK_CANCEL_REASON } from "#hosts/workflow/tasks/steps.js";
+const TASK_CANCEL_REASON = "The task was cancelled.";
 import {
   cancelTask,
   finishTaskRun,

@@ -16,7 +16,7 @@ import type { HarnessSession } from "#harness/types.js";
 import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { defineDurableTool } from "#public/internal/index.js";
+import { defineBatchResumableTool } from "#public/internal/index.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { connectionRegistry, connectionTool, fakeConnection } from "#testing/catalog-fixtures.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -225,15 +225,25 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     };
     let deployRuns = 0;
 
-    const proxyCaller = defineDurableTool<{ readonly target: string }>({
+    const proxyCaller = defineBatchResumableTool<{ readonly target: string }, null>({
       description: "Attempt an indirect call to another tool.",
       inputSchema: z.object({ target: z.string() }),
-      async run({ target }, ctx) {
-        const res = await ctx.callTool("0", target, {});
-        return res.ok
-          ? { code: "", ok: true, value: res.value ?? null }
-          : { code: res.code, ok: false, value: null };
+      onSteer: "keep",
+      resume: (_state, event) => {
+        const res =
+          event.kind === "tools"
+            ? event.outcomes[0]!
+            : { code: "ERR", message: "no outcome", ok: false as const };
+        return {
+          done: res.ok
+            ? { code: "", ok: true, value: res.value ?? null }
+            : { code: res.code ?? "", ok: false, value: null },
+        };
       },
+      start: ({ target }) => ({
+        state: null,
+        wait: { callTools: [{ id: "0", input: {}, kind: "call", name: target }] },
+      }),
     });
 
     const phasedToolsHarness = defineHarness({

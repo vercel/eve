@@ -21,7 +21,6 @@ describe("createEveCoreHost", () => {
     expect(created.auth?.modelCredentials).toBeDefined();
     expect(created.host?.attachments).toBeDefined();
     expect(created.host?.sandbox).toBeDefined();
-    expect(created.host?.inspectTaskPromotion).toBeTypeOf("function");
     expect(created.provider?.gateway).toBeDefined();
     expect(created.provider?.modelErrors).toBeDefined();
     expect(created.provider?.nativeCompaction).toBeDefined();

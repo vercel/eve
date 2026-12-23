@@ -1183,9 +1183,8 @@ describe("live caching and metadataOnly", () => {
       visibility: "deferred",
     });
     expect(table.entries.get("billing")?.definition.availableInSubagents).toBe(false);
-    expect(table.entries.get("deploy")?.definition.promotesToTask).toBe(true);
-    expect(tools.eve__task_wait).toBeDefined();
-    expect(tools.eve__task_cancel).toBeDefined();
+    expect(tools.eve__task_wait).toBeUndefined();
+    expect(tools.eve__task_cancel).toBeUndefined();
 
     const subagentDraft = await contextStorage.run(
       cold,

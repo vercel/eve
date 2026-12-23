@@ -2,15 +2,44 @@ import type { JsonValue } from "#shared/json.js";
 
 export type ContinuationSteerPolicy = "cancel" | "keep";
 
+export type DetachedTaskWaitingOn = "timer" | "hook" | "child" | "person";
+
+export interface DetachedTaskAuthSnapshot {
+  readonly current: JsonValue;
+  readonly initiator: JsonValue;
+  readonly steeredBy?: readonly JsonValue[];
+}
+
+export interface DetachedTaskMeta {
+  readonly authSnapshot?: DetachedTaskAuthSnapshot;
+  readonly holdsTurn: boolean;
+  readonly keepTaskOpen?: true;
+  readonly taskId: string;
+  readonly taskKind: "tool" | "agent";
+  readonly toolName: string;
+  readonly waitingOn?: DetachedTaskWaitingOn;
+}
+
 export type ContinuationWait =
-  | { readonly wakeAt: number; readonly hookTokens?: never }
-  | { readonly hookTokens: readonly [string, ...string[]]; readonly wakeAt?: never };
+  | { readonly wakeAt: number; readonly askIds?: never; readonly hookTokens?: never }
+  | {
+      readonly askIds: readonly [string, ...string[]];
+      readonly hookTokens?: never;
+      readonly wakeAt?: never;
+    }
+  | {
+      readonly hookTokens: readonly [string, ...string[]];
+      readonly askIds?: never;
+      readonly wakeAt?: never;
+    };
 
 export interface ContinuationSummary {
   readonly callId: string;
+  readonly detached?: true;
   readonly kind: string;
   readonly version: number;
   readonly onSteer: ContinuationSteerPolicy;
+  readonly task?: DetachedTaskMeta;
   readonly waiting?: ContinuationWait;
 }
 
@@ -37,15 +66,32 @@ export function nextContinuationForStep(
   options: { readonly steered: boolean },
 ): ContinuationStepDecision | undefined {
   const cancellable = options.steered
-    ? continuations.find((c) => c.onSteer === "cancel")
+    ? continuations.find((c) => c.detached !== true && c.onSteer === "cancel")
     : undefined;
   if (cancellable !== undefined) return { action: "cancel", continuation: cancellable };
-  const runnable = continuations.find(isRunnableContinuation);
+  const runnable =
+    continuations.find((c) => c.detached === true && isRunnableContinuation(c)) ??
+    continuations.find(isRunnableContinuation);
   return runnable === undefined ? undefined : { action: "resume", continuation: runnable };
 }
 
 export function continuationWakeAt({ waiting }: ContinuationSummary): number | undefined {
-  return (waiting?.hookTokens?.length ?? 0) > 0 ? undefined : waiting?.wakeAt;
+  return (waiting?.hookTokens?.length ?? 0) > 0 || (waiting?.askIds?.length ?? 0) > 0
+    ? undefined
+    : waiting?.wakeAt;
+}
+
+export function holdingDetachedTaskIds(
+  continuations: readonly ContinuationSummary[] | undefined,
+): readonly string[] {
+  if (!continuations?.length) return [];
+  const ids: string[] = [];
+  for (const c of continuations) {
+    if (c.detached === true && c.task?.holdsTurn !== false) {
+      ids.push(c.task?.taskId ?? c.callId);
+    }
+  }
+  return ids;
 }
 
 export function earliestWakeAt(continuations: readonly ContinuationSummary[]): number | undefined {

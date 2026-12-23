@@ -57,7 +57,10 @@ export function answerFromText(text: string, interaction: TextResolvable): Answe
   }
 
   const acceptsFreeform =
-    request.allowFreeform === true || request.options === undefined || request.options.length === 0;
+    request.allowFreeform !== false &&
+    (request.allowFreeform === true ||
+      request.options === undefined ||
+      request.options.length === 0);
 
   if (acceptsFreeform) {
     return { interactionId, text: trimmed };

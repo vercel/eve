@@ -41,7 +41,7 @@ import { traceSessionHandover } from "#hosts/workflow/session/handover-tracing.j
 import { readSessionStreamTailIndex } from "#execution/session-event-stream.js";
 import { stopRuns } from "#execution/stop-runs.js";
 import type { TaskRunAddress } from "#execution/tasks/table.js";
-import { DEPLOYMENT_HANDOFF_TASK_END_REASON } from "#hosts/workflow/tasks/steps.js";
+import { DEPLOYMENT_HANDOFF_TASK_END_REASON } from "#hosts/workflow/tools/task-runs.js";
 
 const log = createLogger("execution.handoff");
 

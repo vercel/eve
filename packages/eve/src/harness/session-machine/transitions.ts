@@ -294,6 +294,14 @@ function receiptOf(part: ToolResultPart): RuntimeActionResult {
   };
 }
 
+export function recordDelegatedUsage(
+  view: SessionView,
+  callId: string | undefined,
+  usage: Usage,
+): Transition {
+  return unchanged(view, [delegatedUsageFact(callId, usage)]);
+}
+
 export function settle(
   view: SessionView,
   input: { readonly results: readonly CallReceipt[] },
@@ -473,24 +481,59 @@ export function saveContinuations(
   view: SessionView,
   continuations: readonly ToolContinuation[],
 ): Transition {
-  const byCallId = new Map(continuations.map(({ callId, ...driver }) => [callId, driver]));
-  const batches = view.turn.batches.map((batch) => {
-    let next = batch;
-    for (const [callId, driver] of byCallId) {
-      if (!Object.hasOwn(next.work, callId)) continue;
-      next = setWorkPhase(next, callId, (work) =>
-        reduceWorkPhase(work.phase, { driver, type: "start_driver" }),
-      );
+  const foreground = new Map<string, Omit<ToolContinuation, "callId">>();
+  const events: SessionEvent[] = [];
+  const turnId = activeTurnIdOf(view.projection);
+  let detached = view.turn.detached;
+  for (const entry of continuations) {
+    if (entry.detached) {
+      const taskId = entry.task?.taskId ?? entry.callId;
+      const existed =
+        detached?.some((e) => e.callId === entry.callId) ||
+        view.projection.view.tasks[taskId] !== undefined;
+      detached = [...(detached ?? []).filter((e) => e.callId !== entry.callId), entry];
+      if (!existed) {
+        const name = entry.task?.toolName ?? entry.kind;
+        events.push({
+          data: {
+            kind: entry.task?.taskKind ?? "tool",
+            name,
+            startedBy: { callId: entry.callId },
+            taskId,
+          },
+          ...(turnId !== undefined && { scope: { turnId } }),
+          type: "task.started",
+        });
+      }
+    } else {
+      const { callId, ...driver } = entry;
+      foreground.set(callId, driver);
     }
-    return next;
-  });
+  }
+  const batches = foreground.size
+    ? view.turn.batches.map((batch) => {
+        let next = batch;
+        for (const [callId, driver] of foreground) {
+          if (Object.hasOwn(next.work, callId)) {
+            next = setWorkPhase(next, callId, (work) =>
+              reduceWorkPhase(work.phase, { driver, type: "start_driver" }),
+            );
+          }
+        }
+        return next;
+      })
+    : view.turn.batches;
   return transition({
-    events: [],
-    turn: { ...view.turn, batches },
+    events,
+    turn: { ...view.turn, batches, detached: detached?.length ? detached : undefined },
   });
 }
 
-export function endContinuation(view: SessionView, callId: string): Transition {
+export function endContinuation(
+  view: SessionView,
+  callId: string,
+  outcome: "cancelled" | "completed" | "failed" = "completed",
+): Transition {
   const batches = view.turn.batches
     .filter((batch) => batch.owner !== callId)
     .map((batch) =>
@@ -498,9 +541,25 @@ export function endContinuation(view: SessionView, callId: string): Transition {
         ? setWorkPhase(batch, callId, (work) => reduceWorkPhase(work.phase, { type: "end_driver" }))
         : batch,
     );
+  const existingDetached = view.turn.detached?.find((entry) => entry.callId === callId);
+  const detached = view.turn.detached?.filter((entry) => entry.callId !== callId);
+  const turnId = activeTurnIdOf(view.projection);
+  const detachedTaskId = existingDetached?.task?.taskId ?? callId;
+  const events: SessionEvent[] =
+    existingDetached !== undefined &&
+    existingDetached.task?.keepTaskOpen !== true &&
+    view.projection.view.tasks[detachedTaskId]?.status === "running"
+      ? [
+          {
+            data: { outcome, taskId: detachedTaskId },
+            ...(turnId !== undefined && { scope: { turnId } }),
+            type: "task.ended",
+          },
+        ]
+      : [];
   return transition({
-    events: [],
-    turn: { ...view.turn, batches },
+    events,
+    turn: { ...view.turn, batches, detached: detached?.length ? detached : undefined },
   });
 }
 
@@ -939,3 +998,19 @@ function clearedInteractions(view: SessionView): SessionEvent[] {
       withdrawInteraction(row.interactionId, "The context was cleared.", "interrupted"),
     );
 }
+
+type ChildScope = { readonly taskId?: string | undefined; readonly turnId: string };
+const scopedChild = (s: ChildScope): ChildScope =>
+  s.taskId === undefined ? { turnId: s.turnId } : { taskId: s.taskId, turnId: s.turnId };
+
+export const openChild = (data: FactOf<"child.opened">["data"], scope: ChildScope): Commit =>
+  commitOf([{ ...fact("child.opened", data), scope: scopedChild(scope) }]);
+
+export const recordChildSent = (data: FactOf<"child.sent">["data"], scope: ChildScope): Commit =>
+  commitOf([{ ...fact("child.sent", data), scope: scopedChild(scope) }]);
+
+export const startChildTask = (data: FactOf<"task.started">["data"], scope: ChildScope): Commit =>
+  commitOf([{ ...fact("task.started", data), scope: scopedChild(scope) }]);
+
+export const endChildTask = (data: FactOf<"task.ended">["data"], turnId?: string): Commit =>
+  commitOf([{ ...fact("task.ended", data), ...(turnId !== undefined && { scope: { turnId } }) }]);

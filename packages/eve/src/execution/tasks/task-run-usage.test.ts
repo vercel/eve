@@ -16,7 +16,7 @@ import {
   cancelTasksStep,
   DEPLOYMENT_HANDOFF_TASK_END_REASON,
   retireIdleTasksStep,
-} from "#hosts/workflow/tasks/steps.js";
+} from "#hosts/workflow/tools/task-runs.js";
 import {
   cancelTask,
   createTask,

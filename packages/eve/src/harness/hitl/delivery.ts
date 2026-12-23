@@ -1,4 +1,5 @@
 import { openRequests, promptQueueHead } from "#protocol/session-projection/reader.js";
+import { answeredInteractionIds } from "#protocol/session-projection/selectors.js";
 
 import { answerFromText } from "#shared/resolve-text.js";
 import type { HarnessStepInput, SubmittedAnswer } from "#harness/types.js";
@@ -23,7 +24,9 @@ export function awaitedRequestIds(view: SessionView): ReadonlySet<string> {
   return new Set([
     ...ownOpenRequestIds(view),
     ...(view.turn.continuations ?? []).flatMap((entry) =>
-      (entry.waiting?.hookTokens ?? []).filter((id) => tables.interactions[id]?.status === "open"),
+      [...(entry.waiting?.askIds ?? []), ...(entry.waiting?.hookTokens ?? [])].filter(
+        (id) => tables.interactions[id]?.status === "open",
+      ),
     ),
     ...view.turn.batches.flatMap((batch) =>
       batchApprovalAsks(batch)
@@ -57,28 +60,57 @@ export function resolveTypedApproval(
   const text = readAnswerText(stepInput);
   if (stepInput === undefined || text === undefined) return stepInput;
   const answered = new Set((stepInput.answers ?? []).map(({ interactionId }) => interactionId));
+  const isOwnAwaited = (row: NonNullable<ReturnType<typeof promptQueueHead>>): boolean =>
+    (row.request.kind === "approval" &&
+      view.turn.batches.some((batch) =>
+        batchApprovalAsks(batch).some((ask) => ask.interactionId === row.interactionId),
+      )) ||
+    (view.turn.continuations ?? []).some(
+      (entry) =>
+        entry.waiting?.askIds?.includes(row.interactionId) === true ||
+        entry.waiting?.hookTokens?.includes(row.interactionId) === true,
+    );
   const first = promptQueueHead(view.projection.view, (interactionId) =>
     answered.has(interactionId),
   );
   if (first === undefined) return stepInput;
-  const parkedOwnApproval =
-    first.request.kind === "approval" &&
-    view.turn.batches.some((batch) =>
-      batchApprovalAsks(batch).some((ask) => ask.interactionId === first.interactionId),
-    );
-  const hooked = (view.turn.continuations ?? []).some(
-    (entry) => entry.waiting?.hookTokens?.includes(first.interactionId) === true,
-  );
-  if (!parkedOwnApproval && !hooked) return stepInput;
-  const response =
-    first.request.kind === "approval" || first.request.kind === "budget"
+  let response = isOwnAwaited(first)
+    ? first.request.kind === "approval" || first.request.kind === "budget"
       ? answerFromText(text, first)
-      : first.request.kind === "question" && (first.request.options?.length ?? 0) > 0
-        ? answerFromText(text, {
-            interactionId: first.interactionId,
-            request: { allowFreeform: false, options: first.request.options },
-          })
-        : undefined;
+      : first.request.kind === "question"
+        ? first.origin === undefined
+          ? answerFromText(text, first)
+          : (first.request.options?.length ?? 0) > 0
+            ? answerFromText(text, {
+                interactionId: first.interactionId,
+                request: { allowFreeform: false, options: first.request.options },
+              })
+            : undefined
+        : undefined
+    : undefined;
+  if (response === undefined) {
+    const admitted = answeredInteractionIds(view.projection.view);
+    for (const row of openRequests(view.projection.view)) {
+      if (
+        row.interactionId === first.interactionId ||
+        row.request.kind !== "question" ||
+        answered.has(row.interactionId) ||
+        admitted.has(row.interactionId) ||
+        !isOwnAwaited(row) ||
+        (row.request.options?.length ?? 0) === 0
+      ) {
+        continue;
+      }
+      const matched = answerFromText(text, {
+        interactionId: row.interactionId,
+        request: { allowFreeform: false, options: row.request.options },
+      });
+      if (matched !== undefined) {
+        response = matched;
+        break;
+      }
+    }
+  }
   const answers = typedAnswers(stepInput, response === undefined ? [] : [response]);
   if (answers === undefined) return stepInput;
   return consumeTypedMessage(stepInput, answers);

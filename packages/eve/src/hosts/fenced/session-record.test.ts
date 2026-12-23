@@ -8,7 +8,7 @@ import { contextStorage } from "#context/container.js";
 import { UploadPolicyKey } from "#context/keys.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreAgent } from "#embed/core-agent.js";
-import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
+import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
 import {
@@ -335,7 +335,7 @@ describe("SessionRecord v1 schema & context split", () => {
       return createFencedActorRuntime({
         ...core,
         continuations: [
-          createBuiltinDurableDriver({ durable_sleep: durableSleep.body }, { now: () => clock }),
+          createResumableToolDriver({ durable_sleep: durableSleep.spec }, { now: () => clock }),
         ],
         lines,
         now: () => clock,
@@ -395,7 +395,7 @@ describe("SessionRecord v1 schema & context split", () => {
       return createFencedActorRuntime({
         ...core,
         continuations: [
-          createBuiltinDurableDriver({ sleep: durableSleep.body }, { now: () => clock }),
+          createResumableToolDriver({ sleep: durableSleep.spec }, { now: () => clock }),
         ],
         lines,
         now: () => clock,

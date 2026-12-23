@@ -1,6 +1,6 @@
 import { readWorkflowDirective } from "#internal/workflow-build/workflow-directive-ast.js";
 import { parseWorkflowSourceAst } from "#internal/workflow-build/workflow-source-ast.js";
-import { WORKFLOW_TOOL_ENTRY_POINTS } from "#execution/core/workflow-entry-point.js";
+import { WORKFLOW_TOOL_ENTRY_POINTS } from "#execution/core/tool-registration.js";
 
 export const WORKFLOW_DIRECTIVE_CODE_FILTER = /use step|\\|workflow|defineWorkflowTool/;
 

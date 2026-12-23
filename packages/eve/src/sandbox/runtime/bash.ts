@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 
-import { bashJobTaskWorkflowReference } from "#sandbox/runtime/bash-job-reference.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import {
   getSessionJobsRoot,
@@ -17,7 +16,6 @@ import {
 } from "#sandbox/runtime/truncate-output.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
-import { promoteToTask } from "#tools/task-handoff.js";
 
 export const BASH_YIELD_SECONDS = 120;
 export const BASH_MAX_YIELD_SECONDS = 120;
@@ -95,7 +93,6 @@ export interface BashInput {
 
 export interface BashExecutionOptions {
   readonly abortSignal?: AbortSignal;
-  readonly allowTaskPromotion?: boolean;
   readonly onTimeout?: "background" | "kill";
   readonly yieldSeconds?: number;
 }
@@ -154,19 +151,10 @@ export async function executeBashOnSandbox(
       ? `eve: sandbox command still running as pid ${result.pid}: ${command}`
       : `eve: sandbox command finished (exit ${result.exitCode}): ${command}`,
   );
-  if (result.status === "running" && options.allowTaskPromotion === true) {
-    const handoff: BashJobHandoff = { directory: result.outputDirectory, pid: result.pid };
-    return promoteToTask<BashResult>({
-      handoff: { ...handoff },
-      onCancel: () => cancelBashJobOnSandbox(sandbox, handoff),
-      preview: formatBashPromotionPreview(result, waitSeconds),
-      workflowId: bashJobTaskWorkflowReference.workflowId,
-    });
-  }
   return result;
 }
 
-function resolveBashWaitSeconds(
+export function resolveBashWaitSeconds(
   timeout: number | undefined,
   yieldSeconds: number | undefined,
 ): number {
@@ -177,7 +165,7 @@ function resolveBashWaitSeconds(
   return Math.max(timeout, 1);
 }
 
-function formatBashPromotionPreview(result: BashRunningResult, waitSeconds: number): string {
+export function formatBashPromotionPreview(result: BashRunningResult, waitSeconds: number): string {
   const streams = [result.stdout, result.stderr && `[stderr]\n${result.stderr}`]
     .filter((stream) => stream.length > 0)
     .map((stream) => (stream.endsWith("\n") ? stream : `${stream}\n`))
@@ -304,10 +292,16 @@ export async function cancelBashJobOnSandbox(
   const remove =
     options.keepOutputDirectory === true ? "" : `; rm -rf ${shellQuote(handoff.directory)}`;
   try {
-    await runInternalCommand(sandbox, {
-      command: `${killProcessGroupShell(pid)}${remove}`,
-      maxOutputBytes: MAX_BASH_CONTROL_OUTPUT_BYTES,
-    });
+    await runInternalCommand(
+      sandbox,
+      Object.assign(
+        {
+          command: `${killProcessGroupShell(pid)}${remove}`,
+          maxOutputBytes: MAX_BASH_CONTROL_OUTPUT_BYTES,
+        },
+        { [Symbol.for("eve.sandbox.cleanup")]: true },
+      ),
+    );
   } catch {}
 }
 

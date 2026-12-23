@@ -284,7 +284,6 @@ async function runCall(input: {
 
   const executeOptions: ToolExecuteOptions = {
     abortSignal: signal,
-    allowTaskPromotion: false,
     ctx: input.ctx,
     messages: [],
     toolCallId: callId,
