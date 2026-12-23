@@ -166,4 +166,52 @@ describe("dispatchSignInCancel", () => {
       error: expect.objectContaining({ status: 404 }),
     });
   });
+
+  it("drops cross-speaker sign-in cancels in speaker mode and accepts same-speaker cancels", async () => {
+    stubFetch();
+    const dispatchContinuation = vi.fn().mockResolvedValue({ status: "accepted", sessionId: "s1" });
+    const runtime = createRuntime(dispatchContinuation);
+    const { from } = createChannelOperations<SlackChannelState>({
+      adapter: { kind: "slack" },
+      channelName: "slack",
+      runtime,
+    });
+    const aliceToken = "C1:1.2:speaker:U_ALICE";
+    const click = (userId: string) => ({
+      actions: [
+        {
+          action_id: SIGN_IN_CANCEL_ACTION_ID,
+          value: JSON.stringify({
+            channelId: "C1",
+            continuationToken: aliceToken,
+            threadTs: "1.2",
+            turnId: "turn_1",
+          }),
+        },
+      ],
+      response_url: RESPONSE_URL,
+      type: "block_actions",
+      user: { id: userId },
+    });
+
+    const bobTasks: Promise<unknown>[] = [];
+    expect(
+      dispatchSignInCancel(click("U_BOB"), { from, waitUntil: (t) => bobTasks.push(t) }, "speaker"),
+    ).toBe(true);
+    await Promise.all(bobTasks);
+    expect(dispatchContinuation).not.toHaveBeenCalled();
+
+    const aliceTasks: Promise<unknown>[] = [];
+    expect(
+      dispatchSignInCancel(
+        click("U_ALICE"),
+        { from, waitUntil: (t) => aliceTasks.push(t) },
+        "speaker",
+      ),
+    ).toBe(true);
+    await Promise.all(aliceTasks);
+    expect(dispatchContinuation).toHaveBeenCalledWith(
+      expect.objectContaining({ continuationToken: `slack:${aliceToken}` }),
+    );
+  });
 });
