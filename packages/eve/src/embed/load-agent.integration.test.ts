@@ -154,7 +154,7 @@ describe("loadAgent", () => {
     });
     const loaded = await run("loaded", async () => {
       const loadedAgent = await trace.run("loaded:compile", () => loadAgent(app.agentRoot));
-      const agent = createAgent(loadedAgent.config);
+      const agent = createAgent(loadedAgent.config!);
       const session = agent.session("loaded-session");
       let turnSucceeded = false;
       try {
@@ -235,7 +235,7 @@ export default defineChannel({
 `,
       },
     });
-    const agent = createAgent((await loadAgent(app.agentRoot)).config);
+    const agent = createAgent((await loadAgent(app.agentRoot)).config!);
     const sessionId = "load-agent-channel";
     try {
       const loaded = await requestsOf(async () => {
@@ -257,7 +257,7 @@ export default defineChannel({
       },
     });
     const loaded = await requestsOf(async () => {
-      const agent = createAgent((await loadAgent(app.agentRoot)).config);
+      const agent = createAgent((await loadAgent(app.agentRoot)).config!);
       const sessionId = "load-agent-skill";
       try {
         await (await agent.session(sessionId).send("Roll it back.")).result();
@@ -292,7 +292,7 @@ export default defineHook({
     let agent: EveRuntime | undefined;
     const sessionId = "load-agent-hooks";
     try {
-      agent = createAgent((await loadAgent(app.agentRoot)).config);
+      agent = createAgent((await loadAgent(app.agentRoot)).config!);
       await requestsOf(async () => {
         await (await agent!.session(sessionId).send("Hello.")).result();
       });
@@ -342,7 +342,7 @@ Run deploy carefully.
       }),
     );
     const systemPrompt = async (loaded: typeof agent) => {
-      const runtime = createAgent(loaded.config);
+      const runtime = createAgent(loaded.config!);
       const sessionId = "load-agent-md";
       try {
         await (await runtime.session(sessionId).send("Hi")).result();
@@ -402,7 +402,7 @@ export default defineWorkflowTool({
     });
     const global = globalThis as Record<string, unknown>;
     const previousModel = global[MODEL_GLOBAL];
-    const agent = createAgent((await loadAgent(app.agentRoot)).config);
+    const agent = createAgent((await loadAgent(app.agentRoot)).config!);
     const sessionId = "load-agent-workflow";
     try {
       let observedToolOutput: unknown;

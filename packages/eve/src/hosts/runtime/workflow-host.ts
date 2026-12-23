@@ -61,13 +61,22 @@ export async function dispatchInProcessWebhook(token: string, request: Request) 
   return dispatch(token, request);
 }
 
+export async function runWithInProcessWorkflowHost<T>(
+  host: import("#execution/run-host.js").RunHost,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const { runWithInProcessWorkflowHost: run } = await import("#hosts/workflow/webhook-route.js");
+  return run(host, fn);
+}
+
 export async function createInProcessWorkflowRunsPort(options: {
   readonly onWake: (
     sessionId: string,
     wake: import("#kernel/continuation.js").ContinuationWakePayload,
   ) => Promise<void> | void;
 }) {
-  const { createInProcessWorkflowRunsPort: create } = await import("#hosts/workflow/runtime.js");
+  const { createInProcessWorkflowRunsPort: create } =
+    await import("#hosts/workflow/webhook-route.js");
   return create(options);
 }
 

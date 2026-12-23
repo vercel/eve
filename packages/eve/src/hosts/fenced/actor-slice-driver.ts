@@ -72,6 +72,7 @@ export function createActorSliceDriver(
               ...(currentChannel?.turnId !== undefined && { turnId: currentChannel.turnId }),
             }
           : currentChannel;
+      local.activeControl = plan.control;
       try {
         return await runCoreStep({
           abortSignal: collectSliceAbortSignal(drive, plan, leaseLost, claimSignal),
@@ -137,7 +138,9 @@ export function createActorSliceDriver(
         });
       } finally {
         open = false;
-        if (local.slice === slice) local.slice = local.steering = undefined;
+        if (local.slice === slice) {
+          local.slice = local.steering = local.activeControl = undefined;
+        }
         stream.publisher.closeOpening();
       }
     },

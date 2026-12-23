@@ -14,7 +14,7 @@ const channel = defineChannel({
         history: readonly { readonly role: "user" | "assistant"; readonly text: string }[];
         token: string;
       };
-      const created = await from(token).create({ history });
+      const created = await from(token).create({ auth: null, history });
       return Response.json({ sessionId: created.session.id });
     }),
     POST("/send", async (req, { from }) => {

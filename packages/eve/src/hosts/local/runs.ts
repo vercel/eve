@@ -10,7 +10,8 @@ import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
 import type { RunHost } from "#execution/run-host.js";
 import type { ToolStubHost } from "#execution/tool-stub-host.js";
 import { resumeHookWherever } from "#execution/tools/workflow/resume-hook.js";
-import { runWithInProcessWorkflowHost, runWorkflowToolRun } from "#hosts/workflow/tools/run.js";
+import { runWorkflowToolRun } from "#hosts/workflow/tools/run.js";
+import { runWithInProcessWorkflowHost } from "#hosts/runtime/workflow-host.js";
 import {
   workflowToolRunHookToken,
   type StartWorkflowToolRun,

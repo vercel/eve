@@ -109,7 +109,7 @@ export default defineTool({
     let agent: EveRuntime | undefined;
     try {
       watched = await watchAgent(app.agentRoot, { appRoot: app.appRoot });
-      agent = createAgent(watched.agent.config, { storage: store });
+      agent = createAgent(watched.agent.config!, { storage: store });
 
       const first = await (await agent.session(sessionId).send("Run greet.")).result();
       expect(first.reply).toBe("Turn 1 done.");
@@ -131,7 +131,7 @@ export default defineTool({
       await watched.reload("tools/greet.ts");
       expect(watched.generation).toBeGreaterThanOrEqual(1);
       await agent.close();
-      agent = createAgent(watched.agent.config, { storage: store });
+      agent = createAgent(watched.agent.config!, { storage: store });
 
       const second = await (await agent.session(sessionId).send("Run greet again.")).result();
       expect(second.reply).toBe("Turn 2 done.");
@@ -224,7 +224,7 @@ export default defineTool({
     let agent: EveRuntime | undefined;
     try {
       watched = await watchAgent(app.agentRoot, { appRoot: app.appRoot });
-      agent = createAgent(watched.agent.config, { storage: store });
+      agent = createAgent(watched.agent.config!, { storage: store });
 
       await (await agent.session(sessionId).send("Run greet.")).result();
       expect(seenToolOutputs[0]).toContain("helper v1");
@@ -235,7 +235,7 @@ export default defineTool({
       );
       await watched.reload("lib/message.ts");
       await agent.close();
-      agent = createAgent(watched.agent.config, { storage: store });
+      agent = createAgent(watched.agent.config!, { storage: store });
 
       await (await agent.session(sessionId).send("Run greet again.")).result();
       expect(seenToolOutputs[1]).toContain("helper v2");

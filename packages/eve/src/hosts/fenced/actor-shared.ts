@@ -76,6 +76,7 @@ export function cancelIntentMatchesTurn(intent: CancelIntent, turnId: string | u
 }
 
 export interface BaseLocalSession<TResult extends ActorDeliverResult = ActorDeliverResult> {
+  activeControl?: CoreControl;
   activeTurnAuth?: PrincipalAuth | null;
   activeTurnId?: string;
   cancelDeliveryId?: string;
@@ -325,7 +326,10 @@ export function observeMailboxForSlice(
   const { fence, knownInputs, local } = state;
   if (local.fence !== fence || local.slice === undefined) return;
   const latestCancel = cancelIntentOf(latest.cancelRequested);
-  if (cancelIntentMatchesTurn(latestCancel, local.activeTurnId)) {
+  if (
+    local.activeControl === undefined &&
+    cancelIntentMatchesTurn(latestCancel, local.activeTurnId)
+  ) {
     local.cancelling = latestCancel;
     local.slice.abort();
   } else if (
@@ -730,6 +734,7 @@ export function createActorControls<
         const turnId = options?.turnId;
         if (turnId === null || turnId === "") return undefined;
         if (local.driving > 0) {
+          if (local.activeControl !== undefined) return undefined;
           if (turnId !== undefined && local.activeTurnId !== turnId) return undefined;
           local.cancelling = cancelIntentOf(turnId ?? true);
           local.cancelDeliveryId = options?.deliveryId;

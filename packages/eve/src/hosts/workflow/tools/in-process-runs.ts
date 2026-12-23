@@ -10,6 +10,7 @@ import { FRAMEWORK_WORKFLOW_BODIES } from "#hosts/workflow/runtime/framework-wor
 import { runWithInProcessWorkflowHost } from "#hosts/workflow/tools/in-process-shim.js";
 import { runWorkflowToolRun } from "#hosts/workflow/tools/run.js";
 import type { ContinuationWakePayload } from "#kernel/continuation.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import { createUlid } from "#shared/ulid.js";
 
 const log = createLogger("hosts.workflow.in-process-runs");
@@ -156,18 +157,17 @@ export function createInProcessWorkflowRunsPort(options: {
         return { hookToken: request.hookToken, runId: existing[0] };
       }
       const runId = `wrun_in_process_${createUlid()}`;
+      const currentAuth = request.auth.current as SessionAuthContext | null;
+      const initiatorAuth = request.auth.initiator as SessionAuthContext | null;
+      const turn = { id: request.turnId, sequence: request.sequence };
       const workflowInput: WorkflowToolRunInput = {
         agentContext: {
+          agent: { id: sessionId, kind: "runtime" },
           agents: {},
-          auth: request.auth.current,
           dynamicSelections: {},
-          initiatorAuth: request.auth.initiator,
-          parent: { kind: "root", sessionId },
-          rootSessionId: sessionId,
+          parent: { callId: request.callId, rootSessionId: sessionId, sessionId, turn },
           sandbox: { sessionId },
-          sessionId,
-          steeredBy: request.auth.steeredBy,
-          trace: {},
+          trace: { originAudience: "private" },
         },
         callId: request.callId,
         entry: request.entry,
@@ -176,9 +176,9 @@ export function createInProcessWorkflowRunsPort(options: {
         input: request.input,
         owner: { inbox: `${OWNER_INBOX_PREFIX}${sessionId}` },
         session: {
-          auth: { current: request.auth.current, initiator: request.auth.initiator },
-          sessionId,
-          turn: { id: request.turnId, sequence: request.sequence },
+          auth: { current: currentAuth, initiator: initiatorAuth },
+          id: sessionId,
+          turn,
         },
         stepIndex: request.stepIndex,
         toolName: request.toolName,
