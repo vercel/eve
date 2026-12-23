@@ -145,8 +145,7 @@ export function brandResumableTool<
   };
   if (builtinId !== undefined && builtinMeta === undefined && spec !== undefined) {
     registerBuiltinResumableFallback(builtinId, () => ({
-      onSteer: reg.onSteer,
-      spec,
+      registration: reg,
       ...(fields.toModelOutput !== undefined && {
         toModelOutput: fields.toModelOutput as HarnessToolDefinition["toModelOutput"],
       }),

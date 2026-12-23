@@ -533,11 +533,18 @@ registerBuiltinResumableFallback("eve:code_mode", (meta) => {
     typeof meta?.maxSubagents === "number"
       ? meta.maxSubagents
       : DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS;
-  const spec = codeModeSpec(maxSubagents);
+  const exclude = Array.isArray(meta?.exclude)
+    ? meta.exclude.filter((entry): entry is string => typeof entry === "string")
+    : undefined;
+  const tool = codeModeTool({
+    ...(exclude !== undefined && { exclude }),
+    maxSubagents,
+  });
+  const registration = registrationOf(tool);
+  if (registration?.kind !== "durable") return undefined;
   return {
-    onSteer: "cancel",
-    spec,
-    toModelOutput: truncateProgramModelOutput as HarnessToolDefinition["toModelOutput"],
+    registration,
+    toModelOutput: tool.toModelOutput as HarnessToolDefinition["toModelOutput"],
   };
 });
 

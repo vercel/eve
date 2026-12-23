@@ -409,8 +409,7 @@ export const readResumableContinuationState = (
 };
 
 export interface BuiltinResumableFallback {
-  readonly onSteer?: ContinuationSteerPolicy;
-  readonly spec: ResumableToolSpec<any, any, any>;
+  readonly registration: DurableRegistration;
   readonly toModelOutput?: HarnessToolDefinition["toModelOutput"];
 }
 

@@ -1019,12 +1019,9 @@ function createServerLoweringHooks(
           else extraStaticToolEntries.push([toolName, webSearchTool]);
           continue;
         }
-        const selfAgentTool = lowerSelfAgentFrameworkTool(
-          toolName,
-          entry,
-          resolvedNodeId,
-          def.tool === "deferred",
-        );
+        const selfAgentTool = lowerSelfAgentFrameworkTool(toolName, entry, resolvedNodeId, {
+          deferSelfAgent: def.tool === "deferred",
+        });
         const agentToolModels = readAgentToolModels(entry);
         if (selfAgentTool !== undefined || agentToolModels !== undefined) {
           if (def.tool === false || !isRootNode) continue;
@@ -1079,7 +1076,6 @@ function createServerLoweringHooks(
         ...base.subagents.registry.dynamicResolvers.map((dynamic) => dynamic.name),
       ]);
       const dynamicToolNode: DynamicToolNodeInfo = {
-        deferSelfAgent: def.tool === "deferred",
         nodeId: resolvedNodeId,
         reservedWorkflowNames,
         staticToolNames,

@@ -11,7 +11,10 @@ import {
 import { HistoryStateKey, SessionIdKey } from "#context/keys.js";
 import { contextStorage } from "#context/container.js";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
-import { registrationOf } from "#execution/core/tool-registration.js";
+import {
+  registrationOf,
+  resolveBuiltinResumableFallback,
+} from "#execution/core/tool-registration.js";
 import {
   runWorkflowProgramExecute,
   runWorkflowProgramTask,
@@ -1227,6 +1230,24 @@ describe("dynamic tools", () => {
     const settled = await session.send("Never mind, continue now");
     expect(settled.status).toBe("idle");
     expect(settled.settledTurn?.output).toBe("cancelled-cleanly");
+  });
+
+  it("preserves full Code Mode registration including exclude admission on builtin fallback", () => {
+    const fallback = resolveBuiltinResumableFallback("eve:code_mode", {
+      exclude: ["secret_tool"],
+      maxSubagents: 3,
+    });
+    expect(fallback?.registration).toMatchObject({
+      batch: true,
+      canBackground: true,
+      kind: "durable",
+      program: { exclude: ["secret_tool"], maxSubagents: 3, tools: true },
+    });
+    const check = fallback?.registration.admission?.checkEntry?.({} as never, "secret_tool", {});
+    expect(check).toEqual({
+      code: "UNAVAILABLE",
+      issue: 'Tool "secret_tool" is excluded from this program; call it directly instead.',
+    });
   });
 });
 

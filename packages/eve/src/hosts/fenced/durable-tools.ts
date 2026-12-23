@@ -232,11 +232,7 @@ export function createResumableToolDriver(
           inputSchema: UNSPECIFIED_INPUT_SCHEMA,
           name,
         }),
-        ...liveRegistrationFields({
-          kind: "durable",
-          onSteer: fallback.onSteer ?? "cancel",
-          spec: fallback.spec,
-        }),
+        ...liveRegistrationFields(fallback.registration),
         ...(fallback.toModelOutput !== undefined &&
           catalogDef?.toModelOutput === undefined && { toModelOutput: fallback.toModelOutput }),
       };

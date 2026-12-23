@@ -74,7 +74,6 @@ import type { HarnessToolMap } from "#harness/types.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
 
 export interface DynamicToolNodeInfo {
-  readonly deferSelfAgent?: boolean;
   readonly nodeId?: string;
   readonly reservedWorkflowNames?: ReadonlySet<string>;
   readonly staticToolNames?: ReadonlySet<string>;
@@ -84,8 +83,7 @@ export function lowerSelfAgentFrameworkTool(
   toolName: string,
   entry: unknown,
   nodeId: string,
-  deferSelfAgent: boolean,
-  logicalPath?: string,
+  options?: { readonly deferSelfAgent?: boolean; readonly logicalPath?: string },
 ): HarnessToolDefinition | undefined {
   if (!isObject(entry)) return undefined;
   const behavior = readToolBehavior(entry);
@@ -114,11 +112,11 @@ export function lowerSelfAgentFrameworkTool(
           },
         },
       },
-      deferred: deferred ?? (deferSelfAgent || undefined),
+      deferred: deferred ?? (options?.deferSelfAgent === true || undefined),
       description: typeof description === "string" ? description : `Self-agent tool ${toolName}.`,
       inputSchema: serializeInputSchema(inputSchema) ?? null,
       kind: "authored-tool",
-      logicalPath: logicalPath ?? `tools/${toolName}.ts`,
+      logicalPath: options?.logicalPath ?? `tools/${toolName}.ts`,
       name: toolName,
       outputSchema: outputSchema !== undefined ? serializeOutputSchema(outputSchema) : undefined,
       owner: { feature: "eve:defaults", kind: "framework" },
@@ -307,13 +305,12 @@ function cachedBuiltTool(
   name: string,
   entry: DynamicToolEntry,
   nodeId: string,
-  deferSelfAgent: boolean,
 ): CachedBuiltTool {
-  const key = `${source.logicalPath}\0${name}\0${nodeId}\0${deferSelfAgent ? "1" : ""}`;
+  const key = `${source.logicalPath}\0${name}\0${nodeId}`;
   let byKey = builtToolCache.get(entry);
   const hit = byKey?.get(key);
   if (hit !== undefined) return hit;
-  const tool = liveTool(source, name, entry, nodeId, deferSelfAgent);
+  const tool = liveTool(source, name, entry, nodeId);
   const decl = parseJsonValue(declaration(tool)) as JsonObject;
   const slotValue = [decl] as const;
   const built: CachedBuiltTool = {
@@ -342,11 +339,10 @@ export function contributeTools(
 } {
   const resolvedNodeId =
     node?.nodeId ?? ctx.get(SessionAgentKey)?.nodeId ?? ROOT_RUNTIME_AGENT_NODE_ID;
-  const deferSelfAgent = node?.deferSelfAgent === true;
   const built = namedTools(source, result).map(({ entry, name }) => {
     assertToolNameAvailable(ctx, source, name, node);
     return {
-      ...cachedBuiltTool(source, name, entry, resolvedNodeId, deferSelfAgent),
+      ...cachedBuiltTool(source, name, entry, resolvedNodeId),
       entry,
       name,
     };
@@ -469,7 +465,6 @@ function liveTool(
   name: string,
   authored: DynamicToolEntry,
   nodeId: string,
-  deferSelfAgent: boolean,
 ): HarnessToolDefinition {
   if (isWebSearchToolDefinition(authored)) {
     const selection = validateWebSearchSelectionWithOptions(
@@ -478,13 +473,9 @@ function liveTool(
     );
     return webSearchHarnessToolDefinition(name, selection);
   }
-  const selfAgentTool = lowerSelfAgentFrameworkTool(
-    name,
-    authored,
-    nodeId,
-    deferSelfAgent,
-    source.logicalPath,
-  );
+  const selfAgentTool = lowerSelfAgentFrameworkTool(name, authored, nodeId, {
+    logicalPath: source.logicalPath,
+  });
   if (selfAgentTool !== undefined) return selfAgentTool;
   const entry = authored as ToolDefinition<unknown, unknown>;
   const definition = entry as ToolDefinition<unknown, unknown> & Partial<InternalToolDefinition>;
