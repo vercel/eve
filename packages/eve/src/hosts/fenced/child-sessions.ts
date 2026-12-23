@@ -662,19 +662,11 @@ export function createChildSessionsHost<
       (Object.hasOwn(predefined, target) ? predefined[target] : dynamicDefs.get(target));
     if (!def) return undefined;
     if (inlineDef && !Object.hasOwn(predefined, target)) dynamicDefs.set(target, inlineDef);
-    const cached = runtimes.get(target);
-    if (cached) return cached;
-    const raw = adapter.child(target, def, [...baseRoute, target]);
-    const wrapped: CoreActorRuntime = {
-      ...raw,
-      async end(sid, reason) {
-        const res = await raw.end(sid, reason);
-        endedChildren.add(sid);
-        return res;
-      },
-    };
-    runtimes.set(target, wrapped);
-    return wrapped;
+    return (
+      runtimes.get(target) ??
+      (runtimes.set(target, adapter.child(target, def, [...baseRoute, target])),
+      runtimes.get(target)!)
+    );
   };
   const readMap = async (pid: string, store?: SessionStore) =>
     readChildSessionsState(

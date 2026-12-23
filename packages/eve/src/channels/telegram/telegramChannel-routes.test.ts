@@ -439,4 +439,82 @@ describe("telegramChannel press no session takes", () => {
     expect(resolveSession).toHaveBeenCalledTimes(2);
     expect(send).toHaveBeenCalledTimes(1);
   });
+
+  it("refreshes the cached reply alias after onMessage ends that session so delivery falls back to the chat address", async () => {
+    let ended = false;
+    const resolveSession = vi.fn(async (address: string) =>
+      !ended && address === "message:42:52"
+        ? ({
+            getTurnState: vi.fn().mockResolvedValue({ status: "idle" }),
+            id: "sess-alias",
+          } as never)
+        : undefined,
+    );
+    const send = vi.fn().mockResolvedValue(undefined);
+    const end = vi.fn(async () => {
+      ended = true;
+      return undefined as never;
+    });
+    const sentAddresses: string[] = [];
+    const baseCtx = mockChannelContext(send);
+
+    const channel = telegramChannel({
+      api: { fetch: async () => Response.json({ ok: true, result: true }) },
+      botUsername: BOT.username,
+      credentials: { botToken: "bot-token", webhookSecretToken: SECRET },
+      async onMessage(ctx) {
+        expect(await ctx.activeTurn()).toEqual({ status: "idle" });
+        await ctx.end({ reason: "reset" });
+        return { auth: null };
+      },
+    });
+
+    if (!isCompiledChannel(channel)) throw new Error("Expected a compiled channel.");
+    const post = channel.routes.find((route) => route.method === "POST");
+    if (!post || !isHttpRouteDefinition(post)) throw new Error("Expected a POST route.");
+    const waitUntil = vi.fn();
+    await post.handler(
+      new Request("https://example.com/eve/v1/telegram", {
+        body: JSON.stringify({
+          message: {
+            chat: { id: 42, type: "supergroup" },
+            from: ALICE,
+            message_id: 81,
+            reply_to_message: { chat: { id: 42, type: "supergroup" }, from: BOT, message_id: 52 },
+            text: "start fresh",
+          },
+        }),
+        headers: {
+          "content-type": "application/json",
+          "x-telegram-bot-api-secret-token": SECRET,
+        },
+        method: "POST",
+      }),
+      {
+        ...mockAgentRouteArgs(),
+        attachSession: vi.fn() as never,
+        ...baseCtx,
+        from: ((address: string) => {
+          const ops = baseCtx.from(address);
+          return {
+            ...ops,
+            end,
+            send: async (...args: Parameters<typeof ops.send>) => {
+              sentAddresses.push(address);
+              return await ops.send(...args);
+            },
+          };
+        }) as typeof baseCtx.from,
+        resolveSession,
+        to: vi.fn() as never,
+        params: {},
+        requestIp: null,
+        waitUntil,
+      },
+    );
+    await Promise.all(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
+
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(sentAddresses).toEqual(["42::"]);
+  });
 });

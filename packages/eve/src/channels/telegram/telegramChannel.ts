@@ -562,13 +562,23 @@ async function dispatchMessage(input: {
     });
     return resolvedToken;
   };
-  const sessionOperations = bindChannelSessionOperations({
+  const boundOperations = bindChannelSessionOperations({
     address: resolveToken,
     defaultAuth: defaultTelegramAuth(input.message),
     from: input.from,
     resolveSession: input.resolveSession,
     state,
   });
+  const sessionOperations: TelegramSessionOperations = {
+    ...boundOperations,
+    async end(options) {
+      try {
+        return await boundOperations.end(options);
+      } finally {
+        resolvedToken = undefined;
+      }
+    },
+  };
   const ctx: TelegramInboundMessageContext = {
     telegram: buildTelegramHandle({ config: input.config, state }),
     ...sessionOperations,

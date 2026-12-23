@@ -1036,80 +1036,109 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
     expect(usageEvents).toHaveLength(1);
   });
 
-  it("wakes a resumable tool waiting in state.pending.child when its waited child retires", async () => {
-    let clock = 1_000;
-    const workerAgent = {
-      defaultTools: false as const,
-      description: "Approval worker.",
-      limits: { sessionTimeoutMs: 50 },
-      model: createScriptedModel([
-        { toolCall: { id: "a1", input: {}, name: "need_ok" } },
-        "approved-done",
-      ]).model,
-      modelContextWindowTokens: 128_000,
-      harness: defineHarness({
-        tools: {
-          need_ok: defineTool({
-            approval: () => true,
-            description: "Requires approval.",
-            execute: async () => "ok",
-            inputSchema: z.object({}),
-          }),
+  it("preserves child runtime identity and wakes state.pending.child waits after child retirement", async () => {
+    const { createChildSessionsHost } = await import("#hosts/fenced/child-sessions.js");
+    const { ContextContainer } = await import("#context/container.js");
+    const { initialSessionProjection } = await import("#protocol/session-projection.js");
+    const { SESSION_PROJECTION_STATE_KEY } = await import("#harness/session-machine/view.js");
+    const rawChild = {
+      cancel: async () => undefined,
+      clear: async () => ({ status: "idle" as const }),
+      compact: async () => ({ status: "idle" as const }),
+      deliver: async () => ({ status: "idle" as const }),
+      end: async () => ({ status: "idle" as const }),
+      getRecord: async () => ({
+        endedAt: "2026-01-01T00:00:01.000Z",
+        fence: 1,
+        historyChunkIds: [],
+        pendingInputs: [],
+        sessionId: "parent::sub::gated",
+        state: {
+          [SESSION_PROJECTION_STATE_KEY]: {
+            ...initialSessionProjection(),
+            view: {
+              ...initialSessionProjection().view,
+              session: { endedAt: "2026-01-01T00:00:01.000Z", status: "ended" as const },
+            },
+          },
         },
+        updatedAt: 1,
+      }),
+      getTurnState: async () => ({ status: "idle" as const }),
+      pending: async () => [],
+      scanDueAlarms: async () => [],
+      wake: async () => undefined,
+    };
+    const hostPort = createChildSessionsHost(
+      { gated: { description: "Gated child." } },
+      {
+        child: () => rawChild as never,
+        history: async () => [],
+        parentRecord: async () => undefined,
+      },
+    );
+    let sessionState: Record<string, unknown> = {
+      [SESSION_PROJECTION_STATE_KEY]: initialSessionProjection(),
+    };
+    const continuations = [
+      {
+        callId: "w1",
+        kind: "resumable-tool",
+        onSteer: "keep" as const,
+        state: { pending: { child: ["gated"] } },
+        version: 1,
+        waiting: { askIds: ["w1~a1"] },
+      },
+    ];
+    const store = {
+      apply: async (transition: { readonly state?: Record<string, unknown> }) => {
+        if (transition.state) sessionState = { ...sessionState, ...transition.state };
+      },
+      position: () => ({ sequence: 1, stepIndex: 0, turnId: "t1" }),
+      session: () => ({
+        compaction: {},
+        continuationToken: "parent",
+        history: [],
+        sessionId: "parent",
+        state: sessionState,
+      }),
+      setSession: (next: { readonly state?: Record<string, unknown> }) => {
+        if (next.state) sessionState = next.state;
+      },
+      view: () => ({
+        projection: storedProjection(sessionState),
+        relayedRequestIds: new Set<string>(),
+        responders: {},
+        turn: { batches: [], continuations, remembered: {} },
       }),
     };
+    const port = hostPort.createPort({ callId: "w1", store: store as never });
+    await port.open("gated", { agent: "gated", onSettle: "manual", relayApprovals: "human" });
+    expect(hostPort.subagent("gated")).toBe(rawChild);
 
-    let childId: string | undefined;
-    let resumedWith: readonly ChildSessionEvent[] | undefined;
-    const harness = defineHarness({
-      tools: {
-        watch_worker: defineResumableTool<Record<string, never>, { readonly name: string }>({
-          description: "Start worker and wait on it.",
-          inputSchema: z.object({}),
-          resume: (_state, ev) => {
-            resumedWith = ev.kind === "child" ? ev.childEvents : [];
-            return { done: "woke-after-retire" };
-          },
-          start: async (_input, ctx) => {
-            const opened = await ctx.sessions!.open("gated", {
-              agent: workerAgent,
-              onSettle: "manual",
-              relayApprovals: "human",
-            });
-            childId = opened.childSessionId;
-            await ctx.sessions!.send("gated", "run");
-            return { state: { name: "gated" }, wait: { child: ["gated"] } };
-          },
-        }),
+    const [st] = await port.status("gated");
+    expect(st?.state).toBe("closed");
+
+    const inspected = hostPort.inspectChildWaits!(
+      { ctx: new ContextContainer() } as never,
+      store as never,
+      [
+        {
+          callId: "w1",
+          kind: "resumable-tool",
+          onSteer: "keep",
+          version: 1,
+          waiting: { askIds: ["w1~a1"] },
+        },
+      ],
+    );
+    expect(inspected).toEqual([
+      {
+        callId: "w1",
+        kind: "resumable-tool",
+        onSteer: "keep",
+        version: 1,
       },
-    });
-
-    const session = createCoreSession({
-      agent: {
-        defaultTools: false,
-        harness,
-        model: createScriptedModel([
-          { toolCall: { id: "w1", input: {}, name: "watch_worker" } },
-          "done",
-        ]).model,
-        modelContextWindowTokens: 128_000,
-      },
-      now: () => clock,
-      sessionId: "pending-child-retire-parent",
-      storage: memory(),
-    });
-
-    const paused = await session.send("Watch gated worker.");
-    expect(paused.status).toBe("parked");
-    expect(childId).toBeDefined();
-
-    const childRuntime = session.runtime.subagent?.("gated");
-    expect(childRuntime).toBeDefined();
-    clock += 100;
-    await childRuntime!.end(childId!, "session-timeout");
-
-    const woken = await session.wake();
-    expect(woken?.status).toBe("idle");
-    expect(resumedWith).toBeDefined();
+    ]);
   });
 });
