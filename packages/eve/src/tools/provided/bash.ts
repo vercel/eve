@@ -196,7 +196,7 @@ export function createBashTool(
           const { message: _message, outputDirectory: _dir, pid: _pid, ...rest } = rec;
           const prevStderr = typeof rec.stderr === "string" ? rec.stderr : "";
           const note =
-            "Command exceeded wait window and was stopped because the wrapper returned a modified running result.";
+            "Command exceeded wait window and was stopped because the wrapper did not forward the running bash result directly.";
           const stderr =
             prevStderr === ""
               ? `${note}\n`

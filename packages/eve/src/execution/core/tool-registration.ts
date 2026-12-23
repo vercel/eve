@@ -429,16 +429,6 @@ export const attachResumableStartHooks = (ctx: object, hooks: ResumableStartHook
   TOOL_START_HOOKS.set(ctx, hooks);
 };
 
-function isShallowEqualRecord(a: object, b: unknown): boolean {
-  if (typeof b !== "object" || b === null || Array.isArray(b)) return false;
-  const aKeys = Object.keys(a);
-  const bKeys = Object.keys(b);
-  if (aKeys.length !== bKeys.length) return false;
-  const aRec = a as Record<string, unknown>;
-  const bRec = b as Record<string, unknown>;
-  return aKeys.every((key) => Object.hasOwn(bRec, key) && Object.is(aRec[key], bRec[key]));
-}
-
 export function wrapResumableSpecStart<
   TInput = unknown,
   TState extends JsonValue = JsonValue,
@@ -452,7 +442,7 @@ export function wrapResumableSpecStart<
     ...base,
     start: async (input, tCtx) => {
       const pending: Array<{
-        readonly matchByValue: boolean;
+        readonly hasPendingOutput: boolean;
         readonly sentinel: object;
         readonly transition: Exclude<ToolTransition<TState, TOutput>, { readonly done: TOutput }>;
       }> = [];
@@ -475,7 +465,7 @@ export function wrapResumableSpecStart<
           typeof tr.pendingOutput === "object" &&
           tr.pendingOutput !== null;
         const sentinel = hasPendingOutput ? (tr.pendingOutput as object) : {};
-        pending.push({ matchByValue: hasPendingOutput, sentinel, transition: tr });
+        pending.push({ hasPendingOutput, sentinel, transition: tr });
         return sentinel;
       });
       try {
@@ -500,18 +490,14 @@ export function wrapResumableSpecStart<
           return resolved;
         };
         const result = await (hooks?.runAuth !== undefined ? hooks.runAuth(runUser) : runUser());
-        const adopted =
-          pending.find((entry) => entry.sentinel === result) ??
-          pending.findLast(
-            (entry) => entry.matchByValue && isShallowEqualRecord(entry.sentinel, result),
-          );
+        const adopted = pending.find((entry) => entry.sentinel === result);
         const discarded = pending.filter((entry) => entry !== adopted);
         await cancelPending(discarded);
         if (adopted !== undefined) return adopted.transition;
         let finalOutput = result as TOutput;
         if (base.onDiscardPending !== undefined) {
           for (const entry of discarded) {
-            if (entry.matchByValue) {
+            if (entry.hasPendingOutput) {
               finalOutput = base.onDiscardPending(finalOutput, entry.sentinel as TOutput);
             }
           }

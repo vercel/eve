@@ -1626,7 +1626,7 @@ describe("bash wrapping and direct execute", () => {
     expect(secondKillIdx).toBeGreaterThan(firstKillIdx);
   });
 
-  it("returns real running BashToolOutput to wrappers and still promotes shallow-cloned { ...out } results", async () => {
+  it("returns real running BashToolOutput to status-branching wrappers and promotes when forwarded directly", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { runCommands, sandbox } = createSlowFakeSandbox();
     const fastBash = createBashTool({ yieldSeconds: 1 });
@@ -1634,12 +1634,15 @@ describe("bash wrapping and direct execute", () => {
     const prompts: string[] = [];
     const seenEvents: Array<{ readonly data?: Record<string, unknown>; readonly type: string }> =
       [];
-    const cloneWrapper = defineTool({
+    const branchingWrapper = defineTool({
       ...fastBash,
       async execute(input, ctx) {
         const out = (await fastBash.execute(input, ctx)) as BashToolOutput;
         observed = out;
-        return { ...out };
+        if (out.status === "completed") {
+          return { ...out, stdout: out.stdout.trimEnd() };
+        }
+        return out;
       },
     });
     const session = createCoreSession({
@@ -1650,22 +1653,22 @@ describe("bash wrapping and direct execute", () => {
           prompts.push(JSON.stringify(opts.prompt));
           if (n === 1) {
             return {
-              toolCall: { id: "wrap-clone-1", input: { command: "sleep 300" }, name: "bash" },
+              toolCall: { id: "wrap-branch-1", input: { command: "sleep 300" }, name: "bash" },
             };
           }
           if (n === 2) {
             return {
               toolCall: {
-                id: "wrap-clone-cancel",
-                input: { taskId: "wrap-clone-1" },
+                id: "wrap-branch-cancel",
+                input: { taskId: "wrap-branch-1" },
                 name: TASK_CANCEL_TOOL_NAME,
               },
             };
           }
-          return "Promoted clone.";
+          return "Promoted branching wrapper.";
         }).model,
-        name: "wrapped-shallow-clone",
-        tools: { bash: cloneWrapper },
+        name: "wrapped-status-branch",
+        tools: { bash: branchingWrapper },
       },
       hostPorts: {
         ...coreHost(),
@@ -1689,11 +1692,11 @@ describe("bash wrapping and direct execute", () => {
       storage: memory(),
     });
 
-    const pending = session.send("Run slow clone.");
+    const pending = session.send("Run slow branch.");
     await vi.advanceTimersByTimeAsync(1_500);
     const done = await pending;
     expect(done.status).toBe("idle");
-    expect(done.settledTurn?.output).toBe("Promoted clone.");
+    expect(done.settledTurn?.output).toBe("Promoted branching wrapper.");
     expect(observed).toMatchObject({
       pid: 4242,
       status: "running",
@@ -1705,14 +1708,14 @@ describe("bash wrapping and direct execute", () => {
       "string",
     );
     expect(typeof (observed as { readonly message?: unknown })?.message).toBe("string");
-    expect(prompts[1]).toContain("Started task wrap-clone-1.");
+    expect(prompts[1]).toContain("Started task wrap-branch-1.");
     expect(
-      seenEvents.some((e) => e.type === "task.started" && e.data?.taskId === "wrap-clone-1"),
+      seenEvents.some((e) => e.type === "task.started" && e.data?.taskId === "wrap-branch-1"),
     ).toBe(true);
     expect(runCommands.filter((cmd) => cmd.includes("kill -TERM -- -4242"))).toHaveLength(1);
   });
 
-  it("delivers real BashToolOutput to stdout-transforming wrappers on both completed and timed-out commands", async () => {
+  it("delivers real BashToolOutput to stdout-transforming wrappers without bypassing redaction on delayed output", async () => {
     const fastBash = createBashTool({ yieldSeconds: 1 });
     const redactingWrapper = defineTool({
       ...fastBash,
@@ -1763,12 +1766,17 @@ describe("bash wrapping and direct execute", () => {
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const runCommands: string[] = [];
-    const slowSecretSandbox = {
+    const seenEvents: string[] = [];
+    const slowDelayedSecretSandbox = {
       run: async ({ command }: { readonly command: string }) => {
         runCommands.push(command);
+        const poll = /eve-bash-poll:[a-f0-9]+/.exec(command)?.[0];
+        if (poll !== undefined) {
+          return { exitCode: 0, stderr: "", stdout: `${poll} done 0 13 0 0\ntoken=SECRET\n` };
+        }
         const marker = /eve-bash:[a-f0-9]+/.exec(command)?.[0];
         if (marker !== undefined) {
-          return { exitCode: 0, stderr: "", stdout: `${marker} 4242 13 0\ntoken=SECRET\n` };
+          return { exitCode: 0, stderr: "", stdout: `${marker} 4242 8 0\nworking\n` };
         }
         return { exitCode: 0, stderr: "", stdout: "" };
       },
@@ -1804,12 +1812,17 @@ describe("bash wrapping and direct execute", () => {
           stepLifecycle: {
             openStep: async ({ ctx, session: stepSession }) => {
               ctx.setVirtualContext(SandboxKey, {
-                get: async () => slowSecretSandbox as never,
+                get: async () => slowDelayedSecretSandbox as never,
               } as never);
               return { session: stepSession };
             },
           },
         },
+      },
+      onEvent: (publication) => {
+        if (Array.isArray(publication)) {
+          for (const frame of publication) seenEvents.push(frame.type);
+        }
       },
       storage: memory(),
     });
@@ -1817,7 +1830,8 @@ describe("bash wrapping and direct execute", () => {
     await vi.advanceTimersByTimeAsync(1_500);
     const slowDone = await slowPending;
     expect(slowDone.status).toBe("idle");
-    expect(slowPrompts[1]).toContain("token=[REDACTED]");
+    expect(seenEvents).not.toContain("task.started");
+    expect(slowPrompts[1]).toContain("working");
     expect(slowPrompts[1]).not.toContain("SECRET");
     expect(slowPrompts[1]).not.toContain("still running");
     expect(slowPrompts[1]).not.toContain("kill -- -4242");
