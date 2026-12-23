@@ -34,6 +34,7 @@
   "TeamsMessageActivity",
   "TeamsMessageBody",
   "TeamsOutboundActivity",
+  "TeamsPersonalSessionMode",
   "TeamsPostedActivity",
   "TeamsReceiveTarget",
   "TeamsRequestOptions",
@@ -42,11 +43,14 @@
   "TeamsSessionKeyContext",
   "TeamsSessionKeyResolver",
   "TeamsSessionOperations",
+  "TeamsSessionScope",
   "TeamsTenantId",
   "TeamsThread",
   "TeamsTokenProvider",
   "TeamsWebhookVerifier",
   "defaultTeamsAuth",
   "teamsChannel",
-  "teamsContinuationToken"
+  "teamsContinuationToken",
+  "teamsMessageContinuationToken",
+  "teamsSpeakerContinuationToken"
 ]

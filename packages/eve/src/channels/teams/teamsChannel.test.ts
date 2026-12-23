@@ -861,6 +861,115 @@ describe("teamsChannel sign-in button", () => {
   });
 });
 
+describe("teamsChannel session scoping presets", () => {
+  it("isolates shared-thread sessions per speaker when sessionScope is speaker", async () => {
+    const channel = teamsChannel({
+      credentials: { webhookVerifier: () => true },
+      onMessage: async () => ({ auth: null }),
+      sessionScope: "speaker",
+    });
+
+    const deliveredTokens: string[] = [];
+    const from = (token: string) => ({
+      send: vi.fn(async () => {
+        deliveredTokens.push(token);
+        return { deliveryId: "d1", sessionId: "s1" };
+      }),
+    });
+
+    await firePost(
+      channel,
+      {
+        ...baseActivity({ conversationType: "channel" }),
+        from: { aadObjectId: "AAD_ALICE", id: "U_ALICE", name: "Alice" },
+        id: "ACT_2",
+        replyToId: "ROOT_1",
+        text: "<at>eve Bot</at> hi",
+        type: "message",
+      },
+      { from: from as never },
+    );
+    await firePost(
+      channel,
+      {
+        ...baseActivity({ conversationType: "channel" }),
+        from: { aadObjectId: "AAD_BOB", id: "U_BOB", name: "Bob" },
+        id: "ACT_3",
+        replyToId: "ROOT_1",
+        text: "<at>eve Bot</at> hi",
+        type: "message",
+      },
+      { from: from as never },
+    );
+
+    expect(deliveredTokens).toEqual([
+      "TENANT:CONV:ROOT_1:speaker:AAD_ALICE",
+      "TENANT:CONV:ROOT_1:speaker:AAD_BOB",
+    ]);
+  });
+
+  it("starts a fresh session per personal message when personalSessionMode is message and routes card clicks back to it", async () => {
+    const channel = teamsChannel({
+      credentials: { webhookVerifier: () => true },
+      onAnswers: async () => ({ auth: null }),
+      onMessage: async () => ({ auth: null }),
+      personalSessionMode: "message",
+    });
+
+    const deliveredTokens: string[] = [];
+    const respondedTokens: string[] = [];
+    const from = (token: string) => ({
+      respond: vi.fn(async () => {
+        respondedTokens.push(token);
+        return { deliveryId: "r1", sessionId: "s1" };
+      }),
+      send: vi.fn(async () => {
+        deliveredTokens.push(token);
+        return { deliveryId: "d1", sessionId: "s1" };
+      }),
+    });
+
+    for (const id of ["MSG_1", "MSG_2"]) {
+      await firePost(
+        channel,
+        {
+          ...baseActivity({ conversationType: "personal" }),
+          id,
+          text: `hello ${id}`,
+          type: "message",
+        },
+        { from: from as never },
+      );
+    }
+
+    expect(deliveredTokens).toEqual(["TENANT:CONV::msg:MSG_1", "TENANT:CONV::msg:MSG_2"]);
+
+    await firePost(
+      channel,
+      {
+        ...baseActivity({ conversationType: "personal" }),
+        id: "CLICK_99",
+        name: "adaptiveCard/action",
+        type: "invoke",
+        value: {
+          action: {
+            data: {
+              eve_input: {
+                continuationToken: "TENANT:CONV::msg:MSG_1",
+                optionId: "approve",
+                requestId: "req_1",
+              },
+            },
+          },
+        },
+      },
+      { from: from as never },
+    );
+
+    expect(respondedTokens).toEqual(["TENANT:CONV::msg:MSG_1"]);
+  });
+});
+
 function baseActivity(input: { readonly conversationType: string }): Record<string, unknown> {
   return {
     channelData: {

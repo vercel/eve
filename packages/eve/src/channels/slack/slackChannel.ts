@@ -8,6 +8,7 @@ import {
   buildSlackBinding,
   createSlackThreadCache,
   slackContinuationToken,
+  slackSpeakerContinuationToken,
 } from "#channels/slack/api.js";
 import {
   createDefaultSlackEvents,
@@ -90,10 +91,21 @@ function rebuildSlackContext(
     onThreadTsChanged(ts) {
       state.threadTs = ts;
       markTypingCleared(state);
-      if (state.channelId && state.customSessionKey !== true) {
-        session.continuation?.alias(
-          slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
-        );
+      if (state.channelId) {
+        if (state.sessionScopeSpeakerId) {
+          session.continuation?.alias(
+            slackSpeakerContinuationToken({
+              channelId: state.channelId,
+              codeChannel: state.codeChannel === true,
+              threadTs: ts,
+              userId: state.sessionScopeSpeakerId,
+            }),
+          );
+        } else if (state.customSessionKey !== true) {
+          session.continuation?.alias(
+            slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
+          );
+        }
       }
     },
     threadRootGone: () => checkThreadRootGone({ slack, state }),

@@ -2720,4 +2720,59 @@ describe("slackChannel thread context in the model input", () => {
 
     expect(input).toMatchObject({ history, message: threadContextMessage });
   });
+
+  it("isolates shared-thread sessions per speaker when sessionScope is speaker", async () => {
+    const channel = slackChannel({
+      api: { fetch: async () => Response.json({ ok: true }) },
+      credentials: { botToken: "xoxb-test", webhookVerifier: () => true },
+      onMessage: async () => ({ auth: null }),
+      sessionScope: "speaker",
+    });
+
+    const deliveredTokens: string[] = [];
+    if (!isCompiledChannel(channel)) throw new Error("Expected compiled Slack channel.");
+    const post = channel.routes.find((route) => route.method === "POST");
+    if (!post || !isHttpRouteDefinition(post)) throw new Error("Expected Slack POST route.");
+
+    for (const user of ["U_ALICE", "U_BOB"]) {
+      const waitUntil = vi.fn();
+      await post.handler(
+        new Request("https://example.com/eve/v1/slack", {
+          body: JSON.stringify({
+            event: {
+              channel: "C01",
+              channel_type: "channel",
+              text: "<@U_BOT> hi",
+              thread_ts: "1700.001",
+              ts: user === "U_ALICE" ? "1700.002" : "1700.003",
+              type: "app_mention",
+              user,
+            },
+            team_id: "T01",
+            type: "event_callback",
+          }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }),
+        {
+          ...mockAgentRouteArgs(),
+          attachSession: vi.fn() as never,
+          from: ((token: string) => ({
+            send: async () => {
+              deliveredTokens.push(token);
+              return { deliveryId: "d1", sessionId: `s_${user}` };
+            },
+          })) as never,
+          params: {},
+          requestIp: null,
+          resolveSession: async () => undefined,
+          to: vi.fn() as never,
+          waitUntil,
+        },
+      );
+      await Promise.allSettled(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
+    }
+
+    expect(deliveredTokens).toEqual(["C01:1700.001:speaker:U_ALICE", "C01:1700.001:speaker:U_BOB"]);
+  });
 });

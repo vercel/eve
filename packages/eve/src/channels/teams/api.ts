@@ -131,6 +131,28 @@ export function teamsContinuationToken(input: {
     .join(":");
 }
 
+/**
+ * Builds a speaker-scoped Teams continuation token by appending the encoded
+ * speaker id to a conversation/thread token.
+ */
+export function teamsSpeakerContinuationToken(input: {
+  readonly baseToken: string;
+  readonly speakerId: string;
+}): string {
+  return `${input.baseToken}:speaker:${encodeURIComponent(input.speakerId)}`;
+}
+
+/**
+ * Builds a per-message Teams continuation token by appending the encoded
+ * inbound activity id to a personal conversation token.
+ */
+export function teamsMessageContinuationToken(input: {
+  readonly activityId: string;
+  readonly baseToken: string;
+}): string {
+  return `${input.baseToken}:msg:${encodeURIComponent(input.activityId)}`;
+}
+
 export function normalizeTeamsContinuationAddress(input: {
   readonly conversationId: string;
   readonly replyToActivityId?: string | null;

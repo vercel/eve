@@ -25,6 +25,7 @@ export {
   type TeamsInboundResult,
   type TeamsAnswerResult,
   type TeamsInvokeResult,
+  type TeamsPersonalSessionMode,
   type TeamsReceiveTarget,
   type TeamsRequestOptions,
   type TeamsRespondOptions,
@@ -32,11 +33,14 @@ export {
   type TeamsSessionKeyContext,
   type TeamsSessionKeyResolver,
   type TeamsSessionOperations,
+  type TeamsSessionScope,
   type TeamsThread,
 } from "#channels/teams/teamsChannel.js";
 
 export {
   teamsContinuationToken,
+  teamsMessageContinuationToken,
+  teamsSpeakerContinuationToken,
   type TeamsAccessTokenResult,
   type TeamsApiOptions,
   type TeamsApiResponse,

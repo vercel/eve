@@ -68,6 +68,23 @@ export function slackCodeChannelContinuationToken(channelId: string): string {
   return `code:${channelId}`;
 }
 
+/**
+ * Builds a speaker-scoped channel-local continuation token for shared Slack
+ * threads or code channels (`<base>:speaker:<encodedUserId>`).
+ */
+export function slackSpeakerContinuationToken(input: {
+  readonly channelId: string;
+  readonly codeChannel?: boolean;
+  readonly threadTs?: string;
+  readonly userId: string;
+}): string {
+  const base =
+    input.codeChannel === true
+      ? slackCodeChannelContinuationToken(input.channelId)
+      : slackContinuationToken({ channelId: input.channelId, threadTs: input.threadTs ?? "" });
+  return `${base}:speaker:${encodeURIComponent(input.userId)}`;
+}
+
 export function slackSessionTargetOf(
   slack: Pick<SlackHandle, "channelId" | "codeChannel" | "threadTs">,
 ): SlackSessionTarget {
