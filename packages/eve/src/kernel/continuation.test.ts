@@ -123,6 +123,12 @@ describe("ToolContinuation helpers", () => {
       callId: "det-2",
       woken: true,
     };
+    const fgKeepRunnable: ContinuationSummary = {
+      callId: "fg-keep-runnable",
+      kind: "builtin-durable",
+      onSteer: "keep",
+      version: 1,
+    };
     const fgKeepWaiting: ContinuationSummary = {
       callId: "fg-keep",
       kind: "builtin-durable",
@@ -131,11 +137,19 @@ describe("ToolContinuation helpers", () => {
       waiting: { wakeAt: 10_000 },
     };
     expect(
-      nextContinuationForStep([detachedNotWoken, fgKeepWaiting], {
-        steerActions: { "fg-keep": "keep" },
+      nextContinuationForStep([detachedNotWoken], {
         steered: true,
       }),
     ).toBeUndefined();
+    expect(
+      nextContinuationForStep([detachedNotWoken, fgKeepRunnable], {
+        steerActions: { "fg-keep-runnable": "keep" },
+        steered: true,
+      }),
+    ).toEqual({
+      action: "resume",
+      continuation: fgKeepRunnable,
+    });
     expect(
       nextContinuationForStep([detachedNotWoken, detachedWoken, fgKeepWaiting], {
         steerActions: { "fg-keep": "keep" },
