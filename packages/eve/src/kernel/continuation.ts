@@ -33,12 +33,12 @@ export type ContinuationWait =
   | {
       readonly askIds: readonly [string, ...string[]];
       readonly hookTokens?: never;
-      readonly wakeAt?: never;
+      readonly wakeAt?: number;
     }
   | {
       readonly hookTokens: readonly [string, ...string[]];
       readonly askIds?: never;
-      readonly wakeAt?: never;
+      readonly wakeAt?: number;
     };
 
 export interface ContinuationSummary {

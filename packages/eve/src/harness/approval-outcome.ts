@@ -4,12 +4,26 @@ import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { ResponseValue } from "#protocol/session-events/families/response.js";
 
 const IGNORED_INPUT_REASON = "Ignored because the user continued without responding.";
+export const INTERACTION_EXPIRED_REASON = "Interaction timed out";
 export const TOOL_EXECUTION_DENIED_MESSAGE = "Tool execution was denied.";
 export const PERSON_DENIED_MESSAGE =
   "The person asked to approve this call declined it, so it did not run.";
 const TOOL_EXECUTION_INVALID_APPROVAL_MESSAGE = "Invalid approval response.";
 
-type ApprovalTerminalStatus = "approved" | "denied" | "ignored" | "invalid";
+export type ApprovalTerminalStatus = "approved" | "denied" | "expired" | "ignored" | "invalid";
+
+export function approvalDenial(
+  interactionId: string,
+  status: ApprovalTerminalStatus,
+  message = TOOL_EXECUTION_DENIED_MESSAGE,
+) {
+  return {
+    approval: { interactionId, status },
+    code: "TOOL_EXECUTION_DENIED",
+    message,
+    tool: { result: "not_run" },
+  };
+}
 
 export function resolveApprovalOutcome(response: ResponseValue | undefined): {
   readonly approved: boolean;

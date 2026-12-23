@@ -1,6 +1,8 @@
 import { type ApprovalDecisionRecord, rememberDecisions } from "#approval/evaluation.js";
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import {
+  approvalDenial,
+  INTERACTION_EXPIRED_REASON,
   resolveApprovalOutcome,
   TOOL_EXECUTION_DENIED_MESSAGE,
 } from "#harness/approval-outcome.js";
@@ -606,19 +608,24 @@ function settledRequestResult(
   const interaction =
     request.interactionId === undefined ? undefined : tables.interactions[request.interactionId];
   const output: ToolResultPart["output"] =
-    interaction?.outcome === "declined" ||
-    interaction?.outcome === "invalid" ||
-    (interaction?.outcome === "withdrawn" && attempt?.outcome !== "failed")
-      ? { reason: resolveApprovalOutcome(interaction.response).reason, type: "execution-denied" }
-      : attempt?.outcome === "rejected"
-        ? {
-            reason: attempt.error ?? TOOL_EXECUTION_DENIED_MESSAGE,
-            type: "execution-denied",
-          }
-        : {
-            type: "error-text",
-            value: attempt?.error ?? interruptedCallResult(attempt),
-          };
+    interaction?.outcome === "expired"
+      ? {
+          type: "error-json",
+          value: approvalDenial(interaction.interactionId, "expired", INTERACTION_EXPIRED_REASON),
+        }
+      : interaction?.outcome === "declined" ||
+          interaction?.outcome === "invalid" ||
+          (interaction?.outcome === "withdrawn" && attempt?.outcome !== "failed")
+        ? { reason: resolveApprovalOutcome(interaction.response).reason, type: "execution-denied" }
+        : attempt?.outcome === "rejected"
+          ? {
+              reason: attempt.error ?? TOOL_EXECUTION_DENIED_MESSAGE,
+              type: "execution-denied",
+            }
+          : {
+              type: "error-text",
+              value: attempt?.error ?? interruptedCallResult(attempt),
+            };
   return { output, toolCallId: callId, toolName, type: "tool-result" };
 }
 

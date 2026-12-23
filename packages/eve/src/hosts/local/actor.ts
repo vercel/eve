@@ -52,12 +52,17 @@ export function createActorTimers(now: () => number = Date.now) {
   return {
     now,
     schedule,
-    until: (deadline: number): Promise<void> =>
-      disposed
-        ? new Promise<void>(() => {})
-        : deadline <= now()
-          ? Promise.resolve()
-          : new Promise<void>((r) => schedule(deadline, r)),
+    until: (deadline: number, signal?: AbortSignal): Promise<void> => {
+      if (disposed || signal?.aborted) return new Promise<void>(() => {});
+      if (deadline <= now()) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const cancel = schedule(deadline, () => {
+          signal?.removeEventListener("abort", cancel);
+          resolve();
+        });
+        signal?.addEventListener("abort", cancel, { once: true });
+      });
+    },
     timeout(timeoutMs: number | false, deadline: Date | undefined, onExpire: () => void) {
       if (timeoutMs === false) return undefined;
       let lastActivity = deadline ? deadline.getTime() - timeoutMs : now();

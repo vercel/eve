@@ -56,7 +56,10 @@ export function resolveTextInput(
     const row = view.interactions[interactionId];
     return row !== undefined && interactionOwner(view, row).taskId !== undefined;
   });
-  const response = first === undefined ? undefined : answerFromText(text, first);
+  const response =
+    first === undefined || first.request.acceptsTypedAnswers === false
+      ? undefined
+      : answerFromText(text, first);
   const answers = typedAnswers(stepInput, response === undefined ? [] : [response]);
   if (answers === undefined) return stepInput;
   return compactInput(consumeTypedMessage(stepInput, answers));
@@ -97,26 +100,32 @@ export function resolveTypedApproval(
     return row !== undefined && isDetachedPrompt(row);
   });
   if (first === undefined) return stepInput;
-  let response = isOwnAwaited(first)
-    ? first.request.kind === "approval" || first.request.kind === "budget"
-      ? answerFromText(text, first)
-      : first.request.kind === "question"
-        ? first.origin === undefined
-          ? answerFromText(text, first)
-          : (first.request.options?.length ?? 0) > 0
-            ? answerFromText(text, {
-                interactionId: first.interactionId,
-                request: { allowFreeform: false, options: first.request.options },
-              })
-            : undefined
-        : undefined
-    : undefined;
+  let response =
+    first.request.acceptsTypedAnswers === false || !isOwnAwaited(first)
+      ? undefined
+      : first.request.kind === "approval" || first.request.kind === "budget"
+        ? answerFromText(text, first)
+        : first.request.kind === "question"
+          ? first.origin === undefined
+            ? answerFromText(text, first)
+            : (first.request.options?.length ?? 0) > 0
+              ? answerFromText(text, {
+                  interactionId: first.interactionId,
+                  request: {
+                    acceptsTypedAnswers: first.request.acceptsTypedAnswers,
+                    allowFreeform: false,
+                    options: first.request.options,
+                  },
+                })
+              : undefined
+          : undefined;
   if (response === undefined) {
     const admitted = answeredInteractionIds(view.projection.view);
     for (const row of openRequests(view.projection.view)) {
       if (
         row.interactionId === first.interactionId ||
         row.request.kind !== "question" ||
+        row.request.acceptsTypedAnswers === false ||
         answered.has(row.interactionId) ||
         admitted.has(row.interactionId) ||
         !isOwnAwaited(row) ||
@@ -126,7 +135,11 @@ export function resolveTypedApproval(
       }
       const matched = answerFromText(text, {
         interactionId: row.interactionId,
-        request: { allowFreeform: false, options: row.request.options },
+        request: {
+          acceptsTypedAnswers: row.request.acceptsTypedAnswers,
+          allowFreeform: false,
+          options: row.request.options,
+        },
       });
       if (matched !== undefined) {
         response = matched;

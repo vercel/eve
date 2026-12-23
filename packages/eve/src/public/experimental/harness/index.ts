@@ -25,6 +25,10 @@ export { defaultCompactionHarness } from "#execution/core/compaction-harness.js"
 export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 export { defaultCoreHarness } from "#execution/core/default-harness.js";
 export {
+  createInteractionTimeoutHarness,
+  type InteractionTimeoutHarnessOptions,
+} from "#execution/core/interaction-timeout-harness.js";
+export {
   createMaxStepsHarness,
   defaultMaxStepsHarness,
   type MaxStepsHarnessOptions,
@@ -67,6 +71,11 @@ export {
   type HarnessContext,
   type HarnessDefinition,
   type HarnessInstructionsContext,
+  type HarnessInteractionOpenContext,
+  type HarnessInteractionOpening,
+  type HarnessInteractionRespondContext,
+  type HarnessInteractionRespondDecision,
+  type HarnessInteractionStage,
   type HarnessLastStep,
   type HarnessModelContext,
   type HarnessModelOptions,

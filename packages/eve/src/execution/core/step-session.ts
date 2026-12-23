@@ -52,7 +52,12 @@ import type {
 import { hasWakingTurnInput } from "#shared/client-context.js";
 import { createErrorId, createLogger } from "#context/logging.js";
 import { holdingDetachedTaskIds, type ContinuationSteerPolicy } from "#kernel/continuation.js";
-import { sessionWait, type SessionWait, type WaitFacts } from "#kernel/wait.js";
+import {
+  earliestInteractionDeadline,
+  sessionWait,
+  type SessionWait,
+  type WaitFacts,
+} from "#kernel/wait.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toErrorMessage } from "#shared/errors.js";
 
@@ -184,6 +189,10 @@ export function waitFactsOf(view: SessionView, state: HarnessSession["state"]): 
   };
 }
 
+export function nowOf(runtime: Pick<StepRuntime, "config">): number {
+  return runtime.config.now?.() ?? Date.now();
+}
+
 export function waitOf(
   runtime: StepRuntime,
   store: SessionStore,
@@ -192,7 +201,7 @@ export function waitOf(
   const view = store.view();
   return sessionWait(
     { ...waitFactsOf(view, store.session().state), ...facts },
-    runtime.config.now?.() ?? Date.now(),
+    nowOf(runtime),
     inspectContinuations(runtime, store, activeTurnIdOf(view.projection)),
   );
 }
@@ -203,10 +212,15 @@ export function parkSession(
   wakeAt?: number,
   steerActions?: Readonly<Record<string, ContinuationSteerPolicy>>,
 ): StepResult {
+  const view = store.view();
   const wait = waitOf(runtime, store, steerActions ? { steerActions } : undefined);
+  const dueInteraction =
+    wait.kind === "runnable" &&
+    (earliestInteractionDeadline(view.projection.view, ownOpenRequestIds(view)) ?? Infinity) <=
+      nowOf(runtime);
   if (
     wait.kind === "runnable" &&
-    (wait.continuation !== undefined || hasQueuedTurnInput(store.view()))
+    (wait.continuation !== undefined || hasQueuedTurnInput(view) || dueInteraction)
   )
     return { outcome: { kind: "continue" }, session: store.session() };
   const due = [wakeAt, wait.kind === "waiting" ? wait.wakeAt : undefined].filter(

@@ -32,6 +32,7 @@ import type { HarnessStepInput, HarnessToolLookup } from "#harness/types.js";
 import { attachApprovalToolDirectory } from "#harness/tools.js";
 import { createLogger, logError } from "#context/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
+import type { HarnessInteractionRespondDecision } from "#shared/harness-definition.js";
 import type { Answer } from "#shared/input.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { snapshotValue } from "#shared/value-delta.js";
@@ -131,6 +132,14 @@ export async function weighResponders(
   view: SessionView,
   input: {
     readonly ctx: ContextReader | undefined;
+    readonly evaluateRespond?: (input: {
+      readonly answer: unknown;
+      readonly batch: Batch;
+      readonly coreDecision: HarnessInteractionRespondDecision;
+      readonly interactionId: string;
+      readonly request: ApprovalAsk;
+      readonly responder: SessionAuthContext;
+    }) => Promise<HarnessInteractionRespondDecision>;
     readonly now: number;
     readonly tools: () => Promise<HarnessToolLookup>;
   },
@@ -175,16 +184,42 @@ export async function weighResponders(
     });
     switch (weighed.kind) {
       case "allowed":
-        events.push(responseAdmitted(responseId));
-        if (pending.contextId !== undefined && !(pending.contextId in clearedContext)) {
-          const context = view.responderContext?.[pending.contextId];
-          if (context !== undefined) {
-            clearedContext[pending.contextId] = undefined;
-            clientContext.push(...context);
+      case "refused": {
+        const coreDecision: HarnessInteractionRespondDecision =
+          weighed.kind === "refused"
+            ? { reason: weighed.reason, status: "rejected" }
+            : { status: "allowed" };
+        const finalDecision =
+          input.evaluateRespond === undefined
+            ? coreDecision
+            : await input.evaluateRespond({
+                answer: row.value ?? {},
+                batch: found.batch,
+                coreDecision,
+                interactionId: row.interactionId,
+                request,
+                responder: pending.responder,
+              });
+        if (weighed.kind === "allowed" && finalDecision.status === "allowed") {
+          events.push(responseAdmitted(responseId));
+          if (pending.contextId !== undefined && !(pending.contextId in clearedContext)) {
+            const context = view.responderContext?.[pending.contextId];
+            if (context !== undefined) {
+              clearedContext[pending.contextId] = undefined;
+              clientContext.push(...context);
+            }
           }
+        } else {
+          const reason =
+            finalDecision.status === "rejected"
+              ? finalDecision.reason
+              : coreDecision.status === "rejected"
+                ? coreDecision.reason
+                : FAILED_REASON;
+          events.push(responseSettled(responseId, "refused", reason));
         }
         break;
-      case "refused":
+      }
       case "failed":
         events.push(responseSettled(responseId, weighed.kind, weighed.reason));
         break;

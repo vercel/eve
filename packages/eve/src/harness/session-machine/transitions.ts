@@ -691,7 +691,7 @@ export function finishRun(
 export function withdrawInteraction(
   interactionId: string,
   reason: string,
-  outcome: "withdrawn" | "interrupted" = "withdrawn",
+  outcome: "withdrawn" | "interrupted" | "expired" = "withdrawn",
 ): SessionEvent {
   return interactionSettled(interactionId, outcome, { reason });
 }
@@ -751,10 +751,11 @@ export function withdrawInteractions(
   view: SessionView,
   interactionIds: readonly string[],
   reason: string,
+  outcome: "withdrawn" | "interrupted" | "expired" = "withdrawn",
 ) {
   return unchanged(
     view,
-    interactionIds.map((id) => withdrawInteraction(id, reason)),
+    interactionIds.map((id) => withdrawInteraction(id, reason, outcome)),
   );
 }
 

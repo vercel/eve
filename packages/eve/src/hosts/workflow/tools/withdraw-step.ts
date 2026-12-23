@@ -6,6 +6,7 @@ import type {
   SessionStepState,
 } from "#execution/publish-session-events.js";
 import { commitSessionStep } from "#execution/publish-session-events.js";
+import { expireInteractionsDuringCalls } from "#execution/session/expire-interactions.js";
 import { type SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import type { WorkflowToolRunControlMessage } from "#execution/tools/workflow/messages.js";
@@ -64,6 +65,13 @@ export async function withdrawFinishedRunQuestionsStep(
   return await withSessionStateDelta(input, (target) =>
     relayWithdrawnRequests(target, (_requestId, route) => route.runId === target.runId),
   );
+}
+
+export async function expireInteractionsDuringCallsStep(
+  input: SessionStepInput & { readonly now?: number },
+): Promise<SessionStateTransition> {
+  "use step";
+  return await expireInteractionsDuringCalls(input);
 }
 
 export async function relayWithdrawnRequests(

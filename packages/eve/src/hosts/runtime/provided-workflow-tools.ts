@@ -16,6 +16,7 @@ export function toAskQuestionRequest(input: AskQuestionInput): ToolQuestion {
 
 export function toAskQuestionOutput(answer: ToolAnswer): AskQuestionOutput {
   if (answer.status === "cancelled") return { interrupted: true };
+  if (answer.status === "expired") return { status: "expired" };
   const tr = ASK_QUESTION_SPEC.resume(
     {},
     {

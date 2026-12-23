@@ -1,4 +1,5 @@
 import { sessionView } from "#harness/session-machine/commit.js";
+import { interactionDeadline } from "#harness/hitl/view.js";
 import {
   detachedContinuations,
   ownOpenRequestIds,
@@ -26,14 +27,15 @@ export function pausedOnInteraction(
   projection: SessionProjection,
   wakeAt?: number,
 ): TurnPause {
-  const challenges = sessionView(projection, session.state).signIns;
+  const view = sessionView(projection, session.state);
+  const effectiveWakeAt = wakeAt ?? interactionDeadline(view);
   return {
-    attemptIds: challenges.flatMap((challenge) =>
+    attemptIds: view.signIns.flatMap((challenge) =>
       challenge.attemptId === undefined ? [] : [challenge.attemptId],
     ),
     on: "interaction",
-    requestIds: [...ownOpenRequestIds(sessionView(projection, session.state))],
-    ...(wakeAt !== undefined && { wakeAt }),
+    requestIds: [...ownOpenRequestIds(view)],
+    ...(effectiveWakeAt !== undefined && { wakeAt: effectiveWakeAt }),
   };
 }
 

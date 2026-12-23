@@ -23,8 +23,11 @@ const subject = conforming<InteractionSubject>()(
 
 export const interactionRequestSchema = conforming<InteractionRequest>()(
   z.object({
+    acceptsTypedAnswers: z.boolean().optional(),
     allowFreeform: z.boolean().optional(),
+    data: jsonValue.optional(),
     display: known<InteractionDisplay>().optional(),
+    expiresAt: z.string().optional(),
     initialOptionId: z.string().optional(),
     kind: known<InteractionKind>(),
     link: z.object({ label: z.string().optional(), url: z.string() }).optional(),

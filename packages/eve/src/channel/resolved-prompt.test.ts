@@ -32,6 +32,10 @@ it("names nobody when the responder is unknown or nobody answered", () => {
   expect(resolvedPromptLabel({ ...answered, outcome: "withdrawn" }, options, "Alice")).toBe(
     "No longer needed",
   );
+  expect(resolvedPromptLabel({ ...approved, outcome: "expired" }, [], "Alice")).toBe("Expired");
+  expect(resolvedPromptLabel({ ...answered, outcome: "expired" }, options, "Alice")).toBe(
+    "Expired",
+  );
 });
 
 it("looks the responder up by principal id", () => {

@@ -43,6 +43,7 @@ export function findWorkflowToolRunContext(value: unknown): WorkflowToolRunConte
 }
 
 const CANCELLED: ToolAnswer = { status: "cancelled" };
+const EXPIRED: ToolAnswer = { status: "expired" };
 const UNAVAILABLE: ToolAnswer = { status: "unavailable" };
 
 interface PendingAsk {
@@ -94,7 +95,12 @@ export class WorkflowToolRunAsks implements WorkflowToolRunAsksPort {
   }
 
   settle(decision: WorkflowToolRunAskDecision): void {
-    const response = decision.kind === "answer" ? decision.response : CANCELLED;
+    const response =
+      decision.kind === "answer"
+        ? decision.response
+        : decision.kind === "expired"
+          ? EXPIRED
+          : CANCELLED;
     this.take(decision.requestId)?.resolve(response);
   }
 

@@ -100,6 +100,7 @@ export function structuredReplyTool(
 }
 
 export type HarnessWhere = {
+  readonly at?: string;
   readonly finalReplyOnly?: boolean;
   readonly history: readonly ModelMessage[];
   readonly instructions?: readonly InstructionBlock[];
@@ -168,11 +169,19 @@ export function harnessObserverContext(
   container: ContextReader,
   where: Pick<
     HarnessWhere,
-    "finalReplyOnly" | "history" | "outputSchema" | "session" | "sessionId" | "tasks" | "view"
+    | "at"
+    | "finalReplyOnly"
+    | "history"
+    | "outputSchema"
+    | "session"
+    | "sessionId"
+    | "tasks"
+    | "view"
   >,
 ): HarnessObserverContext {
   const view = where.view ?? currentView(container);
   const frame = sessionFrameOf(container, {
+    ...(where.at !== undefined && { at: where.at }),
     outputSchema: where.outputSchema,
     sessionId: where.sessionId,
     view,

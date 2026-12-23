@@ -46,6 +46,12 @@ export interface InteractionRequest {
   readonly link?: { readonly url: string; readonly label?: string };
   /** A sign-in's challenge. */
   readonly signIn?: SignInChallenge;
+  /** ISO-8601 UTC timestamp when an unanswered interaction expires. */
+  readonly expiresAt?: string;
+  /** Structured application payload forwarded to channels and frontend transcript blocks. */
+  readonly data?: JsonValue;
+  /** When `false`, typed chat messages cannot answer this interaction on any channel. */
+  readonly acceptsTypedAnswers?: boolean;
 }
 
 /** What a sign-in asks the person to do, visible to the same readers as today. */

@@ -6,7 +6,7 @@ import type { Answer } from "#shared/input.js";
 
 interface TextResolvable {
   readonly interactionId: string;
-  readonly request: Pick<InteractionRequest, "allowFreeform" | "options">;
+  readonly request: Pick<InteractionRequest, "acceptsTypedAnswers" | "allowFreeform" | "options">;
 }
 
 export function allowsPositionalReply(options: readonly InteractionOption[] | undefined): boolean {
@@ -42,6 +42,9 @@ export function renderTextInteraction(
 
 export function answerFromText(text: string, interaction: TextResolvable): Answer | undefined {
   const { interactionId, request } = interaction;
+  if (request.acceptsTypedAnswers === false) {
+    return undefined;
+  }
   const trimmed = text.trim();
   if (trimmed.length === 0) {
     return undefined;

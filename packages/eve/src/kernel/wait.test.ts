@@ -120,4 +120,61 @@ describe("sessionWait", () => {
       sessionWait({ ...queued, steerActions: { "wf-1": "keep" } }, 1_000, [cancellable]),
     ).toEqual({ kind: "waiting", reasons: ["continuation"], wakeAt: 5_000 });
   });
+
+  it("derives wakeAt from open interaction expiresAt and becomes runnable at expiry", () => {
+    const tables = emptySessionView();
+    const expiresMs = Date.parse("2026-12-06T00:05:00.000Z");
+    foldLines(
+      tables,
+      [
+        {
+          at: "2026-12-06T00:00:00.000Z",
+          facts: [
+            {
+              data: {
+                interactionId: "ask-exp",
+                request: {
+                  expiresAt: "2026-12-06T00:05:00.000Z",
+                  kind: "approval",
+                  prompt: "Approve?",
+                },
+                subject: { callId: "call-1" },
+              },
+              type: "interaction.opened",
+            },
+          ],
+        },
+      ],
+      0,
+    );
+    const openFacts: WaitFacts = {
+      ...facts,
+      ownOpenRequestIds: new Set(["ask-exp"]),
+      tables,
+    };
+    expect(sessionWait(openFacts, expiresMs - 1_000, [])).toEqual({
+      kind: "waiting",
+      reasons: ["person"],
+      wakeAt: expiresMs,
+    });
+    expect(
+      sessionWait(openFacts, expiresMs - 10_000, [
+        { ...nap, waiting: { wakeAt: expiresMs - 5_000 } },
+      ]),
+    ).toEqual({
+      kind: "waiting",
+      reasons: ["continuation", "person"],
+      wakeAt: expiresMs - 5_000,
+    });
+    expect(
+      sessionWait(openFacts, expiresMs - 10_000, [
+        { ...nap, waiting: { wakeAt: expiresMs + 5_000 } },
+      ]),
+    ).toEqual({
+      kind: "waiting",
+      reasons: ["continuation", "person"],
+      wakeAt: expiresMs,
+    });
+    expect(sessionWait(openFacts, expiresMs, [])).toEqual({ kind: "runnable" });
+  });
 });

@@ -9,15 +9,23 @@ export {
   askApprovals,
   askRecheckedApprovals,
   dispatch,
+  expireApprovals,
   openDeferredApprovals,
   responsePolicyRequestIds,
   settleApprovals,
   withdrawUnavailable,
   type RunnableCall,
 } from "./approvals.js";
+export {
+  earliestInteractionDeadline,
+  INTERACTION_EXPIRED_REASON,
+  interactionDeadline,
+  isInteractionExpired,
+  parseInteractionExpiresAt,
+} from "./deadlines.js";
 export { clearQueuedInput, queueInput } from "./input-queue.js";
 export { openLimit, requestLimit, settleLimit } from "./limits.js";
-export { requireSignIn, withdrawSignIns } from "./sign-in-requests.js";
+export { expireSignIns, requireSignIn, withdrawSignIns } from "./sign-in-requests.js";
 export {
   checkSessionUsageLimit,
   DEFAULT_SESSION_USAGE_LIMIT,
@@ -43,7 +51,13 @@ export {
   type ResolvedStepInput,
 } from "./delivery.js";
 export { readHitlState } from "./requests.js";
-export { checkResponders, weighResponders, type PendingResponder } from "./responders.js";
+export {
+  checkResponders,
+  weighResponders,
+  type PendingResponder,
+  type ResponderCheck,
+} from "./responders.js";
+export { standingAnswers } from "./interaction-ledger.js";
 export { holdsHitlRequests } from "./view.js";
 
 export function takeDeferredMessage<T extends HarnessSessionBase>(

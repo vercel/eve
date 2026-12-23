@@ -1,3 +1,6 @@
+import { sessionHarness } from "#definitions/agent.js";
+import { hasInteractionOpenStage } from "#definitions/harness/stack.js";
+import { shapeOpenedInteractionOnStack } from "#execution/hitl/interaction-stage.js";
 import {
   callsBackFor,
   ownCallbacks,
@@ -50,13 +53,39 @@ export async function emitProxiedSubagentEvent(
     readonly hookPayload: SubagentInteractionHookPayload;
   },
 ): Promise<PublishedSessionEvents> {
-  const { hookPayload, runId, workflowAsk } = input;
+  const { runId, workflowAsk } = input;
+  let { hookPayload } = input;
   const { sessionId } = input.durableSession;
+  const tables = storedProjection(input.durableSession.state).view;
+  if (workflowAsk !== undefined) {
+    const stack = await sessionHarness(input.ctx);
+    if (hasInteractionOpenStage(stack)) {
+      const shapedEvents = await Promise.all(
+        hookPayload.events.map(async (event) => {
+          if (event.type !== "interaction.opened") return event;
+          const request = await shapeOpenedInteractionOnStack(stack, input.ctx, {
+            interactionId: event.data.interactionId,
+            request: event.data.request,
+            sessionId,
+            subject: event.data.subject,
+            ...(event.data.origin?.call !== undefined && {
+              toolInput: event.data.origin.call.input,
+              toolName: event.data.origin.call.name,
+            }),
+            view: tables,
+          });
+          return request === event.data.request
+            ? event
+            : { ...event, data: { ...event.data, request } };
+        }),
+      );
+      hookPayload = { ...hookPayload, events: shapedEvents };
+    }
+  }
   const callbacks = sessionSignInCallbacks(sessionId);
   const own =
     callbacks === undefined ? undefined : ownCallbacks(sessionId, callbacks.callbackBaseUrl);
   if (callbacks !== undefined && own !== undefined) {
-    const tables = storedProjection(input.durableSession.state).view;
     await settleSignIns(signInDelivery(callbacks.deliver), [
       ...relayedAnswers(tables, hookPayload).flatMap((answer) =>
         signInsAnswered(tables, answer, own),

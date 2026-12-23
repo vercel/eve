@@ -224,7 +224,7 @@ function submitted(responseId: string, interactionId: string, principal: string)
 
 function settled(
   interactionId: string,
-  outcome: "accepted" | "declined" | "withdrawn",
+  outcome: "accepted" | "declined" | "expired" | "withdrawn",
   response?: Record<string, string>,
 ): SessionEvent {
   const data: { -readonly [K in keyof InteractionSettledData]: InteractionSettledData[K] } = {
@@ -1151,5 +1151,14 @@ describe("Slack sign-ins that wait on a card already shown", () => {
       await slack.settle("s_shown", "accepted");
       expect(slack.calls("chat.update"), "the shown card's ending").toHaveLength(1);
     }
+  });
+
+  it("renders expired interactions cleanly as Expired", async () => {
+    const slack = harness();
+    await slack.ask(approval("a_exp", "deploy"));
+    await slack.settle("a_exp", "expired");
+    const update = slack.calls("chat.update").at(-1);
+    expect(update?.body.text).toBe("Expired");
+    expect(JSON.stringify(update?.body.blocks)).toContain("Expired");
   });
 });
