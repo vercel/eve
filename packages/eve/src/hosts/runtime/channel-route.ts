@@ -298,17 +298,19 @@ export function createEmbeddedRuntime(
 
   const locate = async (token: string, key = channelName ?? "http") => {
     const safeKey = key.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "channel";
-    const base = `ch_${safeKey}_${(await sha256HexAsync(`${key}\0${token}`)).slice(0, 20)}`;
+    const hashInput = channelName !== undefined ? `${channelName}\0${token}` : token;
+    const prefix = channelName !== undefined ? `ch_${safeKey}` : "ch";
+    const base = `${prefix}_${(await sha256HexAsync(hashInput)).slice(0, 20)}`;
     for (
-      let gen = continuationGenerations.get(`${key}\0${token}`) ?? 0;
+      let gen = continuationGenerations.get(hashInput) ?? 0;
       gen < MAX_CONTINUATION_GENERATIONS;
       gen++
     ) {
       const sessionId = gen === 0 ? base : `${base}_${gen}`;
       const record = await lookup(sessionId);
       if (record?.linesClosed || record?.channel?.retired) continue;
-      continuationGenerations.delete(`${key}\0${token}`);
-      continuationGenerations.set(`${key}\0${token}`, gen);
+      continuationGenerations.delete(hashInput);
+      continuationGenerations.set(hashInput, gen);
       if (continuationGenerations.size > MAX_CONTINUATION_CACHE) {
         const oldest = continuationGenerations.keys().next().value;
         if (oldest !== undefined) continuationGenerations.delete(oldest);
@@ -551,7 +553,7 @@ export function createEmbeddedRuntime(
           auth: input.auth,
           channelKey: key,
           continuationToken: input.continuationToken,
-          deliveryId: input.idempotencyKey ?? input.delivery?.deliveryId,
+          deliveryId: input.delivery?.deliveryId ?? input.idempotencyKey,
           principalPolicy: conflictSend?.principalPolicy,
           turnPolicy: conflictSend?.turnPolicy,
         },

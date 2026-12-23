@@ -296,7 +296,7 @@ export function createEmbeddedChannelRuntime(
           return { status: "session_not_active" } as SessionCommandResult<TCommand>;
         }
       }
-      const deliveryId = command.idempotencyKey ?? command.delivery?.deliveryId;
+      const deliveryId = command.delivery?.deliveryId ?? command.idempotencyKey;
       const delivery = await channel.send(sessionId, command.payload, adapterOverride, {
         auth: command.auth,
         continuationToken,
@@ -335,6 +335,11 @@ export function createEmbeddedChannelRuntime(
       sessionId,
       streamOptions,
     ): Promise<ReadableStream<SessionStreamEvent>> => {
+      if ((await backend.readRecord(sessionId)) === undefined) {
+        throw Object.assign(new Error(`Session "${sessionId}" not found.`), {
+          name: "WorkflowRunNotFoundError",
+        });
+      }
       const cancelController = new AbortController();
       const signal =
         streamOptions?.signal === undefined
@@ -345,6 +350,11 @@ export function createEmbeddedChannelRuntime(
       );
     },
     getLineStream: async (sessionId, streamOptions): Promise<ReadableStream<unknown>> => {
+      if ((await backend.readRecord(sessionId)) === undefined) {
+        throw Object.assign(new Error(`Session "${sessionId}" not found.`), {
+          name: "WorkflowRunNotFoundError",
+        });
+      }
       const cancelController = new AbortController();
       const signal =
         streamOptions?.signal === undefined

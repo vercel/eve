@@ -1,0 +1,215 @@
+import { randomUUID } from "node:crypto";
+
+import type { Runtime, SessionAuthContext } from "#channel/types.js";
+import { registerInProcessRun, registerSessionLineStore } from "#execution/hosts.js";
+import {
+  INVOCATION_OWNER_ATTRIBUTE,
+  INVOCATION_TOKEN_ATTRIBUTE,
+} from "#execution/invocation/metadata.js";
+import { SESSION_AGENT_ATTRIBUTE } from "#execution/request-agent.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import { createActorLineStore } from "#hosts/fenced/session-lines.js";
+import { parseSessionRecord } from "#hosts/fenced/session-record.js";
+import { createMemoryStorage } from "#hosts/fenced/storage.js";
+import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
+import { storage as storageStrategy, type PlatformPubSub } from "#hosts/runtime/fenced-strategy.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
+import type { EveRuntime } from "#hosts/runtime/types.js";
+import type { SessionHandle } from "#shared/session.js";
+
+export interface DevAgentRuntime {
+  readonly runtime: Runtime;
+  createSession(options?: { readonly identity?: SessionAuthContext }): SessionHandle;
+  dispose(): Promise<void>;
+}
+
+function createInMemoryPubSub(): PlatformPubSub {
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    async publish(sessionId) {
+      const set = listeners.get(sessionId);
+      if (set === undefined) return;
+      for (const listener of [...set]) listener();
+    },
+    subscribe(sessionId, onNotify) {
+      let set = listeners.get(sessionId);
+      if (set === undefined) {
+        set = new Set();
+        listeners.set(sessionId, set);
+      }
+      set.add(onNotify);
+      return () => {
+        set?.delete(onNotify);
+        if (set?.size === 0) listeners.delete(sessionId);
+      };
+    },
+  };
+}
+
+export function createDevAgentRuntime(
+  getAgent: () => SessionAgent,
+  options: { readonly callbackBaseUrl?: string } = {},
+): DevAgentRuntime {
+  const memStorage = createMemoryStorage();
+  const sharedPubSub = createInMemoryPubSub();
+  const sharedLines = createActorLineStore(memStorage);
+  const store = storageStrategy(memStorage, { pubsub: sharedPubSub });
+  const continuationGenerations = new Map<string, number>();
+  const registeredSessions = new Set<string>();
+  const cleanups: Array<() => void> = [];
+  let currentSource: SessionAgent | undefined;
+  let currentEve: EveRuntime | undefined;
+  let currentChannelRuntime: Runtime | undefined;
+  let closed = false;
+
+  const trackSession = async (
+    sessionId: string,
+    externalInvocation?: { readonly continuationToken: string; readonly ownerKey: string },
+  ): Promise<void> => {
+    if (registeredSessions.has(sessionId)) return;
+    registeredSessions.add(sessionId);
+    const createdAt = new Date();
+    const attributes: Record<string, string> =
+      externalInvocation === undefined
+        ? {}
+        : {
+            [INVOCATION_OWNER_ATTRIBUTE]: externalInvocation.ownerKey,
+            [INVOCATION_TOKEN_ATTRIBUTE]: externalInvocation.continuationToken,
+            ...(currentSource?.reference.id !== undefined && {
+              [SESSION_AGENT_ATTRIBUTE]: currentSource.reference.id,
+            }),
+          };
+    await sharedLines.prepare(sessionId);
+    cleanups.push(registerSessionLineStore(sessionId, sharedLines));
+    cleanups.push(
+      sharedPubSub.subscribe(sessionId, () => {
+        void sharedLines.refresh(sessionId).catch(() => {});
+      }),
+    );
+    cleanups.push(
+      registerInProcessRun(sessionId, () => ({
+        attributes,
+        createdAt,
+        runId: sessionId,
+        status: closed ? "completed" : "running",
+      })),
+    );
+  };
+
+  const ensureCurrent = (): { readonly eve: EveRuntime; readonly channel: Runtime } => {
+    if (closed) {
+      throw new Error("In-process development runtime is closed.");
+    }
+    const source = getAgent();
+    if (
+      currentEve !== undefined &&
+      currentChannelRuntime !== undefined &&
+      currentSource === source
+    ) {
+      return { channel: currentChannelRuntime, eve: currentEve };
+    }
+    if (source.config === undefined) {
+      throw new Error("In-process development runtime requires a SessionAgent with config.");
+    }
+    const previous = currentEve;
+    if (previous !== undefined) {
+      void previous.close().catch(() => {});
+    }
+    const channels = source.config.channels;
+    const eve = createAgent(source.config, {
+      ...(options.callbackBaseUrl !== undefined && { callbackBaseUrl: options.callbackBaseUrl }),
+      ...(channels !== undefined &&
+        Object.keys(channels).length > 0 && { channels: channels as never }),
+      storage: store,
+    });
+    const channel = createEmbeddedRuntime(eve, { continuationGenerations });
+    currentSource = source;
+    currentEve = eve;
+    currentChannelRuntime = channel;
+    return { channel, eve };
+  };
+
+  const runtime: Runtime = {
+    createSession: async (input) => {
+      const result = await ensureCurrent().channel.createSession(input);
+      await trackSession(result.sessionId, input.externalInvocation);
+      return result;
+    },
+    dispatchContinuation: (input) => ensureCurrent().channel.dispatchContinuation(input),
+    dispatchSession: (input) => ensureCurrent().channel.dispatchSession(input),
+    getEventStream: (sessionId, opts) => ensureCurrent().channel.getEventStream(sessionId, opts),
+    getLineStream: (sessionId, opts) => ensureCurrent().channel.getLineStream(sessionId, opts),
+    getStreamTailIndex: (sessionId) => ensureCurrent().channel.getStreamTailIndex(sessionId),
+    getTurnState: (sessionId) => ensureCurrent().channel.getTurnState!(sessionId),
+    hasRunnableOwner: (sessionId) => ensureCurrent().channel.hasRunnableOwner!(sessionId),
+    prewarmSession: (sessionId) => ensureCurrent().channel.prewarmSession!(sessionId),
+    resolveContinuation: (token, opts) => ensureCurrent().channel.resolveContinuation(token, opts),
+  };
+
+  return {
+    runtime,
+    createSession(sessionOptions): SessionHandle {
+      const id = `dev_${randomUUID()}`;
+      void trackSession(id);
+      const identity = sessionOptions?.identity;
+      return {
+        id,
+        send: (message, sendOptions) =>
+          ensureCurrent()
+            .eve.session(id)
+            .send(message, {
+              ...(identity !== undefined && { auth: identity }),
+              ...sendOptions,
+            }),
+        respond: (answers, respondOptions) =>
+          ensureCurrent()
+            .eve.session(id)
+            .respond(answers, {
+              ...(identity !== undefined && { auth: identity }),
+              ...respondOptions,
+            }),
+        cancel: (cancelOptions) => ensureCurrent().eve.session(id).cancel(cancelOptions),
+        clear: () => ensureCurrent().eve.session(id).clear(),
+        compact: () => ensureCurrent().eve.session(id).compact(),
+        end: () => ensureCurrent().eve.session(id).end(),
+        stream: (streamOptions) => ensureCurrent().eve.session(id).stream(streamOptions),
+        agent: (target) => ensureCurrent().eve.session(id).agent(target),
+      };
+    },
+    async dispose(): Promise<void> {
+      const active = currentEve;
+      if (active !== undefined) {
+        const keys = await memStorage.list("session:");
+        const activeSessionIds: string[] = [];
+        for (const key of keys) {
+          const entry = await memStorage.get(key);
+          if (entry === undefined) continue;
+          const record = parseSessionRecord(entry.value);
+          if (
+            !record.linesClosed &&
+            (record.state === undefined ||
+              storedProjection(record.state).view.session.status !== "ended")
+          ) {
+            activeSessionIds.push(record.sessionId);
+          }
+        }
+        await Promise.allSettled(
+          activeSessionIds.map(async (sid) => {
+            const delivery = await active.session(sid).end();
+            await delivery.result().catch(() => {});
+          }),
+        );
+      }
+      closed = true;
+      currentEve = undefined;
+      currentChannelRuntime = undefined;
+      currentSource = undefined;
+      if (active !== undefined) {
+        await active.close();
+      }
+      for (const cleanup of cleanups.splice(0)) cleanup();
+      registeredSessions.clear();
+    },
+  };
+}
