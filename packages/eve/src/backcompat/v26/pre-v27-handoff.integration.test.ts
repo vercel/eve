@@ -7,7 +7,7 @@ import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-
 import { findSessionHookHolder } from "#hosts/workflow/session-inbox/owner.js";
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
-import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
+import { KITCHEN_SINK } from "#testing/v26-history.fixtures.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";
 import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";

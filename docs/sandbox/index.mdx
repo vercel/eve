@@ -188,14 +188,15 @@ eve copies files that reach the agent into `.eve/attachments/` in the workspace 
 
 Files returned by URL with `toolOutputPart.fileUrl` aren't copied, because the model provider reads the URL directly; see [Send a file by URL](/docs/tools#send-a-file-by-url).
 
-Every copied file reaches the model on every call with a label that names its sandbox path, such as `Attached file /workspace/.eve/attachments/<hash>/report.csv (text/csv)`. The agent can open that path with `read_file` or `bash`. The file's bytes follow the label only for formats every major provider reads natively:
+Every copied file reaches the model on every call with a label that names its sandbox path, such as `Attached file /workspace/.eve/attachments/<hash>/report.csv (text/csv)`. The agent can open that path with `read_file` or `bash`. The file's bytes follow the label when the active model reads the format natively:
 
 - A PNG, JPEG, GIF, or WebP image up to 3 MiB and at most 8000 pixels per side.
-- A PDF up to 20 MiB.
+- A PDF up to 20 MiB (rendered as a label alone on OpenAI-compatible transports).
+- Audio and video files on native Gemini models, newest first up to a 12 MiB per-request encoded budget.
 
-Other files, such as CSV, HEIC, audio, and video, reach the model as the label alone. An image or PDF whose bytes don't match its declared type is stored as `application/octet-stream`, so a provider never receives bytes it would reject.
+Other files, such as CSV, HEIC, and audio/video on non-Gemini models, reach the model as the label alone. An image or PDF whose bytes don't match its declared type is stored as `application/octet-stream`, so a provider never receives bytes it would reject.
 
-To let the agent answer voice notes and other audio, add a tool that transcribes the copied file. See [Voice notes](/docs/patterns/voice-notes).
+To let non-Gemini models answer voice notes and other audio, add a tool that transcribes the copied file. See [Voice notes](/docs/patterns/voice-notes).
 
 | What happens                                                           | What the model receives            |
 | ---------------------------------------------------------------------- | ---------------------------------- |

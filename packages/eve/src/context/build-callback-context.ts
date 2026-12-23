@@ -56,6 +56,27 @@ function wrapSandboxFallback(
   }) as RuntimeSandboxSession;
 }
 
+const wrappedSandboxCache = new WeakMap<SandboxSession, WeakMap<object, RuntimeSandboxSession>>();
+const abortBoundSandboxCache = new WeakMap<object, WeakMap<AbortSignal, RuntimeSandboxSession>>();
+
+function cachedPair<A extends object, B extends object, V>(
+  cache: WeakMap<A, WeakMap<B, V>>,
+  a: A,
+  b: B,
+  create: () => V,
+): V {
+  let inner = cache.get(a);
+  const existing = inner?.get(b);
+  if (existing !== undefined) return existing;
+  const value = create();
+  if (inner === undefined) {
+    inner = new WeakMap();
+    cache.set(a, inner);
+  }
+  inner.set(b, value);
+  return value;
+}
+
 export function sandboxOf(
   ctx: Pick<ContextReader, "get">,
   sandboxPort?: SandboxLifecyclePort,
@@ -75,17 +96,19 @@ export function sandboxOf(
       if (sandbox === null) {
         throw new Error("The sandbox is not available in the current authored runtime context.");
       }
-      const deleteSandbox: RuntimeSandboxSession["delete"] = async (options) => {
-        if (access.delete === undefined) {
-          throw new Error("The active sandbox runtime does not support deletion.");
-        }
-        await access.delete(options);
-      };
-      const stop = async () => await access.stop();
-      const wrap = (sandboxPort ?? hostOf(ctx).host?.sandbox)?.wrapSandboxLifecycle;
-      return wrap !== undefined
-        ? wrap(sandbox, deleteSandbox, stop)
-        : wrapSandboxFallback(sandbox, deleteSandbox, stop);
+      return cachedPair(wrappedSandboxCache, sandbox, access, () => {
+        const deleteSandbox: RuntimeSandboxSession["delete"] = async (options) => {
+          if (access.delete === undefined) {
+            throw new Error("The active sandbox runtime does not support deletion.");
+          }
+          await access.delete(options);
+        };
+        const stop = async () => await access.stop();
+        const wrap = (sandboxPort ?? hostOf(ctx).host?.sandbox)?.wrapSandboxLifecycle;
+        return wrap !== undefined
+          ? wrap(sandbox, deleteSandbox, stop)
+          : wrapSandboxFallback(sandbox, deleteSandbox, stop);
+      });
     });
   }) as SessionContext["getSandbox"];
 }
@@ -99,7 +122,7 @@ export function boundSandboxOf(
   const bind = hostOf(ctx).host?.sandbox?.bindSandboxAbortSignal;
   return (async (env?: Parameters<SessionContext["getSandbox"]>[0]) => {
     const s = await (env === undefined ? base() : base(env));
-    return bind ? bind(s, signal) : s;
+    return bind ? cachedPair(abortBoundSandboxCache, s, signal, () => bind(s, signal)) : s;
   }) as SessionContext["getSandbox"];
 }
 

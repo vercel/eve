@@ -33,7 +33,11 @@ import { registerStreamContractChecker } from "#protocol/session-events/checker.
 import { createEveAuthPorts } from "#connections/auth-ports.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
+import { codeModeTool } from "#execution/code-mode/harness.js";
+import { registerBuiltinResumableFallback } from "#execution/core/tool-registration.js";
 import { eveLoggingTelemetrySink } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
+import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#tools/core-default-tools.js";
+import { bash } from "#tools/provided/bash.js";
 
 const registration = eveGlobal(`eve.core-host-registered${CORE_HOST_REALM}`, () => ({
   done: false,
@@ -93,6 +97,18 @@ export function ensureEveCoreHostRegistered(): void {
       ...SYSTEM_RULES,
     ]);
     registerStreamContractChecker();
+    registerBuiltinResumableFallback("eve:ask_question", () => DEFAULT_ASK_QUESTION);
+    registerBuiltinResumableFallback("eve:sleep", () => DEFAULT_SLEEP);
+    registerBuiltinResumableFallback("eve:bash", () => bash);
+    registerBuiltinResumableFallback("eve:code_mode", (meta) => {
+      const exclude = Array.isArray(meta?.exclude)
+        ? meta.exclude.filter((entry): entry is string => typeof entry === "string")
+        : undefined;
+      return codeModeTool({
+        ...(exclude !== undefined && { exclude }),
+        ...(typeof meta?.maxSubagents === "number" && { maxSubagents: meta.maxSubagents }),
+      });
+    });
   }
   if (registration.done) return;
   registration.done = true;

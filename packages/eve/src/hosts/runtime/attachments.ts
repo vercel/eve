@@ -3,12 +3,24 @@ import type { FilePart, ModelMessage, UserContent } from "ai";
 import type { AttachmentStager } from "#context/core-host.js";
 import type { ContextAccessor } from "#context/key.js";
 import { SandboxKey, SessionIdKey } from "#context/keys.js";
+import { createLogger } from "#context/logging.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { BlobRef, PlatformBlobStore } from "#hosts/storage/blobs.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
-import { inlinesSandboxRefAsBytes } from "#shared/attachments/sandbox-refs.js";
+import { parseOutputSchemaField, parseTurnPolicyField } from "#protocol/session-http.js";
+import type { TurnMode } from "#protocol/turn-mode.js";
+import {
+  inlinesSandboxRefAsBytes,
+  MAX_FORCED_INLINE_BYTES,
+} from "#shared/attachments/sandbox-refs.js";
 import { base64ToBytes } from "#shared/bytes.js";
-import type { RenderAttachment } from "#shared/harness-definition.js";
+import type {
+  AttachmentByteReader,
+  AttachmentRenderDecision,
+  AttachmentView,
+  RenderAttachment,
+} from "#shared/harness-definition.js";
+import type { JsonObject } from "#shared/json.js";
 import {
   MAX_MESSAGE_PARTS,
   type MessageContent,
@@ -405,13 +417,24 @@ export interface ParsedMultipartPayload {
   readonly answersRaw?: unknown;
   readonly deliveryId?: string;
   readonly messageParts: readonly MessagePart[];
-  readonly outputSchema?: unknown;
+  readonly outputSchema?: JsonObject;
   readonly sessionId?: string;
   readonly storedBlobs: readonly StoredBlobRecord[];
-  readonly turnPolicy?: string;
+  readonly turnPolicy?: TurnMode;
+}
+
+function hasValidAnswersArray(raw: unknown): boolean {
+  if (!Array.isArray(raw) || raw.length === 0) return false;
+  for (const item of raw) {
+    if (item === null || typeof item !== "object") return false;
+    const interactionId = (item as Record<string, unknown>).interactionId;
+    if (typeof interactionId !== "string" || interactionId.length === 0) return false;
+  }
+  return true;
 }
 
 export async function parseMultipartUpload(input: {
+  readonly allowAnswers?: boolean;
   readonly blobs: RuntimeBlobBackend | undefined;
   readonly limits: ResolvedAttachmentLimits;
   readonly request: Request;
@@ -425,7 +448,7 @@ export async function parseMultipartUpload(input: {
   | { readonly ok: true; readonly payload: ParsedMultipartPayload; readonly sessionId: string }
   | { readonly ok: false; readonly response: Response }
 > {
-  const { blobs, limits, request, resolveSessionId } = input;
+  const { allowAnswers = false, blobs, limits, request, resolveSessionId } = input;
   const fail = (status: number, error: string) => ({
     ok: false as const,
     response: Response.json(
@@ -461,19 +484,48 @@ export async function parseMultipartUpload(input: {
   if (!resolved.ok) return resolved;
   const { sessionId } = resolved;
 
-  const parts: MessagePart[] = [];
-  const storedBlobs: StoredBlobRecord[] = [];
-  let fileCount = 0;
-  let totalBytes = 0;
-
-  const rawText = formData.get("text");
-  if (typeof rawText === "string" && rawText.trim().length > 0) {
-    parts.push({ text: rawText, type: "text" });
+  const rawDeliveryId = formData.get("deliveryId");
+  const deliveryId =
+    typeof rawDeliveryId === "string" && rawDeliveryId.length > 0 ? rawDeliveryId : undefined;
+  const rawTurnPolicy = formData.get("turnPolicy");
+  const rawTurnPolicyValue =
+    typeof rawTurnPolicy === "string" && rawTurnPolicy.length > 0 ? rawTurnPolicy : undefined;
+  const parsedTurnPolicy = parseTurnPolicyField(rawTurnPolicyValue);
+  if (parsedTurnPolicy instanceof Response) {
+    return { ok: false, response: parsedTurnPolicy };
   }
 
+  let rawOutputSchemaValue: unknown;
+  const rawOutputSchema = formData.get("outputSchema");
+  if (typeof rawOutputSchema === "string" && rawOutputSchema.trim().length > 0) {
+    try {
+      rawOutputSchemaValue = JSON.parse(rawOutputSchema);
+    } catch {
+      return fail(400, "Invalid JSON in outputSchema field.");
+    }
+  }
+  const parsedOutputSchema = parseOutputSchemaField(rawOutputSchemaValue);
+  if (parsedOutputSchema instanceof Response) {
+    return { ok: false, response: parsedOutputSchema };
+  }
+
+  let answersRaw: unknown;
+  const rawAnswers = formData.get("answers");
+  if (typeof rawAnswers === "string" && rawAnswers.trim().length > 0) {
+    try {
+      answersRaw = JSON.parse(rawAnswers);
+    } catch {
+      return fail(400, "Invalid JSON in answers field.");
+    }
+  }
+
+  const rawText = formData.get("text");
+  const hasTextField = typeof rawText === "string" && rawText.trim().length > 0;
   const rawMessage = formData.get("message");
+  let parsedMessage: unknown;
+  let hasMessageField = false;
   if (typeof rawMessage === "string" && rawMessage.trim().length > 0) {
-    let parsedMessage: unknown = rawMessage;
+    parsedMessage = rawMessage;
     if (rawMessage.trim().startsWith("[")) {
       try {
         parsedMessage = JSON.parse(rawMessage);
@@ -481,6 +533,35 @@ export async function parseMultipartUpload(input: {
         parsedMessage = rawMessage;
       }
     }
+    hasMessageField = !(Array.isArray(parsedMessage) && parsedMessage.length === 0);
+  }
+
+  let hasFileEntry = false;
+  for (const [, value] of formData.entries()) {
+    if (typeof value !== "string") {
+      hasFileEntry = true;
+      break;
+    }
+  }
+
+  if (
+    allowAnswers &&
+    hasValidAnswersArray(answersRaw) &&
+    (hasTextField || hasMessageField || hasFileEntry)
+  ) {
+    return fail(400, "'message' and 'answers' are mutually exclusive.");
+  }
+
+  const parts: MessagePart[] = [];
+  const storedBlobs: StoredBlobRecord[] = [];
+  let fileCount = 0;
+  let totalBytes = 0;
+
+  if (hasTextField && typeof rawText === "string") {
+    parts.push({ text: rawText, type: "text" });
+  }
+
+  if (hasMessageField) {
     if (typeof parsedMessage === "string") {
       parts.push({ text: parsedMessage, type: "text" });
     } else {
@@ -554,43 +635,16 @@ export async function parseMultipartUpload(input: {
     return fail(400, `Message exceeds maximum of ${MAX_MESSAGE_PARTS} parts.`);
   }
 
-  const rawDeliveryId = formData.get("deliveryId");
-  const deliveryId =
-    typeof rawDeliveryId === "string" && rawDeliveryId.length > 0 ? rawDeliveryId : undefined;
-  const rawTurnPolicy = formData.get("turnPolicy");
-  const turnPolicy =
-    typeof rawTurnPolicy === "string" && rawTurnPolicy.length > 0 ? rawTurnPolicy : undefined;
-
-  let outputSchema: unknown;
-  const rawOutputSchema = formData.get("outputSchema");
-  if (typeof rawOutputSchema === "string" && rawOutputSchema.trim().length > 0) {
-    try {
-      outputSchema = JSON.parse(rawOutputSchema);
-    } catch {
-      return fail(400, "Invalid JSON in outputSchema field.");
-    }
-  }
-
-  let answersRaw: unknown;
-  const rawAnswers = formData.get("answers");
-  if (typeof rawAnswers === "string" && rawAnswers.trim().length > 0) {
-    try {
-      answersRaw = JSON.parse(rawAnswers);
-    } catch {
-      return fail(400, "Invalid JSON in answers field.");
-    }
-  }
-
   return {
     ok: true,
     payload: {
       ...(answersRaw !== undefined && { answersRaw }),
       ...(deliveryId !== undefined && { deliveryId }),
       messageParts: parts,
-      ...(outputSchema !== undefined && { outputSchema }),
+      ...(parsedOutputSchema !== undefined && { outputSchema: parsedOutputSchema }),
       ...(requestedId !== undefined && { sessionId: requestedId }),
       storedBlobs,
-      ...(turnPolicy !== undefined && { turnPolicy }),
+      ...(parsedTurnPolicy !== undefined && { turnPolicy: parsedTurnPolicy }),
     },
     sessionId,
   };
@@ -631,6 +685,8 @@ function hasBlobParts(content: unknown): boolean {
   );
 }
 
+const log = /*#__PURE__*/ createLogger("runtime.attachments");
+
 const HYDRATED_BLOB_PART = Symbol.for("eve:hydrated-blob-part");
 
 function markHydratedBlobPart<T extends object>(part: T): T {
@@ -657,35 +713,64 @@ async function rehydrateBlobParts(
           },
         ];
       }
+      let loadedPromise: Promise<Awaited<ReturnType<RuntimeBlobBackend["get"]>>> | undefined;
+      const loadBlob = () =>
+        (loadedPromise ??= blobs.get({
+          blobId: decoded.ref.id,
+          ref: decoded.ref,
+          sessionId: decoded.sessionId,
+        }));
       let label: string | undefined;
       let fallback: string | undefined;
+      let forced = false;
+      let canInline = false;
       if (render !== undefined) {
         const mediaType = part.mediaType || "application/octet-stream";
-        const canInline = inlinesSandboxRefAsBytes({
+        canInline = inlinesSandboxRefAsBytes({
           mediaType,
           path: "",
           size: decoded.ref.bytes,
         });
-        const decision = render({
+        const view: AttachmentView = {
           canInline,
           ...(part.filename !== undefined && { filename: part.filename }),
           mediaType,
           size: decoded.ref.bytes,
           source: "user",
           storage: "blob",
-        });
+        };
+        const readBytes: AttachmentByteReader = async () => (await loadBlob())?.bytes ?? null;
+        let decision: AttachmentRenderDecision;
+        try {
+          decision = await render(view, readBytes);
+        } catch (error) {
+          log.warn("attachment renderer failed, degrading to text reference", {
+            error,
+            mediaType,
+            storage: "blob",
+          });
+          return [
+            {
+              text: `Attached file ${part.filename ?? "file"} (${mediaType})`,
+              type: "text" as const,
+            },
+          ];
+        }
         if (decision.kind === "note") {
           return [{ text: decision.text, type: "text" as const }];
         }
+        forced = decision.force === true;
         label = decision.label;
         fallback = decision.fallback;
+        if (forced && !canInline && decoded.ref.bytes > MAX_FORCED_INLINE_BYTES) {
+          return [{ text: decision.fallback, type: "text" as const }];
+        }
       }
-      const loaded = await blobs.get({
-        blobId: decoded.ref.id,
-        ref: decoded.ref,
-        sessionId: decoded.sessionId,
-      });
-      if (loaded === undefined) {
+      const loaded = await loadBlob();
+      if (
+        loaded === undefined ||
+        (forced && !canInline && loaded.bytes.byteLength > MAX_FORCED_INLINE_BYTES)
+      ) {
         return [
           {
             text:
