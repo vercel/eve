@@ -250,6 +250,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
         preserveAuthAttributes: input.preserveAuthAttributes,
       }),
       ...(input.principalPolicy !== undefined && { principalPolicy: input.principalPolicy }),
+      ...(input.toolStubs !== undefined && { toolStubs: input.toolStubs as never }),
       ...(input.uploadPolicy !== undefined && { uploadPolicy: input.uploadPolicy }),
     },
     input.inputText,

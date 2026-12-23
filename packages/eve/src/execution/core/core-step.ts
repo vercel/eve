@@ -20,6 +20,7 @@ import {
   SessionKey,
   SessionPredecessorKey,
   SteeredByKey,
+  ToolStubsKey,
   UploadPolicyKey,
   type AgentIdentity,
 } from "#context/keys.js";
@@ -518,6 +519,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       if (steered !== undefined) {
         if (steered.length === 0) ctx.delete(SteeredByKey);
         else ctx.set(SteeredByKey, steered);
+      }
+      if (effectiveInput?.toolStubs !== undefined) {
+        ctx.set(ToolStubsKey, effectiveInput.toolStubs as never);
       }
       const currentSteeredBy = ctx.get(SteeredByKey);
       const parent = ctx.get(ParentSessionKey);

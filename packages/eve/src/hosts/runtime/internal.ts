@@ -45,6 +45,7 @@ export interface RuntimeStepDeliveryInput {
   readonly principalPolicy?: PrincipalPolicy;
   readonly reply?: true;
   readonly signal?: AbortSignal;
+  readonly toolStubs?: import("#tool-stubs/types.js").StubScope;
   readonly turnPolicy?: TurnMode;
   readonly uploadPolicy?: UploadPolicy;
   readonly waitUntil?: (promise: Promise<unknown>) => void;

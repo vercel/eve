@@ -987,6 +987,7 @@ function createServerLoweringHooks(
         ...def.tools,
       };
       const disabledToolNames: string[] = [...(def.disabledTools ?? [])];
+      const selfCopyToolNames: string[] = [];
       const staticTools: Record<string, ToolDefinition<any, any>> = {};
       const staticHarnessTools = new Map<string, HarnessToolDefinition>();
       const pendingDynamicTools: ResolvedDynamicDefinition<"tool">[] = [];
@@ -1034,6 +1035,8 @@ function createServerLoweringHooks(
               if (workflowRuns) staticHarnessTools.set(toolName, lowered);
               else extraStaticToolEntries.push([toolName, lowered]);
             }
+          } else {
+            selfCopyToolNames.push(toolName);
           }
           continue;
         }
@@ -1129,6 +1132,19 @@ function createServerLoweringHooks(
       const scheduleCollections = resolveInlineScheduleCollections(def.schedules, name);
 
       const localSubagents: Record<string, AgentDefinition> = {};
+      if (selfCopyToolNames.length > 0) {
+        const selfCopySet = new Set(selfCopyToolNames);
+        const copyTools = Object.fromEntries(
+          Object.entries(def.tools ?? {}).filter(([key]) => !selfCopySet.has(key)),
+        );
+        for (const toolName of selfCopyToolNames) {
+          localSubagents[toolName] = {
+            ...def,
+            subagents: undefined,
+            tools: copyTools,
+          };
+        }
+      }
       const dynamicSubagents: HarnessLayer[] = [];
       if (def.tool !== false) {
         for (const node of base.subagents.delegationNodes) {

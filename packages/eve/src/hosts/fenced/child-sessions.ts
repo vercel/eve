@@ -5,6 +5,7 @@ import {
   InitiatorAuthKey,
   SessionIdKey,
   SteeredByKey,
+  ToolStubsKey,
 } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { RelayedAuthorizationCallbacksKey } from "#execution/core/core-step.js";
@@ -721,11 +722,22 @@ export function createChildSessionsHost<
     const tid = store?.position().turnId;
     const metadata =
       rec.metadata ?? (tid ? store?.view().projection.view.turns[tid]?.metadata : undefined);
+    const parentStubs = ctx?.get(ToolStubsKey);
+    const childToolStubs =
+      parentStubs !== undefined && rec.target !== undefined
+        ? {
+            ...parentStubs,
+            agentPath: parentStubs.agentPath
+              ? `${parentStubs.agentPath}/${rec.target}`
+              : rec.target,
+          }
+        : undefined;
     return {
       ...(auth !== undefined && { auth }),
       ...(initiator !== undefined && { initiator }),
       ...(steeredBy?.length && { steeredBy }),
       ...(metadata && { metadata }),
+      ...(childToolStubs !== undefined && { toolStubs: childToolStubs }),
     };
   };
   const chargeChildUsage = async (
@@ -1075,7 +1087,9 @@ export function createChildSessionsHost<
           ...baseRec
         } = rec;
         const auth =
-          env.ctx !== undefined ? authOf({}, env.ctx, env.store) : authOf(rec, env.ctx, env.store);
+          env.ctx !== undefined
+            ? authOf({ target: rec.target }, env.ctx, env.store)
+            : authOf(rec, env.ctx, env.store);
         const updated: ChildSessionRecord = {
           ...baseRec,
           ...auth,

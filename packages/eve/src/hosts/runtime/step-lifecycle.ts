@@ -11,6 +11,8 @@ import {
   SandboxTerminalCleanupKey,
   SessionIdKey,
   SessionKey,
+  TaskOutputObserverKey,
+  ToolStubsKey,
 } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
@@ -31,6 +33,10 @@ import {
   sandboxProvider,
 } from "#execution/session/step-scope/providers/sandbox.js";
 import { sessionProvider } from "#execution/session/step-scope/providers/session.js";
+import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
+import { toolStubPlayback } from "#execution/tool-stub-host.js";
+import { observeToolOutput } from "#tool-stubs/execute.js";
+import { createInProcessToolStubs } from "#tool-stubs/in-process-host.js";
 import { eventsOf } from "#harness/publication.js";
 import { currentProjection } from "#harness/session-machine/current.js";
 import type { AuthorizationCallbackInput, SignInCompletions } from "#harness/types.js";
@@ -141,6 +147,7 @@ export function createRuntimeStepLifecycle(
   const trackedSandboxes = new Map<string, TrackedSandboxSession>();
   const idleSandboxTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const sessionCallbackBaseUrls = new Map<string, string>();
+  const toolStubs = createInProcessToolStubs();
   const explicitBaseUrl = options.callbackBaseUrl?.trim().replace(/\/+$/, "") || undefined;
 
   const clearIdleTimer = (key: string | undefined) => {
@@ -167,6 +174,15 @@ export function createRuntimeStepLifecycle(
       ctx.set(ChannelInstrumentationKey, { kind: "runtime", metadata: {} });
     }
     const activeSessionId = ctx.get(SessionIdKey);
+    const activeToolStubs =
+      (input?.toolStubs as import("#tool-stubs/types.js").StubScope | undefined) ??
+      ctx.get(ToolStubsKey);
+    if (activeToolStubs !== undefined) {
+      ctx.set(ToolStubsKey, activeToolStubs);
+      toolStubs.ensure(activeToolStubs, activeToolStubs.rootSessionId ?? activeSessionId ?? "");
+      ctx.setVirtualContext(ToolStubPlaybackKey, toolStubPlayback(toolStubs, activeToolStubs));
+      ctx.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
+    }
     const callbackBaseUrl =
       explicitBaseUrl ??
       defaultEnvCallbackBaseUrl() ??
@@ -486,6 +502,7 @@ export function createRuntimeStepLifecycle(
       for (const entry of trackedSandboxes.values()) sandboxConnectionPool.discardSession(entry);
       trackedSandboxes.clear();
       sessionCallbackBaseUrls.clear();
+      toolStubs.clear();
     },
     port: bindNode(),
     setCallbackBaseUrl(baseUrl: string, sessionId?: string) {

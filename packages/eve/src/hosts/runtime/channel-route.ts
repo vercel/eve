@@ -341,6 +341,7 @@ export function createEmbeddedRuntime(
       readonly deliveryId?: string;
       readonly principalPolicy?: Parameters<typeof backend.deliverStepInput>[1]["principalPolicy"];
       readonly reply?: true;
+      readonly toolStubs?: Parameters<typeof backend.deliverStepInput>[1]["toolStubs"];
       readonly turnPolicy?: Parameters<typeof backend.deliverStepInput>[1]["turnPolicy"];
     },
   ): Promise<{ readonly delivery: Delivery; readonly ignored: boolean }> => {
@@ -475,6 +476,7 @@ export function createEmbeddedRuntime(
             preserveAuthAttributes: effectiveAdapter.preserveAuthAttributes,
             principalPolicy: opts.principalPolicy,
             ...(opts.reply === true && { reply: true as const }),
+            ...(opts.toolStubs !== undefined && { toolStubs: opts.toolStubs }),
             turnPolicy: opts.turnPolicy,
             uploadPolicy: effectiveAdapter.uploadPolicy,
             waitUntil,
@@ -555,6 +557,12 @@ export function createEmbeddedRuntime(
           continuationToken: input.continuationToken,
           deliveryId: input.delivery?.deliveryId ?? input.idempotencyKey,
           principalPolicy: conflictSend?.principalPolicy,
+          ...(input.toolStubs !== undefined && {
+            toolStubs: {
+              ...input.toolStubs,
+              rootSessionId: input.toolStubs.rootSessionId ?? sessionId,
+            },
+          }),
           turnPolicy: conflictSend?.turnPolicy,
         },
       );
