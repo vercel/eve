@@ -16,11 +16,13 @@ import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
 import { storage as storageStrategy, type PlatformPubSub } from "#hosts/runtime/fenced-strategy.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
 import type { EveRuntime } from "#hosts/runtime/types.js";
-import type { SessionHandle } from "#shared/session.js";
+import type { SessionHandle, SubagentReadable } from "#shared/session.js";
 
 export interface DevAgentRuntime {
   readonly runtime: Runtime;
-  createSession(options?: { readonly identity?: SessionAuthContext }): SessionHandle;
+  createSession(options?: {
+    readonly identity?: SessionAuthContext;
+  }): SessionHandle & SubagentReadable;
   dispose(): Promise<void>;
 }
 
@@ -30,7 +32,7 @@ function createInMemoryPubSub(): PlatformPubSub {
     async publish(sessionId) {
       const set = listeners.get(sessionId);
       if (set === undefined) return;
-      for (const listener of [...set]) listener();
+      for (const listener of Array.from(set)) listener();
     },
     subscribe(sessionId, onNotify) {
       let set = listeners.get(sessionId);
@@ -70,14 +72,16 @@ export function createDevAgentRuntime(
     if (registeredSessions.has(sessionId)) return;
     registeredSessions.add(sessionId);
     const createdAt = new Date();
+    const agentId =
+      currentSource?.reference.kind === "runtime" ? currentSource.reference.id : undefined;
     const attributes: Record<string, string> =
       externalInvocation === undefined
         ? {}
         : {
             [INVOCATION_OWNER_ATTRIBUTE]: externalInvocation.ownerKey,
             [INVOCATION_TOKEN_ATTRIBUTE]: externalInvocation.continuationToken,
-            ...(currentSource?.reference.id !== undefined && {
-              [SESSION_AGENT_ATTRIBUTE]: currentSource.reference.id,
+            ...(agentId !== undefined && {
+              [SESSION_AGENT_ATTRIBUTE]: agentId,
             }),
           };
     await sharedLines.prepare(sessionId);
@@ -149,7 +153,7 @@ export function createDevAgentRuntime(
 
   return {
     runtime,
-    createSession(sessionOptions): SessionHandle {
+    createSession(sessionOptions): SessionHandle & SubagentReadable {
       const id = `dev_${randomUUID()}`;
       void trackSession(id);
       const identity = sessionOptions?.identity;

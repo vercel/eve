@@ -174,17 +174,18 @@ async function withLocalDynamicSession(
     return;
   }
 
-  const def = (descriptor.agent?.definition ?? {}) as Record<string, unknown>;
+  const spec = descriptor ?? {};
+  const def = (spec.agent?.definition ?? {}) as Record<string, unknown>;
   options.beforeStart?.();
   await runWith({
     defaultTools: false,
     ...def,
-    ...(descriptor.hooks !== undefined && { hooks: descriptor.hooks }),
-    ...(descriptor.instructions !== undefined && { instructions: descriptor.instructions }),
-    ...(descriptor.memory !== undefined && { memory: descriptor.memory }),
-    ...(descriptor.sandbox !== undefined && { sandbox: descriptor.sandbox }),
-    ...(descriptor.tools !== undefined && { tools: descriptor.tools }),
-    name: descriptor.agent?.name ?? "dynamic-stack",
+    ...(spec.hooks !== undefined && { hooks: spec.hooks }),
+    ...(spec.instructions !== undefined && { instructions: spec.instructions }),
+    ...(spec.memory !== undefined && { memory: spec.memory }),
+    ...(spec.sandbox !== undefined && { sandbox: spec.sandbox }),
+    ...(spec.tools !== undefined && { tools: spec.tools }),
+    name: spec.agent?.name ?? "dynamic-stack",
   });
 }
 

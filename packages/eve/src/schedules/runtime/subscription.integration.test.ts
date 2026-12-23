@@ -20,7 +20,8 @@ import { AuthKey } from "#context/keys.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#testing/scripted-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { callableJsonSchema } from "#testing/callable-schema.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 import { slackChannel } from "#channels/slack/index.js";
@@ -687,9 +688,10 @@ describe("schedule creation and invocation", () => {
 
     await app.run(async () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-      const runtime = createLocalRuntime({ compiledArtifactsSource });
+      const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
+      const embedded = createAgent(agent.config!, { channels: { slack } });
+      const runtime = createEmbeddedRuntime(embedded, { channelName: "slack" });
       try {
-        const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
         const target = { channels: agent.channels?.() ?? [] };
         const payload = createScheduleCollectionPayload({
           application: "scheduled-slack-follow",
@@ -724,8 +726,9 @@ describe("schedule creation and invocation", () => {
 
         expect(dispatchedSessionIds).toHaveLength(1);
         const scheduledSessionId = dispatchedSessionIds[0]!;
-        await runtime.idle();
-        expect(posted).toHaveLength(1);
+        await vi.waitFor(() => {
+          expect(posted).toHaveLength(1);
+        });
         expect(posted[0]).toMatchObject({ channel: "C123" });
         expect(posted[0]?.thread_ts).toBeUndefined();
 
@@ -784,8 +787,9 @@ describe("schedule creation and invocation", () => {
         await Promise.all(tasks);
 
         expect(subscribedObservations).toEqual([true]);
-        await runtime.idle();
-        expect(posted).toHaveLength(2);
+        await vi.waitFor(() => {
+          expect(posted).toHaveLength(2);
+        });
 
         expect(posted[1]).toMatchObject({ channel: "C123", thread_ts: rootTs });
         expect(prompts).toHaveLength(2);
@@ -800,12 +804,11 @@ describe("schedule creation and invocation", () => {
           payload,
           runtime,
         });
-        await runtime.idle();
         expect(dispatchedSessionIds).toEqual([scheduledSessionId, scheduledSessionId]);
         expect(prompts).toHaveLength(2);
         expect(posted).toHaveLength(2);
       } finally {
-        await runtime.dispose();
+        await embedded.close();
       }
     });
   });

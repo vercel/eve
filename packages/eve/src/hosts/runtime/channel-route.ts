@@ -9,6 +9,7 @@ import {
 import { createChannelOperations } from "#channel/channel-operations.js";
 import { applyChannelCors, buildChannelCorsHeaders } from "#channel/cors.js";
 import { attachCommandDelivery } from "#channel/delivery.js";
+import type { Runtime } from "#channel/types.js";
 import {
   isHttpRouteDefinition,
   type HttpRouteDefinition,
@@ -321,6 +322,13 @@ export function createEmbeddedRuntime(
   };
 
   const resolveActiveSessionId = async (token: string) => {
+    const aliased = backend.channels?.resolveAlias?.(token);
+    if (aliased !== undefined) {
+      const record = await lookup(aliased);
+      if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
+        return aliased;
+      }
+    }
     const { sessionId, exists } = await locate(token);
     return exists ? sessionId : undefined;
   };

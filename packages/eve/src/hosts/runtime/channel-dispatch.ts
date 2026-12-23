@@ -57,8 +57,10 @@ import type { RuntimeBackend } from "./internal.js";
 import type { EveRuntime, RuntimeChannelInput } from "./types.js";
 
 export interface RuntimeChannelRegistry {
+  alias?(token: string, sessionId: string): void;
   find?(key: string): CompiledChannel<any, any, any> | undefined;
   require(key: string, sessionId?: string): CompiledChannel<any, any, any>;
+  resolveAlias?(token: string): string | undefined;
 }
 
 export class ChannelNotRegisteredError extends Error {
@@ -134,7 +136,11 @@ export function createRuntimeChannelRegistry(
     setChannelInstrumentationKind(ch, `channel:${key}`);
     compiled.set(key, ch);
   }
+  const aliases = new Map<string, string>();
   return {
+    alias(token, sessionId) {
+      aliases.set(token, sessionId);
+    },
     find(key) {
       return compiled.get(key);
     },
@@ -144,6 +150,9 @@ export function createRuntimeChannelRegistry(
         throw new ChannelNotRegisteredError(key, sessionId);
       }
       return channel;
+    },
+    resolveAlias(token) {
+      return aliases.get(token);
     },
   };
 }
@@ -314,7 +323,9 @@ export function createEmbeddedChannelRuntime(
         delivery,
       );
     }
-    throw new Error(`Embedded channel runtime does not support session command "${command.kind}".`);
+    throw new Error(
+      `Embedded channel runtime does not support session command "${String((command as { readonly kind?: unknown }).kind)}".`,
+    );
   };
 
   return {
@@ -479,6 +490,11 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
           });
           await contextStorage.run(container, () => callAdapterEventHandler(adapter, event, ctx));
           live.state = ctx.state;
+          const aliased = container.get(ContinuationTokenKey);
+          if (aliased !== undefined && aliased !== live.binding.continuationToken) {
+            live.binding = { ...live.binding, continuationToken: aliased };
+            registry.alias?.(aliased, sessionId);
+          }
         },
         onSettle: () => adapter.settle?.(live.state),
         onClose: () => adapter.close?.(live.state),

@@ -240,7 +240,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
         {
           deliveryId,
           parts: input.message !== undefined ? userPartsOf(input.message) : [],
-          ...(input.reply === true && { reply: true }),
+          ...(input.reply === true && { reply: true as const }),
         },
       ],
       ...(input.history !== undefined && input.history.length > 0 && { history: input.history }),
