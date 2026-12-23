@@ -182,12 +182,6 @@ export interface SlackChannelState extends UndeliveredReplyState {
    */
   customSessionKey?: boolean;
   /**
-   * Speaker user id when `sessionScope: "speaker"` created this session, so
-   * first-post thread anchoring aliases only this speaker's thread token.
-   * @internal
-   */
-  sessionScopeSpeakerId?: string | null;
-  /**
    * In a code channel, the thread of the message the current turn answers;
    * `null` posts top-level.
    * @internal
@@ -459,13 +453,6 @@ export type SlackSessionTarget =
       /** Explicit channel-local continuation token when the session uses a custom key. */
       readonly continuationToken?: string;
     };
-
-/**
- * Session scoping preset for `slackChannel()`. `"thread"` shares one session
- * per thread (default); `"speaker"` isolates one session per Slack user in a
- * shared thread so tool results from one speaker never leak to another.
- */
-export type SlackSessionScope = "thread" | "speaker";
 
 /** Inbound Slack message event kind handed to session-key resolvers. */
 export type SlackMessageKind = "app_mention" | "channel_message" | "direct_message";
@@ -936,13 +923,6 @@ export interface SlackChannelConfig {
    * thread or code-channel key.
    */
   readonly sessionKey?: SlackSessionKeyResolver;
-  /**
-   * Session scoping preset for shared Slack threads. Defaults to `"thread"`.
-   * Set to `"speaker"` to isolate session history per Slack user within a
-   * shared thread while keeping replies and HITL cards routed to each
-   * speaker's own session.
-   */
-  readonly sessionScope?: SlackSessionScope;
   /** Policy for accepted messages that arrive while a turn is active. */
   readonly turnPolicy?: TurnPolicy;
 

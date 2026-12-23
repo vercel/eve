@@ -17,7 +17,6 @@ import {
   slackCodeChannelContinuationToken,
   slackContinuationToken,
   slackSessionToken,
-  slackSpeakerContinuationToken,
   type SlackThreadCache,
 } from "#channels/slack/api.js";
 import { slackUserIdFromAuthContext } from "#channels/slack/auth.js";
@@ -126,7 +125,6 @@ export async function dispatchSlackMessage(input: {
   readonly received: SlackRenderChain["received"];
   readonly resolvesTypedInput: boolean;
   readonly sessionKey?: SlackChannelConfig["sessionKey"];
-  readonly sessionScope?: SlackChannelConfig["sessionScope"];
   readonly threadContext: LoadThreadContextMessagesOptions | undefined;
   readonly threadCache?: SlackThreadCache;
   readonly uploadPolicy: UploadPolicy;
@@ -177,25 +175,9 @@ export async function dispatchSlackMessage(input: {
   const threadTs = codeChannel ? "" : input.message.threadTs;
   const isThreadReply = input.message.threadTs !== input.message.ts;
   const replyThreadTs = codeChannel && isThreadReply ? input.message.threadTs : null;
-  const threadDefaultKey = codeChannel
+  const defaultKey = codeChannel
     ? slackCodeChannelContinuationToken(input.message.channelId)
     : slackContinuationToken({ channelId: input.message.channelId, threadTs });
-  const speakerScopedUserId =
-    input.sessionScope === "speaker" &&
-    input.kind !== "direct_message" &&
-    author?.userId !== undefined &&
-    author.userId.length > 0
-      ? author.userId
-      : undefined;
-  const defaultKey =
-    speakerScopedUserId === undefined
-      ? threadDefaultKey
-      : slackSpeakerContinuationToken({
-          channelId: input.message.channelId,
-          codeChannel,
-          threadTs,
-          userId: speakerScopedUserId,
-        });
   const customKey =
     input.sessionKey === undefined
       ? undefined
@@ -211,7 +193,7 @@ export async function dispatchSlackMessage(input: {
         });
   const trimmedCustomKey = typeof customKey === "string" ? customKey.trim() : "";
   const continuationToken = trimmedCustomKey.length > 0 ? trimmedCustomKey : defaultKey;
-  const customSessionKey = continuationToken !== threadDefaultKey;
+  const customSessionKey = continuationToken !== defaultKey;
   const channelState: SlackChannelState = {
     channelId: input.message.channelId,
     installationTeamId: input.installationTeamId ?? null,
@@ -221,8 +203,6 @@ export async function dispatchSlackMessage(input: {
     triggeringUserId: author?.userId ?? null,
     ...(codeChannel && { codeChannel: true, replyThreadTs }),
     ...(customSessionKey && { customSessionKey: true }),
-    ...(speakerScopedUserId !== undefined &&
-      trimmedCustomKey.length === 0 && { sessionScopeSpeakerId: speakerScopedUserId }),
     ...(edit !== undefined && { quiet: true }),
   };
   const { thread, slack } = buildSlackBinding({
