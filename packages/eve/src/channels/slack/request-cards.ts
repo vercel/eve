@@ -7,7 +7,11 @@ import {
 } from "#channel/interaction-prompts.js";
 import { responderOf } from "#protocol/session-projection/ui-selectors.js";
 import { createLogger, logError } from "#context/logging.js";
-import { slackSessionTargetOf, slackSessionToken } from "#channels/slack/api.js";
+import {
+  isSlackThreadlessPlaceholderToken,
+  slackSessionTargetOf,
+  slackSessionToken,
+} from "#channels/slack/api.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
@@ -106,7 +110,7 @@ function routeForChannel(channel: RequestCardContext["channel"], forceRoute: boo
     base.codeChannel !== true &&
     base.threadTs === "" &&
     activeToken !== undefined &&
-    activeToken.startsWith(`${base.channelId}:`);
+    isSlackThreadlessPlaceholderToken(activeToken, base.channelId);
   if (
     activeToken !== undefined &&
     activeToken !== slackSessionToken(base) &&
