@@ -57,7 +57,13 @@ async function serveCalls(
   // SAFETY: The worker returns untyped JSON that run_browser parses itself, so
   // the mock's unparameterized output stands in for every requested TOutput.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- AgentSession.send is generic over the caller's output type.
-  const session = { send } as AgentSession;
+  const session = {
+    cancel: vi.fn(),
+    ended: new Promise<void>(() => {}),
+    send,
+    sessionId: undefined,
+    status: vi.fn().mockResolvedValue({ status: "idle" }),
+  } as AgentSession;
   const agent = vi.fn<WorkflowServeContext["agent"]>(() => session);
   const reply = vi.fn<WorkflowServeContext["reply"]>();
   const {

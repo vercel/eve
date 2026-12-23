@@ -129,10 +129,6 @@ export async function notifySessionExpiredCallerStep(input: {
     });
     if (response.ok) return;
     if (response.status === 400 || (await isCallbackNotPending(response))) {
-      log.warn("turn caller no longer waits for session expiry", {
-        callId: input.caller.callId,
-        status: response.status,
-      });
       return;
     }
     throw new Error(`Session expiry callback failed with HTTP ${response.status}.`);
@@ -150,7 +146,7 @@ export async function notifySessionExpiredCallerStep(input: {
     replyId: SESSION_EXPIRED_REPLY_ID,
     subagentName: input.caller.subagentName,
   };
-  await resumeSettledTurnHook(input.caller.replyTo.token, result);
+  await resumeSettledTurnHook(input.caller.replyTo.token, result, { silentNotFound: true });
 }
 
 function createSettledTurnResult(input: {
@@ -343,6 +339,7 @@ async function isCallbackNotPending(response: Response): Promise<boolean> {
 async function resumeSettledTurnHook(
   token: string,
   result: RuntimeSubagentChildResult,
+  options?: { readonly silentNotFound?: boolean },
 ): Promise<void> {
   try {
     await resumeRoutedHook(token, {
@@ -353,6 +350,7 @@ async function resumeSettledTurnHook(
     if (!isHookNotFound(error)) {
       throw error;
     }
+    if (options?.silentNotFound === true) return;
 
     log.warn("turn caller hook no longer exists", {
       callId: result.callId,
