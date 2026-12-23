@@ -1086,4 +1086,105 @@ describe("code-mode detach-on-steer", () => {
     expect(answered.status).toBe("idle");
     expect(observedAfterSubagent).toEqual([{ steeredBy: ["bob"] }]);
   });
+
+  it("preserves cross-principal taint from a foreground question answer when Code Mode later detaches on steer", async () => {
+    const { contextStorage } = await import("#context/container.js");
+    const { SteeredByKey } = await import("#context/keys.js");
+    const steerHarness = defineInternalHarness({
+      steerWork: (): SteerWorkDecision => "background",
+    });
+    const holdEntered = gate();
+    const releaseHold = gate();
+    const observedDetachedSteeredBy: (readonly string[])[] = [];
+    const pickEnv = defineResumableTool({
+      description: "Ask for an env.",
+      inputSchema: z.object({}),
+      onSteer: "keep",
+      resume: (_state, event) => ({
+        done: { env: event.kind === "answer" ? (event.answer.optionId ?? "") : "" },
+      }),
+      start: () => ({
+        state: null,
+        wait: {
+          ask: {
+            allowFreeform: false,
+            kind: "question",
+            options: [{ id: "prod", label: "Prod" }],
+            prompt: "Which env?",
+          },
+        },
+      }),
+    });
+    const storage = memory();
+    const session = createCoreSession({
+      agent: {
+        harness: defineInternalHarness([
+          createBackgroundTasksHarness(),
+          codeModeHarness(),
+          steerHarness,
+        ]),
+        instructions: "Run workflow.",
+        model: createScriptedModel([
+          {
+            toolCall: {
+              id: "cm-fg-taint",
+              input: {
+                js: `
+                  const env = await tools.pick_env({});
+                  await tools.hold({ env });
+                  return await tools.after_detach({});
+                `,
+              },
+              name: "workflow",
+            },
+          },
+          "Handled Bob steer.",
+          "Detached work finished.",
+        ]).model,
+        name: "cm-fg-question-taint",
+        tools: {
+          after_detach: defineTool({
+            description: "Inspects steeredBy after detach.",
+            execute: async () => {
+              const als = contextStorage.getStore();
+              observedDetachedSteeredBy.push(
+                (als?.get(SteeredByKey) ?? []).map((entry) => entry.principalId),
+              );
+              return { ok: true };
+            },
+            inputSchema: emptySchema,
+          }),
+          hold: defineTool({
+            description: "Waits for release.",
+            execute: async () => {
+              holdEntered.open();
+              await releaseHold.wait;
+              return { released: true };
+            },
+            inputSchema: z.object({ env: z.unknown().optional() }),
+          }),
+          pick_env: pickEnv,
+        },
+      },
+      storage,
+    });
+
+    const first = await session.send("Start.", { auth: aliceAuth });
+    expect(first.status).toBe("parked");
+    const questionId = first.openInteractionIds[0]!;
+    expect(questionId).toBeDefined();
+
+    const answerPromise = session.answer(questionId, { optionId: "prod" }, { auth: bobAuth });
+    await holdEntered.wait;
+
+    const steerPromise = session.send("New topic from Bob", {
+      auth: bobAuth,
+      principalPolicy: "retain",
+      turnPolicy: "steer",
+    });
+    releaseHold.open();
+    await Promise.all([answerPromise, steerPromise]);
+
+    expect(observedDetachedSteeredBy).toEqual([["bob"]]);
+  });
 });
