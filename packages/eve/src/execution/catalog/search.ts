@@ -63,7 +63,7 @@ export function searchDescription({
     subscriptions
       ? `A result with \`event\` is an event you can subscribe to: it has the \`source\`, the exact event name, and the signature of the ${SUBSCRIBE_TOOL} call. Find them with the prefix "subscriptions__<source>__" or with words such as "github check suite".`
       : undefined,
-    "`searched` counts the entries the query covered, and `remaining` counts the matches past `limit`: when `remaining` is 0, nothing else the query covered matched. Connections under `unavailable` weren't searched.",
+    "`searched` counts the entries the query covered, and `remaining` counts the matches past `limit`: when `remaining` is 0, nothing else the query covered matched. `unavailable` reports partial or failed searches.",
     'When you already know a name or connection, from the catalog listing, an earlier result, or an error, search it directly: the exact name, or "<connection>__", which is faster and searches only that connection.',
     connections
       ? `A connection that needs sign-in appears as a tool named after the connection: calling it with ${callToolName}({ name, input: {} }) asks the user to sign in. \`searched\` counts its tools only after sign-in.`
