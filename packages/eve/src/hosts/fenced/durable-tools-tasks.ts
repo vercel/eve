@@ -39,7 +39,7 @@ import {
   type DetachedTaskWaitingOn,
   type ToolContinuation,
 } from "#kernel/continuation.js";
-import { earliestInteractionDeadline } from "#kernel/wait.js";
+import { parseInteractionExpiresAt } from "#kernel/wait.js";
 import type { InteractionOpenedData } from "#protocol/session-events/families/interaction.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { InteractionRow, ResponseRow } from "#protocol/session-projection/tables.js";
@@ -91,7 +91,13 @@ export function inspectHooked(store: SessionStore, kind: string): ContinuationSu
       return runnable;
     }
     if (askIds.length === 0) return summary;
-    const deadline = earliestInteractionDeadline(tables, new Set(askIds));
+    let deadline: number | undefined;
+    for (const id of askIds) {
+      const row = tables.interactions[id];
+      if (row?.status !== "open") continue;
+      const ms = parseInteractionExpiresAt(row.request.expiresAt);
+      if (ms !== undefined && (deadline === undefined || ms < deadline)) deadline = ms;
+    }
     if (deadline === undefined) return summary;
     const currentWake = summary.waiting?.wakeAt;
     const wakeAt = currentWake === undefined ? deadline : Math.min(currentWake, deadline);
