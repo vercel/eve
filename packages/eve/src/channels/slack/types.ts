@@ -188,8 +188,6 @@ export interface SlackChannelState extends UndeliveredReplyState {
   pendingReplyThreadTs?: string | null;
   /** Slack team id, when the inbound event carried one. */
   teamId: string | null;
-  /** Receiving Slack app id (`api_app_id`), when known. */
-  appId?: string | null;
   /** Slack message ts that triggered the active turn. */
   triggeringMessageTs?: string | null;
   /** Slack workspace whose app installation supplies this session's credentials. */
@@ -348,8 +346,6 @@ export interface SlackReceiveTarget {
    * webhook or schedule that classified the Slack destination before handoff.
    */
   readonly audience?: ChannelAudience;
-  /** Receiving Slack app id (`api_app_id`) that supplies credentials for this send. Required when `multiApp: true`. */
-  readonly appId?: string;
   /** Slack workspace whose app installation supplies credentials for this send. */
   readonly installationTeamId?: string;
   /**
@@ -456,8 +452,6 @@ export type SlackMessageKind = "app_mention" | "channel_message" | "direct_messa
 
 /** Context handed to {@link SlackSessionKeyResolver}. */
 export interface SlackSessionKeyContext {
-  /** Receiving Slack app id (`api_app_id`), when present. */
-  readonly appId: string | undefined;
   /** Slack channel id of the inbound message. */
   readonly channelId: string;
   /** Whether the message arrived in a Slack code channel. */
@@ -922,14 +916,6 @@ export interface SlackChannelConfig {
    */
   readonly approvalChannel?: SlackApprovalChannelResolver;
 
-  /**
-   * Enable multi-app routing on a single Slack channel definition. When `true`,
-   * continuation tokens and event deduplication are scoped by `(appId,
-   * installationTeamId)`, and inbound events, interactions, and proactive
-   * `receive()` calls fail closed when receiving-app or installation identity
-   * is missing. Defaults to `false`.
-   */
-  readonly multiApp?: boolean;
   /** Override the default webhook route path (`/eve/v1/slack`). */
   readonly route?: string;
   /**
