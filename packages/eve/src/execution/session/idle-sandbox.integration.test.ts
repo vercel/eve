@@ -1,3 +1,4 @@
+// @linux-only: idle sandbox lifecycle on local Workflow World
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -11,6 +12,7 @@ import { resumeRoutedHook } from "#execution/hosts.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { applyValueDelta } from "#execution/session/value-delta.js";
 import type { HarnessSession } from "#harness/types.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
@@ -18,7 +20,12 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
-import { startInProcessEntry, type StepFaults } from "#testing/session-host/in-process-host.js";
+import {
+  installWorkflowStepFaults,
+  type WorkflowStepFaultPlan,
+} from "#testing/session-host/workflow-faults.js";
+import { startSessionOwner } from "#testing/workflow-test-helpers.js";
+import { currentTestWorld } from "#testing/workflow-test-world.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -98,7 +105,7 @@ async function withSession(
     readonly hooks?: TestAppDescriptor["hooks"];
     readonly tools?: TestAppDescriptor["tools"];
     readonly sandboxIdle: TestAppDescriptor["sandboxIdle"];
-    readonly stepFaults?: StepFaults;
+    readonly stepFaults?: WorkflowStepFaultPlan;
   },
   body: (session: {
     readonly id: string;
@@ -118,7 +125,11 @@ async function withSession(
     sandboxIdle: options.sandboxIdle,
   });
   await runtime.run(async () => {
-    const run = await startInProcessEntry(
+    const faults =
+      options.stepFaults === undefined
+        ? undefined
+        : installWorkflowStepFaults(currentTestWorld(), options.stepFaults);
+    const run = await startSessionOwner(workflowEntry, [
       {
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
@@ -129,8 +140,7 @@ async function withSession(
           "eve.capabilities": { requestInput: true },
         },
       },
-      options.stepFaults === undefined ? {} : { stepFaults: options.stepFaults },
-    );
+    ]);
     const inbox = sessionInboxHookToken(sessionCommandHookToken(run.runId));
     const stream = captureTurnEvents(run);
     const id = run.runId;
@@ -163,6 +173,7 @@ async function withSession(
         },
       });
     } finally {
+      faults?.restore();
       stream.dispose();
       await run.cancel().catch(() => undefined);
     }

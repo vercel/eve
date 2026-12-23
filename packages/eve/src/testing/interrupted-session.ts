@@ -7,16 +7,15 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
-import {
-  startInProcessEntry,
-  type StepAttempt,
-  type StepFaults,
-} from "#testing/session-host/in-process-host.js";
-import { deployServiceBody, deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
+import { installWorkflowStepFaults } from "#testing/session-host/workflow-faults.js";
+import { startSessionOwner } from "#testing/workflow-test-helpers.js";
+import { currentTestWorld } from "#testing/workflow-test-world.js";
+import { deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
@@ -94,7 +93,6 @@ export async function withInterruptedSession(
   let armed = false;
   let interrupted = 0;
   let turnSteps = 0;
-  const failed = { writes: 0 };
   const loses = (): boolean => {
     const lost = options.loseTurnStep?.(++turnSteps) === true || armed;
     if (lost) {
@@ -149,7 +147,26 @@ export async function withInterruptedSession(
   const continuationToken = `http:${name}`;
   const events: SessionStreamEvent[] = [];
   await runtime.run(async () => {
-    const run = await startInProcessEntry(
+    const holdRetry =
+      options.holdRetryUntilStopped === true ? Promise.withResolvers<void>() : undefined;
+    let failWriteOf = options.failWriteOf;
+    const faults = installWorkflowStepFaults(currentTestWorld(), {
+      ...(options.failTurnStepWrites !== undefined && {
+        failFirstWrites: options.failTurnStepWrites,
+      }),
+      ...(failWriteOf !== undefined && {
+        failWrite: (_step, chunk) => {
+          if (failWriteOf === undefined || !new TextDecoder().decode(chunk).includes(failWriteOf)) {
+            return false;
+          }
+          failWriteOf = undefined;
+          return true;
+        },
+      }),
+      ...(holdRetry !== undefined && { holdRetry: { wait: holdRetry.promise } }),
+      loseCompletion: (step) => step.name === "turnStep" && loses(),
+    });
+    const run = await startSessionOwner(workflowEntry, [
       {
         input: { message: "Help Alice with her account." },
         kind: "initial",
@@ -163,8 +180,7 @@ export async function withInterruptedSession(
           "eve.capabilities": { requestInput: true },
         },
       },
-      { stepFaults: inProcessFaults(options, loses, failed), workflows: [deployServiceBody()] },
-    );
+    ]);
     const commandInbox = sessionInboxHookToken(sessionCommandHookToken(run.runId));
     const stream = captureTurnEvents(run);
     try {
@@ -197,6 +213,7 @@ export async function withInterruptedSession(
           });
         },
         async cancel() {
+          holdRetry?.resolve();
           await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
             auth: ALICE,
             deliveryId: "alice-stop",
@@ -204,7 +221,7 @@ export async function withInterruptedSession(
           });
         },
         events: () => events,
-        failedWrites: () => failed.writes,
+        failedWrites: () => faults.failedWrites(),
         interrupted: () => interrupted,
         next: (label) => read(label, stream.nextTurn()),
         until: (label, matches) => read(label, stream.nextUntil(matches)),
@@ -222,6 +239,8 @@ export async function withInterruptedSession(
         },
       });
     } finally {
+      holdRetry?.resolve();
+      faults.restore();
       stream.dispose();
       await run.cancel().catch(() => {});
     }
@@ -241,33 +260,4 @@ export async function withInterruptedSession(
     expect(new Set(written).size, type).toBe(written.length);
   }
   return { prompts, ran, observed: seen };
-}
-
-function inProcessFaults(
-  options: InterruptedSessionOptions,
-  loses: () => boolean,
-  failed: { writes: number },
-): StepFaults {
-  let failingWrites = options.failTurnStepWrites ?? 0;
-  let failWriteOf = options.failWriteOf;
-  const written = new WeakSet<StepAttempt>();
-  return {
-    loseCompletion: loses,
-    failWrite(step, chunk) {
-      const first = !written.has(step);
-      written.add(step);
-      const fails =
-        (first && failingWrites > 0) ||
-        (failWriteOf !== undefined && new TextDecoder().decode(chunk).includes(failWriteOf));
-      if (!fails) return false;
-      if (first && failingWrites > 0) failingWrites -= 1;
-      else failWriteOf = undefined;
-      failed.writes += 1;
-      return true;
-    },
-    async retrying({ signal }) {
-      if (options.holdRetryUntilStopped !== true || signal === undefined || signal.aborted) return;
-      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
-    },
-  };
 }
