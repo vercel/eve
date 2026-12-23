@@ -11,6 +11,7 @@ import {
   type ChannelFrom,
   type ChannelResolveSession,
 } from "#channel/channel-operations.js";
+import { applyResolvedSessionKey } from "#channel/continuation-token.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import {
   INACTIVE_REQUEST_NOTICE,
@@ -150,13 +151,6 @@ export interface TeamsChannelState {
   tenantId: string | null;
   /** User account that triggered the latest turn/session. */
   triggeringUser: TeamsChannelAccount | null;
-  /**
-   * Whether this session was keyed by a custom `sessionKey` resolver rather
-   * than the default conversation/thread token, so first-post anchoring does
-   * not alias the bare thread address.
-   * @internal
-   */
-  customSessionKey?: boolean;
   /** @internal What the default sign-in flow posted for each open sign-in, by connection name. */
   pendingAuthActivityIds?: Record<string, string>;
   /** @internal Posted question and approval cards, by request id, until eve resolves them. */
@@ -573,7 +567,7 @@ function buildTeamsHandle(input: {
     if (!posted.id || state.replyToActivityId || state.conversationType === "personal") return;
     state.replyToActivityId = posted.id;
     const conversationId = state.conversationId;
-    if (conversationId && state.customSessionKey !== true) {
+    if (conversationId && input.config.sessionKey === undefined) {
       input.session?.continuation?.alias(
         teamsContinuationToken({
           conversationId,
@@ -692,17 +686,16 @@ async function dispatchMessage(input: {
   const state = stateFromActivity(input.activity);
   const binding = buildTeamsBinding({ config: input.config, state });
   const defaultKey = stateToken(state);
-  const customKey =
+  const continuationToken = applyResolvedSessionKey(
     input.config.sessionKey === undefined
       ? undefined
       : await input.config.sessionKey({
           activity: input.activity,
           defaultKey,
           scope: input.activity.scope,
-        });
-  const trimmedCustomKey = typeof customKey === "string" ? customKey.trim() : "";
-  const continuationToken = trimmedCustomKey.length > 0 ? trimmedCustomKey : defaultKey;
-  if (continuationToken !== defaultKey) state.customSessionKey = true;
+        }),
+    defaultKey,
+  );
   const sessionOperations = bindChannelSessionOperations({
     address: continuationToken,
     defaultAuth: defaultTeamsAuth(input.activity),

@@ -72,6 +72,7 @@ import {
   telegramPostedMessageToken,
   telegramUserName,
 } from "#channels/telegram/state.js";
+import { applyResolvedSessionKey } from "#channel/continuation-token.js";
 import { verifyTelegramRequest } from "#channels/telegram/verify.js";
 import { defineChannel, POST, type Channel } from "#definitions/authoring/channel.js";
 import { telegramInstrumentation } from "#channels/telegram/audience.js";
@@ -571,12 +572,12 @@ async function dispatchMessage(input: {
       state.replyToBotMessageId,
       input.resolveSession,
     );
-    const customKey =
+    const token = applyResolvedSessionKey(
       input.config.sessionKey === undefined
         ? undefined
-        : await input.config.sessionKey(input.message, defaultKey);
-    const token =
-      typeof customKey === "string" && customKey.trim().length > 0 ? customKey.trim() : defaultKey;
+        : await input.config.sessionKey(input.message, defaultKey),
+      defaultKey,
+    );
     await input.from(token).send(turnMessage, {
       auth: result.auth,
       context: [contextBlock, ...channelContext],

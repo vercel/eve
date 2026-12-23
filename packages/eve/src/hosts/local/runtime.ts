@@ -58,8 +58,8 @@ import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
 import type { WorkflowToolRunMessageBatch } from "#execution/tools/workflow/messages.js";
 import {
   SESSION_AGENT_ATTRIBUTE,
-  resolveContinuationScope,
   scopeContinuationToken,
+  scopeRuntimeContinuations,
   unscopeContinuationToken,
 } from "#execution/request-agent.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
@@ -363,31 +363,19 @@ export function createLocalRuntime(
 
   const buildRuntime = (cfg: SessionRuntimeConfig): LocalRuntime => {
     if (cfg.agent?.reference.kind === "runtime") actor.onDispose(holdSessionAgent(cfg.agent));
-    const continuationScope = resolveContinuationScope(cfg.compiledArtifactsSource);
-    const scopeToken = (token: string) =>
-      continuationScope === undefined ? token : scopeContinuationToken(token, continuationScope);
-    return {
+    const agentId = cfg.compiledArtifactsSource?.agentId;
+    const baseRuntime: LocalRuntime = {
       async createSession(input: RunInput): Promise<RunHandle> {
-        const scopedToken =
-          input.continuationToken === undefined || input.continuationToken === ""
-            ? input.continuationToken
-            : scopeToken(input.continuationToken);
-        const scopedInput =
-          scopedToken === input.continuationToken
-            ? input
-            : { ...input, continuationToken: scopedToken };
-        const prepared = await prepareInitialEntry(cfg, scopedInput);
+        const prepared = await prepareInitialEntry(cfg, input);
         const rawAddress =
-          continuationScope === undefined || scopedToken === undefined
-            ? scopedToken
-            : unscopeContinuationToken(scopedToken, continuationScope);
-        const started = await bootEntry(prepared.entry, scopedToken, {
-          [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(scopedInput),
-          ...(scopedInput.parent === undefined ? sessionAddressAttributes(rawAddress) : {}),
-          ...(continuationScope !== undefined && { [SESSION_AGENT_ATTRIBUTE]: continuationScope }),
-          ...(scopedInput.externalInvocation
-            ? buildInvocationAttributes(scopedInput.externalInvocation)
-            : {}),
+          agentId === undefined || input.continuationToken === undefined
+            ? input.continuationToken
+            : unscopeContinuationToken(input.continuationToken, agentId);
+        const started = await bootEntry(prepared.entry, input.continuationToken, {
+          [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
+          ...(input.parent === undefined ? sessionAddressAttributes(rawAddress) : {}),
+          ...(agentId !== undefined && { [SESSION_AGENT_ATTRIBUTE]: agentId }),
+          ...(input.externalInvocation ? buildInvocationAttributes(input.externalInvocation) : {}),
         });
         const delivery = prepared.input.delivery;
         let events: ReadableStream | undefined;
@@ -412,14 +400,14 @@ export function createLocalRuntime(
       dispatchContinuation: async ({ command, continuationToken }) =>
         command.kind === "prewarm"
           ? ({ status: "unsupported" } as SessionCommandResult<typeof command>)
-          : await deliverCommand(scopeToken(continuationToken), command),
+          : await deliverCommand(continuationToken, command),
       dispatchSession: async ({ command, sessionId }) =>
         command.kind === "prewarm"
           ? ((await prewarmSession(sessionId)) as SessionCommandResult<typeof command>)
           : await deliverCommand(sessionCommandHookToken(sessionId), command),
       prewarmSession,
       resolveContinuation: async (token) => {
-        const sessionId = mailbox.holder(scopeToken(token));
+        const sessionId = mailbox.holder(token);
         return sessionId === undefined ? undefined : { sessionId };
       },
       getEventStream: async (id, opts) => {
@@ -442,11 +430,17 @@ export function createLocalRuntime(
       getTurnState: async (id) => (await adoptStored(id), await readSessionActiveTurn(id)),
       readChildBinding: readRemoteChildBinding,
       settled: actor.settled,
-      holds: (token) => mailbox.holder(scopeToken(token)) !== undefined,
+      holds: (token) => mailbox.holder(token) !== undefined,
       stepsRunning: actor.stepsRunning,
       idle: actor.idle,
       registerWorkflow: runs.registerWorkflow,
       dispose,
+    };
+    if (agentId === undefined) return baseRuntime;
+    return {
+      ...baseRuntime,
+      ...scopeRuntimeContinuations(baseRuntime, agentId),
+      holds: (token) => mailbox.holder(scopeContinuationToken(token, agentId)) !== undefined,
     };
   };
 
