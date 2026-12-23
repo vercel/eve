@@ -1944,6 +1944,64 @@ describe("compactMessages: oversized previousCheckpoint and unanswered user mess
     ]);
   });
 
+  it("does not replay earlier turns that ended on tool steps during forced compaction", async () => {
+    const messages: ModelMessage[] = [
+      user("Turn 1: delete the staging database."),
+      {
+        content: [
+          { text: "Done, deleting now.", type: "text" },
+          { input: {}, toolCallId: "a", toolName: "bash", type: "tool-call" },
+        ],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            output: { type: "text", value: "ok" },
+            toolCallId: "a",
+            toolName: "bash",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+      user("Turn 2: email the team."),
+      {
+        content: [
+          { text: "Sent.", type: "text" },
+          { input: {}, toolCallId: "b", toolName: "email", type: "tool-call" },
+        ],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            output: { type: "text", value: "ok" },
+            toolCallId: "b",
+            toolName: "email",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+      user("Turn 3: current request."),
+      ...toolExchange({ callId: "c", payloadChars: 200 }),
+    ];
+
+    const result = await compactHistory(
+      messages,
+      { recentWindowSize: 10, target: 1_000, threshold: 2_000 },
+      summarizeWith("Forced checkpoint"),
+      true,
+      true,
+    );
+
+    expect(result).toEqual([
+      ...checkpointHead("Forced checkpoint"),
+      user("Turn 3: current request."),
+    ]);
+  });
+
   it("bounds aggregate summary prompts when many near-2,000-char messages exceed a small summary budget", async () => {
     const posts: ModelMessage[] = Array.from({ length: 50 }, (_, index) =>
       user(`POST_${index}: ${"thread detail ".repeat(135)}`),

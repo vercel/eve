@@ -778,30 +778,44 @@ function splitMessageText(
 const findLastRealUserIndex = (conversation: readonly ModelMessage[]): number =>
   conversation.findLastIndex((m) => m.role === "user" && !isFrameworkMessage(m));
 
-function isAssistantTextReply(message: ModelMessage): boolean {
-  if (message.role !== "assistant") return false;
-  if (typeof message.content === "string") return message.content.trim().length > 0;
-  const hasToolCall = message.content.some((part) => part.type === "tool-call");
-  return !hasToolCall && assistantMessageText(message).length > 0;
-}
-
 function findTrailingUnansweredUserIndices(
   conversation: readonly ModelMessage[],
   sinceAssistantReply: boolean,
 ): number[] {
-  const boundaryIndex = sinceAssistantReply
-    ? conversation.findLastIndex(isAssistantTextReply)
-    : conversation.findLastIndex((m) => m.role !== "user");
+  const lastUser = findLastRealUserIndex(conversation);
+  if (lastUser < 0) return [];
+  if (!sinceAssistantReply) {
+    const boundaryIndex = conversation.findLastIndex((m) => m.role !== "user");
+    const indices: number[] = [];
+    for (let i = boundaryIndex + 1; i < conversation.length; i += 1) {
+      const message = conversation[i];
+      if (message !== undefined && message.role === "user" && !isFrameworkMessage(message)) {
+        indices.push(i);
+      }
+    }
+    return indices.length > 0 ? indices : [lastUser];
+  }
+  const currentTurnId = turnAnchorOf(conversation[lastUser]!);
+  const hasAssistantAfterLastUser = conversation
+    .slice(lastUser + 1)
+    .some((m) => m.role === "assistant");
   const indices: number[] = [];
-  for (let i = boundaryIndex + 1; i < conversation.length; i += 1) {
-    const message = conversation[i];
-    if (message !== undefined && message.role === "user" && !isFrameworkMessage(message)) {
-      indices.push(i);
+  let sawAssistantBeforeUser = false;
+  for (let i = lastUser; i >= 0; i -= 1) {
+    const message = conversation[i]!;
+    if (message.role === "assistant") {
+      if (hasAssistantAfterLastUser || assistantMessageText(message).length > 0) break;
+      if (currentTurnId === undefined && sawAssistantBeforeUser) break;
+      sawAssistantBeforeUser = true;
+      continue;
+    }
+    if (message.role === "user" && !isFrameworkMessage(message)) {
+      const turnId = turnAnchorOf(message);
+      if (currentTurnId !== undefined && turnId !== undefined && turnId !== currentTurnId) break;
+      indices.unshift(i);
     }
   }
-  if (indices.length > 0) return indices;
-  const lastUser = findLastRealUserIndex(conversation);
-  return lastUser >= 0 ? [lastUser] : [];
+  return indices.length > 0 ? indices : [lastUser];
 }
 
 function contiguousTrailingUserStart(length: number, replayIndices: readonly number[]): number {
