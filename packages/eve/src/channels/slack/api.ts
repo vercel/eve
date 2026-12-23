@@ -68,6 +68,16 @@ export function slackCodeChannelContinuationToken(channelId: string): string {
   return `code:${channelId}`;
 }
 
+const SLACK_SPEAKER_SUFFIX_RE = /:speaker:[^:]+$/u;
+
+export function extractSlackSpeakerSuffix(token: string): string | undefined {
+  return SLACK_SPEAKER_SUFFIX_RE.exec(token)?.[0];
+}
+
+export function hasSlackSpeakerSuffix(token: string, userId: string): boolean {
+  return userId.length > 0 && token.endsWith(`:speaker:${encodeURIComponent(userId)}`);
+}
+
 export function deriveSlackContinuationToken(input: {
   readonly channelId: string;
   readonly codeChannel?: boolean;

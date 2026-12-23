@@ -2774,5 +2774,86 @@ describe("slackChannel thread context in the model input", () => {
     }
 
     expect(deliveredTokens).toEqual(["C01:1700.001:speaker:U_ALICE", "C01:1700.001:speaker:U_BOB"]);
+
+    const respondedTokens: string[] = [];
+    const runInteraction = async (payload: Record<string, unknown>) => {
+      const waitUntil = vi.fn();
+      await post.handler(
+        new Request("https://example.com/eve/v1/slack", {
+          body: new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          method: "POST",
+        }),
+        {
+          ...mockAgentRouteArgs(),
+          attachSession: vi.fn() as never,
+          from: ((token: string) => ({
+            respond: async () => {
+              respondedTokens.push(token);
+              return { deliveryId: "r1", sessionId: "s1" };
+            },
+          })) as never,
+          params: {},
+          requestIp: null,
+          resolveSession: async () => undefined,
+          to: vi.fn() as never,
+          waitUntil,
+        },
+      );
+      await Promise.allSettled(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
+    };
+
+    const aliceTok = "C01:1700.001:speaker:U_ALICE";
+    await runInteraction({
+      actions: [
+        {
+          action_id: `eve_input:tok:C01:1700.001:${encodeURIComponent(aliceTok)}:req_1:button:0`,
+          value: "yes",
+        },
+      ],
+      channel: { id: "C01" },
+      message: { thread_ts: "1700.001", ts: "1700.009" },
+      team: { id: "T01" },
+      type: "block_actions",
+      user: { id: "U_BOB" },
+    });
+    await runInteraction({
+      team: { id: "T01" },
+      type: "view_submission",
+      user: { id: "U_BOB" },
+      view: {
+        callback_id: "eve:hitl:freeform:submit",
+        private_metadata: JSON.stringify({
+          channelId: "C01",
+          continuationToken: aliceTok,
+          messageTs: "1700.009",
+          requestId: "req_1",
+          threadTs: "1700.001",
+        }),
+        state: {
+          values: {
+            "eve:hitl:freeform:block": {
+              "eve:hitl:freeform:input": { value: "injected text" },
+            },
+          },
+        },
+      },
+    });
+    expect(respondedTokens).toEqual([]);
+
+    await runInteraction({
+      actions: [
+        {
+          action_id: `eve_input:tok:C01:1700.001:${encodeURIComponent(aliceTok)}:req_1:button:0`,
+          value: "yes",
+        },
+      ],
+      channel: { id: "C01" },
+      message: { thread_ts: "1700.001", ts: "1700.009" },
+      team: { id: "T01" },
+      type: "block_actions",
+      user: { id: "U_ALICE" },
+    });
+    expect(respondedTokens).toEqual([aliceTok]);
   });
 });
