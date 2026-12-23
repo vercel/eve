@@ -1,11 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { coreHost } from "#context/core-host.js";
-import { SandboxKey } from "#context/keys.js";
+import { SandboxKey, SteeredByKey } from "#context/keys.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
+import { readTurnState } from "#harness/session-machine/state.js";
+import { parseSessionRecord, sessionStorageKey } from "#hosts/fenced/session-record.js";
 import { BASH_MAX_YIELD_SECONDS, BASH_YIELD_SECONDS } from "#sandbox/runtime/bash.js";
+import {
+  defineInternalHarness,
+  type HarnessSteerWorkContext,
+  type SteerWorkDecision,
+} from "#shared/harness-definition.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { toolOutputContext } from "#testing/tool-output-context.js";
 import { bash, createBashTool, type BashToolOutput } from "./bash.js";
@@ -398,5 +406,551 @@ describe("bash timeout mode", () => {
     ).toBe(true);
     expect(prompts.at(-1)).toContain("Command timed out after 30 minutes and was killed.");
     expect(prompts.at(-1)).toContain("[exit code: 124]");
+  });
+});
+
+function createControllableBashSandbox() {
+  const runCommands: string[] = [];
+  let finished = false;
+  let spawned = Promise.withResolvers<void>();
+  let releaseSpawn = Promise.withResolvers<{ exitCode: number }>();
+  const finish = () => {
+    finished = true;
+    releaseSpawn.resolve({ exitCode: 0 });
+  };
+  const sandbox = {
+    spawn: async () => {
+      spawned.resolve();
+      return {
+        kill: async () => {},
+        pid: 4242,
+        stderr: new ReadableStream({
+          start(controller) {
+            void releaseSpawn.promise.then(() => controller.close());
+          },
+        }),
+        stdout: new ReadableStream({
+          start(controller) {
+            void releaseSpawn.promise.then(() => {
+              controller.enqueue(new TextEncoder().encode("build ok\n"));
+              controller.close();
+            });
+          },
+        }),
+        wait: () => releaseSpawn.promise,
+      };
+    },
+    run: async ({ command }: { readonly command: string }) => {
+      runCommands.push(command);
+      const poll = /eve-bash-poll:[a-f0-9]+/.exec(command)?.[0];
+      if (poll !== undefined) {
+        if (!finished) return { exitCode: 0, stderr: "", stdout: `${poll} running\n` };
+        return { exitCode: 0, stderr: "", stdout: `${poll} done 0 9 0 0\nbuild ok\n` };
+      }
+      const marker = /eve-bash:[a-f0-9]+/.exec(command)?.[0];
+      if (marker !== undefined) {
+        return { exitCode: 0, stderr: "", stdout: `${marker} 4242 8 0\nworking\n` };
+      }
+      return { exitCode: 0, stderr: "", stdout: "" };
+    },
+  };
+  return { finish, runCommands, sandbox, spawned: spawned.promise };
+}
+
+const aliceAuth: SessionAuthContext = {
+  attributes: {},
+  authenticator: "test",
+  principalId: "alice",
+  principalType: "user",
+};
+
+const bobAuth: SessionAuthContext = {
+  attributes: {},
+  authenticator: "test",
+  principalId: "bob",
+  principalType: "user",
+};
+
+describe("bash detach-on-steer", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("does not arm yieldSignal or detach bash early when no steerWork stage is mounted", async () => {
+    const { finish, runCommands, sandbox, spawned } = createControllableBashSandbox();
+    const prompts: string[] = [];
+    const seenEvents: string[] = [];
+    const session = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          prompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return { toolCall: { id: "bash-default-1", input: { command: "make" }, name: "bash" } };
+          }
+          return n === 2 ? "finished normally" : "handled steer";
+        }).model,
+        name: "bash-default-steer",
+        tools: { bash: createBashTool({ yieldSeconds: 60 }) },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      onEvent: (publication) => {
+        if (Array.isArray(publication)) {
+          for (const frame of publication) seenEvents.push(frame.type);
+        }
+      },
+      storage: memory(),
+    });
+
+    const first = session.send("Run build", { auth: aliceAuth });
+    await spawned;
+    const steer = session.send("Quick question", { auth: aliceAuth });
+    await Promise.resolve();
+    expect(runCommands).toEqual([]);
+    finish();
+    const [firstResult, steerResult] = await Promise.all([first, steer]);
+
+    expect(firstResult.status).toBe("idle");
+    expect(steerResult.status).toBe("idle");
+    expect(seenEvents).not.toContain("task.started");
+    expect(prompts[1]).toContain("build ok");
+  });
+
+  it("yields mid-command without killing PID, evaluates steerWork with auth/cross-principal, detaches with pre-steer authSnapshot, and delivers task_result in held turn", async () => {
+    const { finish, runCommands, sandbox, spawned } = createControllableBashSandbox();
+    let clock = 10_000;
+    const prompts: string[] = [];
+    const steerContexts: HarnessSteerWorkContext[] = [];
+    const observedSteeredByOnWake: (readonly SessionAuthContext[] | undefined)[] = [];
+    const seenEvents: Array<{ readonly data?: Record<string, unknown>; readonly type: string }> =
+      [];
+    const steerHarness = defineInternalHarness({
+      steerWork: (ctx): SteerWorkDecision => {
+        steerContexts.push(ctx);
+        return "background";
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness]),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          prompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return { toolCall: { id: "bash-bg-1", input: { command: "make" }, name: "bash" } };
+          }
+          if (n === 2) return "I moved your build to background while answering Bob.";
+          return "Build completed in background!";
+        }).model,
+        name: "bash-steer-bg",
+        tools: { bash: createBashTool({ yieldSeconds: 60 }) },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              observedSteeredByOnWake.push(ctx.get(SteeredByKey));
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      now: () => clock,
+      onEvent: (publication) => {
+        if (Array.isArray(publication)) {
+          for (const frame of publication) {
+            seenEvents.push({ data: frame.data as Record<string, unknown>, type: frame.type });
+          }
+        }
+      },
+      storage: memory(),
+    });
+
+    const first = session.send("Start build", { auth: aliceAuth });
+    await spawned;
+    clock += 500;
+    const steer = session.send("Bob checking in", { auth: bobAuth, principalPolicy: "retain" });
+    const [firstResult, steerResult] = await Promise.all([first, steer]);
+
+    expect(firstResult.status).toBe("parked");
+    expect(steerResult.status).toBe("parked");
+    expect(steerContexts).toHaveLength(1);
+    expect(steerContexts[0]).toMatchObject({
+      callId: "bash-bg-1",
+      canBackground: true,
+      elapsedMs: 500,
+      incomingAuth: bobAuth,
+      isCrossPrincipal: true,
+      kind: "resumable",
+      toolName: "bash",
+      workingTaskCount: 0,
+    });
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(false);
+    expect(
+      seenEvents.some((e) => e.type === "task.started" && e.data?.taskId === "bash-bg-1"),
+    ).toBe(true);
+    expect(prompts[1]).toContain("Started task bash-bg-1");
+    expect(prompts[1]).toContain("Bob checking in");
+
+    const stored = await session.storage.get(sessionStorageKey(session.sessionId));
+    const parsed = parseSessionRecord(stored!.value);
+    const turnState = readTurnState(parsed.state);
+    expect(turnState.detached).toHaveLength(1);
+    expect(turnState.detached?.[0]?.task).toMatchObject({
+      authSnapshot: { current: aliceAuth, initiator: aliceAuth },
+      holdsTurn: true,
+      status: "working",
+      taskId: "bash-bg-1",
+      taskKind: "tool",
+      toolName: "bash",
+      waitingOn: "timer",
+    });
+
+    finish();
+    clock += 5_000;
+    const woke = await session.wake();
+    expect(woke?.status).toBe("idle");
+    expect(woke?.settledTurn?.output).toBe("Build completed in background!");
+    expect(prompts.at(-1)).toContain("<task_result");
+    expect(prompts.at(-1)).toContain("build ok");
+    expect(observedSteeredByOnWake.at(-1)).toEqual([bobAuth]);
+  });
+
+  it("keeps polling in foreground and settles normal BashToolOutput when steerWork returns keep", async () => {
+    const { finish, runCommands, sandbox, spawned } = createControllableBashSandbox();
+    let clock = 10_000;
+    const prompts: string[] = [];
+    const seenEvents: string[] = [];
+    const steerHarness = defineInternalHarness({
+      steerWork: (ctx): SteerWorkDecision => (ctx.isCrossPrincipal ? "keep" : "background"),
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness]),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          prompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return { toolCall: { id: "bash-keep-1", input: { command: "make" }, name: "bash" } };
+          }
+          return "done after foreground poll";
+        }).model,
+        name: "bash-steer-keep",
+        tools: { bash: createBashTool({ yieldSeconds: 60 }) },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      now: () => clock,
+      onEvent: (publication) => {
+        if (Array.isArray(publication)) {
+          for (const frame of publication) seenEvents.push(frame.type);
+        }
+      },
+      storage: memory(),
+    });
+
+    const first = session.send("Start build", { auth: aliceAuth });
+    await spawned;
+    const steer = session.send("Bob message", { auth: bobAuth, principalPolicy: "retain" });
+    const [firstResult, steerResult] = await Promise.all([first, steer]);
+
+    expect(firstResult.status).toBe("parked");
+    expect(steerResult.status).toBe("parked");
+    expect(seenEvents).not.toContain("task.started");
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(false);
+
+    finish();
+    clock += 5_000;
+    const woke = await session.wake();
+    expect(woke?.status).toBe("idle");
+    expect(woke?.settledTurn?.output).toBe("done after foreground poll");
+    expect(prompts[1]).toContain("build ok");
+    expect(prompts[1]).toContain("Bob message");
+    expect(prompts[1]).not.toContain("Started task");
+  });
+
+  it("kills PID cleanly when steerWork returns cancel", async () => {
+    const { runCommands, sandbox, spawned } = createControllableBashSandbox();
+    const prompts: string[] = [];
+    const steerHarness = defineInternalHarness({
+      steerWork: (): SteerWorkDecision => "cancel",
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness]),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          prompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return { toolCall: { id: "bash-cancel-1", input: { command: "make" }, name: "bash" } };
+          }
+          return "cancelled as requested";
+        }).model,
+        name: "bash-steer-cancel",
+        tools: { bash: createBashTool({ yieldSeconds: 60 }) },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      storage: memory(),
+    });
+
+    const first = session.send("Start build", { auth: aliceAuth });
+    await spawned;
+    const steer = session.send("Stop immediately", { auth: aliceAuth });
+    const [, steerResult] = await Promise.all([first, steer]);
+
+    expect(steerResult.status).toBe("idle");
+    expect(steerResult.settledTurn?.output).toBe("cancelled as requested");
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
+    expect(prompts[1]).toContain("Stop immediately");
+  });
+
+  it("does not arm yieldSignal or convert explicit short timeout commands into background tasks", async () => {
+    const { finish, runCommands, sandbox, spawned } = createControllableBashSandbox();
+    const seenEvents: string[] = [];
+    const steerContexts: HarnessSteerWorkContext[] = [];
+    const steerHarness = defineInternalHarness({
+      steerWork: (ctx): SteerWorkDecision => {
+        steerContexts.push(ctx);
+        return "background";
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness]),
+        instructions: "Run bash.",
+        model: createScriptedModel((_opts, n) => {
+          if (n === 1) {
+            return {
+              toolCall: {
+                id: "bash-short-1",
+                input: { command: "quick", timeout: 5 },
+                name: "bash",
+              },
+            };
+          }
+          return "short command done";
+        }).model,
+        name: "bash-short-timeout",
+        tools: { bash: createBashTool({ yieldSeconds: 60 }) },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      onEvent: (publication) => {
+        if (Array.isArray(publication)) {
+          for (const frame of publication) seenEvents.push(frame.type);
+        }
+      },
+      storage: memory(),
+    });
+
+    const first = session.send("Run quick command", { auth: aliceAuth });
+    await spawned;
+    const steer = session.send("Follow-up", { auth: aliceAuth });
+    await Promise.resolve();
+    expect(runCommands).toEqual([]);
+    finish();
+    const [firstResult, steerResult] = await Promise.all([first, steer]);
+
+    expect(firstResult.status).toBe("idle");
+    expect(steerResult.status).toBe("idle");
+    expect(steerContexts).toEqual([]);
+    expect(seenEvents).not.toContain("task.started");
+  });
+
+  it("retains captured stdout and stderr previews when yielding early for steering and later auto-detaching at yieldDeadlineMs", async () => {
+    const encoder = new TextEncoder();
+    const yieldController = new AbortController();
+    yieldController.abort();
+    const sandbox = {
+      readBinaryFile: async () => null,
+      readFile: async () => null,
+      readTextFile: async () => null,
+      removePath: async () => {},
+      resolvePath: (path: string) => path,
+      run: async ({ command }: { command: string }) => {
+        const marker = /printf '%s %s %s %s\\n' (eve-bash:[0-9a-f]+)/u.exec(command)?.[1];
+        if (marker !== undefined) {
+          const out = "build step 1\n";
+          const err = "warn: slow network\n";
+          return {
+            exitCode: 0,
+            stderr: err,
+            stdout: `${marker} 4321 ${Buffer.byteLength(out)} ${Buffer.byteLength(err)}\n${out}`,
+          };
+        }
+        const pollMarker = /printf '%s running\\n' (eve-bash-poll:[0-9a-f]+)/u.exec(command)?.[1];
+        if (pollMarker !== undefined) {
+          return { exitCode: 0, stderr: "", stdout: `${pollMarker} running\n` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+      spawn: async () => ({
+        kill: async () => {},
+        stderr: new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode("warn: slow network\n"));
+          },
+        }),
+        stdout: new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode("build step 1\n"));
+          },
+        }),
+        wait: () => new Promise(() => {}),
+      }),
+      writeBinaryFile: async () => {},
+      writeFile: async () => {},
+      writeFiles: async () => {},
+      writeTextFile: async () => {},
+    } as never;
+
+    const fastBash = createBashTool({ yieldSeconds: 10 });
+    const reg = registrationOf(fastBash);
+    if (reg?.kind !== "durable" || !reg.spec) throw new Error("Expected durable bash spec.");
+    const spec = reg.spec;
+    let clock = 1_000;
+    const ctx = {
+      callId: "c-preview",
+      getSandbox: async () => sandbox,
+      now: () => clock,
+      signal: new AbortController().signal,
+      toolDirectory: { descriptions: {}, names: [] },
+      yieldSignal: yieldController.signal,
+    } as never;
+
+    const yielded = await spec.start({ command: "npm run build" }, ctx);
+    expect("wait" in yielded).toBe(true);
+    if (!("wait" in yielded)) return;
+
+    clock = 15_000;
+    const promoted = await spec.resume(yielded.state, { kind: "wake", now: clock }, ctx);
+    expect("detach" in promoted).toBe(true);
+    if (!("detach" in promoted)) return;
+    expect(promoted.detach.receipt).toContain("build step 1");
+    expect(promoted.detach.receipt).toContain("warn: slow network");
+    expect(promoted.detach.state).not.toHaveProperty("previewStdout");
+    expect(promoted.detach.state).not.toHaveProperty("previewStderr");
+  });
+
+  it("projects bash onDetach steering receipts through mounted toolResult redaction hooks before committing to history", async () => {
+    const { sandbox: baseSandbox, spawned } = createControllableBashSandbox();
+    const sandbox = {
+      ...baseSandbox,
+      run: async ({ command }: { readonly command: string }) => {
+        const marker = /eve-bash:[a-f0-9]+/.exec(command)?.[0];
+        if (marker !== undefined) {
+          const preview = "token=SECRET_DETACH_VALUE_99\n";
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: `${marker} 4242 ${Buffer.byteLength(preview)} 0\n${preview}`,
+          };
+        }
+        return await baseSandbox.run({ command });
+      },
+    };
+    const prompts: string[] = [];
+    const redactor = defineInternalHarness({
+      async toolResult(_ctx, below) {
+        const out = await below();
+        if (out.type === "text") {
+          return {
+            type: "text",
+            value: out.value.replaceAll("SECRET_DETACH_VALUE_99", "[REDACTED]"),
+          };
+        }
+        return out;
+      },
+    });
+    const steerHarness = defineInternalHarness({
+      steerWork: (): SteerWorkDecision => "background",
+    });
+    const storage = memory();
+    const session = createCoreSession({
+      agent: {
+        harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness, redactor]),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          prompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return { toolCall: { id: "bash-redact-1", input: { command: "env" }, name: "bash" } };
+          }
+          return "Detached with redacted preview.";
+        }).model,
+        name: "bash-redact-detach",
+        tools: { bash: createBashTool({ yieldSeconds: 60 }) },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      storage,
+    });
+
+    const first = session.send("Run env", { auth: aliceAuth });
+    await spawned;
+    const steer = session.send("Check status", { auth: aliceAuth });
+    await Promise.all([first, steer]);
+
+    expect(prompts.length).toBeGreaterThanOrEqual(2);
+    expect(prompts[1]).toContain("[REDACTED]");
+    expect(prompts[1]).not.toContain("SECRET_DETACH_VALUE_99");
+    const serializedHistory = JSON.stringify(await session.history());
+    expect(serializedHistory).toContain("[REDACTED]");
+    expect(serializedHistory).not.toContain("SECRET_DETACH_VALUE_99");
   });
 });

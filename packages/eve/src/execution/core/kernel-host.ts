@@ -1,6 +1,8 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { AlsContext } from "#context/container.js";
+import { AuthKey, SteeredByKey } from "#context/keys.js";
 import { runOutsideWorkflowStep } from "#context/workflow-step.js";
+import { evaluateSteerWork, hasSteerWorkStage } from "#definitions/harness/stack.js";
 import { ContinuationWakesKey, inspectContinuations } from "#execution/core/continuation-driver.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { withCoreHost, type HostPorts } from "#context/core-host.js";
@@ -69,12 +71,15 @@ import {
 import {
   earliestWakeAt,
   isRunnableContinuation,
+  type ContinuationSteerPolicy,
   type ToolContinuation,
 } from "#kernel/continuation.js";
+import { principalOf } from "#kernel/principal.js";
 import { dueContinuations } from "#kernel/wait.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 
 const EMPTY_HOST_PORTS: HostPorts = {};
+const MAX_WORKING_TASKS = 32;
 
 class MissingContinuationDriverError extends Error {
   constructor(kind: string, callId: string) {
@@ -205,14 +210,133 @@ async function driveKernel(
   if (isReplyInput(store, input)) return await replyDirectly(runtime, store, input!);
 
   const ending = endingStepKeys(store.view());
-  const snapshot = (hasQueued = false): KernelSnapshot => {
+  let resolvedSteerDecisions:
+    | Record<
+        string,
+        { readonly action: ContinuationSteerPolicy; readonly fallback: "keep" | "cancel" }
+      >
+    | undefined;
+  const resolveSteerActions = async (
+    steered: boolean,
+    incoming?: HarnessStepInput,
+  ): Promise<Record<string, ContinuationSteerPolicy> | undefined> => {
+    if (!steered) return undefined;
+    const view = store.view();
+    const activeTurnId = activeTurnIdOf(view.projection);
+    const nowMs = runtime.config.now?.() ?? Date.now();
+    const continuations = dueContinuations(
+      inspectContinuations(runtime, store, activeTurnId),
+      nowMs,
+    );
+    const foreground = continuations.filter((c) => c.detached !== true);
+    if (foreground.length === 0) return undefined;
+    const hasHook = hasSteerWorkStage(runtime.config.harness);
+    if (!hasHook && !foreground.some((c) => c.onSteer === "background")) return undefined;
+    const cached = resolvedSteerDecisions ?? {};
+    const actions: Record<string, ContinuationSteerPolicy> = {};
+    const turnCallerAuth = runtime.ctx.get(AuthKey) ?? null;
+    const incomingHasTurn = hasWakingTurnInput(incoming);
+    const queuedHasTurn = hasWakingTurnInput(view.turn.queued);
+    const explicitAuth =
+      incomingHasTurn && incoming?.auth !== undefined
+        ? incoming.auth
+        : queuedHasTurn && view.turn.queued?.auth !== undefined
+          ? view.turn.queued.auth
+          : incoming?.auth !== undefined
+            ? incoming.auth
+            : input?.auth;
+    const candidateSteeredBy = [
+      ...(incoming?.steeredBy ?? []),
+      ...(view.turn.queued?.steeredBy ?? []),
+      ...(runtime.ctx.get(SteeredByKey) ?? []),
+    ];
+    const crossPrincipalSteerer = candidateSteeredBy.find(
+      (entry) => principalOf(entry) !== principalOf(turnCallerAuth),
+    );
+    const incomingAuth =
+      explicitAuth !== undefined && principalOf(explicitAuth) !== principalOf(turnCallerAuth)
+        ? explicitAuth
+        : crossPrincipalSteerer !== undefined
+          ? crossPrincipalSteerer
+          : (explicitAuth ?? turnCallerAuth);
+    const isCrossPrincipal = principalOf(incomingAuth) !== principalOf(turnCallerAuth);
+    let workingTaskCount = workingTaskIdsOf(runtime, store).length;
+    for (const c of foreground) {
+      if (Object.hasOwn(cached, c.callId)) {
+        const entry = cached[c.callId]!;
+        if (entry.action === "background") {
+          if (workingTaskCount < MAX_WORKING_TASKS) {
+            actions[c.callId] = "background";
+            workingTaskCount += 1;
+          } else {
+            actions[c.callId] = entry.fallback;
+            cached[c.callId] = { action: entry.fallback, fallback: entry.fallback };
+          }
+        } else {
+          actions[c.callId] = entry.action;
+        }
+        continue;
+      }
+      const defaultAction: "keep" | "cancel" = c.onSteer === "keep" ? "keep" : "cancel";
+      const toolName =
+        view.turn.batches.find((b) => Object.hasOwn(b.work, c.callId))?.work[c.callId]?.call
+          .toolName ??
+        c.task?.toolName ??
+        c.kind;
+      const canBackground =
+        c.canBackground === true &&
+        runtime.config.continuations?.find((entry) => entry.kind === c.kind)?.detach !== undefined;
+      const decision = hasHook
+        ? await evaluateSteerWork(
+            runtime.config.harness,
+            {
+              callId: c.callId,
+              canBackground,
+              ...(c.startedAtMs !== undefined && {
+                elapsedMs: Math.max(0, nowMs - c.startedAtMs),
+              }),
+              incomingAuth,
+              isCrossPrincipal,
+              kind: c.kind === "workflow-tool" ? "workflow" : "resumable",
+              toolName,
+              workingTaskCount,
+            },
+            defaultAction,
+          )
+        : c.onSteer;
+      if (decision === "keep" || decision === "cancel") {
+        actions[c.callId] = decision;
+        cached[c.callId] = { action: decision, fallback: defaultAction };
+      } else {
+        const fallback = typeof decision === "object" ? decision.fallback : defaultAction;
+        if (canBackground && workingTaskCount < MAX_WORKING_TASKS) {
+          actions[c.callId] = "background";
+          cached[c.callId] = { action: "background", fallback };
+          workingTaskCount += 1;
+        } else {
+          actions[c.callId] = fallback;
+          cached[c.callId] = { action: fallback, fallback };
+        }
+      }
+    }
+    resolvedSteerDecisions = cached;
+    return actions;
+  };
+  const snapshot = (
+    hasQueued = false,
+    steerActions?: Readonly<Record<string, ContinuationSteerPolicy>>,
+  ): KernelSnapshot => {
     const view = store.view();
     const session = store.session();
     const activeTurnId = activeTurnIdOf(view.projection);
     return {
       activeTurnId,
       awaitsProviderToolResult: awaitsProviderToolResult(session.history),
-      blocked: waitOf(runtime, store, { hasQueuedTurnInput: hasQueued }).kind === "waiting",
+      blocked:
+        waitOf(runtime, store, {
+          hasQueuedTurnInput: hasQueued,
+          ...(steerActions && { steerActions }),
+        }).kind === "waiting",
       continuations: dueContinuations(
         inspectContinuations(runtime, store, activeTurnId),
         runtime.config.now?.() ?? Date.now(),
@@ -221,6 +345,7 @@ async function driveKernel(
       hasQueuedClientContext: hasEphemeralClientContext(view.turn.queued),
       hasQueuedTurnInput: hasQueuedTurnInput(view),
       queuedMessagePresent: view.turn.queued?.message !== undefined,
+      ...(steerActions !== undefined && { steerActions }),
       workingTaskIds: workingTaskIdsOf(runtime, store),
     };
   };
@@ -267,10 +392,12 @@ async function driveKernel(
     received = withoutTurnInput(received);
     message = undefined;
   }
-  const beforeTurn = snapshot(hasWakingTurnInput(received) || hasQueuedTurnInput(store.view()));
+  const hasWaking = hasWakingTurnInput(received) || hasQueuedTurnInput(store.view());
+  const preSteerActions = await resolveSteerActions(hasWaking, received);
+  const beforeTurn = snapshot(hasWaking, preSteerActions);
   if (!decided.settledApprovals && parksBeforeTurn(beforeTurn, decided.approved.length)) {
     await store.apply(queueInput(store.view(), compactInput(received)));
-    return parkSession(runtime, store, earliestWakeAt(beforeTurn.continuations));
+    return parkSession(runtime, store, earliestWakeAt(beforeTurn.continuations), preSteerActions);
   }
   const turn = await prepareTurnInput(store, received, {
     attachments: runtime.hostPorts.host.attachments,
@@ -314,10 +441,19 @@ async function driveKernel(
   if (stopped !== undefined) return stopped;
 
   const step = { hasTurnMessages: turn.messages.length > 0, runtimeEndsTurn: runtimeWork.endsTurn };
-  let next = decideNext(snapshot(), step);
-  while (next.kind === "cancel_continuation") {
-    await driverFor(next.continuationKind, next.callId).cancel(runtime, store, next.callId);
-    next = decideNext(snapshot(), step);
+  const steered = step.hasTurnMessages || store.view().turn.queued?.message !== undefined;
+  const steerActions = await resolveSteerActions(steered, received);
+  let next = decideNext(snapshot(false, steerActions), step);
+  while (next.kind === "cancel_continuation" || next.kind === "detach_continuation") {
+    const driver = driverFor(next.continuationKind, next.callId);
+    if (next.kind === "detach_continuation") {
+      if (driver.detach !== undefined) await driver.detach(runtime, store, next.callId);
+      else await driver.cancel(runtime, store, next.callId);
+    } else {
+      await driver.cancel(runtime, store, next.callId);
+    }
+    if (steerActions !== undefined) steerActions[next.callId] = "keep";
+    next = decideNext(snapshot(false, steerActions), step);
   }
   const explicitTaskWake =
     next.kind === "resume_continuation" || next.kind === "park"
@@ -395,7 +531,7 @@ async function driveKernel(
     case "park":
       if (step.hasTurnMessages) await requeue();
       else await requeueClientContext();
-      return parkSession(runtime, store, next.wakeAt);
+      return parkSession(runtime, store, next.wakeAt, steerActions);
     case "yield_queued":
       await requeue();
       return { outcome: { kind: "continue" }, session: store.session() };

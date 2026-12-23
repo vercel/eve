@@ -9,6 +9,7 @@ import type { EveModelMessage } from "#shared/eve-message.js";
 import type { HookEvent, HookEventType } from "#shared/hook-events.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { DynamicToolEntry } from "#tools/definition.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 import { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
@@ -46,6 +47,7 @@ export const HARNESS_STAGE = {
   request: 1 << 8,
   scheduleToolCalls: 1 << 11,
   selectTools: 1 << 9,
+  steerWork: 1 << 13,
   toolResult: 1 << 10,
   tools: 1 << 7,
   turnContext: 1 << 2,
@@ -571,6 +573,23 @@ export interface HarnessDefinition {
   readonly on?: HarnessOn;
 }
 
+export type SteerWorkDecision =
+  | "keep"
+  | "cancel"
+  | "background"
+  | { readonly action: "background"; readonly fallback: "keep" | "cancel" };
+
+export interface HarnessSteerWorkContext {
+  readonly callId: string;
+  readonly canBackground: boolean;
+  readonly elapsedMs?: number;
+  readonly incomingAuth: SessionAuthContext | null;
+  readonly isCrossPrincipal: boolean;
+  readonly kind: "resumable" | "workflow";
+  readonly toolName: string;
+  readonly workingTaskCount: number;
+}
+
 export interface InternalHarnessDefinition extends HarnessDefinition {
   readonly scheduleToolCalls?: (
     ctx: HarnessToolScheduleContext,
@@ -580,6 +599,10 @@ export interface InternalHarnessDefinition extends HarnessDefinition {
     ctx: HarnessToolScheduleContext,
     completeCalls: readonly ScheduledToolCallInput[],
   ) => Maybe<LengthCallAdmissionResult>;
+  readonly steerWork?: (
+    ctx: HarnessSteerWorkContext,
+    below: Below<SteerWorkDecision>,
+  ) => Maybe<SteerWorkDecision>;
 }
 
 /** Compiled, immutable harness value produced by {@link defineHarness}. */
@@ -599,6 +622,7 @@ const STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set(Object.keys(HARNESS_ST
 const INTERNAL_STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set([
   "admitLengthCalls",
   "scheduleToolCalls",
+  "steerWork",
 ]);
 const STAGE_TYPES: Readonly<Record<string, readonly string[]>> = {
   instructions: ["function", "string"],

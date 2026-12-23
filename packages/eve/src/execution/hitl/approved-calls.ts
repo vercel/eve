@@ -106,6 +106,7 @@ export async function runApprovedCalls(input: {
   readonly schedule?: ReadonlyMap<string, ToolCallScheduleDirective>;
   readonly view: () => Pick<SessionView, "projection">;
   readonly signIns?: SignInReports;
+  readonly yieldSignal?: AbortSignal;
 }): Promise<
   Pick<CallBatch, "clearances" | "continuations"> & {
     readonly approvals: readonly ApprovalAsk[];
@@ -141,6 +142,7 @@ export async function runApprovedCalls(input: {
       telemetry: input.telemetry,
       tools: input.tools,
       view: input.view,
+      yieldSignal: input.yieldSignal,
     }),
   );
   return {

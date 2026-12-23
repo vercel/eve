@@ -98,6 +98,7 @@ export interface ContinuationDriver extends ContinuationTransitionHooks {
       readonly abortSignal?: AbortSignal;
       readonly ctx?: import("#context/container.js").AlsContext;
       readonly toolDirectory?: ToolDirectory;
+      readonly yieldSignal?: AbortSignal;
     },
   ): Promise<InlineStartResult | undefined> | InlineStartResult | undefined;
   cancelInline?(
@@ -115,6 +116,7 @@ export interface ContinuationDriver extends ContinuationTransitionHooks {
   ): readonly ContinuationSummary[];
   resume(runtime: StepRuntime, store: SessionStore, callId: string): Promise<StepResult>;
   cancel(runtime: StepRuntime, store: SessionStore, callId: string): Promise<void>;
+  detach?(runtime: StepRuntime, store: SessionStore, callId: string): Promise<void>;
   terminate?(runtime: StepRuntime, store: SessionStore, callId: string): Promise<boolean>;
 }
 
@@ -130,11 +132,13 @@ export function inspectContinuations(
     ...drivers.flatMap((driver) => driver.inspect(runtime, store, activeTurnId)),
     ...(store.view().turn.continuations ?? [])
       .filter((entry) => !ownedKinds.has(entry.kind))
-      .map(({ callId, detached, kind, onSteer, version, waiting }) => ({
+      .map(({ callId, canBackground, detached, kind, onSteer, startedAtMs, version, waiting }) => ({
         callId,
+        ...(canBackground !== undefined && { canBackground }),
         ...(detached && { detached: true as const }),
         kind,
         onSteer,
+        ...(startedAtMs !== undefined && { startedAtMs }),
         version,
         ...(waiting !== undefined && { waiting }),
       })),

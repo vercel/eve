@@ -462,21 +462,29 @@ export async function launchStartingBatch(
       continue;
     }
     if (outcome.kind === "started" && op.kind === "execute") {
+      const startedAtMs = op.entry.startedAtMs ?? runtime.config.now?.() ?? Date.now();
+      const runAuthSnapshot = op.entry.authSnapshot ?? op.auth;
+      const canBackground = !op.inOwnedBatch && op.entry.canBackground !== false;
       const runningState: WorkflowToolExecuteRunningState = {
+        ...(runAuthSnapshot !== undefined && { authSnapshot: runAuthSnapshot }),
         callId: op.entry.callId,
         hookToken: outcome.address.hookToken,
+        ...(op.entry.isAgent && { isAgent: true }),
         phase: "running",
         ...(op.inOwnedBatch && { programCall: true as const }),
         runId: outcome.address.runId,
         sequence: op.entry.sequence,
+        startedAtMs,
         stepIndex: op.entry.stepIndex,
         toolName: op.entry.toolName,
         turnId: op.entry.turnId,
       };
       await replaceContinuation(store, {
         callId: op.entry.callId,
+        ...(canBackground && { canBackground: true }),
         kind: WORKFLOW_TOOL_CONTINUATION_KIND,
         onSteer: "cancel",
+        startedAtMs,
         state: packJsonRecord(runningState),
         version: 1,
         waiting: { hookTokens: [outcome.address.hookToken] },

@@ -95,6 +95,7 @@ export interface BashExecutionOptions {
   readonly abortSignal?: AbortSignal;
   readonly onTimeout?: "background" | "kill";
   readonly yieldSeconds?: number;
+  readonly yieldSignal?: AbortSignal;
 }
 
 interface BashStreams {
@@ -113,6 +114,7 @@ type BashRunningResult = BashStreams & {
   readonly pid: number;
   readonly outputDirectory: string;
   readonly message: string;
+  readonly yieldedBySignal?: true;
 };
 
 type BashResult = BashCompletedResult | BashRunningResult;
@@ -144,7 +146,14 @@ export async function executeBashOnSandbox(
   logDevelopmentSandboxCommand(`eve: starting sandbox command: ${command}`);
   const waitSeconds = resolveBashWaitSeconds(args.timeout, options.yieldSeconds);
   const result = await withDevelopmentSandboxProgress(command, () =>
-    runCommand(sandbox, args.command, waitSeconds, options.abortSignal, options.onTimeout),
+    runCommand(
+      sandbox,
+      args.command,
+      waitSeconds,
+      options.abortSignal,
+      options.onTimeout,
+      options.yieldSignal,
+    ),
   );
   logDevelopmentSandboxCommand(
     result.status === "running"
@@ -348,6 +357,7 @@ async function runCommand(
   waitSeconds: number,
   signal: AbortSignal | undefined,
   onTimeout: "background" | "kill" = "background",
+  yieldSignal?: AbortSignal,
 ): Promise<BashResult> {
   signal?.throwIfAborted();
   const id = randomUUID();
@@ -379,9 +389,18 @@ async function runCommand(
       readTail(child.stderr, retainedMarker),
       child.wait(),
     ]).then(([stdout, stderr, { exitCode }]) => ({ exitCode, stderr, stdout }));
-    const done = await waitUpTo(finished, waitSeconds * 1000);
-    if (done !== undefined) return completed(directory, done);
-    const running = await claimRunningJob(sandbox, directory, jobId, waitSeconds);
+    const startedAt = Date.now();
+    const waited = await waitUpToOrYield(finished, waitSeconds * 1000, yieldSignal);
+    if (waited.kind === "done") return completed(directory, waited.value);
+    let yielded = waited.kind === "yielded";
+    let running = await claimRunningJob(sandbox, directory, jobId, waitSeconds);
+    if (running === undefined && yielded) {
+      const remainingMs = Math.max(0, waitSeconds * 1000 - (Date.now() - startedAt));
+      const finishedAfterYield = await waitUpTo(finished, remainingMs);
+      if (finishedAfterYield !== undefined) return completed(directory, finishedAfterYield);
+      yielded = false;
+      running = await claimRunningJob(sandbox, directory, jobId, waitSeconds);
+    }
     if (running === undefined) {
       const raced = await waitUpTo(finished, FALLBACK_FINISH_GRACE_MS);
       if (raced !== undefined) return completed(directory, raced);
@@ -416,7 +435,7 @@ async function runCommand(
       };
     }
     void finished.catch(() => {});
-    if (onTimeout === "kill") {
+    if (!yielded && onTimeout === "kill") {
       await cancelBashJobOnSandbox(
         sandbox,
         { directory: running.outputDirectory, pid: running.pid },
@@ -433,7 +452,7 @@ async function runCommand(
         truncated: running.truncated,
       };
     }
-    return running;
+    return yielded ? { ...running, yieldedBySignal: true } : running;
   } finally {
     signal?.removeEventListener("abort", cancel);
   }
@@ -552,6 +571,39 @@ async function readTail(
     overflowed,
     text: [...lines.slice(first).map((line) => line.text), current].join("\n"),
   };
+}
+
+async function waitUpToOrYield<T>(
+  promise: Promise<T>,
+  ms: number,
+  yieldSignal?: AbortSignal,
+): Promise<
+  | { readonly kind: "done"; readonly value: T }
+  | { readonly kind: "timeout" }
+  | { readonly kind: "yielded" }
+> {
+  if (yieldSignal?.aborted) {
+    promise.catch(() => {});
+    return { kind: "yielded" };
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onYield: (() => void) | undefined;
+  try {
+    return await new Promise((resolve, reject) => {
+      promise.then(
+        (value) => resolve({ kind: "done", value }),
+        (error) => reject(error),
+      );
+      timer = setTimeout(() => resolve({ kind: "timeout" }), ms);
+      if (yieldSignal !== undefined) {
+        onYield = () => resolve({ kind: "yielded" });
+        yieldSignal.addEventListener("abort", onYield, { once: true });
+      }
+    });
+  } finally {
+    clearTimeout(timer);
+    if (onYield !== undefined) yieldSignal?.removeEventListener("abort", onYield);
+  }
 }
 
 async function waitUpTo<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {

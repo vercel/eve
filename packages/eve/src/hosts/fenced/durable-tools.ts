@@ -13,7 +13,7 @@ import {
   turnCapabilities,
 } from "#context/session-schedule.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
-import { stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
+import { hasSteerWorkStage, stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
 import { durableBatchHooks } from "#execution/code-mode/batch.js";
 import * as cd from "#execution/core/continuation-driver.js";
 import { enforceDurableContinuationStepLimit } from "#execution/core/max-steps-harness.js";
@@ -53,6 +53,7 @@ import {
   type ResumableToolSpec,
   type ResumableWaitResult,
   type SettledTaskWaitEntry,
+  type ToolDetach,
   type ToolQuestion,
   type ToolTransition,
   type ToolWait,
@@ -125,6 +126,7 @@ export {
   type ResumableToolContext,
   type ResumableToolSpec,
   type ResumableWaitResult,
+  type ToolDetach,
   type ToolQuestion,
   type ToolTransition,
   type ToolWait,
@@ -366,6 +368,24 @@ function authSnapshotOf(als: AlsContext | undefined): DetachedTaskAuthSnapshot |
   };
 }
 
+function packAuthSnapshot(snapshot: DetachedTaskAuthSnapshot | undefined): JsonObject | undefined {
+  if (snapshot === undefined) return undefined;
+  return {
+    current: snapshot.current,
+    initiator: snapshot.initiator,
+    ...(snapshot.steeredBy !== undefined && { steeredBy: [...snapshot.steeredBy] }),
+  };
+}
+
+function readAuthSnapshot(value: JsonObject | undefined): DetachedTaskAuthSnapshot | undefined {
+  if (!isObject(value) || !("current" in value) || !("initiator" in value)) return undefined;
+  return {
+    current: value.current ?? null,
+    initiator: value.initiator ?? null,
+    ...(Array.isArray(value.steeredBy) && { steeredBy: value.steeredBy }),
+  };
+}
+
 async function withDetachedAuthSnapshot<T>(
   als: AlsContext | undefined,
   detached: boolean,
@@ -435,28 +455,19 @@ function packResumableContinuation(
   base: ResumableContinuationRecord,
   tr:
     | { readonly state: JsonValue; readonly wait: ToolWait }
-    | {
-        readonly detach: {
-          readonly holdsTurn?: boolean;
-          readonly keepTaskOpen?: true;
-          readonly receipt: string;
-          readonly state: JsonValue;
-          readonly taskId?: string;
-          readonly taskKind?: "tool" | "agent";
-          readonly wait?: ToolWait;
-          readonly waitingOn?: DetachedTaskWaitingOn;
-        };
-      },
+    | { readonly detach: ToolDetach<JsonValue> },
   maxBytes: number,
   als?: AlsContext,
+  meta?: { readonly canBackground?: boolean; readonly startedAtMs?: number },
 ): ToolContinuation {
   const detached = "detach" in tr ? (true as const) : undefined;
   const wait = "detach" in tr ? tr.detach.wait : tr.wait;
   const state = "detach" in tr ? tr.detach.state : tr.state;
-  const { pending: _pending, ...clean } = base;
+  const { authSnapshot: storedAuth, pending: _pending, ...clean } = base;
   const waiting = continuationWaitOf(wait);
   const record: ResumableContinuationRecord = {
     ...clean,
+    ...(!detached && storedAuth !== undefined && { authSnapshot: storedAuth }),
     ...(wait && !isSimpleWakeWait(wait) && { pending: wait as JsonObject }),
     started: true,
     state,
@@ -464,12 +475,14 @@ function packResumableContinuation(
   assertJournalLimit(record, maxBytes);
   let task: DetachedTaskMeta | undefined;
   if ("detach" in tr) {
-    const authSnapshot = authSnapshotOf(als);
+    const authSnapshot =
+      (isObject(storedAuth) ? readAuthSnapshot(storedAuth) : undefined) ?? authSnapshotOf(als);
     const waitingOn = tr.detach.waitingOn ?? waitingOnOfWait(wait);
     task = {
       ...(authSnapshot !== undefined && { authSnapshot }),
       holdsTurn: tr.detach.holdsTurn ?? true,
       ...(tr.detach.keepTaskOpen === true && { keepTaskOpen: true }),
+      status: "working",
       taskId: tr.detach.taskId ?? callId,
       taskKind: tr.detach.taskKind ?? "tool",
       toolName: base.toolName,
@@ -478,9 +491,11 @@ function packResumableContinuation(
   }
   return {
     callId,
+    ...(!detached && meta?.canBackground && { canBackground: true }),
     ...(detached && { detached }),
     kind: KIND,
     onSteer: detached ? "keep" : onSteer,
+    ...(!detached && meta?.startedAtMs !== undefined && { startedAtMs: meta.startedAtMs }),
     state: record,
     ...(task !== undefined && { task }),
     version: 1,
@@ -498,9 +513,11 @@ function brandResumableTool<
 ): ToolDefinition<TInput, TOutput> {
   const {
     admission,
+    canBackground,
     delegation,
     detaches,
     onCancel,
+    onDetach,
     onSteer,
     program,
     resume,
@@ -510,11 +527,19 @@ function brandResumableTool<
   } = config;
   const spec =
     start !== undefined && resume !== undefined
-      ? { ...(onCancel && { onCancel }), resume, start }
+      ? {
+          ...(canBackground !== undefined && { canBackground }),
+          ...(detaches && { detaches }),
+          ...(onCancel && { onCancel }),
+          ...(onDetach && { onDetach }),
+          resume,
+          start,
+        }
       : undefined;
   const reg: DurableRegistration = {
     ...(admission && { admission }),
     ...(extra?.batch && { batch: true }),
+    ...(canBackground !== undefined && { canBackground }),
     ...(delegation && { delegation }),
     ...(detaches && { detaches }),
     kind: "durable",
@@ -660,7 +685,7 @@ export function createResumableToolDriver(
     return { catalog, def };
   };
 
-  return {
+  const driver: cd.ContinuationDriver = {
     async cancel(rt, store, callId) {
       await cd.cancelOwnedBatchDescendants(rt, store, callId, DURABLE_CALL_CANCELLED);
       const cur = cd.findContinuation(store, callId, KIND);
@@ -722,6 +747,41 @@ export function createResumableToolDriver(
         type: "error-text",
         value: DURABLE_CALL_CANCELLED,
       });
+    },
+    async detach(rt, store, callId) {
+      const cur = cd.findContinuation(store, callId, KIND);
+      const rec = cur && readResumableContinuationState(cur);
+      if (!cur || cur.detached || !rec) return;
+      const { catalog, def } = await loadDef(rt, store, rec.toolName, rec.input);
+      const spec = resumableSpecOf(specs, rec.toolName, def);
+      if (!spec?.onDetach) {
+        await driver.cancel(rt, store, callId);
+        return;
+      }
+      await withdrawAsks(store, asksAbout(store, callId), "asker-ended");
+      const tCtx = ctxOf(callId, rt.ctx, rt.config.abortSignal, catalog?.directory, undefined, {
+        runtime: rt,
+        store,
+      });
+      const detached = await Promise.resolve(spec.onDetach(rec.state, tCtx));
+      const packed = packResumableContinuation(
+        callId,
+        "keep",
+        rec,
+        { detach: detached },
+        maxBytes,
+        rt.ctx,
+      );
+      await cd.settleProjectedContinuationCall(
+        rt,
+        store,
+        callId,
+        rec.toolName,
+        def,
+        detached.receipt,
+        false,
+      );
+      await store.apply(saveContinuations(store.view(), [packed]));
     },
     inspect: (rt, store) => {
       const owned = new Set(store.view().turn.batches.flatMap((b) => (b.owner ? [b.owner] : [])));
@@ -831,6 +891,11 @@ export function createResumableToolDriver(
             ...(!detached &&
               cur.onSteer !== "keep" &&
               rt.config.steeringSignal && { steeringSignal: rt.config.steeringSignal }),
+            ...(!detached &&
+              spec.onDetach !== undefined &&
+              (cur.canBackground === true || spec.canBackground === true) &&
+              hasSteerWorkStage(rt.config.harness) &&
+              rt.config.steeringSignal && { yieldSignal: rt.config.steeringSignal }),
             tasks: boundTasksOf(rt, store, afterSettle),
           },
           { runtime: rt, store },
@@ -888,10 +953,25 @@ export function createResumableToolDriver(
             }
           | undefined;
         try {
-          if (!detached) {
+          const defReg = def && registrationOf(def);
+          const isDetachingTimerPoll =
+            (spec.detaches === true || (defReg?.kind === "durable" && defReg.detaches === true)) &&
+            rec.started === true &&
+            rec.pending === undefined &&
+            rec.pendingBatch === undefined &&
+            rec.pendingBatchOutcomes === undefined &&
+            cur.waiting?.wakeAt !== undefined;
+          if (!detached && !isDetachingTimerPoll) {
             const reentries = (rec.reentries ?? 0) + 1;
             const limitError = enforceDurableContinuationStepLimit(rt.ctx, reentries);
-            if (limitError !== undefined) return await finish(limitError, true, true);
+            if (limitError !== undefined) {
+              if (rec.started === true && spec.onCancel !== undefined) {
+                try {
+                  await spec.onCancel(rec.state, tCtx);
+                } catch {}
+              }
+              return await finish(limitError, true, true);
+            }
             rec = { ...rec, reentries };
           }
           const p = rec.pending;
@@ -1005,13 +1085,20 @@ export function createResumableToolDriver(
       });
     },
     start(input) {
-      const { callId, definition, event, excludedTools, input: rawInput, toolName } = input;
+      const { callId, ctx, definition, event, excludedTools, input: rawInput, toolName } = input;
       const reg = definition && registrationOf(definition);
       if (reg?.kind !== "durable" || reg.external) return undefined;
       const spec = reg.spec;
       if (Object.hasOwn(specs, toolName) ? spec && spec.start !== specs[toolName]!.start : !spec)
         return undefined;
+      const effectiveSpec = Object.hasOwn(specs, toolName) ? specs[toolName] : spec;
+      const canBackground =
+        effectiveSpec?.onDetach !== undefined &&
+        (effectiveSpec.canBackground === true ||
+          (reg?.kind === "durable" && reg.canBackground === true));
+      const authSnapshot = packAuthSnapshot(authSnapshotOf(ctx));
       const state = {
+        ...(authSnapshot !== undefined && { authSnapshot }),
         ...(event && { event }),
         ...(excludedTools?.length && { excludedTools }),
         input: (rawInput ?? null) as JsonValue,
@@ -1021,8 +1108,10 @@ export function createResumableToolDriver(
       } as ResumableContinuationRecord;
       return {
         callId,
+        ...(canBackground && { canBackground: true }),
         kind: KIND,
         onSteer: reg.onSteer ?? "cancel",
+        startedAtMs: now(),
         state,
         version: 1,
       };
@@ -1035,9 +1124,30 @@ export function createResumableToolDriver(
           ? resumableSpecOf(specs, base.toolName, def)
           : undefined;
       if (!base || !spec) return { continuation: c, kind: "continuation" };
+      const canBackground =
+        !c.detached &&
+        spec.onDetach !== undefined &&
+        (c.canBackground === true ||
+          spec.canBackground === true ||
+          (reg?.kind === "durable" && reg.canBackground === true));
+      const baseWithAuth: ResumableContinuationRecord =
+        base.authSnapshot !== undefined
+          ? base
+          : (() => {
+              const snap = packAuthSnapshot(authSnapshotOf(opts.ctx));
+              return snap === undefined ? base : { ...base, authSnapshot: snap };
+            })();
       const tr = await spec.start(
-        base.input,
-        ctxOf(c.callId, opts.ctx, opts.abortSignal, opts.toolDirectory),
+        baseWithAuth.input,
+        ctxOf(
+          c.callId,
+          opts.ctx,
+          opts.abortSignal,
+          opts.toolDirectory,
+          canBackground && opts.yieldSignal !== undefined
+            ? { yieldSignal: opts.yieldSignal }
+            : undefined,
+        ),
       );
       if ("done" in tr)
         return { ...(tr.isError && { isError: true }), kind: "done", output: tr.done };
@@ -1056,10 +1166,14 @@ export function createResumableToolDriver(
       const continuation = packResumableContinuation(
         c.callId,
         c.onSteer ?? "cancel",
-        base,
+        baseWithAuth,
         tr,
         maxBytes,
         opts.ctx,
+        {
+          ...(canBackground && { canBackground: true }),
+          startedAtMs: c.startedAtMs ?? now(),
+        },
       );
       return "detach" in tr
         ? { continuation, kind: "detach", receipt: tr.detach.receipt }
@@ -1077,6 +1191,7 @@ export function createResumableToolDriver(
       ).catch(() => {});
     },
   };
+  return driver;
 }
 
 export const defineResumableTool = <

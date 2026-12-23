@@ -136,21 +136,21 @@ export type ToolWakeEvent =
     }
   | { readonly kind: "tasks"; readonly settled: readonly SettledTaskWaitEntry[] };
 
+export interface ToolDetach<TState extends JsonValue = JsonValue> {
+  readonly holdsTurn?: boolean;
+  readonly keepTaskOpen?: true;
+  readonly receipt: string;
+  readonly state: TState;
+  readonly taskId?: string;
+  readonly taskKind?: "tool" | "agent";
+  readonly wait?: ToolWait;
+  readonly waitingOn?: DetachedTaskWaitingOn;
+}
+
 export type ToolTransition<TState extends JsonValue = JsonValue, TOutput = JsonValue> =
   | { readonly done: TOutput; readonly isError?: boolean; readonly usage?: TokenUsage }
   | { readonly wait: ToolWait; readonly state: TState }
-  | {
-      readonly detach: {
-        readonly holdsTurn?: boolean;
-        readonly keepTaskOpen?: true;
-        readonly receipt: string;
-        readonly state: TState;
-        readonly taskId?: string;
-        readonly taskKind?: "tool" | "agent";
-        readonly wait?: ToolWait;
-        readonly waitingOn?: DetachedTaskWaitingOn;
-      };
-    };
+  | { readonly detach: ToolDetach<TState> };
 
 export interface ResumableToolContext {
   readonly callId: string;
@@ -167,6 +167,7 @@ export interface ResumableToolContext {
   readonly tasks?: DetachedTasksPort;
   readonly toolDirectory: ToolDirectory;
   readonly toolPolicy?: (name: string) => "excluded" | "gated" | "open";
+  readonly yieldSignal?: AbortSignal;
 }
 
 export interface ResumableToolSpec<
@@ -174,6 +175,8 @@ export interface ResumableToolSpec<
   TState extends JsonValue = JsonValue,
   TOutput = JsonValue,
 > {
+  readonly canBackground?: boolean;
+  readonly detaches?: true;
   readonly onCancel?: (
     state: TState,
     ctx: ResumableToolContext,
@@ -182,6 +185,10 @@ export interface ResumableToolSpec<
     | JsonValue
     | DurableCancelProjection
     | void;
+  readonly onDetach?: (
+    state: TState,
+    ctx: ResumableToolContext,
+  ) => Promise<ToolDetach<TState>> | ToolDetach<TState>;
   readonly resume: (
     state: TState,
     event: ToolWakeEvent,
@@ -201,10 +208,12 @@ export type ResumableToolConfig<
   TOutput = JsonValue,
 > = Omit<ToolDefinition<TInput, TOutput>, "execute" | "inputSchema" | "outputSchema"> & {
   readonly admission?: DurableToolAdmission;
+  readonly canBackground?: boolean;
   readonly delegation?: DelegateRegistration["delegation"];
   readonly detaches?: true;
   readonly inputSchema: ToolSchema | JsonObject;
   readonly onCancel?: ResumableToolSpec<TInput, TState, TOutput>["onCancel"];
+  readonly onDetach?: ResumableToolSpec<TInput, TState, TOutput>["onDetach"];
   readonly onSteer?: ContinuationSteerPolicy;
   readonly outputSchema?: ToolSchema | JsonObject;
   readonly program?: WorkflowProgramOptions & { readonly tools: true };
@@ -256,6 +265,7 @@ export interface DurableToolAdmission {
 export interface DurableRegistration {
   readonly admission?: DurableToolAdmission;
   readonly batch?: true;
+  readonly canBackground?: boolean;
   readonly delegation?: DelegateRegistration["delegation"];
   readonly detaches?: true;
   readonly external?: true;

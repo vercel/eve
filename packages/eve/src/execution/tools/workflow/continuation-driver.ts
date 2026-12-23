@@ -1,5 +1,6 @@
 import type { WorkflowRunAddress } from "#context/core-host.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
+import { registrationOf } from "#execution/core/tool-registration.js";
 import { callsEndTurn, settleTurn } from "#execution/step/after-model.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
 import {
@@ -20,7 +21,7 @@ import {
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
-import { renderTaskResults } from "#execution/tasks/render.js";
+import { renderTaskReceipt, renderTaskResults } from "#execution/tasks/render.js";
 import { entryPointOf, isAgentTool } from "#execution/tasks/tool-entry-point.js";
 import {
   launchStartingBatch,
@@ -36,6 +37,7 @@ import {
   runRequestIds,
 } from "#execution/tools/workflow/continuation-output.js";
 import {
+  generateTaskId,
   isAgentModelsWorkflowId,
   packJsonRecord,
   parseWorkflowToolWake,
@@ -53,9 +55,11 @@ import {
   workflowToolRunFailureMessage,
   workflowToolRunOutcomeToToolResult,
 } from "#execution/tools/workflow/outcome.js";
+import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
 import {
   endTask,
   settleTask,
+  startTask,
   type TaskCallOutcome,
 } from "#harness/session-machine/host-transitions.js";
 import { lateTaskSpend, taskSpend } from "#harness/session-machine/runs.js";
@@ -63,6 +67,7 @@ import {
   CANCELLED_CALL_RESULT,
   endContinuation,
   finishRun,
+  saveContinuations,
 } from "#harness/session-machine/transitions.js";
 import type { StepResult } from "#harness/types.js";
 import { earliestWakeAt, type ContinuationSummary } from "#kernel/continuation.js";
@@ -145,13 +150,15 @@ async function handleDetachedWake(
   message: WorkflowToolWakeMessage,
   getCatalog: () => Promise<StepCatalog>,
 ): Promise<void> {
-  const taskId = message.from.taskId;
-  if (taskId === undefined) return;
   const { detached } = readWorkflowToolContinuations(store.session().state);
-  const found = detached.find(({ state }) => state.taskId === taskId);
+  const found =
+    message.from.taskId !== undefined
+      ? detached.find(({ state }) => state.taskId === message.from.taskId)
+      : detached.find(({ state }) => state.runId === message.from.runId);
   if (found === undefined) return;
   const { continuation, state } = found;
   if (state.runId !== message.from.runId) return;
+  const taskId = state.taskId;
   const address: WorkflowRunAddress = { hookToken: state.hookToken, runId: state.runId };
   const port = runtime.hostPorts.host.workflowRuns;
 
@@ -337,10 +344,12 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     const raw = resolveToolCallInputObject(input, { callId, toolName });
     const auth = captureCallAuth(ctx);
     const isAgent = isAgentTool(definition) || isAgentModelsWorkflowId(definition.workflowId);
+    const authSnapshot = auth;
     if (programCall === true) {
       const { executeInput, workflowId } = programAgentExecuteInput(definition, toolName, raw);
       const state: WorkflowToolStartingState = {
         auth,
+        ...(authSnapshot !== undefined && { authSnapshot }),
         callId,
         ...(clearedBy !== undefined && { clearedBy }),
         entryPoint: "execute",
@@ -377,9 +386,14 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
       }
     }
     const executeInput = definition.executeInput?.(callInput);
+    const reg = registrationOf(definition);
+    const canBackground =
+      entryPoint === "execute" && !(reg?.kind === "durable" && reg.canBackground === false);
     const state: WorkflowToolStartingState = {
       auth,
+      ...(authSnapshot !== undefined && { authSnapshot }),
       callId,
+      canBackground,
       ...(clearedBy !== undefined && { clearedBy }),
       entryPoint,
       ...(executeInput !== undefined && { executeInput }),
@@ -424,7 +438,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
           m.from.runId === state.runId,
       );
       if (hasOutcome) {
-        const { waiting: _waiting, ...runnable } = summary;
+        const { canBackground: _bg, waiting: _waiting, ...runnable } = summary;
         summaries.push({ ...runnable, onSteer: "keep" });
       } else {
         summaries.push(summary);
@@ -434,7 +448,9 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     for (const { continuation, state } of detached) {
       const { state: _state, ...summary } = continuation;
       const hasWake = wakes.some(
-        (m) => m.from.taskId === state.taskId && m.from.runId === state.runId,
+        (m) =>
+          m.from.runId === state.runId &&
+          (m.from.taskId === undefined || m.from.taskId === state.taskId),
       );
       if (hasWake) {
         const { waiting: _waiting, ...runnable } = summary;
@@ -462,10 +478,13 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     let endedTurn = false;
     for (const message of wakes) {
       if (message.from.taskId === undefined) {
-        if (message.kind === "outcome") {
-          if (await handleForegroundWake(runtime, store, message, getCatalog)) {
-            endedTurn = true;
-          }
+        const handledForeground =
+          message.kind === "outcome" &&
+          (await handleForegroundWake(runtime, store, message, getCatalog));
+        if (handledForeground) {
+          endedTurn = true;
+        } else {
+          await handleDetachedWake(runtime, store, message, getCatalog);
         }
       } else {
         await handleDetachedWake(runtime, store, message, getCatalog);
@@ -516,6 +535,67 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     const wait = waitOf(runtime, store);
     if (wait.kind === "waiting") return parkSession(runtime, store, wait.wakeAt);
     return { outcome: { kind: "continue" }, session: store.session() };
+  },
+
+  async detach(runtime, store, callId): Promise<void> {
+    const fg = findContinuation(store, callId, WORKFLOW_TOOL_CONTINUATION_KIND);
+    if (fg === undefined || fg.detached) return;
+    const state = readWorkflowToolState(fg);
+    if (state === undefined) return;
+    if (state.phase === "starting") {
+      await workflowToolContinuationDriver.cancel(runtime, store, callId);
+      return;
+    }
+    if (state.phase !== "running") return;
+    const takenTaskIds = new Set<string>([
+      ...Object.keys(store.view().projection.view.tasks),
+      ...(store.view().turn.detached ?? []).map((entry) => entry.task?.taskId ?? entry.callId),
+    ]);
+    const taskId = generateTaskId(state.toolName, takenTaskIds);
+    const taskKind = state.isAgent ? ("agent" as const) : ("tool" as const);
+    const detachedState: WorkflowToolDetachedState = {
+      activeCalls: [{ callId: state.callId, turnId: state.turnId }],
+      hookToken: state.hookToken,
+      phase: "detached",
+      resumable: false,
+      runId: state.runId,
+      started: true,
+      taskId,
+      taskKind,
+      toolName: state.toolName,
+    };
+    const authSnapshot = state.authSnapshot ?? captureCallAuth(runtime.ctx);
+    const receipt = renderTaskReceipt({
+      id: taskId,
+      resumable: false,
+      tool: state.toolName,
+    });
+    await store.apply(
+      startTask(store.view(), {
+        callId: state.callId,
+        kind: taskKind,
+        name: state.toolName,
+        taskId,
+        turnId: state.turnId,
+      }),
+    );
+    await settleContinuationCall(
+      runtime,
+      store,
+      state.callId,
+      state.toolName,
+      { type: "text", value: receipt },
+      undefined,
+      createRuntimeToolResultFromValue({
+        callId: state.callId,
+        output: receipt,
+        toolName: state.toolName,
+      }),
+    );
+    await store.apply(
+      saveContinuations(store.view(), [detachedContinuationEntry(detachedState, authSnapshot)]),
+    );
+    await runtime.config.checkpoint?.(store.session());
   },
 
   async cancel(runtime, store, callId): Promise<void> {

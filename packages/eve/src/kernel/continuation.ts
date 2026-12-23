@@ -1,6 +1,6 @@
 import type { JsonValue } from "#shared/json.js";
 
-export type ContinuationSteerPolicy = "cancel" | "keep";
+export type ContinuationSteerPolicy = "cancel" | "keep" | "background";
 
 export type DetachedTaskWaitingOn = "timer" | "hook" | "child" | "person";
 
@@ -43,10 +43,12 @@ export type ContinuationWait =
 
 export interface ContinuationSummary {
   readonly callId: string;
+  readonly canBackground?: boolean;
   readonly detached?: true;
   readonly kind: string;
   readonly version: number;
   readonly onSteer: ContinuationSteerPolicy;
+  readonly startedAtMs?: number;
   readonly task?: DetachedTaskMeta;
   readonly waiting?: ContinuationWait;
 }
@@ -59,6 +61,7 @@ export interface ToolContinuation<
 
 export type ContinuationStepDecision =
   | { readonly action: "cancel"; readonly continuation: ContinuationSummary }
+  | { readonly action: "detach"; readonly continuation: ContinuationSummary }
   | { readonly action: "resume"; readonly continuation: ContinuationSummary };
 
 export function isRunnableContinuation(continuation: ContinuationSummary): boolean {
@@ -71,12 +74,19 @@ export function hasRunnableContinuation(continuations: readonly ContinuationSumm
 
 export function nextContinuationForStep(
   continuations: readonly ContinuationSummary[],
-  options: { readonly steered: boolean },
+  options: {
+    readonly steerActions?: Readonly<Record<string, ContinuationSteerPolicy>>;
+    readonly steered: boolean;
+  },
 ): ContinuationStepDecision | undefined {
-  const cancellable = options.steered
-    ? continuations.find((c) => c.detached !== true && c.onSteer === "cancel")
-    : undefined;
-  if (cancellable !== undefined) return { action: "cancel", continuation: cancellable };
+  if (options.steered) {
+    for (const continuation of continuations) {
+      if (continuation.detached === true) continue;
+      const policy = options.steerActions?.[continuation.callId] ?? continuation.onSteer;
+      if (policy === "cancel") return { action: "cancel", continuation };
+      if (policy === "background") return { action: "detach", continuation };
+    }
+  }
   const runnable =
     continuations.find((c) => c.detached === true && isRunnableContinuation(c)) ??
     continuations.find(isRunnableContinuation);
