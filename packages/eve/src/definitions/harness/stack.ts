@@ -510,10 +510,10 @@ export const takeBlockingFailure = (ctx: object): unknown => {
 function stageEntries<K extends "request" | "steerWork" | "toolResult">(
   stack: HarnessStack,
   stage: K,
-): { readonly fn: NonNullable<HD.InternalHarnessDefinition[K]>; readonly label: string }[] {
+): { readonly fn: NonNullable<HD.HarnessDefinition[K]>; readonly label: string }[] {
   if (!hasStage(stack, stage)) return [];
   return stack.layers.flatMap((layer) => {
-    const fn = (layer.definition as HD.InternalHarnessDefinition | undefined)?.[stage];
+    const fn = layer.definition?.[stage];
     return typeof fn === "function" ? [{ fn, label: layer.label }] : [];
   });
 }

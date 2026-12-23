@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { AuthKey } from "#context/keys.js";
-import { defineInternalHarness } from "#shared/harness-definition.js";
+import { defineHarness, defineInternalHarness } from "#shared/harness-definition.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { parkDetachedStep, type ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { runCoreStep } from "#execution/core/core-step.js";
@@ -101,7 +101,7 @@ describe("kernel continuation dispatch", () => {
     const seenCanBackground: boolean[] = [];
     const { model } = createScriptedModel(["kept"]);
     const core = createCoreAgent({
-      harness: defineInternalHarness({
+      harness: defineHarness({
         steerWork: (ctx) => {
           seenCanBackground.push(ctx.canBackground);
           return { action: "background", fallback: "keep" };
@@ -240,7 +240,7 @@ describe("kernel continuation dispatch", () => {
     const seenCounts: number[] = [];
     const { model } = createScriptedModel(["handled"]);
     const core = createCoreAgent({
-      harness: defineInternalHarness({
+      harness: defineHarness({
         steerWork: (ctx) => {
           seenCounts.push(ctx.workingTaskCount);
           return { action: "background", fallback: "cancel" };

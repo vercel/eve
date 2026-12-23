@@ -52,8 +52,8 @@ describe("buildAgentStack", () => {
       tools: { dynamic: [layer("tool::deploy")], staticLayer: staticToolsLayer },
     });
     expect(ordered[0]).toBe("eve.model.parent");
-    expect(ordered[1]).toBe("harness:eve.directory.prune:15");
-    expect(ordered[2]).toBe("harness:eve.directory:14");
+    expect(ordered[1]).toBe("harness:eve.directory.prune:16");
+    expect(ordered[2]).toBe("harness:eve.directory:15");
     const floorStart = ordered.indexOf("eve.tools.runtime");
     expect(floorStart).toBeGreaterThan(2);
     expect(ordered.slice(3, floorStart).every((id) => id?.startsWith("harness:eve:"))).toBe(true);

@@ -496,6 +496,7 @@ const BARE_CORE_BANNED = [
   "default-tools",
   "durable-tools",
   "cache-aware-waits",
+  "steering-harness",
   "validate-harness-request",
 ];
 

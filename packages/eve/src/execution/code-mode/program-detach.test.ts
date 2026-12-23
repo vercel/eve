@@ -14,6 +14,7 @@ import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-run
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
 import {
+  defineHarness,
   defineInternalHarness,
   type HarnessSteerWorkContext,
   type SteerWorkDecision,
@@ -57,7 +58,7 @@ describe("code-mode detach-on-steer", () => {
 
     const session = createCoreSession({
       agent: {
-        harness: defineInternalHarness([createBackgroundTasksHarness(), codeModeHarness()]),
+        harness: { replace: defineHarness([createBackgroundTasksHarness(), codeModeHarness()]) },
         instructions: "Run workflow.",
         model: createScriptedModel((opts, n) => {
           prompts.push(JSON.stringify(opts.prompt));
@@ -134,7 +135,7 @@ describe("code-mode detach-on-steer", () => {
     const seenEvents: { readonly data: Record<string, unknown>; readonly type: string }[] = [];
     let clock = 10_000;
 
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (ctx): SteerWorkDecision => {
         steerContexts.push(ctx);
         return "background";
@@ -143,11 +144,7 @@ describe("code-mode detach-on-steer", () => {
 
     const session = createCoreSession({
       agent: {
-        harness: defineInternalHarness([
-          createBackgroundTasksHarness(),
-          codeModeHarness(),
-          steerHarness,
-        ]),
+        harness: defineHarness([createBackgroundTasksHarness(), codeModeHarness(), steerHarness]),
         instructions: "Run workflow.",
         model: createScriptedModel((opts, n) => {
           prompts.push(JSON.stringify(opts.prompt));
@@ -281,17 +278,13 @@ describe("code-mode detach-on-steer", () => {
       },
     });
 
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (): SteerWorkDecision => "background",
     });
 
     const session = createCoreSession({
       agent: {
-        harness: defineInternalHarness([
-          createBackgroundTasksHarness(),
-          codeModeHarness(),
-          steerHarness,
-        ]),
+        harness: defineHarness([createBackgroundTasksHarness(), codeModeHarness(), steerHarness]),
         instructions: "Run workflow.",
         model: createScriptedModel((opts, n) => {
           prompts.push(JSON.stringify(opts.prompt));
@@ -366,17 +359,13 @@ describe("code-mode detach-on-steer", () => {
     const prompts: string[] = [];
     let gatedRuns = 0;
 
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (): SteerWorkDecision => "background",
     });
 
     const session = createCoreSession({
       agent: {
-        harness: defineInternalHarness([
-          createBackgroundTasksHarness(),
-          codeModeHarness(),
-          steerHarness,
-        ]),
+        harness: defineHarness([createBackgroundTasksHarness(), codeModeHarness(), steerHarness]),
         instructions: "Run workflow.",
         model: createScriptedModel((opts, n) => {
           prompts.push(JSON.stringify(opts.prompt));
@@ -464,17 +453,13 @@ describe("code-mode detach-on-steer", () => {
     const prompts: string[] = [];
     let gatedRuns = 0;
 
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (): SteerWorkDecision => "background",
     });
 
     const session = createCoreSession({
       agent: {
-        harness: defineInternalHarness([
-          createBackgroundTasksHarness(),
-          codeModeHarness(),
-          steerHarness,
-        ]),
+        harness: defineHarness([createBackgroundTasksHarness(), codeModeHarness(), steerHarness]),
         instructions: "Run workflow.",
         model: createScriptedModel((opts, n) => {
           prompts.push(JSON.stringify(opts.prompt));
@@ -533,17 +518,13 @@ describe("code-mode detach-on-steer", () => {
     const prompts: string[] = [];
     const seenEvents: { readonly data: Record<string, unknown>; readonly type: string }[] = [];
 
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (): SteerWorkDecision => "background",
     });
 
     const session = createCoreSession({
       agent: {
-        harness: defineInternalHarness([
-          createBackgroundTasksHarness(),
-          codeModeHarness(),
-          steerHarness,
-        ]),
+        harness: defineHarness([createBackgroundTasksHarness(), codeModeHarness(), steerHarness]),
         instructions: "Run workflow.",
         model: createScriptedModel((opts, n) => {
           prompts.push(JSON.stringify(opts.prompt));
@@ -625,17 +606,13 @@ describe("code-mode detach-on-steer", () => {
       start: (_input, ctx) => ({ state: { token: "t1" }, wait: { wakeAt: ctx.now() + 10_000 } }),
     });
 
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (): SteerWorkDecision => "background",
     });
 
     const session = createCoreSession({
       agent: {
-        harness: defineInternalHarness([
-          createBackgroundTasksHarness(),
-          codeModeHarness(),
-          steerHarness,
-        ]),
+        harness: defineHarness([createBackgroundTasksHarness(), codeModeHarness(), steerHarness]),
         instructions: "Run workflow.",
         model: createScriptedModel((_opts, n) => {
           if (n === 1) {
@@ -681,7 +658,7 @@ describe("code-mode detach-on-steer", () => {
     }[] = [];
     let parentPostSteerRuns = 0;
 
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (ctx): SteerWorkDecision => {
         steerContexts.push(ctx);
         return "background";
@@ -690,11 +667,7 @@ describe("code-mode detach-on-steer", () => {
 
     const session = createCoreSession({
       agent: {
-        harness: defineInternalHarness([
-          createBackgroundTasksHarness(),
-          codeModeHarness(),
-          steerHarness,
-        ]),
+        harness: defineHarness([createBackgroundTasksHarness(), codeModeHarness(), steerHarness]),
         instructions: "Run workflow.",
         model: createScriptedModel((opts, n) => {
           prompts.push(JSON.stringify(opts.prompt));
@@ -801,6 +774,90 @@ describe("code-mode detach-on-steer", () => {
     expect(observedDetachedRound2).toEqual([{ auth: aliceAuth, steeredBy: undefined }]);
     expect(prompts.at(-1)).toContain("<task_result");
     expect(prompts.at(-1)).toContain("alice-ok");
+  });
+
+  it("detaches Code Mode by default via defaultSteeringHarness and lets user steerWork override to cancel", async () => {
+    const runScenario = async (overrideCancel: boolean) => {
+      const step1Entered = gate();
+      const releaseStep1 = gate();
+      let step2Calls = 0;
+      const prompts: string[] = [];
+      const seenEvents: string[] = [];
+      const layers = [
+        createBackgroundTasksHarness(),
+        codeModeHarness(),
+        ...(overrideCancel ? [defineHarness({ steerWork: () => "cancel" })] : []),
+      ];
+
+      const session = createCoreSession({
+        agent: {
+          harness: defineHarness(layers),
+          instructions: "Run workflow.",
+          model: createScriptedModel((opts, n) => {
+            prompts.push(JSON.stringify(opts.prompt));
+            if (n === 1) {
+              return {
+                toolCall: {
+                  id: "cm-default-policy",
+                  input: {
+                    js: `
+                      const first = await tools.step1({});
+                      const second = await tools.step2({});
+                      return { first, second };
+                    `,
+                  },
+                  name: "workflow",
+                },
+              };
+            }
+            return n === 2 ? "Answered steer." : "Background completed.";
+          }).model,
+          name: overrideCancel ? "cm-override-cancel" : "cm-default-bg",
+          tools: {
+            step1: defineTool({
+              description: "Step 1.",
+              execute: async () => {
+                step1Entered.open();
+                await releaseStep1.wait;
+                return { ok: 1 };
+              },
+              inputSchema: emptySchema,
+            }),
+            step2: defineTool({
+              description: "Step 2.",
+              execute: async () => {
+                step2Calls += 1;
+                return { ok: 2 };
+              },
+              inputSchema: emptySchema,
+            }),
+          },
+        },
+        onEvent: (publication) => {
+          if (Array.isArray(publication)) {
+            for (const frame of publication) seenEvents.push(frame.type);
+          }
+        },
+        storage: memory(),
+      });
+
+      const first = session.send("Run both steps.");
+      await step1Entered.wait;
+      const steer = session.send("Quick question.");
+      releaseStep1.open();
+      await Promise.all([first, steer]);
+      return { prompts, seenEvents, step2Calls };
+    };
+
+    const byDefault = await runScenario(false);
+    expect(byDefault.seenEvents).toContain("task.started");
+    expect(byDefault.prompts[1]).toContain("Started task cm-default-policy");
+    expect(byDefault.step2Calls).toBe(1);
+
+    const overridden = await runScenario(true);
+    expect(overridden.seenEvents).not.toContain("task.started");
+    expect(overridden.prompts[1]).toContain(PROGRAM_STEERED_MESSAGE);
+    expect(overridden.step2Calls).toBe(0);
   });
 
   it("attributes responder on local detached Code Mode inner approvals for both cross-principal and pre-steer caller answers", async () => {

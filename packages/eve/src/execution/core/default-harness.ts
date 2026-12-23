@@ -1,6 +1,7 @@
 import { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 import { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 import { defaultPromptCacheHarness } from "#execution/core/cache-aware-waits.js";
+import { defaultSteeringHarness } from "#execution/core/steering-harness.js";
 import { defaultStructuredOutputHarness } from "#execution/core/structured-output-harness.js";
 import { defaultRecoveryHarness } from "#execution/model-port/default-policies.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
@@ -17,10 +18,11 @@ export {
 } from "#execution/core/max-steps-harness.js";
 export { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
+export { defaultSteeringHarness } from "#execution/core/steering-harness.js";
 export { defaultStructuredOutputHarness } from "#execution/core/structured-output-harness.js";
 export { defaultRecoveryHarness } from "#execution/model-port/default-policies.js";
 
-/** Default core operational harness stack combining recovery, structured output, continuation, compaction, and prompt caching. */
+/** Default core operational harness stack combining recovery, structured output, continuation, compaction, prompt caching, and steering. */
 export const defaultCoreHarness: Harness = /*#__PURE__*/ defineHarness({
   use: [
     defaultRecoveryHarness,
@@ -28,5 +30,6 @@ export const defaultCoreHarness: Harness = /*#__PURE__*/ defineHarness({
     defaultContinuationHarness,
     defaultCompactionHarness,
     defaultPromptCacheHarness,
+    defaultSteeringHarness,
   ],
 });

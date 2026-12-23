@@ -30,9 +30,11 @@ const stringField = (key: string) => ({
 
 function createProgramSession(input: {
   readonly approval?: ApprovalPolicy;
+  readonly extraHarness?: ReturnType<typeof defineHarness>;
   readonly js: string;
   readonly maxSubagents?: number;
   readonly now?: () => number;
+  readonly replaceDefaults?: boolean;
   readonly subagents?: Readonly<Record<string, CoreSubagentDefinition>>;
   readonly toolName?: string;
   readonly tools?: CoreAgentInput["tools"];
@@ -43,11 +45,16 @@ function createProgramSession(input: {
     ...(input.maxSubagents !== undefined && { maxSubagents: input.maxSubagents }),
     name: toolName,
   });
+  const layers = [
+    ...(input.extraHarness !== undefined ? [input.extraHarness] : []),
+    ...(input.useCatalog === true ? [buildDirectoryHarness()] : []),
+    codeMode,
+  ];
+  const combined = layers.length === 1 ? layers[0]! : defineHarness(layers);
   return coreTestSession({
     agent: {
       ...(input.approval !== undefined && { approval: input.approval }),
-      harness:
-        input.useCatalog === true ? defineHarness([buildDirectoryHarness(), codeMode]) : codeMode,
+      harness: input.replaceDefaults === true ? { replace: combined } : combined,
       name: "program-step-unit",
       ...(input.useCatalog === true && { postLayers: [catalogFloorLayerFor()] }),
       ...(input.subagents !== undefined && { subagents: input.subagents }),
@@ -305,9 +312,10 @@ describe("code-mode program step (unit over createCoreSession)", () => {
     });
   });
 
-  it("stops a parked program when a steering message arrives", async () => {
+  it("stops a parked program when a steering message arrives and steerWork cancels", async () => {
     const sent: string[] = [];
     const session = createProgramSession({
+      extraHarness: defineHarness({ steerWork: () => "cancel" }),
       js: `await tools.send_email({ to: "alice@example.com" }); return "sent";`,
       tools: {
         send_email: defineTool({
@@ -576,7 +584,7 @@ describe("code-mode program step (unit over createCoreSession)", () => {
     });
   });
 
-  it("stops dequeuing queued code-mode tool calls when a steering message arrives mid-batch", async () => {
+  it("stops dequeuing queued code-mode tool calls when a steering message arrives mid-batch without steerWork", async () => {
     const started: number[] = [];
     const waveEntered = gate<void>();
     const releaseWave = gate<void>();
@@ -588,6 +596,7 @@ describe("code-mode program step (unit over createCoreSession)", () => {
         );
         return { count: results.length };
       `,
+      replaceDefaults: true,
       tools: {
         write_item: defineTool({
           description: "Writes one item.",

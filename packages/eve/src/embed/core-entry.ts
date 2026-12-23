@@ -104,6 +104,7 @@ export {
 export { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 export { defaultCoreHarness } from "#execution/core/default-harness.js";
+export { defaultSteeringHarness } from "#execution/core/steering-harness.js";
 export {
   createStructuredOutputHarness,
   defaultStructuredOutputHarness,
@@ -134,6 +135,7 @@ export {
   type HarnessPromptCacheIntent,
   type HarnessRequestContext,
   type HarnessStage,
+  type HarnessSteerWorkContext,
   type HarnessTaskEntry,
   type HarnessTasksSnapshot,
   type HarnessTool,
@@ -142,6 +144,7 @@ export {
   type InstructionsInput,
   type ModelCallError,
   type ModelErrorReason,
+  type SteerWorkDecision,
   type ToolDirectory,
   type ToolDirectoryEntry,
   type ToolDirectoryFilter,
