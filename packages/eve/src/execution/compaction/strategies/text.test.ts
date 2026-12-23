@@ -470,6 +470,23 @@ describe("textCompaction({ thresholdTokens, keepRecentTokens })", () => {
     expect(estimateTokens(toAiSdkMessages(kept))).toBeLessThanOrEqual(50_000);
   });
 
+  it("keeps a live user request verbatim even when keepRecentTokens is smaller than the request", async () => {
+    const liveRequest = `LIVE_START ${"requirements detail ".repeat(400)} LIVE_END`;
+    const turns: EveModelMessage[] = [
+      user("Earlier question."),
+      answer("Earlier answer. ".repeat(100)),
+      user(liveRequest),
+    ];
+    const { ctx } = context("automatic", false, 95_000, {
+      contextWindowTokens: 100_000,
+      fixedTokens: 0,
+    });
+
+    const kept = [...(await runText({ keepRecentTokens: 500 })(withHistory(ctx, turns)))!];
+
+    expect(kept.at(-1)).toEqual(user(liveRequest));
+  });
+
   it.each([0, -100, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
     "rejects invalid thresholdTokens and keepRecentTokens (%s)",
     (bad) => {

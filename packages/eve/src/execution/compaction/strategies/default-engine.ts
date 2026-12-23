@@ -91,6 +91,7 @@ export async function compactMessages(
   const bottom = config.placement === "bottom";
   const withCheckpoint = (summary: string, tail: readonly ModelMessage[]): ModelMessage[] =>
     bottom ? [...tail, ...checkpointHead(summary)] : [...checkpointHead(summary), ...tail];
+  const liveBudget = Math.min(KEPT_TAIL_TOKENS, Math.floor(config.threshold / 2));
   const budget =
     config.keepRecentTokens !== undefined
       ? Math.min(
@@ -98,7 +99,7 @@ export async function compactMessages(
           Math.floor(config.threshold / 2),
           Math.floor(config.target * 0.8),
         )
-      : Math.min(KEPT_TAIL_TOKENS, Math.floor(config.threshold / 2));
+      : liveBudget;
   const recentConfig = forceSummary ? { ...config, recentWindowSize: 1 } : config;
   const start: CompactionStage =
     config.lastStage === undefined
@@ -117,7 +118,7 @@ export async function compactMessages(
   const currentIndex = resume ? findLastRealUserIndex(capped) : -1;
   const current = currentIndex < 0 ? undefined : capped[currentIndex];
   const fit =
-    current === undefined ? undefined : fitCurrentMessage(current, budget, config.estimate);
+    current === undefined ? undefined : fitCurrentMessage(current, liveBudget, config.estimate);
   const replay = fit?.replay ?? current;
 
   const noFiles = current === undefined ? undefined : omitFiles(current);
