@@ -18,7 +18,7 @@ import type { SessionAuthContext } from "#context/keys.js";
 import type { EmbeddedSession } from "#hosts/local/dev-session.js";
 import type { WatchAgentReloadEvent, WatchedAgent } from "#embed/watch-agent.js";
 import type { LocalRuntime } from "#hosts/local/runtime.js";
-import type { createInProcessSubscriptionOwners } from "#hosts/local/subscriptions.js";
+import type { createInProcessSubscriptionOwners } from "#execution/subscriptions/in-process-owners.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
 import { findEveProjectRoot } from "#internal/eve-project-root.js";
 import { createLogger, logError } from "#context/logging.js";
@@ -498,7 +498,7 @@ export function createInProcessDevelopmentServer(
             if (closed) {
               return Promise.reject(new Error("In-process development server is closed."));
             }
-            bootSubscriptionsPromise ??= import("#hosts/local/subscriptions.js")
+            bootSubscriptionsPromise ??= import("#execution/subscriptions/in-process-owners.js")
               .then(({ createInProcessSubscriptionOwners }) => {
                 assertOpen();
                 const created = createInProcessSubscriptionOwners();

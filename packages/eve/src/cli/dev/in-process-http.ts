@@ -195,7 +195,7 @@ export async function startInProcessHttpServer(
       ] = await Promise.all([
         import("#execution/hosts.js"),
         import("#hosts/local/runtime.js"),
-        import("#hosts/local/subscriptions.js"),
+        import("#execution/subscriptions/in-process-owners.js"),
       ]);
       ownedRuntime = createLocalRuntime({ agent: liveAgent }, { callbackBaseUrl: url });
       runtime = ownedRuntime;
