@@ -47,7 +47,7 @@ import {
   projectAndFinalizeToolOutput,
   toolOutputScope,
 } from "#execution/tool-port/project-tool-output.js";
-import { SignInCompletedKey } from "#harness/authorization.js";
+import { PendingAuthorizationResultKey, SignInCompletedKey } from "#harness/authorization.js";
 import type { LimitAsk } from "#harness/hitl/budget-request.js";
 import {
   admitAnswers,
@@ -191,6 +191,35 @@ async function openDeferredWithStage(runtime: StepRuntime, store: SessionStore):
   await store.apply(openDeferredApprovals(store.view(), requestsById));
 }
 
+async function expireDueSignIns(
+  runtime: StepRuntime,
+  store: SessionStore,
+  now: number,
+  extra?: readonly import("#harness/authorization.js").AuthorizationChallenge[],
+): Promise<void> {
+  const current = store.view();
+  const expired = expireSignIns(
+    extra?.length ? { ...current, signIns: [...current.signIns, ...extra] } : current,
+    now,
+    runtime.config.continuations,
+  );
+  if (expired.events.length === 0) return;
+  const pending = runtime.ctx.get(PendingAuthorizationResultKey);
+  if (pending !== undefined) {
+    const expiredIds = new Set(
+      expired.events.flatMap((e) =>
+        e.type === "interaction.settled" ? [e.data.interactionId] : [],
+      ),
+    );
+    const kept = pending.filter((r) => !expiredIds.has(signInInteractionId(r)));
+    if (kept.length !== pending.length) {
+      runtime.ctx.delete(PendingAuthorizationResultKey);
+      if (kept.length > 0) runtime.ctx.set(PendingAuthorizationResultKey, kept);
+    }
+  }
+  await applyEndingSignIns(runtime, store, expired);
+}
+
 async function expireDueInSession(
   runtime: StepRuntime,
   store: SessionStore,
@@ -200,10 +229,7 @@ async function expireDueInSession(
   let expiredApprovals = false;
   let expiredLimit = false;
 
-  const expiredSignIns = expireSignIns(store.view(), now, runtime.config.continuations);
-  if (expiredSignIns.events.length > 0) {
-    await applyEndingSignIns(runtime, store, expiredSignIns);
-  }
+  await expireDueSignIns(runtime, store, now);
 
   const priorBatches = store.view().turn.batches;
   const expired = expireApprovals(store.view(), now);
@@ -384,13 +410,24 @@ export async function admitHumanInput(
   const apply = (t: Transition) => store.apply(t);
   const now = nowOf(runtime);
   const completions = config.signInCompletions;
+  await expireDueSignIns(
+    runtime,
+    store,
+    now,
+    completions?.challenges.filter((c) => {
+      const row = view().projection.view.interactions[signInInteractionId(c)];
+      return row !== undefined && row.status === "open" && isInteractionExpired(row, now);
+    }),
+  );
   if (completions?.challenges.length) {
-    await apply(
-      completeSignIn(view(), {
-        completions: completions.challenges,
-        declined: completions.declined,
-      }),
-    );
+    const tables = view().projection.view;
+    const active = completions.challenges.filter((c) => {
+      const row = tables.interactions[signInInteractionId(c)];
+      return row === undefined || row.status === "open";
+    });
+    if (active.length > 0) {
+      await apply(completeSignIn(view(), { completions: active, declined: completions.declined }));
+    }
   }
   const weighed = await weighResponders(view(), {
     ctx,

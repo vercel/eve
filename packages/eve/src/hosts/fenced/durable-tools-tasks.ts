@@ -95,13 +95,7 @@ export function inspectHooked(store: SessionStore, kind: string): ContinuationSu
     if (deadline === undefined) return summary;
     const currentWake = summary.waiting?.wakeAt;
     const wakeAt = currentWake === undefined ? deadline : Math.min(currentWake, deadline);
-    if (summary.waiting?.askIds !== undefined) {
-      return { ...summary, waiting: { askIds: summary.waiting.askIds, wakeAt } };
-    }
-    if (summary.waiting?.hookTokens !== undefined) {
-      return { ...summary, waiting: { hookTokens: summary.waiting.hookTokens, wakeAt } };
-    }
-    return { ...summary, waiting: { wakeAt } };
+    return { ...summary, waiting: { ...summary.waiting, wakeAt } };
   });
 }
 

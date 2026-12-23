@@ -31,8 +31,9 @@ export function responderPrincipalOf(auth: SessionAuthContext | null | undefined
 export function initiatorPrincipalOf(
   auth: SessionAuthContext | null | undefined,
 ): Principal | undefined {
-  if (auth == null || auth.principalType === "anonymous") return undefined;
-  return definedFields({ id: auth.principalId, issuer: auth.issuer, type: auth.principalType });
+  return auth == null || auth.principalType === "anonymous"
+    ? undefined
+    : responderPrincipalOf(auth);
 }
 
 export function answerValueOf(answer: ResponseValue | undefined): ResponseValue {

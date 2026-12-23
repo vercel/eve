@@ -110,9 +110,7 @@ export function nextContinuationForStep(
 }
 
 export function continuationWakeAt({ waiting }: ContinuationSummary): number | undefined {
-  return (waiting?.hookTokens?.length ?? 0) > 0 || (waiting?.askIds?.length ?? 0) > 0
-    ? undefined
-    : waiting?.wakeAt;
+  return waiting?.wakeAt;
 }
 
 export function holdingDetachedTaskIds(

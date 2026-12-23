@@ -200,6 +200,7 @@ export function createRuntimeStepLifecycle(
       } = consumeAuthorizationCallbacks({
         ctx,
         input: stepInput,
+        now: stepNow(),
         session: hydratedSession,
       }));
     }

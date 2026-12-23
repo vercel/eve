@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  continuationWakeAt,
   earliestWakeAt,
   hasRunnableContinuation,
   holdingDetachedTaskIds,
@@ -61,6 +62,18 @@ describe("ToolContinuation helpers", () => {
     };
     expect(earliestWakeAt([codeMode, askWait])).toBeUndefined();
     expect(earliestWakeAt([waitingTool, askWait, laterWait, earlierWait, codeMode])).toBe(1_000);
+    const askWithDeadline: ContinuationSummary = {
+      ...askWait,
+      waiting: { askIds: ["ask-1"], wakeAt: 750 },
+    };
+    const hookWithDeadline: ContinuationSummary = {
+      ...waitingTool,
+      waiting: { hookTokens: ["tok-1"], wakeAt: 500 },
+    };
+    expect(continuationWakeAt(askWithDeadline)).toBe(750);
+    expect(continuationWakeAt(hookWithDeadline)).toBe(500);
+    expect(earliestWakeAt([laterWait, askWithDeadline])).toBe(750);
+    expect(earliestWakeAt([laterWait, askWithDeadline, hookWithDeadline])).toBe(500);
   });
 
   it("collects holding detached task IDs with holdsTurn defaulting to true", () => {

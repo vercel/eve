@@ -537,19 +537,27 @@ function openStageError(label: string | undefined, detail: string): Error {
   return new Error(`Harness interaction.open${label === undefined ? "" : ` "${label}"`} ${detail}`);
 }
 
-export function finalizeInteractionOpening(
-  opening: HD.HarnessInteractionOpening,
-  nowMs: number,
+function assertInteractionOpening(
+  opening: unknown,
   label?: string,
-): InteractionRequest {
+): asserts opening is HD.HarnessInteractionOpening {
   if (
     opening == null ||
     typeof opening !== "object" ||
+    !("request" in opening) ||
     opening.request == null ||
     typeof opening.request !== "object"
   ) {
     throw openStageError(label, "must return { request }.");
   }
+}
+
+export function finalizeInteractionOpening(
+  opening: HD.HarnessInteractionOpening,
+  nowMs: number,
+  label?: string,
+): InteractionRequest {
+  assertInteractionOpening(opening, label);
   const { request } = opening;
   if (typeof request.prompt !== "string" || typeof request.kind !== "string") {
     throw openStageError(label, "returned an invalid InteractionRequest.");
@@ -589,18 +597,27 @@ export function finalizeInteractionOpening(
   };
 }
 
+function interactionLayers<K extends keyof HD.HarnessInteractionStage>(
+  stack: HarnessStack,
+  stage: "interactionOpen" | "interactionRespond",
+  key: K,
+): { readonly fn: NonNullable<HD.HarnessInteractionStage[K]>; readonly label: string }[] {
+  if (!hasStage(stack, stage)) return [];
+  return stack.layers.flatMap((layer) => {
+    const fn = layer.definition?.interaction?.[key];
+    return typeof fn === "function"
+      ? [{ fn: fn as NonNullable<HD.HarnessInteractionStage[K]>, label: layer.label }]
+      : [];
+  });
+}
+
 export async function runInteractionOpenStage(
   stack: HarnessStack,
   makeCtx: () => HD.HarnessInteractionOpenContext,
   initial: InteractionRequest,
   nowMs: number,
 ): Promise<InteractionRequest> {
-  const layers = hasStage(stack, "interactionOpen")
-    ? stack.layers.flatMap((layer) => {
-        const fn = layer.definition?.interaction?.open;
-        return typeof fn === "function" ? [{ fn, label: layer.label }] : [];
-      })
-    : [];
+  const layers = interactionLayers(stack, "interactionOpen", "open");
   if (layers.length === 0) {
     return initial.expiresAt === undefined
       ? initial
@@ -615,14 +632,7 @@ export async function runInteractionOpenStage(
         () => fn((ctx ??= makeCtx()), () => below()),
         "interaction.open",
       );
-      if (
-        next == null ||
-        typeof next !== "object" ||
-        next.request == null ||
-        typeof next.request !== "object"
-      ) {
-        throw openStageError(label, "must return { request }.");
-      }
+      assertInteractionOpening(next, label);
       return next;
     },
     (): HD.HarnessInteractionOpening => ({
@@ -658,18 +668,10 @@ export async function runInteractionRespondStage(
   makeCtx: () => HD.HarnessInteractionRespondContext,
   coreDecision: HD.HarnessInteractionRespondDecision,
 ): Promise<HD.HarnessInteractionRespondDecision> {
-  if (!hasStage(stack, "interactionRespond")) return coreDecision;
-  const layers = stack.layers.flatMap((layer) => {
-    const fn = layer.definition?.interaction?.respond;
-    return typeof fn === "function" ? [{ fn, label: layer.label }] : [];
-  });
+  const layers = interactionLayers(stack, "interactionRespond", "respond");
   if (layers.length === 0) return coreDecision;
   let ctx: HD.HarnessInteractionRespondContext | undefined;
-  const result = await runOnion<
-    (typeof layers)[number],
-    undefined,
-    HD.HarnessInteractionRespondDecision
-  >(
+  return await runOnion<(typeof layers)[number], undefined, HD.HarnessInteractionRespondDecision>(
     layers,
     undefined,
     async ({ fn, label }, _, below) => {
@@ -685,18 +687,12 @@ export async function runInteractionRespondStage(
         ),
         label,
       );
-      if (next.status === "rejected") {
-        return next;
-      }
+      if (next.status === "rejected") return next;
       const lower = belowDecision ?? (await below());
       return lower.status === "rejected" ? lower : next;
     },
     (): HD.HarnessInteractionRespondDecision => coreDecision,
   );
-  if (coreDecision.status === "rejected" && result.status !== "rejected") {
-    return coreDecision;
-  }
-  return result;
 }
 
 export function evaluateSteerWork(

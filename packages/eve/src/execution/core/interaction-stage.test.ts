@@ -747,6 +747,92 @@ describe("defineHarness({ interaction: { open, respond } })", () => {
     expect(bobTurn.settledTurn?.output).toBe("Hello Bob!");
   });
 
+  it("expires a sign-in interaction when a late OAuth callback arrives after signInMs before any expiry wake", async () => {
+    let clock = Date.parse("2026-12-23T15:30:00.000Z");
+    let completed = 0;
+    let modelCalls = 0;
+    const auth: AuthorizationDefinition = {
+      principalType: "user",
+      vercelConnect: { connector: "oauth/billing" },
+      async getToken(): Promise<TokenResult> {
+        throw new ConnectionAuthorizationRequiredError("billing");
+      },
+      async startAuthorization({ callbackUrl }) {
+        return {
+          challenge: {
+            callbackUrl,
+            displayName: "Billing",
+            expiresAt: new Date(clock + 300_000).toISOString(),
+            url: "https://idp.example/authorize",
+          },
+          state: { started: true },
+        };
+      },
+      async completeAuthorization() {
+        completed += 1;
+        return { token: "late-token" };
+      },
+    };
+    const billingModel = defineModel({
+      auth,
+      create() {
+        return markMockModel(
+          new MockLanguageModelV4({
+            doStream: async () => {
+              modelCalls += 1;
+              return textStreamResult("Should not resume after signInMs expiry.");
+            },
+          }),
+        );
+      },
+      id: "billing/late-callback",
+    });
+    const hostPorts: HostPorts = mergeCoreHost(withAuthPorts(), {
+      provider: { modelErrors: eveModelErrorsPort },
+    });
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: createInteractionTimeoutHarness({ signInMs: 30_000 }),
+        model: "billing/late-callback",
+        resolveModel: () => billingModel as never,
+      },
+      hostPorts,
+      now: () => clock,
+      sessionId: "expire-late-sign-in-callback",
+      steps: [],
+    });
+
+    const parked = await session.send("Check billing", { auth: ALICE });
+    expect(parked.status).toBe("parked");
+    expect(parked.wakeAt).toBe(clock + 30_000);
+    const [signIn] = await session.pending();
+    expect(signIn?.request.kind).toBe("sign-in");
+
+    clock += 45_000;
+    const late = await session.completeAuthorization([
+      {
+        attemptId: signIn!.interactionId,
+        callback: { method: "GET", params: { code: "late-code" } },
+        connectionName: signIn!.request.signIn!.name,
+      },
+    ]);
+    expect(late.status).toBe("idle");
+    expect(completed).toBe(0);
+    expect(modelCalls).toBe(0);
+    expect(await session.pending()).toEqual([]);
+    const events = await session.readEvents();
+    expect(ofType(events, "interaction.settled")).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          interactionId: signIn!.interactionId,
+          outcome: "expired",
+          reason: "Interaction timed out",
+        }),
+      }),
+    );
+  });
+
   it("validates createInteractionTimeoutHarness options and applies per-kind overrides", () => {
     expect(() => createInteractionTimeoutHarness({ defaultMs: 0 })).toThrow(RangeError);
     expect(() => createInteractionTimeoutHarness({ approvalMs: -10 })).toThrow(RangeError);

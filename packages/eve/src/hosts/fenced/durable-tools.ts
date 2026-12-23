@@ -61,7 +61,11 @@ import {
 } from "#execution/core/tool-registration.js";
 import { shapeOpenedInteraction } from "#execution/core/interaction-stage.js";
 import { raceAbort } from "#execution/tool-port/call-executor.js";
-import { INTERACTION_EXPIRED_REASON, isInteractionExpired } from "#harness/hitl/index.js";
+import {
+  INTERACTION_EXPIRED_REASON,
+  isInteractionExpired,
+  parseInteractionExpiresAt,
+} from "#harness/hitl/index.js";
 import { saveContinuations } from "#harness/session-machine/transitions.js";
 import { detachedOwnerOfCall } from "#harness/session-machine/view.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
@@ -553,8 +557,15 @@ export function createResumableToolDriver(
                   spec.resume(rec.state, { answer: { expired: true }, kind: "answer" }, tCtx),
                 );
               }
+              const deadline = parseInteractionExpiresAt(row?.request.expiresAt);
               if (askCount !== undefined) rec = { ...rec, askCount, pending: { askId } };
-              return (await persist({ askIds: [askId] }), park());
+              return (
+                await persist({
+                  askIds: [askId],
+                  ...(deadline !== undefined && { wakeAt: deadline }),
+                }),
+                park(deadline)
+              );
             }
             await taintDetachedOwnerForAnswer(askId, ans);
             await settleAsks(store, [ans]);

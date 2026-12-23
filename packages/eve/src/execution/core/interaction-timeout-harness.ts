@@ -15,59 +15,42 @@ export interface InteractionTimeoutHarnessOptions {
   readonly budgetMs?: number;
 }
 
-function validateTimeoutMs(value: number | undefined, field: string): number | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-    throw new RangeError(
-      `createInteractionTimeoutHarness(): "${field}" must be a positive finite number of milliseconds; got ${String(value)}.`,
-    );
-  }
-  return value;
-}
+const FIELD_BY_KIND = {
+  approval: "approvalMs",
+  budget: "budgetMs",
+  question: "questionMs",
+  "sign-in": "signInMs",
+} as const satisfies Record<InteractionKind, keyof InteractionTimeoutHarnessOptions>;
 
-function timeoutMsForKind(
-  kind: InteractionKind,
-  options: InteractionTimeoutHarnessOptions,
-): number | undefined {
-  switch (kind) {
-    case "approval":
-      return options.approvalMs ?? options.defaultMs;
-    case "question":
-      return options.questionMs ?? options.defaultMs;
-    case "sign-in":
-      return options.signInMs ?? options.defaultMs;
-    case "budget":
-      return options.budgetMs ?? options.defaultMs;
-  }
-}
+const TIMEOUT_FIELDS = [
+  "defaultMs",
+  "approvalMs",
+  "questionMs",
+  "signInMs",
+  "budgetMs",
+] as const satisfies readonly (keyof InteractionTimeoutHarnessOptions)[];
 
 /** Creates a composable harness layer that sets `expiresAt` deadlines on opened interactions. */
 export function createInteractionTimeoutHarness(
   options: InteractionTimeoutHarnessOptions,
 ): Harness {
-  const normalized: InteractionTimeoutHarnessOptions = {
-    ...(options.defaultMs !== undefined && {
-      defaultMs: validateTimeoutMs(options.defaultMs, "defaultMs"),
-    }),
-    ...(options.approvalMs !== undefined && {
-      approvalMs: validateTimeoutMs(options.approvalMs, "approvalMs"),
-    }),
-    ...(options.questionMs !== undefined && {
-      questionMs: validateTimeoutMs(options.questionMs, "questionMs"),
-    }),
-    ...(options.signInMs !== undefined && {
-      signInMs: validateTimeoutMs(options.signInMs, "signInMs"),
-    }),
-    ...(options.budgetMs !== undefined && {
-      budgetMs: validateTimeoutMs(options.budgetMs, "budgetMs"),
-    }),
-  };
+  const normalized: Partial<Record<keyof InteractionTimeoutHarnessOptions, number>> = {};
+  for (const field of TIMEOUT_FIELDS) {
+    const value = options[field];
+    if (value === undefined) continue;
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+      throw new RangeError(
+        `createInteractionTimeoutHarness(): "${field}" must be a positive finite number of milliseconds; got ${String(value)}.`,
+      );
+    }
+    normalized[field] = value;
+  }
 
   return defineHarness({
     interaction: {
       open: async (ctx, below) => {
         const opening = await below();
-        const timeoutMs = timeoutMsForKind(ctx.kind, normalized);
+        const timeoutMs = normalized[FIELD_BY_KIND[ctx.kind]] ?? normalized.defaultMs;
         if (timeoutMs === undefined) return opening;
         return {
           ...opening,

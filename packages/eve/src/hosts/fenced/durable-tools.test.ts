@@ -6,6 +6,7 @@ import { AuthKey, SessionKey, SteeredByKey } from "#context/keys.js";
 
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
+import { createInteractionTimeoutHarness } from "#execution/core/interaction-timeout-harness.js";
 import { createMaxStepsHarness } from "#execution/core/max-steps-harness.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import { readTaskResults } from "#execution/tasks/render.js";
@@ -1269,6 +1270,110 @@ describe("resumable tool ContinuationDriver on FencedActor", () => {
           steeredBy: ["bob"],
         },
       ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("preserves ask deadlines on detached resumable tool questions and wakes with an expired answer", async () => {
+    let clock = Date.parse("2026-12-23T16:00:00.000Z");
+    const observedAnswers: unknown[] = [];
+
+    const detachedAsk = defineResumableTool<
+      Record<string, never>,
+      { readonly phase: "running" | "asked" },
+      { readonly expired: boolean }
+    >({
+      canBackground: true,
+      description: "Detaches on steer and asks a question with a timeout.",
+      inputSchema: z.object({}),
+      onDetach: () => ({
+        receipt: "Backgrounded.",
+        state: { phase: "asked" as const },
+        task: { label: "Detached ask", toolName: "detachedAsk" },
+        wait: {
+          ask: {
+            allowFreeform: false,
+            kind: "question" as const,
+            options: [
+              { id: "yes", label: "Yes" },
+              { id: "no", label: "No" },
+            ],
+            prompt: "Continue background task?",
+          },
+        },
+      }),
+      resume: (_state, event) => {
+        if (event.kind === "answer") {
+          observedAnswers.push(event.answer);
+          return { done: { expired: "expired" in event.answer && event.answer.expired === true } };
+        }
+        return { done: { expired: false } };
+      },
+      start: (_input, ctx) => ({
+        state: { phase: "running" },
+        wait: { wakeAt: ctx.now() + 60_000 },
+      }),
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({
+          use: [
+            createInteractionTimeoutHarness({ questionMs: 20_000 }),
+            createBackgroundTasksHarness(),
+            defineInternalHarness({ steerWork: () => "background" }),
+          ],
+        }),
+        instructions: "Use detachedAsk.",
+        model: createScriptedModel([
+          { toolCall: { id: "detached-exp-1", input: {}, name: "detachedAsk" } },
+          "Moved detachedAsk to background.",
+          "Detached task handled expiry.",
+        ]).model,
+        name: "detached-ask-expiry",
+        tools: { detachedAsk },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+
+    try {
+      const first = await session.send("Start");
+      expect(first.status).toBe("parked");
+
+      const steered = await session.send("Continue without waiting");
+      expect(steered.status).toBe("parked");
+      expect(steered.wakeAt).toBe(clock + 20_000);
+
+      let interactionId: string | undefined;
+      for await (const ev of session.stream({ follow: false })) {
+        if (ev.type === "interaction.opened" && ev.data.request.kind === "question") {
+          interactionId = ev.data.interactionId;
+        }
+      }
+      expect(interactionId).toBeDefined();
+
+      clock += 20_000;
+      const woken = await session.wake();
+      expect(woken?.status).toBe("idle");
+      expect(woken?.settledTurn?.output).toBe("Detached task handled expiry.");
+      expect(observedAnswers).toEqual([{ expired: true }]);
+
+      const settledEvents: unknown[] = [];
+      for await (const ev of session.stream({ follow: false })) {
+        if (ev.type === "interaction.settled" && ev.data.interactionId === interactionId) {
+          settledEvents.push(ev.data);
+        }
+      }
+      expect(settledEvents).toContainEqual(
+        expect.objectContaining({
+          interactionId,
+          outcome: "expired",
+          reason: "Interaction timed out",
+        }),
+      );
     } finally {
       await session.close();
     }

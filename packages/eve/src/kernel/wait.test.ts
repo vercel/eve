@@ -177,4 +177,53 @@ describe("sessionWait", () => {
     });
     expect(sessionWait(openFacts, expiresMs, [])).toEqual({ kind: "runnable" });
   });
+
+  it("wakes detached ask continuations at their attached deadline even when excluded from ownOpenRequestIds", () => {
+    const deadline = 8_000;
+    const detachedAsk: ContinuationSummary = {
+      callId: "det-ask-1",
+      detached: true,
+      kind: "builtin-durable",
+      onSteer: "keep",
+      version: 1,
+      waiting: { askIds: ["ask-detached"], wakeAt: deadline },
+    };
+    const detachedFacts: WaitFacts = {
+      ...facts,
+      activeTurnId: undefined,
+      ownOpenRequestIds: new Set(),
+    };
+    expect(sessionWait(detachedFacts, deadline - 1, [detachedAsk])).toEqual({ kind: "idle" });
+    expect(sessionWait(detachedFacts, deadline, [detachedAsk])).toEqual({
+      continuation: {
+        callId: "det-ask-1",
+        detached: true,
+        kind: "builtin-durable",
+        onSteer: "keep",
+        version: 1,
+      },
+      kind: "runnable",
+    });
+    const foregroundAsk: ContinuationSummary = {
+      callId: "fg-ask-1",
+      kind: "builtin-durable",
+      onSteer: "cancel",
+      version: 1,
+      waiting: { askIds: ["ask-fg"], wakeAt: deadline },
+    };
+    expect(sessionWait(facts, deadline - 1, [foregroundAsk])).toEqual({
+      kind: "waiting",
+      reasons: ["continuation"],
+      wakeAt: deadline,
+    });
+    expect(sessionWait(facts, deadline, [foregroundAsk])).toEqual({
+      continuation: {
+        callId: "fg-ask-1",
+        kind: "builtin-durable",
+        onSteer: "cancel",
+        version: 1,
+      },
+      kind: "runnable",
+    });
+  });
 });
