@@ -17,7 +17,7 @@ import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { flattenAgentConfigExtensions } from "#hosts/runtime/lower-agent-config.js";
 import type { AgentWorkflowVmDefinition } from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
-import { deriveAgentContinuationScope } from "#execution/request-agent.js";
+import { deriveHostedAgentId } from "#execution/request-agent.js";
 import { normalizePublicRoutePrefix } from "#shared/public-route-prefix.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
@@ -42,9 +42,9 @@ export type HostRuntimePlugin =
   | "skill-files";
 
 export interface HostSpec {
+  readonly agentId?: string;
   readonly agentName: string;
   readonly authored: HostAuthoredSources;
-  readonly continuationScope?: string;
   readonly extensionMounts: readonly ExtensionMountMetadata[];
   readonly extensionOverridePaths: ReadonlyMap<string, string>;
   readonly externals: ExternalsPolicy;
@@ -110,18 +110,18 @@ export function createHostSpec(
   });
 
   const publicRoutePrefix = normalizePublicRoutePrefix(mode.publicRoutePrefix);
-  const continuationScope =
+  const agentId =
     mode.workspaceMember === true || mode.vercelService === true || publicRoutePrefix !== undefined
-      ? deriveAgentContinuationScope({
+      ? deriveHostedAgentId({
           agentName: hostMetadata.agentName,
           publicRoutePrefix,
         })
       : undefined;
 
   return {
+    ...(agentId !== undefined && { agentId }),
     agentName: hostMetadata.agentName,
     authored: { packageRoot, tsconfig: resolveAuthoredTsConfigPath(packageRoot) },
-    ...(continuationScope !== undefined && { continuationScope }),
     extensionMounts: hostMetadata.extensionMounts,
     extensionOverridePaths: extensionOverridePaths(hostMetadata),
     externals: createExternalsPolicy({ hostMetadata, preset }),

@@ -32,7 +32,6 @@ export type RuntimeCompiledArtifactsSource =
 
 interface SourceIdentity {
   readonly agentId?: string;
-  readonly continuationScope?: string;
 }
 
 export interface RuntimeMemoryCompiledArtifactsSource extends SourceIdentity {
@@ -121,28 +120,24 @@ export const EMPTY_MODEL_METADATA: ModelMetadata = {
 
 export const createBundledRuntimeCompiledArtifactsSource = (
   sandboxScope?: string,
-  options: { readonly continuationScope?: string } = {},
+  options: { readonly agentId?: string } = {},
 ): RuntimeBundledCompiledArtifactsSource => ({
   kind: "bundled",
+  ...(options.agentId !== undefined && { agentId: options.agentId }),
   ...(sandboxScope !== undefined && { sandboxScope }),
-  ...(options.continuationScope !== undefined && {
-    continuationScope: options.continuationScope,
-  }),
 });
 
 export const createDiskRuntimeCompiledArtifactsSource = (
   appRoot: string,
   options: {
-    readonly continuationScope?: string;
+    readonly agentId?: string;
     readonly sandboxAppRoot?: string;
     readonly sandboxScope?: string;
   } = {},
 ): RuntimeDiskCompiledArtifactsSource => ({
   appRoot,
   kind: "disk",
-  ...(options.continuationScope !== undefined && {
-    continuationScope: options.continuationScope,
-  }),
+  ...(options.agentId !== undefined && { agentId: options.agentId }),
   ...(options.sandboxAppRoot !== undefined && { sandboxAppRoot: options.sandboxAppRoot }),
   ...(options.sandboxScope !== undefined && { sandboxScope: options.sandboxScope }),
 });
@@ -162,13 +157,9 @@ export function getRuntimeCompiledArtifactsCacheKey(
   source: RuntimeCompiledArtifactsSource,
 ): string {
   const agent = source.agentId === undefined ? "" : `:agent=${encodeURIComponent(source.agentId)}`;
-  const scope =
-    source.continuationScope === undefined
-      ? ""
-      : `:scope=${encodeURIComponent(source.continuationScope)}`;
-  if (source.kind === "memory") return `memory:${source.id}${agent}${scope}`;
-  if (source.kind !== "disk") return `bundled${agent}${scope}`;
-  const base = `disk:${source.appRoot}${agent}${scope}`;
+  if (source.kind === "memory") return `memory:${source.id}${agent}`;
+  if (source.kind !== "disk") return `bundled${agent}`;
+  const base = `disk:${source.appRoot}${agent}`;
   return source.scheduleCollectionsSource === undefined
     ? base
     : `${base}:schedules=${getRuntimeCompiledArtifactsCacheKey(source.scheduleCollectionsSource)}`;
@@ -263,9 +254,6 @@ export async function materializeCompiledArtifactsSource(
       ...(sandboxScope !== undefined && { sandboxScope }),
       ...(scheduleCollectionsSource !== undefined && { scheduleCollectionsSource }),
       ...(source.agentId !== undefined && { agentId: source.agentId }),
-      ...(source.continuationScope !== undefined && {
-        continuationScope: source.continuationScope,
-      }),
     };
     return materialized.scheduleCollectionsSource !== undefined ||
       readBundledCompiledArtifacts() === null

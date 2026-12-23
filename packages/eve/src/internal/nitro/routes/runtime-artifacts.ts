@@ -8,8 +8,8 @@ import {
 import type { SessionAgent } from "#execution/session/session-agent.js";
 
 export interface DevelopmentNitroArtifactsConfig {
+  readonly agentId?: string;
   readonly appRoot: string;
-  readonly continuationScope?: string;
   readonly inProcess?: {
     readonly getAgent: () => SessionAgent;
     readonly runtime: Runtime;
@@ -18,7 +18,7 @@ export interface DevelopmentNitroArtifactsConfig {
 }
 
 export interface ProductionNitroArtifactsConfig {
-  readonly continuationScope?: string;
+  readonly agentId?: string;
   readonly kind: "production";
   readonly sandboxScope: string;
 }
@@ -34,18 +34,14 @@ export function resolveNitroCompiledArtifactsSource(
       if (source !== undefined) return source;
     }
     return createDiskRuntimeCompiledArtifactsSource(config.appRoot, {
-      ...(config.continuationScope !== undefined && {
-        continuationScope: config.continuationScope,
-      }),
+      ...(config.agentId !== undefined && { agentId: config.agentId }),
       sandboxAppRoot: config.appRoot,
     });
   }
 
   if (readBundledCompiledArtifacts() !== null) {
     return createBundledRuntimeCompiledArtifactsSource(config.sandboxScope, {
-      ...(config.continuationScope !== undefined && {
-        continuationScope: config.continuationScope,
-      }),
+      ...(config.agentId !== undefined && { agentId: config.agentId }),
     });
   }
 
