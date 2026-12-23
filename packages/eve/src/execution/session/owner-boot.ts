@@ -27,6 +27,7 @@ import { DEFAULT_SESSION_TIMEOUT_MS } from "#execution/session/timeout.js";
 import type { SessionTimeoutControl, SessionTimeouts } from "#execution/session/timeout.js";
 import { createTurnControl, type TurnControl } from "#execution/session/turn-control.js";
 import { SESSION_CALLBACK_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
 import { resolveLocalInitialTurnCaller } from "#subagents/initial-caller.js";
@@ -60,6 +61,7 @@ async function prepareInitialOwner(
   inbox: SessionInboxHandle,
   input: {
     readonly continuationToken: string;
+    readonly retention?: AgentWorkflowRetentionDefinition;
     readonly sessionCreation: Promise<unknown>;
     readonly sessionId: string;
     readonly sessionTimeoutMs: number | false;
@@ -70,6 +72,7 @@ async function prepareInitialOwner(
   const owner: OwnedInitialSession = {
     kind: "owned",
     timeoutControl: input.timeouts({
+      ...(input.retention !== undefined && { retention: input.retention }),
       sessionId: input.sessionId,
       timeoutMs: input.sessionTimeoutMs,
     }),
@@ -136,6 +139,7 @@ export async function bootInitialOwner<Hook extends InboxHook>(
     const [preparedResult, callerResult] = await Promise.allSettled([
       prepareInitialOwner(inbox, {
         continuationToken,
+        ...(input.retention !== undefined && { retention: input.retention }),
         sessionCreation: Promise.resolve(created),
         sessionId,
         sessionTimeoutMs,

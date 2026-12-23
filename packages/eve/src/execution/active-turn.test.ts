@@ -1002,4 +1002,177 @@ describe("bindChannelSessionOperations.activeTurn", () => {
       turnId: "turn_0",
     });
   });
+
+  it("taints steeredBy when an admitted cross-principal response answers a question without tainting on approvals or clearing on caller question answers", () => {
+    const baseLines: StoredLine[] = [
+      commit([
+        { data: {}, type: "session.started" },
+        { data: { deliveryId: "d_alice", principal: ALICE_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { cause: { deliveryId: "d_alice" }, follows: null, turnId: "turn_0" },
+          type: "turn.started",
+        },
+        {
+          data: {
+            deliveryId: "d_alice",
+            parts: [{ kind: "text", text: "Run workflow" }],
+            turnId: "turn_0",
+          },
+          type: "delivery.consumed",
+        },
+        {
+          data: {
+            interactionId: "i_approval",
+            request: { kind: "approval", prompt: "Approve?" },
+            subject: { turnId: "turn_0" },
+          },
+          scope: { turnId: "turn_0" },
+          type: "interaction.opened",
+        },
+        {
+          data: {
+            interactionId: "i_q1",
+            request: { kind: "question", prompt: "Which target?" },
+            subject: { turnId: "turn_0" },
+          },
+          scope: { turnId: "turn_0" },
+          type: "interaction.opened",
+        },
+        {
+          data: {
+            interactionId: "i_q2",
+            request: { kind: "question", prompt: "Confirm?" },
+            subject: { turnId: "turn_0" },
+          },
+          scope: { turnId: "turn_0" },
+          type: "interaction.opened",
+        },
+      ]),
+      commit([
+        {
+          data: { deliveryId: "d_carol_app", principal: CAROL_PRINCIPAL },
+          type: "delivery.admitted",
+        },
+        {
+          data: {
+            deliveryId: "d_carol_app",
+            interactionId: "i_approval",
+            responseId: "r_app",
+            value: { optionId: "approve" },
+          },
+          type: "response.submitted",
+        },
+        { data: { responseId: "r_app" }, type: "response.admitted" },
+        {
+          data: { interactionId: "i_approval", outcome: "accepted" },
+          scope: { turnId: "turn_0" },
+          type: "interaction.settled",
+        },
+        {
+          data: { deliveryId: "d_carol_ref", principal: CAROL_PRINCIPAL },
+          type: "delivery.admitted",
+        },
+        {
+          data: {
+            deliveryId: "d_carol_ref",
+            interactionId: "i_q1",
+            responseId: "r_refused",
+            value: { text: "ignored" },
+          },
+          type: "response.submitted",
+        },
+        {
+          data: { outcome: "refused", reason: "denied", responseId: "r_refused" },
+          type: "response.settled",
+        },
+      ]),
+    ];
+
+    expect(foldActiveTurnTail(baseLines, { startIndex: 0 }).snapshot.steeredBy).toBeUndefined();
+
+    const afterBobQuestion = [
+      ...baseLines,
+      commit([
+        { data: { deliveryId: "d_bob_q1", principal: BOB_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: {
+            deliveryId: "d_bob_q1",
+            interactionId: "i_q1",
+            responseId: "r_bob_q1",
+            value: { text: "staging" },
+          },
+          type: "response.submitted",
+        },
+        { data: { responseId: "r_bob_q1" }, type: "response.admitted" },
+        {
+          data: { interactionId: "i_q1", outcome: "accepted" },
+          scope: { turnId: "turn_0" },
+          type: "interaction.settled",
+        },
+        {
+          data: { deliveryId: "d_bob_q1", parts: [], turnId: "turn_0" },
+          type: "delivery.consumed",
+        },
+      ]),
+    ];
+
+    expect(foldActiveTurnTail(afterBobQuestion, { startIndex: 0 }).snapshot.steeredBy).toEqual([
+      BOB_PRINCIPAL,
+    ]);
+
+    const afterAliceQuestion = [
+      ...afterBobQuestion,
+      commit([
+        {
+          data: { deliveryId: "d_alice_q2", principal: ALICE_PRINCIPAL },
+          type: "delivery.admitted",
+        },
+        {
+          data: {
+            deliveryId: "d_alice_q2",
+            interactionId: "i_q2",
+            responseId: "r_alice_q2",
+            value: { text: "yes" },
+          },
+          type: "response.submitted",
+        },
+        { data: { responseId: "r_alice_q2" }, type: "response.admitted" },
+        {
+          data: { interactionId: "i_q2", outcome: "accepted" },
+          scope: { turnId: "turn_0" },
+          type: "interaction.settled",
+        },
+        {
+          data: { deliveryId: "d_alice_q2", parts: [], turnId: "turn_0" },
+          type: "delivery.consumed",
+        },
+      ]),
+    ];
+
+    expect(foldActiveTurnTail(afterAliceQuestion, { startIndex: 0 }).snapshot.steeredBy).toEqual([
+      BOB_PRINCIPAL,
+    ]);
+
+    const afterAliceMessage = [
+      ...afterAliceQuestion,
+      commit([
+        {
+          data: { deliveryId: "d_alice_msg", principal: ALICE_PRINCIPAL },
+          type: "delivery.admitted",
+        },
+        {
+          data: {
+            deliveryId: "d_alice_msg",
+            parts: [{ kind: "text", text: "Actually do prod" }],
+            turnId: "turn_0",
+          },
+          type: "delivery.consumed",
+        },
+      ]),
+    ];
+
+    expect(
+      foldActiveTurnTail(afterAliceMessage, { startIndex: 0 }).snapshot.steeredBy,
+    ).toBeUndefined();
+  });
 });

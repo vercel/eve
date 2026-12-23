@@ -1,12 +1,11 @@
 import { connectSlackCredentials } from "@vercel/connect/eve";
 import { callSlackApi } from "eve/channels/slack";
+import { connectorUid } from "./connect.ts";
 
 // The "Deploy with Vercel" button provisions SLACK_CONNECTOR. To create a
 // connector yourself, run `vercel connect create slack --triggers` and put its
 // UID in SLACK_CONNECTOR.
-export const slackCredentials = connectSlackCredentials(
-  process.env.SLACK_CONNECTOR || "slack/company-brain",
-);
+export const slackCredentials = connectSlackCredentials(connectorUid("slack"));
 
 // When SLACK_TEAM_ID is set, only members of that workspace can reach the agent.
 // Slack Connect channels can deliver messages from people in other companies,

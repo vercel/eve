@@ -5,6 +5,8 @@ import type { ResponseValue } from "#protocol/session-events/families/response.j
 
 const IGNORED_INPUT_REASON = "Ignored because the user continued without responding.";
 export const TOOL_EXECUTION_DENIED_MESSAGE = "Tool execution was denied.";
+export const PERSON_DENIED_MESSAGE =
+  "The person asked to approve this call declined it, so it did not run.";
 const TOOL_EXECUTION_INVALID_APPROVAL_MESSAGE = "Invalid approval response.";
 
 type ApprovalTerminalStatus = "approved" | "denied" | "ignored" | "invalid";
@@ -35,8 +37,8 @@ export function resolveApprovalOutcome(response: ResponseValue | undefined): {
     return {
       approved: false,
       reason: note
-        ? `${TOOL_EXECUTION_DENIED_MESSAGE} The person who denied it wrote: ${JSON.stringify(note)}`
-        : TOOL_EXECUTION_DENIED_MESSAGE,
+        ? `${PERSON_DENIED_MESSAGE} The person who denied it wrote: ${JSON.stringify(note)}`
+        : PERSON_DENIED_MESSAGE,
       status: "denied",
     };
   }

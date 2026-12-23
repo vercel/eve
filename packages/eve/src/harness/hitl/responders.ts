@@ -1,7 +1,9 @@
 import {
+  isUnauthenticatedQuestionResponder,
   REQUESTER_ONLY_FEEDBACK,
   requesterOnlyResponse,
   sameResponder,
+  UNAUTHENTICATED_QUESTION_FEEDBACK,
 } from "#approval/requester-only.js";
 import { isSteeredApprovalPolicy, markSteeredResponseContext } from "#approval/steered-marker.js";
 import { isTurnSteered } from "#context/turn-authority.js";
@@ -80,6 +82,15 @@ export function checkResponders(
     if (view.projection.view.responses[responseId] !== undefined) continue;
     const found = batchForRequest(view, response.interactionId);
     if (found?.work.phase.kind !== "awaiting_approval") {
+      const interaction = view.projection.view.interactions[response.interactionId];
+      if (interaction?.status === "open" && interaction.request.kind === "question") {
+        const current = currentResponder(ctx);
+        const responder = auth !== undefined ? auth : current;
+        if (isUnauthenticatedQuestionResponder(current, responder)) {
+          refuse(UNAUTHENTICATED_QUESTION_FEEDBACK, responseId);
+          continue;
+        }
+      }
       if (responseId !== undefined) admit.push(responseId);
       continue;
     }

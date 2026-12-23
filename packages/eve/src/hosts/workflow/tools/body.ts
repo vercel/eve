@@ -29,6 +29,8 @@ import { parseJsonValue, type JsonValue } from "#shared/json.js";
 import { EMPTY_TOOL_DIRECTORY } from "#shared/harness-definition.js";
 import type { ToolContext } from "#tools/definition.js";
 
+import type { SessionAuthContext } from "#channel/types.js";
+import { taintSteeredBy } from "#kernel/principal.js";
 import type { WorkflowBodyDefinition } from "#execution/tools/workflow/types.js";
 export type { WorkflowBodyDefinition };
 
@@ -50,6 +52,7 @@ export interface StartedWorkflowBody {
   close(): Promise<void>;
   readonly control: WorkflowBodyControl;
   readonly outcome: Promise<WorkflowToolRunOutcome>;
+  readonly taintSteeredBy: (responder: SessionAuthContext) => void;
   readonly usage: RunUsageTally;
 }
 
@@ -108,18 +111,21 @@ export function startCallBody(input: WorkflowBodyInput): StartedWorkflowBody {
   const from = createWorkflowBodyRef(input);
   const asks = new WorkflowToolRunAsks(from.runId);
   const signals = new WorkflowCallSignals(asks);
+  const sessionAuth = { ...input.session.auth };
+  const session = { ...input.session, auth: sessionAuth };
+  const bodyInput: WorkflowBodyInput = { ...input, session };
   const run: WorkflowToolRunContext = {
-    agentContext: input.agentContext,
+    agentContext: bodyInput.agentContext,
     asks,
-    auth: input.session.auth,
-    control: input.hookToken,
+    auth: sessionAuth,
+    control: bodyInput.hookToken,
     from,
-    host: input.host,
-    owner: input.owner,
+    host: bodyInput.host,
+    owner: bodyInput.owner,
   };
   const usage = createRunUsageTally();
   const agentSessions = createAgentSessions(run, usage);
-  const ctx = createCallContext(input, signals, agentSessions.open);
+  const ctx = createCallContext(bodyInput, signals, agentSessions.open);
   attachWorkflowToolRunContext(ctx, run);
   const inProcessShim = activeInProcessWorkflowShim();
   return {
@@ -129,7 +135,7 @@ export function startCallBody(input: WorkflowBodyInput): StartedWorkflowBody {
     },
     control: signals,
     outcome: executeCallBody(
-      input,
+      bodyInput,
       ctx,
       signals,
       from,
@@ -137,6 +143,12 @@ export function startCallBody(input: WorkflowBodyInput): StartedWorkflowBody {
         | (<T>(ctx: WorkflowCallContext, fn: () => Promise<T>) => Promise<T>)
         | undefined,
     ),
+    taintSteeredBy(responder) {
+      const next = taintSteeredBy(sessionAuth.steeredBy ?? [], sessionAuth.current, responder);
+      if (next.length > 0) {
+        (sessionAuth as { steeredBy?: readonly SessionAuthContext[] }).steeredBy = next;
+      }
+    },
     usage,
   };
 }

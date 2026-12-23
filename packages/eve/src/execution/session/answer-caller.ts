@@ -34,10 +34,11 @@ export function attributeAnswers(input: {
   }
   return {
     ...stepInput,
-    answers: kept.map((answer) =>
-      own.get(answer.interactionId) === "approval"
+    answers: kept.map((answer) => {
+      const kind = own.get(answer.interactionId);
+      return kind === "approval" || kind === "question"
         ? { ...answer, responder: input.responder }
-        : answer,
-    ),
+        : answer;
+    }),
   };
 }

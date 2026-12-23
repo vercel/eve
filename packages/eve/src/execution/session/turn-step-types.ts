@@ -9,6 +9,7 @@ import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { SessionHandoverObservation } from "#execution/session-inbox/inbox.js";
 import type { ContinuationWakePayload } from "#kernel/continuation.js";
+import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
 
 export type { ContinuationWakePayload };
 
@@ -39,6 +40,7 @@ export interface TurnStepInput {
   readonly sessionState: DurableSessionState;
   readonly history: HarnessModelMessage[];
   readonly recover?: { readonly error: { readonly name?: string }; readonly stopped?: true };
+  readonly retention?: AgentWorkflowRetentionDefinition;
 }
 
 export interface DurableStepResultFields {
