@@ -231,6 +231,12 @@ export async function handleEventPost(input: {
 
   dispatch ??= dispatchOnEvent ?? builtinDefault;
   if (dispatch === null) return new Response("ok");
+  if (config.multiApp === true && multiAppIdentity === undefined) {
+    log.warn("dropped Slack event: multiApp mode requires api_app_id and installation team id", {
+      eventType: envelope.event.type,
+    });
+    return new Response("ok");
+  }
 
   if (isDuplicateEvent(envelope, payload.retry, input.handledEvents, multiAppIdentity)) {
     return new Response("ok");

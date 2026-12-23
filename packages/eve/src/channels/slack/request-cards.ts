@@ -8,6 +8,7 @@ import {
 import { responderOf } from "#protocol/session-projection/ui-selectors.js";
 import { createLogger, logError } from "#context/logging.js";
 import {
+  extractSlackMultiAppPrefix,
   extractSlackSpeakerSuffix,
   isSlackThreadlessPlaceholderToken,
   slackSessionTargetOf,
@@ -99,8 +100,9 @@ function compactSlackRouteToken(
   if (encodeURIComponent(activeToken).length <= MAX_INLINE_ROUTE_TOKEN_CHARS) {
     return activeToken;
   }
+  const multiAppPrefix = extractSlackMultiAppPrefix(activeToken) ?? "";
   const speakerSuffix = extractSlackSpeakerSuffix(activeToken) ?? "";
-  const compact = `k:${createHash("sha256").update(activeToken).digest("hex").slice(0, 24)}${speakerSuffix}`;
+  const compact = `${multiAppPrefix}k:${createHash("sha256").update(activeToken).digest("hex").slice(0, 24)}${speakerSuffix}`;
   channel.continuation?.alias(compact);
   return compact;
 }
@@ -112,7 +114,11 @@ function routeForChannel(channel: RequestCardContext["channel"], forceRoute: boo
     base.codeChannel !== true &&
     base.threadTs === "" &&
     activeToken !== undefined &&
-    isSlackThreadlessPlaceholderToken(activeToken, base.channelId);
+    isSlackThreadlessPlaceholderToken(
+      activeToken,
+      base.channelId,
+      extractSlackMultiAppPrefix(activeToken) ?? "",
+    );
   if (
     activeToken !== undefined &&
     activeToken !== slackSessionToken(base) &&

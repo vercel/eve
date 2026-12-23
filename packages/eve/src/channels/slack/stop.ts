@@ -66,11 +66,26 @@ export function parseSlackStopEvent(
 
 export async function handleSlackSessionStopped(input: {
   readonly api: SlackTransportOptions | undefined;
+  readonly appId?: string;
   readonly config: SlackChannelConfig;
   readonly event: SlackStopEvent;
   readonly resolveSession: ChannelResolveSession;
 }): Promise<void> {
-  const { api, config, event, resolveSession } = input;
+  const { api, appId, config, event, resolveSession } = input;
+  const multiApp = config.multiApp === true;
+  if (multiApp && (!appId || !event.installationTeamId)) {
+    log.warn(
+      "dropped Slack stop event: multiApp mode requires api_app_id and installation team id",
+      {
+        channelId: event.channelId,
+      },
+    );
+    return;
+  }
+  const multiAppIdentity =
+    multiApp && appId && event.installationTeamId
+      ? { appId, installationTeamId: event.installationTeamId }
+      : undefined;
   const codeChannel =
     config.codeChannels === true &&
     (event.threadTs === "" ||
@@ -78,6 +93,7 @@ export async function handleSlackSessionStopped(input: {
         event.channelId,
         buildSlackWorkspaceHandle({
           api,
+          ...(appId !== undefined && { appId }),
           botToken: config.credentials?.botToken,
           installationTeamId: event.installationTeamId,
           teamId: event.teamId,
@@ -87,6 +103,7 @@ export async function handleSlackSessionStopped(input: {
   const stopEvent = threadTs === event.threadTs ? event : { ...event, threadTs };
   const { slack, thread } = buildSlackBinding({
     api,
+    ...(appId !== undefined && { appId }),
     botToken: config.credentials?.botToken,
     channelId: stopEvent.channelId,
     codeChannel,
@@ -105,6 +122,7 @@ export async function handleSlackSessionStopped(input: {
     channelId: stopEvent.channelId,
     codeChannel,
     isDirectMessage,
+    ...(multiAppIdentity !== undefined && { multiApp: multiAppIdentity }),
     sessionKey: config.sessionKey,
     threadTs,
     userId: stopEvent.userId,

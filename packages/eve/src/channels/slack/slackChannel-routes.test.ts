@@ -3129,4 +3129,48 @@ describe("slackChannel thread context in the model input", () => {
     await Promise.allSettled(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
     expect(slashCalls).toEqual([{ appId: "A_CMD", teamId: "T_SHARED" }]);
   });
+
+  it("drops non-slash block_actions with only top-level team_id in multiApp mode", async () => {
+    const responded = vi.fn();
+    const channel = slackChannel({
+      api: { fetch: async () => Response.json({ ok: true }) },
+      credentials: { botToken: "xoxb-test", webhookVerifier: () => true },
+      multiApp: true,
+      onAnswers: async () => ({ auth: null }),
+    });
+    if (!isCompiledChannel(channel)) throw new Error("Expected compiled Slack channel.");
+    const post = channel.routes.find((route) => route.method === "POST");
+    if (!post || !isHttpRouteDefinition(post)) throw new Error("Expected Slack POST route.");
+
+    const waitUntil = vi.fn();
+    await post.handler(
+      new Request("https://example.com/eve/v1/slack", {
+        body: new URLSearchParams({
+          payload: JSON.stringify({
+            actions: [{ action_id: "eve_input:req_1:button:0", value: "yes" }],
+            api_app_id: "A_ONE",
+            channel: { id: "C01" },
+            message: { thread_ts: "1700.001", ts: "1700.002" },
+            team_id: "T_FLAT",
+            type: "block_actions",
+            user: { id: "U_ALICE" },
+          }),
+        }).toString(),
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        method: "POST",
+      }),
+      {
+        ...mockAgentRouteArgs(),
+        attachSession: vi.fn() as never,
+        from: (() => ({ respond: responded })) as never,
+        params: {},
+        requestIp: null,
+        resolveSession: async () => undefined,
+        to: vi.fn() as never,
+        waitUntil,
+      },
+    );
+    await Promise.allSettled(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
+    expect(responded).not.toHaveBeenCalled();
+  });
 });
