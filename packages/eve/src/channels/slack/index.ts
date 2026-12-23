@@ -90,6 +90,7 @@ export {
   resolveSlackBotToken,
   slackCodeChannelContinuationToken,
   slackContinuationToken,
+  slackMultiAppContinuationToken,
   slackSpeakerContinuationToken,
   type SlackPostInput,
   type SlackPostedMessage,

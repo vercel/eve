@@ -160,5 +160,6 @@
   "slackCodeChannelContinuationToken",
   "slackContinuationToken",
   "slackModelTurn",
+  "slackMultiAppContinuationToken",
   "slackSpeakerContinuationToken"
 ]

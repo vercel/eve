@@ -8,6 +8,7 @@ import {
   buildSlackBinding,
   createSlackThreadCache,
   slackContinuationToken,
+  slackMultiAppContinuationToken,
   slackSpeakerContinuationToken,
 } from "#channels/slack/api.js";
 import {
@@ -77,9 +78,11 @@ function rebuildSlackContext(
   api: SlackTransportOptions | undefined,
   credentials: SlackChannelCredentials | undefined,
   unfurls: SlackChannelConfig["unfurls"],
+  multiApp: boolean,
 ): SlackChannelContext {
   const { thread, slack } = buildSlackBinding({
     api,
+    ...(state.appId && { appId: state.appId }),
     ...(unfurls !== undefined && { unfurls }),
     botToken: credentials?.botToken,
     channelId: state.channelId ?? "",
@@ -92,18 +95,28 @@ function rebuildSlackContext(
       state.threadTs = ts;
       markTypingCleared(state);
       if (state.channelId) {
+        const scopeAlias = (baseToken: string) =>
+          multiApp && state.appId && state.installationTeamId
+            ? slackMultiAppContinuationToken({
+                appId: state.appId,
+                baseToken,
+                installationTeamId: state.installationTeamId,
+              })
+            : baseToken;
         if (state.sessionScopeSpeakerId) {
           session.continuation?.alias(
-            slackSpeakerContinuationToken({
-              channelId: state.channelId,
-              codeChannel: state.codeChannel === true,
-              threadTs: ts,
-              userId: state.sessionScopeSpeakerId,
-            }),
+            scopeAlias(
+              slackSpeakerContinuationToken({
+                channelId: state.channelId,
+                codeChannel: state.codeChannel === true,
+                threadTs: ts,
+                userId: state.sessionScopeSpeakerId,
+              }),
+            ),
           );
         } else if (state.customSessionKey !== true) {
           session.continuation?.alias(
-            slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
+            scopeAlias(slackContinuationToken({ channelId: state.channelId, threadTs: ts })),
           );
         }
       }
@@ -207,6 +220,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       channelId: null as string | null,
       threadTs: null as string | null,
       teamId: null as string | null,
+      appId: null as string | null,
       installationTeamId: null as string | null,
       triggeringUserId: null,
       triggeringMessageTs: null,
@@ -235,7 +249,14 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     space: ({ state }) => slackConversationSpace(state),
 
     context(state, session) {
-      return rebuildSlackContext(state, session, api, config.credentials, config.unfurls);
+      return rebuildSlackContext(
+        state,
+        session,
+        api,
+        config.credentials,
+        config.unfurls,
+        config.multiApp === true,
+      );
     },
 
     deliver(
@@ -299,6 +320,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
         api,
         codeChannels: config.codeChannels === true,
         credentials: config.credentials,
+        multiApp: config.multiApp === true,
       });
     },
 
