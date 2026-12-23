@@ -299,7 +299,9 @@ export class ConversationTranscript {
           if (!this.#placedIds.has(row.id!)) arrivals.push(row);
         }
       }
-      const settled = calls.every((candidate) => candidate.status === "settled");
+      const settled =
+        task.status === "settled" ||
+        (task.status !== "running" && calls.every((candidate) => candidate.status === "settled"));
       if (settled) record.settledAtMs ??= now;
       const finishing = settled && activity.pending && working;
       if ((settled && !finishing) || (!settled && stopping)) {
@@ -310,6 +312,7 @@ export class ConversationTranscript {
             settled
               ? {
                   ...call,
+                  outcome: task.outcome ?? call.outcome,
                   output: callOutputSource(sessionTables(conversation.view), call.callId)?.output,
                 }
               : { outcome: "interrupted", status: "settled" },

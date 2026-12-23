@@ -2,8 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { createAgent } from "#embed/create-agent.js";
-import { createSession } from "#hosts/local/dev-session.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { mockModel, type MockModelRequest, type MockModelResponse } from "#evals/mock-model.js";
 import { startTuiRunner, waitForScreenCondition } from "#testing/process-cli/tui-runner-harness.js";
 import { defineTool } from "#public/tools/index.js";
@@ -15,6 +14,13 @@ const TICKER = "GOOG";
 const PRICE = "178.92";
 
 function taskResultOf(request: MockModelRequest, tool: string): string | undefined {
+  for (const entry of [...request.toolResults].reverse()) {
+    if (entry.name === "eve__task_wait") {
+      const serialized =
+        typeof entry.output === "string" ? entry.output : JSON.stringify(entry.output);
+      if (serialized.includes(tool) || serialized.length > 0) return serialized;
+    }
+  }
   const pattern = new RegExp(`<task_result [^>]*tool="${tool}"[^>]*>([\\s\\S]*?)</task_result>`);
   for (const message of [...request.messages].reverse()) {
     if (message.role !== "user") continue;
@@ -48,10 +54,10 @@ describe("EveTUIRunner subagent delegation", () => {
       if (request.toolResults.some((entry) => entry.name === "echo-marker")) {
         return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
       }
-      return { toolCalls: [{ input: { message: "ping" }, name: "echo-marker" }] };
+      return { toolCalls: [{ input: { background: true, prompt: "ping" }, name: "echo-marker" }] };
     };
 
-    const agent = await createAgent({
+    const agent = createAgent({
       defaultTools: false,
       model: mockModel(parentRespond),
       modelContextWindowTokens: 1_000_000,
@@ -67,7 +73,7 @@ describe("EveTUIRunner subagent delegation", () => {
         },
       },
     });
-    const session = await createSession(agent);
+    const session = agent.session("tui-subagent-echo");
     const { input, runPromise, screen, stop } = await startTuiRunner({
       columns: 120,
       rows: 50,
@@ -108,6 +114,7 @@ describe("EveTUIRunner subagent delegation", () => {
         .end()
         .then((delivery) => delivery.result())
         .catch(() => {});
+      await agent.close();
     }
   });
 
@@ -136,7 +143,10 @@ describe("EveTUIRunner subagent delegation", () => {
       return {
         toolCalls: [
           {
-            input: { message: `Call get_stock_price with ticker "${TICKER}".` },
+            input: {
+              background: true,
+              prompt: `Call get_stock_price with ticker "${TICKER}".`,
+            },
             name: "stock-price",
           },
         ],
@@ -148,7 +158,7 @@ describe("EveTUIRunner subagent delegation", () => {
         ? { toolCalls: [{ input: { ticker: TICKER }, name: "get_stock_price" }] }
         : `${TICKER} is trading at ${PRICE}.`;
 
-    const agent = await createAgent({
+    const agent = createAgent({
       defaultTools: false,
       model: mockModel(parentRespond),
       modelContextWindowTokens: 1_000_000,
@@ -167,7 +177,7 @@ describe("EveTUIRunner subagent delegation", () => {
         },
       },
     });
-    const session = await createSession(agent);
+    const session = agent.session("tui-subagent-hitl");
     const { input, runPromise, screen, stop } = await startTuiRunner({
       columns: 140,
       rows: 60,
@@ -208,6 +218,7 @@ describe("EveTUIRunner subagent delegation", () => {
         .end()
         .then((delivery) => delivery.result())
         .catch(() => {});
+      await agent.close();
     }
   });
 });
