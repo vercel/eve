@@ -58,7 +58,15 @@ export async function nativeThenText<T>(
     });
     return await fallback();
   }
-  return kept === undefined && (ctx.overflow || ctx.requested) ? await fallback() : kept;
+  const cappedByTokenLimit =
+    maxThresholdTokens !== undefined &&
+    !belowThreshold(
+      ctx,
+      thresholdTokens(ctx.model.contextWindowTokens, threshold, maxThresholdTokens),
+    );
+  return kept === undefined && (ctx.overflow || ctx.requested || cappedByTokenLimit)
+    ? await fallback()
+    : kept;
 }
 
 export function defaultCompactionStrategy(

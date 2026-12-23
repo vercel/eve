@@ -185,7 +185,6 @@ export function textCompactionStrategy(
       if (!(error instanceof CompactionOverLimitError)) throw error;
       if (ctx.requested) throw error;
       if (window === undefined) {
-        if (error instanceof RetainedSkillsOverLimitError) throw error;
         log.warn(
           `${error.message} eve doesn't know this model's context window, so it sends the request as it is. Set \`modelContextWindowTokens\` in \`agent.ts\` to compact against it.`,
           scope,
