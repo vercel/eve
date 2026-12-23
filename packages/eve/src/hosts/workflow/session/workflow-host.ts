@@ -29,7 +29,8 @@ export function workflowSessionHost(boot: SessionBoot, inbox: SessionInboxHandle
     cancelWork: (input) => cancelWorkflowWorkStep(input),
     refreshChannelStatus: (input) => refreshChannelStatusStep(input),
     retireIdleTasks: (input) => retireIdleWorkflowTasksStep(input),
-    runTurnStep: (input) => turnStep(input),
+    runTurnStep: (input) =>
+      turnStep(boot.retention === undefined ? input : { ...input, retention: boot.retention }),
     until: (at) => sleep(new Date(at)),
     toolStubs: workflowToolStubs,
   };
