@@ -42,6 +42,7 @@ const SLEEP_OUTPUT_SCHEMA = defineJsonSchema<SleepToolOutput>(SLEEP_OUTPUT_SCHEM
 export const sleep: ToolDefinition<SleepToolInput, SleepToolOutput> = Object.assign(
   frameworkTool(
     defineResumableTool<SleepToolInput, { readonly seconds: number }, SleepToolOutput>({
+      builtinId: "eve:sleep",
       description: SLEEP_TOOL_DESCRIPTION,
       inputSchema: SLEEP_INPUT_SCHEMA,
       onSteer: "cancel",

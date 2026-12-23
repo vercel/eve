@@ -514,4 +514,136 @@ describe("handleStepResult missing outputSchema retries", () => {
     );
     expect(current.compaction.lastKnownInputTokens).toBeUndefined();
   });
+
+  it("does not mark a parked batch endsTurn when foreground continuations run beside an endsTurn tool", async () => {
+    let current = withOpenTurn(
+      {
+        compaction: {},
+        continuationToken: "http:fg-continuation-ends-turn",
+        history: [],
+        sessionId: "fg-continuation-ends-turn",
+      },
+      { sequence: 1, turnId: "turn_0" },
+    );
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, current.sessionId);
+    enterSessionProjection(ctx, current.state);
+    const core = createCoreAgent({ model: "openai/gpt-5.4" });
+    const host = { host: { attachments: NOOP_ATTACHMENTS } };
+    const runtime: StepRuntime = {
+      config: {
+        ctx,
+        harness: core.harness,
+        resolveModel: async () => {
+          throw new Error("unused");
+        },
+      },
+      consumeDeferCallerSteeredClear: () => false,
+      ctx,
+      emit: async () => {},
+      endsTurn: true,
+      finalReplyOnly: false,
+      hasDelegatedCaller: false,
+      hostPorts: resolveCoreHost(host),
+      instrumentation: undefined,
+      isFrameworkTool: () => false,
+      setFrameworkTools: () => {},
+    };
+    const store: SessionStore = {
+      apply: async (change) => {
+        if ("events" in change) {
+          current = withPublished(saveTransition(current, change), change.events);
+        } else {
+          current = withPublished(current, eventsOf(change));
+        }
+        enterSessionProjection(ctx, current.state);
+      },
+      position: () => turnPosition(store.view().projection),
+      publish: async (publication) => {
+        current = withPublished(current, eventsOf(publication));
+      },
+      session: () => current,
+      setSession: (next) => {
+        current = next;
+      },
+      view: () => sessionView(storedProjection(current.state), current.state),
+    };
+
+    const step = await withCoreHost(host, () =>
+      handleStepResult(runtime, store, {
+        catalog: { entries: new Map(), get: () => undefined, tools: {} },
+        endsTurnTools: new Map([["no_reply", true]]),
+        modelId: "m",
+        profile: { provider: "openai" },
+        promptMessages: [{ content: "hi", kind: "user", role: "user" }],
+        result: {
+          continuations: [
+            {
+              callId: "call-workflow",
+              kind: "workflow-tool",
+              state: { phase: "starting" },
+              version: 1,
+            },
+          ],
+          finishReason: "tool-calls",
+          response: {
+            messages: [
+              {
+                content: [
+                  {
+                    input: {},
+                    toolCallId: "call-workflow",
+                    toolName: "deploy_service",
+                    type: "tool-call",
+                  },
+                  {
+                    input: {},
+                    toolCallId: "call-no-reply",
+                    toolName: "no_reply",
+                    type: "tool-call",
+                  },
+                ],
+                role: "assistant",
+              },
+              {
+                content: [
+                  {
+                    output: { type: "json", value: { ok: true } },
+                    toolCallId: "call-no-reply",
+                    toolName: "no_reply",
+                    type: "tool-result",
+                  },
+                ],
+                role: "tool",
+              },
+            ],
+          },
+          text: "",
+          toolCalls: [
+            {
+              input: {},
+              toolCallId: "call-workflow",
+              toolName: "deploy_service",
+              type: "tool-call",
+            },
+            { input: {}, toolCallId: "call-no-reply", toolName: "no_reply", type: "tool-call" },
+          ],
+          toolResults: [
+            {
+              input: {},
+              output: { ok: true },
+              toolCallId: "call-no-reply",
+              toolName: "no_reply",
+              type: "tool-result",
+            },
+          ],
+        },
+      } as never),
+    );
+
+    expect(step.outcome.kind).toBe("continue");
+    const batches = store.view().turn.batches;
+    expect(batches).toHaveLength(1);
+    expect(batches[0]?.endsTurn).toBeUndefined();
+  });
 });

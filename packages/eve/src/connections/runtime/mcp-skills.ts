@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { MCPClient } from "@ai-sdk/mcp";
 import { z } from "zod";
 import type { ConnectionSkillMetadata } from "#shared/connection-types.js";
+import { isSafeSkillSegment, parseSkillUri } from "#shared/mcp-skill-uri.js";
 
 const extension = "io.modelcontextprotocol/skills";
 const skillName = z
@@ -19,7 +20,13 @@ const resource = z.object({
 });
 const manifest = z.object({
   uri: z.string().max(128),
-  frontmatter: z.object({ description: z.string().min(1).max(1024) }),
+  frontmatter: z.object({
+    description: z
+      .string()
+      .min(1)
+      .max(1024)
+      .refine((value) => value.trim().length > 0),
+  }),
   resources: z.array(resource).min(1).max(512),
 });
 const cacheHints = z.object({ ttlMs: z.number().nonnegative().optional() });
@@ -127,11 +134,7 @@ async function listMcpSkills(client: MCPClient, signal: AbortSignal) {
 }
 
 function safePath(path: string): boolean {
-  return (
-    path.length <= 2048 &&
-    !/[\\%?#\p{Cc}]/u.test(path) &&
-    path.split("/").every((part) => part !== "" && part !== "." && part !== "..")
-  );
+  return path.length <= 2048 && !/\p{Cc}/u.test(path) && path.split("/").every(isSafeSkillSegment);
 }
 
 export async function readMcpSkill(
@@ -170,19 +173,18 @@ async function readSkillText(
   const files = new Map<string, z.infer<typeof resource>>();
   let total = 0;
   for (const file of skill.resources) {
-    const segments = file.uri.slice(root.length).split("/").map(decodeURIComponent);
-    const relative = segments.join("/");
+    const parsed = file.uri.startsWith(root) ? parseSkillUri(file.uri) : undefined;
     total += file.size;
     if (
-      !file.uri.startsWith(root) ||
-      segments.some((segment) => segment.includes("/")) ||
-      !safePath(relative) ||
-      files.has(relative) ||
+      parsed?.skill !== name ||
+      parsed.path === undefined ||
+      !safePath(parsed.path) ||
+      files.has(parsed.path) ||
       total > 16 * 1024 * 1024
     ) {
       throw new Error("Invalid MCP skill resource manifest.");
     }
-    files.set(relative, file);
+    files.set(parsed.path, file);
   }
   const file = files.get(path);
   if (!file || !files.has("SKILL.md"))

@@ -253,9 +253,10 @@ export async function searchDirectoryCatalog(input: {
       unknownNamespaceMessage(
         namespace,
         visibleConnections.length > 0
-          ? visibleConnections.map(({ connectionName, description }) => ({
+          ? visibleConnections.map(({ connectionName, description, skills }) => ({
               description,
               name: connectionName,
+              skills: skills && directory.has(SKILL_TOOL_NAME),
             }))
           : connectionNamespaces,
         batches,
@@ -297,12 +298,17 @@ function directoryEntryCandidate(entry: ToolDirectoryEntry): SearchCandidate {
 
 function unknownNamespaceMessage(
   namespace: string,
-  connections: readonly { readonly description: string; readonly name: string }[],
+  connections: readonly {
+    readonly description: string;
+    readonly name: string;
+    readonly skills?: boolean | undefined;
+  }[],
   batches: readonly SearchCandidateBatch[],
   searchToolName: string,
 ): string {
-  if (connections.some(({ name }) => name === namespace)) {
-    return `Connection "${namespace}" has no tools.`;
+  const connection = connections.find(({ name }) => name === namespace);
+  if (connection) {
+    return `Connection "${namespace}" has no ${connection.skills ? "tools or skills" : "tools"}.`;
   }
   for (const batch of batches) {
     if (batch.emptyNamespace?.match === namespace) return batch.emptyNamespace.message;
@@ -357,12 +363,15 @@ async function searchConnection(
     }
     if ("skills" in remote) {
       for (const skill of remote.skills) {
-        candidates.push(
-          skillCandidate({
-            name: connectionToolName(name, skill.name),
-            description: skill.description,
-          }),
-        );
+        const fullName = connectionToolName(name, skill.name);
+        candidates.push({
+          connection: { name, description: connection.description },
+          description: skill.description,
+          fullName,
+          kind: "skill",
+          name: skill.name,
+          result: () => ({ description: skill.description, skill: fullName }),
+        });
       }
     }
     if ("authorization" in listing || "authorization" in remote)

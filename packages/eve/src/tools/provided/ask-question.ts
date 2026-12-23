@@ -76,6 +76,7 @@ export const askQuestion: ToolDefinition<AskQuestionInput, AskQuestionOutput> = 
       { readonly options?: readonly { readonly description: string; readonly label: string }[] },
       AskQuestionOutput
     >({
+      builtinId: "eve:ask_question",
       description: ASK_QUESTION_TOOL_DESCRIPTION,
       inputSchema: ASK_QUESTION_INPUT_SCHEMA,
       onSteer: "cancel",

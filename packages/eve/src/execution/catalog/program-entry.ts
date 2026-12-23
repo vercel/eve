@@ -1,5 +1,5 @@
 import { registrationOf } from "#execution/core/tool-registration.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
   SEARCH_TOOL_NAME,
   SKILL_TOOL_NAME,
@@ -27,7 +27,7 @@ export function programEntry(
   const direct = { issue: `"${name}" is in your tool list; call it directly.` };
   if (name === SUBSCRIBE_TOOL || name === STOP_SUBSCRIPTION_TOOL) {
     const entry = callable.get(name);
-    return entry?.frameworkTool && entry.rootOnly && entry.execute ? { entry } : direct;
+    return entry?.frameworkTool && isRootOnlyTool(entry) && entry.execute ? { entry } : direct;
   }
   if (eveNamespaceReservation(name) !== undefined) return direct;
   const entry = callable.get(name);

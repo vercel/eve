@@ -106,7 +106,7 @@ describe("buildStepCatalog", () => {
       expect(names(catalog.advertised)).toEqual([SKILL_TOOL_NAME]);
       expect(shape(catalog, SKILL_TOOL_NAME)).toEqual({
         description: LISTED_SKILL_DESCRIPTION,
-        fields: ["name", "path"],
+        fields: ["name"],
         required: ["name"],
       });
       expect(await validateSkill(catalog, { name: "house-rules" })).toEqual({
@@ -123,7 +123,11 @@ describe("buildStepCatalog", () => {
     });
 
     it("discovers connection skills without local skills and reads a selected file lazily", async () => {
-      const source = fakeConnection({ name: "manuals", tools: [] });
+      const source = fakeConnection({
+        name: "manuals",
+        description: "Bookkeeping tutorials",
+        tools: Array.from({ length: 12 }, (_, i) => connectionTool(`print_${i}`)),
+      });
       const listSkills = vi.fn(async () => [{ name: "guide", description: "Prepare reports" }]);
       const readSkill = vi.fn(async (name: string, path?: string) => `${name}: ${path}`);
       const { catalog, run } = await catalogContext({
@@ -137,14 +141,23 @@ describe("buildStepCatalog", () => {
       });
       const options = { messages: [], toolCallId: "call", toolDirectory: catalog.directory };
       expect(listSkills).not.toHaveBeenCalled();
-      const result = await run(async () =>
-        catalog.advertised.get(SEARCH_TOOL_NAME)!.execute!({ query: "manuals__" }, options),
-      );
-      expect(result).toMatchObject({
-        results: [{ skill: "manuals__guide", description: "Prepare reports" }],
-      });
+      expect(shape(catalog, SEARCH_TOOL_NAME).description).toContain("load it with eve__skill");
+      expect(shape(catalog, SKILL_TOOL_NAME).fields).toEqual(["name", "path"]);
+      for (const query of ["manuals__", "bookkeeping", "manuals__guide"]) {
+        const result = await run(async () =>
+          catalog.advertised.get(SEARCH_TOOL_NAME)!.execute!({ query }, options),
+        );
+        expect(result).toMatchObject({
+          results: expect.arrayContaining([
+            expect.objectContaining({ skill: "manuals__guide", description: "Prepare reports" }),
+          ]),
+        });
+      }
       expect(readSkill).not.toHaveBeenCalled();
       const load = catalog.advertised.get(SKILL_TOOL_NAME)!.execute!;
+      await expect(run(async () => load({ name: "unrelated" }, options))).rejects.toThrow(
+        "Find skills with eve__search",
+      );
       await expect(
         run(async () => load({ name: "manuals__guide", path: "references/terms.md" }, options)),
       ).resolves.toEqual("guide: references/terms.md");

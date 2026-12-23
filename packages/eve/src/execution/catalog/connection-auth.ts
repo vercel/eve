@@ -6,6 +6,7 @@ import { getAuthorizationResults } from "#harness/authorization.js";
 import type { ContextReader } from "#context/key.js";
 import { createLogger } from "#context/logging.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
+import { turnSteeredMessage } from "#connections/runtime/identity-hold.js";
 import { passesToolFilter } from "#connections/runtime/tool-filter.js";
 import { resolveConnectionAuthorization } from "#connections/runtime/resolve-authorization.js";
 import {
@@ -95,7 +96,20 @@ export async function listConnectionSkills(
   } catch (error) {
     if (isConnectionAuthorizationRequiredError(error))
       return authorizationRequired(connection.connectionName, session, error);
-    return { failure: `Failed to list skills for "${connection.connectionName}".` };
+    const name = connection.connectionName;
+    if (error instanceof ListingTimeoutError) return { failure: error.message };
+    if (isConnectionAuthorizationFailedError(error)) {
+      const failure =
+        error.reason === "turn_steered"
+          ? turnSteeredMessage(`connection "${name}"`)
+          : `Authorization failed while listing skills for "${name}".`;
+      return { error, failure };
+    }
+    log.warn("failed to load connection skills", {
+      connection: name,
+      category: error instanceof Error ? error.name : "unknown",
+    });
+    return { failure: `Failed to list skills for "${name}".` };
   }
 }
 

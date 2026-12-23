@@ -314,6 +314,8 @@ function publicToolsResolver(layer: HarnessLayer): Resolver<ToolTable> | undefin
     const toolsCtx: HD.HarnessToolsContext = {
       ...observerCtxFor(run),
       isSubagent,
+      listLazy: async (filter) =>
+        (await runOutsideReadOnlyState(async () => (await load()).lazySource?.list(filter))) ?? [],
       model: run.model,
       get namespaces() {
         return (lower ?? run.tools).lazySource?.namespaces ?? [];

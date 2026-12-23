@@ -748,7 +748,6 @@ const FACT_VALUE_HELPERS = new Set([
 ]);
 const FACT_READER_PREFIXES = [
   "packages/eve/src/backcompat/v26/history.ts",
-  "packages/eve/src/backcompat/v26/history.fixtures.ts",
   "packages/eve/src/backcompat/v26/legacy-session/snapshot.ts",
   "packages/eve/src/instrumentation/",
   "packages/eve/src/client/",

@@ -383,6 +383,18 @@ function currentModuleFrame(): string | undefined {
 export const CORE_HOST_REALM = coreHostRealmFor(currentModuleFrame());
 const CORE_HOST_SCOPE = Symbol.for(`eve.core-host${CORE_HOST_REALM}`);
 
+function resolveTelemetry(t: TelemetryHost | undefined): ResolvedTelemetryHost {
+  if (t === undefined) return DEFAULT_TELEMETRY;
+  const out: ResolvedTelemetryHost = {
+    packageUserAgent: (t.packageUserAgent ?? DEFAULT_TELEMETRY.packageUserAgent).bind(t),
+    recordErrorOnActiveSpan: t.recordErrorOnActiveSpan.bind(t),
+  };
+  if (t.inspectError) out.inspectError = t.inspectError.bind(t);
+  if (t.redactsErrorContent) out.redactsErrorContent = t.redactsErrorContent.bind(t);
+  if (t.redactSpanAttributes) out.redactSpanAttributes = t.redactSpanAttributes.bind(t);
+  return out;
+}
+
 export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
   return {
     ...(host.auth !== undefined && { auth: host.auth }),
@@ -391,13 +403,7 @@ export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
       ...host.provider,
       webSearchProvider: host.provider?.webSearchProvider ?? DEFAULT_WEB_SEARCH_PROVIDER,
     },
-    telemetry:
-      host.telemetry === undefined
-        ? DEFAULT_TELEMETRY
-        : {
-            ...host.telemetry,
-            packageUserAgent: host.telemetry.packageUserAgent ?? DEFAULT_TELEMETRY.packageUserAgent,
-          },
+    telemetry: resolveTelemetry(host.telemetry),
   };
 }
 
