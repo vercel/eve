@@ -952,4 +952,87 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
     const afterHarvest = await session.runtime.getRecord("task-wait-expiry-parent");
     expect(storedProjection(afterHarvest?.state).view.tasks.bg1).toBeUndefined();
   });
+
+  it("serializes concurrent open() calls after expiry so child token usage is billed only once", async () => {
+    let clock = 1_000;
+    const workerAgent = {
+      defaultTools: false as const,
+      description: "Metered worker.",
+      limits: { sessionTimeoutMs: 50 },
+      model: createScriptedModel(["done-once"]).model,
+      modelContextWindowTokens: 128_000,
+    };
+
+    let firstChildId: string | undefined;
+    const harness = defineHarness({
+      tools: {
+        start_worker: defineTool({
+          description: "Start worker.",
+          execute: async (_input, ctx) => {
+            const opened = await ctx.sessions!.open("metered", {
+              agent: workerAgent,
+              onSettle: "deliver",
+            });
+            firstChildId = opened.childSessionId;
+            await ctx.sessions!.send("metered", "bill once");
+            return "started";
+          },
+          inputSchema: z.object({}),
+        }),
+        concurrent_reopen: defineTool({
+          description: "Call open() concurrently after expiry.",
+          execute: async (_input, ctx) => {
+            await Promise.all([
+              ctx.sessions!.open("metered", { agent: workerAgent, onSettle: "deliver" }),
+              ctx.sessions!.open("metered", { agent: workerAgent, onSettle: "deliver" }),
+            ]);
+            return "reopened";
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness,
+        model: createScriptedModel([
+          { toolCall: { id: "c1", input: {}, name: "start_worker" } },
+          "started",
+          { toolCall: { id: "c2", input: {}, name: "concurrent_reopen" } },
+          "reopened",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      now: () => clock,
+      sessionId: "concurrent-retire-parent",
+      storage: memory(),
+    });
+
+    await session.send("Start metered worker.");
+    const childRuntime = session.runtime.subagent?.("metered");
+    expect(childRuntime).toBeDefined();
+    await vi.waitFor(async () => {
+      const rec = await childRuntime!.getRecord(firstChildId!);
+      expect(Object.values(storedProjection(rec?.state).view.turns).at(-1)?.status).toBe("settled");
+    });
+
+    clock += 100;
+    await childRuntime!.end(firstChildId!, "session-timeout");
+    await session.send("Reopen concurrently.");
+
+    const usageEvents: unknown[] = [];
+    for await (const ev of session.stream({ follow: false })) {
+      if (
+        ev.type === "usage.recorded" &&
+        ev.data.owner !== undefined &&
+        "callId" in ev.data.owner &&
+        ev.data.owner.callId === "c2"
+      ) {
+        usageEvents.push(ev.data);
+      }
+    }
+    expect(usageEvents).toHaveLength(1);
+  });
 });

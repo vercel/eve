@@ -773,6 +773,18 @@ export function createChildSessionsHost<
       ),
     );
   };
+  const retiring = new Map<string, Promise<boolean>>();
+  const openQueues = new Map<string, Promise<unknown>>();
+  const serializeOpen = async <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+    const previous = openQueues.get(key) ?? Promise.resolve();
+    const current = previous.catch(() => undefined).then(fn);
+    openQueues.set(key, current);
+    try {
+      return await current;
+    } finally {
+      if (openQueues.get(key) === current) openQueues.delete(key);
+    }
+  };
   const retireExpiredChild = async (
     pid: string,
     name: string,
@@ -782,29 +794,41 @@ export function createChildSessionsHost<
     chargeCallId?: string,
   ): Promise<boolean> => {
     if (rec.closed || running.has(rec.childSessionId) || !isEnded(cr)) return false;
-    endedChildren.add(rec.childSessionId);
-    const total = positiveUsageOf(cr);
-    const delta = subtractUsage(total, rec.chargedUsage);
-    const canBill = store !== undefined || hasActiveUsageSink();
-    await writeEntry(
-      pid,
-      name,
-      {
-        ...rec,
-        ...(total && canBill && { chargedUsage: total }),
-        closed: true,
-        collected: true,
-      },
-      store,
-    );
-    if (delta && canBill) {
-      const owner = store?.view().projection.view.children[rec.childSessionId]?.owner;
-      const callId =
-        chargeCallId ?? (owner && "callId" in owner ? owner.callId : taskIdOf(name, rec));
-      await chargeChildUsage(pid, callId, rec.childSessionId, delta, store);
+    const inflight = retiring.get(rec.childSessionId);
+    if (inflight !== undefined) return await inflight;
+    const task = (async (): Promise<boolean> => {
+      const current = (await readMap(pid, store))[name];
+      if (!current || current.closed || current.childSessionId !== rec.childSessionId) return false;
+      endedChildren.add(current.childSessionId);
+      const total = positiveUsageOf(cr);
+      const delta = subtractUsage(total, current.chargedUsage);
+      const canBill = store !== undefined || hasActiveUsageSink();
+      await writeEntry(
+        pid,
+        name,
+        {
+          ...current,
+          ...(total && canBill && { chargedUsage: total }),
+          closed: true,
+          collected: true,
+        },
+        store,
+      );
+      if (delta && canBill) {
+        const owner = store?.view().projection.view.children[current.childSessionId]?.owner;
+        const callId =
+          chargeCallId ?? (owner && "callId" in owner ? owner.callId : taskIdOf(name, current));
+        await chargeChildUsage(pid, callId, current.childSessionId, delta, store);
+      }
+      await emitEnded(store, taskIdOf(name, current), "completed", undefined, "session-ended");
+      return true;
+    })();
+    retiring.set(rec.childSessionId, task);
+    try {
+      return await task;
+    } finally {
+      if (retiring.get(rec.childSessionId) === task) retiring.delete(rec.childSessionId);
     }
-    await emitEnded(store, taskIdOf(name, rec), "completed", undefined, "session-ended");
-    return true;
   };
   const statusOf = async (
     name: string,
@@ -991,103 +1015,111 @@ export function createChildSessionsHost<
       deny: (n, id, reason) => answerChild(n, id, "deny", reason),
       async open(name, options) {
         const p = pid();
-        let existing = (await readMap(p, env.store))[name];
-        const target =
-          typeof options.agent === "string"
-            ? options.agent
-            : (options.target ?? options.agent.id ?? options.agent.name ?? name);
-        const child = runtimeFor(
-          target,
-          typeof options.agent === "string" ? undefined : (options.agent as TDef),
-        );
-        if (!child) throw new Error(`Unknown subagent "${target}".`);
-        if (existing && !existing.closed && !running.has(existing.childSessionId)) {
-          const existingChild = runtimeFor(existing.target);
-          const existingRecord = existingChild
-            ? await existingChild.getRecord(existing.childSessionId)
-            : undefined;
-          if (await retireExpiredChild(p, name, existing, existingRecord, env.store, env.callId)) {
-            existing = { ...existing, closed: true, collected: true };
-          }
-        }
-        const turnTag =
-          env.store?.position().turnId ?? `seq_${env.store?.position().sequence ?? 0}`;
-        const relayApprovals = options.relayApprovals ?? existing?.relayApprovals ?? "human";
-        const onSettle = options.onSettle ?? existing?.onSettle ?? "manual";
-        const reopening = existing?.closed === true;
-        if (existing && !existing.closed) {
-          if (existing.target !== target) {
-            throw new Error(
-              `Child session "${name}" is already open for target "${existing.target}".`,
-            );
-          }
-          if (existing.relayApprovals === "human" && relayApprovals !== "human") {
-            throw new Error(
-              `Cannot downgrade live child session "${name}" from human approval relay.`,
-            );
-          }
-        }
-        const epoch = reopening && existing ? (existing.epoch ?? 0) + 1 : existing?.epoch;
-        let cid = reopening
-          ? SP.childIdOf(p, `${turnTag}:${name}:r${epoch}`)
-          : (existing?.childSessionId ?? SP.childIdOf(p, name));
-        if (!existing) {
-          const prev = await child.getRecord(cid);
-          const did = `subagent:${turnTag}:${name}`;
-          if (
-            prev &&
-            prev.deliveredIds?.includes(did) !== true &&
-            !prev.pendingInputs.some((i) => i.deliveries?.some((d) => d.deliveryId === did))
-          )
-            cid = SP.childIdOf(p, `${turnTag}:${name}`);
-        }
-        const rec: ChildSessionRecord =
-          existing && !existing.closed
-            ? { ...existing, onSettle, relayApprovals }
-            : {
-                ...authOf({}, env.ctx, env.store),
-                childSessionId: cid,
-                ...(epoch !== undefined && { epoch }),
-                onSettle,
-                relayApprovals,
-                route: [...baseRoute, target],
-                target,
-                turnId: env.store?.position().turnId,
+        return await serializeOpen(`${p}:${name}`, async () => {
+          let existing = (await readMap(p, env.store))[name];
+          const target =
+            typeof options.agent === "string"
+              ? options.agent
+              : (options.target ?? options.agent.id ?? options.agent.name ?? name);
+          const child = runtimeFor(
+            target,
+            typeof options.agent === "string" ? undefined : (options.agent as TDef),
+          );
+          if (!child) throw new Error(`Unknown subagent "${target}".`);
+          if (existing && !existing.closed && !running.has(existing.childSessionId)) {
+            const existingChild = runtimeFor(existing.target);
+            const existingRecord = existingChild
+              ? await existingChild.getRecord(existing.childSessionId)
+              : undefined;
+            if (
+              await retireExpiredChild(p, name, existing, existingRecord, env.store, env.callId)
+            ) {
+              existing = (await readMap(p, env.store))[name] ?? {
+                ...existing,
+                closed: true,
+                collected: true,
               };
-        const turnId = env.store?.position().turnId;
-        if (env.store && turnId) {
-          const view = env.store.view().projection.view;
-          if (!view.children[rec.childSessionId]) {
-            await env.store.apply(
-              unchangedBy(
-                openChild(
-                  {
-                    name: target,
-                    owner: { callId: env.callId },
-                    sessionId: rec.childSessionId,
-                    stream: `/eve/v1/session/${encodeURIComponent(rec.childSessionId)}/stream`,
-                  },
-                  { turnId },
-                ),
-                env.store.view().turn,
-              ),
-            );
+            }
           }
-          const taskId = taskIdOf(name, rec);
-          if (onSettle === "deliver" && !view.tasks[taskId] && view.calls[env.callId]) {
-            await env.store.apply(
-              unchangedBy(
-                startChildTask(
-                  { kind: "agent", name: target, startedBy: { callId: env.callId }, taskId },
-                  { turnId },
-                ),
-                env.store.view().turn,
-              ),
-            );
+          const turnTag =
+            env.store?.position().turnId ?? `seq_${env.store?.position().sequence ?? 0}`;
+          const relayApprovals = options.relayApprovals ?? existing?.relayApprovals ?? "human";
+          const onSettle = options.onSettle ?? existing?.onSettle ?? "manual";
+          const reopening = existing?.closed === true;
+          if (existing && !existing.closed) {
+            if (existing.target !== target) {
+              throw new Error(
+                `Child session "${name}" is already open for target "${existing.target}".`,
+              );
+            }
+            if (existing.relayApprovals === "human" && relayApprovals !== "human") {
+              throw new Error(
+                `Cannot downgrade live child session "${name}" from human approval relay.`,
+              );
+            }
           }
-        }
-        await writeEntry(p, name, rec, env.store);
-        return await statusOf(name, rec, { callId: env.callId, pid: p, store: env.store });
+          const epoch = reopening && existing ? (existing.epoch ?? 0) + 1 : existing?.epoch;
+          let cid = reopening
+            ? SP.childIdOf(p, `${turnTag}:${name}:r${epoch}`)
+            : (existing?.childSessionId ?? SP.childIdOf(p, name));
+          if (!existing) {
+            const prev = await child.getRecord(cid);
+            const did = `subagent:${turnTag}:${name}`;
+            if (
+              prev &&
+              prev.deliveredIds?.includes(did) !== true &&
+              !prev.pendingInputs.some((i) => i.deliveries?.some((d) => d.deliveryId === did))
+            )
+              cid = SP.childIdOf(p, `${turnTag}:${name}`);
+          }
+          const rec: ChildSessionRecord =
+            existing && !existing.closed
+              ? { ...existing, onSettle, relayApprovals }
+              : {
+                  ...authOf({}, env.ctx, env.store),
+                  childSessionId: cid,
+                  ...(epoch !== undefined && { epoch }),
+                  onSettle,
+                  relayApprovals,
+                  route: [...baseRoute, target],
+                  target,
+                  turnId: env.store?.position().turnId,
+                };
+          const turnId = env.store?.position().turnId;
+          if (env.store && turnId) {
+            const view = env.store.view().projection.view;
+            if (!view.children[rec.childSessionId]) {
+              await env.store.apply(
+                unchangedBy(
+                  openChild(
+                    {
+                      name: target,
+                      owner: { callId: env.callId },
+                      sessionId: rec.childSessionId,
+                      stream: `/eve/v1/session/${encodeURIComponent(rec.childSessionId)}/stream`,
+                    },
+                    { turnId },
+                  ),
+                  env.store.view().turn,
+                ),
+              );
+            }
+            const taskId = taskIdOf(name, rec);
+            if (onSettle === "deliver" && !view.tasks[taskId] && view.calls[env.callId]) {
+              await env.store.apply(
+                unchangedBy(
+                  startChildTask(
+                    { kind: "agent", name: target, startedBy: { callId: env.callId }, taskId },
+                    { turnId },
+                  ),
+                  env.store.view().turn,
+                ),
+              );
+            }
+          }
+          await writeEntry(p, name, rec, env.store);
+          return await statusOf(name, rec, { callId: env.callId, pid: p, store: env.store });
+        });
       },
       async ready(names) {
         const p = pid();

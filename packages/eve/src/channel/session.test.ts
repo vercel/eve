@@ -788,4 +788,54 @@ describe("createSession stream cursor advancement", () => {
       expect(receivedSignals.every((sig) => sig === abort.signal)).toBe(true);
     }
   });
+
+  it("bounds fallback parent-history replay when rejecting an unrelated child ID", async () => {
+    let parentEventsRead = 0;
+    let parentCancelled = false;
+    const runtime = createRuntime();
+    runtime.getEventStream = vi.fn(async (sessionId: string) => {
+      if (sessionId === "sess_unrelated") {
+        return ReadableStream.from([
+          {
+            data: { sessionId: "sess_unrelated" },
+            meta: {
+              at: "2026-01-01T00:00:00.000Z",
+              endOfLine: true,
+              position: { index: 0, line: 0 },
+            },
+            type: "session.started",
+          },
+        ]) as ReadableStream<never>;
+      }
+      return new ReadableStream<unknown>({
+        cancel() {
+          parentCancelled = true;
+        },
+        pull(controller) {
+          if (parentEventsRead >= 5_000) {
+            controller.close();
+            return;
+          }
+          const idx = parentEventsRead++;
+          controller.enqueue({
+            data: { callId: `c_${String(idx)}`, outcome: "completed", output: "ok" },
+            meta: {
+              at: "2026-01-01T00:00:00.000Z",
+              endOfLine: true,
+              position: { index: 0, line: idx },
+            },
+            type: "call.settled",
+          });
+        },
+      }) as ReadableStream<never>;
+    });
+
+    const session = createSession("sess_parent", runtime);
+    await expect(async () => {
+      for await (const _ of session.agent("sess_unrelated").stream({ follow: false })) {
+      }
+    }).rejects.toThrow(/Unauthorized child session access/);
+    expect(parentEventsRead).toBeLessThan(2_000);
+    expect(parentCancelled).toBe(true);
+  });
 });

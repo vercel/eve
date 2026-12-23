@@ -681,3 +681,129 @@ it("resolves AgentSession.ended when a parked remote child later expires", async
   await expect(reviewer.ended).resolves.toBeUndefined();
   await sessions.close();
 });
+
+it("does not let a retired local hook pump fail a newer send when disposal finishes asynchronously", async () => {
+  let nextToken = 0;
+  const hooks = new Map<string, { push: (value: unknown) => void; finishDispose: () => void }>();
+  const customHost: typeof workflowRunHost = {
+    ...workflowRunHost,
+    createHook: <T>(token?: string) => {
+      const id = token ?? `async-reply-${String(nextToken++)}`;
+      const queue: unknown[] = [];
+      let wake: (() => void) | undefined;
+      let disposed = false;
+      const disposeGate = Promise.withResolvers<void>();
+      hooks.set(id, {
+        finishDispose: () => {
+          disposed = true;
+          wake?.();
+          disposeGate.resolve();
+        },
+        push: (value) => {
+          queue.push(value);
+          wake?.();
+        },
+      });
+      return {
+        claim: async () => true,
+        dispose: async () => {
+          await disposeGate.promise;
+        },
+        token: id,
+        async *[Symbol.asyncIterator]() {
+          while (!disposed) {
+            const next = queue.shift();
+            if (next !== undefined) {
+              yield next as T;
+              continue;
+            }
+            await new Promise<void>((resolve) => {
+              wake = resolve;
+            });
+          }
+        },
+      };
+    },
+  };
+  const usage = createRunUsageTally();
+  const run: WorkflowToolRunContext = {
+    agentContext: agentContext("call-1"),
+    asks: new WorkflowToolRunAsks("run"),
+    auth: auth("alice"),
+    control: "control",
+    from: {
+      callId: "call-1",
+      input: {},
+      runId: "run",
+      sequence: 1,
+      stepIndex: 0,
+      toolName: "reviewer",
+      turnId: "turn-call-1",
+    },
+    host: customHost,
+    owner: { send: async () => {}, sent: 0 },
+  };
+  const sessions = createAgentSessions(run, usage);
+
+  const reviewer = sessions.open("reviewer");
+  const first = await reviewer.send("first");
+  const secondSend = reviewer.send("second");
+  await landNewestFirst();
+  const second = await secondSend;
+
+  hooks.get("async-reply-1")?.push({
+    kind: "runtime-action-result",
+    results: [
+      {
+        callId: "call-1",
+        kind: "subagent-result",
+        origin: "child",
+        outcome: {
+          kind: "parked",
+          result: { kind: "succeeded", output: "combined" },
+          usageDelta: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 1, outputTokens: 1 },
+        },
+        output: "combined",
+        subagentName: "reviewer",
+      },
+    ],
+  } satisfies RuntimeActionResultHookPayload);
+  await expect(Promise.all([first.result(), second.result()])).resolves.toMatchObject([
+    { reply: "combined", status: "completed" },
+    { reply: "combined", status: "completed" },
+  ]);
+
+  const thirdSend = reviewer.send("third");
+  await landNewestFirst();
+  const third = await thirdSend;
+
+  hooks.get("async-reply-0")?.finishDispose();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  hooks.get("async-reply-2")?.push({
+    kind: "runtime-action-result",
+    results: [
+      {
+        callId: "call-1",
+        kind: "subagent-result",
+        origin: "child",
+        outcome: {
+          kind: "parked",
+          result: { kind: "succeeded", output: "third ok" },
+          usageDelta: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 1, outputTokens: 1 },
+        },
+        output: "third ok",
+        replyId: mocks.admittedReplyIds.at(-1),
+        subagentName: "reviewer",
+      },
+    ],
+  } satisfies RuntimeActionResultHookPayload);
+
+  await expect(third.result()).resolves.toMatchObject({
+    reply: "third ok",
+    status: "completed",
+  });
+  for (const h of hooks.values()) h.finishDispose();
+  await sessions.close();
+});

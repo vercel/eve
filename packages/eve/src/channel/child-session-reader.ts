@@ -4,6 +4,7 @@ import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { ChildSessionReader, SessionStreamOptions } from "#shared/session.js";
 
 const MAX_DESCENDANT_LINEAGE_DEPTH = 16;
+const MAX_PARENT_HISTORY_EVENTS = 1_024;
 
 export interface ChildSessionReaderOptions {
   readonly parentSessionId: string;
@@ -82,7 +83,7 @@ async function parentOpenedLocalChild(
   });
   const iterator = iterable[Symbol.asyncIterator]();
   try {
-    for (;;) {
+    for (let scanned = 0; scanned < MAX_PARENT_HISTORY_EVENTS; scanned += 1) {
       const next = await nextWithSignal(iterator, signal);
       if (next.done || signal?.aborted) return false;
       if (
@@ -93,6 +94,7 @@ async function parentOpenedLocalChild(
         return true;
       }
     }
+    return false;
   } catch {
     return false;
   } finally {

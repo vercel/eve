@@ -299,11 +299,12 @@ class RunAgentSession implements AgentSession {
       try {
         for (;;) {
           const next = await iterator.next();
+          if (this.#localHook !== hook) return;
           if (next.done) {
             this.#resetLocalHook(hook);
-            const active = this.#localReply;
-            this.#localReply = undefined;
+            const active = this.#localReply?.reply.hook === hook ? this.#localReply : undefined;
             if (active !== undefined) {
+              this.#localReply = undefined;
               this.#settleThrough(active.reply, {
                 error: new Error(`Agent "${this.#name}" stopped reporting before its turn ended.`),
                 kind: "failed",
@@ -322,9 +323,9 @@ class RunAgentSession implements AgentSession {
           if (result === undefined) continue;
           if (result.origin === "child" && result.replyId === SESSION_EXPIRED_REPLY_ID) {
             this.#markSessionEnded();
-            const active = this.#localReply;
-            this.#localReply = undefined;
+            const active = this.#localReply?.reply.hook === hook ? this.#localReply : undefined;
             if (active !== undefined) {
+              this.#localReply = undefined;
               this.#settleThrough(active.reply, {
                 kind: "ended",
                 result: toAgentMessageResult(result, active.expectsData),
@@ -334,7 +335,7 @@ class RunAgentSession implements AgentSession {
             return;
           }
           const active = this.#localReply;
-          if (active === undefined) continue;
+          if (active === undefined || active.reply.hook !== hook) continue;
           if (result.origin === "child" && result.replyId !== active.replyId) {
             continue;
           }
@@ -349,10 +350,11 @@ class RunAgentSession implements AgentSession {
           });
         }
       } catch (error) {
+        if (this.#localHook !== hook) return;
         this.#resetLocalHook(hook);
-        const active = this.#localReply;
-        this.#localReply = undefined;
+        const active = this.#localReply?.reply.hook === hook ? this.#localReply : undefined;
         if (active !== undefined) {
+          this.#localReply = undefined;
           this.#settleThrough(active.reply, { error, kind: "failed" });
         }
       }
