@@ -567,14 +567,26 @@ function buildTeamsHandle(input: {
     if (!posted.id || state.replyToActivityId || state.conversationType === "personal") return;
     state.replyToActivityId = posted.id;
     const conversationId = state.conversationId;
-    if (conversationId && input.config.sessionKey === undefined) {
-      input.session?.continuation?.alias(
-        teamsContinuationToken({
-          conversationId,
-          replyToActivityId: posted.id,
-          tenantId: state.tenantId,
-        }),
-      );
+    if (conversationId) {
+      const currentToken = input.session?.continuation?.token;
+      const defaultUnanchored = teamsContinuationToken({
+        conversationId,
+        replyToActivityId: null,
+        tenantId: state.tenantId,
+      });
+      if (
+        input.config.sessionKey === undefined ||
+        currentToken === undefined ||
+        currentToken === defaultUnanchored
+      ) {
+        input.session?.continuation?.alias(
+          teamsContinuationToken({
+            conversationId,
+            replyToActivityId: posted.id,
+            tenantId: state.tenantId,
+          }),
+        );
+      }
     }
   }
 
@@ -686,16 +698,23 @@ async function dispatchMessage(input: {
   const state = stateFromActivity(input.activity);
   const binding = buildTeamsBinding({ config: input.config, state });
   const defaultKey = stateToken(state);
-  const continuationToken = applyResolvedSessionKey(
+  const rawResolved =
     input.config.sessionKey === undefined
       ? undefined
       : await input.config.sessionKey({
           activity: input.activity,
           defaultKey,
           scope: input.activity.scope,
-        }),
-    defaultKey,
+        });
+  const conversationPrefix = teamsConversationTokenPrefix(
+    input.activity.tenantId,
+    input.activity.conversation.id,
   );
+  const resolved = applyResolvedSessionKey(rawResolved, defaultKey);
+  const continuationToken =
+    resolved === defaultKey || resolved.startsWith(conversationPrefix)
+      ? resolved
+      : `${conversationPrefix}key:${encodeURIComponent(resolved)}`;
   const sessionOperations = bindChannelSessionOperations({
     address: continuationToken,
     defaultAuth: defaultTeamsAuth(input.activity),
@@ -888,13 +907,28 @@ function stateFromActivity(
   };
 }
 
+function teamsConversationTokenPrefix(
+  tenantId: string | null | undefined,
+  conversationId: string,
+): string {
+  const normalized = normalizeTeamsContinuationAddress({ conversationId }).conversationId;
+  return `${encodeURIComponent(tenantId ?? "_")}:${encodeURIComponent(normalized)}:`;
+}
+
 function cardContinuationToken(
   activity: TeamsMessageActivity | TeamsInvokeActivity,
   state: TeamsChannelState,
   replyToActivityId: string | null,
   explicitToken: string | null = null,
 ): string {
-  if (explicitToken !== null && explicitToken.length > 0) return explicitToken;
+  if (explicitToken !== null && explicitToken.length > 0) {
+    const requiredPrefix = teamsConversationTokenPrefix(
+      activity.tenantId ?? state.tenantId,
+      activity.conversation.id,
+    );
+    if (explicitToken.startsWith(requiredPrefix)) return explicitToken;
+    log.warn("ignored Teams card continuationToken outside activity conversation scope");
+  }
   if (replyToActivityId === null) return stateToken(state);
   return teamsContinuationToken({
     conversationId: activity.conversation.id,

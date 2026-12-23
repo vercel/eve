@@ -178,7 +178,7 @@ export function decodeHitlActionId(actionId: string): DecodedHitlActionId | null
     route =
       threadTs === "-"
         ? { channelId, codeChannel: true, continuationToken }
-        : { channelId, continuationToken, threadTs };
+        : { channelId, continuationToken, threadTs: threadTs === "_" ? "" : threadTs };
     encoded = encoded.slice(third + 1);
   }
   const button = BUTTON_ACTION_ID_RE.exec(encoded);
@@ -198,7 +198,8 @@ function encodeHitlActionId(request: Interaction, route?: SlackHitlRoute): strin
   const requestIdentity = `${request.request.kind === "approval" ? "tool-approval:" : ""}${request.interactionId}`;
   if (route === undefined) return `${ANSWER_ACTION_PREFIX}${requestIdentity}`;
   if (route.continuationToken !== undefined && route.continuationToken.length > 0) {
-    const threadPart = route.codeChannel === true ? "-" : route.threadTs;
+    const threadPart =
+      route.codeChannel === true ? "-" : route.threadTs.length > 0 ? route.threadTs : "_";
     return `${HITL_TOKEN_ROUTE_PREFIX}${route.channelId}:${threadPart}:${encodeURIComponent(route.continuationToken)}:${requestIdentity}`;
   }
   return route.codeChannel === true
