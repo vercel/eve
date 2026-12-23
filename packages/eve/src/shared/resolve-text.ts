@@ -40,9 +40,13 @@ export function renderTextInteraction(
   return lines.join("\n");
 }
 
-export function answerFromText(text: string, interaction: TextResolvable): Answer | undefined {
+export function answerFromText(
+  text: string,
+  interaction: TextResolvable,
+  options?: { readonly ignoreTypedAnswersGate?: boolean },
+): Answer | undefined {
   const { interactionId, request } = interaction;
-  if (request.acceptsTypedAnswers === false) {
+  if (!options?.ignoreTypedAnswersGate && request.acceptsTypedAnswers === false) {
     return undefined;
   }
   const trimmed = text.trim();

@@ -235,10 +235,17 @@ async function expireDueInSession(
   }
 
   if (options?.includeBudget === true) {
-    const limit = settleLimit(store.view(), now);
-    if (limit.events.length > 0) {
-      await store.apply(limit);
-      if (limit.limit?.granted === false) expiredLimit = true;
+    const budgetView = store.view();
+    const budgetOpen = openLimit(budgetView);
+    if (
+      budgetOpen !== undefined &&
+      !standingAnswers(budgetView.projection.view).has(budgetOpen.row.interactionId)
+    ) {
+      const limit = settleLimit(budgetView, now);
+      if (limit.events.length > 0) {
+        await store.apply(limit);
+        if (limit.limit?.granted === false) expiredLimit = true;
+      }
     }
   }
 
