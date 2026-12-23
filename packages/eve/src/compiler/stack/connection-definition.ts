@@ -110,6 +110,7 @@ function buildConnectionFromProtocol(
       url,
     }),
     listingTimeoutMs: mcp?.listingTimeoutMs,
+    skills: mcp?.skills,
     logicalPath: source.logicalPath,
     protocol,
     protocolVersionDiscovery: mcp?.protocolVersionDiscovery,

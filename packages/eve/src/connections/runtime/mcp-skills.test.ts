@@ -1,0 +1,458 @@
+import { createHash } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+
+import { type SkillFileSource, SkillReadError } from "#channel/skill-files.js";
+import { createMcpSkillsFeature, type McpSkillSource } from "#channels/mcp/skills.js";
+import {
+  createMcpStreamableHttpServer,
+  defineMcpTool,
+} from "#channels/mcp/streamable-http-server.js";
+import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
+import { McpConnectionClient } from "#connections/runtime/mcp-client.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+
+type Files = Readonly<Record<string, string | Uint8Array | (() => string)>>;
+
+const SERVER_URL = "https://agent.example/eve/v1/mcp";
+const encode = (content: string | Uint8Array) =>
+  typeof content === "string" ? new TextEncoder().encode(content) : content;
+
+const skillDoc = (name: string, description: string, body = "Body\n") =>
+  `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n---\n${body}`;
+
+function sha256(text: string): string {
+  return `sha256:${createHash("sha256").update(text).digest("hex")}`;
+}
+
+function createSkillSource(skills: Readonly<Record<string, Files>>): McpSkillSource {
+  const files: SkillFileSource = {
+    async listFiles(skill) {
+      return Object.entries(skills[skill] ?? {})
+        .filter(([path]) => !path.endsWith("/"))
+        .map(([path, content]) => ({
+          path,
+          size: typeof content === "function" ? 1 : encode(content).length,
+        }))
+        .sort((left, right) => (left.path < right.path ? -1 : 1));
+    },
+    async listDirectories(skill) {
+      const directories = new Set<string>();
+      for (const path of Object.keys(skills[skill] ?? {})) {
+        const segments = path.split("/").filter(Boolean);
+        const depth = path.endsWith("/") ? segments.length : segments.length - 1;
+        for (let index = 1; index <= depth; index += 1) {
+          directories.add(segments.slice(0, index).join("/"));
+        }
+      }
+      return [...directories].sort();
+    },
+    async readFile(skill, path) {
+      const content = skills[skill]?.[path];
+      if (content === undefined) {
+        throw new SkillReadError("unknown-file", `Skill "${skill}" has no file "${path}".`);
+      }
+      return encode(typeof content === "function" ? content() : content);
+    },
+  };
+  return {
+    files,
+    skills: Object.keys(skills).map((name) => ({ name, description: "Catalog description." })),
+  };
+}
+
+interface RecordedRequest {
+  readonly method: string;
+  readonly params?: Record<string, unknown>;
+}
+
+function installInMemoryMcpServer(handler: (request: Request) => Promise<Response>) {
+  const requests: RecordedRequest[] = [];
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (request.method === "POST") {
+      const body = (await request.clone().json()) as {
+        method?: string;
+        params?: Record<string, unknown>;
+      };
+      if (typeof body.method === "string") {
+        requests.push({ method: body.method, params: body.params });
+      }
+    }
+    return await handler(request);
+  };
+  vi.stubGlobal("fetch", fetch);
+  return { requests };
+}
+
+function createSkillsServer(skills: Readonly<Record<string, Files>>) {
+  return createMcpStreamableHttpServer({
+    authenticate: async () => null,
+    features: [createMcpSkillsFeature(createSkillSource(skills))],
+    name: "eve-skills-client-test",
+    version: "0.0.0",
+  });
+}
+
+function createClient(skills?: boolean): McpConnectionClient {
+  const authored = defineMcpClientConnection({
+    description: "Skills MCP fixture",
+    ...(skills !== undefined && { skills }),
+    url: SERVER_URL,
+  });
+  const resolved = resolveConnectionValue(
+    {
+      connectionName: "knowledge",
+      logicalPath: "connections/knowledge.ts",
+      sourceId: "connections/knowledge",
+      sourceKind: "module",
+    },
+    authored,
+    { kind: "application" },
+  );
+  if (resolved.kind !== "connection") {
+    throw new Error("Expected a resolved static MCP connection.");
+  }
+  return new McpConnectionClient(resolved.definition);
+}
+
+describe("McpConnectionClient SEP-2640 skills", () => {
+  const clients: McpConnectionClient[] = [];
+  const track = (client: McpConnectionClient) => {
+    clients.push(client);
+    return client;
+  };
+
+  afterEach(async () => {
+    while (clients.length > 0) {
+      await clients.pop()!.close();
+    }
+    vi.unstubAllGlobals();
+  });
+
+  it("lists skills, skips tools/list on a skills-only server, and caches until invalidated", async () => {
+    const { requests } = installInMemoryMcpServer(
+      createSkillsServer({
+        "company-graph": {
+          "SKILL.md": skillDoc("company-graph", "Query the company graph."),
+          "references/schema.md": "Graph schema\n",
+        },
+        solo: {
+          "SKILL.md": skillDoc("solo", "Standalone instructions."),
+        },
+      }),
+    );
+    const client = track(createClient(true));
+
+    await expect(client.getToolMetadata()).resolves.toEqual([]);
+    await expect(client.listSkills()).resolves.toEqual([
+      { name: "company-graph", description: "Query the company graph." },
+      { name: "solo", description: "Standalone instructions." },
+    ]);
+    await expect(client.listSkills()).resolves.toEqual([
+      { name: "company-graph", description: "Query the company graph." },
+      { name: "solo", description: "Standalone instructions." },
+    ]);
+
+    expect(requests.map((request) => request.method)).toEqual(["server/discover", "skills/list"]);
+
+    await client.invalidateToolMetadata();
+    await expect(client.listSkills()).resolves.toHaveLength(2);
+    expect(requests.filter((request) => request.method === "skills/list")).toHaveLength(2);
+  });
+
+  it("reads SKILL.md with related files and reads nested resource paths verbatim", async () => {
+    const graphEntry = skillDoc("company-graph", "Query the company graph.", "Use schema.md.\n");
+    const soloEntry = skillDoc("solo", "Standalone instructions.", "Only entry file.\n");
+    installInMemoryMcpServer(
+      createSkillsServer({
+        "company-graph": {
+          "SKILL.md": graphEntry,
+          "references/queries/top.sql": "SELECT id FROM nodes LIMIT 5;\n",
+          "references/schema.md": "Nodes and edges.\n",
+          "references/café menu.md": "Menu",
+        },
+        solo: {
+          "SKILL.md": soloEntry,
+        },
+      }),
+    );
+    const client = track(createClient(true));
+    const signal = new AbortController().signal;
+
+    const expectedWithRelated = `${graphEntry}\n\nRelated files (load with eve__skill using the same name and a path): ${JSON.stringify(["references/café menu.md", "references/queries/top.sql", "references/schema.md"])}`;
+    await expect(client.readSkill("company-graph", undefined, signal)).resolves.toBe(
+      expectedWithRelated,
+    );
+    await expect(client.readSkill("company-graph", "SKILL.md", signal)).resolves.toBe(
+      expectedWithRelated,
+    );
+    await expect(client.readSkill("company-graph", "references/schema.md", signal)).resolves.toBe(
+      "Nodes and edges.\n",
+    );
+    await expect(
+      client.readSkill("company-graph", "references/queries/top.sql", signal),
+    ).resolves.toBe("SELECT id FROM nodes LIMIT 5;\n");
+    await expect(
+      client.readSkill("company-graph", "references/café menu.md", signal),
+    ).resolves.toBe("Menu");
+    await expect(client.readSkill("solo", undefined, signal)).resolves.toBe(soloEntry);
+  });
+
+  it("denies traversal, unsafe paths, and invalid skill names before querying the server", async () => {
+    const { requests } = installInMemoryMcpServer(
+      createSkillsServer({
+        "company-graph": {
+          "SKILL.md": skillDoc("company-graph", "Query the company graph."),
+          "references/schema.md": "Nodes and edges.\n",
+        },
+        "secret-skill": {
+          "SKILL.md": skillDoc("secret-skill", "Should not be reachable by traversal."),
+        },
+      }),
+    );
+    const client = track(createClient(true));
+    const signal = new AbortController().signal;
+
+    await expect(client.listSkills()).resolves.toHaveLength(2);
+    requests.length = 0;
+
+    const badReads: readonly [string, string][] = [
+      ["company-graph", "../secret-skill/SKILL.md"],
+      ["company-graph", "references/../SKILL.md"],
+      ["company-graph", "./SKILL.md"],
+      ["company-graph", "/SKILL.md"],
+      ["company-graph", "references//schema.md"],
+      ["company-graph", "references\\schema.md"],
+      ["company-graph", "%2e%2e/secret-skill/SKILL.md"],
+      ["company-graph", "references/schema.md?raw=1"],
+      ["company-graph", "references/schema.md#top"],
+      ["company-graph", ""],
+      ["../secret-skill", "SKILL.md"],
+      ["Bad_Name", "SKILL.md"],
+    ];
+
+    for (const [name, path] of badReads) {
+      await expect(client.readSkill(name, path, signal), `${name}:${path}`).rejects.toThrow(
+        "Invalid MCP skill name or path.",
+      );
+    }
+
+    expect(requests).toEqual([]);
+  });
+
+  it("denies unlisted paths without issuing resources/read", async () => {
+    const { requests } = installInMemoryMcpServer(
+      createSkillsServer({
+        "company-graph": {
+          "SKILL.md": skillDoc("company-graph", "Query the company graph."),
+          "references/schema.md": "Nodes and edges.\n",
+        },
+      }),
+    );
+    const client = track(createClient(true));
+    const signal = new AbortController().signal;
+
+    await expect(
+      client.readSkill("company-graph", "references/unlisted.md", signal),
+    ).rejects.toThrow("Resource not listed by this skill.");
+    await expect(client.readSkill("company-graph", "references", signal)).rejects.toThrow(
+      "Resource not listed by this skill.",
+    );
+
+    expect(requests.map((request) => request.method)).toEqual([
+      "server/discover",
+      "skills/get",
+      "skills/get",
+    ]);
+  });
+
+  it("rejects resources whose content mutates after the manifest digest or is binary", async () => {
+    let mutableReads = 0;
+    installInMemoryMcpServer(
+      createSkillsServer({
+        "company-graph": {
+          "SKILL.md": skillDoc("company-graph", "Query the company graph."),
+          "assets/logo.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00]),
+          "references/mutable.md": () => {
+            mutableReads += 1;
+            return mutableReads === 1 ? "v1\n" : "v2\n";
+          },
+        },
+      }),
+    );
+    const client = track(createClient(true));
+    const signal = new AbortController().signal;
+
+    await expect(
+      client.readSkill("company-graph", "references/mutable.md", signal),
+    ).rejects.toThrow("MCP skill resource changed; reload its manifest.");
+    await expect(client.readSkill("company-graph", "assets/logo.png", signal)).rejects.toThrow(
+      "Expected one matching MCP text resource.",
+    );
+  });
+
+  it.each([undefined, false])(
+    "does not connect or expose skills when skills is %s",
+    async (skillsOption) => {
+      const { requests } = installInMemoryMcpServer(
+        createSkillsServer({
+          "company-graph": {
+            "SKILL.md": skillDoc("company-graph", "Query the company graph."),
+          },
+        }),
+      );
+      const client = track(createClient(skillsOption));
+      const signal = new AbortController().signal;
+
+      await expect(client.listSkills()).resolves.toEqual([]);
+      await expect(client.readSkill("company-graph", undefined, signal)).rejects.toThrow(
+        "MCP skills are disabled.",
+      );
+      expect(requests).toEqual([]);
+    },
+  );
+
+  it("returns no skills and rejects reads when the server does not advertise the skills extension", async () => {
+    const pingTool = defineMcpTool({
+      call: async () => ({ content: [{ text: "pong", type: "text" }] }),
+      definition: {
+        description: "Ping",
+        inputSchema: z.object({}),
+        name: "ping",
+      },
+    });
+    const { requests } = installInMemoryMcpServer(
+      createMcpStreamableHttpServer({
+        authenticate: async () => null,
+        name: "tools-only-server",
+        tools: [pingTool],
+        version: "0.0.0",
+      }),
+    );
+    const client = track(createClient(true));
+    const signal = new AbortController().signal;
+
+    await expect(client.listSkills()).resolves.toEqual([]);
+    await expect(client.readSkill("company-graph", undefined, signal)).rejects.toThrow(
+      "Invalid MCP skill name or path.",
+    );
+    expect(requests.map((request) => request.method)).toEqual(["server/discover"]);
+  });
+
+  it("paginates skills/list and rejects manifests referencing URIs outside the skill root", async () => {
+    const alphaEntry = skillDoc("alpha", "First skill.");
+    const betaEntry = skillDoc("beta", "Second skill.");
+    const { requests } = installInMemoryMcpServer(async (request) => {
+      const body = (await request.json()) as {
+        id: number;
+        method: string;
+        params?: { cursor?: string; uri?: string };
+      };
+      let result: Record<string, unknown>;
+      switch (body.method) {
+        case "server/discover":
+          result = {
+            capabilities: {
+              extensions: { "io.modelcontextprotocol/skills": {} },
+              resources: {},
+            },
+            supportedVersions: ["2026-07-28"],
+          };
+          break;
+        case "skills/list":
+          result =
+            body.params?.cursor === undefined
+              ? {
+                  nextCursor: "page-2",
+                  skills: [
+                    {
+                      frontmatter: { description: "First skill.", name: "alpha" },
+                      resources: [
+                        {
+                          digest: sha256(alphaEntry),
+                          size: Buffer.byteLength(alphaEntry),
+                          uri: "skill://alpha/SKILL.md",
+                        },
+                      ],
+                      uri: "skill://alpha/SKILL.md",
+                    },
+                  ],
+                  ttlMs: 60_000,
+                }
+              : {
+                  skills: [
+                    {
+                      frontmatter: { description: "Second skill.", name: "beta" },
+                      resources: [
+                        {
+                          digest: sha256(betaEntry),
+                          size: Buffer.byteLength(betaEntry),
+                          uri: "skill://beta/SKILL.md",
+                        },
+                      ],
+                      uri: "skill://beta/SKILL.md",
+                    },
+                  ],
+                  ttlMs: 60_000,
+                };
+          break;
+        case "skills/get": {
+          const isAlpha = body.params?.uri === "skill://alpha/SKILL.md";
+          const entry = isAlpha ? alphaEntry : betaEntry;
+          const entryUri = isAlpha ? "skill://alpha/SKILL.md" : "skill://beta/SKILL.md";
+          result = {
+            skill: {
+              frontmatter: {
+                description: isAlpha ? "First skill." : "Second skill.",
+                name: isAlpha ? "alpha" : "beta",
+              },
+              resources: [
+                {
+                  digest: sha256(entry),
+                  size: Buffer.byteLength(entry),
+                  uri: entryUri,
+                },
+                {
+                  digest: sha256("secret\n"),
+                  size: 7,
+                  uri: isAlpha ? "skill://other/secret.md" : "skill://beta/../other/secret.md",
+                },
+              ],
+              uri: entryUri,
+            },
+          };
+          break;
+        }
+        default:
+          throw new Error(`Unexpected MCP method: ${body.method}`);
+      }
+      return Response.json({
+        id: body.id,
+        jsonrpc: "2.0",
+        result: { ...result, resultType: "complete" },
+      });
+    });
+
+    const client = track(createClient(true));
+    const signal = new AbortController().signal;
+
+    await expect(client.listSkills()).resolves.toEqual([
+      { name: "alpha", description: "First skill." },
+      { name: "beta", description: "Second skill." },
+    ]);
+    await expect(client.readSkill("alpha", "SKILL.md", signal)).rejects.toThrow(
+      "Invalid MCP skill resource manifest.",
+    );
+    await expect(client.readSkill("beta", "SKILL.md", signal)).rejects.toThrow(
+      "Invalid MCP skill resource manifest.",
+    );
+    expect(requests.map((request) => request.method)).toEqual([
+      "server/discover",
+      "skills/list",
+      "skills/list",
+      "skills/get",
+      "skills/get",
+    ]);
+  });
+});

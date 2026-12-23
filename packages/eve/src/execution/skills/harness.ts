@@ -2,6 +2,11 @@ import {
   LISTED_SKILL_DESCRIPTION,
   SEARCHABLE_SKILL_DESCRIPTION,
 } from "#execution/catalog/catalog-tools.js";
+import { activeAlsContext, readActiveContextKey } from "#context/container.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
+import { isConnectionAuthorizationRequiredError } from "#connections/errors.js";
+import { completeConnectionSignIn } from "#execution/catalog/connection-auth.js";
+import type { ToolDirectoryNamespace } from "#shared/harness-definition.js";
 import type { SearchableSource } from "#execution/catalog/directory-harness.js";
 import {
   candidatesToDirectoryResults,
@@ -70,10 +75,34 @@ const skillLabel = (prefix: string) => (input: unknown) => {
   return skill === undefined ? prefix : `${prefix} ${skill}`;
 };
 
-const SKILL_INPUT_SCHEMA = defineJsonSchema<{ readonly name: string }>({
+function skillConnections(namespaces: readonly ToolDirectoryNamespace[]) {
+  const registry = readActiveContextKey(ConnectionRegistryKey);
+  return (
+    registry
+      ?.getConnections()
+      .filter(
+        (connection) =>
+          connection.skills &&
+          namespaces.some(
+            (ns) => ns.kind === "connection" && ns.name === connection.connectionName,
+          ),
+      ) ?? []
+  );
+}
+
+interface SkillInput {
+  readonly name: string;
+  readonly path?: string;
+}
+
+const SKILL_INPUT_SCHEMA = defineJsonSchema<SkillInput>({
   type: "object",
   properties: {
     name: { type: "string", description: "The skill's name, from your listed skills." },
+    path: {
+      type: "string",
+      description: "Optional relative path to a text file listed by a connection skill.",
+    },
   },
   required: ["name"],
   additionalProperties: false,
@@ -83,11 +112,34 @@ function createSkillTool(resolveSkills: () => AuthoredSkillsSnapshot): DynamicTo
   return Object.assign(
     defineTool({
       description: LISTED_SKILL_DESCRIPTION,
-      execute: ({ name }: { readonly name: string }, ctx: ToolContext) => {
+      execute: async ({ name, path }: SkillInput, ctx: ToolContext) => {
         const { entries } = resolveSkills();
         const skill = entries.get(name);
         if (skill === undefined) {
           const directory = ctx.toolDirectory ?? EMPTY_TOOL_DIRECTORY;
+          const registry = readActiveContextKey(ConnectionRegistryKey);
+          const connection = skillConnections(directory.namespaces).find((item) =>
+            name.startsWith(`${item.connectionName}__`),
+          );
+          if (registry && connection) {
+            const { client, auth, scoped } = await completeConnectionSignIn(
+              registry,
+              connection,
+              activeAlsContext(),
+            );
+            if (!client.readSkill) throw new Error("This connection does not support skills.");
+            try {
+              return await client.readSkill(
+                name.slice(connection.connectionName.length + 2),
+                path,
+                ctx.abortSignal,
+              );
+            } catch (error) {
+              if (isConnectionAuthorizationRequiredError(error))
+                return await auth.handleError(error, scoped);
+              throw error;
+            }
+          }
           const connections = directory.namespaces
             .filter((ns) => ns.kind === "connection")
             .map((ns) => ns.name);
@@ -111,6 +163,7 @@ function createSkillTool(resolveSkills: () => AuthoredSkillsSnapshot): DynamicTo
             ),
           );
         }
+        if (path !== undefined) throw new Error("Only connection skills support path.");
         return skill.markdown;
       },
       inputSchema: SKILL_INPUT_SCHEMA,
@@ -187,16 +240,17 @@ export function createSkillsHarness(options: SkillsHarnessOptions = {}): Harness
       }
       return await below();
     },
-    async selectTools(_ctx, below) {
+    async selectTools(ctx, below) {
       const lower = { ...(await below()) };
       const { entries } = resolveSkills();
       const prev = offered.read();
-      if (entries.size === 0 && !prev.offered) {
+      const remote = skillConnections(ctx.namespaces).length > 0;
+      if (entries.size === 0 && !remote && !prev.offered) {
         delete lower[SKILL_TOOL_NAME];
         return lower;
       }
       if (lower[SKILL_TOOL_NAME] !== undefined) {
-        const searchable = hasDeferredSkill(entries) || prev.searchable;
+        const searchable = remote || hasDeferredSkill(entries) || prev.searchable;
         lower[SKILL_TOOL_NAME] = {
           ...lower[SKILL_TOOL_NAME],
           description: searchable ? SEARCHABLE_SKILL_DESCRIPTION : LISTED_SKILL_DESCRIPTION,
@@ -222,7 +276,8 @@ export function createSkillsSearchSource(
   });
   return {
     candidates,
-    hasEntries: () => deferredSkills().length > 0,
+    hasEntries: (ctx) =>
+      deferredSkills().length > 0 || skillConnections(ctx?.directory?.namespaces ?? []).length > 0,
     kind: "skill",
     listedNames: () => deferredSkills().map((skill) => skill.name),
     ownerTool: SKILL_TOOL_NAME,

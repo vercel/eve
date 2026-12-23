@@ -106,7 +106,7 @@ describe("buildStepCatalog", () => {
       expect(names(catalog.advertised)).toEqual([SKILL_TOOL_NAME]);
       expect(shape(catalog, SKILL_TOOL_NAME)).toEqual({
         description: LISTED_SKILL_DESCRIPTION,
-        fields: ["name"],
+        fields: ["name", "path"],
         required: ["name"],
       });
       expect(await validateSkill(catalog, { name: "house-rules" })).toEqual({
@@ -120,6 +120,34 @@ describe("buildStepCatalog", () => {
       await expect(
         run(async () => await skillExec({ name: "house_rules" }, skillOpts)),
       ).rejects.not.toThrow(SEARCH_TOOL_NAME);
+    });
+
+    it("discovers connection skills without local skills and reads a selected file lazily", async () => {
+      const source = fakeConnection({ name: "manuals", tools: [] });
+      const listSkills = vi.fn(async () => [{ name: "guide", description: "Prepare reports" }]);
+      const readSkill = vi.fn(async (name: string, path?: string) => `${name}: ${path}`);
+      const { catalog, run } = await catalogContext({
+        connections: [
+          {
+            ...source,
+            definition: { ...source.definition, skills: true },
+            client: { ...source.client, listSkills, readSkill },
+          },
+        ],
+      });
+      const options = { messages: [], toolCallId: "call", toolDirectory: catalog.directory };
+      expect(listSkills).not.toHaveBeenCalled();
+      const result = await run(async () =>
+        catalog.advertised.get(SEARCH_TOOL_NAME)!.execute!({ query: "manuals__" }, options),
+      );
+      expect(result).toMatchObject({
+        results: [{ skill: "manuals__guide", description: "Prepare reports" }],
+      });
+      expect(readSkill).not.toHaveBeenCalled();
+      const load = catalog.advertised.get(SKILL_TOOL_NAME)!.execute!;
+      await expect(
+        run(async () => load({ name: "manuals__guide", path: "references/terms.md" }, options)),
+      ).resolves.toEqual("guide: references/terms.md");
     });
 
     it("gives an agent with deferred skills search and eve__skill, which mentions search", async () => {

@@ -97,3 +97,25 @@ index 2665797..504e06b 100644
  				}
  				throw error;
  			}
+@@ -2791,1 +2801,5 @@
+-			case "resources/list":
++			case "skills/list":
++			case "skills/get":
++				if (!this.serverCapabilities.extensions?.["io.modelcontextprotocol/skills"]) throw new MCPClientError({ message: "Server does not support skills" });
++				break;
++			case "resources/list":
+@@ -3102,1 +3116,4 @@
+-	async listResourcesInternal({ params, options } = {}) {
++	async requestSkills(method, params, options) {
++		return this.request({ request: { method, params }, resultSchema: z.looseObject({}), options });
++	}
++	async listResourcesInternal({ params, options } = {}) {
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -1389,4 +1389,5 @@
++  requestSkills(method: 'skills/list' | 'skills/get', params: Record<string, string>, options?: RequestOptions): Promise<unknown>;
+   listResources(options?: {
+     params?: PaginatedRequest['params'];
+     options?: RequestOptions;
+   }): Promise<ListResourcesResult>;

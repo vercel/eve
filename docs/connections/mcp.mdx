@@ -40,6 +40,24 @@ The [shared connection options](../connections#options) apply, with `tools` as t
 | `listingTimeoutMs`         | `10000` | How long to wait for the server to list its tools or events, up to `120000`. Raise it for a server that starts slowly.   |
 | `experimental.events`      | None    | Run your code when the server sends an event. See [Events](#events-experimental).                                        |
 
+## Discover remote skills
+
+Set `skills: true` on a trusted connection to include [SEP-2640 skills](../channels/mcp#publish-the-agents-skills) in `eve__search`. The default is `false`. A server that doesn't advertise the skills extension still supplies its tools.
+
+```ts title="agent/connections/manuals.ts"
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://manuals.example.com/mcp",
+  description: "Public reporting procedures and reference guides.",
+  skills: true,
+});
+```
+
+Search returns names and descriptions, not file contents. For a skill named `reports`, the model calls `eve__skill({ name: "manuals__reports" })` to load `SKILL.md`. If the result lists `references/terms.md`, the model can read it with `eve__skill({ name: "manuals__reports", path: "references/terms.md" })`. Only listed text files are readable. eve checks the file against its manifest and doesn't copy files into the sandbox.
+
+Skill reads use the connection's credentials. Tool filters and connection tool approvals don't restrict skill reads. Enable skills only when the server authorizes access to the procedures and their files.
+
 ## Use Vercel Connect for OAuth
 
 For an MCP server that uses OAuth, follow the shared [Vercel Connect flow](../connections#interactive-oauth-via-vercel-connect) and pass the connector UID to `connect()`. The MCP URL and the Connect service identifier differ. Linear uses `https://mcp.linear.app/mcp` as the endpoint and `mcp.linear.app` when you create the connector.

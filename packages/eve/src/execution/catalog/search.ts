@@ -22,10 +22,10 @@ import {
   authorizationRequired,
   completeConnectionSignIn,
   listConnectionTools,
+  listConnectionSkills,
   listingFailureMessage,
   ListingTimeoutError,
   withListingDeadline,
-  type ConnectionListing,
   type ConnectionSession,
 } from "./connection-auth.js";
 import { connectionSignInEntry } from "./connection-entry.js";
@@ -64,7 +64,7 @@ export function searchDescription({
       ? `A result with \`event\` is an event you can subscribe to: it has the \`source\`, the exact event name, and the signature of the ${SUBSCRIBE_TOOL} call. Find them with the prefix "subscriptions__<source>__" or with words such as "github check suite".`
       : undefined,
     "`searched` counts the entries the query covered, and `remaining` counts the matches past `limit`: when `remaining` is 0, nothing else the query covered matched. Connections under `unavailable` weren't searched.",
-    'When you already know a name or connection, from the catalog listing, an earlier result, or an error, search it directly: the exact name, or "<connection>__", which is faster and returns only that connection\'s tools.',
+    'When you already know a name or connection, from the catalog listing, an earlier result, or an error, search it directly: the exact name, or "<connection>__", which is faster and searches only that connection.',
     connections
       ? `A connection that needs sign-in appears as a tool named after the connection: calling it with ${callToolName}({ name, input: {} }) asks the user to sign in. \`searched\` counts its tools only after sign-in.`
       : undefined,
@@ -80,7 +80,7 @@ export const SEARCH_INPUT_SCHEMA = toInputSchema({
       type: "string",
       minLength: 1,
       description:
-        "Words describing the capability, such as 'list open issues'; an exact name; or a namespace prefix such as 'linear__', which searches only that connection's tools.",
+        "Words describing the capability, such as 'list open issues'; an exact name; or a namespace prefix such as 'linear__', which searches only that connection.",
     },
     limit: {
       type: "integer",
@@ -231,11 +231,13 @@ export async function searchDirectoryCatalog(input: {
       ({ connectionName }) => namespace === undefined || mayOwnNamespace(connectionName, namespace),
     );
     const found = await Promise.all(
-      connections.map((connection) => searchConnection(registry, connection, ctx)),
+      connections.map((connection) =>
+        searchConnection(registry, connection, directory.has(SKILL_TOOL_NAME), ctx),
+      ),
     );
     for (const connection of found) {
-      if ("unavailable" in connection) reportUnavailable(connection.unavailable);
-      else for (const candidate of connection.candidates) addCandidate(candidate);
+      if (connection.unavailable) reportUnavailable(connection.unavailable);
+      for (const candidate of connection.candidates) addCandidate(candidate);
     }
   } else if (connectionNamespaces.length > 0) {
     for (const entry of await directory.list({
@@ -339,24 +341,43 @@ export function mayOwnNamespace(connectionName: string, namespace: string): bool
 async function searchConnection(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
+  includeSkills: boolean,
   ctx?: ContextReader,
-): Promise<
-  | { readonly candidates: readonly SearchCandidate[] }
-  | { readonly unavailable: UnavailableConnection }
-> {
+): Promise<{ candidates: SearchCandidate[]; unavailable?: UnavailableConnection }> {
   const name = connection.connectionName;
-  let listing: ConnectionListing;
+  const candidates: SearchCandidate[] = [];
   try {
-    listing = await listConnectionTools(
-      connection,
-      await completeConnectionSignIn(registry, connection, ctx),
-    );
+    const session = await completeConnectionSignIn(registry, connection, ctx);
+    const [listing, remote] = await Promise.all([
+      listConnectionTools(connection, session),
+      includeSkills ? listConnectionSkills(connection, session) : { skills: [] },
+    ]);
+    if ("tools" in listing) {
+      for (const tool of listing.tools) candidates.push(toolCandidate(connection, tool));
+    }
+    if ("skills" in remote) {
+      for (const skill of remote.skills) {
+        candidates.push(
+          skillCandidate({
+            name: connectionToolName(name, skill.name),
+            description: skill.description,
+          }),
+        );
+      }
+    }
+    if ("authorization" in listing || "authorization" in remote)
+      candidates.push(signInCandidate(registry, connection));
+    for (const part of [listing, remote]) {
+      if ("failure" in part)
+        return { candidates, unavailable: { connection: name, error: part.failure } };
+    }
+    return { candidates };
   } catch (error) {
-    return { unavailable: { connection: name, error: listingFailureMessage(name, error) } };
+    return {
+      candidates,
+      unavailable: { connection: name, error: listingFailureMessage(name, error) },
+    };
   }
-  if ("failure" in listing) return { unavailable: { connection: name, error: listing.failure } };
-  if ("authorization" in listing) return { candidates: [signInCandidate(registry, connection)] };
-  return { candidates: listing.tools.map((tool) => toolCandidate(connection, tool)) };
 }
 
 export async function searchChannelEvents({
@@ -465,7 +486,11 @@ export function subscriptionCandidate(
   };
 }
 
-export function skillCandidate({ description, name, path }: CatalogSkill): SearchCandidate {
+export function skillCandidate({
+  description,
+  name,
+  path,
+}: Pick<CatalogSkill, "name" | "description" | "path">): SearchCandidate {
   return {
     description,
     fullName: name,

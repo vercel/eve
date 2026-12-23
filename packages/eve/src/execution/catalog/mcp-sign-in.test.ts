@@ -26,7 +26,7 @@ import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 const URL = "https://kennel.example.com/mcp";
 const TOKEN = "signed-in-token";
 
-type ServerMode = "public-list-401" | "public-list-meta" | "token-everywhere";
+type ServerMode = "public-list-401" | "public-list-meta" | "token-everywhere" | "private-skills";
 
 interface SeenRequest {
   readonly authorization: string | null;
@@ -59,9 +59,25 @@ async function setup(
     switch (message.method) {
       case "initialize":
         return reply({
-          capabilities: { tools: {} },
+          capabilities:
+            mode === "private-skills"
+              ? { resources: {}, extensions: { "io.modelcontextprotocol/skills": {} } }
+              : { tools: {} },
           protocolVersion: "2025-06-18",
           serverInfo: { name: "kennel", version: "1.0.0" },
+        });
+      case "skills/list":
+        if (!signedIn) return new Response("Unauthorized", { status: 401 });
+        return reply({
+          skills: [
+            {
+              uri: "skill://care/SKILL.md",
+              frontmatter: { description: "Pet care" },
+              resources: [
+                { uri: "skill://care/SKILL.md", size: 0, digest: `sha256:${"0".repeat(64)}` },
+              ],
+            },
+          ],
         });
       case "tools/list":
         return reply({
@@ -117,6 +133,7 @@ async function setup(
     },
     protocol: "mcp",
     protocolVersionDiscovery: false,
+    skills: mode === "private-skills",
     url: URL,
   } as ResolvedConnectionDefinition;
 
@@ -230,6 +247,15 @@ afterEach(async () => {
 });
 
 describe("MCP connections sign in only when the server asks", () => {
+  it("starts sign-in when only the skill catalog needs a token", async () => {
+    const kennel = await setup("private-skills");
+    expect(await kennel.search("kennel__")).toMatchObject({ results: [{ tool: "kennel" }] });
+    expect(isAuthorizationSignal(await kennel.execute("kennel"))).toBe(true);
+    kennel.finishSignIn();
+    await kennel.execute("kennel");
+    expect(await kennel.search("kennel__")).toMatchObject({ results: [{ skill: "kennel__care" }] });
+  });
+
   it("searches a server that lists its tools anonymously, with no prompt and no sign-in result", async () => {
     const kennel = await setup("public-list-401");
 

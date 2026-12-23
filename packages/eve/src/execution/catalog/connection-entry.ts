@@ -46,6 +46,7 @@ import {
   authorizationRequired,
   completeConnectionSignIn,
   listConnectionTools,
+  listConnectionSkills,
   listingFailureMessage,
   listToolMetadata,
 } from "./connection-auth.js";
@@ -216,6 +217,10 @@ async function connect(
   if ("authorization" in listing) {
     return await session.auth.handleError(listing.error, listing.authorization);
   }
+  const skills = await listConnectionSkills(connection, session);
+  if ("failure" in skills) throw new Error(skills.failure);
+  if ("authorization" in skills)
+    return await session.auth.handleError(skills.error, skills.authorization);
   const displayName = displayProperName(connection.connectionName);
   const search = `${SEARCH_TOOL_NAME}({ query: "${connection.connectionName}__" })`;
   return session.scoped !== undefined && session.auth.isJustAuthorized(session.scoped)
