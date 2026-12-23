@@ -72,6 +72,7 @@ import {
   earliestWakeAt,
   isRunnableContinuation,
   type ContinuationSteerPolicy,
+  type ToolContinuation,
 } from "#kernel/continuation.js";
 import { principalOf } from "#kernel/principal.js";
 import { dueContinuations } from "#kernel/wait.js";
@@ -88,8 +89,28 @@ class MissingContinuationDriverError extends Error {
 }
 
 export async function clearSession(runtime: StepRuntime, store: SessionStore): Promise<StepResult> {
+  const detached = [...(store.view().turn.detached ?? [])];
+  const preservedDetached: ToolContinuation[] = [];
+  for (const entry of detached) {
+    const driver = runtime.config.continuations?.find((d) => d.kind === entry.kind);
+    if (driver?.terminate !== undefined) {
+      const terminated = await driver.terminate(runtime, store, entry.callId);
+      if (!terminated) preservedDetached.push(entry);
+    } else if (driver !== undefined) {
+      await driver.cancel(runtime, store, entry.callId);
+    } else {
+      preservedDetached.push(entry);
+    }
+  }
   const delivery = controlDeliveryFor(store.view(), runtime.config.controlDelivery);
-  await store.apply(controlled(delivery, "clear", (cause) => clear(store.view(), { cause })));
+  await store.apply(
+    controlled(delivery, "clear", (cause) =>
+      clear(store.view(), {
+        cause,
+        ...(preservedDetached.length > 0 && { preservedDetached }),
+      }),
+    ),
+  );
   return {
     outcome: { kind: "idle" },
     session: store.session(),

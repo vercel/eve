@@ -1062,7 +1062,13 @@ function resumeContinuationBatches(
     : turn;
 }
 
-export function clear(view: SessionView, input: { readonly cause?: Cause } = {}): Transition {
+export function clear(
+  view: SessionView,
+  input: {
+    readonly cause?: Cause;
+    readonly preservedDetached?: readonly ToolContinuation[];
+  } = {},
+): Transition {
   const { projection } = view;
   const changeId = nextChangeId(projection);
   return transition({
@@ -1075,7 +1081,11 @@ export function clear(view: SessionView, input: { readonly cause?: Cause } = {})
       contextStarted({ cause: input.cause, changeId, kind: "clear" }),
       fact("context.settled", { changeId, kind: "clear", outcome: "completed", selects: null }),
     ],
-    turn: { batches: [], remembered: view.turn.remembered } satisfies TurnState,
+    turn: {
+      batches: [],
+      ...(input.preservedDetached?.length && { detached: input.preservedDetached }),
+      remembered: view.turn.remembered,
+    } satisfies TurnState,
   });
 }
 
