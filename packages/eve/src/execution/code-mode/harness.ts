@@ -5,7 +5,7 @@ import { activeAlsContext } from "#context/container.js";
 import { programEntry, programInputIssue } from "#execution/catalog/catalog-tools.js";
 import { connectionToolOutputSchema } from "#execution/catalog/connection-entry.js";
 import { searchDirectoryCatalog } from "#execution/catalog/search.js";
-import { defineBatchResumableTool } from "#execution/code-mode/batch.js";
+import { defineBatchResumableTool } from "#hosts/fenced/durable-tools.js";
 import type {
   DurableToolOutcome,
   ResumableToolContext,

@@ -537,7 +537,11 @@ describe("resumable tools on createCoreSession (unit)", () => {
         },
         (opts) => {
           offeredTools.push((opts.tools ?? []).map((t) => t.name));
-          return `waited:${String(toolResultValue(opts, "c-wait") ?? "")}`;
+          const userText = opts.prompt
+            .filter((m) => m.role === "user")
+            .map((m) => JSON.stringify(m.content))
+            .join("\n");
+          return `waited:${String(toolResultValue(opts, "c-wait") ?? "")}|${userText}`;
         },
         (opts) => {
           offeredTools.push((opts.tools ?? []).map((t) => t.name));
@@ -620,7 +624,7 @@ describe("resumable tools on createCoreSession (unit)", () => {
       wakeAt: second.wakeAt,
     }).toEqual({
       cancelledPids: [9001],
-      out: expect.stringContaining("Cancelled background task"),
+      out: expect.stringContaining("Stopped job-cancel-1"),
       status: "idle",
       wakeAt: undefined,
     });

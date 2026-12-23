@@ -131,9 +131,13 @@ export const sandboxProvider: FrameworkContextProvider<SandboxAccess> = {
   },
 
   async commit(access, session) {
-    await (access as EnsuredSandboxAccess).settle();
-    const state = await access.captureState();
-    return { ...session, sandboxState: state };
+    const ensured = access as EnsuredSandboxAccess;
+    await ensured.settle();
+    if (ensured.wasTouched?.() === false) return session;
+    return {
+      ...session,
+      sandboxState: await access.captureState(),
+    };
   },
 
   rollback(access) {

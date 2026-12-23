@@ -5,13 +5,12 @@ import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { SessionStepInput, SessionStepState } from "#execution/publish-session-events.js";
 import { ingestDeliveryStep } from "#hosts/workflow/session/ingest-delivery-step.js";
 import type { WithSessionStateDelta } from "#execution/session/state-delta.js";
-import { canSupersedeWaitingTasks } from "#execution/tasks/session.js";
 import {
-  readTaskTable,
+  canSupersedeWaitingTasks,
   tasksAwaitingPerson,
-  unsettledResponseInteractionIds,
-  type TaskRecord,
-} from "#execution/tasks/table.js";
+  type WorkflowToolTaskSummary,
+} from "#execution/tools/workflow/continuation-state.js";
+import { unsettledResponseInteractionIds } from "#protocol/session-projection/task-requests.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { readAnswerText } from "#shared/input-text.js";
 import type { SteeringTurn } from "#kernel/admission.js";
@@ -43,17 +42,13 @@ export function waitingTasks(
   state: Pick<SessionStepState, "serializedContext" | "sessionState">,
   delivery: DeliverHookPayload,
   turn: SteeringTurn | undefined,
-): readonly TaskRecord[] {
+): readonly WorkflowToolTaskSummary[] {
   if (turn === undefined || !canSupersedeWaitingTasks(delivery, state.serializedContext, turn)) {
     return [];
   }
   const session = readDurableSession(state.sessionState);
   const excluded = new Set((delivery.deliveryMetadata ?? []).map((entry) => entry.deliveryId));
-  return tasksAwaitingPerson(
-    storedProjection(session.state).view,
-    readTaskTable(session.state),
-    excluded,
-  );
+  return tasksAwaitingPerson(storedProjection(session.state).view, session.state, excluded);
 }
 
 export function answersPromptHead(view: SessionView): (payload: DeliverPayload) => boolean {

@@ -17,14 +17,13 @@ import {
   type ResolveHarnessModel,
 } from "#definitions/harness/model-stage.js";
 import { announce } from "#definitions/messages.js";
-import type { StackContinuationBuilder } from "#execution/core/continuation-driver.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
-import type { BackgroundTasksPort, HarnessSession } from "#harness/types.js";
+import type { HarnessSession } from "#harness/types.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
@@ -151,7 +150,6 @@ export const section = (
 });
 
 export type StepInfo = {
-  readonly backgroundTasks?: BackgroundTasksPort;
   readonly endsTurn: boolean;
   readonly finalReplyOnly: boolean;
   readonly session: Pick<HarnessSession, "outputSchema" | "rootSessionId"> & {
@@ -164,7 +162,6 @@ export type StepSource = {
   readonly ctx: ContextAccessor;
   readonly endsTurn?: boolean;
   readonly finalReplyOnly: boolean;
-  readonly hostPorts?: { readonly host: { readonly backgroundTasks?: BackgroundTasksPort } };
   readonly session: StepInfo["session"] & { readonly history?: readonly ModelMessage[] };
   readonly view?: () => SessionView;
 };
@@ -212,7 +209,6 @@ type Resolver<T> = (run: InternalLayerRun, below: () => Promise<T>) => Promise<T
 
 export type HarnessLayer = {
   readonly compiledHook?: true;
-  readonly continuationBuilder?: StackContinuationBuilder;
   readonly definition?: HD.HarnessDefinition;
   readonly id?: string;
   readonly install?: (ctx: ContextContainer) => Promise<void> | void;
@@ -240,7 +236,6 @@ export const EMPTY_STACK: HarnessStack = { activeStages: 0, layers: [], naked: f
 export const observerCtxFor = (run: InternalLayerRun): HD.HarnessObserverContext => {
   const s = run.where.step;
   const base = HC.harnessObserverContext(run.container, {
-    backgroundTasks: s?.backgroundTasks,
     finalReplyOnly: s?.finalReplyOnly,
     history: run.where.history ?? run.where.call?.record ?? [],
     outputSchema: s?.session.outputSchema,
@@ -588,7 +583,6 @@ const makeWhere = (
   metadataOnly: extra.metadataOnly,
   signal: extra.run?.abortSignal ?? step.config.abortSignal,
   step: {
-    backgroundTasks: step.hostPorts?.host.backgroundTasks,
     endsTurn: step.endsTurn ?? false,
     finalReplyOnly: step.finalReplyOnly,
     session: step.session,
@@ -673,7 +667,6 @@ export function harnessStepDraft(
                 definition: HC.coreToolDefinition(
                   REPLY_TOOL_NAME,
                   HC.structuredReplyTool(outputSchema, {
-                    backgroundTasks: input.where.step?.backgroundTasks,
                     framework: true,
                     session: input.where.step?.session,
                   }),

@@ -8,7 +8,6 @@ import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import { readTaskResults } from "#execution/tasks/render.js";
-import { withAttachedStackContinuations } from "#execution/core/continuation-driver.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
@@ -17,8 +16,6 @@ import { defineHarness, EMPTY_TOOL_DIRECTORY } from "#shared/harness-definition.
 import { defineTool } from "#tools/definition.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
-import { HookNotFoundError } from "#shared/run-errors.js";
-import { ignoreGoneTarget } from "#hosts/workflow/tools/task-runs.js";
 import { ASK_QUESTION_SPEC } from "#tools/core-default-specs.js";
 import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#tools/core-default-tools.js";
 import { createBashTool } from "#tools/provided/bash.js";
@@ -540,7 +537,7 @@ describe("resumable tool ContinuationDriver on FencedActor", () => {
       name: "wf-coexist",
       tools: { bash: createBashTool(), wf: wfTool },
     });
-    const drivers = withAttachedStackContinuations(defaultContinuationDrivers(), agent.harness);
+    const drivers = defaultContinuationDrivers();
     const durable = drivers?.find((d) => d.kind === "builtin-durable");
     expect(durable).toBeDefined();
     const claimed = durable!.start?.({
@@ -915,7 +912,7 @@ describe("resumable tool ContinuationDriver on FencedActor", () => {
     }
   });
 
-  it("preserves freeform answer text in ASK_QUESTION_SPEC and ignores HookNotFoundError in ignoreGoneTarget", async () => {
+  it("preserves freeform answer text in ASK_QUESTION_SPEC", async () => {
     const resumed = await ASK_QUESTION_SPEC.resume(
       { options: [{ description: "Other", id: "other", label: "Other" }] },
       { answer: { optionId: "other", text: "Use staging" }, kind: "answer" },
@@ -927,9 +924,6 @@ describe("resumable tool ContinuationDriver on FencedActor", () => {
       },
     );
     expect(resumed).toEqual({ done: { answer: "Use staging", status: "answered" } });
-    await expect(
-      ignoreGoneTarget(Promise.reject(new HookNotFoundError("tok-1"))),
-    ).resolves.toBeUndefined();
   });
 
   it("returns unavailable without opening an interaction when capabilities.requestInput is false", async () => {

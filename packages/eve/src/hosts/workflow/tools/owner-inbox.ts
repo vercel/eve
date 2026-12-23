@@ -1,68 +1,16 @@
-import { rebuildSerializableError } from "#execution/workflow-errors.js";
 import { relayEvent } from "#channel/relay-event.js";
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import type {
   WorkflowToolAskRequest,
-  WorkflowToolRunOutcomeMessage,
   WorkflowToolRunRequestMessage,
 } from "#execution/tools/workflow/messages.js";
+import {
+  workflowToolRunFailureOutput,
+  workflowToolRunOutcomeToToolResult,
+} from "#execution/tools/workflow/outcome.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
-import type { RuntimeToolResultActionResult } from "#shared/action-types.js";
-import { parseJsonValue, type JsonValue } from "#shared/json.js";
 
-export function workflowToolRunOutcomeToToolResult(
-  message: WorkflowToolRunOutcomeMessage,
-): RuntimeToolResultActionResult {
-  const { from, result } = message;
-  if (result.status === "completed") {
-    return {
-      callId: from.callId,
-      kind: "tool-result",
-      output: result.output,
-      toolName: from.toolName,
-    };
-  }
-  return {
-    callId: from.callId,
-    ...(result.status === "failed" && { errorName: rebuildSerializableError(result.error).name }),
-    isError: true,
-    kind: "tool-result",
-    output:
-      result.status === "failed"
-        ? workflowToolRunFailureOutput(message)
-        : (result.reason ?? "The workflow tool run was cancelled."),
-    toolName: from.toolName,
-  };
-}
-
-export function workflowToolRunFailureOutput(message: WorkflowToolRunOutcomeMessage): JsonValue {
-  if (message.result.status !== "failed")
-    throw new TypeError("Expected a failed workflow outcome.");
-  const parsed = parseJsonValueOrUndefined(message.result.error);
-  return parsed !== undefined &&
-    typeof parsed === "object" &&
-    parsed !== null &&
-    !Array.isArray(parsed) &&
-    typeof Reflect.get(parsed, "code") === "string"
-    ? parsed
-    : errorMessage(message.result.error);
-}
-
-function errorMessage(error: unknown): string {
-  if (typeof error === "object" && error !== null && "message" in error) {
-    const message = (error as { readonly message?: unknown }).message;
-    if (typeof message === "string") return message;
-  }
-  return String(error);
-}
-
-function parseJsonValueOrUndefined(value: unknown): JsonValue | undefined {
-  try {
-    return parseJsonValue(value);
-  } catch {
-    return undefined;
-  }
-}
+export { workflowToolRunFailureOutput, workflowToolRunOutcomeToToolResult };
 
 export function workflowAskPayload(
   message: WorkflowToolRunRequestMessage & { readonly request: WorkflowToolAskRequest },

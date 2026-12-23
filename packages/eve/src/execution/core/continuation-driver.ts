@@ -1,14 +1,13 @@
 import type { ToolResultPart } from "ai";
 
-import type { HarnessStack } from "#definitions/harness/stack.js";
+import { ContextKey } from "#context/key.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
-import { registrations } from "#execution/core/tool-registration.js";
+import type { SettledTaskWaitEntry } from "#execution/core/tool-registration.js";
 import { renderModelOutputText, renderTaskResults } from "#execution/tasks/render.js";
 import {
-  projectAndFinalizeToolOutput,
+  projectToolSettlement,
   toolOutputScope,
 } from "#execution/tool-port/project-tool-output.js";
-import { asErrorModelOutput, toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { queueInput } from "#harness/hitl/index.js";
 import {
@@ -28,22 +27,54 @@ import {
 import { isObject } from "#shared/guards.js";
 import type { StepCoordinates, StepResult } from "#harness/types.js";
 import { nextTaskHold } from "#kernel/session-state.js";
-import type { ContinuationSummary, ToolContinuation } from "#kernel/continuation.js";
+import type {
+  ContinuationSummary,
+  ContinuationWakePayload,
+  ToolContinuation,
+} from "#kernel/continuation.js";
+import type { ClearedBy } from "#protocol/session-events/families/call-types.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
-import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { JsonValue } from "#shared/json.js";
 import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
+export const ContinuationWakesKey = /*#__PURE__*/ new ContextKey<ContinuationWakePayload[]>(
+  "eve.continuationWakes",
+);
+
+export function peekContinuationWakes(
+  runtime: Pick<StepRuntime, "ctx">,
+): readonly ContinuationWakePayload[] {
+  return runtime.ctx?.get(ContinuationWakesKey) ?? [];
+}
+
+export function consumeContinuationWakes(
+  runtime: Pick<StepRuntime, "ctx">,
+  predicate: (wake: ContinuationWakePayload) => boolean,
+): ContinuationWakePayload[] {
+  const queue = runtime.ctx?.get(ContinuationWakesKey);
+  if (!queue?.length) return [];
+  const taken: ContinuationWakePayload[] = [];
+  const kept: ContinuationWakePayload[] = [];
+  for (const wake of queue) {
+    if (predicate(wake)) taken.push(wake);
+    else kept.push(wake);
+  }
+  if (taken.length > 0) queue.splice(0, queue.length, ...kept);
+  return taken;
+}
+
 export interface ContinuationStartInput {
   readonly callId: string;
+  readonly clearedBy?: ClearedBy;
+  readonly ctx?: import("#context/container.js").AlsContext;
   readonly definition: HarnessToolDefinition | undefined;
   readonly detached?: readonly ToolContinuation[];
   readonly event: StepCoordinates;
   readonly excludedTools?: readonly string[];
-  readonly hasHostBackgroundTasks?: boolean;
   readonly input: unknown;
+  readonly programCall?: boolean;
   readonly toolName: string;
 }
 
@@ -84,31 +115,7 @@ export interface ContinuationDriver extends ContinuationTransitionHooks {
   ): readonly ContinuationSummary[];
   resume(runtime: StepRuntime, store: SessionStore, callId: string): Promise<StepResult>;
   cancel(runtime: StepRuntime, store: SessionStore, callId: string): Promise<void>;
-}
-
-export type StackContinuationBuilder = (
-  continuations: readonly ContinuationDriver[] | undefined,
-  harness: HarnessStack,
-  now?: () => number,
-) => readonly ContinuationDriver[] | undefined;
-
-export function withAttachedStackContinuations(
-  continuations: readonly ContinuationDriver[] | undefined,
-  harness: HarnessStack,
-  now?: () => number,
-): readonly ContinuationDriver[] | undefined {
-  let result = continuations;
-  let seen: Set<StackContinuationBuilder> | undefined;
-  const applyBuilder = (builder: StackContinuationBuilder | undefined) => {
-    if (builder === undefined || seen?.has(builder)) return;
-    (seen ??= new Set()).add(builder);
-    result = builder(result, harness, now);
-  };
-  for (const layer of harness.layers) applyBuilder(layer.continuationBuilder);
-  for (const { registration } of registrations(harness)) {
-    if (registration.kind !== "route") applyBuilder(registration.build);
-  }
-  return result;
+  terminate?(runtime: StepRuntime, store: SessionStore, callId: string): Promise<boolean>;
 }
 
 export function inspectContinuations(
@@ -204,6 +211,7 @@ export async function settleContinuationCall(
   output: ToolResultPart["output"],
   usage?: TokenUsage,
   result?: RuntimeActionResult,
+  options?: { readonly endsTurn?: true },
 ): Promise<void> {
   await store.apply(endContinuation(store.view(), callId));
   if (toolName === undefined) return;
@@ -212,6 +220,7 @@ export async function settleContinuationCall(
     settle(
       store.view(),
       {
+        ...(options?.endsTurn === true && { endsTurn: true as const }),
         results: [
           {
             part,
@@ -234,19 +243,19 @@ async function projectContinuationOutput(
   output: JsonValue,
   isError: boolean,
 ): Promise<ToolResultPart["output"]> {
-  const projected = definition
-    ? await toolCallModelOutput(runtime.ctx, definition, output, callId)
-    : { type: "json" as const, value: output };
-  const raw = isError ? asErrorModelOutput(projected) : projected;
-  return !toolName || !runtime.config?.harness || !runtime.hostPorts
-    ? raw
-    : await projectAndFinalizeToolOutput(toolOutputScope(runtime, store), {
-        authoredProjection: definition?.toModelOutput !== undefined,
-        callId,
-        definition,
-        output: raw,
-        toolName,
-      });
+  return await projectToolSettlement({
+    callId,
+    ctx: runtime.ctx,
+    definition,
+    isError,
+    output,
+    projectErrorOutput: true,
+    scope:
+      toolName && runtime.config?.harness && runtime.hostPorts
+        ? toolOutputScope(runtime, store)
+        : undefined,
+    toolName: toolName ?? callId,
+  });
 }
 
 export async function settleProjectedContinuationCall(
@@ -280,6 +289,71 @@ export async function settleProjectedContinuationCall(
   await settleContinuationCall(runtime, store, callId, toolName, out, usage, fact);
 }
 
+export type { SettledTaskWaitEntry };
+
+export function wakeTaskHoldIfActive(store: SessionStore): void {
+  const cur = store.session();
+  const hold = nextTaskHold.read(cur.state);
+  if (hold === undefined || hold.woke === true) return;
+  store.setSession({
+    ...cur,
+    state: nextTaskHold.write(cur.state, { ...hold, woke: true }),
+  });
+}
+
+export async function wakeTaskWaiterOrDeliverResult(
+  store: SessionStore,
+  entry?: SettledTaskWaitEntry,
+): Promise<void> {
+  wakeTaskHoldIfActive(store);
+  const waiter = (store.view().turn.continuations ?? []).find(
+    (c) =>
+      !c.detached &&
+      isObject(c.state) &&
+      isObject(c.state.pending) &&
+      c.state.pending.tasks === true,
+  );
+  if (waiter !== undefined && isObject(waiter.state) && isObject(waiter.state.pending)) {
+    const existing: SettledTaskWaitEntry[] = Array.isArray(waiter.state.pending.settled)
+      ? waiter.state.pending.settled.filter(
+          (item): item is SettledTaskWaitEntry =>
+            isObject(item) &&
+            typeof item.id === "string" &&
+            typeof item.block === "string" &&
+            (item.status === "completed" || item.status === "failed"),
+        )
+      : [];
+    const settled = entry === undefined ? existing : [...existing, entry];
+    const { waiting: _w, ...unparked } = waiter;
+    await replaceContinuation(store, {
+      ...unparked,
+      state: {
+        ...waiter.state,
+        pending: { ...waiter.state.pending, settled },
+      },
+    });
+    return;
+  }
+  if (entry === undefined) return;
+  const view = store.view();
+  const activeTurnId = activeTurnIdOf(view.projection);
+  const queued = view.turn.queued;
+  const queuedHasNonTaskResult =
+    queued?.message !== undefined && frameworkMessageKindForStepInput(queued) !== "task.result";
+  if (activeTurnId !== undefined || queuedHasNonTaskResult) {
+    const msg = createFrameworkUserMessage("task.result", entry.block);
+    store.setSession(
+      changeHistory(store.session(), {
+        append: [activeTurnId === undefined ? msg : anchorToTurn(msg, activeTurnId)],
+      }),
+    );
+    return;
+  }
+  await store.apply(
+    queueInput(view, markFrameworkStepInput({ message: entry.block }, "task.result")),
+  );
+}
+
 export async function completeDetachedContinuation(
   runtime: StepRuntime,
   store: SessionStore,
@@ -291,14 +365,8 @@ export async function completeDetachedContinuation(
 ): Promise<void> {
   const existingTaskId =
     store.view().turn.detached?.find((e) => e.callId === callId)?.task?.taskId ?? callId;
-  await store.apply(endContinuation(store.view(), callId, isErr ? "failed" : "completed"));
-  const curAfterEnd = store.session();
-  if (nextTaskHold.read(curAfterEnd.state) !== undefined) {
-    store.setSession({
-      ...curAfterEnd,
-      state: nextTaskHold.write(curAfterEnd.state, undefined),
-    });
-  }
+  const status = isErr ? ("failed" as const) : ("completed" as const);
+  await store.apply(endContinuation(store.view(), callId, status));
   const projected = await projectContinuationOutput(
     runtime,
     store,
@@ -308,45 +376,13 @@ export async function completeDetachedContinuation(
     val,
     isErr,
   );
-  const summary = renderTaskResults([
+  const block = renderTaskResults([
     {
       body: renderModelOutputText(projected),
-      status: isErr ? "failed" : "completed",
+      status,
       taskId: existingTaskId,
       tool: toolName,
     },
   ]);
-  const waiter = (store.view().turn.continuations ?? []).find(
-    (c) =>
-      !c.detached &&
-      c.kind === "detached-task-control" &&
-      isObject(c.state) &&
-      c.state.toolName === TASK_WAIT_TOOL_NAME &&
-      typeof c.state.completed !== "string",
-  );
-  if (!waiter) {
-    const view = store.view();
-    const activeTurnId = activeTurnIdOf(view.projection);
-    const queued = view.turn.queued;
-    const queuedHasNonTaskResult =
-      queued?.message !== undefined && frameworkMessageKindForStepInput(queued) !== "task.result";
-    if (activeTurnId !== undefined || queuedHasNonTaskResult) {
-      const msg = createFrameworkUserMessage("task.result", summary);
-      store.setSession(
-        changeHistory(store.session(), {
-          append: [activeTurnId === undefined ? msg : anchorToTurn(msg, activeTurnId)],
-        }),
-      );
-      return;
-    }
-    await store.apply(
-      queueInput(view, markFrameworkStepInput({ message: summary }, "task.result")),
-    );
-    return;
-  }
-  const { waiting: _w, ...unparked } = waiter;
-  await replaceContinuation(store, {
-    ...unparked,
-    state: { ...(isObject(waiter.state) ? waiter.state : {}), completed: summary },
-  });
+  await wakeTaskWaiterOrDeliverResult(store, { block, id: existingTaskId, status });
 }

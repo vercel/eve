@@ -40,8 +40,8 @@ import { sessionAgent } from "#definitions/agent.js";
 import { traceSessionHandover } from "#hosts/workflow/session/handover-tracing.js";
 import { readSessionStreamTailIndex } from "#execution/session-event-stream.js";
 import { stopRuns } from "#execution/stop-runs.js";
-import type { TaskRunAddress } from "#execution/tasks/table.js";
-import { DEPLOYMENT_HANDOFF_TASK_END_REASON } from "#hosts/workflow/tools/task-runs.js";
+import type { WorkflowRunAddress } from "#context/core-host.js";
+import { DEPLOYMENT_HANDOFF_TASK_END_REASON } from "#execution/tools/workflow/continuation-state.js";
 
 const log = createLogger("execution.handoff");
 
@@ -318,7 +318,7 @@ export async function readSessionStreamTailStep(input: {
 }
 
 export async function endRetiredTaskRunsStep(input: {
-  readonly runs: readonly TaskRunAddress[];
+  readonly runs: readonly WorkflowRunAddress[];
   readonly sessionId: string;
 }): Promise<void> {
   "use step";

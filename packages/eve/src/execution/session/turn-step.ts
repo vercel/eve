@@ -7,7 +7,8 @@ import {
   signInsEnded,
 } from "#execution/hitl/sign-in-callbacks.js";
 import { mergeCoreHost } from "#context/core-host.js";
-import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
+import { createSessionWorkflowRunsPort } from "#execution/tools/workflow/runs-port.js";
+import type { StartWorkflowToolRun } from "#execution/tools/workflow/start.js";
 import { createEveCoreHost } from "#runtime/register-eve-host.js";
 import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
@@ -247,6 +248,7 @@ export interface SessionStepHost {
   readonly callbackBaseUrl?: string;
   setAttributes(attributes: Record<string, EveAttributeValue>): Promise<void>;
   readonly createRuntime: CreateRuntime;
+  readonly startWorkflowRun?: StartWorkflowToolRun;
   readonly toolStubs?: ToolStubHost;
   readonly deliver?: DurableHost["deliver"];
 }
@@ -567,6 +569,13 @@ async function runSessionStepBody(
         runtimeActionResults: runtimeResults.results,
       };
     }
+    const wakes = [
+      ...(input.input?.continuationWake !== undefined ? [input.input.continuationWake] : []),
+      ...(input.input?.continuationWakes ?? []),
+    ];
+    if (wakes.length > 0) {
+      resolved = { ...resolved, continuationWakes: wakes };
+    }
 
     if (rawDelivery !== undefined) {
       const updatedAdapter = { ...adapter, state: { ...adapterCtx.state } };
@@ -750,6 +759,18 @@ async function runSessionStepBody(
       lastCall: boolean,
       deferCallerSteeredClear: boolean,
     ): Promise<StepResult> => {
+      let startedWorkflowRun = false;
+      const workflowRuns =
+        host.startWorkflowRun === undefined
+          ? undefined
+          : createSessionWorkflowRunsPort({
+              ctx,
+              onRunActivity: () => {
+                startedWorkflowRun = true;
+              },
+              session: () => lifecycleSession,
+              startRun: host.startWorkflowRun,
+            });
       const step = createKernel({
         abortSignal,
         capabilities,
@@ -774,9 +795,10 @@ async function runSessionStepBody(
         handleEvent,
         harness,
         hitl: defaultHitlHandlers,
-        hostPorts: mergeCoreHost(createEveCoreHost(), {
-          host: { backgroundTasks: defaultBackgroundTasksPort },
-        }),
+        hostPorts:
+          workflowRuns === undefined
+            ? createEveCoreHost()
+            : mergeCoreHost(createEveCoreHost(), { host: { workflowRuns } }),
         instrumentation: instrumentation?.prepareExecution(),
         resolveModel,
         runtimeIdentity,
@@ -789,7 +811,12 @@ async function runSessionStepBody(
         steeringSignal: input.steeringSignal,
         typedAnswers,
       });
-      return await step(lifecycleSession, stepInput);
+      const result = await step(lifecycleSession, stepInput);
+      if (!startedWorkflowRun) return result;
+      return {
+        ...result,
+        session: markSandboxRunning(result.session, await sandboxIdleTimeoutMs(result.session)),
+      };
     };
 
     let completedModelCall: CompletedModelCallCheckpoint | undefined;
@@ -929,7 +956,7 @@ function suspendedStatusKeepaliveFor(
   ctx: ContextContainer,
   result: DurableStepResult,
 ): SuspendedStatusKeepalive | undefined {
-  if (result.action !== "paused" || (result.on !== "tasks" && result.on !== "calls")) {
+  if (result.action !== "paused" || (result.on !== "continuations" && result.on !== "tasks")) {
     return undefined;
   }
   const adapter = ctx.get(ChannelKey);

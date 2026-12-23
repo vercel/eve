@@ -75,6 +75,10 @@ export {
   type StepLifecyclePort,
   type StepLifecycleScope,
   type TelemetryHost,
+  type WorkflowRunAddress,
+  type WorkflowRunEntry,
+  type WorkflowRunStartRequest,
+  type WorkflowRunsPort,
 } from "#context/core-host.js";
 export {
   runCoreStep,

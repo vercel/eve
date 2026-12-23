@@ -1,10 +1,7 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { AlsContext } from "#context/container.js";
 import { runOutsideWorkflowStep } from "#context/workflow-step.js";
-import {
-  inspectContinuations,
-  withAttachedStackContinuations,
-} from "#execution/core/continuation-driver.js";
+import { ContinuationWakesKey, inspectContinuations } from "#execution/core/continuation-driver.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { withCoreHost, type HostPorts } from "#context/core-host.js";
 import {
@@ -58,6 +55,7 @@ import type {
 } from "#harness/types.js";
 import { withUsageSink } from "#harness/usage-sink.js";
 import {
+  attachClientContext,
   hasEphemeralClientContext,
   hasWakingTurnInput,
   readClientContext,
@@ -68,7 +66,11 @@ import {
   queueTurnInputFirst,
   type KernelSnapshot,
 } from "#kernel/decide.js";
-import { earliestWakeAt, isRunnableContinuation } from "#kernel/continuation.js";
+import {
+  earliestWakeAt,
+  isRunnableContinuation,
+  type ToolContinuation,
+} from "#kernel/continuation.js";
 import { dueContinuations } from "#kernel/wait.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 
@@ -82,30 +84,44 @@ class MissingContinuationDriverError extends Error {
 }
 
 export async function clearSession(runtime: StepRuntime, store: SessionStore): Promise<StepResult> {
+  const detached = [...(store.view().turn.detached ?? [])];
+  const preservedDetached: ToolContinuation[] = [];
+  for (const entry of detached) {
+    const driver = runtime.config.continuations?.find((d) => d.kind === entry.kind);
+    if (driver?.terminate !== undefined) {
+      const terminated = await driver.terminate(runtime, store, entry.callId);
+      if (!terminated) {
+        const latest = store.view().turn.detached?.find((d) => d.callId === entry.callId);
+        preservedDetached.push(latest ?? entry);
+      }
+    } else if (driver !== undefined) {
+      await driver.cancel(runtime, store, entry.callId);
+    } else {
+      preservedDetached.push(entry);
+    }
+  }
   const delivery = controlDeliveryFor(store.view(), runtime.config.controlDelivery);
-  await store.apply(controlled(delivery, "clear", (cause) => clear(store.view(), { cause })));
+  await store.apply(
+    controlled(delivery, "clear", (cause) =>
+      clear(store.view(), {
+        cause,
+        ...(preservedDetached.length > 0 && { preservedDetached }),
+      }),
+    ),
+  );
   return {
     outcome: { kind: "idle" },
-    session:
-      runtime.hostPorts.host.backgroundTasks?.clearResults(store.session()) ?? store.session(),
+    session: store.session(),
   };
 }
 
 export function createKernel(inputConfig: KernelConfig): StepFn {
-  const attachedContinuations = withAttachedStackContinuations(
-    inputConfig.continuations,
-    inputConfig.harness,
-    inputConfig.now,
-  );
   const hitl = resolveHitlHandlers({
-    continuations: attachedContinuations,
+    continuations: inputConfig.continuations,
     harness: inputConfig.harness,
     hitl: inputConfig.hitl,
   });
-  const config: KernelConfig =
-    attachedContinuations === inputConfig.continuations && hitl === inputConfig.hitl
-      ? inputConfig
-      : { ...inputConfig, continuations: attachedContinuations, hitl };
+  const config: KernelConfig = hitl === inputConfig.hitl ? inputConfig : { ...inputConfig, hitl };
   const environment = config.environment ?? "unknown";
   const eveVersion = config.eveVersion ?? "0.0.0";
   config.instrumentation?.installAiSdkWarningLogger();
@@ -210,7 +226,19 @@ async function driveKernel(
   };
   const idle = (): StepResult => ({ outcome: { kind: "idle" }, session: store.session() });
 
-  const runtimeWork = await settleRuntimeWork(runtime, store, input);
+  const wakes = input?.continuationWakes;
+  let stepInput = input;
+  if (wakes !== undefined && wakes.length > 0) {
+    const existing = runtime.ctx.get(ContinuationWakesKey);
+    runtime.ctx.setVirtualContext(
+      ContinuationWakesKey,
+      existing !== undefined ? [...existing, ...wakes] : [...wakes],
+    );
+    const { continuationWakes: _wakes, ...rest } = input!;
+    stepInput = Object.keys(rest).length === 0 ? undefined : rest;
+  }
+
+  const runtimeWork = await settleRuntimeWork(runtime, store, stepInput);
   if (runtimeWork === undefined) return idle();
   const hitl = resolveHitlHandlers(runtime.config);
   const intake =
@@ -291,7 +319,10 @@ async function driveKernel(
     await driverFor(next.continuationKind, next.callId).cancel(runtime, store, next.callId);
     next = decideNext(snapshot(), step);
   }
-  const explicitTaskWake = consumeTaskWake(runtime, store);
+  const explicitTaskWake =
+    next.kind === "resume_continuation" || next.kind === "park"
+      ? false
+      : consumeTaskWake(runtime, store);
   const callWake = store.view().turn.next?.lastReason === "call";
   const freshInput = turn.messages.length > 0 || intake.opensTurn;
   const nextReason: "tasks" | "call" | "input" | undefined = explicitTaskWake
@@ -332,10 +363,21 @@ async function driveKernel(
     store.apply(
       queueInput(store.view(), turnInputOnly(received && { ...received, message: turn.message })),
     );
+  const requeueClientContext = async () => {
+    if (turn.clientContext !== undefined && turn.clientContext.length > 0) {
+      await store.apply(queueInput(store.view(), attachClientContext({}, turn.clientContext)));
+    }
+  };
   switch (next.kind) {
     case "resume_continuation": {
+      if (decided.settledApprovals && next.continuationKind === "workflow-tool") {
+        if (next.requeueTurnInput) await requeue();
+        else await requeueClientContext();
+        return { outcome: { kind: "continue" }, session: store.session() };
+      }
       const driver = driverFor(next.continuationKind, next.callId);
       if (next.requeueTurnInput) await requeue();
+      else await requeueClientContext();
       return await driver.resume(runtime, store, next.callId);
     }
     case "call_model": {
@@ -351,6 +393,8 @@ async function driveKernel(
         : await runNext(() => ({ model: true }), nextReason);
     }
     case "park":
+      if (step.hasTurnMessages) await requeue();
+      else await requeueClientContext();
       return parkSession(runtime, store, next.wakeAt);
     case "yield_queued":
       await requeue();

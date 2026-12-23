@@ -1,16 +1,10 @@
-import {
-  collectProgramWorkflowCalls,
-  isAgentModelsWorkflowId,
-  type ProgramWorkflowCall,
-} from "#execution/core/background-tasks.js";
+import { isAgentModelsWorkflowId } from "#execution/tools/workflow/continuation-state.js";
 import { isDelegateRegistration, registrationOf } from "#execution/core/tool-registration.js";
 import { entryPointOf, isAgentTool } from "#execution/tasks/tool-entry-point.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { TASK_ID_INPUT } from "#protocol/task-tools.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
-
-export { collectProgramWorkflowCalls, type ProgramWorkflowCall };
 
 export type ProgramCallKind = "inline" | "workflow" | "agent" | "serve" | "program";
 

@@ -12,7 +12,6 @@ import {
 } from "#execution/tool-auth.js";
 import { programFields } from "#execution/code-mode/harness.js";
 import { liveRegistrationFields, registrationOf } from "#execution/core/tool-registration.js";
-import { withStackResumableBatchContinuation } from "#execution/code-mode/batch.js";
 import { startsTasks } from "#harness/execute-tool.js";
 import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -217,7 +216,6 @@ export function toolsLayer(
         return { ...lower, entries: mergeToolEntries(lower.entries, added) };
       },
     }),
-    continuationBuilder: withStackResumableBatchContinuation,
   };
 }
 

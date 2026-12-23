@@ -9,7 +9,7 @@ import {
   SESSION_CHECKPOINT_VERSION,
   type SessionCheckpoint,
 } from "#execution/session/checkpoint.js";
-import type { TaskRunAddress } from "#execution/tasks/table.js";
+import type { WorkflowRunAddress } from "#context/core-host.js";
 import { SESSION_PROJECTION_STATE_KEY } from "#harness/session-machine/view.js";
 import { initialSessionProjection, type SessionProjection } from "#protocol/session-projection.js";
 import { isObject } from "#shared/guards.js";
@@ -17,7 +17,7 @@ import { isObject } from "#shared/guards.js";
 export interface PreV27Checkpoint<C = SessionCheckpoint> {
   readonly checkpoint: C;
   readonly turnCount: number;
-  readonly retiredRuns?: readonly TaskRunAddress[];
+  readonly retiredRuns?: readonly WorkflowRunAddress[];
 }
 
 export type PreV27CheckpointImport =
@@ -163,7 +163,7 @@ function readCount(value: unknown): number {
   return value;
 }
 
-function retireIdleTasks(table: unknown): TaskRunAddress[] {
+function retireIdleTasks(table: unknown): WorkflowRunAddress[] {
   if (table === undefined) return [];
   if (!isObject(table) || !Array.isArray(table.tasks)) refuse("task table is malformed");
   const tasks: readonly unknown[] = table.tasks;

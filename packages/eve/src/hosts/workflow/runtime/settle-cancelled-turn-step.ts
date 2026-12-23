@@ -1,9 +1,7 @@
 import { resolveCoreHost } from "#context/core-host.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
-import { withAttachedStackContinuations } from "#execution/core/continuation-driver.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
-import { removeBlockingWorkflowToolRuns } from "#execution/core/workflow-tool-runs.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import {
@@ -24,14 +22,12 @@ import {
 import { cancel, controlled, endContinuation } from "#harness/session-machine/transitions.js";
 import {
   detachedContinuations,
-  runtimeWait,
   storedProjection,
   turnPosition,
 } from "#harness/session-machine/view.js";
 import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
 import type { ControlDelivery, HarnessSession } from "#harness/types.js";
 import { nextTaskHold } from "#kernel/session-state.js";
-import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { createEveCoreHost } from "#runtime/register-eve-host.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
@@ -60,11 +56,9 @@ export async function settleCancelledTurn(
   try {
     const step = { ...(await restoreSessionStep(input)), history: input.history };
     const durableState = step.durableSession.state;
-    const owningTurnId =
-      runtimeWait(durableState)?.event.turnId ??
-      activeTurnIdOf(storedProjection(durableState)) ??
-      "";
-    const detached = detachedContinuations(durableState);
+    const detached = detachedContinuations(durableState).filter(
+      (entry) => entry.task?.status !== "idle" && entry.task?.status !== "cancelled",
+    );
     const makeCancel = (state: HarnessSession["state"]) =>
       controlled(input.control, "cancel", (cause) =>
         cancel(sessionView(storedProjection(state), state), { cause }),
@@ -74,7 +68,7 @@ export async function settleCancelledTurn(
       try {
         const harness = await sessionAgent(step.ctx).harness();
         return {
-          drivers: withAttachedStackContinuations(defaultContinuationDrivers(), harness),
+          drivers: defaultContinuationDrivers(),
           harness,
         };
       } catch {
@@ -155,10 +149,7 @@ export async function settleCancelledTurn(
           nextTaskHold.read(settled.state) !== undefined
             ? { ...settled, state: nextTaskHold.write(settled.state, undefined) }
             : settled;
-        const cancelledSession = removeBlockingWorkflowToolRuns(
-          { ...clearedHold, outputSchema: undefined },
-          owningTurnId,
-        );
+        const cancelledSession = { ...clearedHold, outputSchema: undefined };
         const spent = sessionUsage(settled);
         const spentNothing =
           spent.inputTokens +

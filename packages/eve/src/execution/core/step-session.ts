@@ -165,14 +165,8 @@ export function createStepRuntimeAndStore(input: {
   return { runtime, store };
 }
 
-export function workingTaskIdsOf(runtime: StepRuntime, store: SessionStore): readonly string[] {
-  const hostIds = runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()) ?? [];
-  const detachedIds = holdingDetachedTaskIds(store.view().turn.detached);
-  return detachedIds.length === 0
-    ? hostIds
-    : hostIds.length === 0
-      ? detachedIds
-      : [...hostIds, ...detachedIds];
+export function workingTaskIdsOf(_runtime: StepRuntime, store: SessionStore): readonly string[] {
+  return holdingDetachedTaskIds(store.view().turn.detached);
 }
 
 export function hasQueuedTurnInput(view: SessionView): boolean {

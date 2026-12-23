@@ -93,6 +93,18 @@ export interface PendingDispatch {
   readonly refused: readonly { readonly result: RuntimeActionResult; readonly policy: string }[];
 }
 
+export function refuseDispatchedCall(
+  view: SessionView,
+  input: { readonly policy: string; readonly result: RuntimeActionResult },
+): Transition {
+  return unchanged(view, [
+    callSettledFrom(input.result, {
+      cause: { policy: input.policy },
+      rejected: view.projection.view.calls[input.result.callId]?.status !== "running",
+    }),
+  ]);
+}
+
 export function startDispatchedCalls(view: SessionView, pending: PendingDispatch): Transition {
   const introducedTasks = new Set(Object.keys(view.projection.view.tasks));
   return unchanged(view, [

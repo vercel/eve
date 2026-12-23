@@ -9,9 +9,22 @@ import {
 } from "#backcompat/v26/pre-v27-checkpoint.js";
 import { CheckpointRefusal, refuse } from "#backcompat/checkpoints/checkpoint-refusal.js";
 import { REACTIONS_STATE_KEY } from "#definitions/continuation.js";
+import { renderTaskResults } from "#execution/tasks/render.js";
+import {
+  isValidAuthSnapshot,
+  TASK_CANCEL_REASON,
+  type WorkflowToolHeldCommand,
+} from "#execution/tools/workflow/continuation-state.js";
+import {
+  anchorToTurn,
+  createFrameworkUserMessage,
+  frameworkMessageKindForStepInput,
+  markFrameworkStepInput,
+} from "#harness/messages.js";
+import type { HarnessStepInput } from "#harness/types.js";
 import { isObject } from "#shared/guards.js";
 import { SESSION_STATE_KEYS } from "#kernel/session-state.js";
-import type { JsonValue } from "#shared/json.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
 import {
   DELIVERY_IDEMPOTENCY_WINDOW,
   MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH,
@@ -32,7 +45,11 @@ const CHECKPOINT_UPGRADES: Readonly<
 > = {
   18: (checkpoint) => withDefinitionRecords(withoutStoredPrompt(checkpoint)),
   19: (checkpoint) => withTurnBatches(checkpoint),
+  20: (checkpoint) => withoutLegacyRunningWork(checkpoint),
 };
+
+const RUNNING_WORK_STATE_KEY = "eve.work";
+const WORKFLOW_TOOL_KIND = "workflow-tool";
 
 const OFFERED_CATALOG_TOOLS_KEY = "eve.offeredCatalogTools";
 const HISTORY_STATE_KEY = "eve.historyState";
@@ -41,6 +58,321 @@ const TURN_STATE_KEY = SESSION_STATE_KEYS.turnState;
 const PROJECTION_STATE_KEY = SESSION_STATE_KEYS.sessionProjection;
 const HITL_REQUESTS_STATE_KEY = SESSION_STATE_KEYS.hitlRequests;
 const TOOL_EXECUTION_DENIED_MESSAGE = "Tool execution was denied.";
+
+function activeTurnIdFromProjection(projection: unknown): string | undefined {
+  if (!isObject(projection)) return undefined;
+  const turns =
+    isObject(projection.view) && isObject(projection.view.turns)
+      ? projection.view.turns
+      : isObject(projection.turns)
+        ? projection.turns
+        : undefined;
+  if (turns === undefined) return undefined;
+  for (const [turnId, row] of Object.entries(turns)) {
+    if (
+      isObject(row) &&
+      (row.status === "running" || row.status === "open" || row.status === "active")
+    )
+      return turnId;
+  }
+  return undefined;
+}
+
+const LEGACY_COMPLETED_TASK_RESULT_NOTICE =
+  "This background task completed before a runtime upgrade and its raw output was omitted during migration. Re-run the task if its result is still needed.";
+const LEGACY_FAILED_TASK_RESULT_NOTICE =
+  "This background task failed before a runtime upgrade and its raw error details were omitted during migration. Re-run the task if still needed.";
+const LEGACY_HELD_CALL_DROPPED_NOTICE =
+  "A queued call for this background task was cancelled during a runtime upgrade because its original authorization context was unavailable. Re-run the task if still needed.";
+
+function migrateLegacyHeldCommands(rawHeld: unknown): {
+  readonly commands: WorkflowToolHeldCommand[];
+  readonly droppedCallIds: readonly string[];
+} {
+  if (!Array.isArray(rawHeld)) return { commands: [], droppedCallIds: [] };
+  const commands: WorkflowToolHeldCommand[] = [];
+  const droppedCallIds: string[] = [];
+  for (const item of rawHeld) {
+    if (!isObject(item) || typeof item.kind !== "string") continue;
+    if (item.kind === "cancel") {
+      commands.push({
+        kind: "cancel",
+        reason: typeof item.reason === "string" ? item.reason : TASK_CANCEL_REASON,
+      });
+      continue;
+    }
+    if (item.kind === "call" && isObject(item.call) && typeof item.call.callId === "string") {
+      const call = item.call;
+      const callId = item.call.callId;
+      if (!isValidAuthSnapshot(call.auth) || !isObject(call.agentContext)) {
+        droppedCallIds.push(callId);
+        continue;
+      }
+      commands.push({
+        agentContext: structuredClone(call.agentContext) as JsonObject,
+        auth: structuredClone(call.auth),
+        callId,
+        ...(call.executeInput !== undefined && { executeInput: call.executeInput as JsonValue }),
+        input: isObject(call.input) ? (call.input as JsonObject) : {},
+        kind: "call",
+        sequence: typeof call.sequence === "number" ? call.sequence : 0,
+        stepIndex: typeof call.stepIndex === "number" ? call.stepIndex : 0,
+        turnId: typeof call.turnId === "string" ? call.turnId : "",
+      });
+    }
+  }
+  return { commands, droppedCallIds };
+}
+
+function withoutLegacyRunningWork(checkpoint: CheckpointRecord): CheckpointRecord {
+  const sessionState = checkpoint.sessionState;
+  if (!isObject(sessionState) || !isObject(sessionState.snapshot)) return checkpoint;
+  const snapshot = sessionState.snapshot;
+  if (!isObject(snapshot.session) || !isObject(snapshot.session.state)) return checkpoint;
+  const state = snapshot.session.state;
+  const rawWork = state[RUNNING_WORK_STATE_KEY];
+  if (rawWork === undefined) return checkpoint;
+
+  const { [RUNNING_WORK_STATE_KEY]: _dropped, ...restState } = state;
+  const rawTurn = isObject(restState[TURN_STATE_KEY])
+    ? (restState[TURN_STATE_KEY] as CheckpointRecord)
+    : undefined;
+  const existingBatches = Array.isArray(rawTurn?.batches) ? rawTurn.batches : [];
+  const existingDetached = Array.isArray(rawTurn?.detached) ? [...rawTurn.detached] : [];
+  const detachedIds = new Set(
+    existingDetached.flatMap((entry) =>
+      isObject(entry) && typeof entry.callId === "string" ? [entry.callId] : [],
+    ),
+  );
+
+  const migratedDetached: CheckpointRecord[] = [];
+  const pendingResults: {
+    readonly body: string;
+    readonly status: "completed" | "failed";
+    readonly taskId: string;
+    readonly tool: string;
+  }[] = [];
+
+  if (isObject(rawWork) && Array.isArray(rawWork.tasks)) {
+    for (const task of rawWork.tasks) {
+      if (!isObject(task) || typeof task.id !== "string" || typeof task.name !== "string") {
+        continue;
+      }
+      if (Array.isArray(task.results)) {
+        for (const result of task.results) {
+          if (!isObject(result)) continue;
+          if (result.status === "completed") {
+            pendingResults.push({
+              body: LEGACY_COMPLETED_TASK_RESULT_NOTICE,
+              status: "completed",
+              taskId: task.id,
+              tool: task.name,
+            });
+          } else if (result.status === "failed") {
+            pendingResults.push({
+              body: LEGACY_FAILED_TASK_RESULT_NOTICE,
+              status: "failed",
+              taskId: task.id,
+              tool: task.name,
+            });
+          }
+        }
+      }
+      if (
+        !isObject(task.run) ||
+        typeof task.run.runId !== "string" ||
+        typeof task.run.hookToken !== "string" ||
+        detachedIds.has(task.id)
+      ) {
+        continue;
+      }
+      const { commands: heldCommands, droppedCallIds } = migrateLegacyHeldCommands(task.held);
+      const droppedSet = new Set(droppedCallIds);
+      for (const _droppedId of droppedCallIds) {
+        pendingResults.push({
+          body: LEGACY_HELD_CALL_DROPPED_NOTICE,
+          status: "failed",
+          taskId: task.id,
+          tool: task.name,
+        });
+      }
+      const calls = Array.isArray(task.calls)
+        ? task.calls.filter(
+            (call): call is { callId: string; turnId: string } =>
+              isObject(call) &&
+              typeof call.callId === "string" &&
+              typeof call.turnId === "string" &&
+              !droppedSet.has(call.callId),
+          )
+        : [];
+      const cancelled = task.cancelled === true;
+      const resumable = task.resumable === true;
+      const taskKind = task.kind === "agent" ? "agent" : "tool";
+      const status = cancelled ? "cancelled" : calls.length > 0 ? "working" : "idle";
+      if (!cancelled && !resumable && calls.length === 0) continue;
+      detachedIds.add(task.id);
+      migratedDetached.push({
+        callId: task.id,
+        detached: true,
+        kind: WORKFLOW_TOOL_KIND,
+        onSteer: "keep",
+        state: {
+          activeCalls: calls,
+          ...(cancelled && { cancelled: true }),
+          ...(heldCommands.length > 0 && { heldCommands }),
+          hookToken: task.run.hookToken,
+          phase: "detached",
+          resumable,
+          runId: task.run.runId,
+          started: task.run.started === true,
+          taskId: task.id,
+          taskKind,
+          toolName: task.name,
+          ...(isObject(task.run.usage) && { usage: task.run.usage }),
+        },
+        task: {
+          holdsTurn: status === "working",
+          ...(resumable && !cancelled && { keepTaskOpen: true, resumable: true }),
+          status,
+          taskId: task.id,
+          taskKind,
+          toolName: task.name,
+          ...(status === "working" && { waitingOn: "hook" }),
+        },
+        version: 1,
+        waiting: { hookTokens: [task.run.hookToken] },
+      });
+    }
+  }
+
+  const callRuns = new Map<string, CheckpointRecord>();
+  if (isObject(rawWork) && Array.isArray(rawWork.calls)) {
+    for (const entry of rawWork.calls) {
+      if (
+        isObject(entry) &&
+        typeof entry.callId === "string" &&
+        typeof entry.toolName === "string" &&
+        isObject(entry.origin) &&
+        typeof entry.origin.turnId === "string" &&
+        typeof entry.origin.stepIndex === "number" &&
+        isObject(entry.address) &&
+        typeof entry.address.runId === "string" &&
+        typeof entry.address.hookToken === "string"
+      ) {
+        callRuns.set(entry.callId, entry);
+      }
+    }
+  }
+
+  const nextBatches =
+    callRuns.size === 0
+      ? existingBatches
+      : existingBatches.map((batch) => {
+          if (!isObject(batch) || !isObject(batch.work)) return batch;
+          let changed = false;
+          const work: Record<string, unknown> = { ...batch.work };
+          const keySeq =
+            isObject(batch.key) && typeof batch.key.sequence === "number" ? batch.key.sequence : 0;
+          for (const [callId, rawEntry] of Object.entries(work)) {
+            const run = callRuns.get(callId);
+            if (run === undefined || !isObject(rawEntry) || !isObject(rawEntry.phase)) continue;
+            if (rawEntry.phase.kind === "settled" || rawEntry.phase.kind === "running_driver")
+              continue;
+            const origin = run.origin as CheckpointRecord;
+            const address = run.address as CheckpointRecord;
+            changed = true;
+            work[callId] = {
+              ...rawEntry,
+              phase: {
+                driver: {
+                  kind: WORKFLOW_TOOL_KIND,
+                  onSteer: "cancel",
+                  state: {
+                    callId,
+                    hookToken: address.hookToken,
+                    phase: "running",
+                    runId: address.runId,
+                    sequence: keySeq,
+                    stepIndex: origin.stepIndex,
+                    toolName: run.toolName,
+                    turnId: origin.turnId,
+                  },
+                  version: 1,
+                  waiting: { hookTokens: [address.hookToken] },
+                },
+                kind: "running_driver",
+              },
+            };
+          }
+          return changed ? { ...batch, work } : batch;
+        });
+
+  const nextDetached = [...existingDetached, ...migratedDetached];
+  let nextQueued = rawTurn?.queued;
+  let appendedHistoryMessage: unknown;
+  if (pendingResults.length > 0) {
+    const block = renderTaskResults(pendingResults);
+    const activeTurnId = activeTurnIdFromProjection(restState[PROJECTION_STATE_KEY]);
+    const queuedInput = isObject(nextQueued) ? (nextQueued as HarnessStepInput) : undefined;
+    const queuedHasNonTaskResult =
+      queuedInput?.message !== undefined &&
+      frameworkMessageKindForStepInput(queuedInput) !== "task.result";
+    if (activeTurnId !== undefined || queuedHasNonTaskResult) {
+      const msg = createFrameworkUserMessage("task.result", block);
+      appendedHistoryMessage = activeTurnId === undefined ? msg : anchorToTurn(msg, activeTurnId);
+    } else if (typeof queuedInput?.message === "string") {
+      nextQueued = markFrameworkStepInput(
+        { ...queuedInput, message: `${queuedInput.message}\n${block}` },
+        "task.result",
+      );
+    } else {
+      nextQueued = markFrameworkStepInput({ ...queuedInput, message: block }, "task.result");
+    }
+  }
+
+  const nextTurn: CheckpointRecord | undefined =
+    rawTurn !== undefined || nextDetached.length > 0 || nextQueued !== undefined
+      ? {
+          batches: nextBatches,
+          remembered: isObject(rawTurn?.remembered) ? rawTurn.remembered : {},
+          ...(nextQueued !== undefined && { queued: nextQueued }),
+          ...(rawTurn?.next !== undefined && { next: rawTurn.next }),
+          ...(nextDetached.length > 0 && { detached: nextDetached }),
+        }
+      : undefined;
+
+  const topHistory = Array.isArray(checkpoint.history) ? checkpoint.history : undefined;
+  const nextTopHistory =
+    appendedHistoryMessage !== undefined && topHistory !== undefined
+      ? [...topHistory, appendedHistoryMessage]
+      : topHistory;
+  const sessionHistory = Array.isArray(snapshot.session.history)
+    ? snapshot.session.history
+    : undefined;
+  const nextSessionHistory =
+    appendedHistoryMessage !== undefined && topHistory === undefined && sessionHistory !== undefined
+      ? [...sessionHistory, appendedHistoryMessage]
+      : snapshot.session.history;
+
+  return {
+    ...checkpoint,
+    ...(topHistory !== undefined && { history: nextTopHistory }),
+    sessionState: {
+      ...sessionState,
+      snapshot: {
+        ...snapshot,
+        session: {
+          ...snapshot.session,
+          ...(nextSessionHistory !== undefined && { history: nextSessionHistory }),
+          state: {
+            ...restState,
+            ...(nextTurn !== undefined && { [TURN_STATE_KEY]: nextTurn }),
+          },
+        },
+      },
+    },
+  };
+}
 
 function withTurnBatches(checkpoint: CheckpointRecord): CheckpointRecord {
   const sessionState = checkpoint.sessionState;

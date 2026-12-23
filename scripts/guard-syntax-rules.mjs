@@ -551,31 +551,17 @@ function checkRule45(file, allowlist, violations) {
 
 // ---------- Rule 46: tasks own their records and model text ----------
 
-const TASK_TABLE_FILE_RE = /^packages\/eve\/src\/execution\/tasks\/table[\w-]*\.ts$/;
 const TASK_RENDER_FILE = "packages/eve/src/execution/tasks/render.ts";
-const RUNNING_WORK_FILE = "packages/eve/src/execution/core/running-work.ts";
 const CHECKPOINT_MIGRATIONS_FILE =
   "packages/eve/src/backcompat/checkpoints/checkpoint-migrations.ts";
-const RUNNING_WORK_ACCESS_FNS = new Set(["readRunningWork", "writeRunningWork"]);
-const RUNNING_WORK_OWNER_FILES = new Set([
-  RUNNING_WORK_FILE,
-  "packages/eve/src/execution/core/workflow-tool-runs.ts",
-]);
 const TASK_MODEL_MARKERS = ["<task_result", "[Tasks]", "Started task ", "Sent to task "];
 
 function checkRule46(file, violations) {
   if (!file.posix.startsWith(EVE_SRC) || file.posix.endsWith(".test.ts")) return;
-  const checkKey =
-    file.posix !== RUNNING_WORK_FILE &&
-    file.posix !== CHECKPOINT_MIGRATIONS_FILE &&
-    file.content.includes("eve.work");
-  const checkAccess =
-    !RUNNING_WORK_OWNER_FILES.has(file.posix) &&
-    !TASK_TABLE_FILE_RE.test(file.posix) &&
-    file.content.includes("RunningWork");
+  const checkKey = file.posix !== CHECKPOINT_MIGRATIONS_FILE && file.content.includes("eve.work");
   const checkMarkers =
     file.posix !== TASK_RENDER_FILE && TASK_MODEL_MARKERS.some((m) => file.content.includes(m));
-  if (!checkKey && !checkAccess && !checkMarkers) return;
+  if (!checkKey && !checkMarkers) return;
 
   const ast = file.getAst();
   walkAst(ast, (node) => {
@@ -588,7 +574,7 @@ function checkRule46(file, violations) {
           file,
           ast,
           node,
-          "names the session's record of running work outside execution/core/running-work.ts. Read and write it through its owners' helpers.",
+          "names legacy eve.work running-work state outside backcompat/checkpoints/checkpoint-migrations.ts. Store workflow tool state in unified TurnState continuations.",
         );
       }
       if (checkMarkers) {
@@ -604,19 +590,6 @@ function checkRule46(file, violations) {
           );
         }
       }
-    } else if (
-      checkAccess &&
-      ts.isCallExpression(node) &&
-      RUNNING_WORK_ACCESS_FNS.has(calleeName(node.expression) ?? "")
-    ) {
-      push(
-        violations,
-        46,
-        file,
-        ast,
-        node,
-        "reads or writes the record of running work outside its owners. Use execution/tasks/table.ts for tasks and execution/core/workflow-tool-runs.ts for the runs a turn waits on.",
-      );
     }
   });
 }
@@ -1484,17 +1457,11 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
       "session/settle-control-delivery-step.js",
       "subagents/parent-notification.js",
     ],
-    "execution/session/task-steps.ts": ["tools/task-runs.js"],
     "execution/session/turn-step.ts": [
       "session/interrupted-step.js",
       "subagents/parent-notification.js",
     ],
-    "execution/session/turn.ts": [
-      "runtime/coordination-dispatch-step.js",
-      "session/task-tool-tracing-step.js",
-      "tools/apply-run-messages.js",
-      "tools/interrupt.js",
-    ],
+    "execution/session/turn.ts": ["tools/apply-run-messages.js"],
     "execution/session/workflow-tool-run.ts": [
       "subagents/event-proxy-step.js",
       "tools/apply-run-messages.js",
@@ -1503,10 +1470,7 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
       "tools/withdraw-step.js",
     ],
     "hosts/local/runs.ts": ["runtime/framework-workflow-bodies.js", "tools/run.js"],
-    "hosts/local/runtime.ts": [
-      "runtime/coordination-dispatch-step.js",
-      "tools/apply-run-messages.js",
-    ],
+    "hosts/local/runtime.ts": ["tools/apply-run-messages.js"],
     "hosts/local/workflow-shim.ts": ["tools/step-execution.js", "tools/step.js"],
     "hosts/runtime/provided-workflow-tools.ts": [
       "dynamic-workflow/tool.js",

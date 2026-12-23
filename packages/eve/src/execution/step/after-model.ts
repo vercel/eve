@@ -120,7 +120,6 @@ export async function handleStepResult(
     excludedTools,
     policyApprovals,
     signIns = [],
-    workflow = [],
   } = result;
 
   const detached = continuations.filter((e) => e.detached);
@@ -129,9 +128,8 @@ export async function handleStepResult(
     ? continuations.filter((e) => !e.detached)
     : continuations;
 
-  if (workflow.length || fgContinuations.length || approvalRequests.length || signIns.length) {
+  if (fgContinuations.length || approvalRequests.length || signIns.length) {
     const endsTurn =
-      workflow.length === 0 &&
       !normalizedProviderHistory.outcomeEndsResponse &&
       (await stepEndsTurn(result, stepToolOutputs(result, responseMessages), input.endsTurnTools));
     return await parkOrDispatchBatch(
@@ -150,11 +148,6 @@ export async function handleStepResult(
         clearances: policyApprovals,
         continuations: fgContinuations,
         signIns,
-        workflowCalls: workflow.map(({ callId, input: callInput, toolName }) => ({
-          input: callInput,
-          toolCallId: callId,
-          toolName,
-        })),
       },
     );
   }

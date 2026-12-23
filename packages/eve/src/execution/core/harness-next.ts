@@ -418,8 +418,9 @@ async function executeHarnessCalls(
     ),
   );
 
-  const { asks, clearances, continuations, denied, settled, signIns, workflow } =
-    await executeCalls(executableCalls, {
+  const { asks, clearances, continuations, denied, settled, signIns } = await executeCalls(
+    executableCalls,
+    {
       abortSignal: options.abortSignal,
       approvalMemory: resolveHitlHandlers(runtime.config)?.humanInputContext(store).approvalMemory,
       beforeToolStart: async () => {
@@ -433,7 +434,8 @@ async function executeHarnessCalls(
       publish: store.publish,
       ...(schedule !== undefined && { schedule }),
       tools: catalog,
-    });
+    },
+  );
   const parts = [...settled, ...denied].map(({ part }) => part);
   const assistantMessage: ModelMessage = { content: [...toolCalls], role: "assistant" };
   const rawResponseMessages: ModelMessage[] = parts.length
@@ -456,7 +458,7 @@ async function executeHarnessCalls(
     endsTurnTools(catalog, true),
   );
 
-  if (asks.length || workflow.length || continuations.length || signIns.length) {
+  if (asks.length || continuations.length || signIns.length) {
     return await parkOrDispatchBatch(
       runtime,
       store,
@@ -471,11 +473,6 @@ async function executeHarnessCalls(
         clearances,
         continuations,
         signIns,
-        workflowCalls: workflow.map(({ callId: toolCallId, input, toolName }) => ({
-          input,
-          toolCallId,
-          toolName,
-        })),
       },
     );
   }

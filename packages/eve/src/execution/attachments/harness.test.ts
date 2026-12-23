@@ -12,7 +12,6 @@ import {
   stageAttachmentsToSandbox,
   stageToolResultMedia,
 } from "#execution/attachments/staging.js";
-import { appendTaskContext, writeTaskTable } from "#execution/core/background-tasks.js";
 import {
   finalizeToolResultMessages,
   MAX_INLINE_HISTORY_FILE_BYTES,
@@ -20,7 +19,6 @@ import {
   projectAndFinalizeToolOutput,
 } from "#execution/tool-port/project-tool-output.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
-import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import {
   authorizationPendingAsJsonObject,
   requestAuthorization,
@@ -470,38 +468,6 @@ describe("defineInternalHarness and two-clock attachments", () => {
     const secondPrompt = JSON.stringify(session.calls[1]!.prompt);
     expect(secondPrompt).toContain("[MASKED] durable report");
     expect(secondPrompt).not.toContain("TOP_SECRET");
-
-    const baseSession: HarnessSession = {
-      compaction: {},
-      continuationToken: "http:bg-1",
-      history: [],
-      sessionId: "bg-1",
-    };
-    const withResults = writeTaskTable(baseSession, {
-      tasks: [
-        {
-          calls: [{ callId: "bg-call-1", turnId: "turn-1" }],
-          id: "bg-task-1",
-          kind: "tool",
-          name: "bg_job",
-          results: [{ output: "TOP_SECRET task payload", status: "completed" }],
-          resumable: false,
-        },
-      ],
-    });
-    const delivered = await appendTaskContext({
-      messages: [],
-      outputContext: (toolName, callId) =>
-        toolModelOutputContext(new ContextContainer(), toolName, callId),
-      projectOutput: async ({ output }) =>
-        output.type === "text"
-          ? { type: "text", value: output.value.replaceAll("TOP_SECRET", "[MASKED]") }
-          : output,
-      session: withResults,
-      tools: new Map(),
-    });
-    expect(JSON.stringify(delivered.messages)).toContain("[MASKED] task payload");
-    expect(JSON.stringify(delivered.messages)).not.toContain("TOP_SECRET");
   });
 
   it("Clock 2: notesOnly harness skips sandbox reads completely", async () => {

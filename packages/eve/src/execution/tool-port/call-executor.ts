@@ -1,4 +1,4 @@
-import { CoreHostKey } from "#context/core-host.js";
+import { registrationOf } from "#execution/core/tool-registration.js";
 import {
   attachStepToolProvenance,
   StepToolProvenanceKey,
@@ -38,10 +38,8 @@ import {
   type ContinuationStartInput,
   type InlineStartResult,
 } from "#execution/core/continuation-driver.js";
-import { isWorkflowTool } from "#harness/execute-tool.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import { projectToolSettlement } from "#execution/tool-port/project-tool-output.js";
-import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
 import { skipProjectionOutputs } from "#execution/tool-port/tool-call-io.js";
 import { isInvalidToolCall } from "#execution/tool-port/tool-call-input-errors.js";
 import {
@@ -76,7 +74,7 @@ import { projectToolLabel } from "#execution/tool-port/action-presentation.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
 import { snapshotValue } from "#shared/value-delta.js";
 import { definedFields } from "#shared/objects.js";
-import type { JsonObject } from "#shared/json.js";
+import { resolveToolCallInputObject } from "#shared/tool-call-input.js";
 import type { ToolCallScheduleDirective, ToolDirectory } from "#shared/harness-definition.js";
 import { createLockQueue, type LockQueue } from "./tool-scheduling.js";
 
@@ -116,7 +114,7 @@ type CallTarget =
       readonly continuation: ToolContinuation;
       readonly driver: ContinuationDriver;
     }
-  | { readonly kind: "workflow" };
+  | { readonly kind: "unsupported"; readonly message: string };
 
 function callTarget(
   drivers: readonly ContinuationDriver[] | undefined,
@@ -133,8 +131,20 @@ function callTarget(
       if (continuation !== undefined) return { continuation, driver, kind: "continuation" };
     }
   }
+  const reg = registrationOf(definition);
+  if (reg?.kind === "durable") {
+    return {
+      kind: "unsupported",
+      message: `Tool "${start.toolName}" is a resumable tool and requires a host that registers the "builtin-durable" continuation driver.`,
+    };
+  }
+  if (typeof definition.workflowId === "string") {
+    return {
+      kind: "unsupported",
+      message: `Tool "${start.toolName}" is a workflow tool and requires a host that registers the "workflow-tool" continuation driver.`,
+    };
+  }
   if (isRunnableTool(definition)) return { kind: "inline" };
-  if (isWorkflowTool(definition)) return { kind: "workflow" };
   return undefined;
 }
 
@@ -148,7 +158,6 @@ export interface CallOutcome {
   readonly toolResults: readonly TypedToolResult<ToolSet>[];
   readonly awaitsApproval?: true;
   readonly signIn?: ToolSignIn;
-  readonly workflow?: WorkflowCall;
 }
 
 interface RunnableToolCallInput {
@@ -191,6 +200,7 @@ export async function executeToolCall(
     readonly event?: StepCoordinates;
     readonly excludedTools?: readonly string[];
     readonly messages: readonly ModelMessage[];
+    readonly programCall?: boolean;
     readonly publish: HandleEventFn;
     readonly searchable?: boolean;
     readonly telemetry?: TelemetryOptions;
@@ -229,24 +239,29 @@ export async function executeToolCall(
   }
   const view = input.view?.();
   const detached = view?.turn?.detached;
-  const target = callTarget(input.continuations, {
+  const startBase = {
     callId,
+    ctx: input.ctx,
     definition,
     ...(detached && { detached }),
     event: input.event,
     ...(input.excludedTools !== undefined && { excludedTools: input.excludedTools }),
-    ...(input.ctx.get(CoreHostKey)?.host.backgroundTasks !== undefined && {
-      hasHostBackgroundTasks: true,
-    }),
     input: args,
+    ...(input.programCall === true && { programCall: true as const }),
     toolName,
-  });
-  if (definition === undefined || (approval === "recheck" && target === undefined)) {
+  };
+  if (
+    definition === undefined ||
+    (approval === "recheck" &&
+      !isRunnableTool(definition) &&
+      callTarget(input.continuations, startBase) === undefined)
+  ) {
     return deniedOutcome(unavailableToolMessage(toolName, input.searchable === true), {
       denied: true,
     });
   }
   let clearance: Clearance;
+  let target: CallTarget | undefined;
   try {
     throwIfTurnAborted(input.abortSignal);
     const validation =
@@ -287,6 +302,13 @@ export async function executeToolCall(
     }
     const resolved = approved ?? decision.clearance;
     if (resolved === undefined) throw new Error(`Call "${callId}" has no clearance to run.`);
+    target = callTarget(input.continuations, {
+      ...startBase,
+      ...(resolved.clearedBy !== undefined && { clearedBy: resolved.clearedBy }),
+    });
+    if (target?.kind === "unsupported") {
+      return await deniedOutcome(target.message, { failure: target.message });
+    }
     const canStartInline =
       target?.kind === "continuation" &&
       target.driver.startInline !== undefined &&
@@ -296,14 +318,6 @@ export async function executeToolCall(
       return {
         clearance: resolved,
         ...(target?.kind === "continuation" && { continuation: target.continuation }),
-        ...(target?.kind === "workflow" && {
-          workflow: {
-            callId,
-            clearance: resolved,
-            input: resolveToolCallInputObject(args, { callId, toolName }),
-            toolName,
-          },
-        }),
         settled,
         toolResults,
       };
@@ -733,20 +747,12 @@ export interface ExecutableCall {
   }) => Promise<void>;
 }
 
-export interface WorkflowCall {
-  readonly callId: string;
-  readonly clearance: Clearance;
-  readonly input: JsonObject;
-  readonly toolName: string;
-}
-
 export interface CallBatch {
   readonly settled: readonly CallResult[];
   readonly toolResults: readonly TypedToolResult<ToolSet>[];
   readonly asks: readonly ApprovalAsk[];
   readonly denied: readonly CallResult[];
   readonly continuations: readonly ToolContinuation[];
-  readonly workflow: readonly WorkflowCall[];
   readonly signIns: readonly ToolSignIn[];
   readonly clearances: Readonly<Record<string, Clearance>>;
 }
@@ -801,6 +807,7 @@ export interface ExecuteCallsOptions {
   readonly maxResultBytes?: number;
   readonly messages: readonly ModelMessage[];
   readonly modelCallId?: string;
+  readonly programCall?: boolean;
   readonly lockQueue?: LockQueue;
   readonly publish: HandleEventFn;
   readonly schedule?: ReadonlyMap<string, ToolCallScheduleDirective>;
@@ -1115,7 +1122,6 @@ export async function executeCalls(
   const settled: CallResult[] = [];
   const signIns: ToolSignIn[] = [];
   const toolResults: TypedToolResult<ToolSet>[] = [];
-  const workflow: WorkflowCall[] = [];
   for (const { ask, callId, outcome: o } of completed) {
     if (ask) asks.push(ask);
     if (o.clearance) clearances[callId] = o.clearance;
@@ -1123,7 +1129,6 @@ export async function executeCalls(
     (o.denied ? denied : settled).push(...o.settled);
     if (o.signIn) signIns.push(o.signIn);
     toolResults.push(...o.toolResults);
-    if (o.workflow) workflow.push(o.workflow);
   }
   return {
     asks,
@@ -1133,13 +1138,11 @@ export async function executeCalls(
     settled,
     signIns,
     toolResults,
-    workflow,
   };
 }
 
 export interface InlineCallResults {
   readonly continuations: CallBatch["continuations"];
-  readonly workflow: CallBatch["workflow"];
   readonly parts: readonly ToolResultPart[];
   readonly toolResults: readonly TypedToolResult<ToolSet>[];
   readonly approvals: readonly ApprovalAsk[];
@@ -1153,7 +1156,6 @@ export const NO_INLINE_CALLS: InlineCallResults = {
   parts: [],
   signIns: [],
   toolResults: [],
-  workflow: [],
 };
 
 export async function executeInlineCalls(input: {
@@ -1193,7 +1195,6 @@ export async function executeInlineCalls(input: {
     policyApprovals: batch.clearances,
     signIns: batch.signIns,
     toolResults: batch.toolResults,
-    workflow: batch.workflow,
   };
 }
 

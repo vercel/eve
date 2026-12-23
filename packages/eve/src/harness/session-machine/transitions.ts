@@ -227,7 +227,11 @@ function withoutQueuedClientContext(turn: TurnState): TurnState {
 }
 
 export function complete(view: SessionView): Transition {
-  const { next: _next, ...turn } = withoutQueuedClientContext(view.turn);
+  const {
+    endingStepTurnId: _endingStepTurnId,
+    next: _next,
+    ...turn
+  } = withoutQueuedClientContext(view.turn);
   return transition({
     events: turnSettled(view.projection, { outcome: "completed" }),
     turn,
@@ -268,10 +272,17 @@ export function fail(
           outcome: "failed",
         })),
   ];
-  const { next: _next, ...turn } = withoutQueuedClientContext(view.turn);
+  const {
+    endingStepTurnId: _endingStepTurnId,
+    next: _next,
+    ...turn
+  } = withoutQueuedClientContext(view.turn);
+  const committed = commitBatches(turn, stopped, () => CANCELLED_CALL_RESULT);
+  const { endingStepTurnId: _droppedEnding, ...finalTurn } = committed.turn;
   return transition({
-    ...commitBatches(turn, stopped, () => CANCELLED_CALL_RESULT),
     events,
+    history: committed.history,
+    turn: finalTurn,
   });
 }
 
@@ -304,7 +315,7 @@ export function recordDelegatedUsage(
 
 export function settle(
   view: SessionView,
-  input: { readonly results: readonly CallReceipt[] },
+  input: { readonly endsTurn?: true; readonly results: readonly CallReceipt[] },
   continuations?: readonly ContinuationTransitionHooks[],
 ) {
   const events: SessionEvent[] = [];
@@ -317,9 +328,13 @@ export function settle(
       "skillLoad" in part
         ? (part as { readonly skillLoad?: SkillLoadProvenance }).skillLoad
         : undefined;
-    batches[index] = setWorkPhase(batch, part.toolCallId, (work) =>
+    const settledBatch = setWorkPhase(batch, part.toolCallId, (work) =>
       reduceWorkPhase(work.phase, { result: part.output, skillLoad, type: "settle" }),
     );
+    batches[index] =
+      input.endsTurn === true && settledBatch.endsTurn !== true
+        ? { ...settledBatch, endsTurn: true }
+        : settledBatch;
     const recorded = view.projection.view.calls[result.callId];
     if (recorded !== undefined && recorded.taskId === undefined && recorded.status !== "settled") {
       events.push(callSettledFrom(result));
@@ -866,11 +881,14 @@ export function cancel(view: SessionView, input: { readonly cause?: Cause } = {}
     ),
     ...unreadSettled(view),
   );
-  const { next: _next, queued: _queued, ...turn } = view.turn;
+  const { endingStepTurnId: _endingStepTurnId, next: _next, queued: _queued, ...turn } = view.turn;
+  const committed = commitBatches(turn, stopped, () => CANCELLED_CALL_RESULT);
+  const { endingStepTurnId: _droppedEnding, ...finalTurn } = committed.turn;
   return transition({
-    ...commitBatches(turn, stopped, () => CANCELLED_CALL_RESULT),
     events,
+    history: committed.history,
     signIns: [],
+    turn: finalTurn,
   });
 }
 
@@ -918,9 +936,11 @@ export function commitBatches(
   const responses = completed.filter((batch) => batch.owner === undefined);
   const owned = completed.filter((batch) => batch.owner !== undefined);
   const removed = new Set([...completed, ...orphanedChildBatches(turn.batches, responses)]);
+  const endedTurnId = responses.find((batch) => batch.endsTurn === true)?.key.turnId;
   const remaining: TurnState = {
     ...turn,
     batches: turn.batches.filter((batch) => !removed.has(batch)),
+    ...(endedTurnId !== undefined && { endingStepTurnId: endedTurnId }),
   };
   const resumed = resumeContinuationBatches(
     remaining,
@@ -973,7 +993,13 @@ function resumeContinuationBatches(
   return nextBatches !== undefined ? { ...turn, batches: nextBatches } : turn;
 }
 
-export function clear(view: SessionView, input: { readonly cause?: Cause } = {}): Transition {
+export function clear(
+  view: SessionView,
+  input: {
+    readonly cause?: Cause;
+    readonly preservedDetached?: readonly ToolContinuation[];
+  } = {},
+): Transition {
   const { projection } = view;
   const changeId = nextChangeId(projection);
   return transition({
@@ -986,7 +1012,11 @@ export function clear(view: SessionView, input: { readonly cause?: Cause } = {})
       contextStarted({ cause: input.cause, changeId, kind: "clear" }),
       fact("context.settled", { changeId, kind: "clear", outcome: "completed", selects: null }),
     ],
-    turn: { batches: [], remembered: view.turn.remembered } satisfies TurnState,
+    turn: {
+      batches: [],
+      ...(input.preservedDetached?.length && { detached: input.preservedDetached }),
+      remembered: view.turn.remembered,
+    } satisfies TurnState,
   });
 }
 

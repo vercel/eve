@@ -2,10 +2,8 @@ import { sessionView } from "#harness/session-machine/commit.js";
 import {
   detachedContinuations,
   ownOpenRequestIds,
-  runtimeWait,
   storedProjection,
 } from "#harness/session-machine/view.js";
-import type { TaskToolCall } from "#protocol/task-calls.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { SessionProjection } from "#protocol/session-projection.js";
 
@@ -20,13 +18,6 @@ export type TurnPause =
   | {
       readonly on: "continuations";
       readonly hookTokens?: readonly string[];
-      readonly wakeAt?: number;
-    }
-  | {
-      readonly on: "calls";
-      readonly callIds: readonly string[];
-      readonly dispatch: boolean;
-      readonly taskToolCalls: readonly TaskToolCall[];
       readonly wakeAt?: number;
     };
 
@@ -69,16 +60,5 @@ export function pausedOnContinuations(
     on: "continuations",
     ...(hookTokens.length > 0 && { hookTokens }),
     ...(wakeAt !== undefined && { wakeAt }),
-  };
-}
-
-export function pausedOnCalls(session: HarnessSession): TurnPause | undefined {
-  const waiting = runtimeWait(session.state);
-  if (waiting === undefined) return undefined;
-  return {
-    callIds: waiting.callIds,
-    dispatch: waiting.tasks.length > 0,
-    on: "calls",
-    taskToolCalls: waiting.taskToolCalls,
   };
 }
