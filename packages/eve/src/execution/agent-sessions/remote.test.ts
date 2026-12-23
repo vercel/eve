@@ -1846,6 +1846,67 @@ describe("readRemoteAgentTurnState", () => {
       waitingOn: ["approval"],
     });
   });
+
+  it("evicts expanded legacy v26 translated records using their serialized byte size to enforce the tail budget", async () => {
+    const requests = Array.from({ length: 400 }, (_, i) => ({
+      callId: `call-${String(i)}`,
+      description: "Approve action",
+      kind: "tool-approval",
+      options: [{ id: "approve", label: "Approve" }],
+      requestId: `req-interaction-${String(i).padStart(6, "0")}`,
+      toolName: "deploy",
+    }));
+    const legacyLines = [
+      JSON.stringify({
+        data: { sequence: 1, turnId: "turn-v26-expand" },
+        meta: { id: "e0", position: 0, timestamp: "2026-01-01T00:00:00.000Z" },
+        type: "turn.started",
+      }),
+      JSON.stringify({
+        data: { requests, sequence: 1, stepIndex: 0, turnId: "turn-v26-expand" },
+        meta: { id: "e1", position: 1, timestamp: "2026-01-01T00:00:01.000Z" },
+        type: "input.requested",
+      }),
+      ...Array.from({ length: 100 }, (_, i) => [
+        JSON.stringify({
+          data: { on: "input", sequence: 1, turnId: "turn-v26-expand" },
+          meta: { id: `w${String(i)}`, position: i * 2 + 2, timestamp: "2026-01-01T00:00:02.000Z" },
+          type: "turn.waiting",
+        }),
+        JSON.stringify({
+          data: { sequence: 1, turnId: "turn-v26-expand" },
+          meta: { id: `r${String(i)}`, position: i * 2 + 3, timestamp: "2026-01-01T00:00:02.000Z" },
+          type: "turn.resumed",
+        }),
+      ]).flat(),
+      JSON.stringify({
+        data: { on: "input", sequence: 1, turnId: "turn-v26-expand" },
+        meta: { id: "w-final", position: 202, timestamp: "2026-01-01T00:00:03.000Z" },
+        type: "turn.waiting",
+      }),
+    ];
+    const rawPayload = `${legacyLines.join("\n")}\n`;
+    expect(Buffer.byteLength(rawPayload)).toBeLessThan(200 * 1024);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(
+        async () =>
+          new Response(rawPayload, {
+            headers: { "content-type": "application/x-ndjson" },
+            status: 200,
+          }),
+      ),
+    );
+
+    const state = await readRemoteAgentTurnState({
+      remote: createRemoteAgent(),
+      sessionId: "remote-v26-expand",
+    });
+    expect(state.truncated).toBe(true);
+    expect(state.status).toBe("paused");
+    expect(state.turnId).toBe("turn-v26-expand");
+  });
 });
 
 function createAction(): RuntimeRemoteAgentDispatchRequest {

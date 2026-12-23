@@ -24,6 +24,7 @@ import {
 import { createV26HistoryReader, type V26HistoryReader } from "#backcompat/v26/history.js";
 import { isV26Line } from "#backcompat/v26/lines.js";
 import { isStoredLine, type StoredLine } from "#protocol/session-events/envelope.js";
+import { utf8ByteLength } from "#shared/bytes.js";
 import {
   ACTIVE_TURN_EXPANDED_TAIL_LINES,
   ACTIVE_TURN_INITIAL_TAIL_LINES,
@@ -671,7 +672,20 @@ async function readRemoteTailLines(
       return;
     }
     fallbackV26TurnId = undefined;
-    while (keptHead < kept.length && keptBytes + rawBytes.byteLength > maxBytes) {
+    const retainedBytes =
+      v26History === undefined
+        ? rawBytes.byteLength
+        : Math.max(rawBytes.byteLength, utf8ByteLength(JSON.stringify(line)));
+    if (retainedBytes > maxBytes) {
+      if (keptHead < kept.length) {
+        kept.length = 0;
+        keptHead = 0;
+        keptBytes = 0;
+      }
+      droppedPrefix = true;
+      return;
+    }
+    while (keptHead < kept.length && keptBytes + retainedBytes > maxBytes) {
       const evicted = kept[keptHead];
       if (evicted !== undefined) keptBytes -= evicted.bytes;
       kept[keptHead] = undefined;
@@ -682,8 +696,8 @@ async function readRemoteTailLines(
       kept.splice(0, keptHead);
       keptHead = 0;
     }
-    kept.push({ bytes: rawBytes.byteLength, line });
-    keptBytes += rawBytes.byteLength;
+    kept.push({ bytes: retainedBytes, line });
+    keptBytes += retainedBytes;
   };
 
   try {
