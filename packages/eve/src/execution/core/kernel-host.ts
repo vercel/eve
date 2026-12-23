@@ -95,7 +95,10 @@ export async function clearSession(runtime: StepRuntime, store: SessionStore): P
     const driver = runtime.config.continuations?.find((d) => d.kind === entry.kind);
     if (driver?.terminate !== undefined) {
       const terminated = await driver.terminate(runtime, store, entry.callId);
-      if (!terminated) preservedDetached.push(entry);
+      if (!terminated) {
+        const latest = store.view().turn.detached?.find((d) => d.callId === entry.callId);
+        preservedDetached.push(latest ?? entry);
+      }
     } else if (driver !== undefined) {
       await driver.cancel(runtime, store, entry.callId);
     } else {

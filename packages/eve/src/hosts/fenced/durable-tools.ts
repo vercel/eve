@@ -91,6 +91,7 @@ import {
 import type { ContinuationWait } from "#kernel/continuation.js";
 import type { ResponseRow } from "#protocol/session-projection/tables.js";
 import { toErrorMessage } from "#shared/errors.js";
+import { isObject } from "#shared/guards.js";
 import { EMPTY_TOOL_DIRECTORY, type ToolDirectory } from "#shared/harness-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -387,7 +388,6 @@ export function createResumableToolDriver(
             askId: string,
             ans: ResponseRow,
           ): Promise<void> => {
-            if (!inDetachedTree) return;
             const interaction = tablesOf(store).interactions[askId];
             if (interaction?.request.kind !== "question") return;
             const responder = rt.ctx?.get(AnswerRespondersKey)?.[ans.responseId];
@@ -398,9 +398,17 @@ export function createResumableToolDriver(
               store,
             });
             if (nextOwner !== undefined) {
-              detachedOwner = nextOwner;
-              if (nextOwner.callId === callId && nextOwner.task !== undefined) {
-                unparked = { ...unparked, task: nextOwner.task };
+              if (nextOwner.detached) {
+                detachedOwner = nextOwner;
+                if (nextOwner.callId === callId && nextOwner.task !== undefined) {
+                  unparked = { ...unparked, task: nextOwner.task };
+                }
+              } else if (
+                nextOwner.callId === callId &&
+                isObject(nextOwner.state) &&
+                isObject(nextOwner.state.authSnapshot)
+              ) {
+                rec = { ...rec, authSnapshot: nextOwner.state.authSnapshot as JsonObject };
               }
             }
           };
