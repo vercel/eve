@@ -6,8 +6,11 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
-import { createSession } from "#hosts/local/dev-session.js";
 import { watchAgent } from "#embed/watch-agent.js";
+import { createMemoryStorage } from "#hosts/fenced/storage.js";
+import { storage as storageStrategy } from "#hosts/runtime/fenced-strategy.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
+import type { EveRuntime } from "#hosts/runtime/types.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
@@ -27,13 +30,12 @@ export default defineAgent({
 `;
 }
 
-async function endEmbeddedSession(
-  session: Awaited<ReturnType<typeof createSession>>,
-): Promise<void> {
+async function endEmbeddedSession(agent: EveRuntime, sessionId: string): Promise<void> {
   try {
-    const delivery = await session.end();
+    const delivery = await agent.session(sessionId).end();
     await delivery.result();
   } catch {}
+  await agent.close();
 }
 
 function hasToolResultAfterLastUser(prompt: LanguageModelV4CallOptions["prompt"]): boolean {
@@ -102,12 +104,14 @@ export default defineTool({
     (globalThis as Record<string, unknown>)[modelKey] = model;
 
     let watched: Awaited<ReturnType<typeof watchAgent>> | undefined;
-    let session: Awaited<ReturnType<typeof createSession>> | undefined;
+    const store = storageStrategy(createMemoryStorage());
+    const sessionId = "watch-hot-swap";
+    let agent: EveRuntime | undefined;
     try {
       watched = await watchAgent(app.agentRoot, { appRoot: app.appRoot });
-      session = await createSession(watched.agent);
+      agent = createAgent(watched.agent.config, { storage: store });
 
-      const first = await (await session.send("Run greet.")).result();
+      const first = await (await agent.session(sessionId).send("Run greet.")).result();
       expect(first.reply).toBe("Turn 1 done.");
       expect(seenSystem[0]).toContain("Version one instructions.");
       expect(seenToolOutputs[0]).toContain("hello v1");
@@ -126,13 +130,15 @@ export default defineTool({
       );
       await watched.reload("tools/greet.ts");
       expect(watched.generation).toBeGreaterThanOrEqual(1);
+      await agent.close();
+      agent = createAgent(watched.agent.config, { storage: store });
 
-      const second = await (await session.send("Run greet again.")).result();
+      const second = await (await agent.session(sessionId).send("Run greet again.")).result();
       expect(second.reply).toBe("Turn 2 done.");
       expect(seenSystem.at(-1)).toContain("Version two instructions.");
       expect(seenToolOutputs[1]).toContain("hello v2");
     } finally {
-      if (session !== undefined) await endEmbeddedSession(session);
+      if (agent !== undefined) await endEmbeddedSession(agent, sessionId);
       await watched?.close();
       delete (globalThis as Record<string, unknown>)[modelKey];
     }
@@ -213,12 +219,14 @@ export default defineTool({
     (globalThis as Record<string, unknown>)[modelKey] = model;
 
     let watched: Awaited<ReturnType<typeof watchAgent>> | undefined;
-    let session: Awaited<ReturnType<typeof createSession>> | undefined;
+    const store = storageStrategy(createMemoryStorage());
+    const sessionId = "watch-transitive";
+    let agent: EveRuntime | undefined;
     try {
       watched = await watchAgent(app.agentRoot, { appRoot: app.appRoot });
-      session = await createSession(watched.agent);
+      agent = createAgent(watched.agent.config, { storage: store });
 
-      await (await session.send("Run greet.")).result();
+      await (await agent.session(sessionId).send("Run greet.")).result();
       expect(seenToolOutputs[0]).toContain("helper v1");
 
       await writeFile(
@@ -226,11 +234,13 @@ export default defineTool({
         `export const MESSAGE = "helper v2";\n`,
       );
       await watched.reload("lib/message.ts");
+      await agent.close();
+      agent = createAgent(watched.agent.config, { storage: store });
 
-      await (await session.send("Run greet again.")).result();
+      await (await agent.session(sessionId).send("Run greet again.")).result();
       expect(seenToolOutputs[1]).toContain("helper v2");
     } finally {
-      if (session !== undefined) await endEmbeddedSession(session);
+      if (agent !== undefined) await endEmbeddedSession(agent, sessionId);
       await watched?.close();
       delete (globalThis as Record<string, unknown>)[modelKey];
     }
