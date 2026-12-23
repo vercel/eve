@@ -76,6 +76,7 @@ function rebuildSlackContext(
   api: SlackTransportOptions | undefined,
   credentials: SlackChannelCredentials | undefined,
   unfurls: SlackChannelConfig["unfurls"],
+  sessionKey: SlackChannelConfig["sessionKey"],
 ): SlackChannelContext {
   const { thread, slack } = buildSlackBinding({
     api,
@@ -90,7 +91,7 @@ function rebuildSlackContext(
     onThreadTsChanged(ts) {
       state.threadTs = ts;
       markTypingCleared(state);
-      if (state.channelId && state.customSessionKey !== true) {
+      if (state.channelId && sessionKey === undefined) {
         session.continuation?.alias(
           slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
         );
@@ -223,7 +224,14 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     space: ({ state }) => slackConversationSpace(state),
 
     context(state, session) {
-      return rebuildSlackContext(state, session, api, config.credentials, config.unfurls);
+      return rebuildSlackContext(
+        state,
+        session,
+        api,
+        config.credentials,
+        config.unfurls,
+        config.sessionKey,
+      );
     },
 
     deliver(

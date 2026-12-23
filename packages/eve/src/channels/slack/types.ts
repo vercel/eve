@@ -175,13 +175,6 @@ export interface SlackChannelState extends UndeliveredReplyState {
   /** Whether this session serves a Slack code channel. */
   codeChannel?: boolean;
   /**
-   * Whether this session was keyed by a custom `sessionKey` resolver rather
-   * than the default thread token, so first-post thread anchoring does not
-   * alias the bare thread address.
-   * @internal
-   */
-  customSessionKey?: boolean;
-  /**
    * In a code channel, the thread of the message the current turn answers;
    * `null` posts top-level.
    * @internal

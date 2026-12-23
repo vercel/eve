@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { createBackgroundWork } from "#channel/background-work.js";
 import { startsNewAddress, type StartsNewAddressOption } from "#channel/channel-address.js";
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
+import { applyResolvedSessionKey } from "#channel/continuation-token.js";
 import { toSessionSendOptions } from "#channel/session.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { UploadPolicy } from "#channel/upload-policy.js";
@@ -178,7 +179,7 @@ export async function dispatchSlackMessage(input: {
   const defaultKey = codeChannel
     ? slackCodeChannelContinuationToken(input.message.channelId)
     : slackContinuationToken({ channelId: input.message.channelId, threadTs });
-  const customKey =
+  const continuationToken = applyResolvedSessionKey(
     input.sessionKey === undefined
       ? undefined
       : await input.sessionKey({
@@ -190,10 +191,9 @@ export async function dispatchSlackMessage(input: {
           message,
           teamId: input.message.teamId,
           threadTs,
-        });
-  const trimmedCustomKey = typeof customKey === "string" ? customKey.trim() : "";
-  const continuationToken = trimmedCustomKey.length > 0 ? trimmedCustomKey : defaultKey;
-  const customSessionKey = continuationToken !== defaultKey;
+        }),
+    defaultKey,
+  );
   const channelState: SlackChannelState = {
     channelId: input.message.channelId,
     installationTeamId: input.installationTeamId ?? null,
@@ -202,7 +202,6 @@ export async function dispatchSlackMessage(input: {
     triggeringMessageTs: input.message.ts,
     triggeringUserId: author?.userId ?? null,
     ...(codeChannel && { codeChannel: true, replyThreadTs }),
-    ...(customSessionKey && { customSessionKey: true }),
     ...(edit !== undefined && { quiet: true }),
   };
   const { thread, slack } = buildSlackBinding({
