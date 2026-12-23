@@ -331,7 +331,6 @@ export function renderInteractionPostParts(
 }
 
 export type HitlFreeformModalMetadata = SlackSessionTarget & {
-  readonly appId?: string;
   readonly continuationToken: string;
   readonly installationTeamId?: string;
   readonly messageChannelId?: string;

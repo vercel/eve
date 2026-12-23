@@ -10,8 +10,9 @@ import {
   buildSlackBinding,
   buildSlackWorkspaceHandle,
   callSlackApi,
-  deriveSlackContinuationToken,
   resolveSlackBotToken,
+  slackCodeChannelContinuationToken,
+  slackContinuationToken,
   slackSessionToken,
 } from "#channels/slack/api.js";
 import { buildSlackAuthContext } from "#channels/slack/auth.js";
@@ -60,7 +61,6 @@ const log = createLogger("slack.interactions");
 
 interface ParsedBlockActionsPayload {
   readonly actions: SlackInteractionAction[];
-  readonly appId: string | undefined;
   readonly channelId: string;
   readonly installationTeamId: string | undefined;
   readonly threadTs: string;
@@ -115,7 +115,6 @@ export function parseBlockActionsPayload(
       responseUrl: typeof rawBody.response_url === "string" ? rawBody.response_url : undefined,
       user,
     })),
-    appId: readOptionalString(rawBody.api_app_id),
     channelId: channel,
     ephemeral: isEphemeralClick(rawBody),
     installationTeamId: readInstallationTeamId(rawBody),
@@ -156,7 +155,6 @@ function parseSharedBlockActionsPayload(
         name: action.user?.name,
       },
     })),
-    appId: readOptionalString(body.raw.api_app_id),
     channelId: body.channelId,
     ephemeral: isEphemeralClick(body.raw),
     installationTeamId: readInstallationTeamId(body.raw),
@@ -296,10 +294,6 @@ export async function handleInteractionPost(
 
   const interaction = parseBlockActionsPayload(payload);
   if (!interaction) return ack;
-  if (deps.config.multiApp === true && (!interaction.appId || !interaction.installationTeamId)) {
-    log.warn("dropped block_actions: multiApp mode requires api_app_id and installation team id");
-    return ack;
-  }
 
   const freeformAction = interaction.actions.find((a) => isFreeformAction(a.actionId));
   if (freeformAction) {
@@ -364,7 +358,6 @@ async function dispatchCustomInteractions(input: {
       interaction.channelId,
       buildSlackWorkspaceHandle({
         api: deps.api,
-        appId: interaction.appId,
         botToken: deps.config.credentials?.botToken,
         installationTeamId: interaction.installationTeamId,
         teamId: interaction.teamId,
@@ -377,7 +370,6 @@ async function dispatchCustomInteractions(input: {
       : undefined;
   const { thread, slack } = buildSlackBinding({
     api: deps.api,
-    appId: interaction.appId,
     botToken: deps.config.credentials?.botToken,
     channelId: interaction.channelId,
     threadTs,
@@ -386,22 +378,11 @@ async function dispatchCustomInteractions(input: {
     installationTeamId: interaction.installationTeamId,
     teamId: interaction.teamId,
   });
-  const address = deriveSlackContinuationToken({
-    channelId: interaction.channelId,
-    codeChannel,
-    ...(deps.config.multiApp === true &&
-      interaction.appId &&
-      interaction.installationTeamId && {
-        multiApp: {
-          appId: interaction.appId,
-          installationTeamId: interaction.installationTeamId,
-        },
-      }),
-    threadTs,
-  });
   const slackCtx: SlackInteractionContext = {
     ...bindSlackSessionOperations({
-      address,
+      address: codeChannel
+        ? slackCodeChannelContinuationToken(interaction.channelId)
+        : slackContinuationToken({ channelId: interaction.channelId, threadTs }),
       defaultAuth: buildSlackAuthContext({
         channelId: interaction.channelId,
         installationTeamId: interaction.installationTeamId,
@@ -413,7 +394,6 @@ async function dispatchCustomInteractions(input: {
       from: ctx.from,
       resolveSession: ctx.resolveSession,
       state: {
-        appId: interaction.appId ?? null,
         channelId: interaction.channelId,
         installationTeamId: interaction.installationTeamId ?? null,
         teamId: interaction.teamId ?? null,
@@ -643,7 +623,6 @@ async function openFreeformModal(input: {
   };
   const metadata: HitlFreeformModalMetadata = {
     ...target,
-    ...(input.interaction.appId !== undefined && { appId: input.interaction.appId }),
     continuationToken: slackSessionToken(target),
     installationTeamId: input.interaction.installationTeamId,
     messageChannelId: input.interaction.channelId,
@@ -659,7 +638,6 @@ async function openFreeformModal(input: {
   const promptText = readPromptTextFromBlocks(input.interaction.messageBlocks);
   const view = buildFreeformModalView({ metadata, prompt: promptText });
   const token = await resolveSlackBotToken(input.deps.config.credentials?.botToken, {
-    ...(input.interaction.appId !== undefined && { appId: input.interaction.appId }),
     teamId: input.interaction.installationTeamId,
   });
 
@@ -715,28 +693,7 @@ async function handleViewSubmission(
   const user = payload.user;
   const triggeringUserId = payload.userId;
   const teamId = user?.teamId ?? payload.teamId ?? null;
-  const signedAppId = readOptionalString(payload.raw.api_app_id);
-  const signedInstallationTeamId = readInstallationTeamId(payload.raw);
-  if (deps.config.multiApp === true) {
-    if (!signedAppId || !signedInstallationTeamId) {
-      log.warn(
-        "dropped view_submission: multiApp mode requires api_app_id and installation team id",
-      );
-      return ack;
-    }
-    if (
-      (metadata.appId !== undefined && metadata.appId !== signedAppId) ||
-      (metadata.installationTeamId !== undefined &&
-        metadata.installationTeamId !== signedInstallationTeamId)
-    ) {
-      log.warn("dropped view_submission: modal metadata does not match signed app/workspace");
-      return ack;
-    }
-  }
-  const installationTeamId =
-    deps.config.multiApp === true
-      ? signedInstallationTeamId
-      : (metadata.installationTeamId ?? signedInstallationTeamId);
+  const installationTeamId = metadata.installationTeamId ?? readInstallationTeamId(payload.raw);
   const submission: SlackAnswerSubmission = {
     type: "view_submission",
     answers: [parseAnswer({ interactionId: metadata.requestId, text })],
