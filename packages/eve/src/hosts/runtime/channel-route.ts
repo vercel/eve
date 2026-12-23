@@ -21,6 +21,7 @@ import {
   type UploadPolicy,
 } from "#channel/upload-policy.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { deserializeValidatedCoreEntries, serializeCoreEntries } from "#context/serialize.js";
 import { createLogger, logError } from "#context/logging.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
 import type { ChannelBindingRecord, ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
@@ -374,10 +375,12 @@ export function createChannelHandler(
 
       let stepInput;
       let deliverStatePatch = mergedPatch;
+      let userStatePatch: JsonObject | undefined;
       let adapterCtxPair: ReturnType<typeof buildChannelAdapterCtx> | undefined;
 
       if (adapter.deliver !== undefined || adapter.fetchFile !== undefined) {
-        const existingBinding = (await lookup(sessionId))?.channel;
+        const existingRecord = await lookup(sessionId);
+        const existingBinding = existingRecord?.channel;
         if (existingBinding !== undefined && existingBinding.channelKey !== channelName) {
           throw new Error("Channel binding mismatch.");
         }
@@ -398,6 +401,14 @@ export function createChannelHandler(
           state: deliverState,
           waitUntil,
         });
+        const existingUserState = existingRecord?.userState;
+        if (existingUserState !== undefined) {
+          await deserializeValidatedCoreEntries(existingUserState, adapterCtxPair.container);
+        }
+        const beforeUserEntries = new Map<string, string>();
+        for (const [key, value] of Object.entries(existingUserState ?? {})) {
+          beforeUserEntries.set(key, JSON.stringify(value));
+        }
         stepInput = await contextStorage.run(adapterCtxPair.container, () =>
           adapter.deliver !== undefined
             ? adapter.deliver(payload, adapterCtxPair!.ctx)
@@ -405,6 +416,17 @@ export function createChannelHandler(
         );
         if (stepInput !== undefined) {
           deliverStatePatch = diffStatePatch(before, adapterCtxPair.ctx.state, mergedPatch);
+          const afterUserEntries = serializeCoreEntries(adapterCtxPair.container);
+          const changedUser: Record<string, unknown> = {};
+          for (const [key, value] of Object.entries(afterUserEntries)) {
+            if (key.startsWith("eve.") || key.startsWith("eve:")) continue;
+            if (beforeUserEntries.get(key) !== JSON.stringify(value)) {
+              changedUser[key] = value;
+            }
+          }
+          if (Object.keys(changedUser).length > 0) {
+            userStatePatch = JSON.parse(JSON.stringify(changedUser)) as JsonObject;
+          }
         }
       } else {
         stepInput = defaultDeliverResult(payload);
@@ -420,6 +442,7 @@ export function createChannelHandler(
         ...(deliverStatePatch !== undefined && {
           statePatch: JSON.parse(JSON.stringify(deliverStatePatch)) as JsonObject,
         }),
+        ...(userStatePatch !== undefined && { userStatePatch }),
       };
       assertChannelMetaBounds(channelMeta, "delivery metadata");
 

@@ -330,6 +330,7 @@ export interface ChannelDeliveryMeta {
   readonly channelKey: string;
   readonly continuationToken?: string;
   readonly statePatch?: JsonObject;
+  readonly userStatePatch?: JsonObject;
 }
 
 export interface ChannelBindingRecord {

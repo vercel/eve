@@ -127,7 +127,6 @@ export const textPartsOf = (message: HarnessStepInput["message"]): UserPart[] =>
 
 function continuationToStepInput(
   continuation: PendingContinuationDelivery,
-  recordAuth: SessionAuthRecord | undefined,
 ): PendingDelivery | undefined {
   if (continuation.payloads.length === 0) return undefined;
   const rawMessages = continuation.payloads
@@ -516,7 +515,7 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
       const key = continuation.idempotencyKey;
       const alreadyDelivered = key !== undefined && (deliveredIds ?? []).includes(key);
       if (!alreadyDelivered) {
-        const nextInput = continuationToStepInput(continuation, context.auth);
+        const nextInput = continuationToStepInput(continuation);
         if (nextInput !== undefined) {
           pendingInputs = [...pendingInputs, nextInput];
         }

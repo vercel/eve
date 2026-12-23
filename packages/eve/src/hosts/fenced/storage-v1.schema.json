@@ -140,7 +140,8 @@
       "properties": {
         "channelKey": { "type": "string", "minLength": 1 },
         "continuationToken": { "type": "string" },
-        "statePatch": { "type": "object" }
+        "statePatch": { "type": "object" },
+        "userStatePatch": { "type": "object" }
       }
     },
     "ChannelBindingRecordV1": {

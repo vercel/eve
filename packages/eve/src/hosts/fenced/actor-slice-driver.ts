@@ -49,6 +49,12 @@ export function createActorSliceDriver(
       local.steering = new AbortController();
       const channelMeta = drive.taken?.channelMeta;
       const currentChannel = drive.record.channel;
+      const baseSerializedContext = joinSessionContext(drive.record);
+      const userStatePatch = channelMeta?.userStatePatch;
+      const serializedContext =
+        userStatePatch !== undefined
+          ? { ...baseSerializedContext, ...userStatePatch }
+          : baseSerializedContext;
       const stepChannel: ChannelBindingRecord | undefined =
         channelMeta !== undefined &&
         (currentChannel === undefined || currentChannel.channelKey === channelMeta.channelKey)
@@ -119,7 +125,7 @@ export function createActorSliceDriver(
                   sessionId: drive.sessionId,
                 }),
             }),
-          serializedContext: joinSessionContext(drive.record),
+          serializedContext,
           session,
           ...(config.sessionUsageLimit !== undefined && {
             sessionUsageLimit: config.sessionUsageLimit,
