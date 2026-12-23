@@ -89,19 +89,37 @@ function rebuildSlackContext(
     installationTeamId: state.installationTeamId ?? undefined,
     teamId: state.teamId ?? undefined,
     onThreadTsChanged(ts) {
+      const previousThreadTs = state.threadTs ?? "";
       state.threadTs = ts;
       markTypingCleared(state);
-      if (state.channelId && typeof sessionKey !== "function") {
-        session.continuation?.alias(
-          deriveSlackContinuationToken({
-            channelId: state.channelId,
-            codeChannel: state.codeChannel === true,
-            isDirectMessage: state.spaceType === "direct" || state.channelId.startsWith("D"),
-            sessionKey,
-            threadTs: ts,
-            userId: state.triggeringUserId,
-          }),
-        );
+      if (state.channelId) {
+        const currentToken = session.continuation?.token;
+        const isDirectMessage = state.spaceType === "direct" || state.channelId.startsWith("D");
+        const previousDefault = deriveSlackContinuationToken({
+          channelId: state.channelId,
+          codeChannel: state.codeChannel === true,
+          isDirectMessage,
+          sessionKey,
+          threadTs: previousThreadTs,
+          userId: state.triggeringUserId,
+        });
+        const shouldAlias =
+          typeof sessionKey !== "function" ||
+          currentToken === undefined ||
+          currentToken === previousDefault ||
+          (previousThreadTs === "" && currentToken.startsWith(`${state.channelId}:`));
+        if (shouldAlias) {
+          session.continuation?.alias(
+            deriveSlackContinuationToken({
+              channelId: state.channelId,
+              codeChannel: state.codeChannel === true,
+              isDirectMessage,
+              sessionKey,
+              threadTs: ts,
+              userId: state.triggeringUserId,
+            }),
+          );
+        }
       }
     },
     threadRootGone: () => checkThreadRootGone({ slack, state }),

@@ -194,8 +194,8 @@ describe("telegramChannel press no session takes", () => {
 
   it("uses sessionKey when configured and falls back to the default key on null", async () => {
     const send = vi.fn().mockResolvedValue(undefined);
-    const sessionKey = vi.fn(async (msg: { text: string }) =>
-      msg.text.startsWith("custom") ? "custom:session:2" : null,
+    const sessionKey = vi.fn(async ({ message }: { readonly message: { readonly text: string } }) =>
+      message.text.startsWith("custom") ? "custom:session:2" : null,
     );
     const channel = telegramChannel({
       api: {

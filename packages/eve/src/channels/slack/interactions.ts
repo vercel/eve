@@ -10,9 +10,8 @@ import {
   buildSlackBinding,
   buildSlackWorkspaceHandle,
   callSlackApi,
+  deriveSlackContinuationToken,
   resolveSlackBotToken,
-  slackCodeChannelContinuationToken,
-  slackContinuationToken,
   slackSessionToken,
 } from "#channels/slack/api.js";
 import { buildSlackAuthContext } from "#channels/slack/auth.js";
@@ -380,9 +379,14 @@ async function dispatchCustomInteractions(input: {
   });
   const slackCtx: SlackInteractionContext = {
     ...bindSlackSessionOperations({
-      address: codeChannel
-        ? slackCodeChannelContinuationToken(interaction.channelId)
-        : slackContinuationToken({ channelId: interaction.channelId, threadTs }),
+      address: deriveSlackContinuationToken({
+        channelId: interaction.channelId,
+        codeChannel,
+        isDirectMessage: interaction.channelId.startsWith("D"),
+        sessionKey: deps.config.sessionKey,
+        threadTs,
+        userId: actionUser.id,
+      }),
       defaultAuth: buildSlackAuthContext({
         channelId: interaction.channelId,
         installationTeamId: interaction.installationTeamId,

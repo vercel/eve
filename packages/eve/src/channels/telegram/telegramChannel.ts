@@ -157,13 +157,20 @@ export interface TelegramChannelEvents {
   readonly "delivery.settled"?: TelegramEventHandler<"delivery.settled">;
 }
 
+/** Context handed to {@link TelegramSessionKeyResolver}. */
+export interface TelegramSessionKeyContext {
+  /** Default channel-local continuation token eve would otherwise use. */
+  readonly defaultKey: string;
+  /** Parsed inbound Telegram message. */
+  readonly message: TelegramMessage;
+}
+
 /**
  * Resolves a custom channel-local continuation key for an inbound Telegram
- * message. Return `null` or `undefined` to fall back to `defaultKey`.
+ * message. Return `null` or `undefined` to fall back to `context.defaultKey`.
  */
 export type TelegramSessionKeyResolver = (
-  message: TelegramMessage,
-  defaultKey: string,
+  context: TelegramSessionKeyContext,
 ) => string | null | undefined | Promise<string | null | undefined>;
 
 /** Configuration for {@link telegramChannel}. */
@@ -376,7 +383,10 @@ function buildTelegramHandle(input: {
   async function sendOne(body: TelegramMessageBody): Promise<TelegramMessageResult> {
     const posted = await sendMessage(body);
     state.chatType ??= posted.chatType ?? null;
-    if (state.conversationId && state.chatId && posted.id) {
+    const activeToken = input.continuation?.token;
+    const hasCustomToken =
+      activeToken !== undefined && activeToken !== telegramContinuationTokenFromState(state);
+    if (state.chatId && posted.id && (state.conversationId || hasCustomToken)) {
       input.continuation?.alias(telegramPostedMessageToken(state.chatId, posted.id));
     }
     return posted;
@@ -575,7 +585,7 @@ async function dispatchMessage(input: {
     const token = applyResolvedSessionKey(
       input.config.sessionKey === undefined
         ? undefined
-        : await input.config.sessionKey(input.message, defaultKey),
+        : await input.config.sessionKey({ defaultKey, message: input.message }),
       defaultKey,
     );
     await input.from(token).send(turnMessage, {
