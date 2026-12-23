@@ -79,7 +79,7 @@ export async function resolveNitroChannelRuntimeBundle(
             }),
         };
   const runtime = createWorkflowRuntime({ compiledArtifactsSource });
-  const agentScope = servedAgent ?? compiledArtifactsSource.continuationScope;
+  const agentScope = servedAgent ?? compiledArtifactsSource.agentId;
   if (overrideSource === undefined && compiledArtifactsSource.kind === "bundled") {
     const bundled = readBundledCompiledArtifacts();
     if (bundled?.loadRootChannels !== undefined && bundled.hostMetadata !== undefined) {

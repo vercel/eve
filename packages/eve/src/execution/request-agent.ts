@@ -5,13 +5,7 @@ export const SESSION_AGENT_ATTRIBUTE = "$eve.session_agent";
 
 const requestAgents = new WeakMap<Request, string | undefined>();
 
-export function resolveContinuationScope(
-  source: Pick<RuntimeCompiledArtifactsSource, "agentId" | "continuationScope"> | undefined,
-): string | undefined {
-  return source?.agentId ?? source?.continuationScope;
-}
-
-export function deriveAgentContinuationScope(input: {
+export function deriveHostedAgentId(input: {
   readonly agentName: string;
   readonly publicRoutePrefix?: string;
 }): string | undefined {

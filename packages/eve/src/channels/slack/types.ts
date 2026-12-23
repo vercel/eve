@@ -175,19 +175,6 @@ export interface SlackChannelState extends UndeliveredReplyState {
   /** Whether this session serves a Slack code channel. */
   codeChannel?: boolean;
   /**
-   * Whether this session was keyed by a custom `sessionKey` resolver rather
-   * than the default thread token, so first-post thread anchoring does not
-   * alias the bare thread address.
-   * @internal
-   */
-  customSessionKey?: boolean;
-  /**
-   * Speaker user id when `sessionScope: "speaker"` created this session, so
-   * first-post thread anchoring aliases only this speaker's thread token.
-   * @internal
-   */
-  sessionScopeSpeakerId?: string | null;
-  /**
    * In a code channel, the thread of the message the current turn answers;
    * `null` posts top-level.
    * @internal
@@ -460,13 +447,6 @@ export type SlackSessionTarget =
       readonly continuationToken?: string;
     };
 
-/**
- * Session scoping preset for `slackChannel()`. `"thread"` shares one session
- * per thread (default); `"speaker"` isolates one session per Slack user in a
- * shared thread so tool results from one speaker never leak to another.
- */
-export type SlackSessionScope = "thread" | "speaker";
-
 /** Inbound Slack message event kind handed to session-key resolvers. */
 export type SlackMessageKind = "app_mention" | "channel_message" | "direct_message";
 
@@ -497,6 +477,14 @@ export interface SlackSessionKeyContext {
 export type SlackSessionKeyResolver = (
   context: SlackSessionKeyContext,
 ) => string | null | undefined | Promise<string | null | undefined>;
+
+/**
+ * Session-keying strategy for `slackChannel()`. `"thread"` shares one session
+ * per thread (default); `"speaker"` isolates one session per user in shared
+ * threads so tool results do not cross speakers; a resolver function overrides
+ * the channel-local continuation token directly.
+ */
+export type SlackSessionKey = "thread" | "speaker" | SlackSessionKeyResolver;
 
 /**
  * Imperative surface handed to `slackChannel({ onEvent })`. Generic Events API
@@ -931,18 +919,11 @@ export interface SlackChannelConfig {
   /** Override the default webhook route path (`/eve/v1/slack`). */
   readonly route?: string;
   /**
-   * Optional resolver that picks the channel-local session key for each
-   * inbound Slack message. Return `null` or `undefined` to keep the default
-   * thread or code-channel key.
+   * Session-keying strategy for inbound Slack messages. Defaults to `"thread"`.
+   * Pass `"speaker"` to isolate sessions per user in shared threads, or a
+   * resolver function to supply custom channel-local keys.
    */
-  readonly sessionKey?: SlackSessionKeyResolver;
-  /**
-   * Session scoping preset for shared Slack threads. Defaults to `"thread"`.
-   * Set to `"speaker"` to isolate session history per Slack user within a
-   * shared thread while keeping replies and HITL cards routed to each
-   * speaker's own session.
-   */
-  readonly sessionScope?: SlackSessionScope;
+  readonly sessionKey?: SlackSessionKey;
   /** Policy for accepted messages that arrive while a turn is active. */
   readonly turnPolicy?: TurnPolicy;
 

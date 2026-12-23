@@ -862,11 +862,11 @@ describe("teamsChannel sign-in button", () => {
 });
 
 describe("teamsChannel session scoping presets", () => {
-  it("isolates shared-thread sessions per speaker when sessionScope is speaker", async () => {
+  it("isolates shared-thread sessions per speaker when sessionKey is speaker", async () => {
     const channel = teamsChannel({
       credentials: { webhookVerifier: () => true },
       onMessage: async () => ({ auth: null }),
-      sessionScope: "speaker",
+      sessionKey: "speaker",
     });
 
     const deliveredTokens: string[] = [];
@@ -908,12 +908,12 @@ describe("teamsChannel session scoping presets", () => {
     ]);
   });
 
-  it("starts a fresh session per personal message when personalSessionMode is message and routes card clicks back to it", async () => {
+  it("starts a fresh session per personal message when sessionKey personal is message and routes card clicks back to it", async () => {
     const channel = teamsChannel({
       credentials: { webhookVerifier: () => true },
       onAnswers: async () => ({ auth: null }),
       onMessage: async () => ({ auth: null }),
-      personalSessionMode: "message",
+      sessionKey: { personal: "message" },
     });
 
     const deliveredTokens: string[] = [];

@@ -7,8 +7,7 @@ import { createSlackFetchFile } from "#channels/slack/attachments.js";
 import {
   buildSlackBinding,
   createSlackThreadCache,
-  slackContinuationToken,
-  slackSpeakerContinuationToken,
+  deriveSlackContinuationToken,
 } from "#channels/slack/api.js";
 import {
   createDefaultSlackEvents,
@@ -77,6 +76,7 @@ function rebuildSlackContext(
   api: SlackTransportOptions | undefined,
   credentials: SlackChannelCredentials | undefined,
   unfurls: SlackChannelConfig["unfurls"],
+  sessionKey: SlackChannelConfig["sessionKey"],
 ): SlackChannelContext {
   const { thread, slack } = buildSlackBinding({
     api,
@@ -91,21 +91,17 @@ function rebuildSlackContext(
     onThreadTsChanged(ts) {
       state.threadTs = ts;
       markTypingCleared(state);
-      if (state.channelId) {
-        if (state.sessionScopeSpeakerId) {
-          session.continuation?.alias(
-            slackSpeakerContinuationToken({
-              channelId: state.channelId,
-              codeChannel: state.codeChannel === true,
-              threadTs: ts,
-              userId: state.sessionScopeSpeakerId,
-            }),
-          );
-        } else if (state.customSessionKey !== true) {
-          session.continuation?.alias(
-            slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
-          );
-        }
+      if (state.channelId && typeof sessionKey !== "function") {
+        session.continuation?.alias(
+          deriveSlackContinuationToken({
+            channelId: state.channelId,
+            codeChannel: state.codeChannel === true,
+            isDirectMessage: state.spaceType === "direct" || state.channelId.startsWith("D"),
+            sessionKey,
+            threadTs: ts,
+            userId: state.triggeringUserId,
+          }),
+        );
       }
     },
     threadRootGone: () => checkThreadRootGone({ slack, state }),
@@ -235,7 +231,14 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     space: ({ state }) => slackConversationSpace(state),
 
     context(state, session) {
-      return rebuildSlackContext(state, session, api, config.credentials, config.unfurls);
+      return rebuildSlackContext(
+        state,
+        session,
+        api,
+        config.credentials,
+        config.unfurls,
+        config.sessionKey,
+      );
     },
 
     deliver(

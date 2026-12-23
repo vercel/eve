@@ -68,21 +68,28 @@ export function slackCodeChannelContinuationToken(channelId: string): string {
   return `code:${channelId}`;
 }
 
-/**
- * Builds a speaker-scoped channel-local continuation token for shared Slack
- * threads or code channels (`<base>:speaker:<encodedUserId>`).
- */
-export function slackSpeakerContinuationToken(input: {
+export function deriveSlackContinuationToken(input: {
   readonly channelId: string;
   readonly codeChannel?: boolean;
-  readonly threadTs?: string;
-  readonly userId: string;
+  readonly isDirectMessage?: boolean;
+  readonly sessionKey?: "thread" | "speaker" | ((...args: never[]) => unknown);
+  readonly threadTs: string;
+  readonly userId?: string | null;
 }): string {
   const base =
     input.codeChannel === true
       ? slackCodeChannelContinuationToken(input.channelId)
-      : slackContinuationToken({ channelId: input.channelId, threadTs: input.threadTs ?? "" });
-  return `${base}:speaker:${encodeURIComponent(input.userId)}`;
+      : slackContinuationToken({ channelId: input.channelId, threadTs: input.threadTs });
+  if (
+    input.sessionKey === "speaker" &&
+    input.isDirectMessage !== true &&
+    input.userId !== undefined &&
+    input.userId !== null &&
+    input.userId.length > 0
+  ) {
+    return `${base}:speaker:${encodeURIComponent(input.userId)}`;
+  }
+  return base;
 }
 
 export function slackSessionTargetOf(

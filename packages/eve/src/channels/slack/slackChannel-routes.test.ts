@@ -2721,12 +2721,12 @@ describe("slackChannel thread context in the model input", () => {
     expect(input).toMatchObject({ history, message: threadContextMessage });
   });
 
-  it("isolates shared-thread sessions per speaker when sessionScope is speaker", async () => {
+  it("isolates shared-thread sessions per speaker when sessionKey is speaker", async () => {
     const channel = slackChannel({
       api: { fetch: async () => Response.json({ ok: true }) },
       credentials: { botToken: "xoxb-test", webhookVerifier: () => true },
       onMessage: async () => ({ auth: null }),
-      sessionScope: "speaker",
+      sessionKey: "speaker",
     });
 
     const deliveredTokens: string[] = [];

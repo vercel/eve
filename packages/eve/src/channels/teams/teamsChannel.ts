@@ -11,6 +11,7 @@ import {
   type ChannelFrom,
   type ChannelResolveSession,
 } from "#channel/channel-operations.js";
+import { applyResolvedSessionKey } from "#channel/continuation-token.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import {
   INACTIVE_REQUEST_NOTICE,
@@ -32,13 +33,12 @@ import {
 } from "#channels/teams/attachments.js";
 import {
   callTeamsConnectorApi,
+  deriveTeamsContinuationToken,
   normalizeTeamsContinuationAddress,
   normalizeTeamsPostInput,
   replyToTeamsActivity,
   sendTeamsActivity,
   teamsContinuationToken,
-  teamsMessageContinuationToken,
-  teamsSpeakerContinuationToken,
   triggerTeamsTypingIndicator,
   updateTeamsActivity,
   type TeamsApiOptions,
@@ -152,19 +152,6 @@ export interface TeamsChannelState {
   tenantId: string | null;
   /** User account that triggered the latest turn/session. */
   triggeringUser: TeamsChannelAccount | null;
-  /**
-   * Whether this session was keyed by a custom `sessionKey` resolver rather
-   * than the default conversation/thread token, so first-post anchoring does
-   * not alias the bare thread address.
-   * @internal
-   */
-  customSessionKey?: boolean;
-  /**
-   * Speaker key when `sessionScope: "speaker"` created this session, so
-   * first-post thread anchoring aliases only this speaker's thread token.
-   * @internal
-   */
-  sessionScopeSpeakerId?: string | null;
   /** @internal What the default sign-in flow posted for each open sign-in, by connection name. */
   pendingAuthActivityIds?: Record<string, string>;
   /** @internal Posted question and approval cards, by request id, until eve resolves them. */
@@ -232,21 +219,6 @@ export interface TeamsChannelEvents {
   readonly "delivery.settled"?: TeamsEventHandler<"delivery.settled">;
 }
 
-/**
- * Session scoping preset for shared Teams channel and group chats. `"thread"`
- * shares one session per thread (default); `"speaker"` isolates one session
- * per Teams user so tool results from one speaker never leak to another.
- */
-export type TeamsSessionScope = "thread" | "speaker";
-
-/**
- * Session scoping preset for Teams 1:1 personal chats. `"conversation"`
- * continues one session across the chat (default); `"message"` starts a fresh
- * session for each inbound personal message while keeping Adaptive Card
- * callbacks routed to the originating message's session.
- */
-export type TeamsPersonalSessionMode = "conversation" | "message";
-
 /** Context handed to {@link TeamsSessionKeyResolver}. */
 export interface TeamsSessionKeyContext {
   /** Inbound Teams message activity. */
@@ -265,6 +237,26 @@ export type TeamsSessionKeyResolver = (
   context: TeamsSessionKeyContext,
 ) => string | null | undefined | Promise<string | null | undefined>;
 
+/** Preset session-keying rules for Teams personal and shared conversations. */
+export interface TeamsSessionKeyPresets {
+  /** Personal (1:1) chat scoping. `"conversation"` reuses one session (default); `"message"` starts one per inbound message. */
+  readonly personal?: "conversation" | "message";
+  /** Shared channel and group chat scoping. `"thread"` shares one session per thread (default); `"speaker"` isolates per user. */
+  readonly shared?: "thread" | "speaker";
+}
+
+/**
+ * Session-keying strategy for `teamsChannel()`. `"thread"` uses conversation /
+ * thread defaults; `"speaker"` isolates shared threads per user; a
+ * {@link TeamsSessionKeyPresets} object configures personal and shared scoping
+ * independently; a resolver function overrides the continuation token directly.
+ */
+export type TeamsSessionKey =
+  | "thread"
+  | "speaker"
+  | TeamsSessionKeyPresets
+  | TeamsSessionKeyResolver;
+
 /** Configuration for {@link teamsChannel}. */
 export interface TeamsChannelConfig {
   /** Adaptive Card schema version emitted for HITL input and connection-auth cards. Defaults to `"1.5"`. */
@@ -277,25 +269,14 @@ export interface TeamsChannelConfig {
   readonly events?: TeamsChannelEvents;
   /** Inbound attachment handling. File ingestion is off unless `enabled: true`. */
   readonly files?: TeamsFilesConfig;
-  /**
-   * Session scoping preset for Teams 1:1 personal chats. Defaults to
-   * `"conversation"`. Set to `"message"` to start a fresh session per inbound
-   * personal message.
-   */
-  readonly personalSessionMode?: TeamsPersonalSessionMode;
   /** Override the default webhook route path (`/eve/v1/teams`). */
   readonly route?: string;
   /**
-   * Optional resolver that picks the channel-local session key for each
-   * inbound Teams message. Return `null` or `undefined` to keep the default
-   * conversation or thread key.
+   * Session-keying strategy for inbound Teams messages. Defaults to `"thread"`.
+   * Pass `"speaker"`, `{ personal: "message", shared: "speaker" }`, or a
+   * resolver function to customize channel-local continuation tokens.
    */
-  readonly sessionKey?: TeamsSessionKeyResolver;
-  /**
-   * Session scoping preset for shared Teams threads and group chats. Defaults
-   * to `"thread"`. Set to `"speaker"` to isolate session history per speaker.
-   */
-  readonly sessionScope?: TeamsSessionScope;
+  readonly sessionKey?: TeamsSessionKey;
   /** Policy for accepted messages that arrive while a turn is active. */
   readonly turnPolicy?: TurnPolicy;
 
@@ -607,22 +588,20 @@ function buildTeamsHandle(input: {
     if (!posted.id || state.replyToActivityId || state.conversationType === "personal") return;
     state.replyToActivityId = posted.id;
     const conversationId = state.conversationId;
-    if (conversationId) {
+    if (conversationId && typeof input.config.sessionKey !== "function") {
       const baseToken = teamsContinuationToken({
         conversationId,
         replyToActivityId: posted.id,
         tenantId: state.tenantId,
       });
-      if (state.sessionScopeSpeakerId) {
-        input.session?.continuation?.alias(
-          teamsSpeakerContinuationToken({
-            baseToken,
-            speakerId: state.sessionScopeSpeakerId,
-          }),
-        );
-      } else if (state.customSessionKey !== true) {
-        input.session?.continuation?.alias(baseToken);
-      }
+      input.session?.continuation?.alias(
+        deriveTeamsContinuationToken({
+          baseToken,
+          isPersonal: false,
+          sessionKey: input.config.sessionKey,
+          speakerId: state.triggeringUser?.aadObjectId ?? state.triggeringUser?.id,
+        }),
+      );
     }
   }
 
@@ -734,37 +713,23 @@ async function dispatchMessage(input: {
   const state = stateFromActivity(input.activity);
   const binding = buildTeamsBinding({ config: input.config, state });
   const baseKey = stateToken(state);
-  const speakerId =
-    input.activity.scope !== "personal" && input.config.sessionScope === "speaker"
-      ? (input.activity.from.aadObjectId ?? input.activity.from.id)
-      : undefined;
-  let defaultKey = baseKey;
-  if (
-    input.activity.scope === "personal" &&
-    input.config.personalSessionMode === "message" &&
-    input.activity.id.length > 0
-  ) {
-    defaultKey = teamsMessageContinuationToken({
-      activityId: input.activity.id,
-      baseToken: baseKey,
-    });
-  } else if (speakerId !== undefined && speakerId.length > 0) {
-    defaultKey = teamsSpeakerContinuationToken({ baseToken: baseKey, speakerId });
-  }
-  const customKey =
-    input.config.sessionKey === undefined
-      ? undefined
-      : await input.config.sessionKey({
+  const defaultKey = deriveTeamsContinuationToken({
+    activityId: input.activity.id,
+    baseToken: baseKey,
+    isPersonal: input.activity.scope === "personal",
+    sessionKey: input.config.sessionKey,
+    speakerId: input.activity.from.aadObjectId ?? input.activity.from.id,
+  });
+  const continuationToken = applyResolvedSessionKey(
+    typeof input.config.sessionKey === "function"
+      ? await input.config.sessionKey({
           activity: input.activity,
           defaultKey,
           scope: input.activity.scope,
-        });
-  const trimmedCustomKey = typeof customKey === "string" ? customKey.trim() : "";
-  const continuationToken = trimmedCustomKey.length > 0 ? trimmedCustomKey : defaultKey;
-  if (continuationToken !== baseKey) state.customSessionKey = true;
-  if (speakerId !== undefined && speakerId.length > 0 && trimmedCustomKey.length === 0) {
-    state.sessionScopeSpeakerId = speakerId;
-  }
+        })
+      : undefined,
+    defaultKey,
+  );
   const sessionOperations = bindChannelSessionOperations({
     address: continuationToken,
     defaultAuth: defaultTeamsAuth(input.activity),
