@@ -2307,7 +2307,20 @@ describe("createVercelSandbox", () => {
 
     await handle.sandbox.setNetworkPolicy({
       allow: {
-        "github.com": [{ transform: [{ headers: { authorization: "Basic eC1hY2Nlc3M=" } }] }],
+        "github.com": [
+          {
+            match: { path: { startsWith: "/org/repo" } },
+            transform: [{ headers: { authorization: "Basic eC1hY2Nlc3M=" } }],
+          },
+          {
+            response: {
+              body: '{"error":"denied"}',
+              contentType: "application/json",
+              headers: { "x-reason": "policy" },
+              statusCode: 403,
+            },
+          },
+        ],
         "*": [],
       },
     });
@@ -2316,7 +2329,20 @@ describe("createVercelSandbox", () => {
     expect(sessionSandbox.update).toHaveBeenCalledWith({
       networkPolicy: {
         allow: {
-          "github.com": [{ transform: [{ headers: { authorization: "Basic eC1hY2Nlc3M=" } }] }],
+          "github.com": [
+            {
+              match: { path: { startsWith: "/org/repo" } },
+              transform: [{ headers: { authorization: "Basic eC1hY2Nlc3M=" } }],
+            },
+            {
+              response: {
+                body: '{"error":"denied"}',
+                contentType: "application/json",
+                headers: { "x-reason": "policy" },
+                statusCode: 403,
+              },
+            },
+          ],
           "*": [],
         },
       },
