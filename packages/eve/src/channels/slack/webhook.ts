@@ -127,6 +127,7 @@ export async function handleEventPost(input: {
     message,
     received: input.received,
     resolvesTypedInput: config.onAnswers === undefined && config.approvalChannel === undefined,
+    sessionKey: config.sessionKey,
     threadContext: config.threadContext,
     threadCache: input.threadCache,
     uploadPolicy: input.uploadPolicy,

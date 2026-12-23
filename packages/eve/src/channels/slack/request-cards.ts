@@ -6,7 +6,7 @@ import {
 } from "#channel/interaction-prompts.js";
 import { responderOf } from "#protocol/session-projection/ui-selectors.js";
 import { createLogger, logError } from "#context/logging.js";
-import { slackSessionTargetOf } from "#channels/slack/api.js";
+import { slackSessionTargetOf, slackSessionToken } from "#channels/slack/api.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
@@ -84,6 +84,15 @@ interface CardPart {
   readonly message: SlackCardMessage;
 }
 
+function routeForChannel(channel: RequestCardContext["channel"], forceRoute: boolean) {
+  const base = slackSessionTargetOf(channel.slack);
+  const activeToken = channel.continuation?.token;
+  if (activeToken !== undefined && activeToken !== slackSessionToken(base)) {
+    return { ...base, continuationToken: activeToken };
+  }
+  return forceRoute || channel.slack.codeChannel ? base : undefined;
+}
+
 async function postThreadCards(
   requests: readonly Interaction[],
   ctx: RequestCardContext,
@@ -99,7 +108,7 @@ async function postThreadCards(
     });
     return;
   }
-  const route = channel.slack.codeChannel ? slackSessionTargetOf(channel.slack) : undefined;
+  const route = routeForChannel(channel, false);
   const entries = requests.map((request): CardEntry => ({
     interactionId: request.interactionId,
     ...renderRequestCard(chain, cardOf(request, "thread", ctx), route),
@@ -205,7 +214,7 @@ async function postPrivateCard(
     });
     return;
   }
-  const route = slackSessionTargetOf(channel.slack);
+  const route = routeForChannel(channel, true)!;
   const card = renderRequestCard(chain, cardOf(request, destination, ctx), route);
   let announcementTs: string | undefined;
   let delivery: PrivateInteractionDelivery;

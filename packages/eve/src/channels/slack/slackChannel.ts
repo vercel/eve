@@ -90,7 +90,7 @@ function rebuildSlackContext(
     onThreadTsChanged(ts) {
       state.threadTs = ts;
       markTypingCleared(state);
-      if (state.channelId) {
+      if (state.channelId && state.customSessionKey !== true) {
         session.continuation?.alias(
           slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
         );

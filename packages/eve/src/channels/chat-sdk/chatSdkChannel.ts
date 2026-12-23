@@ -8,6 +8,7 @@ import type { MessageContent } from "#shared/message-content.js";
 
 import type {
   ChannelFrom,
+  ChannelResolveSession,
   ChannelRespondOptions,
   ChannelSendOptions,
 } from "#channel/channel-operations.js";
@@ -86,6 +87,7 @@ const SURFACE_NAME = "this chat";
 type ChatSdkAdapters = Record<string, Adapter>;
 interface ActiveWebhookContext {
   readonly from: ChannelFrom<ChatSdkChannelState>;
+  readonly resolveSession: ChannelResolveSession;
 }
 
 const ActiveWebhookKey = new ContextKey<ActiveWebhookContext>("chat-sdk.active-webhook");
@@ -126,6 +128,8 @@ export interface ChatSdkPendingInputCard {
  */
 export interface ChatSdkReceiveTarget {
   readonly adapterName?: string;
+  /** Explicit channel-local continuation token overriding `thread.id`. */
+  readonly continuationToken?: string;
   readonly thread?: SerializedThread;
   readonly threadId?: string;
 }
@@ -169,6 +173,11 @@ export type ChatSdkChannelEvents<TAdapters extends ChatSdkAdapters = ChatSdkAdap
 /** Selects the Chat SDK thread that owns the eve continuation token. */
 interface ChatSdkThreadOptions {
   readonly auth?: SessionAuthContext | null;
+  /**
+   * Explicit channel-local continuation token overriding the Chat SDK
+   * thread's default id so hosts can route one chat across multiple sessions.
+   */
+  readonly continuationToken?: string;
   readonly thread: SerializedThread | Thread | string;
   /**
    * Required when `thread` is a string that does not include the Chat SDK
@@ -347,12 +356,20 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
       );
     }
     const auth = config.resolveInputAuth ? await config.resolveInputAuth(event) : null;
+    const cardToken =
+      event.messageId !== undefined && event.messageId.length > 0
+        ? await resolveChatSdkCardContinuationToken(event.messageId)
+        : undefined;
     const answer = await respondOrRetireInactivePrompt(
       () =>
         bridgeRespond(
           bot,
           [response],
-          { auth, thread: thread.toJSON() },
+          {
+            auth,
+            ...(cardToken !== undefined && { continuationToken: cardToken }),
+            thread: thread.toJSON(),
+          },
           { responderName: chatSdkUserName(event.user) },
         ),
       {
@@ -410,7 +427,10 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
       ): Promise<Response> => {
         const webhook = bot.webhooks[adapterName];
         const ctx = new ContextContainer();
-        ctx.setVirtualContext(ActiveWebhookKey, { from: args.from });
+        ctx.setVirtualContext(ActiveWebhookKey, {
+          from: args.from,
+          resolveSession: args.resolveSession,
+        });
         return contextStorage.run(ctx, () =>
           webhook(request, {
             ...config.webhook,
@@ -424,9 +444,10 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
     }),
     async receive({ message, target, ...send }, { from }) {
       const thread = serializeReceiveTarget(bot, target);
+      const token = resolveChatSdkContinuationToken(target.continuationToken, thread.id);
       const spaceUnknown =
         target.thread === undefined && bot.getAdapter(thread.adapterName).isDM === undefined;
-      return from(thread.id).send(message, {
+      return from(token).send(message, {
         ...send,
         state: { thread, ...(spaceUnknown && { spaceUnknown: true }) },
       });
@@ -481,6 +502,10 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
     if (!channel.thread) return false;
     const posted = await channel.thread.post(renderInteractions([request], inputActionPrefix));
     if (!posted.id) return false;
+    const currentToken = channel.continuation?.token;
+    if (currentToken !== undefined && currentToken !== channel.state.thread?.id) {
+      channel.continuation?.alias(chatSdkCardContinuationToken(posted.id));
+    }
     channel.state.pendingInputCards = {
       ...channel.state.pendingInputCards,
       [posted.id]: { requests: [request], resolved: {} },
@@ -662,11 +687,19 @@ async function bridgeSend<TAdapters extends ChatSdkAdapters>(
   options: ChatSdkSendOptions,
 ): Promise<Delivery> {
   const from = activeFrom("send");
-  const { adapterName, auth, inputAnswer, thread: threadInput, ...sendOptions } = options;
+  const {
+    adapterName,
+    auth,
+    continuationToken,
+    inputAnswer,
+    thread: threadInput,
+    ...sendOptions
+  } = options;
   const thread = serializeThread(bot, threadInput, adapterName);
+  const token = resolveChatSdkContinuationToken(continuationToken, thread.id);
   const state: ChatSdkDeliveryState = { thread };
   if (inputAnswer !== undefined) state.inputAnswer = inputAnswer;
-  return from(thread.id).send(message, {
+  return from(token).send(message, {
     ...sendOptions,
     auth: auth ?? null,
     state,
@@ -680,13 +713,32 @@ async function bridgeRespond<TAdapters extends ChatSdkAdapters>(
   state?: Partial<ChatSdkDeliveryState>,
 ): Promise<Delivery> {
   const from = activeFrom("respond");
-  const { adapterName, auth, thread: threadInput, ...respondOptions } = options;
+  const { adapterName, auth, continuationToken, thread: threadInput, ...respondOptions } = options;
   const thread = serializeThread(bot, threadInput, adapterName);
-  return from(thread.id).respond(parseAnswers(answers), {
+  const token = resolveChatSdkContinuationToken(continuationToken, thread.id);
+  return from(token).respond(parseAnswers(answers), {
     ...respondOptions,
     auth: auth ?? null,
     ...(state !== undefined && { state }),
   });
+}
+
+function chatSdkCardContinuationToken(messageId: string): string {
+  return `card:${messageId}`;
+}
+
+function resolveChatSdkContinuationToken(override: string | undefined, fallback: string): string {
+  if (override === undefined) return fallback;
+  const trimmed = override.trim();
+  if (trimmed.length === 0) {
+    throw new Error("chatSdkChannel: continuationToken must be a non-empty string.");
+  }
+  return trimmed;
+}
+
+async function resolveChatSdkCardContinuationToken(messageId: string): Promise<string | undefined> {
+  const alias = chatSdkCardContinuationToken(messageId);
+  return (await activeWebhook("respond").resolveSession(alias)) === undefined ? undefined : alias;
 }
 
 function recordPrincipalUser(
@@ -773,14 +825,18 @@ function resolveInputAnswer(
     : { optionId: answer.optionId, interactionId: request.interactionId };
 }
 
-function activeFrom(operation: "respond" | "send"): ChannelFrom<ChatSdkChannelState> {
+function activeWebhook(operation: "respond" | "send"): ActiveWebhookContext {
   const active = contextStorage.getStore()?.get(ActiveWebhookKey);
   if (!active) {
     throw new Error(
       `chatSdkChannel().${operation} can only run during a Chat SDK webhook handler for this bridge.`,
     );
   }
-  return active.from;
+  return active;
+}
+
+function activeFrom(operation: "respond" | "send"): ChannelFrom<ChatSdkChannelState> {
+  return activeWebhook(operation).from;
 }
 
 function initialState(): ChatSdkChannelState {

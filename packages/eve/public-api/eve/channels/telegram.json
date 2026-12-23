@@ -26,6 +26,7 @@
   "TelegramMessageReference",
   "TelegramMessageResult",
   "TelegramReceiveTarget",
+  "TelegramSessionKeyResolver",
   "TelegramUpdate",
   "TelegramUser",
   "TelegramWebhookSecretToken",

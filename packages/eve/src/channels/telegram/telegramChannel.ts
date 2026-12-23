@@ -156,6 +156,15 @@ export interface TelegramChannelEvents {
   readonly "delivery.settled"?: TelegramEventHandler<"delivery.settled">;
 }
 
+/**
+ * Resolves a custom channel-local continuation key for an inbound Telegram
+ * message. Return `null` or `undefined` to fall back to `defaultKey`.
+ */
+export type TelegramSessionKeyResolver = (
+  message: TelegramMessage,
+  defaultKey: string,
+) => string | null | undefined | Promise<string | null | undefined>;
+
 /** Configuration for {@link telegramChannel}. */
 export interface TelegramChannelConfig {
   /** API transport overrides (base URLs, custom fetch). Credentials are supplied separately via `credentials`. */
@@ -166,6 +175,12 @@ export interface TelegramChannelConfig {
   readonly credentials?: TelegramChannelCredentials;
   /** Per-event handler overrides. See {@link TelegramChannelEvents}. */
   readonly events?: TelegramChannelEvents;
+  /**
+   * Optional resolver that picks the channel-local session key for each
+   * inbound message. Return `null` or `undefined` to use the default chat/thread
+   * key.
+   */
+  readonly sessionKey?: TelegramSessionKeyResolver;
   /** Handler for non-HITL callback queries. */
   readonly onCallbackQuery?: (
     ctx: TelegramContext,
@@ -551,11 +566,17 @@ async function dispatchMessage(input: {
   const channelContext = result.context ?? [];
 
   try {
-    const token = await resolveTelegramContinuationToken(
+    const defaultKey = await resolveTelegramContinuationToken(
       state,
       state.replyToBotMessageId,
       input.resolveSession,
     );
+    const customKey =
+      input.config.sessionKey === undefined
+        ? undefined
+        : await input.config.sessionKey(input.message, defaultKey);
+    const token =
+      typeof customKey === "string" && customKey.trim().length > 0 ? customKey.trim() : defaultKey;
     await input.from(token).send(turnMessage, {
       auth: result.auth,
       context: [contextBlock, ...channelContext],

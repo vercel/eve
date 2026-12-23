@@ -175,6 +175,13 @@ export interface SlackChannelState extends UndeliveredReplyState {
   /** Whether this session serves a Slack code channel. */
   codeChannel?: boolean;
   /**
+   * Whether this session was keyed by a custom `sessionKey` resolver rather
+   * than the default thread token, so first-post thread anchoring does not
+   * alias the bare thread address.
+   * @internal
+   */
+  customSessionKey?: boolean;
+  /**
    * In a code channel, the thread of the message the current turn answers;
    * `null` posts top-level.
    * @internal
@@ -436,12 +443,47 @@ export type SlackSessionTarget =
       readonly channelId: string;
       readonly threadTs: string;
       readonly codeChannel?: never;
+      /** Explicit channel-local continuation token when the session uses a custom key. */
+      readonly continuationToken?: string;
     }
   | {
       readonly channelId: string;
       readonly codeChannel: true;
       readonly threadTs?: never;
+      /** Explicit channel-local continuation token when the session uses a custom key. */
+      readonly continuationToken?: string;
     };
+
+/** Inbound Slack message event kind handed to session-key resolvers. */
+export type SlackMessageKind = "app_mention" | "channel_message" | "direct_message";
+
+/** Context handed to {@link SlackSessionKeyResolver}. */
+export interface SlackSessionKeyContext {
+  /** Slack channel id of the inbound message. */
+  readonly channelId: string;
+  /** Whether the message arrived in a Slack code channel. */
+  readonly codeChannel: boolean;
+  /** Default channel-local continuation token eve would otherwise use. */
+  readonly defaultKey: string;
+  /** Workspace id whose app installation received the event, when present. */
+  readonly installationTeamId: string | undefined;
+  /** Inbound Slack message event kind. */
+  readonly kind: SlackMessageKind;
+  /** Parsed inbound Slack message. */
+  readonly message: SlackMessage;
+  /** Actor's Slack workspace id, when present. */
+  readonly teamId: string | undefined;
+  /** Resolved thread root timestamp (or message timestamp for top-level messages). */
+  readonly threadTs: string;
+}
+
+/**
+ * Resolves a custom channel-local continuation key for an inbound Slack
+ * message. Return `null` or `undefined` to fall back to `context.defaultKey`.
+ */
+export type SlackSessionKeyResolver = (
+  context: SlackSessionKeyContext,
+) => string | null | undefined | Promise<string | null | undefined>;
 
 /**
  * Imperative surface handed to `slackChannel({ onEvent })`. Generic Events API
@@ -875,6 +917,12 @@ export interface SlackChannelConfig {
 
   /** Override the default webhook route path (`/eve/v1/slack`). */
   readonly route?: string;
+  /**
+   * Optional resolver that picks the channel-local session key for each
+   * inbound Slack message. Return `null` or `undefined` to keep the default
+   * thread or code-channel key.
+   */
+  readonly sessionKey?: SlackSessionKeyResolver;
   /** Policy for accepted messages that arrive while a turn is active. */
   readonly turnPolicy?: TurnPolicy;
 

@@ -827,4 +827,30 @@ describe("buildAnsweredBlocks", () => {
     );
     expect((card[0] as { body: { text: string } }).body.text).toBe("Deploy *staging*?");
   });
+
+  it("round-trips custom continuationToken routes containing colons on buttons and freeform actions", () => {
+    const route = {
+      channelId: "C123",
+      continuationToken: "C123:1700.001:speaker:U999",
+      threadTs: "1700.001",
+    };
+    const blocks = renderInteractionBlocks(
+      makeRequest({
+        options: [
+          { id: "yes", label: "Yes" },
+          { id: "no", label: "No" },
+        ],
+      }),
+      route,
+    );
+    const firstAction = (blocks[0] as { actions: { action_id: string; value: string }[] })
+      .actions[0]!;
+    expect(firstAction.action_id).toContain(":tok:");
+    expect(
+      answerFromSlackAction({ actionId: firstAction.action_id, value: firstAction.value }),
+    ).toEqual({
+      response: { interactionId: "call_abc123", optionId: "yes" },
+      route,
+    });
+  });
 });

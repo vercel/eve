@@ -191,4 +191,46 @@ describe("telegramChannel press no session takes", () => {
     });
     expect(methods).toEqual(["editMessageText", "answerCallbackQuery"]);
   });
+
+  it("uses sessionKey when configured and falls back to the default key on null", async () => {
+    const send = vi.fn().mockResolvedValue(undefined);
+    const sessionKey = vi.fn(async (msg: { text: string }) =>
+      msg.text.startsWith("custom") ? "custom:session:2" : null,
+    );
+    const channel = telegramChannel({
+      api: {
+        fetch: vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, result: {} }))),
+      },
+      credentials: { botToken: "bot-token", webhookSecretToken: SECRET },
+      sessionKey,
+    });
+
+    await firePost(
+      channel,
+      {
+        message: {
+          chat: { id: 42, type: "private" },
+          from: { id: "U1", is_bot: false },
+          message_id: 101,
+          text: "custom hello",
+        },
+      },
+      send,
+    );
+    expect(send.mock.calls.at(-1)?.[0]).toBe("custom:session:2");
+
+    await firePost(
+      channel,
+      {
+        message: {
+          chat: { id: 42, type: "private" },
+          from: { id: "U1", is_bot: false },
+          message_id: 102,
+          text: "default hello",
+        },
+      },
+      send,
+    );
+    expect(send.mock.calls.at(-1)?.[0]).toBe("42::");
+  });
 });

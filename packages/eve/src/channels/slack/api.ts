@@ -77,6 +77,9 @@ export function slackSessionTargetOf(
 }
 
 export function slackSessionToken(target: SlackSessionTarget): string {
+  if (target.continuationToken !== undefined && target.continuationToken.length > 0) {
+    return target.continuationToken;
+  }
   return target.codeChannel === true
     ? slackCodeChannelContinuationToken(target.channelId)
     : slackContinuationToken({ channelId: target.channelId, threadTs: target.threadTs });

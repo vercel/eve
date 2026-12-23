@@ -66,6 +66,7 @@ import type {
   SlackInboundEventContext,
   SlackInboundMessageContext,
   SlackInboundResult,
+  SlackMessageKind,
   SlackOpenCodeChannelOptions,
   SlackOpenedCodeChannel,
   SlackReceiveTarget,
@@ -80,7 +81,7 @@ import { createLogger, logError } from "#context/logging.js";
 const log = createLogger("slack.dispatch");
 const PRIVATE_SLACK_RUN_TITLE = "Private message";
 
-export type SlackMessageKind = "app_mention" | "channel_message" | "direct_message";
+export type { SlackMessageKind };
 
 export function mentionsBot(text: string | undefined, botUserId: string | undefined): boolean {
   return (
@@ -123,6 +124,7 @@ export async function dispatchSlackMessage(input: {
   readonly edit?: SlackMessageEdit;
   readonly received: SlackRenderChain["received"];
   readonly resolvesTypedInput: boolean;
+  readonly sessionKey?: SlackChannelConfig["sessionKey"];
   readonly threadContext: LoadThreadContextMessagesOptions | undefined;
   readonly threadCache?: SlackThreadCache;
   readonly uploadPolicy: UploadPolicy;
@@ -173,9 +175,25 @@ export async function dispatchSlackMessage(input: {
   const threadTs = codeChannel ? "" : input.message.threadTs;
   const isThreadReply = input.message.threadTs !== input.message.ts;
   const replyThreadTs = codeChannel && isThreadReply ? input.message.threadTs : null;
-  const continuationToken = codeChannel
+  const defaultKey = codeChannel
     ? slackCodeChannelContinuationToken(input.message.channelId)
     : slackContinuationToken({ channelId: input.message.channelId, threadTs });
+  const customKey =
+    input.sessionKey === undefined
+      ? undefined
+      : await input.sessionKey({
+          channelId: input.message.channelId,
+          codeChannel,
+          defaultKey,
+          installationTeamId: input.installationTeamId,
+          kind: input.kind,
+          message,
+          teamId: input.message.teamId,
+          threadTs,
+        });
+  const trimmedCustomKey = typeof customKey === "string" ? customKey.trim() : "";
+  const continuationToken = trimmedCustomKey.length > 0 ? trimmedCustomKey : defaultKey;
+  const customSessionKey = continuationToken !== defaultKey;
   const channelState: SlackChannelState = {
     channelId: input.message.channelId,
     installationTeamId: input.installationTeamId ?? null,
@@ -184,6 +202,7 @@ export async function dispatchSlackMessage(input: {
     triggeringMessageTs: input.message.ts,
     triggeringUserId: author?.userId ?? null,
     ...(codeChannel && { codeChannel: true, replyThreadTs }),
+    ...(customSessionKey && { customSessionKey: true }),
     ...(edit !== undefined && { quiet: true }),
   };
   const { thread, slack } = buildSlackBinding({
