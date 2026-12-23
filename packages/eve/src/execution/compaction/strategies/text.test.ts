@@ -383,3 +383,145 @@ describe("textCompaction({ placement })", () => {
     });
   });
 });
+
+describe("textCompaction({ thresholdTokens, keepRecentTokens })", () => {
+  const history = [user("First."), answer(filler), user("Now.")];
+
+  it("triggers at min(thresholdTokens, floor(window * threshold)) and recomputes per model window", async () => {
+    const strategy = runText({ threshold: 0.9, thresholdTokens: 400_000 });
+
+    const largeUnder = context("automatic", false, 400_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS, {
+      contextWindowTokens: 1_000_000,
+      fixedTokens: 0,
+    });
+    expect(await strategy(withHistory(largeUnder.ctx, history))).toBeUndefined();
+
+    const largeOver = context("automatic", false, 400_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS + 1, {
+      contextWindowTokens: 1_000_000,
+      fixedTokens: 0,
+    });
+    expect(await strategy(withHistory(largeOver.ctx, history))).toBeDefined();
+
+    const smallUnder = context("automatic", false, 180_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS, {
+      contextWindowTokens: 200_000,
+      fixedTokens: 0,
+    });
+    expect(await strategy(withHistory(smallUnder.ctx, history))).toBeUndefined();
+
+    const smallOver = context("automatic", false, 180_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS + 1, {
+      contextWindowTokens: 200_000,
+      fixedTokens: 0,
+    });
+    expect(await strategy(withHistory(smallOver.ctx, history))).toBeDefined();
+  });
+
+  it("keeps more than 10 messages verbatim within keepRecentTokens without splitting tool pairs", async () => {
+    const longHistory: EveModelMessage[] = [
+      user(`Background ${"b".repeat(8_000)}`),
+      answer(`Ack ${"a".repeat(8_000)}`),
+      ...Array.from({ length: 6 }, (_, index) => [
+        user(`Step ${index}`),
+        ...toolTurn(`call-${index}`),
+        answer(`Completed ${index}`),
+      ]).flat(),
+      user("What next?"),
+    ];
+
+    const defaultKept = [...(await runText()(withHistory(context("automatic").ctx, longHistory)))!];
+    const tokenBoundedKept = [
+      ...(await runText({ keepRecentTokens: 10_000 })(
+        withHistory(context("automatic").ctx, longHistory),
+      ))!,
+    ];
+
+    expect(defaultKept.length - 1).toBeLessThanOrEqual(10);
+    expect(tokenBoundedKept.length - 1).toBeGreaterThan(10);
+    expect(JSON.stringify(tokenBoundedKept)).toContain("Step 0");
+    expect(JSON.stringify(tokenBoundedKept)).toContain("call-0");
+    expect(JSON.stringify(tokenBoundedKept)).toContain("result call-0");
+    expect(JSON.stringify(tokenBoundedKept)).not.toContain("Background bbb");
+
+    const callIds = new Set<string>();
+    const resultIds = new Set<string>();
+    for (const message of tokenBoundedKept) {
+      if (typeof message.content === "string") continue;
+      for (const part of message.content) {
+        if (part.type === "tool-call") callIds.add(part.callId);
+        if (part.type === "tool-result") resultIds.add(part.callId);
+      }
+    }
+    expect(resultIds).toEqual(callIds);
+  });
+
+  it("clamps oversized keepRecentTokens to leave room for the summary", async () => {
+    const turns: EveModelMessage[] = Array.from({ length: 20 }, (_, index) => [
+      user(`Turn ${index}: ${"u".repeat(1_600)}`),
+      answer(`Reply ${index}: ${"r".repeat(1_600)}`),
+    ]).flat();
+    const { ctx } = context("automatic", false, 95_000, {
+      contextWindowTokens: 100_000,
+      fixedTokens: 0,
+    });
+
+    const kept = [...(await runText({ keepRecentTokens: 500_000 })(withHistory(ctx, turns)))!];
+
+    expect(kept[0]).toMatchObject({ kind: "context.compaction", summary: true });
+    expect(kept.length).toBeGreaterThan(12);
+    expect(estimateTokens(toAiSdkMessages(kept))).toBeLessThanOrEqual(50_000);
+  });
+
+  it("keeps a live user request verbatim even when keepRecentTokens is smaller than the request", async () => {
+    const liveRequest = `LIVE_START ${"requirements detail ".repeat(400)} LIVE_END`;
+    const turns: EveModelMessage[] = [
+      user("Earlier question."),
+      answer("Earlier answer. ".repeat(100)),
+      user(liveRequest),
+    ];
+    const { ctx } = context("automatic", false, 95_000, {
+      contextWindowTokens: 100_000,
+      fixedTokens: 0,
+    });
+
+    const kept = [...(await runText({ keepRecentTokens: 500 })(withHistory(ctx, turns)))!];
+
+    expect(kept.at(-1)).toEqual(user(liveRequest));
+  });
+
+  it("does not replay a clipped duplicate of a large live request already retained in full under keepRecentTokens", async () => {
+    const bigRequest = `BIG_START ${"requirement detail ".repeat(6_000)} BIG_END`;
+    const turns: EveModelMessage[] = [
+      user("Old turn 1."),
+      answer("Old reply 1. ".repeat(1_000)),
+      user(bigRequest),
+      {
+        content: [{ callId: "call-1", input: {}, toolName: "lookup", type: "tool-call" }],
+        role: "assistant",
+      },
+      {
+        content: [{ callId: "call-1", output: "ok", toolName: "lookup", type: "tool-result" }],
+        role: "tool",
+      },
+    ];
+    const { ctx } = context("automatic", false, 185_000, {
+      contextWindowTokens: 200_000,
+      fixedTokens: 0,
+    });
+
+    const kept = [...(await runText({ keepRecentTokens: 50_000 })(withHistory(ctx, turns)))!];
+    const userMessages = kept.filter((m) => m.role === "user" && m.kind !== "context.compaction");
+    expect(userMessages).toEqual([user(bigRequest)]);
+    expect(kept.at(-1)?.role).toBe("tool");
+  });
+
+  it.each([0, -100, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    "rejects invalid thresholdTokens and keepRecentTokens (%s)",
+    (bad) => {
+      expect(() => textCompaction({ thresholdTokens: bad })).toThrow(
+        '"thresholdTokens" must be a positive finite integer',
+      );
+      expect(() => textCompaction({ keepRecentTokens: bad })).toThrow(
+        '"keepRecentTokens" must be a positive finite integer',
+      );
+    },
+  );
+});

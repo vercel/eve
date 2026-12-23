@@ -97,7 +97,11 @@ export interface StrategyRun extends Pick<
 
 export async function compactionContext(
   run: StrategyRun,
-  input: { readonly history: readonly HarnessModelMessage[]; readonly tokens: number },
+  input: {
+    readonly history: readonly HarnessModelMessage[];
+    readonly promptMessages?: readonly ModelMessage[];
+    readonly tokens: number;
+  },
 ): Promise<HarnessCompactContext> {
   if (run.requested && run.overflow) {
     throw new Error("A compaction is either requested or an overflow retry, never both.");
@@ -111,6 +115,7 @@ export async function compactionContext(
       ? baseNative
       : { ...baseNative, isEnabled: isNativeEnabled };
   let history: EveModelMessage[] | undefined;
+  let promptMessages: EveModelMessage[] | undefined;
   const native: HarnessNativeCompaction | undefined = nativeCompaction && {
     compact: async (options) => {
       const fraction = options?.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
@@ -149,6 +154,16 @@ export async function compactionContext(
       summaryRatio: run.summaryRatio,
     },
   };
+  if (input.promptMessages !== undefined) {
+    const sourcePromptMessages = input.promptMessages;
+    Object.defineProperty(ctx, "promptMessages", {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return (promptMessages ??= cloneValue(fromAiSdkMessages(sourcePromptMessages)));
+      },
+    });
+  }
   return ctx;
 }
 
@@ -258,6 +273,7 @@ export const OVERFLOW_UNCOMPACTED_MESSAGE =
 
 interface HistoryBeforeCallInput {
   readonly messages: readonly HarnessModelMessage[];
+  readonly projectedPromptMessages?: readonly ModelMessage[];
   readonly promptMessages: readonly HarnessModelMessage[];
   readonly model: LanguageModel;
   readonly reference: RuntimeModelReference;
@@ -303,6 +319,7 @@ export async function historyBeforeCall(
       compaction,
       messages: input.messages,
       overflow: input.overflow === true,
+      projectedPromptMessages: input.projectedPromptMessages,
       promptMessages: prompt,
       request: input.request,
       requestEnvelopeTokens: input.requestEnvelopeTokens,
@@ -386,6 +403,7 @@ export async function decideHistory(
     readonly turnModel: () => Promise<CredentialedModel>;
     readonly turnReference: RuntimeModelReference;
     readonly turnSourceModel?: RuntimeModel;
+    readonly projectedPromptMessages?: readonly ModelMessage[];
     readonly promptMessages: readonly HarnessModelMessage[];
     readonly request?: RequestPrefix;
     readonly requested?: boolean;
@@ -627,12 +645,16 @@ export async function decideHistory(
     run: DecideRun,
     history: readonly HarnessModelMessage[],
     tokens: number,
+    promptMessages: readonly ModelMessage[],
   ): Promise<readonly EveModelMessage[] | undefined> =>
     runOnion(
       compactLayers,
       undefined,
       async (compact, _, below) =>
-        compact(await compactionContext(runAt(run, history), { history, tokens }), () => below()),
+        compact(
+          await compactionContext(runAt(run, history), { history, promptMessages, tokens }),
+          () => below(),
+        ),
       (): readonly EveModelMessage[] | undefined => undefined,
     );
   const spendUsage = () => {
@@ -669,6 +691,7 @@ export async function decideHistory(
       { call, overflow: overflow === true, requested: input.requested === true },
       before,
       input.size,
+      input.projectedPromptMessages ?? input.promptMessages,
     );
     callFailures.forEach(throwIfSessionStreamDead);
     const next = kept === undefined ? undefined : (toAiSdkMessages(kept) as HarnessModelMessage[]);
@@ -694,6 +717,7 @@ export async function decideHistory(
         },
         messages,
         estimateTokens(messages, scale) + fixedTokens,
+        messages,
       );
       if (again !== undefined && !deepEqual(toAiSdkMessages(again), messages)) {
         throw new Error(

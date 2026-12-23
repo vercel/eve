@@ -482,11 +482,16 @@ export async function runModelStep(
             );
             requestEnvelopeTokens = envelopeOf(preparedAttempt.envelopeTokens);
             let compacted: HarnessModelMessage[] | undefined;
+            const projectedStepMessages =
+              currentRequest !== undefined && currentRequest.messages !== initialMessages
+                ? toAiSdkMessages(currentRequest.messages)
+                : request.nonSystemMessages;
             try {
               compacted = await historyBeforeCall(runtime, store, {
                 messages: prompt.messages,
                 model: target.active.model,
                 ...(options?.overflow === true && { overflow: true as const }),
+                projectedPromptMessages: projectedStepMessages,
                 promptMessages: withClientContext(prompt),
                 reference: target.active.reference,
                 renew: target.active.renew,
