@@ -402,6 +402,76 @@ describe("runtime results", () => {
     });
     expect(seenAuthored).toEqual([true, true, true, true, true]);
   });
+
+  it("plumbs toolInput and structured error into toolResult while preserving turn input string (#5432)", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "test-session-tool-input-error");
+    const observed: {
+      readonly error: unknown;
+      readonly input: string;
+      readonly toolInput: unknown;
+    }[] = [];
+    const stack = stackOf([
+      {
+        harness: defineHarness({
+          toolResult(toolCtx, below) {
+            observed.push({
+              error: toolCtx.error,
+              input: toolCtx.input,
+              toolInput: toolCtx.toolInput,
+            });
+            if (toolCtx.outcome === "error" && toolCtx.error?.code === "UPSTREAM_503") {
+              const itemId =
+                typeof toolCtx.toolInput === "object" && toolCtx.toolInput !== null
+                  ? (toolCtx.toolInput as { readonly itemId?: string }).itemId
+                  : undefined;
+              return {
+                type: "json",
+                value: {
+                  errorCode: "unavailable",
+                  ...(itemId !== undefined && { itemId }),
+                  ok: false,
+                },
+              };
+            }
+            return below();
+          },
+        }),
+        label: "map-error",
+      },
+    ]);
+    const view = emptySessionView();
+    const scope = {
+      attachments: NOOP_ATTACHMENTS,
+      ctx,
+      history: [],
+      stack,
+      view,
+    };
+
+    const settled = await projectToolSettlement({
+      callId: "call-unavailable",
+      ctx,
+      error: { code: "UPSTREAM_503", message: "Inventory service unavailable" },
+      isError: true,
+      output: "Inventory service unavailable",
+      scope,
+      toolInput: { itemId: "sku-99" },
+      toolName: "lookup_item",
+    });
+
+    expect(settled).toEqual({
+      type: "error-json",
+      value: { errorCode: "unavailable", itemId: "sku-99", ok: false },
+    });
+    expect(observed).toEqual([
+      {
+        error: { code: "UPSTREAM_503", message: "Inventory service unavailable" },
+        input: "",
+        toolInput: { itemId: "sku-99" },
+      },
+    ]);
+  });
 });
 
 describe("resolveToolCallInputObject", () => {

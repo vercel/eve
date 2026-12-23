@@ -41,6 +41,7 @@ export {
 export {
   CompactionOverflowError,
   defineInternalHarness,
+  type AttachmentByteReader,
   type AttachmentRenderDecision,
   type AttachmentView,
   type HarnessMount,

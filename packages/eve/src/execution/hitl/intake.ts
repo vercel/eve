@@ -443,10 +443,12 @@ async function runApproved(
           ? run.settled
           : Promise.all(
               run.settled.map(async (item) => {
+                const toolInput = run.parked.work[item.part.toolCallId]?.call.input;
                 const output = await projectAndFinalizeToolOutput(projectionScope, {
                   callId: item.part.toolCallId,
                   definition: run.tools.get(item.part.toolName),
                   output: item.part.output,
+                  ...(toolInput !== undefined && { toolInput }),
                   toolName: item.part.toolName,
                 });
                 return output === item.part.output
@@ -518,6 +520,7 @@ async function projectSettledDenials<T extends Transition>(
             callId,
             definition: tools.get(work.call.toolName),
             output: work.phase.result,
+            toolInput: work.call.input,
             toolName: work.call.toolName,
           },
         );

@@ -3,14 +3,23 @@ import type { FilePart, ModelMessage, UserContent } from "ai";
 import type { AttachmentStager } from "#context/core-host.js";
 import type { ContextAccessor } from "#context/key.js";
 import { SandboxKey, SessionIdKey } from "#context/keys.js";
+import { createLogger } from "#context/logging.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { BlobRef, PlatformBlobStore } from "#hosts/storage/blobs.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { parseOutputSchemaField, parseTurnPolicyField } from "#protocol/session-http.js";
 import type { TurnMode } from "#protocol/turn-mode.js";
-import { inlinesSandboxRefAsBytes } from "#shared/attachments/sandbox-refs.js";
+import {
+  inlinesSandboxRefAsBytes,
+  MAX_FORCED_INLINE_BYTES,
+} from "#shared/attachments/sandbox-refs.js";
 import { base64ToBytes } from "#shared/bytes.js";
-import type { RenderAttachment } from "#shared/harness-definition.js";
+import type {
+  AttachmentByteReader,
+  AttachmentRenderDecision,
+  AttachmentView,
+  RenderAttachment,
+} from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import {
   MAX_MESSAGE_PARTS,
@@ -676,6 +685,8 @@ function hasBlobParts(content: unknown): boolean {
   );
 }
 
+const log = /*#__PURE__*/ createLogger("runtime.attachments");
+
 const HYDRATED_BLOB_PART = Symbol.for("eve:hydrated-blob-part");
 
 function markHydratedBlobPart<T extends object>(part: T): T {
@@ -702,35 +713,64 @@ async function rehydrateBlobParts(
           },
         ];
       }
+      let loadedPromise: Promise<Awaited<ReturnType<RuntimeBlobBackend["get"]>>> | undefined;
+      const loadBlob = () =>
+        (loadedPromise ??= blobs.get({
+          blobId: decoded.ref.id,
+          ref: decoded.ref,
+          sessionId: decoded.sessionId,
+        }));
       let label: string | undefined;
       let fallback: string | undefined;
+      let forced = false;
+      let canInline = false;
       if (render !== undefined) {
         const mediaType = part.mediaType || "application/octet-stream";
-        const canInline = inlinesSandboxRefAsBytes({
+        canInline = inlinesSandboxRefAsBytes({
           mediaType,
           path: "",
           size: decoded.ref.bytes,
         });
-        const decision = render({
+        const view: AttachmentView = {
           canInline,
           ...(part.filename !== undefined && { filename: part.filename }),
           mediaType,
           size: decoded.ref.bytes,
           source: "user",
           storage: "blob",
-        });
+        };
+        const readBytes: AttachmentByteReader = async () => (await loadBlob())?.bytes ?? null;
+        let decision: AttachmentRenderDecision;
+        try {
+          decision = await render(view, readBytes);
+        } catch (error) {
+          log.warn("attachment renderer failed, degrading to text reference", {
+            error,
+            mediaType,
+            storage: "blob",
+          });
+          return [
+            {
+              text: `Attached file ${part.filename ?? "file"} (${mediaType})`,
+              type: "text" as const,
+            },
+          ];
+        }
         if (decision.kind === "note") {
           return [{ text: decision.text, type: "text" as const }];
         }
+        forced = decision.force === true;
         label = decision.label;
         fallback = decision.fallback;
+        if (forced && !canInline && decoded.ref.bytes > MAX_FORCED_INLINE_BYTES) {
+          return [{ text: decision.fallback, type: "text" as const }];
+        }
       }
-      const loaded = await blobs.get({
-        blobId: decoded.ref.id,
-        ref: decoded.ref,
-        sessionId: decoded.sessionId,
-      });
-      if (loaded === undefined) {
+      const loaded = await loadBlob();
+      if (
+        loaded === undefined ||
+        (forced && !canInline && loaded.bytes.byteLength > MAX_FORCED_INLINE_BYTES)
+      ) {
         return [
           {
             text:

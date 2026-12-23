@@ -1059,4 +1059,300 @@ describe("defineInternalHarness and two-clock attachments", () => {
     expect(promptJson).toContain("exceeded the inline history limit");
     expect(promptJson).not.toContain(oversizedBase64.slice(0, 64));
   });
+
+  it("Clock 2: async RenderAttachment(file, read) inlines .txt content as a note and degrades to a note if render throws", async () => {
+    const { hostPorts, sandbox } = sandboxAttachmentHost();
+    const textBytes = Buffer.from("quarterly revenue: $42M", "utf8");
+
+    const textInlineHarness = defineHarness({
+      async request(ctx, below) {
+        const req = await below();
+        ctx.attachments?.renderWith(async (file, read) => {
+          if (file.mediaType === "text/plain") {
+            const bytes = await read();
+            if (bytes !== null) {
+              return {
+                kind: "note",
+                text: `[${file.filename ?? "file"}]\n${new TextDecoder().decode(bytes)}`,
+              };
+            }
+          }
+          return { kind: "note", text: `Ignored ${file.mediaType}` };
+        });
+        return req;
+      },
+    });
+
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({ use: [textInlineHarness, sandboxAttachmentsHarness] }),
+      },
+      hostPorts,
+      sessionId: "clock2-async-read-txt",
+      steps: ["read note"],
+    });
+
+    const res = await session.deliver({
+      message: [
+        { text: "Summarize", type: "text" },
+        { data: textBytes, filename: "notes.txt", mediaType: "text/plain", type: "file" },
+      ],
+    });
+    expect(res.status).toBe("idle");
+    const promptJson = JSON.stringify(session.calls[0]!.prompt);
+    expect(promptJson).toContain("quarterly revenue: $42M");
+    const userMsg = session.calls[0]!.prompt.find((m) => m.role === "user");
+    const parts = Array.isArray(userMsg?.content) ? userMsg.content : [];
+    expect(parts.some((p) => p.type === "file")).toBe(false);
+
+    const directCtx = new ContextContainer();
+    directCtx.set(SessionIdKey, "clock2-throwing-render");
+    directCtx.set(SandboxKey, sandbox.access);
+    const staged = await stageAttachmentsToSandbox(
+      [{ data: textBytes, filename: "boom.txt", mediaType: "text/plain", type: "file" }],
+      directCtx,
+    );
+    const hydrated = await hydrateSandboxAttachments(
+      [{ content: staged, role: "user" }],
+      directCtx,
+      async () => {
+        throw new Error("renderer crashed");
+      },
+    );
+    expect(JSON.stringify(hydrated)).toContain("Attached file /workspace/.eve/attachments/");
+    expect(JSON.stringify(hydrated)).toContain("(text/plain)");
+  });
+
+  it("Clock 2: force: true inlines non-default media up to 20 MiB and rejects oversized forced files without reading bytes", async () => {
+    const { hostPorts, sandbox } = sandboxAttachmentHost();
+    const mp4Bytes = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
+    ]);
+
+    const forceVideoHarness = defineHarness({
+      async request(ctx, below) {
+        const req = await below();
+        ctx.attachments?.renderWith((file) =>
+          file.mediaType === "video/mp4"
+            ? { fallback: "Video unavailable", force: true, kind: "inline" }
+            : { kind: "note", text: `Omitted ${file.mediaType}` },
+        );
+        return req;
+      },
+    });
+
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({ use: [forceVideoHarness, sandboxAttachmentsHarness] }),
+      },
+      hostPorts,
+      sessionId: "clock2-force-video",
+      steps: ["saw video"],
+    });
+
+    const res = await session.deliver({
+      message: [
+        { text: "Watch this", type: "text" },
+        { data: mp4Bytes, filename: "clip.mp4", mediaType: "video/mp4", type: "file" },
+      ],
+    });
+    expect(res.status).toBe("idle");
+    const userMsg = session.calls[0]!.prompt.find((m) => m.role === "user");
+    const parts = Array.isArray(userMsg?.content) ? userMsg.content : [];
+    const filePart = parts.find((p) => p.type === "file");
+    expect(filePart).toBeDefined();
+    expect(filePart?.mediaType).toBe("video/mp4");
+
+    const directCtx = new ContextContainer();
+    directCtx.set(SessionIdKey, "clock2-force-cap");
+    directCtx.set(SandboxKey, sandbox.access);
+    const oversizedUrl = new URL(
+      `eve-sandbox:?path=%2Fworkspace%2F.eve%2Fattachments%2Fdeadbeefdeadbeef%2Fhuge.mp4&size=${String(20 * 1024 * 1024 + 1)}&type=video%2Fmp4`,
+    );
+    const readBinarySpy = vi.spyOn(sandbox.session, "readBinaryFile");
+    const hydrated = await hydrateSandboxAttachments(
+      [
+        {
+          content: [
+            {
+              data: oversizedUrl,
+              filename: "/workspace/.eve/attachments/deadbeefdeadbeef/huge.mp4",
+              mediaType: "video/mp4",
+              type: "file",
+            },
+          ],
+          role: "user",
+        },
+      ],
+      directCtx,
+      () => ({ fallback: "Too large to inline", force: true, kind: "inline" }),
+    );
+    expect(readBinarySpy).not.toHaveBeenCalled();
+    expect(hydrated[0]?.content).toEqual([{ text: "Too large to inline", type: "text" }]);
+  });
+
+  it("Clock 2: sandboxAttachmentsHarness inlines video/audio by default on Gemini models and keeps Anthropic on safe text notes", async () => {
+    const mp4Bytes = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
+    ]);
+    const mp3Bytes = Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00]);
+
+    const geminiHost = sandboxAttachmentHost();
+    const geminiModel = createScriptedModel(["watched and heard"], {
+      modelId: "google/gemini-2.5-pro",
+      provider: "gateway",
+    });
+    const geminiSession = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: sandboxAttachmentsHarness,
+        model: geminiModel.model,
+      },
+      hostPorts: geminiHost.hostPorts,
+      sessionId: "clock2-gemini-media",
+      steps: [],
+    });
+    const geminiRes = await geminiSession.deliver({
+      message: [
+        { text: "Analyze media", type: "text" },
+        { data: mp4Bytes, filename: "demo.mp4", mediaType: "video/mp4", type: "file" },
+        { data: mp3Bytes, filename: "voice.mp3", mediaType: "audio/mpeg", type: "file" },
+      ],
+    });
+    expect(geminiRes.status).toBe("idle");
+    const geminiUser = geminiModel.calls[0]!.prompt.find((m) => m.role === "user");
+    const geminiParts = Array.isArray(geminiUser?.content) ? geminiUser.content : [];
+    const geminiFileTypes = geminiParts
+      .filter((p) => p.type === "file")
+      .map((p) => p.mediaType)
+      .sort();
+    expect(geminiFileTypes).toEqual(["audio/mpeg", "video/mp4"]);
+
+    const anthropicHost = sandboxAttachmentHost();
+    const anthropicModel = createScriptedModel(["noted"], {
+      modelId: "anthropic/claude-opus-4-6",
+      provider: "gateway",
+    });
+    const anthropicSession = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: sandboxAttachmentsHarness,
+        model: anthropicModel.model,
+      },
+      hostPorts: anthropicHost.hostPorts,
+      sessionId: "clock2-anthropic-media",
+      steps: [],
+    });
+    const anthropicRes = await anthropicSession.deliver({
+      message: [
+        { text: "Analyze media", type: "text" },
+        { data: mp4Bytes, filename: "demo.mp4", mediaType: "video/mp4", type: "file" },
+        { data: mp3Bytes, filename: "voice.mp3", mediaType: "audio/mpeg", type: "file" },
+      ],
+    });
+    expect(anthropicRes.status).toBe("idle");
+    const anthropicUser = anthropicModel.calls[0]!.prompt.find((m) => m.role === "user");
+    const anthropicParts = Array.isArray(anthropicUser?.content) ? anthropicUser.content : [];
+    expect(anthropicParts.some((p) => p.type === "file")).toBe(false);
+    expect(JSON.stringify(anthropicParts)).toContain("(video/mp4)");
+    expect(JSON.stringify(anthropicParts)).toContain("(audio/mpeg)");
+  });
+
+  it("Clock 1: toolResult keeps ctx.input as turn prompt while exposing ctx.toolInput and ctx.error on failed calls", async () => {
+    class ServiceUnavailableError extends Error {
+      constructor(message: string) {
+        super(message);
+        this.name = "ServiceUnavailableError";
+      }
+    }
+
+    const seen: {
+      readonly error: unknown;
+      readonly input: string;
+      readonly outcome: string;
+      readonly toolInput: unknown;
+    }[] = [];
+    const errorMapper = defineHarness({
+      async toolResult(ctx, below) {
+        seen.push({
+          error: ctx.error,
+          input: ctx.input,
+          outcome: ctx.outcome,
+          toolInput: ctx.toolInput,
+        });
+        if (ctx.outcome === "error" && ctx.error?.name === "ServiceUnavailableError") {
+          const itemId =
+            typeof ctx.toolInput === "object" && ctx.toolInput !== null
+              ? (ctx.toolInput as { readonly itemId?: string }).itemId
+              : undefined;
+          return {
+            type: "json",
+            value: {
+              errorCode: "unavailable",
+              ...(itemId !== undefined && { itemId }),
+              ok: false,
+            },
+          };
+        }
+        return await below();
+      },
+    });
+
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: errorMapper,
+        tools: {
+          fetch_item: defineTool({
+            description: "Fetch an item by id.",
+            execute: async ({ itemId }) => {
+              if (itemId === "missing_42") {
+                throw new ServiceUnavailableError("upstream 503");
+              }
+              return { itemId, ok: true };
+            },
+            inputSchema: z.object({ itemId: z.string() }),
+          }),
+        },
+      },
+      sessionId: "clock1-tool-result-input-error",
+      steps: [
+        { toolCall: { id: "c-ok", input: { itemId: "item_1" }, name: "fetch_item" } },
+        { toolCall: { id: "c-err", input: { itemId: "missing_42" }, name: "fetch_item" } },
+        "Handled both items.",
+      ],
+    });
+
+    const res = await session.send("Fetch both items.");
+    expect(res.status).toBe("idle");
+    expect(seen).toEqual([
+      {
+        error: undefined,
+        input: "Fetch both items.",
+        outcome: "ok",
+        toolInput: { itemId: "item_1" },
+      },
+      {
+        error: {
+          code: "ACTION_RESULT_FAILED",
+          message: "upstream 503",
+          name: "ServiceUnavailableError",
+        },
+        input: "Fetch both items.",
+        outcome: "error",
+        toolInput: { itemId: "missing_42" },
+      },
+    ]);
+
+    const toolResults = session.calls[2]!.prompt.flatMap((m) =>
+      m.role === "tool" ? m.content.filter((p) => p.type === "tool-result") : [],
+    );
+    const failedPart = toolResults.find((p) => p.toolCallId === "c-err");
+    expect(failedPart?.output).toEqual({
+      type: "error-json",
+      value: { errorCode: "unavailable", itemId: "missing_42", ok: false },
+    });
+  });
 });

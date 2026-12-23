@@ -559,6 +559,7 @@ export async function runClearedToolCall(
           isError: failed,
           output: failed && !inlineDoneError ? failure : output,
           projectErrorOutput: inlineDoneError,
+          toolInput: args,
           toolName,
         });
     if (inlineDetached) skipProjectionOutputs.add(modelOutput);

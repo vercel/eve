@@ -121,6 +121,7 @@ export function streamModelAttempt(
 ): ReturnType<typeof streamText<ToolSet>> {
   validateToolChoiceAndTimeout(override.toolChoice, override.timeout, options.tools, "call");
   const toolChoice = toAiSdkToolChoice(override.toolChoice);
+  const totalMs = override.timeout?.totalMs;
   return streamText({
     ...options,
     ...(toolChoice !== undefined && { toolChoice }),
@@ -129,6 +130,7 @@ export function streamModelAttempt(
     timeout: {
       chunkMs: override.timeout?.chunkMs ?? MODEL_OUTPUT_TIMEOUT_MS,
       firstChunkMs: override.timeout?.firstChunkMs ?? MODEL_OUTPUT_TIMEOUT_MS,
+      ...(totalMs !== undefined && { totalMs }),
     },
   });
 }
