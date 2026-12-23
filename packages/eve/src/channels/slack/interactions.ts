@@ -11,6 +11,7 @@ import {
   buildSlackWorkspaceHandle,
   callSlackApi,
   deriveSlackContinuationToken,
+  hasSlackSpeakerSuffix,
   resolveSlackBotToken,
   slackSessionToken,
 } from "#channels/slack/api.js";
@@ -289,7 +290,7 @@ export async function handleInteractionPost(
     return ack;
   }
 
-  if (dispatchSignInCancel(payload.raw, ctx)) return ack;
+  if (dispatchSignInCancel(payload.raw, ctx, deps.config.sessionKey)) return ack;
 
   const interaction = parseBlockActionsPayload(payload);
   if (!interaction) return ack;
@@ -513,6 +514,16 @@ function dispatchInteractionHook(
   );
 }
 
+function matchesSlackSpeakerOwnership(
+  config: SlackChannelConfig,
+  channelId: string,
+  token: string,
+  userId: string | undefined,
+): boolean {
+  if (config.sessionKey !== "speaker" || channelId.startsWith("D")) return true;
+  return typeof userId === "string" && hasSlackSpeakerSuffix(token, userId);
+}
+
 async function dispatchBlockAnswers(input: {
   readonly ctx: {
     from: ChannelFrom<SlackChannelState>;
@@ -526,6 +537,18 @@ async function dispatchBlockAnswers(input: {
     channelId: input.interaction.channelId,
     threadTs: input.interaction.threadTs,
   };
+  const resolvedToken = slackSessionToken(target);
+  if (
+    !matchesSlackSpeakerOwnership(
+      input.deps.config,
+      target.channelId,
+      resolvedToken,
+      input.submission.user.id,
+    )
+  ) {
+    log.warn("dropped block_actions: target token does not belong to submitting speaker");
+    return;
+  }
   const result = await authorizeAnswer({
     deps: input.deps,
     installationTeamId: input.interaction.installationTeamId,
@@ -537,7 +560,7 @@ async function dispatchBlockAnswers(input: {
 
   const response = await respondOrRetireInactivePrompt(
     () =>
-      input.ctx.from(slackSessionToken(target)).respond(input.submission.answers, {
+      input.ctx.from(resolvedToken).respond(input.submission.answers, {
         auth: result.auth,
         state: withSlackResponder(undefined, input.submission.user.id),
       }),
@@ -625,9 +648,21 @@ async function openFreeformModal(input: {
     channelId: input.interaction.channelId,
     threadTs: input.interaction.threadTs,
   };
+  const continuationToken = slackSessionToken(target);
+  if (
+    !matchesSlackSpeakerOwnership(
+      input.deps.config,
+      target.channelId,
+      continuationToken,
+      input.freeformAction.user.id,
+    )
+  ) {
+    log.warn("dropped freeform modal open: target token does not belong to clicking speaker");
+    return;
+  }
   const metadata: HitlFreeformModalMetadata = {
     ...target,
-    continuationToken: slackSessionToken(target),
+    continuationToken,
     installationTeamId: input.interaction.installationTeamId,
     messageChannelId: input.interaction.channelId,
     messageThreadTs: input.interaction.threadTs,
@@ -696,6 +731,17 @@ async function handleViewSubmission(
 
   const user = payload.user;
   const triggeringUserId = payload.userId;
+  if (
+    !matchesSlackSpeakerOwnership(
+      deps.config,
+      metadata.channelId,
+      metadata.continuationToken,
+      triggeringUserId,
+    )
+  ) {
+    log.warn("dropped view_submission: modal token does not belong to submitting speaker");
+    return ack;
+  }
   const teamId = user?.teamId ?? payload.teamId ?? null;
   const installationTeamId = metadata.installationTeamId ?? readInstallationTeamId(payload.raw);
   const submission: SlackAnswerSubmission = {
