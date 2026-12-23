@@ -1,8 +1,7 @@
 // @linux-only: in-process TUI freeform question behavior over MockScreen is OS-independent
 import { describe, expect, it } from "vitest";
 
-import { createAgent } from "#embed/create-agent.js";
-import { createSession } from "#hosts/local/dev-session.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { mockModel, type MockModelRequest, type MockModelResponse } from "#evals/mock-model.js";
 import { startTuiRunner, waitForScreenCondition } from "#testing/process-cli/tui-runner-harness.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -44,7 +43,7 @@ function assistantReplyAfter(snapshot: string, afterMarker: string, needle: stri
 
 describe("EveTUIRunner ask_question freeform input", () => {
   it("submits a freeform answer from the select drawer and renders the follow-up reply", async () => {
-    const agent = await createAgent({
+    const agent = createAgent({
       defaultTools: false,
       model: mockModel(askForEnvironment),
       modelContextWindowTokens: 1_000_000,
@@ -54,7 +53,7 @@ describe("EveTUIRunner ask_question freeform input", () => {
         ask_question: askQuestion,
       },
     });
-    const session = await createSession(agent);
+    const session = agent.session("tui-questions");
     const { input, runPromise, screen, stop } = await startTuiRunner({
       runner: {
         name: "TUI smoke",
@@ -103,6 +102,7 @@ describe("EveTUIRunner ask_question freeform input", () => {
         .end()
         .then((delivery) => delivery.result())
         .catch(() => {});
+      await agent.close();
     }
   });
 });

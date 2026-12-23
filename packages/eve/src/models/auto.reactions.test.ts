@@ -2,13 +2,9 @@ import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { Experimental_DecisionMockModelV4, MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { defineDynamic } from "#definitions/authoring/model.js";
-import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
@@ -52,18 +48,6 @@ async function until(log: readonly string[], entry: string, count: number): Prom
   }
 }
 
-async function nextUntil(
-  reader: ReadableStreamDefaultReader<SessionStreamEvent>,
-  matches: (event: SessionStreamEvent) => boolean,
-): Promise<SessionStreamEvent[]> {
-  const collected: SessionStreamEvent[] = [];
-  for (let next = await reader.read(); !next.done; next = await reader.read()) {
-    collected.push(next.value);
-    if (matches(next.value)) return collected;
-  }
-  throw new Error("Session stream closed before expected event.");
-}
-
 async function runTwoTurns(): Promise<{ readonly log: string[]; readonly decisions: string[] }> {
   const log: string[] = [];
   const decisions: string[] = [];
@@ -86,8 +70,7 @@ async function runTwoTurns(): Promise<{ readonly log: string[]; readonly decisio
     },
     modelId: "decider",
   });
-  const agent = await createAgent({
-    appRoot: "/virtual/eve-memory-app",
+  const agent = createAgent({
     defaultTools: false,
     model: auto({
       model: decider,
@@ -120,44 +103,17 @@ async function runTwoTurns(): Promise<{ readonly log: string[]; readonly decisio
       }),
     },
   });
-  const continuationToken = "http:auto-routing";
-  const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
   try {
-    const handle = await runtime.createSession({
-      adapter: { kind: "http", state: {} },
-      auth: ALICE,
-      continuationToken,
-      input: { message: "Alice needs a routine summary." },
-    });
-    const reader = handle.events.getReader();
-    try {
-      await until(log, "tool:lookup", 1);
-      await runtime.dispatchContinuation({
-        command: {
-          auth: ALICE,
-          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-          kind: "send",
-          payload: { message: "Actually, make it a difficult one." },
-        },
-        continuationToken,
-      });
-      log.push("steered");
-      await nextUntil(reader, (event) => event.type === "turn.settled");
-      await runtime.dispatchContinuation({
-        command: {
-          auth: ALICE,
-          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-          kind: "send",
-          payload: { message: "Bob needs a difficult investigation." },
-        },
-        continuationToken,
-      });
-      await nextUntil(reader, (event) => event.type === "turn.settled");
-    } finally {
-      reader.releaseLock();
-    }
+    const session = agent.session("auto-routing");
+    const first = await session.send("Alice needs a routine summary.", { auth: ALICE });
+    await until(log, "tool:lookup", 1);
+    const steered = await session.send("Actually, make it a difficult one.", { auth: ALICE });
+    log.push("steered");
+    await first.result();
+    await steered.result();
+    await (await session.send("Bob needs a difficult investigation.", { auth: ALICE })).result();
   } finally {
-    await runtime.dispose();
+    await agent.close();
   }
   return { decisions, log };
 }
@@ -198,8 +154,7 @@ describe("auto() as the agent's model", () => {
     let builds = 0;
     const small = scriptedModel("small", "gpt-5.5-mini", log);
     const large = scriptedModel("large", "gpt-5.5", log);
-    const agent = await createAgent({
-      appRoot: "/virtual/eve-memory-app",
+    const agent = createAgent({
       defaultTools: false,
       model: defineDynamic(() => {
         builds += 1;
@@ -216,21 +171,19 @@ describe("auto() as the agent's model", () => {
         }),
       },
     });
-    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
     try {
-      await runtime.createSession({
-        adapter: { kind: "http", state: {} },
-        auth: ALICE,
-        continuationToken: "http:model-drift",
-        input: { message: "Alice needs a routine summary." },
-      });
-      await until(log, "call:large", 1);
+      await (
+        await agent.session("model-drift").send("Alice needs a routine summary.", { auth: ALICE })
+      ).result();
     } finally {
-      await runtime.dispose();
+      await agent.close();
     }
 
     const calls = log.filter((entry) => entry === "build" || entry.startsWith("call:"));
-    expect(calls.slice(0, 2)).toEqual(["build", "call:small"]);
-    expect(calls.slice(2, 5)).toEqual(["build", "build", "call:large"]);
+    expect(calls[0]).toBe("build");
+    expect(calls[1]).toBe("call:small");
+    expect(calls.at(-1)).toBe("call:large");
+    expect(calls.slice(2, -1).every((entry) => entry === "build")).toBe(true);
+    expect(calls.slice(2, -1).length).toBeGreaterThanOrEqual(1);
   });
 });

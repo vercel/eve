@@ -13,8 +13,7 @@ import { createDevBootProgressReporter } from "#cli/dev/boot-progress.js";
 import { startCliLiveRow } from "#cli/ui/live-row.js";
 import * as liveRow from "#cli/ui/live-row.js";
 import { Client } from "#client/index.js";
-import { createAgent } from "#embed/create-agent.js";
-import { createSession } from "#hosts/local/dev-session.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
 import { textStreamResult } from "#testing/scripted-model.js";
@@ -263,7 +262,7 @@ describe("runInitCommand", () => {
       };
       vi.spyOn(client, "info").mockResolvedValue(info);
       let modelTurns = 0;
-      const agent = await createAgent({
+      const agent = createAgent({
         defaultTools: false,
         model: markMockModel(
           new MockLanguageModelV4({
@@ -310,7 +309,7 @@ describe("runInitCommand", () => {
         report({ type: "phase-started", phase: "compiling internal artifacts" });
         const runner = new EveTUIRunner({
           client,
-          createSession: () => createSession(agent),
+          createSession: async () => agent.session("init-onboard"),
           renderer,
           appRoot: projectPath,
           serverUrl: "http://eve-test.invalid",
