@@ -26,7 +26,12 @@ import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 const URL = "https://kennel.example.com/mcp";
 const TOKEN = "signed-in-token";
 
-type ServerMode = "public-list-401" | "public-list-meta" | "token-everywhere" | "private-skills";
+type ServerMode =
+  | "public-list-401"
+  | "public-list-meta"
+  | "token-everywhere"
+  | "private-skills"
+  | "broken-skills";
 
 interface SeenRequest {
   readonly authorization: string | null;
@@ -60,13 +65,18 @@ async function setup(
       case "initialize":
         return reply({
           capabilities:
-            mode === "private-skills"
-              ? { resources: {}, extensions: { "io.modelcontextprotocol/skills": {} } }
+            mode === "private-skills" || mode === "broken-skills"
+              ? {
+                  ...(mode === "broken-skills" && { tools: {} }),
+                  resources: {},
+                  extensions: { "io.modelcontextprotocol/skills": {} },
+                }
               : { tools: {} },
           protocolVersion: "2025-06-18",
           serverInfo: { name: "kennel", version: "1.0.0" },
         });
       case "skills/list":
+        if (mode === "broken-skills") return new Response("Forbidden", { status: 403 });
         if (!signedIn) return new Response("Unauthorized", { status: 401 });
         return reply({
           skills: [
@@ -133,7 +143,7 @@ async function setup(
     },
     protocol: "mcp",
     protocolVersionDiscovery: false,
-    skills: mode === "private-skills",
+    skills: mode === "private-skills" || mode === "broken-skills",
     url: URL,
   } as ResolvedConnectionDefinition;
 
@@ -222,10 +232,18 @@ async function setup(
         evaluateApproval(resolveApprovalPolicy(definition.approval!), context, { recheck }),
       );
     },
-    execute: (tool: string, input: object = {}) => {
+    execute: (tool: string, input: object = {}, hideSkills = false) => {
       const resolved = resolve(tool, input);
       return contextStorage.run(ctx, () =>
-        resolved.definition.execute!(resolved.call.input, options),
+        resolved.definition.execute!(resolved.call.input, {
+          ...options,
+          toolDirectory: hideSkills
+            ? {
+                ...catalog.directory,
+                has: (name: string) => name !== "eve__skill" && catalog.directory.has(name),
+              }
+            : catalog.directory,
+        }),
       );
     },
     finishSignIn: () =>
@@ -247,6 +265,15 @@ afterEach(async () => {
 });
 
 describe("MCP connections sign in only when the server asks", () => {
+  it("keeps tools usable when skills are unavailable and skips hidden skills during sign-in", async () => {
+    const kennel = await setup("broken-skills");
+    await expect(kennel.execute("kennel", {}, true)).resolves.toContain("available");
+    expect(kennel.seen.some((request) => request.method === "skills/list")).toBe(false);
+    await expect(kennel.execute("kennel")).resolves.toContain("available");
+    expect(kennel.seen.some((request) => request.method === "skills/list")).toBe(true);
+    await expect(kennel.execute("kennel__find_pet")).resolves.toBe("find_pet ok");
+  });
+
   it("starts sign-in when only the skill catalog needs a token", async () => {
     const kennel = await setup("private-skills");
     expect(await kennel.search("kennel__")).toMatchObject({ results: [{ tool: "kennel" }] });

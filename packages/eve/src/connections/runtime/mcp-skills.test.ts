@@ -199,6 +199,39 @@ describe("McpConnectionClient SEP-2640 skills", () => {
     await expect(client.readSkill("solo", undefined, signal)).resolves.toBe(soloEntry);
   });
 
+  it("round-trips encoded punctuation and treats paths as literal names", async () => {
+    const description = "🔎".repeat(1024);
+    const entry = skillDoc("guide", description);
+    const path = "references/100% #1?.md";
+    const { requests } = installInMemoryMcpServer(
+      createSkillsServer({
+        guide: {
+          "SKILL.md": entry,
+          [path]: "literal",
+          "references/%2e%2e/note.md": "encoded once",
+        },
+      }),
+    );
+    const client = track(createClient(true));
+    const signal = new AbortController().signal;
+    expect(await client.listSkills()).toEqual([{ name: "guide", description }]);
+    expect(await client.readSkill("guide", undefined, signal)).toContain(entry);
+    await expect(client.readSkill("guide", path, signal)).resolves.toBe("literal");
+    await expect(client.readSkill("guide", "references/%2e%2e/note.md", signal)).resolves.toBe(
+      "encoded once",
+    );
+    await expect(client.readSkill("guide", "references/%2e%2e/secret.md", signal)).rejects.toThrow(
+      "Resource not listed",
+    );
+    expect(requests.filter((r) => r.method === "resources/read").map((r) => r.params?.uri)).toEqual(
+      [
+        "skill://guide/SKILL.md",
+        "skill://guide/references/100%25%20%231%3F.md",
+        "skill://guide/references/%252e%252e/note.md",
+      ],
+    );
+  });
+
   it("denies traversal, unsafe paths, and invalid skill names before querying the server", async () => {
     const { requests } = installInMemoryMcpServer(
       createSkillsServer({
@@ -224,9 +257,7 @@ describe("McpConnectionClient SEP-2640 skills", () => {
       ["company-graph", "/SKILL.md"],
       ["company-graph", "references//schema.md"],
       ["company-graph", "references\\schema.md"],
-      ["company-graph", "%2e%2e/secret-skill/SKILL.md"],
-      ["company-graph", "references/schema.md?raw=1"],
-      ["company-graph", "references/schema.md#top"],
+      ["company-graph", "references/\u0000/secret.md"],
       ["company-graph", ""],
       ["../secret-skill", "SKILL.md"],
       ["Bad_Name", "SKILL.md"],

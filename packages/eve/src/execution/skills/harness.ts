@@ -6,7 +6,7 @@ import { activeAlsContext, readActiveContextKey } from "#context/container.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { isConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import { completeConnectionSignIn } from "#execution/catalog/connection-auth.js";
-import type { ToolDirectoryNamespace } from "#shared/harness-definition.js";
+import type { HarnessTool, ToolDirectoryNamespace } from "#shared/harness-definition.js";
 import type { SearchableSource } from "#execution/catalog/directory-harness.js";
 import {
   candidatesToDirectoryResults,
@@ -18,7 +18,11 @@ import {
   createStickyState,
   toHarnessAnnouncement,
 } from "#execution/catalog/sticky-state.js";
-import { unknownSkillMessage } from "#execution/catalog/skills.js";
+import {
+  connectionSkillInput,
+  type SkillInput,
+  unknownSkillMessage,
+} from "#execution/catalog/skills.js";
 import { FRAMEWORK_TOOL } from "#execution/core/tool-registration.js";
 import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import {
@@ -33,7 +37,6 @@ import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import { defineHarness, EMPTY_TOOL_DIRECTORY, type Harness } from "#shared/harness-definition.js";
 import type { CatalogSkill, SkillLoadProvenance } from "#shared/step-catalog.js";
 import { defineTool, type DynamicToolEntry, type ToolContext } from "#tools/definition.js";
-import { defineJsonSchema } from "#tools/schema.js";
 
 const DEFAULT_STICKY_STATE_KEY = "eve/skills-offered";
 
@@ -75,7 +78,10 @@ const skillLabel = (prefix: string) => (input: unknown) => {
   return skill === undefined ? prefix : `${prefix} ${skill}`;
 };
 
-function skillConnections(namespaces: readonly ToolDirectoryNamespace[]) {
+function skillConnections(
+  namespaces: readonly ToolDirectoryNamespace[],
+  tools?: Readonly<Record<string, HarnessTool>>,
+) {
   const registry = readActiveContextKey(ConnectionRegistryKey);
   return (
     registry
@@ -83,30 +89,14 @@ function skillConnections(namespaces: readonly ToolDirectoryNamespace[]) {
       .filter(
         (connection) =>
           connection.skills &&
-          namespaces.some(
-            (ns) => ns.kind === "connection" && ns.name === connection.connectionName,
-          ),
+          (tools?.[connection.connectionName]?.source ===
+            `connection:${connection.connectionName}` ||
+            namespaces.some(
+              (ns) => ns.kind === "connection" && ns.name === connection.connectionName,
+            )),
       ) ?? []
   );
 }
-
-interface SkillInput {
-  readonly name: string;
-  readonly path?: string;
-}
-
-const SKILL_INPUT_SCHEMA = defineJsonSchema<SkillInput>({
-  type: "object",
-  properties: {
-    name: { type: "string", description: "The skill's name, from your listed skills." },
-    path: {
-      type: "string",
-      description: "Optional relative path to a text file listed by a connection skill.",
-    },
-  },
-  required: ["name"],
-  additionalProperties: false,
-});
 
 function createSkillTool(resolveSkills: () => AuthoredSkillsSnapshot): DynamicToolEntry {
   return Object.assign(
@@ -159,14 +149,15 @@ function createSkillTool(resolveSkills: () => AuthoredSkillsSnapshot): DynamicTo
               name,
               entries,
               connections,
-              hasDeferredSkill(entries) && directory.has(SEARCH_TOOL_NAME),
+              (hasDeferredSkill(entries) || skillConnections(directory.namespaces).length > 0) &&
+                directory.has(SEARCH_TOOL_NAME),
             ),
           );
         }
         if (path !== undefined) throw new Error("Only connection skills support path.");
         return skill.markdown;
       },
-      inputSchema: SKILL_INPUT_SCHEMA,
+      inputSchema: connectionSkillInput,
       label: { start: skillLabel("Load skill"), complete: skillLabel("Loaded skill") },
     }),
     {
@@ -207,7 +198,9 @@ export function createSkillsHarness(options: SkillsHarnessOptions = {}): Harness
     call: (ctx, below) =>
       commitAfterTurnCall(ctx, below, () => {
         if (!Object.hasOwn(ctx.request.tools, SKILL_TOOL_NAME)) return;
-        const searchable = hasDeferredSkill(resolveSkills().entries);
+        const searchable =
+          hasDeferredSkill(resolveSkills().entries) ||
+          ctx.request.tools[SKILL_TOOL_NAME]?.description === SEARCHABLE_SKILL_DESCRIPTION;
         const prev = offered.read();
         if (!prev.offered || (searchable && !prev.searchable)) {
           offered.update((cur) => ({ offered: true, searchable: cur.searchable || searchable }));
@@ -244,7 +237,7 @@ export function createSkillsHarness(options: SkillsHarnessOptions = {}): Harness
       const lower = { ...(await below()) };
       const { entries } = resolveSkills();
       const prev = offered.read();
-      const remote = skillConnections(ctx.namespaces).length > 0;
+      const remote = skillConnections(ctx.namespaces, lower).length > 0;
       if (entries.size === 0 && !remote && !prev.offered) {
         delete lower[SKILL_TOOL_NAME];
         return lower;
@@ -277,7 +270,8 @@ export function createSkillsSearchSource(
   return {
     candidates,
     hasEntries: (ctx) =>
-      deferredSkills().length > 0 || skillConnections(ctx?.directory?.namespaces ?? []).length > 0,
+      deferredSkills().length > 0 ||
+      skillConnections(ctx?.directory?.namespaces ?? [], ctx?.tools).length > 0,
     kind: "skill",
     listedNames: () => deferredSkills().map((skill) => skill.name),
     ownerTool: SKILL_TOOL_NAME,

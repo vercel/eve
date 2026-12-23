@@ -27,13 +27,13 @@ import {
 } from "#channels/mcp/streamable-http-server.js";
 import type { JsonObject } from "#shared/json.js";
 import { mapConcurrent } from "#shared/map-concurrent.js";
+import { isSafeSkillSegment, parseSkillUri, skillFileUri } from "#shared/mcp-skill-uri.js";
 
 export const MCP_SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
 
 export const MCP_SKILL_MAX_RESOURCES = 512;
 export const MCP_SKILL_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 
-const SKILL_URI_PREFIX = "skill://";
 const DIRECTORY_MIME_TYPE = "inode/directory";
 const READ_CONCURRENCY = 8;
 
@@ -276,8 +276,8 @@ function servedPaths(
   files: readonly SkillFileEntry[],
   directories: readonly string[],
 ): Map<string, string> | string {
-  if (!isSafeSegment(skill)) return "its name is not a valid skill:// segment";
-  const unsafe = directories.find((path) => !path.split("/").every(isSafeSegment));
+  if (!isSafeSkillSegment(skill)) return "its name is not a valid skill:// segment";
+  const unsafe = directories.find((path) => !path.split("/").every(isSafeSkillSegment));
   if (unsafe !== undefined) return `its directory "${unsafe}" is not a valid skill:// path`;
   if (files.length > MCP_SKILL_MAX_RESOURCES) {
     return `it has more than ${MCP_SKILL_MAX_RESOURCES} files`;
@@ -285,7 +285,7 @@ function servedPaths(
   const paths = new Map<string, string>();
   let total = 0;
   for (const { path, size } of files) {
-    if (!path.split("/").every(isSafeSegment)) {
+    if (!path.split("/").every(isSafeSkillSegment)) {
       return `its file "${path}" is not a valid skill:// path`;
     }
     if (size > MAX_SKILL_FILE_BYTES) {
@@ -467,44 +467,6 @@ function listDirectory(
   for (const [path, file] of snapshot.files) add(path, file.mimeType);
   for (const path of snapshot.directories) add(path, DIRECTORY_MIME_TYPE);
   return children.sort((left, right) => comparePaths(left.name, right.name));
-}
-
-export function parseSkillUri(
-  uri: string,
-): { readonly skill: string; readonly path?: string } | undefined {
-  if (!uri.startsWith(SKILL_URI_PREFIX)) return undefined;
-  const rest = uri.slice(SKILL_URI_PREFIX.length);
-  if (/[?#\\\s]/u.test(rest)) return undefined;
-  const segments: string[] = [];
-  for (const raw of rest.split("/")) {
-    let segment: string;
-    try {
-      segment = decodeURIComponent(raw);
-    } catch {
-      return undefined;
-    }
-    if (!isSafeSegment(segment)) return undefined;
-    segments.push(segment);
-  }
-  const [skill, ...path] = segments;
-  if (skill === undefined) return undefined;
-  return path.length === 0 ? { skill } : { skill, path: path.join("/") };
-}
-
-function isSafeSegment(segment: string): boolean {
-  return (
-    segment.length > 0 &&
-    segment !== "." &&
-    segment !== ".." &&
-    !segment.includes("/") &&
-    !segment.includes("\\") &&
-    !segment.includes("\0")
-  );
-}
-
-function skillFileUri(skill: string, path: string): string {
-  const encodedPath = path.split("/").map(encodeURIComponent).join("/");
-  return `${SKILL_URI_PREFIX}${encodeURIComponent(skill)}/${encodedPath}`;
 }
 
 function rejectCursor(cursor: unknown): void {
