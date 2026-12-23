@@ -7,7 +7,12 @@ import type {
   SlackChannelState,
   SlackSessionTarget,
 } from "#channels/slack/types.js";
-import { hasSlackSpeakerSuffix, slackSessionToken } from "#channels/slack/api.js";
+import {
+  hasSlackMultiAppPrefix,
+  hasSlackSpeakerSuffix,
+  slackSessionToken,
+  type SlackMultiAppIdentity,
+} from "#channels/slack/api.js";
 
 const log = createLogger("slack.interactions");
 
@@ -45,7 +50,10 @@ export function dispatchSignInCancel(
     readonly from: ChannelFrom<SlackChannelState>;
     readonly waitUntil: (task: Promise<unknown>) => void;
   },
-  sessionKey?: SlackChannelConfig["sessionKey"],
+  options?: {
+    readonly multiApp?: SlackMultiAppIdentity;
+    readonly sessionKey?: SlackChannelConfig["sessionKey"];
+  },
 ): boolean {
   const responseUrl = typeof raw.response_url === "string" ? raw.response_url : undefined;
   if (findAction(raw, SIGN_IN_CONNECT_ACTION_ID) !== undefined) {
@@ -54,10 +62,15 @@ export function dispatchSignInCancel(
   }
   const target = parseSignInCancelTarget(findAction(raw, SIGN_IN_CANCEL_ACTION_ID)?.value);
   if (target === undefined) return false;
-  if (sessionKey === "speaker" && !target.channelId.startsWith("D")) {
+  const targetToken = slackSessionToken(target);
+  if (options?.multiApp !== undefined && !hasSlackMultiAppPrefix(targetToken, options.multiApp)) {
+    log.warn("dropped sign-in cancel: target token does not belong to receiving Slack app");
+    return true;
+  }
+  if (options?.sessionKey === "speaker" && !target.channelId.startsWith("D")) {
     const clickerId =
       isObjectRecord(raw.user) && typeof raw.user.id === "string" ? raw.user.id : "";
-    if (!hasSlackSpeakerSuffix(slackSessionToken(target), clickerId)) {
+    if (!hasSlackSpeakerSuffix(targetToken, clickerId)) {
       log.warn("dropped sign-in cancel: target token does not belong to clicking speaker");
       return true;
     }
