@@ -19,6 +19,7 @@ import {
 } from "./stack.fixtures.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
 import { readDynamicSubagentSelections } from "./subagents.js";
 
@@ -293,5 +294,49 @@ describe("a dynamic subagent that runs its parent's model", () => {
       ],
     });
     expect(await evaluationError(ctx)).toContain("durable model selections must be serializable");
+  });
+
+  it("attaches captured messages onto resolver bindings only when ctx.messages() was read", async () => {
+    const { ctx } = definitionSession({
+      subagents: [
+        {
+          evaluate: async (evalCtx: { readonly messages: () => Promise<readonly unknown[]> }) => {
+            await evalCtx.messages();
+            return defineAgent({
+              description: "Custom harness coder.",
+              experimental: { harness: defineHarness({ instructions: "Be strict." }) },
+              model: "openai/gpt-5.4",
+            });
+          },
+          name: "coder",
+        },
+      ],
+    });
+    await beforeModelCall(ctx);
+
+    const withBinding = readDynamicSubagentSelections(ctx)["subagents/coder"];
+    expect(withBinding).toMatchObject({
+      agentConfig: {
+        experimental: {
+          harness: {
+            binding: { messages: [] },
+            kind: "resolver",
+          },
+        },
+      },
+      kind: "subagent",
+    });
+
+    const withoutBinding = readDynamicSubagentSelections(ctx, { includeBindings: false })[
+      "subagents/coder"
+    ];
+    expect(withoutBinding).toMatchObject({
+      agentConfig: { experimental: { harness: { kind: "resolver", messages: [] } } },
+    });
+    expect(
+      withoutBinding?.kind === "subagent" &&
+        typeof withoutBinding.agentConfig.experimental?.harness === "object" &&
+        "binding" in withoutBinding.agentConfig.experimental.harness,
+    ).toBe(false);
   });
 });

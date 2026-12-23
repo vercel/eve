@@ -1,3 +1,4 @@
+import { UNAUTHENTICATED_QUESTION_FEEDBACK } from "#approval/requester-only.js";
 import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -364,5 +365,78 @@ describe("core HITL approvals, responder authorization, and ask_question", () =>
     const answered = await session.answer(req!.interactionId, { optionId: "env_staging" });
     expect(answered.status).toBe("idle");
     expect(answered.settledTurn?.output).toBe("Chosen: env_staging");
+  });
+
+  it("allows another authenticated user to answer ask_question while tainting steeredBy and refusing anonymous answers", async () => {
+    const [alice, bob] = [fixtureUser("alice"), fixtureUser("bob")];
+    const observed: { current: string | null; steeredBy: readonly string[] }[] = [];
+    const inspectAuth = defineTool({
+      description: "Inspect session auth after ask_question.",
+      execute: (_input, ctx) => {
+        observed.push({
+          current: ctx.session.auth.current?.principalId ?? null,
+          steeredBy: (ctx.session.auth.steeredBy ?? []).map((person) => person.principalId),
+        });
+        return { ok: true };
+      },
+      inputSchema: z.object({}),
+    });
+    const session = openSession(
+      "hitl-ask-question-steered-by",
+      [
+        {
+          toolCall: {
+            id: "ask-shared-1",
+            input: {
+              options: [
+                { description: "Ship to staging.", label: "Staging" },
+                { description: "Ship to production.", label: "Production" },
+              ],
+              question: "Which environment?",
+            },
+            name: "ask_question",
+          },
+        },
+        {
+          toolCall: {
+            id: "inspect-1",
+            input: {},
+            name: "inspect_auth",
+          },
+        },
+        "Done",
+      ],
+      { tools: { ask_question: DEFAULT_ASK_QUESTION, inspect_auth: inspectAuth } },
+    );
+
+    expect((await session.send("Ask which environment.", { auth: alice })).status).toBe("parked");
+    const [req] = await session.pending();
+    expect(req?.request.kind).toBe("question");
+
+    const refusedAnon = await session.answer(
+      req!.interactionId,
+      { optionId: "Production" },
+      { auth: null },
+    );
+    expect(refusedAnon.status).toBe("parked");
+    expect((await session.pending()).map((row) => row.interactionId)).toEqual([req!.interactionId]);
+    const eventsAfterAnon = await session.readEvents();
+    expect(
+      eventsAfterAnon.some(
+        (event) =>
+          event.type === "response.settled" &&
+          event.data.outcome === "refused" &&
+          event.data.reason === UNAUTHENTICATED_QUESTION_FEEDBACK,
+      ),
+    ).toBe(true);
+
+    const answeredByBob = await session.answer(
+      req!.interactionId,
+      { optionId: "Staging" },
+      { auth: bob },
+    );
+    expect(answeredByBob.status).toBe("idle");
+    expect(answeredByBob.settledTurn?.output).toBe("Done");
+    expect(observed).toEqual([{ current: alice.principalId, steeredBy: [bob.principalId] }]);
   });
 });

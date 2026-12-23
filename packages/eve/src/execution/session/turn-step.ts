@@ -17,6 +17,7 @@ import type { Commit, HandleEventFn } from "#harness/types.js";
 import { deriveSessionTitle } from "#execution/eve-workflow-attributes.js";
 import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
+import { withLiveChannelState } from "#channel/live-channel-state.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
 import { startSessionPrewarmers } from "#execution/session/step-scope/prewarm.js";
 import { readSessionSchedule, turnCapabilities } from "#context/session-schedule.js";
@@ -45,6 +46,7 @@ import {
   CapabilitiesKey,
   ChannelDeliveryKey,
   ChannelInstrumentationKey,
+  DynamicSubagentAgentConfigKey,
   HandleEventKey,
   ToolChannelKey,
   ToolStubsKey,
@@ -508,6 +510,14 @@ async function runSessionStepBody(
     if (answers !== undefined) resolved = answers;
     const ignoredActiveDelivery =
       delivery !== undefined && resolved === undefined && !startedBetweenTurns;
+    const openQuestionIds = new Set(
+      openRequests(storedProjection(durableSession.state).view)
+        .filter((row) => row.request.kind === "question")
+        .map((row) => row.interactionId),
+    );
+    const hasQuestionAnswers =
+      answers !== undefined &&
+      (answers.answers ?? []).some((answer) => openQuestionIds.has(answer.interactionId));
     const postPrincipal = resolvePostDeliverPrincipal({
       currentAuth: ctx.get(AuthKey),
       deferCallerSteeredClear: prePrincipal.deferCallerSteeredClear,
@@ -515,6 +525,7 @@ async function runSessionStepBody(
       deliverySteeredBy: delivery?.steeredBy,
       hadInitiator,
       hasAnswers: answers !== undefined,
+      hasQuestionAnswers,
       hasDelivery: delivery !== undefined,
       ignoredActiveDelivery,
       preserveAuthAttributes: delivery?.preserveAuthAttributes,
@@ -731,7 +742,7 @@ async function runSessionStepBody(
       nodeId: bundle.nodeId,
     });
     const typedAnswers = !hasDelegatedSessionContext(input.serializedContext);
-    const harness = withCompiledStaticTools(await agent.harness(), nodeTools);
+    const harness = withCompiledStaticTools(await agent.harness(ctx), nodeTools);
 
     const runHarnessStep = async (
       lifecycleSession: HarnessSession,
@@ -758,7 +769,9 @@ async function runSessionStepBody(
           thresholdPercent: agent.settings.compaction?.thresholdPercent,
         },
         deferCallerSteeredClear,
-        eagerToolExecution: agent.settings.eagerToolExecution === true,
+        eagerToolExecution:
+          (ctx.get(DynamicSubagentAgentConfigKey)?.experimental?.eagerToolExecution ??
+            agent.settings.eagerToolExecution) === true,
         environment: process.env.NODE_ENV ?? "unknown",
         eveVersion: resolveInstalledPackageInfo().version,
         handleEvent,
@@ -813,7 +826,12 @@ async function runSessionStepBody(
                 ctx.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
               }
               ctx.setVirtualContext(ToolChannelKey, {
-                channel: channelOf(ctx),
+                get channel() {
+                  return withLiveChannelState(channelOf(ctx), {
+                    getState: () => adapterCtx.state,
+                    persist: publisher.dispatcher.saveChannelState,
+                  });
+                },
                 to: createToolChannelTo({
                   createRuntime: host.createRuntime,
                   delegated: hasDelegatedSessionContext(input.serializedContext),

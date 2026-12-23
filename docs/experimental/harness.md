@@ -20,7 +20,7 @@ Pass a `HarnessMount` to `defineAgent({ experimental: { harness } })`:
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `harness` (`Harness`)  | Wraps eve's default operational harness stack outermost, so your stages run first and can delegate to defaults with `below()`.        |
 | `{ replace: harness }` | Replaces eve's default operational harness stack with `harness`. Include `defaultCoreHarness` or built-in layers via `use` if needed. |
-| `false`                | Disables eve's default operational harness stack (no automatic compaction, retries, step cap, continuation, or cache shaping).        |
+| `false`                | Disables eve's default operational harness stack (no automatic compaction, retries, continuation, or cache shaping).                  |
 
 ```ts title="agent/agent.ts"
 import { defineAgent } from "eve";
@@ -106,14 +106,13 @@ export default defineAgent({
 
 ## Default stack and built-in harnesses
 
-`defaultCoreHarness` is eve's built-in operational harness stack. It composes six layers in order:
+`defaultCoreHarness` is eve's built-in operational harness stack. It composes five layers in order:
 
 1. **`defaultRecoveryHarness`** — reactive overflow compaction, inline-image stripping when a provider rejects images, up to 3 empty-response nudges, disabling unsupported provider tools per model, `maxOutputTokens` cap adjustment, and transient error retries.
 2. **`defaultStructuredOutputHarness`** — enforces per-turn `outputSchema` delivery through `eve__reply`, retrying up to 2 times before failing with `OUTPUT_SCHEMA_NOT_FULFILLED`.
 3. **`defaultContinuationHarness`** — continues a turn up to 3 times when a model stops with `finishReason: "length"` before finishing.
 4. **`defaultCompactionHarness`** — runs compaction before turn model calls (provider-native compaction with text-summary fallback).
-5. **`defaultMaxStepsHarness`** — enforces a 200-step per-turn limit (`createMaxStepsHarness(200)`).
-6. **`defaultPromptCacheHarness`** — sets `promptCache: { mode: "auto" }` intent and announces Anthropic wait budgets when `modelOptions.experimentalCacheAwareWaits` is enabled.
+5. **`defaultPromptCacheHarness`** — sets `promptCache: { mode: "auto" }` intent and announces Anthropic wait budgets when `modelOptions.experimentalCacheAwareWaits` is enabled.
 
 ### Built-in factories
 

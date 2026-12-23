@@ -15,6 +15,8 @@ import {
   type HarnessMount,
 } from "#public/experimental/harness/index.js";
 import { createModelCallError } from "#shared/model-error.js";
+import { ContextContainer } from "#context/container.js";
+import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
@@ -165,5 +167,47 @@ describe("eve/experimental/harness and experimental.harness", () => {
 
     const disabledStack = buildAgentStack(await agentPlanOf(bundle({ harness: false })));
     expect(disabledStack.naked).toBe(true);
+  });
+
+  it("mounts dynamic subagent experimental.harness from context and caches across fresh deserialized configs", async () => {
+    const compiled = bundle({ nodeId: "subagents/coder" });
+    const agent = fromCompiledBundle(compiled);
+    const defaultStack = await agent.harness();
+    expect(defaultStack.naked).toBe(false);
+
+    const maxStepsCtx1 = new ContextContainer();
+    maxStepsCtx1.set(DynamicSubagentAgentConfigKey, {
+      description: "Write code.",
+      experimental: { harness: { kind: "max-steps", limit: 400, onExceed: "wrapUp" } },
+      model: { contextWindowTokens: 128_000, id: "openai/gpt-5.5" },
+    });
+    const maxStepsCtx2 = new ContextContainer();
+    maxStepsCtx2.set(DynamicSubagentAgentConfigKey, {
+      description: "Write code.",
+      experimental: { harness: { kind: "max-steps", limit: 400, onExceed: "wrapUp" } },
+      model: { contextWindowTokens: 128_000, id: "openai/gpt-5.5" },
+    });
+    const maxStepsStack = await agent.harness(maxStepsCtx1);
+    expect(maxStepsStack).not.toBe(defaultStack);
+    expect(maxStepsStack.naked).toBe(false);
+    expect(maxStepsStack.layers.some((layer) => layer.label === "researcher")).toBe(true);
+    expect(await agent.harness(maxStepsCtx2)).toBe(maxStepsStack);
+
+    const replacedCtx = new ContextContainer();
+    replacedCtx.set(DynamicSubagentAgentConfigKey, {
+      description: "Write code.",
+      experimental: { harness: { kind: "max-steps", limit: 300, replace: true } },
+      model: { contextWindowTokens: 128_000, id: "openai/gpt-5.5" },
+    });
+    expect((await agent.harness(replacedCtx)).naked).toBe(true);
+
+    const disabledCtx = new ContextContainer();
+    disabledCtx.set(DynamicSubagentAgentConfigKey, {
+      description: "Write code.",
+      experimental: { harness: false },
+      model: { contextWindowTokens: 128_000, id: "openai/gpt-5.5" },
+    });
+    expect((await agent.harness(disabledCtx)).naked).toBe(true);
+    expect(await agent.harness()).toBe(defaultStack);
   });
 });

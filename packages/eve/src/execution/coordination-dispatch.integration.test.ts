@@ -1,12 +1,15 @@
 // @linux-only: coordination admission on Workflow
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { dispatchCoordinationStep } from "#hosts/workflow/host/dispatch-step.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { applySessionStateDelta } from "#execution/session/state-delta.js";
 import { createDurableSessionState } from "#execution/durable-session-store.js";
 import { createTask, findTask, readTaskTable, writeTaskTable } from "#execution/tasks/table.js";
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
-import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
+import {
+  sessionTimeoutWorkflowReference,
+  workflowToolRunWorkflowReference,
+} from "#hosts/workflow/runtime/workflow-references.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { withParkedStep } from "#testing/session-machine.js";
 import { mintClearance } from "#harness/clearance.js";
@@ -84,7 +87,7 @@ describe("coordination dispatch", () => {
         ],
         tasks: calls,
       });
-      const before = await listWorkflowToolRunIds();
+      const before = await listRunIds(workflowToolRunWorkflowReference.workflowId);
       const given = {
         serializedContext: buildSerializedContext({ channelKind: "http" }),
         sessionState: createDurableSessionState({ session }),
@@ -117,10 +120,53 @@ describe("coordination dispatch", () => {
           created.taskId,
         ),
       ).toBeUndefined();
-      const after = await listWorkflowToolRunIds();
+      const after = await listRunIds(workflowToolRunWorkflowReference.workflowId);
       expect([...after].filter((id) => !before.has(id))).toHaveLength(2);
     });
   });
+
+  it("propagates zero retention to workflow tool and session timeout runs and purges their payloads on end", async () => {
+    const runtime = await createTestRuntime({
+      agent: { name: "zero-retention-child-runs" },
+      tools: {
+        deploy_service: defineWorkflowTool({
+          description: "Deploy a service.",
+          inputSchema: {
+            type: "object",
+            properties: { service: { type: "string" } },
+            required: ["service"],
+          },
+          execute: deployServiceWorkflow,
+        }),
+      },
+    });
+
+    await runtime.run(async () => {
+      const beforeTool = await listRunIds(workflowToolRunWorkflowReference.workflowId);
+      const beforeTimeout = await listRunIds(sessionTimeoutWorkflowReference.workflowId);
+
+      await runUntilSessionEnds('Run deploy_service with service "api"', { retention: 0 });
+
+      const world = await getWorld();
+      const toolRuns = [...(await listRunIds(workflowToolRunWorkflowReference.workflowId))].filter(
+        (id) => !beforeTool.has(id),
+      );
+      const timeoutRuns = [
+        ...(await listRunIds(sessionTimeoutWorkflowReference.workflowId)),
+      ].filter((id) => !beforeTimeout.has(id));
+      expect(toolRuns).toHaveLength(1);
+      expect(timeoutRuns).toHaveLength(1);
+
+      for (const runId of [...toolRuns, ...timeoutRuns]) {
+        await vi.waitFor(async () => {
+          const run = await world.runs.get(runId, { resolveData: "all" });
+          expect(run.status).toBe("completed");
+          expect(run.attributes?.["$retention"]).toBe("0");
+          expect(run.input).toBeUndefined();
+        });
+      }
+    });
+  }, 60_000);
 
   it("cleans up the sandbox key of a session that started a run, though it never opened a sandbox", async () => {
     const runtime = await createTestRuntime({
@@ -147,12 +193,16 @@ describe("coordination dispatch", () => {
   }, 60_000);
 });
 
-async function runUntilSessionEnds(message: string): Promise<string> {
+async function runUntilSessionEnds(
+  message: string,
+  options?: { readonly retention?: 0 | "default" },
+): Promise<string> {
   const run = await startSessionOwner(workflowEntry, [
     {
       kind: "initial",
       ownerDeploymentId: "dpl_inline",
       input: { message },
+      ...(options?.retention !== undefined && { retention: options.retention }),
       serializedContext: buildSerializedContext({ channelKind: "http" }),
       sessionTimeoutMs: 25,
     },
@@ -167,7 +217,7 @@ async function runUntilSessionEnds(message: string): Promise<string> {
   }
 }
 
-async function listWorkflowToolRunIds(): Promise<Set<string>> {
+async function listRunIds(workflowName: string): Promise<Set<string>> {
   const world = await getWorld();
   const ids = new Set<string>();
   let cursor: string | undefined;
@@ -175,7 +225,7 @@ async function listWorkflowToolRunIds(): Promise<Set<string>> {
     const page = await world.runs.list({
       pagination: { cursor, limit: 100 },
       resolveData: "none",
-      workflowName: workflowToolRunWorkflowReference.workflowId,
+      workflowName,
     });
     for (const run of page.data) ids.add(run.runId);
     cursor = page.hasMore ? (page.cursor ?? undefined) : undefined;

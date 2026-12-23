@@ -37,9 +37,11 @@ import { buildSubagentRunInput } from "#subagents/tool.js";
 import type { WorkflowToolRunOwner } from "#execution/tools/workflow/messages.js";
 import { readDynamicSubagentSelections } from "#compiler/stack/subagents.js";
 import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
+import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
 import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 
 export interface CoordinationDispatchInput {
+  readonly retention?: AgentWorkflowRetentionDefinition;
   readonly workflowToolRunOwner: WorkflowToolRunOwner;
   readonly serializedContext: Record<string, unknown>;
   readonly sessionState: DurableSessionState;
