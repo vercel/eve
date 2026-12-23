@@ -34,22 +34,21 @@ describe("unscopeContinuationToken", () => {
 });
 
 describe("deriveHostedAgentId", () => {
-  it("prefers the normalized route prefix segment and strips leading /eve/", () => {
-    expect(deriveHostedAgentId({ agentName: "alpha", publicRoutePrefix: "/eve/alpha" })).toBe(
-      "alpha",
-    );
-    expect(
-      deriveHostedAgentId({ agentName: "shared-agent", publicRoutePrefix: "/eve/sales" }),
-    ).toBe("sales");
-    expect(deriveHostedAgentId({ agentName: "shared-agent", publicRoutePrefix: "/support/" })).toBe(
-      "support",
-    );
+  it("keeps distinct route prefixes collision-free including /eve/eve, /eve/sales, and /sales", () => {
+    const ids = [
+      deriveHostedAgentId({ agentName: "sales", publicRoutePrefix: "/eve/eve" }),
+      deriveHostedAgentId({ agentName: "sales", publicRoutePrefix: "/eve/sales" }),
+      deriveHostedAgentId({ agentName: "sales", publicRoutePrefix: "/sales/" }),
+      deriveHostedAgentId({ agentName: "sales", workspaceMember: true }),
+    ];
+    expect(ids).toEqual(["route:/eve/eve", "route:/eve/sales", "route:/sales", "workspace:sales"]);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it("falls back to agentName when no distinct route prefix is configured", () => {
-    expect(deriveHostedAgentId({ agentName: "beta" })).toBe("beta");
-    expect(deriveHostedAgentId({ agentName: "beta", publicRoutePrefix: "/eve" })).toBe("beta");
-    expect(deriveHostedAgentId({ agentName: "  " })).toBeUndefined();
+  it("returns undefined for standalone builds without a distinct prefix or workspaceMember", () => {
+    expect(deriveHostedAgentId({ agentName: "beta" })).toBeUndefined();
+    expect(deriveHostedAgentId({ agentName: "beta", publicRoutePrefix: "/eve" })).toBeUndefined();
+    expect(deriveHostedAgentId({ agentName: "  ", workspaceMember: true })).toBeUndefined();
   });
 });
 
