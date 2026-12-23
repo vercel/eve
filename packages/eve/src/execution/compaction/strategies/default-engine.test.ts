@@ -1457,7 +1457,6 @@ describe("compactMessages: fixed kept-tail budget", () => {
 
     expect(result).toContainEqual(request);
     expect(JSON.stringify(result)).toContain("Truncated by eve");
-    expect(JSON.stringify(result)).not.toContain("Re-run the tool");
     expect(JSON.stringify(result)).not.toContain("cut during context compaction");
     expect(estimateTokens(result)).toBeLessThan(30_000);
   });

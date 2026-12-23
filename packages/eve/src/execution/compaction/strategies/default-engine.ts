@@ -19,7 +19,6 @@ import {
   COMPACTION_PROMPT_OVERHEAD_TOKENS,
   COMPACTION_RESUMPTION_MESSAGE,
   createCompactionPrompt,
-  estimateCompactionPromptTokens,
   serializeToolResultOutput,
   sliceUtf16Safe,
   stubContentOutputFileParts,
@@ -30,7 +29,7 @@ const KEPT_TAIL_TOKENS = 20_000;
 const MIN_CLIP_CHARS = 40;
 const MAX_CHECKPOINT_CHUNKS = 8;
 const CAPPED_RESULT_PREFIX =
-  "[Truncated by eve: tool result reduced during context compaction.]\n\n";
+  "[Truncated by eve: tool result reduced during context compaction. Re-run the tool if you need the full output.]\n\n";
 const OMITTED_FILE_NOTE =
   "[eve: a file in this message was omitted during context compaction: it is too large for the context window.]";
 
@@ -182,11 +181,6 @@ export async function compactMessages(
       previousCheckpoint: activeCheckpoint,
       transcriptBudgetTokens: summaryBudget,
     });
-    if (summaryPrompt === undefined) {
-      throw new CompactionOverLimitError(
-        `The compaction summary prompt exceeds the ~${summaryBudget}-token summary budget.`,
-      );
-    }
     return await summarize({
       messages: [frameworkMessage("context.compaction", summaryPrompt.prompt)],
       system: summaryPrompt.system,
@@ -408,6 +402,37 @@ function currentTurnStart(conversation: readonly ModelMessage[], currentIndex: n
   return start;
 }
 
+function estimateSummaryPromptTokens(
+  estimate: CompactionBudget["estimate"],
+  previousCheckpoint: string | undefined,
+): number {
+  const prompt = createCompactionPrompt({ estimate, messages: [], previousCheckpoint });
+  return estimate([
+    { content: prompt.system, role: "system" },
+    { content: prompt.prompt, role: "user" },
+  ]);
+}
+
+function clipCheckpointToBudget(
+  checkpointText: string,
+  estimate: CompactionBudget["estimate"],
+  budget: number,
+): string {
+  const envelopeTokens = estimateSummaryPromptTokens(estimate, undefined);
+  const checkpointLimit = Math.max(
+    envelopeTokens,
+    Math.min(budget, Math.floor(envelopeTokens + (budget - envelopeTokens) * 0.75)),
+  );
+  if (estimateSummaryPromptTokens(estimate, checkpointText) <= checkpointLimit) {
+    return checkpointText;
+  }
+  const clipped = clipTextToFit(
+    checkpointText,
+    (candidate) => estimateSummaryPromptTokens(estimate, candidate) <= checkpointLimit,
+  );
+  return clipped ?? "";
+}
+
 async function fitPreviousCheckpoint(input: {
   readonly budget: number;
   readonly estimate: CompactionBudget["estimate"];
@@ -418,11 +443,11 @@ async function fitPreviousCheckpoint(input: {
   if (previousCheckpoint === undefined) return undefined;
   const trimmed = previousCheckpoint.trim();
   if (trimmed.length === 0) return previousCheckpoint;
-  if (estimateCompactionPromptTokens(estimate, trimmed) <= budget) {
+  if (estimateSummaryPromptTokens(estimate, trimmed) <= budget) {
     return previousCheckpoint;
   }
-  const availableTokens = budget - estimateCompactionPromptTokens(estimate, "(none)");
-  if (availableTokens < 256) return previousCheckpoint;
+  const availableTokens = budget - estimateSummaryPromptTokens(estimate, undefined);
+  if (availableTokens < 256) return clipCheckpointToBudget(trimmed, estimate, budget);
   const maxChunkChars = Math.max(1_000, Math.floor(availableTokens * 2));
   const source =
     trimmed.length > maxChunkChars * MAX_CHECKPOINT_CHUNKS
@@ -435,7 +460,7 @@ async function fitPreviousCheckpoint(input: {
     chunks.push(chunk);
     offset += chunk.length;
   }
-  if (chunks.length <= 1) return previousCheckpoint;
+  if (chunks.length <= 1) return clipCheckpointToBudget(trimmed, estimate, budget);
   const runningTokenCap = Math.max(128, Math.floor(availableTokens * 0.4));
   let running: string | undefined;
   for (const chunk of chunks) {
@@ -445,7 +470,6 @@ async function fitPreviousCheckpoint(input: {
       previousCheckpoint: running,
       transcriptBudgetTokens: budget,
     });
-    if (prompt === undefined) return previousCheckpoint;
     const next = await summarize({
       messages: [frameworkMessage("context.compaction", prompt.prompt)],
       system: prompt.system,
@@ -454,7 +478,7 @@ async function fitPreviousCheckpoint(input: {
       next.length >= chunk.length &&
       estimate([{ content: next, role: "user" }]) > runningTokenCap
     ) {
-      return previousCheckpoint;
+      return clipCheckpointToBudget(trimmed, estimate, budget);
     }
     running =
       estimate([{ content: next, role: "user" }]) <= runningTokenCap

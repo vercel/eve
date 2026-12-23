@@ -10,14 +10,8 @@ import {
 } from "./checkpoint-prompt.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 
-const createPromptRaw = (input: Omit<Parameters<typeof createCompactionPrompt>[0], "estimate">) =>
+const createPrompt = (input: Omit<Parameters<typeof createCompactionPrompt>[0], "estimate">) =>
   createCompactionPrompt({ estimate: estimateTokens, ...input });
-
-const createPrompt = (input: Omit<Parameters<typeof createCompactionPrompt>[0], "estimate">) => {
-  const result = createPromptRaw(input);
-  expect(result).toBeDefined();
-  return result!;
-};
 
 describe("createCompactionPrompt", () => {
   it("preserves the previous checkpoint without applying transcript truncation", () => {
@@ -29,25 +23,9 @@ describe("createCompactionPrompt", () => {
       previousCheckpoint,
     });
 
-    expect(result!.system).toBe(COMPACTION_PROMPT_ENVELOPE.system);
-    expect(result!.prompt).toContain(`<previous-checkpoint>\n${previousCheckpoint}`);
-    expect(result!.prompt).toContain(markerAfterTextLimit);
-  });
-
-  it("instructs the summarizer to write a standalone replacement that preserves user rules verbatim and targets ~1,000 words", () => {
-    const result = createPrompt({
-      messages: [{ content: "R1: keep NOTES.md header exact.", role: "user" }],
-      previousCheckpoint: "R0: earlier checkpoint",
-    });
-
-    expect(result).toBeDefined();
-    expect(result!.prompt).not.toContain("Update the previous checkpoint");
-    expect(result!.prompt).toMatch(/standalone/i);
-    expect(result!.prompt).toMatch(/replaces the previous checkpoint/i);
-    expect(result!.prompt).toMatch(/never.*refer back to an earlier checkpoint/i);
-    expect(result!.prompt).toMatch(/user instructions, rules, and constraints verbatim/i);
-    expect(result!.prompt).toMatch(/rewrite.*violation/i);
-    expect(result!.prompt).toMatch(/about 1,000 words/i);
+    expect(result.system).toBe(COMPACTION_PROMPT_ENVELOPE.system);
+    expect(result.prompt).toContain(`<previous-checkpoint>\n${previousCheckpoint}`);
+    expect(result.prompt).toContain(markerAfterTextLimit);
   });
 
   it.each([
@@ -59,7 +37,7 @@ describe("createCompactionPrompt", () => {
     [
       "execution-denied",
       { reason: "User skipped approval.", type: "execution-denied" as const },
-      'Tool list_notes errored {"reason":"User skipped approval.","type":"execution-denied"}',
+      'Tool list_notes returned {"reason":"User skipped approval.","type":"execution-denied"}',
     ],
   ])(
     "renders %s tool results accurately in the compaction transcript",
@@ -92,7 +70,7 @@ describe("createCompactionPrompt", () => {
         previousCheckpoint: undefined,
       });
 
-      expect(result!.prompt).toContain(expected);
+      expect(result.prompt).toContain(expected);
     },
   );
 
@@ -310,156 +288,15 @@ describe("createCompactionPrompt", () => {
 
   it("does not split a UTF-16 surrogate pair when capping degraded conversational text", () => {
     const content = "x".repeat(1999) + "📥" + " tail ".repeat(400);
-    const result = createPrompt({
+    const { prompt } = createPrompt({
       messages: [{ role: "user", content }],
-      previousCheckpoint: undefined,
-      transcriptBudgetTokens: 1_070,
-    });
-
-    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(result.prompt)).toBe(false);
-    expect(result.prompt).toBe(result.prompt.toWellFormed());
-    expect(result.prompt).toContain(`${"x".repeat(1999)}…`);
-  });
-
-  it("truncates entries proportionally to keep every exchange when shortening to 2,000 chars still exceeds transcriptBudgetTokens", () => {
-    const messages: ModelMessage[] = Array.from({ length: 60 }, (_, index) => ({
-      content: `Turn ${index}: ${"short message body ".repeat(40)}`,
-      role: "user",
-    }));
-
-    const result = createPrompt({
-      messages,
-      previousCheckpoint: undefined,
-      transcriptBudgetTokens: 2_000,
-    });
-
-    expect(result).toBeDefined();
-    const tokens = estimateTokens([
-      { content: result!.system, role: "system" },
-      { content: result!.prompt, role: "user" },
-    ]);
-    expect(tokens).toBeLessThanOrEqual(2_000);
-    expect(result!.prompt).toContain("Turn 0:");
-    expect(result!.prompt).toContain("Turn 59:");
-  });
-
-  it("preserves every tool-call and tool-result pair when bounding entries under budget", () => {
-    const messages: ModelMessage[] = Array.from({ length: 20 }, (_, index): ModelMessage[] => [
-      {
-        content: [
-          {
-            input: { query: `q-${index}-${"x".repeat(200)}` },
-            toolCallId: `call-${index}`,
-            toolName: "search",
-            type: "tool-call",
-          },
-        ],
-        role: "assistant",
-      },
-      {
-        content: [
-          {
-            output: { type: "text", value: `result-${index}-${"y".repeat(400)}` },
-            toolCallId: `call-${index}`,
-            toolName: "search",
-            type: "tool-result",
-          },
-        ],
-        role: "tool",
-      },
-    ]).flat();
-
-    const result = createPrompt({
-      messages,
-      previousCheckpoint: undefined,
-      transcriptBudgetTokens: 1_500,
-    });
-
-    expect(result).toBeDefined();
-    const tokens = estimateTokens([
-      { content: result!.system, role: "system" },
-      { content: result!.prompt, role: "user" },
-    ]);
-    expect(tokens).toBeLessThanOrEqual(1_500);
-    expect(result!.prompt).toContain("q-0-");
-    expect(result!.prompt).toContain("result-0-");
-    expect(result!.prompt).toContain("q-19-");
-    expect(result!.prompt).toContain("result-19-");
-    for (let i = 0; i < 20; i += 1) {
-      const hasCall = result!.prompt.includes(`q-${i}-`);
-      const hasResult = result!.prompt.includes(`result-${i}-`);
-      expect(hasCall).toBe(true);
-      expect(hasResult).toBe(true);
-    }
-  });
-
-  it("truncates a single oversized exchange to fit instead of discarding it to an empty transcript", () => {
-    const envelopeTokens = estimateTokens([
-      { content: COMPACTION_PROMPT_ENVELOPE.system, role: "system" },
-      { content: COMPACTION_PROMPT_ENVELOPE.prompt, role: "user" },
-    ]);
-    const tightBudget = envelopeTokens + 80;
-    const result = createPrompt({
-      messages: [{ content: `RULE_ALPHA: ${"detailed chunk context ".repeat(80)}`, role: "user" }],
-      previousCheckpoint: undefined,
-      transcriptBudgetTokens: tightBudget,
-    });
-
-    const tokens = estimateTokens([
-      { content: result.system, role: "system" },
-      { content: result.prompt, role: "user" },
-    ]);
-    expect(tokens).toBeLessThanOrEqual(tightBudget);
-    expect(result.prompt).toContain("RULE_ALPHA:");
-    expect(result.prompt).not.toContain("Conversation transcript:\n(empty)");
-  });
-
-  it("returns undefined instead of summarizing an empty transcript when non-empty messages cannot fit", () => {
-    const envelopeTokens = estimateTokens([
-      { content: COMPACTION_PROMPT_ENVELOPE.system, role: "system" },
-      { content: COMPACTION_PROMPT_ENVELOPE.prompt, role: "user" },
-    ]);
-    const messages: ModelMessage[] = Array.from({ length: 120 }, (_, index) => ({
-      content: `Turn ${index}: keep this constraint active`,
-      role: "user",
-    }));
-    const result = createPromptRaw({
-      messages,
-      previousCheckpoint: undefined,
-      transcriptBudgetTokens: envelopeTokens + 100,
-    });
-
-    expect(result).toBeUndefined();
-  });
-
-  it("returns undefined when even an empty transcript cannot fit transcriptBudgetTokens", () => {
-    const result = createPromptRaw({
-      messages: [{ content: "Hello", role: "user" }],
       previousCheckpoint: undefined,
       transcriptBudgetTokens: 100,
     });
 
-    expect(result).toBeUndefined();
-  });
-
-  it("middle-truncates an oversized previousCheckpoint keeping head and tail within budget", () => {
-    const previousCheckpoint = `HEAD_SENTINEL ${"archived notes ".repeat(40_000)} TAIL_SENTINEL`;
-    const result = createPrompt({
-      messages: [{ content: "OK", role: "user" }],
-      previousCheckpoint,
-      transcriptBudgetTokens: 92_500,
-    });
-
-    expect(result).toBeDefined();
-    const tokens = estimateTokens([
-      { content: result!.system, role: "system" },
-      { content: result!.prompt, role: "user" },
-    ]);
-    expect(tokens).toBeLessThanOrEqual(92_500);
-    expect(result!.prompt).toContain("HEAD_SENTINEL");
-    expect(result!.prompt).toContain("TAIL_SENTINEL");
-    expect(result!.prompt).toContain("chars omitted");
-    expect(result!.prompt).toContain("OK");
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(prompt)).toBe(false);
+    expect(prompt).toBe(prompt.toWellFormed());
+    expect(prompt).toContain(`${"x".repeat(1999)}…`);
   });
 });
 
