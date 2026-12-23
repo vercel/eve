@@ -111,4 +111,6 @@ export default slackChannel({
 
 An ignored message never starts a turn. Once `decide` lets a message through, its thread has a session, so later replies take the followed-thread branch without another decision call. If `decide` throws, eve drops the message; catch the error and return `{ auth }` to answer anyway. See [Classify ambient replies with a decision model](/docs/channels/slack/reference#classify-ambient-replies-with-a-decision-model) for choosing the decision model.
 
+When a thread has an active turn, call `await ctx.activeTurn()` in `onMessage` to see who started it without waking the session. Fast-path follow-ups from that caller (`active !== undefined && active.status !== "idle" && auth !== null && active.caller?.id === auth.principalId`) without fetching thread history or calling `decide`. Return `null` for other participants' side-chat so it never joins the turn or sets `steeredBy`. See [Triage messages during an active turn](/docs/patterns/ambient-listening#triage-messages-during-an-active-turn) and [Active turn snapshots](/docs/channels/custom#active-turn-snapshots).
+
 For a fuller setup with per-channel goals, instructions for staying silent, a decision model that filters out clearly unintended messages, and monitoring, see [Ambient Listening in Slack](/docs/patterns/ambient-listening).

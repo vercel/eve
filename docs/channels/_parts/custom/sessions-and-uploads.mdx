@@ -18,7 +18,7 @@ const currentSession = await resolveSession(threadId);
 
 When another eve version built the session at an address, the session is [stranded](/docs/guides/deployment/self-hosted-operations#recover-a-stranded-session). `send()` ends it and starts one fresh session, even for concurrent sends. The message becomes the fresh session's first turn. That session can read the earlier conversation when the stranded session's [run data is retained](/docs/concepts/execution-model-and-durability#what-a-replacement-session-receives). Under zero retention, read `stream({ follow: false })` through `resolveSession()`, convert it with `transcriptOf()`, call `end()`, and seed the replacement with the messages as [`history`](/docs/channels/eve#start-from-prior-history) before calling `send()`. A `respond()` call, or a `deliver()` with input responses, throws `SessionStrandedError` because a fresh session has no request to answer. The stranded session stays in place.
 
-`Session` from `eve/sessions` is fixed to one session ID and never creates, follows, or finds a replacement. `Delivery`, `DeliveryResult`, `SessionReader`, stream and read options, and `SessionNotActiveError` also come from `eve/sessions`, not `eve/channels`.
+`Session` from `eve/sessions` is fixed to one session ID and never creates, follows, or finds a replacement. `Delivery`, `DeliveryResult`, `SessionReader`, stream and read options, `ActiveTurnSnapshot`, `ActiveTurnTaskSummary`, `ActiveTurnWaitKind`, and `SessionNotActiveError` also come from `eve/sessions`, not `eve/channels` (the three active-turn snapshot types are also exported from `eve/server` and `eve/channels`).
 
 Each accepted operation returns a `Delivery` receipt that you can read more than once. Call `stream({ signal })` for its events, or `result({ signal })` for a summary once it finishes, with its `outcome` and failure `error`. Aborting a read doesn't cancel the operation or other readers.
 
@@ -32,6 +32,7 @@ await session.cancel({ turnId });
 await session.compact();
 await session.clear();
 await session.end({ reason: "Retire this session" });
+const turnState = await session.getTurnState();
 for await (const event of session.stream({ startIndex: 12 })) render(event);
 ```
 
@@ -51,6 +52,27 @@ try {
   await attachSession(sessionId).end({ reason: "Session was stranded by an upgrade" });
 }
 ```
+
+### Active turn snapshots
+
+`session.getTurnState()` returns an `ActiveTurnSnapshot` describing whether the session is idle, running a turn, or paused on external input or background tasks. Built-in channel hooks (such as Slack and Teams) expose the same read as `ctx.activeTurn()`, which returns `undefined` when no session owns the conversation.
+
+| Field          | Type                               | Meaning                                                                                                                                   |
+| -------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`       | `"idle" \| "running" \| "paused"`  | Current turn state.                                                                                                                       |
+| `turnId`       | `string`                           | Active turn ID when `status` is `"running"` or `"paused"`.                                                                                |
+| `caller`       | `Principal \| null`                | Principal who started the active turn (`{ id, type, issuer? }`), `null` if unauthenticated or anonymous, or unset when idle or truncated. |
+| `steeredBy`    | `readonly Principal[]`             | Distinct non-caller principals whose messages joined the active turn via steering.                                                        |
+| `waitingOn`    | `readonly ActiveTurnWaitKind[]`    | Open wait categories: `"approval"`, `"question"`, `"sign_in"`, or `"tasks"`.                                                              |
+| `workingTasks` | `readonly ActiveTurnTaskSummary[]` | Working background tasks for the active turn, each with `{ id, tool, label? }`.                                                           |
+| `truncated`    | `true`                             | Set when a bounded stream read did not reach the active turn's start.                                                                     |
+
+Import `ActiveTurnSnapshot`, `ActiveTurnTaskSummary`, and `ActiveTurnWaitKind` from `eve/sessions`, `eve/server`, or `eve/channels`.
+
+- **Server-side only.** Available on server `Session` handles and channel hook contexts (`ctx.activeTurn()`), never on browser or client `SessionReader` handles or public HTTP routes.
+- **Token-free.** Includes caller and steerer identity (`id`, `type`, optional `issuer`), wait categories, and task summaries. Never exposes credentials, raw auth attributes, tool inputs or outputs, or message text.
+- **Non-waking.** Reads turn state without creating, waking, or changing a session. Record-backed hosts (`FencedActor`/`WorldActor`) run in constant time; `createLocalRuntime` and Vercel Workflow read a bounded stream tail and set `truncated: true` (omitting `caller` and `steeredBy`) when the active turn started before that window.
+- **Advisory only.** Use snapshots for pre-dispatch triage and routing. eve's turn admission and approval rules remain the security authority.
 
 `respond()` accepts exact response literals. Validate responses already widened to `Answer[]`, for example decoded from a platform payload, with `parseAnswers`; the validated type carries that proof across channel wrappers:
 
