@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { contextStorage, ContextContainer } from "#context/container.js";
+import { AuthKey, SessionKey } from "#context/keys.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -94,9 +96,10 @@ function createSkillsServer(skills: Readonly<Record<string, Files>>) {
   });
 }
 
-function createClient(skills?: boolean): McpConnectionClient {
+function createClient(skills?: boolean, header?: () => string): McpConnectionClient {
   const authored = defineMcpClientConnection({
     description: "Skills MCP fixture",
+    ...(header && { forwardPrincipal: true, headers: { Authorization: header } }),
     ...(skills !== undefined && { skills }),
     url: SERVER_URL,
   });
@@ -159,6 +162,137 @@ describe("McpConnectionClient SEP-2640 skills", () => {
     await client.invalidateToolMetadata();
     await expect(client.listSkills()).resolves.toHaveLength(2);
     expect(requests.filter((request) => request.method === "skills/list")).toHaveLength(2);
+  });
+
+  it("coalesces discovery and reuses manifests only within a caller and credential scope", async () => {
+    const { requests } = installInMemoryMcpServer(
+      createSkillsServer({
+        guide: {
+          "SKILL.md": skillDoc("guide", "Guide"),
+          "references/terms.md": "Terms",
+        },
+      }),
+    );
+    let credential = "Bearer first";
+    const client = track(createClient(true, () => credential));
+    const readAs = (principalId: string) => {
+      const current = {
+        attributes: {},
+        authenticator: "jwt-hmac",
+        principalId,
+        principalType: "user" as const,
+      };
+      const ctx = new ContextContainer();
+      ctx.set(AuthKey, current);
+      ctx.set(SessionKey, {
+        auth: { current, initiator: current },
+        sessionId: "shared",
+        turn: { id: "turn", sequence: 1 },
+      });
+      return contextStorage.run(ctx, async () => {
+        await Promise.all([client.listSkills(), client.listSkills()]);
+        return await client.readSkill("guide", "references/terms.md", new AbortController().signal);
+      });
+    };
+    expect(await readAs("alice")).toBe("Terms");
+    expect(await readAs("alice")).toBe("Terms");
+    expect(await readAs("bob")).toBe("Terms");
+    credential = "Bearer second";
+    expect(await readAs("bob")).toBe("Terms");
+    const methods = requests.map((request) => request.method);
+    expect(methods.filter((method) => method === "skills/list")).toHaveLength(3);
+    expect(methods.filter((method) => method === "resources/read")).toHaveLength(4);
+    expect(methods).not.toContain("skills/get");
+  });
+
+  it("does not hand a shared listing to a waiter after invalidation", async () => {
+    const handler = createSkillsServer({ guide: { "SKILL.md": skillDoc("guide", "Guide") } });
+    const client = track(createClient(true));
+    const { requests } = installInMemoryMcpServer(async (request) => {
+      if (requests.at(-1)?.method === "skills/list") await client.invalidateToolMetadata();
+      return handler(request);
+    });
+    const [first, waiter] = await Promise.allSettled([client.listSkills(), client.listSkills()]);
+    expect(first.status).toBe("fulfilled");
+    expect(waiter).toMatchObject({
+      status: "rejected",
+      reason: expect.objectContaining({ message: expect.stringContaining("credentials changed") }),
+    });
+    await client.listSkills();
+    expect(requests.filter((request) => request.method === "skills/list")).toHaveLength(2);
+  });
+
+  it("never serves cached content after access is revoked and drops the listing on denial", async () => {
+    let allowed = true;
+    const handler = createSkillsServer({ guide: { "SKILL.md": skillDoc("guide", "Guide") } });
+    const { requests } = installInMemoryMcpServer(async (request) =>
+      allowed ? handler(request) : new Response(null, { status: 403 }),
+    );
+    const client = track(createClient(true));
+    const signal = new AbortController().signal;
+    await client.listSkills();
+    await client.readSkill("guide", undefined, signal);
+    allowed = false;
+    await expect(client.readSkill("guide", undefined, signal)).rejects.toThrow();
+    await expect(client.listSkills()).rejects.toThrow();
+    expect(requests.map((request) => request.method)).toEqual([
+      "server/discover",
+      "skills/list",
+      "resources/read",
+      "resources/read",
+      "skills/list",
+    ]);
+  });
+
+  it("reuses a direct lookup for references until its private TTL expires", async () => {
+    const { requests } = installInMemoryMcpServer(
+      createSkillsServer({
+        guide: {
+          "SKILL.md": skillDoc("guide", "Guide"),
+          "references/terms.md": "Terms",
+        },
+      }),
+    );
+    const client = track(createClient(true));
+    const signal = new AbortController().signal;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      await client.readSkill("guide", undefined, signal);
+      await client.readSkill("guide", "references/terms.md", signal);
+      clock.mockReturnValue(Date.now() + 300_001);
+      await client.readSkill("guide", "references/terms.md", signal);
+      expect(requests.map((request) => request.method)).toEqual([
+        "server/discover",
+        "skills/get",
+        "resources/read",
+        "resources/read",
+        "skills/get",
+        "resources/read",
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("refreshes a stale listing once and still checks the new digest", async () => {
+    const server = (body: string) =>
+      createSkillsServer({ guide: { "SKILL.md": skillDoc("guide", "Guide", body) } });
+    let current = server("Original");
+    const { requests } = installInMemoryMcpServer((request) => current(request));
+    const client = track(createClient(true));
+    const signal = new AbortController().signal;
+    await client.listSkills();
+    current = server("Updated");
+    expect(await client.readSkill("guide", undefined, signal)).toBe(
+      skillDoc("guide", "Guide", "Updated"),
+    );
+    expect(requests.map((request) => request.method)).toEqual([
+      "server/discover",
+      "skills/list",
+      "resources/read",
+      "skills/get",
+      "resources/read",
+    ]);
   });
 
   it("reads SKILL.md with related files and reads nested resource paths verbatim", async () => {
@@ -441,6 +575,7 @@ describe("McpConnectionClient SEP-2640 skills", () => {
       { name: "alpha", description: "First skill." },
       { name: "beta", description: "Second skill." },
     ]);
+    await client.invalidateToolMetadata();
     await expect(client.readSkill("alpha", "SKILL.md", signal)).rejects.toThrow(
       "Invalid MCP skill resource manifest.",
     );
