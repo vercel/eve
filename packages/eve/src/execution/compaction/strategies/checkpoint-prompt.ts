@@ -1,5 +1,4 @@
 import type { ModelMessage } from "ai";
-import { groupMessageExchanges } from "ai";
 
 import { readSandboxRefMeta } from "#shared/attachments/media-metadata.js";
 import { utf8ByteLength } from "#shared/bytes.js";
@@ -30,6 +29,7 @@ Large tool outputs are the main thing to compress: reduce each to the findings t
 const DEGRADED_TEXT_LIMIT = 2_000;
 const DEGRADE_SLACK_CHARS = 64;
 const MIN_CHECKPOINT_CLIP_CHARS = 40;
+const MIN_DEGRADED_ENTRY_CHARS = 16;
 
 interface CompactionTranscriptEntry {
   readonly content: string;
@@ -188,26 +188,45 @@ function degradeOversizedTranscript(
     return { entries, previousCheckpoint: checkpointText };
   }
 
-  const exchanges = groupMessageExchanges(input.messages);
-  let low = 1;
-  let high = exchanges.length;
+  const bounded = boundEntriesToBudget(
+    entries,
+    (candidate) => measurePrompt(checkpointText, candidate) <= budget,
+  );
+  return bounded === undefined
+    ? undefined
+    : { entries: bounded, previousCheckpoint: checkpointText };
+}
+
+function boundEntriesToBudget(
+  entries: readonly CompactionTranscriptEntry[],
+  fits: (candidate: readonly CompactionTranscriptEntry[]) => boolean,
+): readonly CompactionTranscriptEntry[] | undefined {
+  const normalized = entries.map((entry) => ({
+    content: entry.content.replace(/\s+/g, " ").trim(),
+    role: entry.role,
+  }));
+  const nonEmptyCount = normalized.filter((entry) => entry.content.length > 0).length;
+  if (nonEmptyCount === 0) return fits([]) ? [] : undefined;
+  const maxLen = normalized.reduce((max, entry) => Math.max(max, entry.content.length), 0);
+  const render = (charCap: number): readonly CompactionTranscriptEntry[] =>
+    normalized.map((entry) =>
+      entry.content.length <= charCap
+        ? entry
+        : {
+            content: `${sliceUtf16Safe(entry.content, charCap).trimEnd()}…`,
+            role: entry.role,
+          },
+    );
+  const floor = nonEmptyCount === 1 ? 1 : MIN_DEGRADED_ENTRY_CHARS;
+  if (!fits(render(floor))) return undefined;
+  let low = floor;
+  let high = maxLen;
   while (low < high) {
-    const mid = Math.floor((low + high) / 2);
-    const startIndex = exchanges[mid]?.startIndex ?? entries.length;
-    if (measurePrompt(checkpointText, entries.slice(startIndex)) <= budget) {
-      high = mid;
-    } else {
-      low = mid + 1;
-    }
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(render(mid))) low = mid;
+    else high = mid - 1;
   }
-  const keptStart = exchanges[low]?.startIndex ?? entries.length;
-  const keptEntries = entries.slice(keptStart);
-  if (measurePrompt(checkpointText, keptEntries) <= budget) {
-    return { entries: keptEntries, previousCheckpoint: checkpointText };
-  }
-  return measurePrompt(checkpointText, []) <= budget
-    ? { entries: [], previousCheckpoint: checkpointText }
-    : undefined;
+  return render(low);
 }
 
 function clipCheckpointToFit(checkpointText: string, fits: (candidate: string) => boolean): string {

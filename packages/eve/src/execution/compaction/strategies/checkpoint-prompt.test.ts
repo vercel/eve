@@ -321,7 +321,7 @@ describe("createCompactionPrompt", () => {
     expect(result.prompt).toContain(`${"x".repeat(1999)}…`);
   });
 
-  it("drops oldest complete exchanges when shortening to 2,000 chars still exceeds transcriptBudgetTokens", () => {
+  it("truncates entries proportionally to keep every exchange when shortening to 2,000 chars still exceeds transcriptBudgetTokens", () => {
     const messages: ModelMessage[] = Array.from({ length: 60 }, (_, index) => ({
       content: `Turn ${index}: ${"short message body ".repeat(40)}`,
       role: "user",
@@ -339,11 +339,11 @@ describe("createCompactionPrompt", () => {
       { content: result!.prompt, role: "user" },
     ]);
     expect(tokens).toBeLessThanOrEqual(2_000);
+    expect(result!.prompt).toContain("Turn 0:");
     expect(result!.prompt).toContain("Turn 59:");
-    expect(result!.prompt).not.toContain("Turn 0:");
   });
 
-  it("preserves tool-call and tool-result pairing when dropping oldest exchanges under budget", () => {
+  it("preserves every tool-call and tool-result pair when bounding entries under budget", () => {
     const messages: ModelMessage[] = Array.from({ length: 20 }, (_, index): ModelMessage[] => [
       {
         content: [
@@ -381,13 +381,55 @@ describe("createCompactionPrompt", () => {
       { content: result!.prompt, role: "user" },
     ]);
     expect(tokens).toBeLessThanOrEqual(1_500);
+    expect(result!.prompt).toContain("q-0-");
+    expect(result!.prompt).toContain("result-0-");
     expect(result!.prompt).toContain("q-19-");
     expect(result!.prompt).toContain("result-19-");
     for (let i = 0; i < 20; i += 1) {
       const hasCall = result!.prompt.includes(`q-${i}-`);
       const hasResult = result!.prompt.includes(`result-${i}-`);
-      expect(hasCall).toBe(hasResult);
+      expect(hasCall).toBe(true);
+      expect(hasResult).toBe(true);
     }
+  });
+
+  it("truncates a single oversized exchange to fit instead of discarding it to an empty transcript", () => {
+    const envelopeTokens = estimateTokens([
+      { content: COMPACTION_PROMPT_ENVELOPE.system, role: "system" },
+      { content: COMPACTION_PROMPT_ENVELOPE.prompt, role: "user" },
+    ]);
+    const tightBudget = envelopeTokens + 80;
+    const result = createPrompt({
+      messages: [{ content: `RULE_ALPHA: ${"detailed chunk context ".repeat(80)}`, role: "user" }],
+      previousCheckpoint: undefined,
+      transcriptBudgetTokens: tightBudget,
+    });
+
+    const tokens = estimateTokens([
+      { content: result.system, role: "system" },
+      { content: result.prompt, role: "user" },
+    ]);
+    expect(tokens).toBeLessThanOrEqual(tightBudget);
+    expect(result.prompt).toContain("RULE_ALPHA:");
+    expect(result.prompt).not.toContain("Conversation transcript:\n(empty)");
+  });
+
+  it("returns undefined instead of summarizing an empty transcript when non-empty messages cannot fit", () => {
+    const envelopeTokens = estimateTokens([
+      { content: COMPACTION_PROMPT_ENVELOPE.system, role: "system" },
+      { content: COMPACTION_PROMPT_ENVELOPE.prompt, role: "user" },
+    ]);
+    const messages: ModelMessage[] = Array.from({ length: 120 }, (_, index) => ({
+      content: `Turn ${index}: keep this constraint active`,
+      role: "user",
+    }));
+    const result = createPromptRaw({
+      messages,
+      previousCheckpoint: undefined,
+      transcriptBudgetTokens: envelopeTokens + 100,
+    });
+
+    expect(result).toBeUndefined();
   });
 
   it("returns undefined when even an empty transcript cannot fit transcriptBudgetTokens", () => {
