@@ -829,6 +829,7 @@ async function revealAuthorization(input: {
     input.reveal.replyToActivityId ?? null,
     input.reveal.continuationToken ?? null,
   );
+  if (token === null) return teamsInvokeResponse({ message: "This sign-in is no longer active." });
   return await answerTeamsAuthorizationReveal({
     adaptiveCardVersion: input.config.adaptiveCardVersion ?? "1.5",
     auth,
@@ -858,21 +859,19 @@ async function dispatchAnswers(input: {
   if (result === null) return undefined;
   const auth = result.auth;
   const activity = input.activity;
+  const targetToken = cardContinuationToken(
+    activity,
+    state,
+    readTeamsInputReplyToActivityId(activity),
+    readTeamsInputContinuationToken(activity),
+  );
+  if (targetToken === null) return undefined;
   return respondOrRetireInactivePrompt(
     () =>
-      input
-        .from(
-          cardContinuationToken(
-            activity,
-            state,
-            readTeamsInputReplyToActivityId(activity),
-            readTeamsInputContinuationToken(activity),
-          ),
-        )
-        .respond(answers, {
-          auth,
-          state: answerStatePatch(activity, auth),
-        }),
+      input.from(targetToken).respond(answers, {
+        auth,
+        state: answerStatePatch(activity, auth),
+      }),
     {
       async retirePrompt(label) {
         if (activity.replyToId === undefined) return;
@@ -920,14 +919,15 @@ function cardContinuationToken(
   state: TeamsChannelState,
   replyToActivityId: string | null,
   explicitToken: string | null = null,
-): string {
+): string | null {
   if (explicitToken !== null && explicitToken.length > 0) {
     const requiredPrefix = teamsConversationTokenPrefix(
       activity.tenantId ?? state.tenantId,
       activity.conversation.id,
     );
     if (explicitToken.startsWith(requiredPrefix)) return explicitToken;
-    log.warn("ignored Teams card continuationToken outside activity conversation scope");
+    log.warn("dropped Teams card callback: continuationToken outside activity conversation scope");
+    return null;
   }
   if (replyToActivityId === null) return stateToken(state);
   return teamsContinuationToken({

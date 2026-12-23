@@ -42,9 +42,7 @@ import { requestSettlementOf } from "#channel/interaction-prompts.js";
 import { settleSignIn, showSignIn } from "#channel/sign-in.js";
 import { parseChatSdkFileRef } from "#attachments/chat-sdk-file-ref.js";
 import {
-  decodeChatSdkCardToken,
   decodeInputAction,
-  encodeChatSdkCardToken,
   renderInteractions,
   renderRetiredInputRequest,
   resolveCardActionAnswer,
@@ -83,6 +81,7 @@ const DEFAULT_INPUT_ACTION_PREFIX = "eve_input:";
 const DEFAULT_STREAMING_EDIT_INTERVAL_MS = 1_000;
 const MAX_TYPING_STATUS = 80;
 const SETTLED_INPUT_CARDS_MAX = 50;
+const CARD_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const SURFACE_NAME = "this chat";
 
 type ChatSdkAdapters = Record<string, Adapter>;
@@ -356,7 +355,14 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
       );
     }
     const auth = config.resolveInputAuth ? await config.resolveInputAuth(event) : null;
-    const cardToken = decodeChatSdkCardToken(event.value, thread.id);
+    const storedCardToken =
+      event.messageId !== undefined && event.messageId.length > 0
+        ? await bot.getState().get<string>(chatSdkCardStateKey(thread.id, event.messageId))
+        : null;
+    const cardToken =
+      typeof storedCardToken === "string" && storedCardToken.length > 0
+        ? storedCardToken
+        : undefined;
     const answer = await respondOrRetireInactivePrompt(
       () =>
         bridgeRespond(
@@ -494,16 +500,15 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
 
   async function showPrompt(channel: EventChannel, request: Interaction) {
     if (!channel.thread) return false;
+    const posted = await channel.thread.post(renderInteractions([request], inputActionPrefix));
+    if (!posted.id) return false;
     const currentToken = channel.continuation?.token;
     const threadId = channel.state.thread?.id;
-    const cardTokenValue =
-      currentToken !== undefined && threadId !== undefined && currentToken !== threadId
-        ? encodeChatSdkCardToken(threadId, currentToken)
-        : undefined;
-    const posted = await channel.thread.post(
-      renderInteractions([request], inputActionPrefix, {}, undefined, cardTokenValue),
-    );
-    if (!posted.id) return false;
+    if (currentToken !== undefined && threadId !== undefined && currentToken !== threadId) {
+      await channel.bot
+        .getState()
+        .set(chatSdkCardStateKey(threadId, posted.id), currentToken, CARD_TOKEN_TTL_MS);
+    }
     channel.state.pendingInputCards = {
       ...channel.state.pendingInputCards,
       [posted.id]: { requests: [request], resolved: {} },
@@ -543,6 +548,12 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
           })),
         }).slice(-SETTLED_INPUT_CARDS_MAX);
         (channel.state as ChatSdkInternalState).settledInputCards = Object.fromEntries(settled);
+        if (channel.state.thread?.id) {
+          await channel.bot
+            .getState()
+            .delete(chatSdkCardStateKey(channel.state.thread.id, messageId))
+            .catch(() => undefined);
+        }
       }
       await editChatSdkMessage({
         message: renderInteractions(
@@ -719,6 +730,10 @@ async function bridgeRespond<TAdapters extends ChatSdkAdapters>(
     auth: auth ?? null,
     ...(state !== undefined && { state }),
   });
+}
+
+function chatSdkCardStateKey(threadId: string, messageId: string): string {
+  return `eve:card-token:${encodeURIComponent(threadId)}:${encodeURIComponent(messageId)}`;
 }
 
 function resolveChatSdkContinuationToken(override: string | undefined, fallback: string): string {
