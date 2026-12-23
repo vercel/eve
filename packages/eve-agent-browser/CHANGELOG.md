@@ -1,5 +1,13 @@
 # @eve/agent-browser
 
+## 0.5.0
+
+Released 2026-12-22 · [Compare with 0.4.1](https://github.com/vercel/eve/compare/%40eve%2Fagent-browser%400.4.1...%40eve%2Fagent-browser%400.5.0)
+
+### Dependencies
+
+- Updated eve to 1.25.0.
+
 ## 0.4.1
 
 Released 2026-12-13 · [Compare with 0.4.0](https://github.com/vercel/eve/compare/%40eve%2Fagent-browser%400.4.0...%40eve%2Fagent-browser%400.4.1)

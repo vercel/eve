@@ -162,7 +162,7 @@ Every tool or connection called from JavaScript runs through its own [approval p
 - Independent gated calls inside `Promise.all` pause together in one batched approval prompt. When the same `Promise.all` batch also includes un-gated workflow tools or subagents (with no OAuth sign-in challenge), those sibling tasks run first and the batched approval prompt opens once they finish.
 - Under an agent-wide `approval` policy on `defineAgent`, eve skips prompting on the outer `workflow` wrapper (unless the policy explicitly denies it) and enforces approval on each inner call instead.
 - An agent-wide `approval` policy still applies to `eve__search` when the program calls `search()`. Allow `toolName === "eve__search"` in your policy if discovery should run without prompting.
-- Denying an inner call rejects its promise with a catchable `ToolError` (`Tool execution was denied.`). The script can catch it and finish the approved work.
+- Denying an inner call rejects its promise with a catchable `ToolError` (`The person asked to approve this call declined it, so it did not run.`). The script can catch it and finish the approved work.
 - If a connection requires OAuth midway through a script, eve saves VM state, prompts the user to sign in, and resumes at the exact `await` line afterward.
 
 ### Durable pauses and crash replay
