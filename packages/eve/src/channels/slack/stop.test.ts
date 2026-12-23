@@ -472,6 +472,7 @@ describe("handleSlackSessionStopped speaker mode", () => {
       config,
       event: {
         channelId: "C_SHARED",
+        eventTs: undefined,
         raw: {},
         streamingMessageTs: [],
         teamId: "T01",
@@ -488,6 +489,7 @@ describe("handleSlackSessionStopped speaker mode", () => {
       config,
       event: {
         channelId: "C_SHARED",
+        eventTs: undefined,
         raw: {},
         streamingMessageTs: [],
         teamId: "T01",
