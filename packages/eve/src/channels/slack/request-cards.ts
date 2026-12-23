@@ -8,6 +8,7 @@ import {
 import { responderOf } from "#protocol/session-projection/ui-selectors.js";
 import { createLogger, logError } from "#context/logging.js";
 import {
+  extractSlackSpeakerSuffix,
   isSlackThreadlessPlaceholderToken,
   slackSessionTargetOf,
   slackSessionToken,
@@ -98,7 +99,8 @@ function compactSlackRouteToken(
   if (encodeURIComponent(activeToken).length <= MAX_INLINE_ROUTE_TOKEN_CHARS) {
     return activeToken;
   }
-  const compact = `k:${createHash("sha256").update(activeToken).digest("hex").slice(0, 24)}`;
+  const speakerSuffix = extractSlackSpeakerSuffix(activeToken) ?? "";
+  const compact = `k:${createHash("sha256").update(activeToken).digest("hex").slice(0, 24)}${speakerSuffix}`;
   channel.continuation?.alias(compact);
   return compact;
 }

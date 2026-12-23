@@ -68,6 +68,41 @@ export function slackCodeChannelContinuationToken(channelId: string): string {
   return `code:${channelId}`;
 }
 
+const SLACK_SPEAKER_SUFFIX_RE = /:speaker:[^:]+$/u;
+
+export function extractSlackSpeakerSuffix(token: string): string | undefined {
+  return SLACK_SPEAKER_SUFFIX_RE.exec(token)?.[0];
+}
+
+export function hasSlackSpeakerSuffix(token: string, userId: string): boolean {
+  return userId.length > 0 && token.endsWith(`:speaker:${encodeURIComponent(userId)}`);
+}
+
+export function deriveSlackContinuationToken(input: {
+  readonly channelId: string;
+  readonly codeChannel?: boolean;
+  readonly isDirectMessage?: boolean;
+  readonly sessionKey?: "thread" | "speaker" | ((...args: never[]) => unknown);
+  readonly threadTs: string;
+  readonly userId?: string | null;
+}): string {
+  const base =
+    input.codeChannel === true
+      ? slackCodeChannelContinuationToken(input.channelId)
+      : slackContinuationToken({ channelId: input.channelId, threadTs: input.threadTs });
+  if (
+    input.sessionKey === "speaker" &&
+    input.codeChannel !== true &&
+    input.isDirectMessage !== true &&
+    input.userId !== undefined &&
+    input.userId !== null &&
+    input.userId.length > 0
+  ) {
+    return `${base}:speaker:${encodeURIComponent(input.userId)}`;
+  }
+  return base;
+}
+
 const SLACK_THREADLESS_SUFFIX_RE =
   /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|key-[0-9a-f]{32})$/iu;
 

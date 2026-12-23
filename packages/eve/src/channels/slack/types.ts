@@ -479,6 +479,14 @@ export type SlackSessionKeyResolver = (
 ) => string | null | undefined | Promise<string | null | undefined>;
 
 /**
+ * Session-keying strategy for `slackChannel()`. `"thread"` shares one session
+ * per thread (default); `"speaker"` isolates one session per user in shared
+ * threads so tool results do not cross speakers; a resolver function overrides
+ * the channel-local continuation token directly.
+ */
+export type SlackSessionKey = "thread" | "speaker" | SlackSessionKeyResolver;
+
+/**
  * Imperative surface handed to `slackChannel({ onEvent })`. Generic Events API
  * payloads are not necessarily tied to one thread, so the context exposes a
  * workspace API handle plus Slack-bound operations rather than the
@@ -911,13 +919,13 @@ export interface SlackChannelConfig {
   /** Override the default webhook route path (`/eve/v1/slack`). */
   readonly route?: string;
   /**
-   * Optional resolver that picks the channel-local session key for each
-   * inbound Slack message. Return `null` or `undefined` to keep the default
-   * thread or code-channel key. Native Slack Stop events
-   * (`agent_session_stopped` / `onStop`) do not invoke custom resolver
+   * Session-keying strategy for inbound Slack messages. Defaults to `"thread"`.
+   * Pass `"speaker"` to isolate sessions per user in shared threads, or a
+   * resolver function to supply custom channel-local keys. Native Slack Stop
+   * events (`agent_session_stopped` / `onStop`) do not invoke custom resolver
    * functions because Slack Stop payloads carry no `SlackMessage`.
    */
-  readonly sessionKey?: SlackSessionKeyResolver;
+  readonly sessionKey?: SlackSessionKey;
   /** Policy for accepted messages that arrive while a turn is active. */
   readonly turnPolicy?: TurnPolicy;
 

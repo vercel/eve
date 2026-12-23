@@ -94,10 +94,17 @@ export async function handleSlackSessionStopped(input: {
     teamId: stopEvent.teamId,
     threadTs,
   });
+  const isDirectMessage = stopEvent.channelId.startsWith("D");
+  if (config.sessionKey === "speaker" && !codeChannel && !isDirectMessage && !stopEvent.userId) {
+    log.warn("dropped Slack stop event: sessionKey speaker mode requires user id", {
+      channelId: stopEvent.channelId,
+    });
+    return;
+  }
   const token = deriveSlackContinuationToken({
     channelId: stopEvent.channelId,
     codeChannel,
-    isDirectMessage: stopEvent.channelId.startsWith("D"),
+    isDirectMessage,
     sessionKey: config.sessionKey,
     threadTs,
     userId: stopEvent.userId,

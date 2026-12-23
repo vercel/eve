@@ -379,12 +379,24 @@ async function dispatchCustomInteractions(input: {
     installationTeamId: interaction.installationTeamId,
     teamId: interaction.teamId,
   });
+  const isDirectMessage = interaction.channelId.startsWith("D");
+  if (
+    deps.config.sessionKey === "speaker" &&
+    !codeChannel &&
+    !isDirectMessage &&
+    (!actionUser.id || actionUser.id.length === 0)
+  ) {
+    log.warn("dropped custom interaction: sessionKey speaker mode requires acting user id", {
+      channelId: interaction.channelId,
+    });
+    return;
+  }
   const slackCtx: SlackInteractionContext = {
     ...bindSlackSessionOperations({
       address: deriveSlackContinuationToken({
         channelId: interaction.channelId,
         codeChannel,
-        isDirectMessage: interaction.channelId.startsWith("D"),
+        isDirectMessage,
         sessionKey: deps.config.sessionKey,
         threadTs,
         userId: actionUser.id,
