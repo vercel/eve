@@ -413,7 +413,9 @@ export function* registrations(stack: HarnessStack): IterableIterator<Registered
 }
 
 interface ResumableStartHooks {
+  readonly createCancelContext?: () => ResumableToolContext;
   readonly onProgress?: (partial: unknown) => Promise<void> | void;
+  readonly onSettled?: () => void;
   readonly runAuth?: (fn: () => unknown) => unknown;
 }
 
@@ -433,6 +435,10 @@ export const attachResumableStartHooks = (ctx: object, hooks: ResumableStartHook
   TOOL_START_HOOKS.set(ctx, hooks);
 };
 
+export const settleResumableStart = (ctx: object): void => {
+  TOOL_START_HOOKS.get(ctx)?.onSettled?.();
+};
+
 export function wrapResumableSpecStart<
   TInput = unknown,
   TState extends JsonValue = JsonValue,
@@ -445,23 +451,45 @@ export function wrapResumableSpecStart<
   const wrapped: ResumableToolSpec<TInput, TState, TOutput> = {
     ...base,
     start: async (input, tCtx) => {
+      const hooks = TOOL_START_HOOKS.get(tCtx);
+      const signal = tCtx.signal ?? (tCtx as { readonly abortSignal?: AbortSignal }).abortSignal;
       const pending: Array<{
         readonly hasPendingOutput: boolean;
         readonly sentinel: object;
         readonly transition: Exclude<ToolTransition<TState, TOutput>, { readonly done: TOutput }>;
       }> = [];
+      const cancelledTransitions = new Set<
+        Exclude<ToolTransition<TState, TOutput>, { readonly done: TOutput }>
+      >();
       let doneError: { readonly output: TOutput } | undefined;
       let settled = false;
+      let aborted = false;
       const cancelTransition = async (
         transition: Exclude<ToolTransition<TState, TOutput>, { readonly done: TOutput }>,
       ): Promise<void> => {
-        if (base.onCancel === undefined) return;
+        if (base.onCancel === undefined || cancelledTransitions.has(transition)) return;
+        cancelledTransitions.add(transition);
         const state = "detach" in transition ? transition.detach.state : transition.state;
-        await Promise.resolve(base.onCancel(state, tCtx)).catch(() => {});
+        const cancelCtx =
+          signal?.aborted && hooks?.createCancelContext !== undefined
+            ? hooks.createCancelContext()
+            : tCtx;
+        await Promise.resolve(base.onCancel(state, cancelCtx)).catch(() => {});
       };
       const cancelPending = async (entries: readonly (typeof pending)[number][]): Promise<void> => {
         for (const { transition } of entries) await cancelTransition(transition);
       };
+      const onAbort = () => {
+        aborted = true;
+        settled = true;
+        hooks?.onSettled?.();
+        void cancelPending([...pending]);
+      };
+      if (signal?.aborted) {
+        onAbort();
+      } else {
+        signal?.addEventListener("abort", onAbort, { once: true });
+      }
       ACTIVE_START_BRIDGE.set(tCtx, async (innerInput) => {
         if (settled) {
           throw new Error("Cannot start a resumable tool after its wrapper has settled.");
@@ -484,7 +512,6 @@ export function wrapResumableSpecStart<
         return sentinel;
       });
       try {
-        const hooks = TOOL_START_HOOKS.get(tCtx);
         const runUser = async () => {
           const raw = userExecute(input, tCtx);
           const resolved =
@@ -506,7 +533,7 @@ export function wrapResumableSpecStart<
         };
         const result = await (hooks?.runAuth !== undefined ? hooks.runAuth(runUser) : runUser());
         settled = true;
-        const adopted = pending.find((entry) => entry.sentinel === result);
+        const adopted = aborted ? undefined : pending.find((entry) => entry.sentinel === result);
         const discarded = pending.filter((entry) => entry !== adopted);
         await cancelPending(discarded);
         if (adopted !== undefined) return adopted.transition;
@@ -532,6 +559,8 @@ export function wrapResumableSpecStart<
         throw error;
       } finally {
         settled = true;
+        signal?.removeEventListener("abort", onAbort);
+        hooks?.onSettled?.();
         ACTIVE_START_BRIDGE.delete(tCtx);
       }
     },

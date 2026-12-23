@@ -35,6 +35,7 @@ import {
   DurableJournalLimitError,
   readResumableContinuationState,
   registrationOf,
+  settleResumableStart,
   type DurableBatchCallRecord,
   type DurableCancelProjection,
   type DurableToolAdmission,
@@ -222,10 +223,16 @@ export function createResumableToolDriver(
             scope: toolName,
           })
         : undefined;
+    let emitDataSettled = false;
     const emitData =
       als === undefined
         ? deny("custom data emission")
         : (kind: string, value: JsonValue, emitOptions?: EmitDataOptions) => {
+            if (emitDataSettled) {
+              throw new Error(
+                `Tool "${scope}" called ctx.emitData() after its execution settled. Await the work that calls it before returning.`,
+              );
+            }
             const turnId =
               emitOptions?.scope === "session" ? undefined : callback?.session.turn?.id;
             if (emitOptions?.scope === "turn" && turnId === undefined) {
@@ -257,12 +264,17 @@ export function createResumableToolDriver(
       ...(toolName !== undefined && { toolName }),
       ...extra,
     } as ResumableToolContext;
-    if (toolAuth?.run !== undefined || meta?.onProgress !== undefined) {
-      attachResumableStartHooks(ctx, {
-        ...(meta?.onProgress !== undefined && { onProgress: meta.onProgress }),
-        ...(toolAuth?.run !== undefined && { runAuth: toolAuth.run }),
-      });
-    }
+    attachResumableStartHooks(ctx, {
+      createCancelContext: () =>
+        ctxOf(callId, als, AbortSignal.timeout(5_000), toolDirectory, undefined, env, {
+          ...(toolName !== undefined && { toolName }),
+        }),
+      ...(meta?.onProgress !== undefined && { onProgress: meta.onProgress }),
+      onSettled: () => {
+        emitDataSettled = true;
+      },
+      ...(toolAuth?.run !== undefined && { runAuth: toolAuth.run }),
+    });
     return ctx;
   };
 
@@ -639,6 +651,8 @@ export function createResumableToolDriver(
             if (stepRt.config.abortSignal?.aborted || error instanceof SessionLimitDeclinedError)
               throw error;
             doneResult = { err: true, raw: true, v: toErrorMessage(error) };
+          } finally {
+            settleResumableStart(tCtx);
           }
           return await finish(doneResult.v, doneResult.err, doneResult.raw, doneResult.u);
         },

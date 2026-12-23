@@ -9,6 +9,7 @@ import {
   readResumableContinuationState,
   registrationOf,
   registrations,
+  settleResumableStart,
   withRegistration,
   type DurableBatchCallRecord,
   type DurableCancelProjection,
@@ -434,25 +435,26 @@ export async function startInlineResumableContinuation(
           const snap = packAuthSnapshot(authSnapshotOf(opts.ctx));
           return snap === undefined ? base : { ...base, authSnapshot: snap };
         })();
-  const tr = await spec.start(
-    baseWithAuth.input,
-    helper.ctxOf(
-      c.callId,
-      opts.ctx,
-      opts.abortSignal,
-      opts.toolDirectory,
-      canBackground && opts.yieldSignal !== undefined
-        ? { yieldSignal: opts.yieldSignal }
-        : undefined,
-      undefined,
-      {
-        ...(opts.messages !== undefined && { messages: opts.messages }),
-        ...(opts.onProgress !== undefined && { onProgress: opts.onProgress }),
-        ...(opts.responder !== undefined && { responder: opts.responder }),
-        toolName: base.toolName,
-      },
-    ),
+  const startCtx = helper.ctxOf(
+    c.callId,
+    opts.ctx,
+    opts.abortSignal,
+    opts.toolDirectory,
+    canBackground && opts.yieldSignal !== undefined ? { yieldSignal: opts.yieldSignal } : undefined,
+    undefined,
+    {
+      ...(opts.messages !== undefined && { messages: opts.messages }),
+      ...(opts.onProgress !== undefined && { onProgress: opts.onProgress }),
+      ...(opts.responder !== undefined && { responder: opts.responder }),
+      toolName: base.toolName,
+    },
   );
+  let tr: Awaited<ReturnType<typeof spec.start>>;
+  try {
+    tr = await spec.start(baseWithAuth.input, startCtx);
+  } finally {
+    settleResumableStart(startCtx);
+  }
   if ("done" in tr) return { ...(tr.isError && { isError: true }), kind: "done", output: tr.done };
   if (opts.abortSignal?.aborted) {
     if (spec.onCancel) {
