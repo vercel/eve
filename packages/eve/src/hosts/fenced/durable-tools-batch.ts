@@ -73,6 +73,7 @@ export interface ResumableDriverHelperContext {
     toolDirectory?: ToolDirectory,
     extra?: Partial<ResumableToolContext>,
     env?: { readonly runtime: StepRuntime; readonly store: SessionStore },
+    toolName?: string,
   ) => ResumableToolContext;
   readonly loadDef: (
     rt: StepRuntime,
@@ -105,6 +106,7 @@ export function brandResumableTool<
     canBackground,
     delegation,
     detaches,
+    execute,
     onCancel,
     onDetach,
     onSteer,
@@ -131,6 +133,7 @@ export function brandResumableTool<
     ...(canBackground !== undefined && { canBackground }),
     ...(delegation && { delegation }),
     ...(detaches && { detaches }),
+    ...(execute !== undefined && { execute }),
     kind: "durable",
     onSteer: onSteer ?? "cancel",
     ...(program && { program }),
@@ -139,9 +142,11 @@ export function brandResumableTool<
   };
   const body = {
     ...(fields as Partial<ToolDefinition<TInput, TOutput>>),
-    execute: () => {
-      throw new Error("Resumable tools require the eve runtime.");
-    },
+    execute:
+      execute ??
+      (() => {
+        throw new Error("Resumable tools require the eve runtime.");
+      }),
     ...(visibility === "deferred" && { deferred: true }),
     [TOOL_BRAND]: true as const,
   };
@@ -428,6 +433,8 @@ export async function startInlineResumableContinuation(
       canBackground && opts.yieldSignal !== undefined
         ? { yieldSignal: opts.yieldSignal }
         : undefined,
+      undefined,
+      base.toolName,
     ),
   );
   if ("done" in tr) return { ...(tr.isError && { isError: true }), kind: "done", output: tr.done };

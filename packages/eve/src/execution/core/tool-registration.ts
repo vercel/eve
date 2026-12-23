@@ -211,6 +211,7 @@ export type ResumableToolConfig<
   readonly canBackground?: boolean;
   readonly delegation?: DelegateRegistration["delegation"];
   readonly detaches?: true;
+  readonly execute?: ToolDefinition<TInput, TOutput>["execute"];
   readonly inputSchema: ToolSchema | JsonObject;
   readonly onCancel?: ResumableToolSpec<TInput, TState, TOutput>["onCancel"];
   readonly onDetach?: ResumableToolSpec<TInput, TState, TOutput>["onDetach"];
@@ -268,6 +269,7 @@ export interface DurableRegistration {
   readonly canBackground?: boolean;
   readonly delegation?: DelegateRegistration["delegation"];
   readonly detaches?: true;
+  readonly execute?: unknown;
   readonly external?: true;
   readonly kind: "durable";
   readonly onSteer: ContinuationSteerPolicy;
@@ -402,4 +404,89 @@ export function* registrations(stack: HarnessStack): IterableIterator<Registered
       if (registration !== undefined) yield { definition, name, registration };
     }
   }
+}
+
+const ACTIVE_START_BRIDGE = new WeakMap<object, (input: unknown) => Promise<unknown>>();
+const WRAPPED_BASE_SPEC = new WeakMap<
+  ResumableToolSpec<any, any, any>,
+  ResumableToolSpec<any, any, any>
+>();
+const TOOL_AUTH_RUN = new WeakMap<object, (fn: () => unknown) => unknown>();
+
+export const readActiveResumableStart = (
+  ctx: unknown,
+): ((input: unknown) => Promise<unknown>) | undefined =>
+  typeof ctx === "object" && ctx !== null ? ACTIVE_START_BRIDGE.get(ctx) : undefined;
+
+export const attachToolAuthRun = (ctx: object, run: (fn: () => unknown) => unknown): void => {
+  TOOL_AUTH_RUN.set(ctx, run);
+};
+
+export function wrapResumableSpecStart<
+  TInput = unknown,
+  TState extends JsonValue = JsonValue,
+  TOutput = JsonValue,
+>(
+  spec: ResumableToolSpec<TInput, TState, TOutput>,
+  userExecute: (input: unknown, ctx: unknown) => unknown,
+): ResumableToolSpec<TInput, TState, TOutput> {
+  const base = (WRAPPED_BASE_SPEC.get(spec) ?? spec) as ResumableToolSpec<TInput, TState, TOutput>;
+  const wrapped: ResumableToolSpec<TInput, TState, TOutput> = {
+    ...base,
+    start: async (input, tCtx) => {
+      const pending: Array<{
+        readonly sentinel: object;
+        readonly transition: Exclude<ToolTransition<TState, TOutput>, { readonly done: TOutput }>;
+      }> = [];
+      let doneError: { readonly output: TOutput } | undefined;
+      const cancelPending = async (entries: readonly (typeof pending)[number][]): Promise<void> => {
+        if (base.onCancel === undefined) return;
+        for (const { transition } of entries) {
+          const state = "detach" in transition ? transition.detach.state : transition.state;
+          await Promise.resolve(base.onCancel(state, tCtx)).catch(() => {});
+        }
+      };
+      ACTIVE_START_BRIDGE.set(tCtx, async (innerInput) => {
+        const tr = await base.start(innerInput as TInput, tCtx);
+        if ("done" in tr) {
+          doneError = tr.isError === true ? { output: tr.done } : undefined;
+          return tr.done;
+        }
+        const sentinel = {};
+        pending.push({ sentinel, transition: tr });
+        return sentinel;
+      });
+      try {
+        const runAuth = TOOL_AUTH_RUN.get(tCtx);
+        const invoke = () => userExecute(input, tCtx);
+        const raw = runAuth !== undefined ? runAuth(invoke) : invoke();
+        const resolved =
+          typeof (raw as AsyncIterable<unknown> | null)?.[Symbol.asyncIterator] === "function"
+            ? raw
+            : await raw;
+        let result: unknown;
+        if (
+          typeof (resolved as AsyncIterable<unknown> | null)?.[Symbol.asyncIterator] === "function"
+        ) {
+          for await (const chunk of resolved as AsyncIterable<unknown>) result = chunk;
+        } else {
+          result = resolved;
+        }
+        const adopted = pending.find((entry) => entry.sentinel === result);
+        await cancelPending(pending.filter((entry) => entry !== adopted));
+        if (adopted !== undefined) return adopted.transition;
+        if (doneError !== undefined && result === doneError.output) {
+          return { done: doneError.output, isError: true };
+        }
+        return { done: result as TOutput };
+      } catch (error) {
+        await cancelPending(pending);
+        throw error;
+      } finally {
+        ACTIVE_START_BRIDGE.delete(tCtx);
+      }
+    },
+  };
+  WRAPPED_BASE_SPEC.set(wrapped, base);
+  return wrapped;
 }

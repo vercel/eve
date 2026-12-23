@@ -1,6 +1,17 @@
-import { boundSandboxOf, boundSessionsOf } from "#context/build-callback-context.js";
+import {
+  boundSandboxOf,
+  boundSessionsOf,
+  buildCallbackContext,
+} from "#context/build-callback-context.js";
 import type { AlsContext } from "#context/container.js";
-import { AnswerRespondersKey, CapabilitiesKey } from "#context/keys.js";
+import { hostOf } from "#context/core-host.js";
+import {
+  AnswerRespondersKey,
+  CapabilitiesKey,
+  PendingDataPublicationsKey,
+  SessionKey,
+  ToolChannelKey,
+} from "#context/keys.js";
 import {
   isUnattendedTurn,
   readSessionSchedule,
@@ -17,6 +28,7 @@ import {
   type StepRuntime,
 } from "#execution/core/step-session.js";
 import {
+  attachToolAuthRun,
   BUILTIN_DURABLE_CONTINUATION_KIND,
   DEFAULT_DURABLE_JOURNAL_MAX_BYTES,
   DURABLE_CALL_CANCELLED,
@@ -89,6 +101,8 @@ import {
   withdrawAsks,
 } from "#hosts/fenced/durable-tools-tasks.js";
 import type { ContinuationWait } from "#kernel/continuation.js";
+import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
+import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { ResponseRow } from "#protocol/session-projection/tables.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
@@ -191,15 +205,55 @@ export function createResumableToolDriver(
     toolDirectory: ToolDirectory = EMPTY_TOOL_DIRECTORY,
     extra?: Partial<ResumableToolContext>,
     env?: { readonly runtime: StepRuntime; readonly store: SessionStore },
-  ): ResumableToolContext => ({
-    callId,
-    getSandbox: boundSandboxOf(als, sig),
-    now,
-    sessions: boundSessionsOf(als, callId, env),
-    signal: sig,
-    toolDirectory,
-    ...extra,
-  });
+    toolName?: string,
+  ): ResumableToolContext => {
+    const callback = als?.get(SessionKey) !== undefined ? buildCallbackContext(als) : undefined;
+    const scope = toolName ?? callId;
+    const deny = (what: string) => () => {
+      throw new Error(`Tool "${scope}" requested ${what} without a host.`);
+    };
+    const toolChannel = als?.get(ToolChannelKey);
+    const toolAuth =
+      als !== undefined && toolName !== undefined
+        ? hostOf(als).auth?.authorization?.createToolAuth?.({ scope: toolName })
+        : undefined;
+    const emitData =
+      als === undefined
+        ? deny("custom data emission")
+        : (kind: string, value: JsonValue, emitOptions?: EmitDataOptions) => {
+            const turnId =
+              emitOptions?.scope === "session" ? undefined : callback?.session.turn?.id;
+            if (emitOptions?.scope === "turn" && turnId === undefined) {
+              throw new Error(
+                `Tool "${scope}" called ctx.emitData() with { scope: "turn" } while no turn is active. Omit scope or pass { scope: "session" }.`,
+              );
+            }
+            const data = validateCustomDataPayload(kind, value, emitOptions);
+            const pending = als.get(PendingDataPublicationsKey) ?? [];
+            pending.push({ data, ...(turnId !== undefined && { scope: { turnId } }) });
+            als.setVirtualContext(PendingDataPublicationsKey, pending);
+          };
+    const ctx = {
+      ...(callback !== undefined && callback),
+      abortSignal: sig,
+      callId,
+      channel: toolChannel?.channel ?? { kind: "unknown", metadata: {} },
+      emitData,
+      getSandbox: boundSandboxOf(als, sig),
+      getToken: toolAuth?.getToken ?? (async () => deny("OAuth token")()),
+      messages: [],
+      now,
+      requireAuth: toolAuth?.requireAuth ?? deny("OAuth authorization"),
+      sessions: boundSessionsOf(als, callId, env),
+      signal: sig,
+      to: toolChannel?.to ?? deny("channel messaging"),
+      toolDirectory,
+      ...(toolName !== undefined && { toolName }),
+      ...extra,
+    } as ResumableToolContext;
+    if (toolAuth?.run !== undefined) attachToolAuthRun(ctx, toolAuth.run);
+    return ctx;
+  };
 
   const loadDef = async (rt: StepRuntime, store: SessionStore, name?: string, input?: unknown) => {
     const catalog =
@@ -375,6 +429,7 @@ export function createResumableToolDriver(
               tasks: boundTasksOf(stepRt, store, afterSettle),
             },
             { runtime: stepRt, store },
+            rec.toolName,
           );
           const park = (wakeAt?: number): StepResult =>
             inDetachedTree

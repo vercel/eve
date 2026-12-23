@@ -11,6 +11,7 @@ import {
   type BashInput,
   type BashJobHandoff,
 } from "#sandbox/runtime/bash.js";
+import { readActiveResumableStart } from "#execution/core/tool-registration.js";
 import { renderTaskReceipt } from "#execution/tasks/render.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
@@ -112,6 +113,11 @@ export const BASH_OUTPUT_SCHEMA = defineJsonSchema<BashToolOutput>({
 const MAX_BASH_TASK_MS = 30 * 60_000;
 const BASH_TASK_TIMEOUT_MESSAGE = "Command timed out after 30 minutes and was killed.";
 
+const bashOnTimeout = (timeout: number | undefined): "kill" | "background" =>
+  timeout !== undefined && Number.isFinite(timeout) && timeout <= BASH_MAX_YIELD_SECONDS
+    ? "kill"
+    : "background";
+
 export function createBashTool(
   options: BashToolOptions = {},
 ): ToolDefinition<BashToolInput, BashToolOutput> {
@@ -134,6 +140,16 @@ export function createBashTool(
         canBackground: true,
         description: `Execute a shell command in the workspace. Pass an explicit \`timeout\` (up to ${BASH_MAX_YIELD_SECONDS}s) to kill on expiry, or omit / pass >${BASH_MAX_YIELD_SECONDS}s to wait up to ${yieldSeconds}s then continue as a background task whose result arrives on completion. Returns stdout, then any stderr under \`[stderr]\` (or \`(no output)\`); non-zero exits end with \`[exit code: N]\`.`,
         detaches: true,
+        execute: async (input, ctx) => {
+          const bridged = readActiveResumableStart(ctx);
+          if (bridged !== undefined) return (await bridged(input)) as BashToolOutput;
+          const bashInput = input as BashInput;
+          return await executeBashOnSandbox(await ctx.getSandbox(), bashInput, {
+            abortSignal: ctx.abortSignal ?? (ctx as { readonly signal?: AbortSignal }).signal,
+            onTimeout: bashOnTimeout(bashInput.timeout),
+            yieldSeconds,
+          });
+        },
         inputSchema:
           yieldSeconds === BASH_YIELD_SECONDS
             ? BASH_INPUT_SCHEMA
@@ -212,12 +228,7 @@ export function createBashTool(
         start: async (input, ctx) => {
           const bashInput = input as BashInput;
           const startedAtMs = ctx.now();
-          const onTimeout =
-            bashInput.timeout !== undefined &&
-            Number.isFinite(bashInput.timeout) &&
-            bashInput.timeout <= BASH_MAX_YIELD_SECONDS
-              ? "kill"
-              : "background";
+          const onTimeout = bashOnTimeout(bashInput.timeout);
           const result = await executeBashOnSandbox(await ctx.getSandbox!(), bashInput, {
             abortSignal: ctx.signal,
             onTimeout,
