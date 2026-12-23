@@ -10,6 +10,11 @@ import type { InstrumentationChannel } from "#shared/instrumentation-channel.js"
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { AlsContext } from "#context/container.js";
 import type { SessionContext } from "#context/session-context.js";
+import {
+  registrationOf,
+  withRegistration,
+  wrapResumableSpecStart,
+} from "#execution/core/tool-registration.js";
 import { stampDefinitionKey } from "#internal/authored-definition/source-identity.js";
 import { isPlainRecord } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
@@ -548,6 +553,29 @@ export function stampToolDefinition<
   }
   normalizeToolMetadata(definition.title, definition.annotations, `${definer}:`);
   Object.assign(definition, { [TOOL_BRAND]: true });
+  if (definer === "defineTool") {
+    const reg = registrationOf(definition);
+    if (
+      reg?.kind === "durable" &&
+      !reg.external &&
+      reg.spec !== undefined &&
+      reg.execute !== undefined &&
+      definition.execute !== reg.execute &&
+      typeof definition.execute === "function"
+    ) {
+      Object.assign(
+        definition,
+        withRegistration({
+          ...reg,
+          execute: definition.execute,
+          spec: wrapResumableSpecStart(
+            reg.spec,
+            definition.execute as (input: unknown, ctx: unknown) => unknown,
+          ),
+        }),
+      );
+    }
+  }
   stampDefinitionKey(definition, `tool:${definition.description}`);
   return definition;
 }

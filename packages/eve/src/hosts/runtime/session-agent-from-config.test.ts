@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import { assembleNodeConfig } from "#compiler/assemble-agent-config.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import { registrationOf } from "#execution/core/tool-registration.js";
 import { toServerCoreAgentInput } from "#hosts/runtime/lower-agent-config.js";
 import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
+import { defineTool } from "#tools/definition.js";
+import { bash, type BashToolOutput } from "#tools/provided/bash.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 
 describe("sessionAgentFromConfig subagent inheritance and in-process delegation", () => {
@@ -198,4 +201,66 @@ describe("sessionAgentFromConfig subagent inheritance and in-process delegation"
     expect(sdkResolved?.model).toBe(sdkCompactionModel);
     expect(sdkResolved?.reference.contextWindowTokens).toBe(48_000);
   });
+
+  it.each([false, true] as const)(
+    "preserves resumable registration with wrapped spec.start when lowering static bash overrides (workflowRuns=%s)",
+    async (workflowRuns) => {
+      const metadataOverride = defineTool({
+        ...bash,
+        description: "Custom bash description.",
+      });
+      const wrappedExecute = defineTool({
+        ...bash,
+        async execute(input, ctx) {
+          return (await bash.execute(input, ctx)) as BashToolOutput;
+        },
+      });
+      const coreInput = toServerCoreAgentInput(
+        {
+          model: "openai/gpt-5.4",
+          tools: {
+            bash_meta: metadataOverride,
+            bash_wrapped: wrappedExecute,
+          },
+        },
+        "bash-lowering-agent",
+        undefined,
+        undefined,
+        { workflowRuns },
+      );
+      const core = createCoreAgent(coreInput);
+      const toolsLayer = core.harness.layers.find(
+        (layer) => layer.staticTools?.has("bash_meta") === true,
+      );
+      expect(toolsLayer?.staticTools).toBeDefined();
+
+      const baseReg = registrationOf(bash);
+      const metaDef = toolsLayer!.staticTools!.get("bash_meta")?.definition;
+      expect(metaDef).toBeDefined();
+      const metaReg = registrationOf(metaDef!);
+      expect(metaReg).toMatchObject({
+        canBackground: true,
+        detaches: true,
+        kind: "durable",
+        onSteer: "keep",
+      });
+      if (metaReg?.kind === "durable" && baseReg?.kind === "durable") {
+        expect(metaReg.spec?.start).toBe(baseReg.spec?.start);
+      }
+
+      const wrappedDef = toolsLayer!.staticTools!.get("bash_wrapped")?.definition;
+      expect(wrappedDef).toBeDefined();
+      const wrappedReg = registrationOf(wrappedDef!);
+      expect(wrappedReg).toMatchObject({
+        canBackground: true,
+        detaches: true,
+        kind: "durable",
+        onSteer: "keep",
+      });
+      if (wrappedReg?.kind === "durable" && baseReg?.kind === "durable") {
+        expect(wrappedReg.spec?.start).not.toBe(baseReg.spec?.start);
+        expect(typeof wrappedReg.spec?.resume).toBe("function");
+      }
+    },
+  );
 });
