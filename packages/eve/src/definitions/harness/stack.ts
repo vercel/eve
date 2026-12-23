@@ -685,10 +685,11 @@ export async function runInteractionRespondStage(
         ),
         label,
       );
-      if (belowDecision?.status === "rejected" && next.status !== "rejected") {
-        return belowDecision;
+      if (next.status === "rejected") {
+        return next;
       }
-      return next;
+      const lower = belowDecision ?? (await below());
+      return lower.status === "rejected" ? lower : next;
     },
     (): HD.HarnessInteractionRespondDecision => coreDecision,
   );

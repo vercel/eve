@@ -428,27 +428,32 @@ describe("defineHarness({ interaction: { open, respond } })", () => {
       ),
     ).toBe(true);
 
-    const layeredSession = coreTestSession({
-      agent: {
-        defaultTools: false,
-        harness: defineHarness([permissiveOuter, rejectingInner]),
-        tools: { ask_question: askQuestion },
-      },
-      sessionId: "monotonic-layered-inner",
-      steps: (opts) =>
-        extractToolOutputs(opts.prompt).length > 0
-          ? "Done."
-          : { toolCall: { id: "call-q", input: { question: "Proceed?" }, name: "ask_question" } },
-    });
-    await layeredSession.send("Ask me", { auth: ALICE });
-    const [layeredQ] = await layeredSession.pending();
-    await layeredSession.answer(layeredQ!.interactionId, { text: "yes" }, { auth: ALICE });
-    expect(await layeredSession.pending()).toHaveLength(1);
-    expect(
-      ofType(await layeredSession.readEvents(), "response.settled").some(
-        (e) => e.data.outcome === "refused" && e.data.reason === "Blocked by inner policy.",
-      ),
-    ).toBe(true);
+    for (const [label, outer] of [
+      ["calls-below", permissiveOuter],
+      ["skips-below", skippingOuter],
+    ] as const) {
+      const layeredSession = coreTestSession({
+        agent: {
+          defaultTools: false,
+          harness: defineHarness([outer, rejectingInner]),
+          tools: { ask_question: askQuestion },
+        },
+        sessionId: `monotonic-layered-inner-${label}`,
+        steps: (opts) =>
+          extractToolOutputs(opts.prompt).length > 0
+            ? "Done."
+            : { toolCall: { id: "call-q", input: { question: "Proceed?" }, name: "ask_question" } },
+      });
+      await layeredSession.send("Ask me", { auth: ALICE });
+      const [layeredQ] = await layeredSession.pending();
+      await layeredSession.answer(layeredQ!.interactionId, { text: "yes" }, { auth: ALICE });
+      expect(await layeredSession.pending()).toHaveLength(1);
+      expect(
+        ofType(await layeredSession.readEvents(), "response.settled").some(
+          (e) => e.data.outcome === "refused" && e.data.reason === "Blocked by inner policy.",
+        ),
+      ).toBe(true);
+    }
   });
 
   it("expires due approvals cleanly, rejects late answers, and projects expired outcome in transcript-blocks", async () => {
