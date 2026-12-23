@@ -27,7 +27,15 @@ import { AuthKey, SteeredByKey } from "#context/keys.js";
 import { appendSerializedTurnDeliveryIds } from "#context/turn-authority-host.js";
 import { setChannelContext } from "#execution/channel-context.js";
 import { coalesceDeliverPayloads } from "#execution/deliver-payloads.js";
-import { type DurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
+import { taintContinuationsForQuestionResponder } from "#execution/core/continuation-auth.js";
+import {
+  type DurableSessionState,
+  readDurableSession,
+  replaceDurableSessionSnapshot,
+} from "#execution/durable-session-store.js";
+import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
+import { saveContinuations } from "#harness/session-machine/transitions.js";
+import { isObject } from "#shared/guards.js";
 import { isSteeringDelivery } from "#execution/session/input-queue.js";
 import { continueTurnAuth, resolveTurnPrincipal } from "#execution/session/principal.js";
 import {
@@ -143,6 +151,7 @@ export async function routeProxiedDeliver(
   const turnAuth = serializedContext[AuthKey.name] as SessionAuthContext | null | undefined;
   const responderAuth = sourceDelivery.auth !== undefined ? sourceDelivery.auth : turnAuth;
   let steeredByWorkflowAsk = false;
+  const answeredQuestionInteractionIds: string[] = [];
 
   for (const [sourcePayloadIndex, payload] of sourceDelivery.payloads.entries()) {
     const routed = routeDeliverPayload({
@@ -167,6 +176,14 @@ export async function routeProxiedDeliver(
       }
       if (forChild.workflowAsk !== undefined) {
         steeredByWorkflowAsk = true;
+      }
+      for (const answer of forChild.payload.answers) {
+        if (
+          forChild.workflowAsk !== undefined ||
+          tables.interactions[answer.interactionId]?.request.kind === "question"
+        ) {
+          answeredQuestionInteractionIds.push(answer.interactionId);
+        }
       }
       allowedForChildren.push(forChild);
     }
@@ -332,6 +349,61 @@ export async function routeProxiedDeliver(
     responderAuth != null && canonicalPrincipalOf(responderAuth) !== ANONYMOUS_PRINCIPAL
       ? responderAuth
       : undefined;
+  let nextSessionState = input.sessionState;
+  if (answeredQuestionInteractionIds.length > 0 && authenticatedResponder !== undefined) {
+    const view = sessionView(storedProjection(durableSession.state), durableSession.state);
+    const turn = view.turn;
+    const targetIds: string[] = [];
+    for (const interactionId of answeredQuestionInteractionIds) {
+      const row = tables.interactions[interactionId];
+      if (row?.origin !== undefined) {
+        if ("callId" in row.origin && typeof row.origin.callId === "string") {
+          targetIds.push(row.origin.callId);
+        }
+        if ("taskId" in row.origin && typeof row.origin.taskId === "string") {
+          targetIds.push(row.origin.taskId);
+        }
+      }
+      if (row?.subject !== undefined) {
+        if ("callId" in row.subject) targetIds.push(row.subject.callId);
+        if ("taskId" in row.subject) targetIds.push(row.subject.taskId);
+      }
+      const routeRunId = requests.get(interactionId)?.runId;
+      if (routeRunId !== undefined) {
+        for (const entry of turn.detached ?? []) {
+          if (isObject(entry.state) && entry.state.runId === routeRunId) {
+            targetIds.push(entry.callId);
+            if (entry.task?.taskId !== undefined) targetIds.push(entry.task.taskId);
+          }
+        }
+        for (const batch of turn.batches) {
+          for (const [workCallId, work] of Object.entries(batch.work)) {
+            if (
+              work.phase.kind === "running_driver" &&
+              isObject(work.phase.driver.state) &&
+              work.phase.driver.state.runId === routeRunId
+            ) {
+              targetIds.push(workCallId);
+            }
+          }
+        }
+      }
+    }
+    const tainted = taintContinuationsForQuestionResponder(turn, targetIds, authenticatedResponder);
+    if (tainted.updates.length > 0) {
+      const nextSession = saveTransition(
+        durableSession,
+        saveContinuations(
+          sessionView(storedProjection(durableSession.state), durableSession.state),
+          tainted.updates,
+        ),
+      );
+      nextSessionState = replaceDurableSessionSnapshot({
+        session: nextSession,
+        state: input.sessionState,
+      });
+    }
+  }
   const published: PublishedSessionEvents = {
     serializedContext: joinAnswerToTurn(serializedContext, {
       auth: typedAnswer ? sourceDelivery.auth : undefined,
@@ -339,7 +411,7 @@ export async function routeProxiedDeliver(
       preserveAuthAttributes: sourceDelivery.preserveAuthAttributes,
       steeredByResponder: steeredByWorkflowAsk ? authenticatedResponder : undefined,
     }),
-    sessionState: input.sessionState,
+    sessionState: nextSessionState,
   };
   let cancelled = false;
   const consumed = routedDeliveries.filter((delivery) => delivery.consumed !== undefined);
