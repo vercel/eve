@@ -11,7 +11,12 @@ import {
   type ActorSlicePlan,
 } from "./actor-shared.js";
 import type { FencedActorConfig } from "./fenced-actor.js";
-import { fromPendingDelivery, joinSessionContext, type SessionRecord } from "./session-record.js";
+import {
+  fromPendingDelivery,
+  joinSessionContext,
+  type ChannelBindingRecord,
+  type SessionRecord,
+} from "./session-record.js";
 
 export interface ActorSliceCommit {
   readonly snapshot: CoreSnapshot;
@@ -42,6 +47,25 @@ export function createActorSliceDriver(
       const slice = new AbortController();
       local.slice = slice;
       local.steering = new AbortController();
+      const channelMeta = drive.taken?.channelMeta;
+      const currentChannel = drive.record.channel;
+      const stepChannel: ChannelBindingRecord | undefined =
+        channelMeta !== undefined &&
+        (currentChannel === undefined || currentChannel.channelKey === channelMeta.channelKey)
+          ? {
+              auth:
+                drive.taken?.auth === undefined ? (currentChannel?.auth ?? null) : drive.taken.auth,
+              channelKey: channelMeta.channelKey,
+              ...(channelMeta.continuationToken !== undefined
+                ? { continuationToken: channelMeta.continuationToken }
+                : currentChannel?.continuationToken !== undefined
+                  ? { continuationToken: currentChannel.continuationToken }
+                  : {}),
+              dispatchedSeq: currentChannel?.dispatchedSeq ?? (drive.record.nextLineSeq ?? 0) - 1,
+              state: { ...currentChannel?.state, ...channelMeta.statePatch },
+              ...(currentChannel?.turnId !== undefined && { turnId: currentChannel.turnId }),
+            }
+          : currentChannel;
       try {
         return await runCoreStep({
           abortSignal: collectSliceAbortSignal(drive, plan, leaseLost, claimSignal),
@@ -85,6 +109,16 @@ export function createActorSliceDriver(
           },
           priority,
           resolveModel: config.resolveModel,
+          ...(stepChannel !== undefined &&
+            stepChannel.retired !== true &&
+            config.channelHost?.seedStepContext !== undefined && {
+              seedContext: (ctx) =>
+                config.channelHost!.seedStepContext!(ctx, {
+                  binding: stepChannel,
+                  drive,
+                  sessionId: drive.sessionId,
+                }),
+            }),
           serializedContext: joinSessionContext(drive.record),
           session,
           ...(config.sessionUsageLimit !== undefined && {

@@ -225,6 +225,7 @@ export interface CoreStepInput {
   readonly now?: () => number;
   readonly maxSteps?: number;
   readonly priority?: "foreground" | "background";
+  readonly seedContext?: (ctx: ContextContainer) => void;
 }
 
 export interface CoreStepResult extends CoreSnapshot {
@@ -267,7 +268,10 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
   const stepLifecycle = resolvedHostPorts.host.stepLifecycle;
   const execute = async (): Promise<CoreStepResult> => {
     const stack = input.harness;
-    const ctx = await hydrateCoreContext(input.serializedContext, stepLifecycle?.seedContext);
+    const ctx = await hydrateCoreContext(input.serializedContext, (container) => {
+      stepLifecycle?.seedContext?.(container);
+      input.seedContext?.(container);
+    });
     ctx.setVirtualContext(CoreHostKey, resolvedHostPorts);
     ctx.set(SessionIdKey, input.session.sessionId);
     if (input.agentIdentity !== undefined) {

@@ -4,19 +4,15 @@ import { InMemoryFs } from "just-bash";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { createChannelOperations } from "#channel/channel-operations.js";
-import { isCompiledChannel } from "#channel/compiled-channel.js";
-import { isHttpRouteDefinition } from "#channel/routes.js";
 import { attachSlackFiles, slackAttachFilesTool } from "#channels/slack/attach-files.js";
 import { slackChannel } from "#channels/slack/slackChannel.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createChannelHandler } from "#hosts/runtime/channel-route.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
-import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { createScriptedModel, type ScriptedModelStep } from "#testing/scripted-model.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { defineTool } from "#tools/definition.js";
@@ -187,58 +183,47 @@ async function runAttachHarness(
         };
 
   const appRoot = await createAppRoot(`eve-slack-attach-${input.name}-`);
-  const agent = await createAgent({
-    appRoot,
-    channels: { slack: channel },
-    hooks: {
-      observe: defineHook({
-        events: {
-          "call.settled": ({ data }) => {
-            toolOutputs.push(data.outcome === "completed" ? data.output : data);
-          },
-          "turn.settled": () => {
-            settledTurns += 1;
-            for (let i = turnWaiters.length - 1; i >= 0; i -= 1) {
-              if (settledTurns >= turnWaiters[i]!.count) {
-                turnWaiters[i]!.resolve();
-                turnWaiters.splice(i, 1);
+  const agent = createAgent(
+    {
+      hooks: {
+        observe: defineHook({
+          events: {
+            "call.settled": ({ data }) => {
+              toolOutputs.push(data.outcome === "completed" ? data.output : data);
+            },
+            "turn.settled": () => {
+              settledTurns += 1;
+              for (let i = turnWaiters.length - 1; i >= 0; i -= 1) {
+                if (settledTurns >= turnWaiters[i]!.count) {
+                  turnWaiters[i]!.resolve();
+                  turnWaiters.splice(i, 1);
+                }
               }
-            }
+            },
           },
-        },
-      }),
+        }),
+      },
+      limits: { sessionTimeoutMs: false },
+      model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+      name: input.name,
+      sandbox: sandboxEnv,
+      tools,
     },
-    limits: { sessionTimeoutMs: false },
-    model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
-    name: input.name,
-    sandbox: sandboxEnv,
-    tools,
-  });
+    { channels: { slack: channel } },
+  );
 
-  const runtime = createLocalRuntime({ agent });
+  void appRoot;
+  const handle = createChannelHandler(agent, "slack");
   try {
-    const adapter =
-      agent.adapters.adaptersByKind.get("channel:slack") ??
-      agent.adapters.adaptersByKind.get("slack");
-    if (adapter === undefined || !isCompiledChannel(channel)) {
-      throw new Error("Expected compiled Slack channel");
-    }
-    const route = channel.routes.find((candidate) => candidate.method === "POST");
-    if (!route || !isHttpRouteDefinition(route)) throw new Error("Expected POST route");
-    const operations = createChannelOperations({ adapter, channelName: "slack", runtime });
     const postEvent = async (event: Record<string, unknown>, eventId: string) => {
       const pending: Promise<unknown>[] = [];
-      const response = await route.handler(signedEventRequest(event, eventId), {
-        ...mockAgentRouteArgs(),
-        ...operations,
-        attachSession: vi.fn() as never,
-        params: {},
-        requestIp: null,
-        to: vi.fn() as never,
+      const response = await handle(signedEventRequest(event, eventId), {
         waitUntil: (task) => void pending.push(task),
       });
       expect(response.status).toBe(200);
-      await Promise.all(pending);
+      while (pending.length > 0) {
+        await Promise.all(pending.splice(0));
+      }
     };
     const waitForTurns = (count: number) => {
       if (settledTurns >= count) return Promise.resolve();
@@ -255,7 +240,7 @@ async function runAttachHarness(
       waitForTurns,
     });
   } finally {
-    await runtime.dispose();
+    await agent.close();
   }
 }
 

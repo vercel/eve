@@ -1,19 +1,14 @@
 import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createChannelOperations } from "#channel/channel-operations.js";
-import { isCompiledChannel } from "#channel/compiled-channel.js";
-import { isHttpRouteDefinition } from "#channel/routes.js";
 import { slackChannel } from "#channels/slack/slackChannel.js";
 import type { ConversationContext } from "#context/conversation-context.js";
-import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
+import { createChannelHandler } from "#hosts/runtime/channel-route.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
+import type { EveRuntime } from "#hosts/runtime/types.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { defineTool } from "#public/tools/index.js";
-import type { SessionAgent } from "#execution/session/session-agent.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import type { ToolContext } from "#tools/definition.js";
 
@@ -79,27 +74,28 @@ describe("ctx.conversation in tools", () => {
       { toolCall: { id: "call-space", input: {}, name: "read_space" } },
       "Done.",
     ]);
-    const agent = await createAgent({
-      appRoot: "/virtual/eve-memory-app",
-      channels: { slack },
-      defaultTools: false,
-      model: markMockModel(scripted.model),
-      modelContextWindowTokens: 200_000,
-      name: `conversation-space-${event.channel}`,
-      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
-      tools: {
-        read_space: defineTool({
-          description: "Reports where the conversation happens.",
-          inputSchema: { additionalProperties: false, properties: {}, type: "object" },
-          execute: async (_input: unknown, ctx: ToolContext) => {
-            reported(ctx.conversation);
-            return { ok: true };
-          },
-        }),
+    const agent = createAgent(
+      {
+        defaultTools: false,
+        model: markMockModel(scripted.model),
+        modelContextWindowTokens: 200_000,
+        name: `conversation-space-${event.channel}`,
+        sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
+        tools: {
+          read_space: defineTool({
+            description: "Reports where the conversation happens.",
+            inputSchema: { additionalProperties: false, properties: {}, type: "object" },
+            execute: async (_input: unknown, ctx: ToolContext) => {
+              reported(ctx.conversation);
+              return { ok: true };
+            },
+          }),
+        },
       },
-    });
+      { channels: { slack } },
+    );
 
-    await deliverSlackEvent(agent, slack, {
+    await deliverSlackEvent(agent, {
       ...event,
       text: "<@U_BOT> Run read_space",
       ts: "1700000000.000100",
@@ -109,11 +105,7 @@ describe("ctx.conversation in tools", () => {
   });
 });
 
-async function deliverSlackEvent(
-  agent: SessionAgent,
-  slack: ReturnType<typeof slackChannel>,
-  event: Record<string, unknown>,
-): Promise<void> {
+async function deliverSlackEvent(agent: EveRuntime, event: Record<string, unknown>): Promise<void> {
   const body = JSON.stringify({
     authorizations: [{ is_bot: true, team_id: "T01", user_id: "U_BOT" }],
     event: { event_ts: event.ts, ...event },
@@ -125,44 +117,25 @@ async function deliverSlackEvent(
   const signature = `v0=${createHmac("sha256", signingSecret)
     .update(`v0:${timestamp}:${body}`)
     .digest("hex")}`;
-  const resolved = agent.channels?.().find((candidate) => candidate.name === "slack");
-  if (resolved?.adapter === undefined || !isCompiledChannel(slack)) {
-    throw new Error("Expected the resolved Slack channel.");
-  }
-  const route = slack.routes.find((candidate) => candidate.method === "POST");
-  if (route === undefined || !isHttpRouteDefinition(route)) {
-    throw new Error("Expected the Slack webhook route.");
-  }
-  const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
-  const operations = createChannelOperations<unknown>({
-    adapter: resolved.adapter,
-    channelName: "slack",
-    runtime,
-  });
+  const handle = createChannelHandler(agent, "slack");
   const pending: Promise<unknown>[] = [];
-  await route.handler(
-    new Request("https://agent.example.com/eve/v1/slack", {
-      body,
-      headers: {
-        "content-type": "application/json",
-        "x-slack-request-timestamp": String(timestamp),
-        "x-slack-signature": signature,
-      },
-      method: "POST",
-    }),
-    {
-      ...mockAgentRouteArgs(),
-      ...operations,
-      attachSession: vi.fn() as never,
-      params: {},
-      requestIp: null,
-      to: vi.fn() as never,
-      waitUntil: (task) => void pending.push(task),
-    },
-  );
   try {
+    await handle(
+      new Request("https://agent.example.com/eve/v1/slack", {
+        body,
+        headers: {
+          "content-type": "application/json",
+          "x-slack-request-timestamp": String(timestamp),
+          "x-slack-signature": signature,
+        },
+        method: "POST",
+      }),
+      {
+        waitUntil: (task) => void pending.push(task),
+      },
+    );
     await Promise.all(pending);
   } finally {
-    await runtime.dispose();
+    await agent.close();
   }
 }

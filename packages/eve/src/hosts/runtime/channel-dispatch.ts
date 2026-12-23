@@ -10,7 +10,12 @@ import {
 } from "#channel/adapter.js";
 import { buildAdapterContext } from "#channel/adapter-context.js";
 import { WAIT_UNTIL_TIMEOUT_MS } from "#channel/background-work.js";
-import { isCompiledChannel, type CompiledChannel } from "#channel/compiled-channel.js";
+import {
+  isCompiledChannel,
+  setChannelInstrumentationKind,
+  type CompiledChannel,
+} from "#channel/compiled-channel.js";
+import { buildChannelInstrumentationProjection } from "#channel/instrumentation.js";
 import { attachCommandDelivery } from "#channel/delivery.js";
 import type {
   DeliverPayload,
@@ -20,10 +25,22 @@ import type {
   SessionCommandResult,
   TurnMode,
 } from "#channel/types.js";
+import { buildConversationContext } from "#channel/conversation-context.js";
+import { withLiveChannelState } from "#channel/live-channel-state.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { AuthKey, ContinuationTokenKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
+import {
+  AuthKey,
+  ChannelInstrumentationKey,
+  ContinuationTokenKey,
+  SessionIdKey,
+  SessionKey,
+  ToolChannelKey,
+} from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { defineChannel, type ChannelDefinition } from "#definitions/authoring/channel.js";
+import { channelOf } from "#definitions/frame.js";
+import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 import type { ActorChannelHost, ChannelBatchItem } from "#hosts/fenced/actor-channel.js";
 import { projectActiveTurnFromRecord } from "#hosts/fenced/active-turn.js";
 import type { ChannelBindingRecord, ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
@@ -102,16 +119,15 @@ export function createRuntimeChannelRegistry(
     if (key.length === 0) {
       throw new Error("createAgent(config, { channels }) keys must be non-empty strings.");
     }
-    compiled.set(
-      key,
-      isCompiledChannel(input)
-        ? input
-        : (defineChannel(input as ChannelDefinition<any, any, any, any>) as CompiledChannel<
-            any,
-            any,
-            any
-          >),
-    );
+    const ch = isCompiledChannel(input)
+      ? input
+      : (defineChannel(input as ChannelDefinition<any, any, any, any>) as CompiledChannel<
+          any,
+          any,
+          any
+        >);
+    setChannelInstrumentationKind(ch, `channel:${key}`);
+    compiled.set(key, ch);
   }
   return {
     require(key, sessionId) {
@@ -369,7 +385,7 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
     if (
       existing !== undefined &&
       existing.expectedDispatchedSeq === binding.dispatchedSeq &&
-      existing.binding.turnId === binding.turnId
+      (existing.binding.turnId === binding.turnId || existing.binding.turnId === undefined)
     ) {
       existing.binding = binding;
       return existing;
@@ -409,6 +425,46 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
   };
 
   return {
+    seedStepContext(ctx, { binding, drive, sessionId }) {
+      const adapter = requireAdapter(binding, sessionId);
+      if (adapter === undefined) return;
+      const live = ensureLiveSlice(drive, adapter, binding, sessionId);
+      const refreshChannelContext = () => {
+        const liveAdapter = { ...adapter, state: live.state };
+        ctx.setVirtualContext(
+          ChannelInstrumentationKey,
+          buildChannelInstrumentationProjection({
+            adapter: liveAdapter,
+            channelName: binding.channelKey,
+          }),
+        );
+        ctx.setVirtualContext(
+          ConversationContextKey,
+          buildConversationContext(
+            {
+              adapter: liveAdapter,
+              auth: binding.auth,
+              channelName: binding.channelKey,
+              continuationToken: binding.continuationToken,
+              input: {},
+            },
+            resolveInstrumentationEnvironment(),
+          ),
+        );
+      };
+      refreshChannelContext();
+      ctx.setVirtualContext(ToolChannelKey, {
+        get channel() {
+          return withLiveChannelState(channelOf(ctx), {
+            getState: () => live.state,
+            persist: refreshChannelContext,
+          });
+        },
+        to: () => {
+          throw new Error("Cross-channel delivery is unavailable in this runtime context.");
+        },
+      });
+    },
     async recover({ binding, drive, ended, nextLineSeq, readLines, sessionId, filteredSkips }) {
       const adapter = requireAdapter(binding, sessionId);
       if (adapter === undefined) {
