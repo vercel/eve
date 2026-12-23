@@ -427,8 +427,6 @@ export function createLocalRuntime(
       if (runtime === undefined) agentRuntimes.set(child.agent, (runtime = buildRuntime(child)));
       return runtime;
     }
-    if (child.dynamicSubagentAgentConfig || child.agentSessionRuntimeOverrides)
-      return buildRuntime(child);
     const key = JSON.stringify(child);
     let runtime = runtimes.get(key);
     if (runtime === undefined) runtimes.set(key, (runtime = buildRuntime(child)));

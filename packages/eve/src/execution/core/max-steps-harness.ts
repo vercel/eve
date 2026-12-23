@@ -1,7 +1,6 @@
 import { type AlsContext, activeAlsContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { defineState } from "#definitions/authoring/state.js";
-import type { DynamicSubagentMaxStepsHarnessSpec } from "#shared/dynamic-agent-config.js";
 import {
   defineHarness,
   type Harness,
@@ -27,19 +26,12 @@ interface StepCounterState {
 const DEFAULT_MAX_STEPS = 200;
 
 const maxStepsLimitKey = new ContextKey<number>("eve/max-steps:limit");
-const staticMaxStepsSpecs = new WeakMap<Harness, DynamicSubagentMaxStepsHarnessSpec>();
 const suppressedLimitActions = new WeakMap<object, HarnessAction>();
 
 const maxStepsState = /*#__PURE__*/ defineState<StepCounterState | undefined>(
   "eve/max-steps",
   () => undefined,
 );
-
-export function staticMaxStepsHarnessSpecOf(
-  harness: Harness,
-): DynamicSubagentMaxStepsHarnessSpec | undefined {
-  return staticMaxStepsSpecs.get(harness);
-}
 
 /** Creates a harness layer enforcing a per-turn step limit. */
 export function createMaxStepsHarness(
@@ -68,7 +60,7 @@ export function createMaxStepsHarness(
     return result;
   };
 
-  const harness = defineHarness({
+  return defineHarness({
     next: async (ctx, below) => {
       const action = await below();
       const max = maxOf(ctx);
@@ -146,14 +138,6 @@ export function createMaxStepsHarness(
       selectTools: async (ctx, below) => (atWrapUpLimit(ctx) ? {} : await below()),
     }),
   });
-  if (typeof limit === "number") {
-    staticMaxStepsSpecs.set(harness, {
-      kind: "max-steps",
-      limit: normalizeLimit(limit),
-      ...(options.onExceed !== undefined && { onExceed: options.onExceed }),
-    });
-  }
-  return harness;
 }
 
 /** Default core max-steps harness enforcing a 200-step per-turn limit. */

@@ -5,7 +5,6 @@ import { compiledDelegates } from "#execution/agent-sessions/metadata.js";
 import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
-import { resolveDynamicSubagentHarness } from "#runtime/subagents/dynamic-agent-config.js";
 import {
   registerCodeWorkflow,
   type CodeWorkflowFunction as WorkflowFunction,
@@ -123,12 +122,7 @@ function createSessionAgentFromBundle(
       return node.connections.length === 0 && !hasDynamic ? undefined : node.connections;
     },
     delegates: (ctx) => compiledDelegates(bundle, ctx),
-    harness: async (dynamicHarness) => {
-      const plan = await agentContentsOf(bundle);
-      if (dynamicHarness === undefined) return buildAgentStack(plan);
-      const harness = await resolveDynamicSubagentHarness({ bundle, harness: dynamicHarness });
-      return buildAgentStack({ ...plan, harness });
-    },
+    harness: async () => buildAgentStack(await agentContentsOf(bundle)),
     id: () => bundle.turnAgent?.id ?? "",
     name: () => bundle.resolvedAgent?.config?.name,
     nodeId: () => bundle.nodeId,
