@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire, isBuiltin } from "node:module";
 import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -11,6 +11,7 @@ import {
   parsePackageName,
   specifierToFacadeId,
 } from "./rolldown.mjs";
+import { pathSource } from "../src/internal/bundler/filters.ts";
 import { onVendoredDependencyLog } from "../src/internal/bundler/vendored-dependency-log.ts";
 
 export { specifierToFacadeId };
@@ -19,7 +20,6 @@ const VIRTUAL_FACADE_PREFIX = "\0eve-vendor-facade:";
 const ESM_INTEROP_PREFIX = "\0eve-vendor-esm-interop:";
 const REPLACE_PREFIX = "\0eve-vendor-replace:";
 const NEUTRAL_REF_PREFIX = "__EVE_NEUTRAL_VENDOR_REF__/";
-const escapeRe = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function matchesPackageOrSubpath(specifier, packageSet) {
   const pkg = parsePackageName(specifier);
@@ -226,8 +226,9 @@ function createPolicyReplacePlugin(policy, packageRoot) {
   const matchedStampedRules = new Set();
   const stampRules = rules.flatMap((rule, index) => {
     if (rule.kind !== "stamp-package-version") return [];
-    const suffix = escapeRe(`${rule.package}/${rule.file}`).replaceAll("/", "[\\\\/]");
-    return [{ index, rule, id: new RegExp(`[\\\\/]${suffix}$`) }];
+    return [
+      { index, rule, id: new RegExp(`[\\\\/]${pathSource(`${rule.package}/${rule.file}`)}$`) },
+    ];
   });
 
   return {
@@ -499,7 +500,6 @@ function assertSynchronousRequireSafe(chunkByFile, entryIds, parseAst) {
       if (visited.has(file)) continue;
       visited.add(file);
       const chunk = chunkByFile.get(file);
-      if (chunk === undefined) continue;
       if (
         chunk.code.includes("await") &&
         hasTopLevelAwait(
@@ -667,14 +667,12 @@ async function runStagedVendorBuild({
 
   const packagesByName = new Map();
   const expectedFiles = new Set();
-  const emittedNeutralChunks = [];
-  const emittedNodeChunks = [];
+  const chunkByFile = new Map();
 
   const runVendorRolldownPass = async ({
     assertNoBuiltins = false,
     chunkFileNames,
     conditionNames,
-    emittedChunks,
     input,
     passName,
     platform,
@@ -691,7 +689,7 @@ async function runStagedVendorBuild({
           generateBundle(_outputOptions, bundle) {
             for (const output of Object.values(bundle)) {
               if (output.type !== "chunk") continue;
-              emittedChunks.push({
+              chunkByFile.set(output.fileName, {
                 code: output.code,
                 fileName: output.fileName,
                 imports: output.imports,
@@ -762,7 +760,6 @@ async function runStagedVendorBuild({
   await runVendorRolldownPass({
     assertNoBuiltins: true,
     chunkFileNames: "_chunks/vm-[name]-[hash].js",
-    emittedChunks: emittedNeutralChunks,
     input: neutralInputs,
     passName: "neutral",
     platform: "neutral",
@@ -775,7 +772,6 @@ async function runStagedVendorBuild({
   await runVendorRolldownPass({
     chunkFileNames: "_chunks/[name]-[hash].js",
     conditionNames: ["eve-source"],
-    emittedChunks: emittedNodeChunks,
     input: nodeInputs,
     passName: "node",
     platform: "node",
@@ -819,13 +815,13 @@ async function runStagedVendorBuild({
       expectedFiles.add(destRel.replaceAll("\\", "/"));
     }
     if (assetSpec.coLocateWith !== undefined) {
-      const entryPath = join(outputDir, `${assetSpec.coLocateWith}.js`);
-      if (!existsSync(entryPath)) {
+      const entryChunk = chunkByFile.get(`${assetSpec.coLocateWith}.js`);
+      if (entryChunk === undefined) {
+        const entryPath = join(outputDir, `${assetSpec.coLocateWith}.js`);
         throw new Error(`Expected co-located entry "${entryPath}" for "${assetSpec.from}".`);
       }
-      const entrySource = await readFile(entryPath, "utf8");
       for (const destRel of assetSpec.destFiles ?? assetSpec.files.map((f) => posix.basename(f))) {
-        if (!entrySource.includes(destRel)) {
+        if (!entryChunk.code.includes(destRel)) {
           throw new Error(
             `Expected pinned entry "${assetSpec.coLocateWith}.js" to retain direct reference to co-located asset "${destRel}".`,
           );
@@ -882,7 +878,7 @@ async function runStagedVendorBuild({
   }
 
   for (const rule of policy.allowEmbeddedCopies ?? []) {
-    const matchedChunks = [...emittedNeutralChunks, ...emittedNodeChunks].filter((chunk) =>
+    const matchedChunks = [...chunkByFile.values()].filter((chunk) =>
       chunk.code.includes(rule.signature),
     );
     const totalBytes = matchedChunks.reduce(
@@ -907,11 +903,7 @@ async function runStagedVendorBuild({
     );
   }
 
-  assertSynchronousRequireSafe(
-    new Map([...emittedNeutralChunks, ...emittedNodeChunks].map((c) => [c.fileName, c])),
-    policy.worldRequireEntries ?? [],
-    parseAst,
-  );
+  assertSynchronousRequireSafe(chunkByFile, policy.worldRequireEntries ?? [], parseAst);
 
   const sbomPath = join(outputDir, "sbom.cdx.json");
   await writeFile(

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import type { Plugin } from "vite";
 
-import { exactRegex } from "#internal/bundler/filters.js";
+import { escapeRegex, exactRegex } from "#internal/bundler/filters.js";
 import { applyWorkflowTransform } from "#internal/workflow-build/workflow-builders.js";
 import { workflowTransformFilename } from "#internal/workflow-build/workflow-file-identity.js";
 
@@ -88,7 +88,7 @@ function createWorkflowTransformPlugin(): Plugin {
         id: {
           include: /\.[cm]?[jt]sx?$/,
           exclude: [
-            new RegExp(`[\\\\/]${WORKFLOW_TEST_OUTPUT_DIR}[\\\\/]`),
+            new RegExp(`[\\\\/]${escapeRegex(WORKFLOW_TEST_OUTPUT_DIR)}[\\\\/]`),
             /[\\/]node_modules[\\/]/,
           ],
         },

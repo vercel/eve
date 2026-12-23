@@ -55,7 +55,10 @@ import { resolvePackageSourceFilePath } from "#internal/application/package.js";
 import { buildSingleRolldownChunk, buildWithRolldown } from "#internal/bundler/rolldown.js";
 import { createNodeEsmCompatBannerPlugin } from "#internal/node-esm-compat-banner.js";
 import type { AuthoredWorkflowModules } from "#internal/workflow-build/builder-support.js";
-import { prepareAuthoredWorkflowDirectives } from "#internal/workflow-build/authored-workflow-directives.js";
+import {
+  prepareAuthoredWorkflowDirectives,
+  WORKFLOW_DIRECTIVE_CODE_FILTER,
+} from "#internal/workflow-build/authored-workflow-directives.js";
 import {
   applyWorkflowTransform,
   isAuthoredApplicationModule,
@@ -600,7 +603,6 @@ async function buildAuthoredModuleBundle(
   }
 }
 
-const WORKFLOW_DIRECTIVE_CODE_FILTER = /use step|\\|workflow|defineWorkflowTool/;
 const AUTHORED_DIRECTIVE_FILTER = {
   id: { include: AUTHORED_BUNDLED_MODULE_EXTENSION, exclude: /[\\/]node_modules[\\/]/ },
   code: WORKFLOW_DIRECTIVE_CODE_FILTER,
@@ -649,7 +651,7 @@ export function createAuthoredWorkflowDirectivePlugin(input: {
     name: "eve-authored-workflow-directives",
     transform: {
       filter: {
-        id: /^[^?#]*\.[cm]?[jt]sx?(?:[?#]|$)/,
+        id: /\.[cm]?[jt]sx?(?:\?|$)/,
         code: WORKFLOW_DIRECTIVE_CODE_FILTER,
       },
       async handler(source: string, id: string) {

@@ -166,7 +166,7 @@ function createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier,
       filter: { id: /^(?![./\0]|node:)./ },
       handler(source, importer, options) {
         if (importer === undefined) return null;
-        if (source.startsWith("#") && typeof importer === "string") {
+        if (source.startsWith("#")) {
           const cleanImporter = importer.split(/[?#]/u, 1)[0];
           const relFromSrc = relative(SRC_ABS_DIR, cleanImporter).replaceAll("\\", "/");
           if (relFromSrc.startsWith("self-modification/")) {
@@ -185,7 +185,7 @@ function createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier,
         if (DIRECT_EXTERNAL_PACKAGES.has(pkg)) return null;
         if (!VENDORED_PACKAGES.has(pkg)) {
           throw new Error(
-            `${importer ?? "eve"} imports "${source}" (package "${pkg}"), which is not listed in vendor.policy.mjs (dependencies, peers, or vendored).`,
+            `${importer} imports "${source}" (package "${pkg}"), which is not listed in vendor.policy.mjs (dependencies, peers, or vendored).`,
           );
         }
         const facadeId = specifierToFacadeId(source, vendorPolicy.extraEntries);
