@@ -522,7 +522,6 @@ export class SessionExecution {
 
   private async finishCancelledTurn(turn: ActiveTurn): Promise<TurnOutcome> {
     await this.handleBoundaryMessages(turn.takeBoundaryMessages(isAgentSessionMessage));
-    await this.drainContinuationWakes(turn);
     await this.cancelTurnWork();
     const by = turn.cancelledBy;
     return by === undefined

@@ -1068,19 +1068,27 @@ describe("workflowToolContinuationDriver", () => {
 
   it("settles and removes activeCalls when sendHeldCommands gets false on started wake", async () => {
     const mock = createMockWorkflowRunsPort();
-    mock.port.send = async () => false;
+    let sendCalls = 0;
+    mock.port.send = async () => {
+      sendCalls += 1;
+      return false;
+    };
     const { base, drain } = setupRunner({
       port: mock.port,
       tools: [makeWorkflowTool("worker", "serve")],
       turns: [
         { toolCall: { id: "start-1", input: { job: "alpha" }, name: "worker" } },
         "Started.",
-        {
-          toolCall: {
-            id: "follow-1",
-            input: { job: "beta", taskId: "worker-start-1" },
-            name: "worker",
-          },
+        () => {
+          const entry = mock.started[0]!.entry;
+          const taskId = entry.entryPoint === "execute" ? "" : entry.taskId;
+          return {
+            toolCall: {
+              id: "follow-1",
+              input: { job: "beta", taskId },
+              name: "worker",
+            },
+          };
         },
         "Sent follow-up.",
       ],
@@ -1091,6 +1099,10 @@ describe("workflowToolContinuationDriver", () => {
     expect(detached1).toBeDefined();
 
     const afterSecond = await drain(afterFirst.session, { message: "Send follow-up." });
+    const [detachedBeforeStarted] = readWorkflowToolContinuations(
+      afterSecond.session.state,
+    ).detached;
+    expect(detachedBeforeStarted?.state.heldCommands).toHaveLength(1);
     const afterStarted = await drain(
       afterSecond.session,
       wakeInput(detached1!.state.hookToken, {
@@ -1108,24 +1120,33 @@ describe("workflowToolContinuationDriver", () => {
       }),
     );
 
+    expect(sendCalls).toBe(1);
     const [detachedAfter] = readWorkflowToolContinuations(afterStarted.session.state).detached;
     expect(detachedAfter?.state.activeCalls.map((c) => c.callId)).not.toContain("follow-1");
   });
 
-  it("cleans up activeCalls and settles with error when receive port.send returns false without aborting sibling launches", async () => {
+  it("cleans up activeCalls, settles projection, and returns error when receive port.send returns false without aborting sibling launches", async () => {
     const mock = createMockWorkflowRunsPort();
-    mock.port.send = async () => false;
+    let sendCalls = 0;
+    mock.port.send = async () => {
+      sendCalls += 1;
+      return false;
+    };
     const { base, drain } = setupRunner({
       port: mock.port,
       tools: [makeWorkflowTool("worker", "serve"), makeWorkflowTool("sibling", "task")],
       turns: [
         { toolCall: { id: "start-1", input: {}, name: "worker" } },
         "Started.",
-        {
-          toolCalls: [
-            { id: "recv-1", input: { taskId: "worker-start-1" }, name: "worker" },
-            { id: "sib-1", input: {}, name: "sibling" },
-          ],
+        () => {
+          const entry = mock.started[0]!.entry;
+          const taskId = entry.entryPoint === "execute" ? "" : entry.taskId;
+          return {
+            toolCalls: [
+              { id: "recv-1", input: { taskId }, name: "worker" },
+              { id: "sib-1", input: {}, name: "sibling" },
+            ],
+          };
         },
         "Handled receive failure and started sibling.",
       ],
@@ -1151,11 +1172,15 @@ describe("workflowToolContinuationDriver", () => {
     );
 
     const afterReceive = await drain(afterStarted.session, { message: "Follow up and sibling." });
+    expect(sendCalls).toBe(1);
     expect(mock.started).toHaveLength(2);
     const workerAfter = readWorkflowToolContinuations(afterReceive.session.state).detached.find(
       ({ state }) => state.taskId === detached1!.state.taskId,
     );
     expect(workerAfter?.state.activeCalls.map((c) => c.callId)).not.toContain("recv-1");
+    expect(storedProjection(afterReceive.session.state).view.calls["recv-1"]?.status).toBe(
+      "settled",
+    );
   });
 
   it("preserves endsTurn when an endsTurn workflow finishes before a builtin-durable sibling", async () => {
@@ -1310,5 +1335,37 @@ describe("workflowToolContinuationDriver", () => {
         },
       ],
     });
+
+    const clearedWorking = await contextStorage.run(ctx, () => {
+      enterSessionProjection(ctx, afterStart.session.state);
+      return makeRunnerForClear(mock.port)(afterStart.session);
+    });
+    const [retainedWorking] = readWorkflowToolContinuations(clearedWorking.session.state).detached;
+    expect(retainedWorking).toBeDefined();
+    expect(retainedWorking!.state.cancelled).toBe(true);
+    expect(retainedWorking!.continuation.task?.holdsTurn).toBe(false);
+    expect(liveWorkflowRuns(clearedWorking.session.state)).toHaveLength(1);
+
+    const { sessionUsage } = await import("#harness/session-usage.js");
+    const afterLateOutcome = await drain(
+      clearedWorking.session,
+      wakeInput(retainedWorking!.state.hookToken, {
+        from: {
+          callId: "start-1",
+          input: {},
+          runId: retainedWorking!.state.runId,
+          sequence: 0,
+          stepIndex: 0,
+          taskId: retainedWorking!.state.taskId,
+          toolName: "worker",
+          turnId: "turn_0",
+        },
+        kind: "outcome",
+        result: { status: "cancelled" },
+        usage: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 120, outputTokens: 30 },
+      }),
+    );
+    expect(liveWorkflowRuns(afterLateOutcome.session.state)).toHaveLength(0);
+    expect(sessionUsage(afterLateOutcome.session).inputTokens).toBeGreaterThanOrEqual(120);
   });
 });

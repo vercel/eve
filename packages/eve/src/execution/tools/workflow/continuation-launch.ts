@@ -536,6 +536,10 @@ export async function launchStartingBatch(
           taskId: op.taskId,
           toolName: op.entry.toolName,
         });
+        const failOutcome: TaskCallOutcome = { error: err.message, status: "failed" };
+        await store.apply(
+          settleTask(store.view(), { calls: [{ callId: op.entry.callId }], outcome: failOutcome }),
+        );
         const target = readWorkflowToolContinuations(store.session().state).detached.find(
           ({ state }) => state.taskId === op.taskId,
         );
