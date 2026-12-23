@@ -89,6 +89,8 @@ import {
   syncAlarmIndex,
 } from "./session-record.js";
 import type { SessionStorage } from "./storage.js";
+import type { ActiveTurnSnapshot } from "#shared/active-turn.js";
+import { projectActiveTurnFromRecord } from "./active-turn.js";
 
 const log = /*#__PURE__*/ createLogger("execution.fenced-actor");
 
@@ -185,6 +187,7 @@ export interface FencedActorRuntime {
   end(sessionId: string, reason?: string): Promise<ActorDeliverResult>;
   scanDueAlarms(at?: number): Promise<readonly string[]>;
   getRecord(sessionId: string): Promise<SessionRecord | undefined>;
+  getTurnState(sessionId: string): Promise<ActiveTurnSnapshot>;
 }
 
 type LocalSession = BaseLocalSession<ActorDeliverResult>;
@@ -967,6 +970,8 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
 
     end: (sessionId, reason) => controls.runControl(sessionId, { kind: "end", reason }),
     getRecord: readRecord,
+    getTurnState: async (sessionId) =>
+      projectActiveTurnFromRecord(await readRecord(sessionId), now()),
 
     async interrupt(sessionId, interruptOptions) {
       const pending: {

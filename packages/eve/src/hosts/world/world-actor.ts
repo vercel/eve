@@ -92,6 +92,7 @@ import {
   type WorldIoConfig,
   type WorldSessionRecord,
 } from "./world-actor-io.js";
+import { projectActiveTurnFromRecord } from "#hosts/fenced/active-turn.js";
 import type { WorldPort, WorldQueueOptions, WorldQueueResult } from "./world-port.js";
 
 const log = createLogger("execution.world-actor");
@@ -1815,6 +1816,8 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     end: (sessionId, reason) => controls.runControl(sessionId, { kind: "end", reason }),
 
     getRecord: readRecord,
+    getTurnState: async (sessionId) =>
+      projectActiveTurnFromRecord(await readRecord(sessionId), now()),
 
     async handleQueueMessage(message, meta, options) {
       const input = (message as { readonly input?: unknown } | null)?.input;

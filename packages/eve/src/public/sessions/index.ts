@@ -1,5 +1,11 @@
 export type { Delivery, DeliveryReadOptions, DeliveryResult } from "#shared/delivery.js";
-export type { SessionReader, SessionStreamOptions } from "#shared/session.js";
+export type {
+  ActiveTurnSnapshot,
+  ActiveTurnTaskSummary,
+  ActiveTurnWaitKind,
+  SessionReader,
+  SessionStreamOptions,
+} from "#shared/session.js";
 export type {
   Session,
   SessionReplyOptions,

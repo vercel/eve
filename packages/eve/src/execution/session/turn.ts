@@ -410,7 +410,7 @@ export class SessionExecution {
           return { taskWake: true, input: this.withSteering(turn, {}) };
         }
         if (interrupted) {
-          const steering = turn.takeSteering({ heldSince });
+          const steering = turn.takeSteering();
           if (steering !== undefined) return steering;
         }
       }
@@ -437,7 +437,7 @@ export class SessionExecution {
             const continuationWakes = await this.prepareContinuationWakes(
               turn.takeContinuationWakes(),
             );
-            const steering = turn.takeSteering({ heldSince }) ?? this.withSteering(turn, {});
+            const steering = turn.takeSteering() ?? this.withSteering(turn, {});
             return {
               ...(continuationWakes !== undefined && { continuationWakes }),
               ...steering,

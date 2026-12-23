@@ -1702,6 +1702,70 @@ describe("SessionExecution checkpoints", () => {
     expect(queue.takeNext()).toMatchObject({ delivery: bobsMessage, kind: "turn" });
   });
 
+  it("delivers cross-principal retain steering immediately while paused on working tasks", async () => {
+    const { sessionState, taskId } = stateWithWorkingTask();
+    const alice = {
+      attributes: {},
+      authenticator: "slack",
+      issuer: "slack:T1",
+      principalId: "U_ALICE",
+      principalType: "user" as const,
+    };
+    const bob = {
+      attributes: {},
+      authenticator: "slack",
+      issuer: "slack:T1",
+      principalId: "U_BOB",
+      principalType: "user" as const,
+    };
+    const bobRetainSteer: DeliverHookPayload = {
+      auth: bob,
+      kind: "deliver",
+      payloads: [{ message: "Include the EU rollout link." }],
+      principalPolicy: "retain",
+      turnPolicy: "steer",
+    };
+    const payloads: SessionInboxPayload[] = [bobRetainSteer];
+    const inbox: SessionInbox = { ...idleInbox(), next: vi.fn(async () => payloads.shift()) };
+    const queue = new SessionInputQueue([]);
+    const resumed: { input?: TurnStepInput["input"] }[] = [];
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "paused",
+          on: "tasks",
+          serializedContext: input.serializedContext,
+          sessionState,
+          taskIds: [taskId],
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          resumed.push({ input: input.input });
+          return {
+            action: "parked",
+            serializedContext: input.serializedContext,
+            sessionState: state(""),
+            settled: { output: "Updated rollout brief." },
+          };
+        }),
+      );
+
+    await expect(
+      createExecution({ inbox, queue, sessionState }).runTurn({
+        delivery: {
+          auth: alice,
+          kind: "deliver",
+          payloads: [{ message: "Prepare the rollout brief." }],
+        },
+      }),
+    ).resolves.toMatchObject({ kind: "park", settled: { output: "Updated rollout brief." } });
+
+    expect(resumed).toEqual([{ input: { delivery: bobRetainSteer } }]);
+    expect(queue.takeNext()).toBeUndefined();
+  });
+
   it("cancels the tasks still working when a turn ends anyway, so none outlives it", async () => {
     const { sessionState, taskId } = stateWithWorkingTask();
     const inbox: SessionInbox = { ...idleInbox(), next: vi.fn(() => new Promise<never>(() => {})) };

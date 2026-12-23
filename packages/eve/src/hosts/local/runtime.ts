@@ -35,6 +35,7 @@ import {
   inactiveCommandResult,
 } from "#execution/session-commands.js";
 import {
+  readSessionActiveTurn,
   readSessionEventHistory,
   readSessionEventStream,
   readSessionRecordHistory,
@@ -414,6 +415,7 @@ export function createLocalRuntime(
         await readSessionStreamTailIndex(id)
       ),
       getStreamTailInfo: async (id) => (await adoptStored(id), await readSessionStreamTailInfo(id)),
+      getTurnState: async (id) => (await adoptStored(id), await readSessionActiveTurn(id)),
       readChildBinding: readRemoteChildBinding,
       settled: actor.settled,
       holds: (token) => mailbox.holder(token) !== undefined,
