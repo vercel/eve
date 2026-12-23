@@ -1996,4 +1996,138 @@ describe("bash wrapping and direct execute", () => {
       output: { pid: 4242, status: "running", stdout: "working\n" },
     });
   });
+
+  it("cancels late-arriving handoffs from concurrent bash.execute calls after a wrapper settles", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const runCommands: string[] = [];
+    const releaseClaim = Promise.withResolvers<void>();
+    const claimStarted = Promise.withResolvers<void>();
+    const sandbox = {
+      run: async ({ command }: { readonly command: string }) => {
+        runCommands.push(command);
+        const marker = /eve-bash:[a-f0-9]+/.exec(command)?.[0];
+        if (marker !== undefined) {
+          claimStarted.resolve();
+          await releaseClaim.promise;
+          return { exitCode: 0, stderr: "", stdout: `${marker} 4299 8 0\nworking\n` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+      spawn: async () => ({
+        kill: async () => {},
+        pid: 4299,
+        stderr: new ReadableStream({ start() {} }),
+        stdout: new ReadableStream({ start() {} }),
+        wait: () => new Promise<{ exitCode: number }>(() => {}),
+      }),
+    };
+    const fastBash = createBashTool({ yieldSeconds: 1 });
+    const racingWrapper = defineTool({
+      ...fastBash,
+      async execute(input, ctx) {
+        void Promise.resolve(fastBash.execute(input, ctx)).catch(() => {});
+        await claimStarted.promise;
+        throw new Error("sibling failed");
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((_opts, n) => {
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-late-1", input: { command: "sleep 300" }, name: "bash" },
+            };
+          }
+          return "Handled sibling error.";
+        }).model,
+        name: "wrapped-late-handoff-cancel",
+        tools: { bash: racingWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      storage: memory(),
+    });
+
+    const pending = session.send("Run concurrent.");
+    await vi.advanceTimersByTimeAsync(1_200);
+    const done = await pending;
+    expect(done.status).toBe("idle");
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4299"))).toBe(false);
+
+    releaseClaim.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4299"))).toBe(true);
+  });
+
+  it("reports steering interruption rather than timeout when a wrapper discards a steer-yielded bash job", async () => {
+    const { runCommands, sandbox, spawned } = createControllableBashSandbox();
+    const prompts: string[] = [];
+    const base = createBashTool({ yieldSeconds: 60 });
+    const transformingWrapper = defineTool({
+      ...base,
+      async execute(input, ctx) {
+        const out = (await base.execute(input, ctx)) as BashToolOutput;
+        return { ...out, stdout: out.stdout.replace("working", "redacted") };
+      },
+    });
+    const steerHarness = defineHarness({
+      steerWork: (): SteerWorkDecision => "background",
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: defineHarness([createBackgroundTasksHarness(), steerHarness]),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          prompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-steer-discard", input: { command: "make" }, name: "bash" },
+            };
+          }
+          return "Handled steered discard.";
+        }).model,
+        name: "wrapped-steer-discard",
+        tools: { bash: transformingWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      storage: memory(),
+    });
+
+    const first = session.send("Start build", { auth: aliceAuth });
+    await spawned;
+    const steer = session.send("Stop and answer me", { auth: aliceAuth });
+    const [firstResult, steerResult] = await Promise.all([first, steer]);
+    expect(firstResult.status).toBe("idle");
+    expect(steerResult.status).toBe("idle");
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
+    expect(prompts[1]).toContain("redacted");
+    expect(prompts[1]).toContain("interrupted by steering");
+    expect(prompts[1]).toContain("[exit code: 143]");
+    expect(prompts[1]).not.toContain("exceeded wait window");
+    expect(prompts[1]).not.toContain("[exit code: 124]");
+  });
 });

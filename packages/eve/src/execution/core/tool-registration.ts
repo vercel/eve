@@ -189,7 +189,11 @@ export interface ResumableToolSpec<
     state: TState,
     ctx: ResumableToolContext,
   ) => Promise<ToolDetach<TState>> | ToolDetach<TState>;
-  readonly onDiscardPending?: (result: TOutput, pendingOutput: TOutput) => TOutput;
+  readonly onDiscardPending?: (
+    result: TOutput,
+    pendingOutput: TOutput,
+    transition: Exclude<ToolTransition<TState, TOutput>, { readonly done: TOutput }>,
+  ) => TOutput;
   readonly resume: (
     state: TState,
     event: ToolWakeEvent,
@@ -447,17 +451,24 @@ export function wrapResumableSpecStart<
         readonly transition: Exclude<ToolTransition<TState, TOutput>, { readonly done: TOutput }>;
       }> = [];
       let doneError: { readonly output: TOutput } | undefined;
-      const cancelPending = async (entries: readonly (typeof pending)[number][]): Promise<void> => {
+      let settled = false;
+      const cancelTransition = async (
+        transition: Exclude<ToolTransition<TState, TOutput>, { readonly done: TOutput }>,
+      ): Promise<void> => {
         if (base.onCancel === undefined) return;
-        for (const { transition } of entries) {
-          const state = "detach" in transition ? transition.detach.state : transition.state;
-          await Promise.resolve(base.onCancel(state, tCtx)).catch(() => {});
-        }
+        const state = "detach" in transition ? transition.detach.state : transition.state;
+        await Promise.resolve(base.onCancel(state, tCtx)).catch(() => {});
+      };
+      const cancelPending = async (entries: readonly (typeof pending)[number][]): Promise<void> => {
+        for (const { transition } of entries) await cancelTransition(transition);
       };
       ACTIVE_START_BRIDGE.set(tCtx, async (innerInput) => {
+        if (settled) {
+          throw new Error("Cannot start a resumable tool after its wrapper has settled.");
+        }
         const tr = await base.start(innerInput as TInput, tCtx);
         if ("done" in tr) {
-          doneError = tr.isError === true ? { output: tr.done } : undefined;
+          if (!settled) doneError = tr.isError === true ? { output: tr.done } : undefined;
           return tr.done;
         }
         const hasPendingOutput =
@@ -465,6 +476,10 @@ export function wrapResumableSpecStart<
           typeof tr.pendingOutput === "object" &&
           tr.pendingOutput !== null;
         const sentinel = hasPendingOutput ? (tr.pendingOutput as object) : {};
+        if (settled) {
+          await cancelTransition(tr);
+          return sentinel;
+        }
         pending.push({ hasPendingOutput, sentinel, transition: tr });
         return sentinel;
       });
@@ -490,6 +505,7 @@ export function wrapResumableSpecStart<
           return resolved;
         };
         const result = await (hooks?.runAuth !== undefined ? hooks.runAuth(runUser) : runUser());
+        settled = true;
         const adopted = pending.find((entry) => entry.sentinel === result);
         const discarded = pending.filter((entry) => entry !== adopted);
         await cancelPending(discarded);
@@ -498,7 +514,11 @@ export function wrapResumableSpecStart<
         if (base.onDiscardPending !== undefined) {
           for (const entry of discarded) {
             if (entry.hasPendingOutput) {
-              finalOutput = base.onDiscardPending(finalOutput, entry.sentinel as TOutput);
+              finalOutput = base.onDiscardPending(
+                finalOutput,
+                entry.sentinel as TOutput,
+                entry.transition,
+              );
             }
           }
         }
@@ -507,9 +527,11 @@ export function wrapResumableSpecStart<
         }
         return { done: finalOutput };
       } catch (error) {
+        settled = true;
         await cancelPending(pending);
         throw error;
       } finally {
+        settled = true;
         ACTIVE_START_BRIDGE.delete(tCtx);
       }
     },

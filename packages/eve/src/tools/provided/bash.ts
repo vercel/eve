@@ -176,7 +176,7 @@ export function createBashTool(
             wait: { wakeAt: Math.min(nowMs + 2_000, deadlineMs) },
           };
         },
-        onDiscardPending: (result, pendingOutput) => {
+        onDiscardPending: (result, pendingOutput, transition) => {
           if (
             typeof result !== "object" ||
             result === null ||
@@ -195,15 +195,17 @@ export function createBashTool(
           }
           const { message: _message, outputDirectory: _dir, pid: _pid, ...rest } = rec;
           const prevStderr = typeof rec.stderr === "string" ? rec.stderr : "";
-          const note =
-            "Command exceeded wait window and was stopped because the wrapper did not forward the running bash result directly.";
+          const timedOut = "detach" in transition;
+          const note = timedOut
+            ? "Command exceeded wait window and was stopped because the wrapper did not forward the running bash result directly."
+            : "Command was interrupted by steering and stopped because the wrapper did not forward the running bash result directly.";
           const stderr =
             prevStderr === ""
               ? `${note}\n`
               : `${prevStderr.endsWith("\n") ? prevStderr : `${prevStderr}\n`}${note}\n`;
           return {
             ...rest,
-            exitCode: 124,
+            exitCode: timedOut ? 124 : 143,
             status: "completed",
             stderr,
             stdout: typeof rec.stdout === "string" ? rec.stdout : "",
