@@ -3,20 +3,24 @@ import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import {
+  createBundledRuntimeCompiledArtifactsSource,
+  resolveSessionAgentFromSource,
+} from "#execution/session/runtime-artifacts-source.js";
+import { registerCodeWorkflow } from "#execution/tools/workflow/code-workflows.js";
+import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
-import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
-import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
+import { withTimeout } from "#testing/entry-test-helpers.js";
+import { captureEventStream, filterEventsByType } from "#testing/events.js";
 import {
   returnAskAnswerBody,
   waitingForCleanupBody,
   returnAskAnswerWorkflow,
   waitingForCleanupWorkflow,
 } from "#testing/workflow-tool-fixtures.js";
-import { startInProcessEntry } from "#testing/session-host/in-process-host.js";
-import { resumeRoutedHook } from "#execution/hosts.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineTool } from "#tools/definition.js";
@@ -35,7 +39,7 @@ const ALICE = {
   principalType: "user" as const,
 };
 
-type Stage = Awaited<ReturnType<ReturnType<typeof captureTurnEvents>["nextTurn"]>>;
+type Stage = Awaited<ReturnType<ReturnType<typeof captureEventStream>["nextTurn"]>>;
 
 const DEPLOY_INPUT = {
   additionalProperties: false,
@@ -109,58 +113,71 @@ async function withDynamicRun(
   const continuationToken = `http:${name}`;
 
   await runtime.run(async () => {
-    const run = await startInProcessEntry(
-      {
-        kind: "initial",
-        ownerDeploymentId: "dpl_inline",
-        input: { message: "Use confirm_deploy for the api service." },
-        serializedContext: {
-          ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),
-          "eve.capabilities": { requestInput: true },
-        },
-      },
-      { workflows: [returnAskAnswerBody(), waitingForCleanupBody()] },
-    );
-    const stream = captureTurnEvents(run);
-    const delivery = createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" });
+    for (const wf of [returnAskAnswerBody(), waitingForCleanupBody()]) {
+      registerCodeWorkflow(wf.workflowId, wf.body);
+    }
+    const agent = await resolveSessionAgentFromSource({
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+    });
+    const embedded = createAgent(agent.config!);
+    const sessionRuntime = createEmbeddedRuntime(embedded);
+    const created = await sessionRuntime.createSession({
+      adapter: { kind: "http" },
+      auth: ALICE,
+      capabilities: { requestInput: true },
+      continuationToken,
+      input: { message: "Use confirm_deploy for the api service." },
+    });
+    const stream = captureEventStream(created.events);
+    const nextDelivery = () =>
+      createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" });
     try {
       await body({
         offered,
         first: () => withTimeout(stream.nextTurn(), "first turn"),
         async deliver(message) {
-          await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
-            auth: ALICE,
-            kind: "send",
-            delivery,
-            payload: { message },
+          await sessionRuntime.dispatchSession({
+            command: {
+              auth: ALICE,
+              kind: "send",
+              delivery: nextDelivery(),
+              payload: { message },
+            },
+            sessionId: created.sessionId,
           });
         },
         async answer(stage) {
           const question = questionsIn(stage)[0];
           expect(question).toBeDefined();
-          await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(run.runId)), {
-            auth: ALICE,
-            kind: "send",
-            delivery,
-            payload: {
-              answers: [{ interactionId: question!.data.interactionId, optionId: "approve" }],
+          await sessionRuntime.dispatchSession({
+            command: {
+              auth: ALICE,
+              kind: "send",
+              delivery: nextDelivery(),
+              payload: {
+                answers: [{ interactionId: question!.data.interactionId, optionId: "approve" }],
+              },
             },
+            sessionId: created.sessionId,
           });
           return await withTimeout(stream.nextTurn(), "answered");
         },
         async send(message) {
-          await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
-            auth: ALICE,
-            kind: "send",
-            delivery,
-            payload: { message },
+          await sessionRuntime.dispatchSession({
+            command: {
+              auth: ALICE,
+              kind: "send",
+              delivery: nextDelivery(),
+              payload: { message },
+            },
+            sessionId: created.sessionId,
           });
           return await withTimeout(stream.nextTurn(), "message");
         },
       });
     } finally {
       stream.dispose();
-      await run.cancel().catch(() => {});
+      await embedded.close().catch(() => {});
     }
   });
 }

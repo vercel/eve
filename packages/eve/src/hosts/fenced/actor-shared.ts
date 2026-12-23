@@ -1,9 +1,10 @@
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import type { CoreControl, CoreSnapshot, CoreStop } from "#execution/core/core-step.js";
+import { coalesceTurnInputs } from "#harness/messages.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput, SettledTurn, StepOutcome } from "#harness/types.js";
-import type { PrincipalAuth } from "#kernel/principal.js";
+import { ANONYMOUS_PRINCIPAL, principalOf, type PrincipalAuth } from "#kernel/principal.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
@@ -390,16 +391,49 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
     }
   }
   let taken: PendingDelivery | undefined;
+  const takenIds: string[] = [];
   if (control === undefined) {
     if (stop === undefined) {
-      taken =
-        turnId === undefined
-          ? record.pendingInputs[0]
-          : record.pendingInputs.find((entry) =>
-              canAdmitDuringActiveTurn(record.state, entry, local.activeTurnAuth, record.auth),
-            );
+      if (turnId === undefined) {
+        const first = record.pendingInputs[0];
+        if (first !== undefined) {
+          taken = first;
+          const firstId = deliveryIdOf(first);
+          if (firstId !== undefined) takenIds.push(firstId);
+          const canBatchStart = (entry: PendingDelivery): boolean =>
+            hasTurnPayload(entry) &&
+            entry.turnPolicy !== "queue" &&
+            entry.reply !== true &&
+            entry.answers === undefined &&
+            entry.authorizationCallbacks === undefined &&
+            entry.continuationWakes === undefined &&
+            entry.outputSchema === undefined &&
+            entry.channelMeta === undefined;
+          if (canBatchStart(first)) {
+            const firstPrincipal = principalOf(first.auth);
+            if (firstPrincipal !== ANONYMOUS_PRINCIPAL) {
+              for (let i = 1; i < record.pendingInputs.length; i++) {
+                const next = record.pendingInputs[i]!;
+                if (!canBatchStart(next) || principalOf(next.auth) !== firstPrincipal) break;
+                const merged = coalesceTurnInputs(taken, next);
+                taken = { ...taken, ...merged };
+                const nextId = deliveryIdOf(next);
+                if (nextId !== undefined) takenIds.push(nextId);
+              }
+            }
+          }
+        }
+      } else {
+        taken = record.pendingInputs.find((entry) =>
+          canAdmitDuringActiveTurn(record.state, entry, local.activeTurnAuth, record.auth),
+        );
+        const id = deliveryIdOf(taken);
+        if (id !== undefined) takenIds.push(id);
+      }
     } else if (stop === "cancel" && turnId === undefined) {
       taken = record.pendingInputs[0];
+      const id = deliveryIdOf(taken);
+      if (id !== undefined) takenIds.push(id);
     }
   }
   state.taken = taken;
@@ -409,7 +443,7 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
     local.activeTurnAuth = record.auth.current;
   }
   const takenId = deliveryIdOf(state.taken);
-  if (takenId !== undefined) state.takenIds.add(takenId);
+  for (const id of takenIds) state.takenIds.add(id);
   state.knownInputs = new Set(record.pendingInputs.map(deliveryIdOf));
   return { control, steps, stop, takenId, turnId };
 }
@@ -440,9 +474,17 @@ export function withoutTakenDelivery(
   taken: PendingDelivery | undefined,
 ): readonly PendingDelivery[] {
   if (taken === undefined) return pending;
-  const id = deliveryIdOf(taken);
-  const index = id === undefined ? 0 : pending.findIndex((entry) => deliveryIdOf(entry) === id);
-  return index < 0 ? pending : [...pending.slice(0, index), ...pending.slice(index + 1)];
+  const ids = new Set<string>();
+  const primary = deliveryIdOf(taken);
+  if (primary !== undefined) ids.add(primary);
+  for (const d of taken.deliveries ?? []) {
+    ids.add(d.deliveryId);
+  }
+  if (ids.size === 0) return pending.slice(1);
+  return pending.filter((entry) => {
+    const id = deliveryIdOf(entry);
+    return id === undefined || !ids.has(id);
+  });
 }
 
 interface ActorCommit {

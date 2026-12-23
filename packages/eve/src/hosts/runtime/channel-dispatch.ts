@@ -38,8 +38,10 @@ import {
   AuthKey,
   ChannelInstrumentationKey,
   ContinuationTokenKey,
+  InitiatorAuthKey,
   SessionIdKey,
   SessionKey,
+  SteeredByKey,
   ToolChannelKey,
 } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
@@ -194,10 +196,12 @@ export function buildChannelAdapterCtx(input: {
   readonly adapter: ChannelAdapter;
   readonly auth: SessionAuthContext | null;
   readonly continuationToken?: string;
+  readonly initiator?: SessionAuthContext | null;
   readonly position?: ChannelAdapterContext["position"];
   readonly scope?: ChannelAdapterContext["scope"];
   readonly sessionId: string;
   readonly state: Record<string, unknown>;
+  readonly steeredBy?: readonly SessionAuthContext[];
   readonly turnId?: string;
   readonly view?: SessionView;
   readonly waitUntil?: (task: Promise<unknown>) => void;
@@ -207,9 +211,19 @@ export function buildChannelAdapterCtx(input: {
   if (input.continuationToken !== undefined) {
     container.set(ContinuationTokenKey, input.continuationToken);
   }
+  const initiator = input.initiator ?? input.auth;
   container.set(AuthKey, input.auth);
+  container.set(InitiatorAuthKey, initiator);
+  if (input.steeredBy !== undefined && input.steeredBy.length > 0) {
+    container.set(SteeredByKey, input.steeredBy);
+  }
   container.setVirtualContext(SessionKey, {
-    auth: { current: input.auth, initiator: input.auth },
+    auth: {
+      current: input.auth,
+      initiator,
+      ...(input.steeredBy !== undefined &&
+        input.steeredBy.length > 0 && { steeredBy: input.steeredBy }),
+    },
     sessionId: input.sessionId,
     turn: {
       id: input.turnId ?? input.scope?.turnId ?? input.view?.session.latestTurnId ?? "",

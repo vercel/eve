@@ -1,6 +1,12 @@
 // @linux-only: workflow tool and stub/schedule approval requester identity; in-process
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { startInProcessEntry } from "#testing/session-host/in-process-host.js";
+import {
+  createBundledRuntimeCompiledArtifactsSource,
+  resolveSessionAgentFromSource,
+} from "#execution/session/runtime-artifacts-source.js";
+import { registerCodeWorkflow } from "#execution/tools/workflow/code-workflows.js";
+import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -8,12 +14,10 @@ import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic } from "#definitions/authoring/model.js";
 import type { ApprovalResponsePolicy } from "#approval/definition.js";
-import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { ALICE, BOB } from "#testing/core-session.js";
-import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
-import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
-import { resumeRoutedHook } from "#execution/hosts.js";
+import { withTimeout } from "#testing/entry-test-helpers.js";
+import { captureEventStream, filterEventsByType } from "#testing/events.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 import {
@@ -21,11 +25,11 @@ import {
   defineWorkflowTool,
 } from "#tools/workflow-definition.js";
 import { reportCallerBody, reportCallerWorkflow } from "#testing/workflow-tool-fixtures.js";
-import { STUB_CONTEXT_KEY, type ToolStub } from "#tool-stubs/types.js";
+import type { ToolStub } from "#tool-stubs/types.js";
 
 const anyoneResponds: ApprovalResponsePolicy = () => ({ status: "allowed" });
 
-type Stage = Awaited<ReturnType<ReturnType<typeof captureTurnEvents>["nextTurn"]>>;
+type Stage = Awaited<ReturnType<ReturnType<typeof captureEventStream>["nextTurn"]>>;
 
 function approvalsIn(stages: readonly Stage[]) {
   const events = stages.flat();
@@ -79,27 +83,24 @@ async function runWorkflowApprovalScenario(options: {
   const stages: Stage[] = [];
 
   await runtime.run(async () => {
-    const run = await startInProcessEntry(
-      {
-        kind: "initial",
-        ownerDeploymentId: "dpl_inline",
-        input: { message: options.message },
-        serializedContext: {
-          ...buildSerializedContext({ auth: { ...ALICE }, channelKind: "http", continuationToken }),
-          "eve.capabilities": { requestInput: true },
-          ...(options.scheduleInstance !== undefined && {
-            "eve.scheduleId": "workflows",
-            "eve.scheduleInstance": options.scheduleInstance,
-          }),
-          ...(options.stubs !== undefined && {
-            [STUB_CONTEXT_KEY]: { rules: options.stubs, token: `${options.name}-stubs` },
-          }),
-        },
-      },
-      { workflows: [reportCallerBody()] },
-    );
-    const commandInbox = sessionInboxHookToken(sessionCommandHookToken(run.runId));
-    const stream = captureTurnEvents(run);
+    const body = reportCallerBody();
+    registerCodeWorkflow(body.workflowId, body.body);
+    const agent = await resolveSessionAgentFromSource({
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+    });
+    const embedded = createAgent(agent.config!);
+    const sessionRuntime = createEmbeddedRuntime(embedded);
+    const created = await sessionRuntime.createSession({
+      adapter: { kind: "http" },
+      auth: { ...ALICE },
+      capabilities: { requestInput: true },
+      continuationToken,
+      input: { message: options.message },
+      ...(options.stubs !== undefined && {
+        toolStubs: { rules: options.stubs, token: `${options.name}-stubs` },
+      }),
+    });
+    const stream = captureEventStream(created.events);
     const next = async (label: string) => {
       const stage = await withTimeout(stream.nextTurn(), label);
       stages.push(stage);
@@ -113,27 +114,35 @@ async function runWorkflowApprovalScenario(options: {
             .filter((entry) => toolName === undefined || entry.toolName === toolName)
             .at(toolName === undefined ? -1 : 0);
           expect(request).toBeDefined();
-          await resumeRoutedHook(commandInbox, {
-            auth: approver,
-            delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-            kind: "send",
-            payload: { answers: [{ interactionId: request!.interactionId, optionId: "approve" }] },
+          await sessionRuntime.dispatchSession({
+            command: {
+              auth: approver,
+              delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+              kind: "send",
+              payload: {
+                answers: [{ interactionId: request!.interactionId, optionId: "approve" }],
+              },
+            },
+            sessionId: created.sessionId,
           });
           return await next("approved");
         },
         async send(auth, message) {
-          await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
-            auth,
-            delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-            kind: "send",
-            payload: { message },
+          await sessionRuntime.dispatchSession({
+            command: {
+              auth,
+              delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+              kind: "send",
+              payload: { message },
+            },
+            sessionId: created.sessionId,
           });
           return await next("message");
         },
       });
     } finally {
       stream.dispose();
-      await run.cancel().catch(() => {});
+      await embedded.close().catch(() => {});
     }
   });
   return stages;
