@@ -1819,6 +1819,9 @@ describe("bash wrapping and direct execute", () => {
     expect(slowDone.status).toBe("idle");
     expect(slowPrompts[1]).toContain("token=[REDACTED]");
     expect(slowPrompts[1]).not.toContain("SECRET");
+    expect(slowPrompts[1]).not.toContain("still running");
+    expect(slowPrompts[1]).not.toContain("kill -- -4242");
+    expect(slowPrompts[1]).toContain("[exit code: 124]");
     expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
   });
 

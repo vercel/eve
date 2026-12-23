@@ -189,6 +189,7 @@ export interface ResumableToolSpec<
     state: TState,
     ctx: ResumableToolContext,
   ) => Promise<ToolDetach<TState>> | ToolDetach<TState>;
+  readonly onDiscardPending?: (result: TOutput, pendingOutput: TOutput) => TOutput;
   readonly resume: (
     state: TState,
     event: ToolWakeEvent,
@@ -215,6 +216,7 @@ export type ResumableToolConfig<
   readonly inputSchema: ToolSchema | JsonObject;
   readonly onCancel?: ResumableToolSpec<TInput, TState, TOutput>["onCancel"];
   readonly onDetach?: ResumableToolSpec<TInput, TState, TOutput>["onDetach"];
+  readonly onDiscardPending?: ResumableToolSpec<TInput, TState, TOutput>["onDiscardPending"];
   readonly onSteer?: ContinuationSteerPolicy;
   readonly outputSchema?: ToolSchema | JsonObject;
   readonly program?: WorkflowProgramOptions & { readonly tools: true };
@@ -503,12 +505,21 @@ export function wrapResumableSpecStart<
           pending.findLast(
             (entry) => entry.matchByValue && isShallowEqualRecord(entry.sentinel, result),
           );
-        await cancelPending(pending.filter((entry) => entry !== adopted));
+        const discarded = pending.filter((entry) => entry !== adopted);
+        await cancelPending(discarded);
         if (adopted !== undefined) return adopted.transition;
-        if (doneError !== undefined && result === doneError.output) {
+        let finalOutput = result as TOutput;
+        if (base.onDiscardPending !== undefined) {
+          for (const entry of discarded) {
+            if (entry.matchByValue) {
+              finalOutput = base.onDiscardPending(finalOutput, entry.sentinel as TOutput);
+            }
+          }
+        }
+        if (doneError !== undefined && finalOutput === doneError.output) {
           return { done: doneError.output, isError: true };
         }
-        return { done: result as TOutput };
+        return { done: finalOutput };
       } catch (error) {
         await cancelPending(pending);
         throw error;

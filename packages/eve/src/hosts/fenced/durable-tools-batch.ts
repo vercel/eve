@@ -118,6 +118,7 @@ export function brandResumableTool<
     execute,
     onCancel,
     onDetach,
+    onDiscardPending,
     onSteer,
     program,
     resume,
@@ -132,6 +133,7 @@ export function brandResumableTool<
           ...(detaches && { detaches }),
           ...(onCancel && { onCancel }),
           ...(onDetach && { onDetach }),
+          ...(onDiscardPending && { onDiscardPending }),
           resume,
           start,
         }

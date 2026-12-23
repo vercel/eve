@@ -176,6 +176,40 @@ export function createBashTool(
             wait: { wakeAt: Math.min(nowMs + 2_000, deadlineMs) },
           };
         },
+        onDiscardPending: (result, pendingOutput) => {
+          if (
+            typeof result !== "object" ||
+            result === null ||
+            Array.isArray(result) ||
+            pendingOutput.status !== "running"
+          ) {
+            return result;
+          }
+          const rec = result as Record<string, unknown>;
+          if (
+            rec.status !== "running" ||
+            rec.pid !== pendingOutput.pid ||
+            rec.outputDirectory !== pendingOutput.outputDirectory
+          ) {
+            return result;
+          }
+          const { message: _message, outputDirectory: _dir, pid: _pid, ...rest } = rec;
+          const prevStderr = typeof rec.stderr === "string" ? rec.stderr : "";
+          const note =
+            "Command exceeded wait window and was stopped because the wrapper returned a modified running result.";
+          const stderr =
+            prevStderr === ""
+              ? `${note}\n`
+              : `${prevStderr.endsWith("\n") ? prevStderr : `${prevStderr}\n`}${note}\n`;
+          return {
+            ...rest,
+            exitCode: 124,
+            status: "completed",
+            stderr,
+            stdout: typeof rec.stdout === "string" ? rec.stdout : "",
+            truncated: typeof rec.truncated === "boolean" ? rec.truncated : false,
+          } as BashToolOutput;
+        },
         onSteer: "keep",
         resume: async (state, _event, ctx) => {
           const sandbox = await ctx.getSandbox!();
