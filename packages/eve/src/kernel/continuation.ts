@@ -94,7 +94,14 @@ export function nextContinuationForStep(
     );
     if (woken !== undefined) return { action: "resume", continuation: woken };
     const fgRunnable = continuations.find((c) => c.detached !== true && isRunnableContinuation(c));
-    return fgRunnable === undefined ? undefined : { action: "resume", continuation: fgRunnable };
+    if (fgRunnable !== undefined) return { action: "resume", continuation: fgRunnable };
+    if (!continuations.some((c) => c.detached !== true)) return undefined;
+    const detachedRunnable = continuations.find(
+      (c) => c.detached === true && isRunnableContinuation(c),
+    );
+    return detachedRunnable === undefined
+      ? undefined
+      : { action: "resume", continuation: detachedRunnable };
   }
   const runnable =
     continuations.find((c) => c.detached === true && isRunnableContinuation(c)) ??
