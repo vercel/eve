@@ -115,6 +115,14 @@ export interface ContinuationDriver extends ContinuationTransitionHooks {
       readonly yieldSignal?: AbortSignal;
     },
   ): Promise<InlineStartResult | undefined> | InlineStartResult | undefined;
+  cancelInline?(
+    continuation: ToolContinuation,
+    definition: HarnessToolDefinition,
+    options: {
+      readonly ctx?: import("#context/container.js").AlsContext;
+      readonly toolDirectory?: ToolDirectory;
+    },
+  ): Promise<void> | void;
   inspect(
     runtime: StepRuntime,
     store: SessionStore,
@@ -123,6 +131,7 @@ export interface ContinuationDriver extends ContinuationTransitionHooks {
   resume(runtime: StepRuntime, store: SessionStore, callId: string): Promise<StepResult>;
   cancel(runtime: StepRuntime, store: SessionStore, callId: string): Promise<void>;
   detach?(runtime: StepRuntime, store: SessionStore, callId: string): Promise<void>;
+  terminate?(runtime: StepRuntime, store: SessionStore, callId: string): Promise<boolean>;
 }
 
 export function inspectContinuations(

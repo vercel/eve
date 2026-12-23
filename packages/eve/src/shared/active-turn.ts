@@ -85,6 +85,39 @@ export function orderWaitKinds(
   return ordered.length > 0 ? ordered : undefined;
 }
 
+export interface SteeredByEntry {
+  readonly canClear?: boolean;
+  readonly kind: "message" | "question-answer";
+  readonly principal: Principal | null | undefined;
+}
+
+export function foldSteeredBy(
+  entries: readonly SteeredByEntry[],
+  caller: Principal | null,
+): readonly Principal[] | undefined {
+  const callerKey = caller !== null ? principalIdentityKey(caller) : undefined;
+  const seen = new Set<string>();
+  const result: Principal[] = [];
+  for (const entry of entries) {
+    const normalized = normalizePrincipal(entry.principal);
+    if (normalized === null) continue;
+    const key = principalIdentityKey(normalized);
+    if (entry.kind === "question-answer") {
+      if (callerKey === undefined || key === callerKey) continue;
+    } else if (key === callerKey) {
+      if (entry.canClear !== false) {
+        seen.clear();
+        result.length = 0;
+      }
+      continue;
+    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(normalized);
+  }
+  return result.length > 0 ? result : undefined;
+}
+
 export function dedupeSteeredBy(
   principals: readonly (Principal | null | undefined)[],
   caller: Principal | null | undefined,

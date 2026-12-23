@@ -142,4 +142,21 @@ describe("TurnAuthority", () => {
     expect(parent.get(tokensKey)).toEqual({ conn: "alice-token" });
     expect(parent.get(inFlightKey)?.get("conn")).toBe("alice-inflight");
   });
+
+  it("yields scoped SessionKey and credential cache keys in entries() even when absent on parent", async () => {
+    const tokensKey = new ContextKey<Record<string, string>>("eve.connectionAuthorizationTokens");
+    const parent = new ContextContainer();
+    parent.set(AuthKey, alice);
+
+    await runWithDetachedAuthSnapshot(
+      parent,
+      { current: { ...bob }, initiator: { ...bob } } as never,
+      async (scoped) => {
+        scoped!.set(tokensKey, { linear: "bob-tok" });
+        const names = [...scoped!.entries()].map(([key]) => key.name);
+        expect(names).toContain(tokensKey.name);
+        expect(names).toContain(AuthKey.name);
+      },
+    );
+  });
 });

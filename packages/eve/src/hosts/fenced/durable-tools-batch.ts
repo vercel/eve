@@ -243,7 +243,7 @@ export async function cancelResumableContinuation(
             Promise.resolve(
               spec.onCancel!(
                 rec.state,
-                helper.ctxOf(callId, scopedCtx, rt.config.abortSignal, undefined, extra, {
+                helper.ctxOf(callId, scopedCtx, AbortSignal.timeout(5_000), undefined, extra, {
                   runtime: scopedCtx ? { ...rt, ctx: scopedCtx } : rt,
                   store,
                 }),
@@ -437,7 +437,7 @@ export async function startInlineResumableContinuation(
       await Promise.resolve(
         spec.onCancel(
           state,
-          helper.ctxOf(c.callId, opts.ctx, opts.abortSignal, opts.toolDirectory),
+          helper.ctxOf(c.callId, opts.ctx, AbortSignal.timeout(5_000), opts.toolDirectory),
         ),
       ).catch(() => {});
     }
@@ -458,6 +458,23 @@ export async function startInlineResumableContinuation(
   return "detach" in tr
     ? { continuation, kind: "detach", receipt: tr.detach.receipt }
     : { continuation, kind: "continuation" };
+}
+
+export async function cancelInlineResumableContinuation(
+  helper: ResumableDriverHelperContext,
+  c: ToolContinuation,
+  def: HarnessToolDefinition,
+  opts: Parameters<NonNullable<cd.ContinuationDriver["cancelInline"]>>[2],
+): Promise<void> {
+  const rec = readResumableContinuationState(c);
+  const spec = rec ? resumableSpecOf(helper.specs, rec.toolName, def) : undefined;
+  if (!rec || !spec?.onCancel) return;
+  await Promise.resolve(
+    spec.onCancel(
+      rec.state,
+      helper.ctxOf(c.callId, opts.ctx, AbortSignal.timeout(5_000), opts.toolDirectory),
+    ),
+  ).catch(() => {});
 }
 
 export const defineResumableTool = <

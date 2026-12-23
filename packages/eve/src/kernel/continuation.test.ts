@@ -82,4 +82,68 @@ describe("ToolContinuation helpers", () => {
     };
     expect(holdingDetachedTaskIds([codeMode, holding, nonHolding])).toEqual(["task-bash-1"]);
   });
+
+  it("detaches background ancestors before cancelling inner continuations when steered", () => {
+    const innerWorkflow: ContinuationSummary = {
+      callId: "inner-wf",
+      kind: "workflow-tool",
+      onSteer: "cancel",
+      version: 1,
+      waiting: { hookTokens: ["wf-1"] },
+    };
+    const outerCodeMode: ContinuationSummary = {
+      callId: "outer-cm",
+      canBackground: true,
+      kind: "builtin-durable",
+      onSteer: "cancel",
+      version: 1,
+      waiting: { hookTokens: ["batch:outer-cm"] },
+    };
+    expect(
+      nextContinuationForStep([innerWorkflow, outerCodeMode], {
+        steerActions: { "inner-wf": "cancel", "outer-cm": "background" },
+        steered: true,
+      }),
+    ).toEqual({
+      action: "detach",
+      continuation: outerCodeMode,
+    });
+  });
+
+  it("does not let non-woken detached continuations preempt foreground keep continuations when steered", () => {
+    const detachedNotWoken: ContinuationSummary = {
+      callId: "det-1",
+      detached: true,
+      kind: "builtin-durable",
+      onSteer: "keep",
+      version: 1,
+    };
+    const detachedWoken: ContinuationSummary = {
+      ...detachedNotWoken,
+      callId: "det-2",
+      woken: true,
+    };
+    const fgKeepWaiting: ContinuationSummary = {
+      callId: "fg-keep",
+      kind: "builtin-durable",
+      onSteer: "keep",
+      version: 1,
+      waiting: { wakeAt: 10_000 },
+    };
+    expect(
+      nextContinuationForStep([detachedNotWoken, fgKeepWaiting], {
+        steerActions: { "fg-keep": "keep" },
+        steered: true,
+      }),
+    ).toBeUndefined();
+    expect(
+      nextContinuationForStep([detachedNotWoken, detachedWoken, fgKeepWaiting], {
+        steerActions: { "fg-keep": "keep" },
+        steered: true,
+      }),
+    ).toEqual({
+      action: "resume",
+      continuation: detachedWoken,
+    });
+  });
 });

@@ -16,9 +16,10 @@ import { approvedClearance } from "#harness/clearance.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { interruptedCallResult, type InterruptedCall } from "#harness/interrupted-attempt.js";
 import { interruptCalls, requestCall, startCall } from "#harness/session-machine/calls.js";
-import type {
-  ContinuationTransitionHooks,
-  StoppedBatchCall,
+import {
+  saveContinuations,
+  type ContinuationTransitionHooks,
+  type StoppedBatchCall,
 } from "#harness/session-machine/transitions.js";
 import { batchContinuations, type Batch, type SessionView } from "#harness/session-machine/view.js";
 import { decideApproval, isRunnableTool } from "#harness/tools.js";
@@ -611,12 +612,21 @@ async function runCallToolsBatch(
   throwIfTurnAborted(signal);
   if (timedOut) throw new DurableBatchTimeoutError(timeoutMs!);
 
+  const detachedContinuations = executed
+    ? executed.continuations.filter((c) => c.detached === true)
+    : [];
+  const parkedContinuations = executed
+    ? executed.continuations.filter((c) => c.detached !== true)
+    : [];
+  if (detachedContinuations.length > 0) {
+    await store.apply(saveContinuations(store.view(), detachedContinuations));
+  }
   const parked = new Set<string>(
     executed
       ? [
           ...executed.asks.map((a) => a.call.callId),
           ...executed.signIns.map((s) => s.callId),
-          ...executed.continuations.map((c) => c.callId),
+          ...parkedContinuations.map((c) => c.callId),
         ]
       : [],
   );
@@ -695,7 +705,7 @@ async function runCallToolsBatch(
     {
       asks: executed.asks,
       clearances: executed.clearances,
-      continuations: executed.continuations,
+      continuations: parkedContinuations,
       signIns: executed.signIns,
     },
   );

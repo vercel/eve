@@ -72,6 +72,7 @@ import {
   earliestWakeAt,
   isRunnableContinuation,
   type ContinuationSteerPolicy,
+  type ToolContinuation,
 } from "#kernel/continuation.js";
 import { principalOf } from "#kernel/principal.js";
 import { dueContinuations } from "#kernel/wait.js";
@@ -88,8 +89,28 @@ class MissingContinuationDriverError extends Error {
 }
 
 export async function clearSession(runtime: StepRuntime, store: SessionStore): Promise<StepResult> {
+  const detached = [...(store.view().turn.detached ?? [])];
+  const preservedDetached: ToolContinuation[] = [];
+  for (const entry of detached) {
+    const driver = runtime.config.continuations?.find((d) => d.kind === entry.kind);
+    if (driver?.terminate !== undefined) {
+      const terminated = await driver.terminate(runtime, store, entry.callId);
+      if (!terminated) preservedDetached.push(entry);
+    } else if (driver !== undefined) {
+      await driver.cancel(runtime, store, entry.callId);
+    } else {
+      preservedDetached.push(entry);
+    }
+  }
   const delivery = controlDeliveryFor(store.view(), runtime.config.controlDelivery);
-  await store.apply(controlled(delivery, "clear", (cause) => clear(store.view(), { cause })));
+  await store.apply(
+    controlled(delivery, "clear", (cause) =>
+      clear(store.view(), {
+        cause,
+        ...(preservedDetached.length > 0 && { preservedDetached }),
+      }),
+    ),
+  );
   return {
     outcome: { kind: "idle" },
     session: store.session(),
@@ -186,7 +207,12 @@ async function driveKernel(
   if (isReplyInput(store, input)) return await replyDirectly(runtime, store, input!);
 
   const ending = endingStepKeys(store.view());
-  let resolvedSteerActions: Record<string, ContinuationSteerPolicy> | undefined;
+  let resolvedSteerDecisions:
+    | Record<
+        string,
+        { readonly action: ContinuationSteerPolicy; readonly fallback: "keep" | "cancel" }
+      >
+    | undefined;
   const resolveSteerActions = async (
     steered: boolean,
     incoming?: HarnessStepInput,
@@ -203,26 +229,49 @@ async function driveKernel(
     if (foreground.length === 0) return undefined;
     const hasHook = hasSteerWorkStage(runtime.config.harness);
     if (!hasHook && !foreground.some((c) => c.onSteer === "background")) return undefined;
-    const actions: Record<string, ContinuationSteerPolicy> = resolvedSteerActions ?? {};
+    const cached = resolvedSteerDecisions ?? {};
+    const actions: Record<string, ContinuationSteerPolicy> = {};
     const turnCallerAuth = runtime.ctx.get(AuthKey) ?? null;
+    const incomingHasTurn = hasWakingTurnInput(incoming);
+    const queuedHasTurn = hasWakingTurnInput(view.turn.queued);
     const explicitAuth =
-      incoming?.auth !== undefined
+      incomingHasTurn && incoming?.auth !== undefined
         ? incoming.auth
-        : input?.auth !== undefined
-          ? input.auth
-          : view.turn.queued?.auth;
-    const steeredBy = runtime.ctx.get(SteeredByKey);
+        : queuedHasTurn && view.turn.queued?.auth !== undefined
+          ? view.turn.queued.auth
+          : incoming?.auth !== undefined
+            ? incoming.auth
+            : input?.auth;
+    const candidateSteeredBy = [
+      ...(incoming?.steeredBy ?? []),
+      ...(view.turn.queued?.steeredBy ?? []),
+      ...(runtime.ctx.get(SteeredByKey) ?? []),
+    ];
+    const crossPrincipalSteerer = candidateSteeredBy.find(
+      (entry) => principalOf(entry) !== principalOf(turnCallerAuth),
+    );
     const incomingAuth =
-      explicitAuth !== undefined
+      explicitAuth !== undefined && principalOf(explicitAuth) !== principalOf(turnCallerAuth)
         ? explicitAuth
-        : steeredBy !== undefined && steeredBy.length > 0
-          ? steeredBy[steeredBy.length - 1]!
-          : turnCallerAuth;
+        : crossPrincipalSteerer !== undefined
+          ? crossPrincipalSteerer
+          : (explicitAuth ?? turnCallerAuth);
     const isCrossPrincipal = principalOf(incomingAuth) !== principalOf(turnCallerAuth);
     let workingTaskCount = workingTaskIdsOf(runtime, store).length;
     for (const c of foreground) {
-      if (Object.hasOwn(actions, c.callId)) {
-        if (actions[c.callId] === "background") workingTaskCount += 1;
+      if (Object.hasOwn(cached, c.callId)) {
+        const entry = cached[c.callId]!;
+        if (entry.action === "background") {
+          if (workingTaskCount < MAX_WORKING_TASKS) {
+            actions[c.callId] = "background";
+            workingTaskCount += 1;
+          } else {
+            actions[c.callId] = entry.fallback;
+            cached[c.callId] = { action: entry.fallback, fallback: entry.fallback };
+          }
+        } else {
+          actions[c.callId] = entry.action;
+        }
         continue;
       }
       const defaultAction: "keep" | "cancel" = c.onSteer === "keep" ? "keep" : "cancel";
@@ -254,17 +303,20 @@ async function driveKernel(
         : c.onSteer;
       if (decision === "keep" || decision === "cancel") {
         actions[c.callId] = decision;
+        cached[c.callId] = { action: decision, fallback: defaultAction };
       } else {
         const fallback = typeof decision === "object" ? decision.fallback : defaultAction;
         if (canBackground && workingTaskCount < MAX_WORKING_TASKS) {
           actions[c.callId] = "background";
+          cached[c.callId] = { action: "background", fallback };
           workingTaskCount += 1;
         } else {
           actions[c.callId] = fallback;
+          cached[c.callId] = { action: fallback, fallback };
         }
       }
     }
-    resolvedSteerActions = actions;
+    resolvedSteerDecisions = cached;
     return actions;
   };
   const snapshot = (
