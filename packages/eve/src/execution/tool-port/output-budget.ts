@@ -71,26 +71,46 @@ function formatTruncationNotice(
   return `\n... [truncated] (${omittedBytes} of ${totalBytes} bytes omitted; budget ${maxBytes} bytes) ...\n`;
 }
 
-function truncateTextHeadTail(text: string, maxBytes: number): string {
-  if (text.length * 4 <= maxBytes) return text;
-  const totalBytes = utf8ByteLength(text);
-  if (totalBytes <= maxBytes) return text;
-
+function planTruncation(
+  totalBytes: number,
+  maxBytes: number,
+): {
+  readonly buildNotice: (omittedBytes: number) => string;
+  readonly headBudget: number;
+  readonly tailBudget: number;
+} {
   const fullNoticeBytes = utf8ByteLength(formatTruncationNotice(totalBytes, totalBytes, maxBytes));
   if (fullNoticeBytes <= maxBytes) {
     const available = maxBytes - fullNoticeBytes;
-    const head = takeUtf8Slice(text, Math.ceil(available / 2));
-    const tail = takeUtf8Slice(text, available - head.bytes, true);
-    return `${head.text}${formatTruncationNotice(totalBytes - head.bytes - tail.bytes, totalBytes, maxBytes)}${tail.text}`;
+    const headBudget = Math.ceil(available / 2);
+    return {
+      buildNotice: (omittedBytes) => formatTruncationNotice(omittedBytes, totalBytes, maxBytes),
+      headBudget,
+      tailBudget: available - headBudget,
+    };
   }
   const shortBytes = utf8ByteLength(SHORT_TRUNCATION_NOTICE);
   if (shortBytes <= maxBytes) {
     const available = maxBytes - shortBytes;
-    const head = takeUtf8Slice(text, Math.ceil(available / 2));
-    const tail = takeUtf8Slice(text, available - head.bytes, true);
-    return `${head.text}${SHORT_TRUNCATION_NOTICE}${tail.text}`;
+    const headBudget = Math.ceil(available / 2);
+    return {
+      buildNotice: () => SHORT_TRUNCATION_NOTICE,
+      headBudget,
+      tailBudget: available - headBudget,
+    };
   }
-  return takeUtf8Slice(SHORT_TRUNCATION_NOTICE, maxBytes).text;
+  const minimal = takeUtf8Slice(SHORT_TRUNCATION_NOTICE, maxBytes).text;
+  return { buildNotice: () => minimal, headBudget: 0, tailBudget: 0 };
+}
+
+function truncateTextHeadTail(text: string, maxBytes: number): string {
+  if (text.length * 4 <= maxBytes) return text;
+  const totalBytes = utf8ByteLength(text);
+  if (totalBytes <= maxBytes) return text;
+  const { buildNotice, headBudget, tailBudget } = planTruncation(totalBytes, maxBytes);
+  const head = takeUtf8Slice(text, headBudget);
+  const tail = takeUtf8Slice(text, tailBudget, true);
+  return `${head.text}${buildNotice(totalBytes - head.bytes - tail.bytes)}${tail.text}`;
 }
 
 function safeJsonStringify(value: unknown): string {
@@ -111,27 +131,64 @@ function isTextPartLike(part: unknown): part is { readonly text: string; readonl
 }
 
 function boundContentParts<TPart>(parts: readonly TPart[], maxBytes: number): readonly TPart[] {
+  const textParts: { readonly bytes: number; readonly index: number; readonly text: string }[] = [];
   let totalTextBytes = 0;
-  for (const part of parts) {
-    if (isTextPartLike(part)) totalTextBytes += utf8ByteLength(part.text);
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (!isTextPartLike(part)) continue;
+    const bytes = utf8ByteLength(part.text);
+    textParts.push({ bytes, index: i, text: part.text });
+    totalTextBytes += bytes;
   }
-  if (totalTextBytes <= maxBytes) return parts;
+  if (totalTextBytes <= maxBytes || textParts.length === 0) return parts;
 
-  let remaining = maxBytes;
-  const result: TPart[] = [];
-  for (const part of parts) {
-    if (!isTextPartLike(part)) {
-      result.push(part);
+  const { buildNotice, headBudget, tailBudget } = planTruncation(totalTextBytes, maxBytes);
+  let headPos = 0;
+  let headSlice = "";
+  let headBytes = 0;
+  for (let j = 0; j < textParts.length; j += 1) {
+    const entry = textParts[j]!;
+    if (headBytes + entry.bytes <= headBudget) {
+      headBytes += entry.bytes;
       continue;
     }
-    if (remaining <= 0) continue;
-    const partBytes = utf8ByteLength(part.text);
-    if (partBytes <= remaining) {
-      remaining -= partBytes;
+    headPos = j;
+    const cut = takeUtf8Slice(entry.text, headBudget - headBytes);
+    headSlice = cut.text;
+    headBytes += cut.bytes;
+    break;
+  }
+
+  let tailPos = textParts.length - 1;
+  let tailSlice = "";
+  let tailBytes = 0;
+  for (let j = textParts.length - 1; j >= 0; j -= 1) {
+    const entry = textParts[j]!;
+    if (tailBytes + entry.bytes <= tailBudget) {
+      tailBytes += entry.bytes;
+      continue;
+    }
+    tailPos = j;
+    const cut = takeUtf8Slice(entry.text, tailBudget - tailBytes, true);
+    tailSlice = cut.text;
+    tailBytes += cut.bytes;
+    break;
+  }
+
+  const notice = buildNotice(totalTextBytes - headBytes - tailBytes);
+  const posByIndex = new Map(textParts.map((entry, pos) => [entry.index, pos]));
+  const result: TPart[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    const pos = posByIndex.get(i);
+    if (pos === undefined || pos < headPos || pos > tailPos) {
       result.push(part);
-    } else {
-      result.push({ ...part, text: truncateTextHeadTail(part.text, remaining) });
-      remaining = 0;
+    } else if (pos === headPos && pos === tailPos) {
+      result.push({ ...part, text: `${headSlice}${notice}${tailSlice}` });
+    } else if (pos === headPos) {
+      result.push({ ...part, text: `${headSlice}${notice}` });
+    } else if (pos === tailPos && tailSlice.length > 0) {
+      result.push({ ...part, text: tailSlice });
     }
   }
   return result;

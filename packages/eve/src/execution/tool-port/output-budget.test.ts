@@ -185,6 +185,27 @@ describe("output-budget", () => {
       const combined = texts.map((part) => part.text).join("");
       expect(utf8ByteLength(combined)).toBeLessThanOrEqual(400);
       expect(combined.startsWith("PART0_")).toBe(true);
+      expect(combined.endsWith("_PART3")).toBe(true);
+      expect(combined.match(/truncated/gu)?.length).toBe(1);
+    }
+
+    const exactFirstPart: ToolModelOutput = {
+      type: "content",
+      value: [
+        { type: "text", text: `A_HEAD_${"a".repeat(93)}` },
+        { type: "text", text: `${"b".repeat(93)}_B_TAIL` },
+      ],
+    };
+    const boundedExact = boundToolModelOutput(exactFirstPart, 100);
+    expect(boundedExact.type).toBe("content");
+    if (boundedExact.type === "content") {
+      const combined = boundedExact.value
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("");
+      expect(utf8ByteLength(combined)).toBeLessThanOrEqual(100);
+      expect(combined.startsWith("A_HEAD_")).toBe(true);
+      expect(combined.endsWith("_B_TAIL")).toBe(true);
       expect(combined).toContain("truncated");
     }
   });
