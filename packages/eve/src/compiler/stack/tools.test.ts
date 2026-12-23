@@ -27,7 +27,14 @@ import { defineTool } from "#tools/definition.js";
 import { defineDynamic as defineDynamicTool } from "#tools/dynamic.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { agent } from "#public/tools/agent.js";
+import { agentRouter } from "#public/tools/agent-router.js";
+import { askQuestion } from "#public/tools/ask-question.js";
+import { sleep } from "#public/tools/sleep.js";
 import { workflow } from "#public/tools/workflow.js";
+import { runAgentRouterTask } from "#execution/tools/agent-router.js";
+import { agentToolServeWorkflowReference } from "#subagents/workflow-reference.js";
+import { toolsLayer } from "./tools.js";
+import { coreTestSession, withMockSandbox } from "#testing/core-session.js";
 import { noReply } from "#tools/provided/no-reply.js";
 import { bash } from "#tools/provided/bash.js";
 import { WEB_SEARCH_TOOL_DESCRIPTION, webSearch } from "#tools/provided/web-search.js";
@@ -101,7 +108,7 @@ describe("dynamic tools", () => {
     ],
     [
       "eve's built-in agent({ models }) tool",
-      () => agent({ models: { "openai/gpt-5.4": "Hard tasks" } }),
+      () => agent({ models: { "openai/gpt-5.4": "Hard tasks" } }) as never,
       {},
       `returned eve's built-in workflow tool "search", which only works as a static tool`,
     ],
@@ -871,8 +878,8 @@ describe("dynamic tools", () => {
     ).toThrow('Expected "providerOptions.exa.numResults" to be between 1 and 100');
   });
 
-  it("propagates interactionOnly for dynamic interaction-only tools", async () => {
-    const { ctx } = definitionSession({
+  it("propagates interactionOnly for dynamic interaction-only tools including metadata-only reads", async () => {
+    const { ctx, harness } = definitionSession({
       tools: [
         {
           evaluate: () =>
@@ -883,12 +890,343 @@ describe("dynamic tools", () => {
             }),
           slug: "no_reply_dyn",
         },
+        { evaluate: () => askQuestion, slug: "ask_question" },
+        { evaluate: () => sleep, slug: "sleep" },
       ],
     });
     await beforeModelCall(ctx);
     const resolved = await dynamicTools(ctx);
-    expect(resolved).toHaveLength(1);
-    expect(resolved[0]?.interactionOnly).toBe(true);
+    expect(resolved).toHaveLength(3);
+    for (const entry of resolved) {
+      expect(entry.interactionOnly).toBe(true);
+    }
+    expect(registrationOf(resolved.find((t) => t.name === "ask_question")!)?.kind).toBe("durable");
+    expect(registrationOf(resolved.find((t) => t.name === "sleep")!)?.kind).toBe("durable");
+
+    forgetSessionLive(ctx.get(SessionIdKey)!);
+    const { draft: metadataDraft } = await contextStorage.run(ctx, () =>
+      resolveStep(
+        {
+          config: { harness },
+          ctx,
+          finalReplyOnly: false,
+          session: { history: [], rootSessionId: "root-session", state: {} } as never,
+        },
+        { metadataOnly: true },
+      ),
+    );
+    const metadataTable = await contextStorage.run(ctx, () => metadataDraft.tools());
+    expect(metadataTable.entries.get("no_reply_dyn")?.definition.interactionOnly).toBe(true);
+    expect(metadataTable.entries.get("ask_question")?.definition.interactionOnly).toBe(true);
+    expect(metadataTable.entries.get("ask_question")?.definition.frameworkTool).toBe(true);
+    expect(metadataTable.entries.get("sleep")?.definition.interactionOnly).toBe(true);
+    expect(metadataTable.entries.get("sleep")?.definition.frameworkTool).toBe(true);
+  });
+
+  it("lowers eve's built-in plain agent() from defineDynamic() with self-agent dispatch and task tools", async () => {
+    const { ctx, harness } = definitionSession({
+      tools: [{ evaluate: () => agent(), slug: "agent" }],
+    });
+    await beforeModelCall(ctx);
+
+    const { draft: rootDraft } = await contextStorage.run(ctx, () =>
+      resolveStep({
+        config: { harness },
+        ctx,
+        finalReplyOnly: false,
+        session: { history: [], state: {} } as never,
+      }),
+    );
+    const rootTable = await contextStorage.run(ctx, () => rootDraft.tools());
+    const compiled = rootTable.entries.get("agent")?.definition;
+    expect(compiled).toMatchObject({
+      availableInSubagents: false,
+      behavior: {
+        availability: ["root-session"],
+        handling: {
+          kind: "dispatch",
+          target: {
+            kind: "self-agent-call",
+            subagentName: "agent",
+          },
+        },
+      },
+      execute: undefined,
+      frameworkTool: true,
+      name: "agent",
+      rootOnly: true,
+      workflowId: agentToolServeWorkflowReference.workflowId,
+    });
+
+    const catalog = await nativeCatalog({
+      agentTools: new Map(),
+      ctx,
+      endsTurn: false,
+      harness,
+      session: {},
+    });
+    expect(catalog.advertised.has(TASK_WAIT_TOOL_NAME)).toBe(true);
+    expect(catalog.advertised.has(TASK_CANCEL_TOOL_NAME)).toBe(true);
+
+    const subagentCatalog = await nativeCatalog({
+      agentTools: new Map(),
+      ctx,
+      endsTurn: false,
+      harness,
+      session: { rootSessionId: "root-session" },
+    });
+    expect(subagentCatalog.advertised.has("agent")).toBe(false);
+
+    forgetSessionLive(ctx.get(SessionIdKey)!);
+    const { draft: metadataDraft } = await contextStorage.run(ctx, () =>
+      resolveStep(
+        {
+          config: { harness },
+          ctx,
+          finalReplyOnly: false,
+          session: { history: [], state: {} } as never,
+        },
+        { metadataOnly: true },
+      ),
+    );
+    const metadataTable = await contextStorage.run(ctx, () => metadataDraft.tools());
+    expect(metadataTable.entries.get("agent")?.definition).toMatchObject({
+      availableInSubagents: false,
+      frameworkTool: true,
+      rootOnly: true,
+      startsTasks: true,
+    });
+  });
+
+  it("compiles eve's built-in agentRouter() from defineDynamic() with workflowId and task tools", async () => {
+    const workflowId = "workflow//eve-test//dynamic-agent-router";
+    const previous = Object.getOwnPropertyDescriptor(runAgentRouterTask, "workflowId");
+    Object.defineProperty(runAgentRouterTask, "workflowId", {
+      configurable: true,
+      value: workflowId,
+      writable: true,
+    });
+    try {
+      const { ctx, harness } = definitionSession({
+        tools: [{ evaluate: () => agentRouter(), slug: "route_agent" }],
+      });
+      await beforeModelCall(ctx);
+
+      const { draft: rootDraft } = await contextStorage.run(ctx, () =>
+        resolveStep({
+          config: { harness },
+          ctx,
+          finalReplyOnly: false,
+          session: { history: [], state: {} } as never,
+        }),
+      );
+      const rootTable = await contextStorage.run(ctx, () => rootDraft.tools());
+      const compiled = rootTable.entries.get("route_agent")?.definition;
+      expect(compiled).toMatchObject({
+        availableInSubagents: false,
+        behavior: {
+          availability: ["root-session"],
+          handling: {
+            kind: "dispatch",
+            target: {
+              entryPoint: "task",
+              kind: "workflow-tool-call",
+              workflowId,
+            },
+          },
+        },
+        execute: undefined,
+        frameworkTool: true,
+        name: "route_agent",
+        rootOnly: true,
+        workflowId,
+      });
+
+      const catalog = await nativeCatalog({
+        agentTools: new Map(),
+        ctx,
+        endsTurn: false,
+        harness,
+        session: {},
+      });
+      expect(catalog.advertised.has(TASK_WAIT_TOOL_NAME)).toBe(true);
+      expect(catalog.advertised.has(TASK_CANCEL_TOOL_NAME)).toBe(true);
+
+      const subagentCatalog = await nativeCatalog({
+        agentTools: new Map(),
+        ctx,
+        endsTurn: false,
+        harness,
+        session: { rootSessionId: "root-session" },
+      });
+      expect(subagentCatalog.advertised.has("route_agent")).toBe(false);
+
+      forgetSessionLive(ctx.get(SessionIdKey)!);
+      const { draft: metadataDraft } = await contextStorage.run(ctx, () =>
+        resolveStep(
+          {
+            config: { harness },
+            ctx,
+            finalReplyOnly: false,
+            session: { history: [], state: {} } as never,
+          },
+          { metadataOnly: true },
+        ),
+      );
+      const metadataTable = await contextStorage.run(ctx, () => metadataDraft.tools());
+      expect(metadataTable.entries.get("route_agent")?.definition).toMatchObject({
+        availableInSubagents: false,
+        frameworkTool: true,
+        rootOnly: true,
+        startsTasks: true,
+      });
+    } finally {
+      if (previous === undefined) {
+        Reflect.deleteProperty(runAgentRouterTask, "workflowId");
+      } else {
+        Object.defineProperty(runAgentRouterTask, "workflowId", previous);
+      }
+    }
+  });
+
+  it("resumes dynamically returned askQuestion and sleep even after defineDynamic() drops them", async () => {
+    let now = 1_000;
+    let offerAsk = true;
+    let offerSleep = true;
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        preLayers: [
+          toolsLayer({ logicalPath: "agent/tools/ask_question.ts", slug: "ask_question" }, () =>
+            offerAsk ? askQuestion : null,
+          ),
+          toolsLayer({ logicalPath: "agent/tools/sleep.ts", slug: "sleep" }, () =>
+            offerSleep ? sleep : null,
+          ),
+        ],
+      },
+      now: () => now,
+      steps: [
+        {
+          toolCall: {
+            id: "ask-1",
+            input: {
+              options: [
+                { description: "Markdown table", label: "Markdown" },
+                { description: "CSV export", label: "CSV" },
+              ],
+              question: "Which format?",
+            },
+            name: "ask_question",
+          },
+        },
+        {
+          toolCall: {
+            id: "sleep-1",
+            input: { seconds: 5 },
+            name: "sleep",
+          },
+        },
+        ({ prompt }) => {
+          const text = JSON.stringify(prompt.filter((m) => m.role === "tool"));
+          return text.includes("CSV") && text.includes("5") ? "done: CSV after 5s" : text;
+        },
+      ],
+    });
+
+    const waiting = await session.send("Start");
+    expect(waiting.status).toBe("parked");
+    const [ask] = await session.pending();
+    expect(ask?.request).toMatchObject({ kind: "question", prompt: "Which format?" });
+
+    offerAsk = false;
+    forgetSessionLive(session.sessionId);
+    const sleeping = await session.answer(ask!.interactionId, { optionId: "CSV" });
+    expect(sleeping.status).toBe("parked");
+
+    offerSleep = false;
+    forgetSessionLive(session.sessionId);
+    now += 5_000;
+    const settled = await session.wake();
+    expect(settled?.status).toBe("idle");
+    expect(settled?.settledTurn?.output).toBe("done: CSV after 5s");
+  });
+
+  it("resumes dynamic askQuestion across a cold wake when defineDynamic() reads ctx.getSandbox()", async () => {
+    const { hostPorts } = withMockSandbox();
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        preLayers: [
+          toolsLayer(
+            { logicalPath: "agent/tools/ask_question.ts", slug: "ask_question" },
+            async (evalCtx) => {
+              await evalCtx.getSandbox();
+              return askQuestion;
+            },
+          ),
+        ],
+      },
+      hostPorts,
+      steps: [
+        {
+          toolCall: {
+            id: "ask-cold-1",
+            input: { question: "Proceed?" },
+            name: "ask_question",
+          },
+        },
+        ({ prompt }) => {
+          const text = JSON.stringify(prompt.filter((m) => m.role === "tool"));
+          return text.includes("yes") ? "resumed: yes" : text;
+        },
+      ],
+    });
+
+    const waiting = await session.send("Start");
+    expect(waiting.status).toBe("parked");
+    const [ask] = await session.pending();
+
+    forgetSessionLive(session.sessionId);
+    const settled = await session.answer(ask!.interactionId, { text: "yes" });
+    expect(settled.status).toBe("idle");
+    expect(settled.settledTurn?.output).toBe("resumed: yes");
+  });
+
+  it("cancels dynamic sleep cleanly with interrupted projection after defineDynamic() drops it", async () => {
+    let offerSleep = true;
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        preLayers: [
+          toolsLayer({ logicalPath: "agent/tools/sleep.ts", slug: "sleep" }, () =>
+            offerSleep ? sleep : null,
+          ),
+        ],
+      },
+      steps: [
+        {
+          toolCall: {
+            id: "sleep-cancel-1",
+            input: { seconds: 60 },
+            name: "sleep",
+          },
+        },
+        ({ prompt }) => {
+          const text = JSON.stringify(prompt.filter((m) => m.role === "tool"));
+          return text.includes("Interrupted:") ? "cancelled-cleanly" : text;
+        },
+      ],
+    });
+
+    const waiting = await session.send("Wait a minute");
+    expect(waiting.status).toBe("parked");
+
+    offerSleep = false;
+    forgetSessionLive(session.sessionId);
+    const settled = await session.send("Never mind, continue now");
+    expect(settled.status).toBe("idle");
+    expect(settled.settledTurn?.output).toBe("cancelled-cleanly");
   });
 });
 

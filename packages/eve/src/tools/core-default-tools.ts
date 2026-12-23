@@ -16,39 +16,48 @@ import {
   SLEEP_TOOL_DESCRIPTION,
   toInterruptibleToolModelOutput,
 } from "#tools/schema.js";
+import { FRAMEWORK_TOOL, INTERACTION_ONLY } from "#execution/core/tool-registration.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 
 export { builtinJsonSchema, objectSchema } from "#embed/builtin-schema.js";
 export { ASK_QUESTION_SPEC, SLEEP_SPEC, type CoreAskQuestionInput };
 
-export const DEFAULT_ASK_QUESTION = /*#__PURE__*/ defineResumableTool({
-  ...ASK_QUESTION_SPEC,
-  description: ASK_QUESTION_TOOL_DESCRIPTION,
-  inputSchema: /*#__PURE__*/ builtinJsonSchema(ASK_QUESTION_SCHEMA, (value) => {
-    if (!isObject(value) || !Array.isArray(value.options)) return undefined;
-    const labels = value.options.map((o) => (isObject(o) ? o.label : undefined));
-    if (new Set(labels).size !== labels.length) return "Option labels must be unique.";
-    const ids = value.options.map((o) =>
-      isObject(o) ? (typeof o.id === "string" ? o.id : o.label) : undefined,
-    );
-    return new Set(ids).size !== ids.length ? "Option ids must be unique." : undefined;
+export const DEFAULT_ASK_QUESTION = /*#__PURE__*/ Object.assign(
+  /*#__PURE__*/ defineResumableTool({
+    ...ASK_QUESTION_SPEC,
+    builtinId: "eve:ask_question",
+    description: ASK_QUESTION_TOOL_DESCRIPTION,
+    inputSchema: /*#__PURE__*/ builtinJsonSchema(ASK_QUESTION_SCHEMA, (value) => {
+      if (!isObject(value) || !Array.isArray(value.options)) return undefined;
+      const labels = value.options.map((o) => (isObject(o) ? o.label : undefined));
+      if (new Set(labels).size !== labels.length) return "Option labels must be unique.";
+      const ids = value.options.map((o) =>
+        isObject(o) ? (typeof o.id === "string" ? o.id : o.label) : undefined,
+      );
+      return new Set(ids).size !== ids.length ? "Option ids must be unique." : undefined;
+    }),
+    outputSchema: /*#__PURE__*/ builtinJsonSchema(ASK_QUESTION_OUTPUT_SCHEMA_DATA),
+    toModelOutput: toInterruptibleToolModelOutput,
   }),
-  outputSchema: /*#__PURE__*/ builtinJsonSchema(ASK_QUESTION_OUTPUT_SCHEMA_DATA),
-  toModelOutput: toInterruptibleToolModelOutput,
-});
+  { [FRAMEWORK_TOOL]: true, [INTERACTION_ONLY]: true },
+);
 
-export const DEFAULT_SLEEP = /*#__PURE__*/ defineResumableTool({
-  ...SLEEP_SPEC,
-  description: SLEEP_TOOL_DESCRIPTION,
-  inputSchema: /*#__PURE__*/ builtinJsonSchema(SLEEP_SCHEMA, (value) =>
-    isObject(value) && typeof value.seconds === "number" && Number.isFinite(value.seconds)
-      ? undefined
-      : "Expected finite number",
-  ),
-  outputSchema: /*#__PURE__*/ builtinJsonSchema(SLEEP_OUTPUT_SCHEMA_DATA),
-  toModelOutput: toInterruptibleToolModelOutput,
-});
+export const DEFAULT_SLEEP = /*#__PURE__*/ Object.assign(
+  /*#__PURE__*/ defineResumableTool({
+    ...SLEEP_SPEC,
+    builtinId: "eve:sleep",
+    description: SLEEP_TOOL_DESCRIPTION,
+    inputSchema: /*#__PURE__*/ builtinJsonSchema(SLEEP_SCHEMA, (value) =>
+      isObject(value) && typeof value.seconds === "number" && Number.isFinite(value.seconds)
+        ? undefined
+        : "Expected finite number",
+    ),
+    outputSchema: /*#__PURE__*/ builtinJsonSchema(SLEEP_OUTPUT_SCHEMA_DATA),
+    toModelOutput: toInterruptibleToolModelOutput,
+  }),
+  { [FRAMEWORK_TOOL]: true, [INTERACTION_ONLY]: true },
+);
 
 export const DEFAULT_CORE_TOOLS = {
   ask_question: DEFAULT_ASK_QUESTION,

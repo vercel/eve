@@ -74,6 +74,8 @@ export interface DynamicContext extends DynamicModelContext {
 
 export const TOOL_BRAND: symbol = Symbol.for("eve:tool-brand");
 
+export const STATIC_ONLY_TOOL: unique symbol = Symbol.for("eve:static-only-tool");
+
 export function isBrandedToolEntry(value: unknown): boolean {
   return (
     typeof value === "object" &&

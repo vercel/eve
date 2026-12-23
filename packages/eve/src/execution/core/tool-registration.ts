@@ -208,6 +208,8 @@ export type ResumableToolConfig<
   TOutput = JsonValue,
 > = Omit<ToolDefinition<TInput, TOutput>, "execute" | "inputSchema" | "outputSchema"> & {
   readonly admission?: DurableToolAdmission;
+  readonly builtinId?: string;
+  readonly builtinMeta?: JsonObject;
   readonly canBackground?: boolean;
   readonly delegation?: DelegateRegistration["delegation"];
   readonly detaches?: true;
@@ -265,6 +267,8 @@ export interface DurableToolAdmission {
 export interface DurableRegistration {
   readonly admission?: DurableToolAdmission;
   readonly batch?: true;
+  readonly builtinId?: string;
+  readonly builtinMeta?: JsonObject;
   readonly canBackground?: boolean;
   readonly delegation?: DelegateRegistration["delegation"];
   readonly detaches?: true;
@@ -298,7 +302,15 @@ export interface RegisteredToolEntry {
 }
 
 export const FRAMEWORK_TOOL: unique symbol = /*#__PURE__*/ Symbol.for("eve.framework-tool");
+export const INTERACTION_ONLY: unique symbol = /*#__PURE__*/ Symbol.for("eve.interaction-only");
 export const TOOL_REGISTRATION: unique symbol = /*#__PURE__*/ Symbol.for("eve:tool-registration");
+
+export function isInteractionOnly(value: unknown): boolean {
+  return (
+    (typeof value === "function" || (typeof value === "object" && value !== null)) &&
+    Reflect.get(value, INTERACTION_ONLY) === true
+  );
+}
 
 export const isDelegateRegistration = (registration: ToolRegistration | undefined): boolean =>
   registration?.kind === "delegate" ||
@@ -350,6 +362,8 @@ export class DurableJournalLimitError extends Error {
 
 export type ResumableContinuationRecord = JsonObject & {
   readonly askCount?: number;
+  readonly builtinId?: string;
+  readonly builtinMeta?: JsonObject;
   readonly event?: { readonly [K in keyof StepCoordinates]: StepCoordinates[K] };
   readonly excludedTools?: readonly string[];
   readonly input: JsonValue;
@@ -393,6 +407,32 @@ export const readResumableContinuationState = (
     ? (s as ResumableContinuationRecord)
     : undefined;
 };
+
+export interface BuiltinResumableFallback {
+  readonly onSteer?: ContinuationSteerPolicy;
+  readonly spec: ResumableToolSpec<any, any, any>;
+  readonly toModelOutput?: HarnessToolDefinition["toModelOutput"];
+}
+
+export type BuiltinResumableFallbackResolver = (
+  meta?: JsonObject,
+) => BuiltinResumableFallback | undefined;
+
+const builtinResumableFallbacks = new Map<string, BuiltinResumableFallbackResolver>();
+
+export function registerBuiltinResumableFallback(
+  id: string,
+  resolve: BuiltinResumableFallbackResolver,
+): void {
+  builtinResumableFallbacks.set(id, resolve);
+}
+
+export function resolveBuiltinResumableFallback(
+  id: string,
+  meta?: JsonObject,
+): BuiltinResumableFallback | undefined {
+  return builtinResumableFallbacks.get(id)?.(meta);
+}
 
 export function* registrations(stack: HarnessStack): IterableIterator<RegisteredToolEntry> {
   for (const layer of stack.layers) {

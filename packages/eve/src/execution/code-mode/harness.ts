@@ -33,6 +33,7 @@ import {
 import {
   FRAMEWORK_TOOL,
   liveRegistrationFields,
+  registerBuiltinResumableFallback,
   registrationOf,
   type DurableCancelProjection,
   type DurableToolAdmission,
@@ -43,6 +44,7 @@ import {
   parseWorkflowProgramOptions,
 } from "#execution/dynamic-workflow/schema.js";
 import { toJsonValue } from "#harness/call-facts.js";
+import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { MAX_NOTED_CALLS, truncateNotedInput } from "#harness/interrupted-attempt.js";
 import { isRunnableTool } from "#harness/tools.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
@@ -502,9 +504,15 @@ export function codeModeTool(
     `The program may make at most ${String(PROGRAM_MAX_CALLS)} total calls and invoke at most ${String(maxSubagents)} agents.`,
   ].join(" ");
   const spec = codeModeSpec(maxSubagents);
+  const builtinMeta: JsonObject = {
+    ...(exclude !== undefined && { exclude: [...exclude] }),
+    maxSubagents,
+  };
   return Object.assign(
     defineBatchResumableTool<CodeModeToolInput, CodeModeState, JsonValue>({
       admission,
+      builtinId: "eve:code_mode",
+      builtinMeta,
       canBackground: true,
       description,
       inputSchema: codeModeInputSchema,
@@ -519,6 +527,19 @@ export function codeModeTool(
     { [FRAMEWORK_TOOL]: true },
   );
 }
+
+registerBuiltinResumableFallback("eve:code_mode", (meta) => {
+  const maxSubagents =
+    typeof meta?.maxSubagents === "number"
+      ? meta.maxSubagents
+      : DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS;
+  const spec = codeModeSpec(maxSubagents);
+  return {
+    onSteer: "cancel",
+    spec,
+    toModelOutput: truncateProgramModelOutput as HarnessToolDefinition["toModelOutput"],
+  };
+});
 
 export function programFields(
   workflowProgram: WorkflowProgramOptions | undefined,
