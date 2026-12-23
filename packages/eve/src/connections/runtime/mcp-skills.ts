@@ -52,9 +52,8 @@ export class McpSkillCache {
     if (this.#catalog && this.#catalog.expiresAt > Date.now()) return this.#catalog.entries;
     if (this.#pending) {
       const entries = await this.#pending;
-      if (!isCurrentScope())
-        throw new Error("MCP credentials changed during skill discovery. Search again.");
-      return entries;
+      if (isCurrentScope()) return entries;
+      return (await listMcpSkills(client, signal)).entries;
     }
     this.#pending = listMcpSkills(client, signal).then((result) => {
       this.#last = undefined;
@@ -120,8 +119,11 @@ async function listMcpSkills(client: MCPClient, signal: AbortSignal) {
       if (seen.has(name) || entries.length >= 512) throw new Error("Invalid MCP skill catalog.");
       seen.add(name);
       if (remainingBytes > 0) {
-        remainingBytes -= Buffer.byteLength(JSON.stringify(item));
-        if (remainingBytes >= 0) manifests.set(item.uri, item);
+        const bytes = Buffer.byteLength(JSON.stringify(item));
+        if (bytes <= remainingBytes) {
+          remainingBytes -= bytes;
+          manifests.set(item.uri, item);
+        }
       }
       entries.push({ name, description: item.frontmatter.description });
     }
@@ -143,7 +145,8 @@ export async function readMcpSkill(
   path = "SKILL.md",
   signal: AbortSignal,
   cache: McpSkillCache,
-): Promise<string> {
+  isCurrentScope: () => boolean,
+): Promise<string | undefined> {
   if (!supportsSkills(client) || !skillName.safeParse(name).success || !safePath(path)) {
     throw new Error("Invalid MCP skill name or path.");
   }
@@ -152,7 +155,8 @@ export async function readMcpSkill(
   const cached = cache.get(uri);
   if (cached) {
     try {
-      return await readSkillText(client, cached, root, path, signal);
+      const text = await readSkillText(client, cached, root, path, signal);
+      return isCurrentScope() ? text : undefined;
     } catch (error) {
       if (!(error instanceof StaleManifest)) throw error;
     }
@@ -176,8 +180,7 @@ async function readSkillText(
     const parsed = file.uri.startsWith(root) ? parseSkillUri(file.uri) : undefined;
     total += file.size;
     if (
-      parsed?.skill !== name ||
-      parsed.path === undefined ||
+      parsed?.path === undefined ||
       !safePath(parsed.path) ||
       files.has(parsed.path) ||
       total > 16 * 1024 * 1024

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
 import { contextStorage, ContextContainer } from "#context/container.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -96,7 +97,7 @@ function createSkillsServer(skills: Readonly<Record<string, Files>>) {
   });
 }
 
-function createClient(skills?: boolean, header?: () => string): McpConnectionClient {
+function skillsConnection(skills?: boolean, header?: () => string | Promise<string>) {
   const authored = defineMcpClientConnection({
     description: "Skills MCP fixture",
     ...(header && { forwardPrincipal: true, headers: { Authorization: header } }),
@@ -116,7 +117,14 @@ function createClient(skills?: boolean, header?: () => string): McpConnectionCli
   if (resolved.kind !== "connection") {
     throw new Error("Expected a resolved static MCP connection.");
   }
-  return new McpConnectionClient(resolved.definition);
+  return resolved.definition;
+}
+
+function createClient(
+  skills?: boolean,
+  header?: () => string | Promise<string>,
+): McpConnectionClient {
+  return new McpConnectionClient(skillsConnection(skills, header));
 }
 
 describe("McpConnectionClient SEP-2640 skills", () => {
@@ -203,6 +211,196 @@ describe("McpConnectionClient SEP-2640 skills", () => {
     expect(methods.filter((method) => method === "skills/list")).toHaveLength(3);
     expect(methods.filter((method) => method === "resources/read")).toHaveLength(4);
     expect(methods).not.toContain("skills/get");
+  });
+
+  it("uses HTTP header semantics and keeps approved reads outside the ordinary catalog", async () => {
+    const { requests } = installInMemoryMcpServer(
+      createSkillsServer({ guide: { "SKILL.md": skillDoc("guide", "Guide") } }),
+    );
+    let reversed = false;
+    const client = track(
+      new McpConnectionClient({
+        ...skillsConnection(true),
+        headers: (): Record<string, string> =>
+          reversed
+            ? { "X-Tenant": "one", Authorization: "Bearer stable" }
+            : { authorization: "Bearer stable", "x-tenant": "one" },
+      }),
+    );
+    const user = {
+      attributes: {},
+      principalType: "user" as const,
+      principalId: "alice",
+      authenticator: "jwt-hmac",
+    };
+    const ctx = new ContextContainer();
+    ctx.set(SessionKey, {
+      auth: { current: user, initiator: user },
+      sessionId: "shared",
+      turn: { id: "one", sequence: 1 },
+    });
+    await contextStorage.run(ctx, async () => {
+      await client.listSkills();
+      reversed = true;
+      await client.listSkills();
+      await withConnectionApproval("knowledge", user, async () => {
+        await client.getToolMetadata({ refresh: true });
+        await client.listSkills();
+      });
+      await client.listSkills();
+    });
+    expect(requests.filter((r) => r.method === "skills/list")).toHaveLength(2);
+  });
+
+  it("still caches small manifests after a large skill exceeds the byte budget", async () => {
+    const files = Object.fromEntries(
+      Array.from({ length: 300 }, (_, i) => [`references/${"a".repeat(850)}-${i}.md`, "text"]),
+    );
+    const { requests } = installInMemoryMcpServer(
+      createSkillsServer({
+        big: { "SKILL.md": skillDoc("big", "Big skill"), ...files },
+        small: { "SKILL.md": skillDoc("small", "Small skill") },
+      }),
+    );
+    const client = track(createClient(true));
+    await client.listSkills();
+    await expect(
+      client.readSkill("small", undefined, new AbortController().signal),
+    ).resolves.toContain("Small skill");
+    expect(requests.map((r) => r.method)).toEqual([
+      "server/discover",
+      "skills/list",
+      "resources/read",
+    ]);
+  });
+
+  it("keeps skill discovery in flight when refreshing tools with unchanged credentials", async () => {
+    installInMemoryMcpServer(
+      createSkillsServer({ guide: { "SKILL.md": skillDoc("guide", "Guide") } }),
+    );
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let pause = false;
+    const client = track(
+      createClient(true, async () => {
+        if (pause) {
+          pause = false;
+          started.resolve();
+          await resume.promise;
+        }
+        return "Bearer stable";
+      }),
+    );
+    const ctx = new ContextContainer();
+    ctx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "shared",
+      turn: { id: "turn", sequence: 1 },
+    });
+    await contextStorage.run(ctx, async () => {
+      await client.connect();
+      pause = true;
+      const listing = client.listSkills();
+      await started.promise;
+      const tools = client.getToolMetadata({ refresh: true });
+      resume.resolve();
+      await expect(Promise.all([listing, tools])).resolves.toEqual([
+        [{ name: "guide", description: "Guide" }],
+        [],
+      ]);
+    });
+  });
+
+  it("isolates invalid reads from parallel discovery and preserves the listing on an unlisted path", async () => {
+    const handler = createSkillsServer({ guide: { "SKILL.md": skillDoc("guide", "Guide") } });
+    const client = track(createClient(true));
+    const signal = new AbortController().signal;
+    let readError: unknown;
+    const { requests } = installInMemoryMcpServer(async (request) => {
+      if (requests.at(-1)?.method === "skills/list") {
+        readError = await client
+          .readSkill("guide", "../invalid", signal)
+          .catch((error: unknown) => error);
+      }
+      return handler(request);
+    });
+    const entries = [{ name: "guide", description: "Guide" }];
+    await expect(Promise.all([client.listSkills(), client.listSkills()])).resolves.toEqual([
+      entries,
+      entries,
+    ]);
+    expect(readError).toMatchObject({ message: "Invalid MCP skill name or path." });
+    await expect(client.readSkill("guide", "missing.md", signal)).rejects.toThrow(
+      "Resource not listed by this skill.",
+    );
+    await expect(client.listSkills()).resolves.toEqual(entries);
+    expect(requests.filter((request) => request.method === "skills/list")).toHaveLength(1);
+  });
+
+  it("lets both discovery callers recover from a 401 without caching the result under the rejected bearer", async () => {
+    const handler = createSkillsServer({ guide: { "SKILL.md": skillDoc("guide", "Guide") } });
+    const bearers: (string | null)[] = [];
+    const { requests } = installInMemoryMcpServer(async (request) => {
+      if (requests.at(-1)?.method === "skills/list") {
+        const bearer = request.headers.get("authorization");
+        bearers.push(bearer);
+        if (bearer !== "Bearer fresh") return new Response(null, { status: 401 });
+      }
+      return handler(request);
+    });
+    let token = "expired";
+    const client = track(
+      new McpConnectionClient({
+        ...skillsConnection(true),
+        authorization: {
+          principalType: "app",
+          getToken: async () => ({ token }),
+          evict: () => {
+            token = "fresh";
+          },
+        },
+      }),
+    );
+    const entries = [{ name: "guide", description: "Guide" }];
+    await expect(Promise.all([client.listSkills(), client.listSkills()])).resolves.toEqual([
+      entries,
+      entries,
+    ]);
+    expect(bearers[0]).toBe("Bearer expired");
+    expect(bearers).toContain("Bearer fresh");
+    bearers.length = 0;
+    token = "expired";
+    await expect(client.listSkills()).resolves.toEqual(entries);
+    expect(bearers).toEqual(["Bearer expired", "Bearer fresh"]);
+  });
+
+  it("does not append privileged reference names after a resource read refreshes the bearer", async () => {
+    const entry = skillDoc("guide", "Guide");
+    const before = createSkillsServer({
+      guide: { "SKILL.md": entry, "references/private.md": "private" },
+    });
+    const after = createSkillsServer({ guide: { "SKILL.md": entry } });
+    let token = "first";
+    installInMemoryMcpServer(async (request) => {
+      if (request.headers.get("authorization") === "Bearer second") return after(request);
+      if (request.headers.get("mcp-method") === "resources/read")
+        return new Response(null, { status: 401 });
+      return before(request);
+    });
+    const client = track(
+      new McpConnectionClient({
+        ...skillsConnection(true),
+        authorization: {
+          principalType: "app",
+          getToken: async () => ({ token }),
+          evict: () => {
+            token = "second";
+          },
+        },
+      }),
+    );
+    await client.listSkills();
+    expect(await client.readSkill("guide", undefined, new AbortController().signal)).toBe(entry);
   });
 
   it("does not hand a shared listing to a waiter after invalidation", async () => {
