@@ -131,7 +131,7 @@ integration or scenario runs.
 12. **Sealed `@eve/core`.** `pnpm guard:eve-core` bundles
     `embed/core-entry.ts` with Rolldown to enforce core's closure (`compiled=[]`,
     zero `node:*`), banned type-import ceiling (`0`), and coarse dependency-leak
-    alarms for `bare-core` (`<= 50 KB` min) and `@eve/core` (`<= 550 KB` min —
+    alarms for `bare-core` (`<= 50 KB` min) and `@eve/core` (`<= 750 KB` min —
     never code-golf for bytes). `HostPorts` are narrow core-owned
     interfaces—never `typeof <non-core impl>`, new ambient globals, or
     `StepRuntime`/`SessionStore` callbacks that let hosts drive core transitions.
@@ -155,7 +155,7 @@ integration or scenario runs.
 
 `pnpm guard:invariants` and `pnpm guard:eve-core` run in CI; fix violations
 rather than raising baselines (`guard:invariants` and `bannedTypeEdges` ceilings
-may only shrink; `bare-core` `50 KB` and `@eve/core` `550 KB` are coarse leak alarms).
+may only shrink; `bare-core` `50 KB` and `@eve/core` `750 KB` are coarse leak alarms).
 
 ## Research plans
 

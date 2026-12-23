@@ -54,3 +54,7 @@ The default harness imposes no per-turn step limit. Opt in by mounting `createMa
 ## Length continuation
 
 When a model step would settle the turn with `finishReason: "length"` (and no `endsTurn` tool ended the turn), the default harness automatically continues the turn up to **3 times** with a prompt instructing the model to pick up where it stopped without repeating completed work. If the step still finishes with `length` after three continuations, the turn settles normally.
+
+## Tool output budget
+
+The default harness includes `defaultToolOutputBudgetHarness`, which bounds model-facing tool text outputs in `toolResult` to **48,000 UTF-8 bytes** using head+tail truncation with an inline omission notice (converting oversized JSON outputs to truncated text while keeping non-text parts and raw `call.settled` events intact). Override the cap or disable it completely by mounting `createToolOutputBudgetHarness({ maxBytes: 100_000 })` or `createToolOutputBudgetHarness({ maxBytes: Infinity })` from `eve/experimental/harness`.

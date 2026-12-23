@@ -107,7 +107,7 @@ export default defineAgent({
 
 ## Default stack and built-in harnesses
 
-`defaultCoreHarness` is eve's built-in operational harness stack. It composes six layers in order:
+`defaultCoreHarness` is eve's built-in operational harness stack. It composes seven layers in order:
 
 1. **`defaultRecoveryHarness`** — reactive overflow compaction, inline-image stripping when a provider rejects images, up to 3 empty-response nudges, disabling unsupported provider tools per model, `maxOutputTokens` cap adjustment, and transient error retries.
 2. **`defaultStructuredOutputHarness`** — enforces per-turn `outputSchema` delivery through `eve__reply`, retrying up to 2 times before failing with `OUTPUT_SCHEMA_NOT_FULFILLED`.
@@ -115,6 +115,7 @@ export default defineAgent({
 4. **`defaultCompactionHarness`** — runs compaction before turn model calls (provider-native compaction with text-summary fallback).
 5. **`defaultPromptCacheHarness`** — sets `promptCache: { mode: "auto" }` intent and announces Anthropic wait budgets when `modelOptions.experimentalCacheAwareWaits` is enabled.
 6. **`defaultSteeringHarness`** — moves backgroundable foreground work (`bash`, `defineWorkflowTool({ execute })`, and Code Mode) to a background task when a steering message arrives so the model can read the message immediately.
+7. **`defaultToolOutputBudgetHarness`** — enforces a default 48,000-byte UTF-8 head+tail budget on model-facing tool text outputs in `toolResult` while leaving raw `call.settled` events untouched.
 
 ### Built-in factories
 
@@ -129,6 +130,7 @@ Use the exported factories to customize one policy while keeping or selectively 
 | `createMaxStepsHarness(limit, options?)`          | Per-turn step limit where `limit` is a positive number or `(ctx) => number`. `options.onExceed` is `"fail"` (default, code `TURN_STEP_LIMIT`), `"cancel"`, or `"wrapUp"` (hides tools on the final step and asks for a final answer).                                                        |
 | `createPromptCacheHarness(options?)`              | Sets `promptCache: { mode: "auto" }` (`shapePromptCache`, default `true`) and announces Anthropic cache wait budgets; set `experimentalCacheAwareWaitsOnly: true` to announce only when `modelOptions.experimentalCacheAwareWaits` is enabled (default `false`, always announce).            |
 | `createStructuredOutputHarness(schema, options?)` | Adds a dedicated reply tool (`toolName`, default `"structured_reply"`) and retries up to `maxRetries` (default `2`) before failing with `OUTPUT_SCHEMA_NOT_FULFILLED`.                                                                                                                       |
+| `createToolOutputBudgetHarness(options?)`         | Bounds model-facing tool text outputs in `toolResult` to a UTF-8 byte budget (`maxBytes`, default `48_000`; set to `Infinity` to disable) while leaving raw `call.settled` events and non-text media parts untouched.                                                                        |
 
 ### Replacing the default stack
 

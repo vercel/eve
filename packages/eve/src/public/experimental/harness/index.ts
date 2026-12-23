@@ -35,6 +35,11 @@ export {
   defaultStructuredOutputHarness,
   type StructuredOutputHarnessOptions,
 } from "#execution/core/structured-output-harness.js";
+export {
+  createToolOutputBudgetHarness,
+  defaultToolOutputBudgetHarness,
+  type ToolOutputBudgetHarnessOptions,
+} from "#execution/core/tool-output-budget-harness.js";
 export { defaultRecoveryHarness } from "#execution/model-port/default-policies.js";
 export { CompactionOverflowError } from "#shared/compaction.js";
 export type { EveModelMessage } from "#shared/eve-message.js";
