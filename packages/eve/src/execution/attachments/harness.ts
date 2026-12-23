@@ -13,8 +13,12 @@ function base64EncodedBytes(rawBytes: number): number {
   return Math.ceil(rawBytes / 3) * 4;
 }
 
+function isOpenAiCompatibleModel(model: HarnessModelSnapshot | undefined): boolean {
+  return model?.provider?.toLowerCase().includes("openai-compatible") ?? false;
+}
+
 function isGeminiModel(model: HarnessModelSnapshot | undefined): boolean {
-  if (model === undefined) return false;
+  if (model === undefined || isOpenAiCompatibleModel(model)) return false;
   const id = model.id.toLowerCase();
   if (GEMINI_MODEL_ID.test(id)) return true;
   const provider = model.provider?.toLowerCase() ?? "";
@@ -32,11 +36,15 @@ function isGeminiInlineMedia(mediaType: string): boolean {
 function createModelAttachmentRenderer(
   model: HarnessModelSnapshot | undefined,
 ): (file: AttachmentView) => AttachmentRenderDecision {
+  const openAiCompatible = isOpenAiCompatibleModel(model);
   const gemini = isGeminiModel(model);
   let remainingGeminiEncodedBytes = GEMINI_DEFAULT_INLINE_MEDIA_ENCODED_BUDGET;
   return (file) => {
     const name = file.storage === "sandbox" ? file.path : (file.filename ?? "file");
     const label = `Attached file ${name} (${file.mediaType})`;
+    if (openAiCompatible && file.mediaType === "application/pdf") {
+      return { kind: "note", text: label };
+    }
     if (file.storage === "sandbox") {
       let force = false;
       if (!file.canInline && gemini && isGeminiInlineMedia(file.mediaType)) {
