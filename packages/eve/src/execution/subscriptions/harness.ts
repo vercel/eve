@@ -214,6 +214,7 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
   const flags = {
     ...(options.access === undefined && { agentApprovalIncluded: true }),
     [FRAMEWORK_TOOL]: true,
+    rootOnly: true,
     [TOOL_BRAND]: true,
   };
 
