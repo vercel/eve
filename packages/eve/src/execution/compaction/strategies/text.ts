@@ -166,7 +166,9 @@ export function textCompactionStrategy(
         });
         if (finishReason === "content-filter") throw new ContentFilteredModelResponseError();
         if (text.trim().length === 0) throw emptySummaryError(finishReason);
-        if (finishReason !== "stop") throw incompleteSummaryError(finishReason);
+        if (finishReason !== "stop" && finishReason !== "other") {
+          throw incompleteSummaryError(finishReason);
+        }
         return text;
       },
       ctx.overflow,

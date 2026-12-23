@@ -57,7 +57,7 @@ export function checkHistory(
     messages.slice(index + 1).every((message) => message.role === "user");
   if (summaries.length > 1 || summaries.some((index) => index !== head && !atTail(index))) {
     throw new Error(
-      `${subject} has a checkpoint in the middle of the messages. A checkpoint goes first, right after the provider-opaque items that open the history, or last, followed by at most one user message.`,
+      `${subject} has a checkpoint in the middle of the messages. A checkpoint goes first, right after the provider-opaque items that open the history, or last, followed only by user messages.`,
     );
   }
   const size = estimateTokens(messages, input.scale);
