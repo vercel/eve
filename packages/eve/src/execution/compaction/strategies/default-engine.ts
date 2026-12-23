@@ -410,7 +410,7 @@ function measureSummaryPrompt(
 ): number {
   return estimate([
     { content: prompt.system, role: "system" },
-    { content: prompt.prompt, role: "user" },
+    frameworkMessage("context.compaction", prompt.prompt),
   ]);
 }
 
@@ -435,6 +435,14 @@ function createBoundedCompactionPrompt(input: {
   if (envelopeTokens > budget) return undefined;
 
   let previousCheckpoint = input.previousCheckpoint;
+  let built = createCompactionPrompt({
+    estimate,
+    messages,
+    previousCheckpoint,
+    transcriptBudgetTokens: budget,
+  });
+  if (measureSummaryPrompt(estimate, built) <= budget) return built;
+
   if (
     previousCheckpoint !== undefined &&
     previousCheckpoint.trim().length > 0 &&
@@ -446,16 +454,15 @@ function createBoundedCompactionPrompt(input: {
     );
     if (estimateSummaryPromptTokens(estimate, previousCheckpoint.trim()) > checkpointLimit) {
       previousCheckpoint = clipCheckpointToBudget(previousCheckpoint.trim(), estimate, budget);
+      built = createCompactionPrompt({
+        estimate,
+        messages,
+        previousCheckpoint,
+        transcriptBudgetTokens: budget,
+      });
+      if (measureSummaryPrompt(estimate, built) <= budget) return built;
     }
   }
-
-  const built = createCompactionPrompt({
-    estimate,
-    messages,
-    previousCheckpoint,
-    transcriptBudgetTokens: budget,
-  });
-  if (measureSummaryPrompt(estimate, built) <= budget) return built;
 
   const cpText = previousCheckpoint?.trim() ?? "(none)";
   const prefix = `<previous-checkpoint>\n${cpText}\n</previous-checkpoint>\n\n<conversation>\nConversation transcript:\n`;

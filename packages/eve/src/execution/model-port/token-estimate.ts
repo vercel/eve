@@ -265,9 +265,9 @@ function measure(value: unknown): Measurement {
   const densityTokens =
     serialized !== undefined && serialized.length >= 1_024
       ? isToolMessage(value)
-        ? denseTextTokens(serialized, 32)
+        ? denseTextTokens(serialized, 32, true)
         : isUserMessage(value)
-          ? denseTextTokens(serialized, Math.max(32, Math.floor((bytes / 4) * 0.15)))
+          ? denseTextTokens(serialized, 64, false)
           : 0
       : 0;
   return {
@@ -296,7 +296,11 @@ function isUserMessage(value: unknown): boolean {
 
 const DENSE_TEXT_CHUNK_CHARS = 65_536;
 
-function denseTextTokens(text: string, minBonus: number): number {
+function denseTextTokens(
+  text: string,
+  minBonus: number,
+  includeSinglePunctuation: boolean,
+): number {
   const spans =
     /[A-Za-z0-9+/_=-]{20,}|(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{8,}|\d+|[{}[\],":]+|\\[nrt]|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
   let bonus = 0;
@@ -316,8 +320,10 @@ function denseTextTokens(text: string, minBonus: number): number {
       if (/^\d+$/.test(span)) tokens = Math.ceil(span.length / 3);
       else if (span.length >= 8 && /[0-9]/.test(span) && /[A-Za-z]/.test(span)) {
         tokens = span.length / 1.35;
-      } else if (/^[{}[\],":\\]/.test(span)) tokens = Math.ceil(span.length / 2);
-      else if (bytes !== span.length) tokens = bytes / 2.7;
+      } else if (/^[{}[\],":\\]/.test(span)) {
+        if (!includeSinglePunctuation && (span.length === 1 || span.startsWith("\\"))) continue;
+        tokens = Math.ceil(span.length / 2);
+      } else if (bytes !== span.length) tokens = bytes / 2.7;
       else continue;
       bonus += Math.max(0, tokens - bytes / 4);
     }

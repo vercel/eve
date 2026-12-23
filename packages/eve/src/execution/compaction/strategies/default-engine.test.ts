@@ -2063,6 +2063,38 @@ describe("compactMessages: oversized previousCheckpoint and unanswered user mess
     ).rejects.toThrow(/summary budget/i);
     expect(summarizer).not.toHaveBeenCalled();
   });
+
+  it("keeps a previous checkpoint intact when the complete summary prompt fits within summaryBudget", async () => {
+    const checkpoint = `CP_START ${"retained session fact. ".repeat(650)} CP_MIDDLE ${"more fact. ".repeat(200)} CP_END`;
+    const prompts: string[] = [];
+    const summarizer = vi.fn(
+      async (prompt: { readonly messages: ModelMessage[]; readonly system: string }) => {
+        prompts.push(String(prompt.messages[0]?.content ?? ""));
+        return "Merged checkpoint.";
+      },
+    );
+
+    const summaryBudget = 5_200;
+    await compactWith(
+      [...checkpointHead(checkpoint), user("One short follow-up.")],
+      {
+        estimate: estimateTokens,
+        recentWindowSize: 2,
+        target: 3_000,
+        threshold: 4_800,
+      },
+      summarizer,
+      false,
+      true,
+      summaryBudget,
+    );
+
+    expect(summarizer).toHaveBeenCalledOnce();
+    expect(prompts[0]).toContain("CP_START");
+    expect(prompts[0]).toContain("CP_MIDDLE");
+    expect(prompts[0]).toContain("CP_END");
+    expect(prompts[0]).toContain("One short follow-up.");
+  });
 });
 
 function isCheckpoint(message: ModelMessage): boolean {

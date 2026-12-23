@@ -169,6 +169,18 @@ describe("estimateTokens", () => {
     expect(estimateTokens(userCsv)).toBeGreaterThan(serializedTokens(userCsv) * 1.5);
   });
 
+  it("stays monotonic when appending prose to a dense user message", () => {
+    const densePrefix = "0123456789abcdef".repeat(625);
+    let content = densePrefix;
+    let previous = estimateTokens([{ role: "user", content }]);
+    for (let i = 0; i < 40; i += 1) {
+      content += " ordinary english prose fragment".repeat(25);
+      const next = estimateTokens([{ role: "user", content }]);
+      expect(next).toBeGreaterThanOrEqual(previous);
+      previous = next;
+    }
+  });
+
   it("drops encrypted provider content and counts file parts as media", () => {
     const opaque = {
       type: "custom",
