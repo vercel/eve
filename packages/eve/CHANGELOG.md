@@ -1,5 +1,27 @@
 # eve
 
+## 1.25.0
+
+Released 2026-12-22 · [Compare with 1.24.0](https://github.com/vercel/eve/compare/eve%401.24.0...eve%401.25.0)
+
+### Features
+
+- Add `slackAttachFilesTool` and `attachSlackFiles` to `eve/channels/slack` so agents can attach sandbox workspace files to the active Slack thread or code channel using the channel's own credentials, transport, upload limits, and delivery confirmation. ([#8193](https://github.com/vercel/eve/pull/8193))
+
+### Bug Fixes
+
+- Evaluate JSON Schema `pattern` and `patternProperties` regular expressions in bounded linear time so complex patterns finish quickly without backtracking stalls. ([#8150](https://github.com/vercel/eve/pull/8150))
+- Post approval and question cards on Telegram through `chatSdkChannel` by encoding short card button keys that fit within Telegram's 64-byte callback data limit.
+  Button presses now resolve against the posted card in channel state instead of embedding full UUID interaction IDs in callback data. Thanks @Mahmoud-Qassem for reporting this in #8139. ([#8140](https://github.com/vercel/eve/pull/8140))
+- Resume a code-mode program when every pending approval in its batch is denied, so the call rejects with a catchable `ToolError` instead of leaving the turn parked. ([#8212](https://github.com/vercel/eve/pull/8212))
+- Build Docker sandbox templates with resources when the Docker daemon cannot see the agent's local filesystem, such as an agent running inside a container against the host Docker socket.
+  The template build container now receives resources through `docker cp` instead of a bind mount. Thanks @justAnArthur for reporting this in #8195. ([#8197](https://github.com/vercel/eve/pull/8197))
+- Stop reading typed numbers as option positions when any option is itself named by a number, and accept only plain digits as positions.
+  Number-named option lists now render with bullets and non-positional reply hints instead of numbered lists. Thanks @rajdeepkhandelwal for reporting this in #8133. ([#8134](https://github.com/vercel/eve/pull/8134))
+- Record cross-principal responders in `steeredBy` when another authenticated user answers an open `ctx.ask()` or `ask_question` prompt, and refuse unauthenticated answers to questions on authenticated turns so `turn_steered` guards remain enforced without blocking collaborative answers. ([#8210](https://github.com/vercel/eve/pull/8210))
+- Share Slack Web API HTTP 429 cooldowns per method and installation across `slackChannel()` traffic, and fail fast without retrying throttled status writes (`assistant.threads.setStatus`, `agents.sessions.setStatus`). ([#8082](https://github.com/vercel/eve/pull/8082))
+- Show a tool approval's call input under the prompt in Telegram, as Slack does: the first 10 fields as `name: value` lines, a `+N more fields` line, and a non-object input as pretty JSON, within the 4,000-character prompt limit. ([#8196](https://github.com/vercel/eve/pull/8196))
+
 ## 1.24.0
 
 Released 2026-12-22 · [Compare with 1.23.0](https://github.com/vercel/eve/compare/eve%401.23.0...eve%401.24.0)

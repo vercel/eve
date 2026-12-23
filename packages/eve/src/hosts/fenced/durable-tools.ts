@@ -1,6 +1,6 @@
 import { boundSandboxOf, boundSessionsOf } from "#context/build-callback-context.js";
 import type { AlsContext } from "#context/container.js";
-import { CapabilitiesKey } from "#context/keys.js";
+import { AnswerRespondersKey, CapabilitiesKey, SessionKey, SteeredByKey } from "#context/keys.js";
 import {
   isUnattendedTurn,
   readSessionSchedule,
@@ -87,9 +87,13 @@ import {
   withdrawAsks,
 } from "#hosts/fenced/durable-tools-tasks.js";
 import type { ContinuationWait } from "#kernel/continuation.js";
+import { taintSteeredBy } from "#kernel/principal.js";
+import type { ResponseRow } from "#protocol/session-projection/tables.js";
 import { toErrorMessage } from "#shared/errors.js";
+import { isObject } from "#shared/guards.js";
 import { EMPTY_TOOL_DIRECTORY, type ToolDirectory } from "#shared/harness-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
 export {
@@ -142,6 +146,39 @@ function canRequestInput(rt: StepRuntime): boolean {
   const capabilities = rt.config.capabilities ?? rt.ctx.get(CapabilitiesKey);
   if (capabilities === undefined) return true;
   return turnCapabilities(capabilities, schedule).requestInput === true;
+}
+
+function isAuthContext(value: unknown): value is SessionAuthContext {
+  return (
+    isObject(value) &&
+    isObject(value.attributes) &&
+    typeof value.authenticator === "string" &&
+    typeof value.principalId === "string" &&
+    typeof value.principalType === "string"
+  );
+}
+
+function readAuthContexts(values: readonly JsonValue[] | undefined): readonly SessionAuthContext[] {
+  const out: SessionAuthContext[] = [];
+  for (const item of values ?? []) {
+    if (isAuthContext(item)) out.push(item);
+  }
+  return out;
+}
+
+function authContextToJson(auth: SessionAuthContext): JsonObject {
+  const attributes: Record<string, JsonValue> = {};
+  for (const [key, value] of Object.entries(auth.attributes)) {
+    attributes[key] = Array.isArray(value) ? [...value] : value;
+  }
+  return {
+    attributes,
+    authenticator: auth.authenticator,
+    ...(auth.issuer !== undefined && { issuer: auth.issuer }),
+    principalId: auth.principalId,
+    principalType: auth.principalType,
+    ...(auth.subject !== undefined && { subject: auth.subject }),
+  };
 }
 
 export function createResumableToolDriver(options?: ResumableDriverOptions): cd.ContinuationDriver;
@@ -245,7 +282,7 @@ export function createResumableToolDriver(
       if (!cur || !init) return cont();
       let rec = init;
       const detached = cur.detached === true;
-      const detachedOwner = detached ? cur : detachedOwnerOfCall(store.view().turn).get(callId);
+      let detachedOwner = detached ? cur : detachedOwnerOfCall(store.view().turn).get(callId);
       const inDetachedTree = detached || detachedOwner !== undefined;
       return await withDetachedAuthSnapshot(
         rt.ctx,
@@ -293,7 +330,8 @@ export function createResumableToolDriver(
           const catalog = rec.excludedTools?.length
             ? baseCat?.narrow(new Set(rec.excludedTools))
             : baseCat;
-          const { waiting: _w, ...unparked } = cur;
+          const { waiting: _w, ...initialUnparked } = cur;
+          let unparked = initialUnparked;
           const persist = async (
             waiting?: ContinuationWait,
             patch?: Record<string, JsonValue | undefined>,
@@ -378,6 +416,49 @@ export function createResumableToolDriver(
           const runTr = (
             p: Promise<ToolTransition<JsonValue, JsonValue>> | ToolTransition<JsonValue, JsonValue>,
           ) => raceAbort(Promise.resolve(p), abortSig);
+          const taintDetachedOwnerForAnswer = async (
+            askId: string,
+            ans: ResponseRow,
+          ): Promise<void> => {
+            if (!inDetachedTree || detachedOwner?.task?.authSnapshot === undefined) return;
+            const interaction = tablesOf(store).interactions[askId];
+            if (interaction?.request.kind !== "question") return;
+            const responder = rt.ctx?.get(AnswerRespondersKey)?.[ans.responseId];
+            if (responder === undefined || responder === null) return;
+            const prevSnapshot = detachedOwner.task.authSnapshot;
+            const prevSteered = readAuthContexts(prevSnapshot.steeredBy);
+            const caller = isAuthContext(prevSnapshot.current) ? prevSnapshot.current : null;
+            const nextSteered = taintSteeredBy(prevSteered, caller, responder);
+            if (nextSteered === prevSteered) return;
+            const nextSnapshot = {
+              ...prevSnapshot,
+              steeredBy: nextSteered.map(authContextToJson),
+            };
+            const liveOwner =
+              cd.findContinuation(store, detachedOwner.callId, detachedOwner.kind) ?? detachedOwner;
+            const nextTask = {
+              ...(liveOwner.task ?? detachedOwner.task),
+              authSnapshot: nextSnapshot,
+            };
+            detachedOwner = { ...liveOwner, task: nextTask };
+            if (detachedOwner.callId === callId) {
+              unparked = { ...unparked, task: nextTask };
+            }
+            await store.apply(saveContinuations(store.view(), [detachedOwner]));
+            if (stepRt.ctx !== undefined) {
+              stepRt.ctx.set(SteeredByKey, [...nextSteered]);
+              const prevSession = stepRt.ctx.get(SessionKey);
+              if (prevSession !== undefined) {
+                stepRt.ctx.setVirtualContext(SessionKey, {
+                  ...prevSession,
+                  auth: {
+                    ...prevSession.auth,
+                    steeredBy: [...nextSteered],
+                  },
+                });
+              }
+            }
+          };
           const runAsk = async (
             askId: string,
             askCount?: number,
@@ -390,6 +471,7 @@ export function createResumableToolDriver(
               if (askCount !== undefined) rec = { ...rec, askCount, pending: { askId } };
               return (await persist({ askIds: [askId] }), park());
             }
+            await taintDetachedOwnerForAnswer(askId, ans);
             await settleAsks(store, [ans]);
             rec = { ...dropPending(rec), ...(askCount !== undefined && { askCount }) };
             return await runTr(

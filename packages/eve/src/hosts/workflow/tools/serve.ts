@@ -3,9 +3,11 @@ import { toolStubOutput } from "#tool-stubs/output.js";
 import type { StubScope } from "#tool-stubs/types.js";
 import type { SessionContext } from "#context/session-context.js";
 import { callToolStub, type ToolStubHost } from "#execution/tool-stub-host.js";
+import type { SessionAuthContext } from "#channel/types.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import { createAgentSessions } from "#execution/agent-sessions/session.js";
 import { createRunUsageTally, type RunUsageTally } from "#execution/agent-sessions/usage.js";
+import { taintSteeredBy } from "#kernel/principal.js";
 import {
   ask,
   attachWorkflowToolRunContext,
@@ -277,6 +279,18 @@ class WorkflowServeCalls implements WorkflowBodyControl {
     this.latest = served;
   }
 
+  taintSteeredBy(responder: SessionAuthContext): void {
+    const targets = new Set<ServedCall>(this.waiting);
+    targets.add(this.latest);
+    for (const served of targets) {
+      const auth = served.session.auth;
+      const next = taintSteeredBy(auth.steeredBy ?? [], auth.current, responder);
+      if (next.length > 0) {
+        (auth as { steeredBy?: readonly SessionAuthContext[] }).steeredBy = next;
+      }
+    }
+  }
+
   private cancel(reason: Error): void {
     if (this.pendingReceive === undefined) this.unwindingCancel = true;
     this.stretch?.abort(reason);
@@ -315,7 +329,7 @@ class WorkflowServeCalls implements WorkflowBodyControl {
       },
       session: {
         ...this.runSession,
-        auth: call.auth,
+        auth: { ...call.auth },
         turn: { id: call.turnId, sequence: call.sequence },
       },
     };
@@ -362,6 +376,7 @@ export function startServeBody(input: WorkflowBodyInput): StartedWorkflowBody {
     close: agentSessions.close,
     control: calls,
     outcome: executeServeBody(input, calls, ctx),
+    taintSteeredBy: (responder) => calls.taintSteeredBy(responder),
     usage: calls.usage,
   };
 }

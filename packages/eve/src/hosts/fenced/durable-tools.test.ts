@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { contextStorage } from "#context/container.js";
-import { AuthKey } from "#context/keys.js";
+import { AuthKey, SessionKey, SteeredByKey } from "#context/keys.js";
 
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
@@ -1091,6 +1091,125 @@ describe("resumable tool ContinuationDriver on FencedActor", () => {
       expect(settledOutput).toBe("Handled limit error.");
       expect(settledCallData).toContain("2-step limit");
       expect(cancelledStates).toEqual([{ step: 3 }]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("taints detached continuation authSnapshot.steeredBy when a cross-principal responder answers a question", async () => {
+    let clock = 1_000;
+    const alice = {
+      attributes: {},
+      authenticator: "oauth",
+      principalId: "alice",
+      principalType: "user",
+    } as const;
+    const bob = {
+      attributes: {},
+      authenticator: "oauth",
+      principalId: "bob",
+      principalType: "user",
+    } as const;
+    const observed: {
+      readonly current?: string;
+      readonly phase: string;
+      readonly sessionSteeredBy: readonly string[];
+      readonly steeredBy: readonly string[];
+    }[] = [];
+
+    const askAndSleep = defineResumableTool<
+      Record<string, never>,
+      { readonly phase: "running" | "asked" | "after-answer" },
+      { readonly ok: true }
+    >({
+      canBackground: true,
+      description: "Detaches on steer, asks a question, and then waits on a timer.",
+      inputSchema: z.object({}),
+      onDetach: () => ({
+        receipt: "Backgrounded.",
+        state: { phase: "asked" as const },
+        task: { label: "Ask and sleep", toolName: "askAndSleep" },
+        wait: {
+          ask: {
+            allowFreeform: false,
+            kind: "question" as const,
+            options: [
+              { id: "yes", label: "Yes" },
+              { id: "no", label: "No" },
+            ],
+            prompt: "Proceed?",
+          },
+        },
+      }),
+      resume: (state, event, ctx) => {
+        const als = contextStorage.getStore();
+        observed.push({
+          current: als?.get(AuthKey)?.principalId,
+          phase: state.phase,
+          sessionSteeredBy: (als?.get(SessionKey)?.auth.steeredBy ?? []).map((a) => a.principalId),
+          steeredBy: (als?.get(SteeredByKey) ?? []).map((a) => a.principalId),
+        });
+        if (event.kind === "answer") {
+          return { state: { phase: "after-answer" }, wait: { wakeAt: ctx.now() + 1_000 } };
+        }
+        return { done: { ok: true } };
+      },
+      start: (_input, ctx) => ({
+        state: { phase: "running" },
+        wait: { wakeAt: ctx.now() + 10_000 },
+      }),
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({
+          use: [
+            createBackgroundTasksHarness(),
+            defineInternalHarness({ steerWork: () => "background" }),
+          ],
+        }),
+        instructions: "Use askAndSleep.",
+        model: createScriptedModel([
+          { toolCall: { id: "detached-ask-1", input: {}, name: "askAndSleep" } },
+          "Moved askAndSleep to background.",
+          "Detached task finished.",
+        ]).model,
+        name: "detached-question-taint",
+        tools: { askAndSleep },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+
+    try {
+      const first = await session.send("Start", { auth: alice });
+      expect(first.status).toBe("parked");
+
+      const steered = await session.send("Continue without waiting", { auth: alice });
+      expect(steered.status).toBe("parked");
+
+      let interactionId: string | undefined;
+      for await (const ev of session.stream({ follow: false })) {
+        if (ev.type === "interaction.opened" && ev.data.request.kind === "question") {
+          interactionId = ev.data.interactionId;
+        }
+      }
+      expect(interactionId).toBeDefined();
+
+      await session.answer(interactionId!, { optionId: "yes" }, { auth: bob });
+      clock += 1_000;
+      await session.wake();
+
+      expect(observed).toEqual([
+        { current: "alice", phase: "asked", sessionSteeredBy: ["bob"], steeredBy: ["bob"] },
+        {
+          current: "alice",
+          phase: "after-answer",
+          sessionSteeredBy: ["bob"],
+          steeredBy: ["bob"],
+        },
+      ]);
     } finally {
       await session.close();
     }

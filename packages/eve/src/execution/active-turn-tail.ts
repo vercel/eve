@@ -47,18 +47,29 @@ function factTurnId(fact: Fact): string | undefined {
   }
 }
 
+interface SteeredByEntry {
+  readonly kind: "message" | "question-answer";
+  readonly principal: Principal | null | undefined;
+}
+
+type TrackedSteerEvent =
+  | { readonly deliveryId: string; readonly hasParts: boolean; readonly kind: "delivery" }
+  | { readonly deliveryId: string; readonly kind: "question-answer" };
+
 function foldSteeredBy(
-  principals: readonly (Principal | null | undefined)[],
+  entries: readonly SteeredByEntry[],
   caller: Principal | null,
 ): readonly Principal[] | undefined {
   const callerKey = caller !== null ? principalIdentityKey(caller) : undefined;
   const seen = new Set<string>();
   const result: Principal[] = [];
-  for (const candidate of principals) {
-    const normalized = normalizePrincipal(candidate);
+  for (const entry of entries) {
+    const normalized = normalizePrincipal(entry.principal);
     if (normalized === null) continue;
     const key = principalIdentityKey(normalized);
-    if (key === callerKey) {
+    if (entry.kind === "question-answer") {
+      if (callerKey === undefined || key === callerKey) continue;
+    } else if (key === callerKey) {
       seen.clear();
       result.length = 0;
       continue;
@@ -80,15 +91,19 @@ export function foldActiveTurnTail(
 
   const admittedPrincipals = new Map<string, Principal | null>();
   const responseDeliveryIds = new Set<string>();
-  const responseToInteraction = new Map<string, string>();
+  const responseMeta = new Map<
+    string,
+    { readonly deliveryId: string; readonly interactionId: string }
+  >();
   const settledTurns = new Set<string>();
 
   let currentTurnId: string | undefined;
   let reachedTurnStart = false;
   let turnCauseDeliveryId: string | undefined;
-  let consumedDeliveries: { readonly deliveryId: string; readonly hasParts: boolean }[] = [];
+  let steerEvents: TrackedSteerEvent[] = [];
 
   const openInteractions = new Map<string, ActiveTurnWaitKind | undefined>();
+  const questionInteractions = new Set<string>();
   const pausedAwaiting = new Set<string>();
   const answeredInteractions = new Set<string>();
   const calls = new Map<string, TrackedCall>();
@@ -100,8 +115,9 @@ export function foldActiveTurnTail(
     currentTurnId = undefined;
     reachedTurnStart = false;
     turnCauseDeliveryId = undefined;
-    consumedDeliveries = [];
+    steerEvents = [];
     openInteractions.clear();
+    questionInteractions.clear();
     pausedAwaiting.clear();
     answeredInteractions.clear();
     calls.clear();
@@ -155,14 +171,20 @@ export function foldActiveTurnTail(
         }
         case "response.submitted": {
           responseDeliveryIds.add(fact.data.deliveryId);
-          responseToInteraction.set(fact.data.responseId, fact.data.interactionId);
+          responseMeta.set(fact.data.responseId, {
+            deliveryId: fact.data.deliveryId,
+            interactionId: fact.data.interactionId,
+          });
           break;
         }
         case "response.admitted": {
-          const interactionId = responseToInteraction.get(fact.data.responseId);
-          if (interactionId !== undefined) {
-            answeredInteractions.add(interactionId);
-            pausedAwaiting.delete(interactionId);
+          const meta = responseMeta.get(fact.data.responseId);
+          if (meta !== undefined) {
+            answeredInteractions.add(meta.interactionId);
+            pausedAwaiting.delete(meta.interactionId);
+            if (questionInteractions.has(meta.interactionId)) {
+              steerEvents.push({ deliveryId: meta.deliveryId, kind: "question-answer" });
+            }
           }
           break;
         }
@@ -197,9 +219,10 @@ export function foldActiveTurnTail(
         case "delivery.consumed": {
           observeTurn(fact.data.turnId);
           if (currentTurnId === fact.data.turnId) {
-            consumedDeliveries.push({
+            steerEvents.push({
               deliveryId: fact.data.deliveryId,
               hasParts: fact.data.parts.length > 0,
+              kind: "delivery",
             });
           }
           break;
@@ -208,6 +231,9 @@ export function foldActiveTurnTail(
           observeTurn(factTurnId(fact));
           const kind = waitKindOfInteraction(fact.data.request.kind);
           openInteractions.set(fact.data.interactionId, kind);
+          if (fact.data.request.kind === "question") {
+            questionInteractions.add(fact.data.interactionId);
+          }
           break;
         }
         case "interaction.settled": {
@@ -332,19 +358,28 @@ export function foldActiveTurnTail(
       ? (admittedPrincipals.get(turnCauseDeliveryId) ?? null)
       : null;
 
-  const steeredBy =
-    caller === undefined
-      ? undefined
-      : foldSteeredBy(
-          consumedDeliveries
-            .filter(
-              (entry) =>
-                entry.deliveryId !== turnCauseDeliveryId &&
-                (entry.hasParts || !responseDeliveryIds.has(entry.deliveryId)),
-            )
-            .map((entry) => admittedPrincipals.get(entry.deliveryId)),
-          caller,
-        );
+  const steeredByEntries: SteeredByEntry[] = [];
+  for (const entry of steerEvents) {
+    if (entry.kind === "delivery") {
+      if (
+        entry.deliveryId === turnCauseDeliveryId ||
+        (!entry.hasParts && responseDeliveryIds.has(entry.deliveryId))
+      ) {
+        continue;
+      }
+      steeredByEntries.push({
+        kind: "message",
+        principal: admittedPrincipals.get(entry.deliveryId),
+      });
+    } else {
+      steeredByEntries.push({
+        kind: "question-answer",
+        principal: admittedPrincipals.get(entry.deliveryId),
+      });
+    }
+  }
+
+  const steeredBy = caller === undefined ? undefined : foldSteeredBy(steeredByEntries, caller);
 
   const waitKinds = new Set<ActiveTurnWaitKind>();
   let hasOpenPersonWait = false;

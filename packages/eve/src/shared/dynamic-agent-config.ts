@@ -4,6 +4,24 @@ import type {
   AgentReasoningDefinition,
   AgentToolExposure,
 } from "#shared/agent-definition.js";
+import type { JsonValue } from "#shared/json.js";
+
+export interface DynamicSubagentMaxStepsHarnessSpec {
+  readonly kind: "max-steps";
+  readonly limit: number;
+  readonly onExceed?: "cancel" | "fail" | "wrapUp";
+  readonly replace?: true;
+}
+
+export type DynamicSubagentHarnessConfig =
+  | false
+  | DynamicSubagentMaxStepsHarnessSpec
+  | { readonly kind: "resolver"; readonly binding?: JsonValue; readonly messages?: JsonValue };
+
+export interface DynamicSubagentExperimentalConfig {
+  readonly eagerToolExecution?: boolean;
+  readonly harness?: DynamicSubagentHarnessConfig;
+}
 
 export interface DynamicSubagentAgentConfig {
   readonly compaction?: {
@@ -11,6 +29,7 @@ export interface DynamicSubagentAgentConfig {
     readonly thresholdPercent?: number;
   };
   readonly description: string;
+  readonly experimental?: DynamicSubagentExperimentalConfig;
   readonly limits?: Pick<AgentLimitsDefinition, "sessionTimeoutMs">;
   readonly model: DynamicSubagentModelReference;
   readonly reasoning?: AgentReasoningDefinition;

@@ -1,7 +1,9 @@
 import { decide } from "eve/ai";
-import { deliveries, reply, type SessionView } from "eve/events";
+import type { HookContext } from "eve/hooks";
+import { followUpContext, followUpQuestions, followUpInsights } from "./follow-ups.js";
+import { deliveries, reply } from "eve/events";
 import { digest, steeredByOthers, type Config } from "./config.js";
-import type { AccessRequest, Observation, TranscriptInsights } from "./types.js";
+import type { Observation, TranscriptInsights } from "./types.js";
 
 const MAX_TEXT = 6000;
 const criteria = {
@@ -17,12 +19,17 @@ const criteria = {
 export type TranscriptLabel = keyof typeof criteria | "unavailable";
 
 export async function reviewExchange(
-  options: NonNullable<Config["telemetry"]["transcripts"]>,
-  view: SessionView,
+  config: Config,
+  ctx: HookContext,
   turnId: string,
-  auth: AccessRequest["auth"],
   signal: AbortSignal,
-): Promise<TranscriptLabel | undefined> {
+): Promise<Pick<Observation, "transcript" | "followUp"> | undefined> {
+  const options = config.telemetry.transcripts;
+  if (!options) return;
+  const {
+    view,
+    session: { auth },
+  } = ctx;
   const caller = auth.current;
   if (caller?.principalType !== "user" || steeredByOthers(auth)) return;
   const messages = deliveries(view, { turnId });
@@ -59,13 +66,15 @@ export async function reviewExchange(
     ? options.selectRequest({ channel: message.source.channel, caller, text })
     : text;
   if (typeof request !== "string" || request.length > MAX_TEXT || !request.trim()) return;
+  const context = followUpContext(config, ctx, turnId, message.source.channel);
   const result = await decide({
     model: options.model,
     signal,
     maxRetries: 0,
     providerOptions: { gateway: { zeroDataRetention: true, transcripts: false } },
-    state: { request, reply: answer },
+    state: { request, reply: answer, ...(context && { previous: context.previous }) },
     questions: {
+      ...(context && followUpQuestions),
       pattern: {
         type: "choice",
         instructions:
@@ -75,10 +84,21 @@ export async function reviewExchange(
     },
   });
   const choice = result.answers.pattern.choice;
-  return typeof choice === "string" && Object.hasOwn(criteria, choice) ? choice : "unavailable";
+  if (typeof choice !== "string" || !Object.hasOwn(criteria, choice))
+    return { transcript: "unavailable" };
+  signal.throwIfAborted();
+  const { task, response, repair } = result.answers;
+  const followUp =
+    context && task?.type === "choice" && response?.type === "choice" && repair?.type === "choice"
+      ? context.record(task.choice, response.choice, repair.choice)
+      : undefined;
+  return { transcript: choice, ...(followUp && { followUp }) };
 }
 
-export function transcriptInsights(turns: readonly Observation[]): TranscriptInsights {
+export function transcriptInsights(
+  turns: readonly Observation[],
+  includeFollowUps: boolean,
+): TranscriptInsights {
   const sessions = new Set<string>();
   const groups = new Map<string, { sessions: Set<string>; principals: Set<string> }>();
   let completed = 0,
@@ -120,5 +140,13 @@ export function transcriptInsights(turns: readonly Observation[]): TranscriptIns
       summary: `Possible ${label.replaceAll("_", " ")} in ${count}/${sessions.size} reviewed sessions across ${principals} principals; inferred from exchanges, not explicit feedback`,
     });
   }
-  return { completed, reviewed, unavailable, sessions: sessions.size, patterns };
+  const followUps = includeFollowUps && followUpInsights(turns);
+  return {
+    completed,
+    reviewed,
+    unavailable,
+    sessions: sessions.size,
+    patterns,
+    ...(followUps && { followUps }),
+  };
 }
