@@ -25,6 +25,7 @@ import {
   budgetAt,
   type CompactionBudget,
   historyBudget,
+  thresholdTokens,
 } from "./budget.js";
 import { COMPACTION_PROMPT_OVERHEAD_TOKENS } from "./checkpoint-prompt.js";
 import {
@@ -110,6 +111,7 @@ export function textCompactionStrategy(
     ctx: HarnessCompactContext,
     budget: CompactionBudget,
     nextStepRoom: "optional" | "required",
+    summaryWindowTokens: number,
   ): Promise<readonly EveModelMessage[] | undefined> => {
     if (belowThreshold(ctx, budget.threshold, COMPACTION_PROMPT_OVERHEAD_TOKENS)) return undefined;
     const history = toAiSdkMessages(ctx.history);
@@ -127,7 +129,7 @@ export function textCompactionStrategy(
     const effectiveThreshold = thresholdClearingTrigger(fitted.threshold);
     const effectiveTarget =
       effectiveThreshold > 1 ? Math.max(1, Math.min(fitted.target, effectiveThreshold - 1)) : 1;
-    const summaryBudget = Math.max(1, Math.floor(budget.threshold / ratio));
+    const summaryBudget = Math.max(1, Math.floor(summaryWindowTokens / ratio));
     const { messages } = await compactMessages(
       history,
       {
@@ -191,12 +193,14 @@ export function textCompactionStrategy(
     assertThreshold(fraction);
     const window = ctx.model.contextWindowTokens;
     const own = budgetAt(window, fraction, options.thresholdTokens);
+    const summaryWindowTokens = Math.max(own.threshold, thresholdTokens(window, fraction));
     const scope = { sessionId: ctx.session.id };
     try {
       return await compactWithin(
         ctx,
         own,
         window !== undefined && window > own.threshold ? "required" : "optional",
+        summaryWindowTokens,
       );
     } catch (error) {
       if (!(error instanceof CompactionOverLimitError)) throw error;
@@ -214,7 +218,7 @@ export function textCompactionStrategy(
           scope,
         );
         try {
-          return await compactWithin(ctx, budgetAgainstWindow(window), "optional");
+          return await compactWithin(ctx, budgetAgainstWindow(window), "optional", window);
         } catch (overWindow) {
           if (!(overWindow instanceof CompactionOverLimitError)) throw overWindow;
         }

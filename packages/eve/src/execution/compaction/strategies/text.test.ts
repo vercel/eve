@@ -636,6 +636,26 @@ describe("textCompaction({ thresholdTokens, keepRecentTokens })", () => {
     expect(kept.at(-1)?.role).toBe("tool");
   });
 
+  it("uses the model context window for summary input when manually compacting many short messages under a low thresholdTokens cap", async () => {
+    const turns: EveModelMessage[] = Array.from({ length: 200 }, (_, index) => [
+      user(`Turn ${index}: keep invariant RULE_${index} active.`),
+      answer(`Acknowledged RULE_${index}.`),
+    ]).flat();
+    const { ctx, requests } = context("manual", false, 8_000, {
+      contextWindowTokens: 128_000,
+      fixedTokens: 0,
+    });
+
+    const kept = [...(await runText({ thresholdTokens: 2_000 })(withHistory(ctx, turns)))!];
+
+    expect(requests).toHaveLength(1);
+    const promptText = JSON.stringify(requests[0]?.messages);
+    expect(promptText).toContain("RULE_0");
+    expect(promptText).toContain("RULE_199");
+    expect(kept[0]).toMatchObject({ kind: "context.compaction", summary: true });
+    expect(estimateTokens(toAiSdkMessages(kept))).toBeLessThanOrEqual(2_000);
+  });
+
   it.each([0, -100, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
     "rejects invalid thresholdTokens and keepRecentTokens (%s)",
     (bad) => {
