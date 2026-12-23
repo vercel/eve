@@ -44,4 +44,52 @@ describe("model call batching and steering", () => {
     expect(slice).toEqual({ ...completed, stepsRun: 1 });
     expect(runStep).toHaveBeenCalledOnce();
   });
+
+  it("stops batching once the slice has run past its wall-clock budget", async () => {
+    const session: HarnessSession = {
+      sessionId: "session",
+      continuationToken: "session",
+      history: [],
+      compaction: {},
+    };
+    let clock = 0;
+    const runStep = vi.fn(async (): Promise<StepResult> => {
+      clock += 60_000;
+      return { outcome: { kind: "continue" }, session };
+    });
+    const slice = await runSlice({
+      initialInput: undefined,
+      initialSession: session,
+      maxSteps: 5,
+      maxDurationMs: 60_000,
+      now: () => clock,
+      runStep,
+    });
+    expect(slice.stepsRun).toBe(1);
+    expect(runStep).toHaveBeenCalledOnce();
+  });
+
+  it("keeps batching up to maxSteps while steps finish within the budget", async () => {
+    const session: HarnessSession = {
+      sessionId: "session",
+      continuationToken: "session",
+      history: [],
+      compaction: {},
+    };
+    let clock = 0;
+    const runStep = vi.fn(async (): Promise<StepResult> => {
+      clock += 1_000;
+      return { outcome: { kind: "continue" }, session };
+    });
+    const slice = await runSlice({
+      initialInput: undefined,
+      initialSession: session,
+      maxSteps: 5,
+      maxDurationMs: 60_000,
+      now: () => clock,
+      runStep,
+    });
+    expect(slice.stepsRun).toBe(5);
+    expect(runStep).toHaveBeenCalledTimes(5);
+  });
 });

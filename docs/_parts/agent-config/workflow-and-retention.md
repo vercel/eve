@@ -91,7 +91,7 @@ run again, repeating provider costs, events, and side effects. Use stable
 idempotency keys for non-idempotent tools.
 
 A batch ends before eve waits for input, authorization, or other blocking work.
-It can end below the maximum when the turn completes or steering arrives. Before assistant output begins, steering can interrupt pending model
+It can end below the maximum when the turn completes, steering arrives, or the step has already run for 75 seconds, so slow calls do not push one step past the function duration limit. Before assistant output begins, steering can interrupt pending model
 generation; running tools finish before the batch yields. This option is
 experimental and may change or disappear in any release. See [Execution model
 and durability](/docs/concepts/execution-model-and-durability#resuming-after-a-crash)
