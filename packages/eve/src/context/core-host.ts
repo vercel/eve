@@ -287,6 +287,7 @@ export interface WorkflowRunStartRequest {
   readonly hookToken: string;
   readonly input: JsonObject;
   readonly sequence: number;
+  readonly sessionId?: string;
   readonly stepIndex: number;
   readonly toolName: string;
   readonly turnId: string;

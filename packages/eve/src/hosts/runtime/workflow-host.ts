@@ -61,6 +61,16 @@ export async function dispatchInProcessWebhook(token: string, request: Request) 
   return dispatch(token, request);
 }
 
+export async function createInProcessWorkflowRunsPort(options: {
+  readonly onWake: (
+    sessionId: string,
+    wake: import("#kernel/continuation.js").ContinuationWakePayload,
+  ) => Promise<void> | void;
+}) {
+  const { createInProcessWorkflowRunsPort: create } = await import("#hosts/workflow/runtime.js");
+  return create(options);
+}
+
 export const workflowRuns = {
   async createAgentInvocationExecution(
     input: AgentInvocationExecutionInput,

@@ -187,7 +187,7 @@ export function addressDeliveryInput(input: HarnessStepInput, channelMeta?: Chan
   const deliveryId = deliveryIdOf(input) ?? `d_${crypto.randomUUID()}`;
   const base = toPendingDelivery(input);
   const addressed: PendingDelivery = {
-    ...(base.deliveries !== undefined && base.deliveries.length > 0
+    ...(base.deliveries !== undefined
       ? base
       : { ...base, deliveries: [{ deliveryId, parts: textPartsOf(input.message) }] }),
     ...(channelMeta !== undefined && { channelMeta }),

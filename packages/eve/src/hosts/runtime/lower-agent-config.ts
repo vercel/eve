@@ -1039,7 +1039,10 @@ function createServerLoweringHooks(
         }
         const isPortableBuiltin =
           isObject(entry) && Reflect.get(entry, PORTABLE_BUILTIN_TOOL) !== undefined;
-        if (!isPortableBuiltin && (workflowRuns || durableWorkflow)) {
+        if (
+          !isPortableBuiltin &&
+          (workflowRuns || durableWorkflow || isWorkflowToolDefinition(entry))
+        ) {
           if (
             isObject(entry) &&
             !isWorkflowToolDefinition(entry) &&

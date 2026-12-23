@@ -122,6 +122,7 @@ async function buildActorRuntime(
   return createCoreActorRuntime(coreInput, {
     capabilities: init.capabilities,
     ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
+    ...(init.continuations !== undefined && { continuations: init.continuations }),
     createAgent: createCoreAgent,
     handoverReserveMs: options.handoverReserveMs,
     hostPorts: init.hostPorts,
@@ -243,6 +244,16 @@ export function createStorageStrategy(
             sessionId,
             track: inflight.track,
           }),
+        deliverContinuationWake: async (sessionId, wake) => {
+          const rt = await cache.runtimeFor(sessionId);
+          await inflight.track(
+            rt.deliver(
+              sessionId,
+              { continuationWakes: [wake], deliveries: [] },
+              { detached: true },
+            ),
+          );
+        },
         deliverStepInput: (sessionId, stepInput) =>
           deliverRuntimeStepInput({
             input: stepInput,

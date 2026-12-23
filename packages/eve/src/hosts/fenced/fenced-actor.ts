@@ -218,7 +218,13 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     shutdownSignal,
     storage,
   } = config;
-  const continuations = config.continuations ?? [createResumableToolDriver({ now })];
+  const defaultDriver = createResumableToolDriver({ now });
+  const continuations =
+    config.continuations === undefined
+      ? [defaultDriver]
+      : config.continuations.some((driver) => driver.kind === defaultDriver.kind)
+        ? config.continuations
+        : [defaultDriver, ...config.continuations];
   const effectiveConfig =
     continuations === config.continuations ? config : { ...config, continuations };
   const ownerId = config.ownerId ?? `owner:${crypto.randomUUID()}`;

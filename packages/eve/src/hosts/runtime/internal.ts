@@ -66,6 +66,7 @@ export interface StrategyInit {
   readonly capabilities: SessionCapabilities;
   readonly channelHost?: ActorChannelHost;
   readonly channels?: RuntimeChannelRegistry;
+  readonly continuations?: readonly import("#execution/core/continuation-driver.js").ContinuationDriver[];
   readonly now: () => number;
   readonly hostPorts?: HostPorts;
   readonly resolveModel?: AgentOptions["resolveModel"];
@@ -101,6 +102,10 @@ export interface RuntimeBackend {
     sessionId: string,
     callback: AuthorizationCallbackInput,
     options?: { readonly waitUntil?: (promise: Promise<unknown>) => void },
+  ): Promise<void>;
+  deliverContinuationWake?(
+    sessionId: string,
+    wake: import("#kernel/continuation.js").ContinuationWakePayload,
   ): Promise<void>;
   deliverStepInput(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
   readRecord(

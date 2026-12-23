@@ -1,4 +1,5 @@
-import { mergeCoreHost } from "#context/core-host.js";
+import { mergeCoreHost, type WorkflowRunsPort } from "#context/core-host.js";
+import { workflowToolContinuationDriver } from "#execution/tools/workflow/continuation-driver.js";
 import { createEveCoreHost } from "#hosts/register-eve-host.js";
 import { createActorChannelHost, createRuntimeChannelRegistry } from "./channel-dispatch.js";
 import { createRuntimeWithInit } from "./create-runtime.js";
@@ -12,6 +13,7 @@ import { toServerCoreAgentInput } from "./lower-agent-config.js";
 import { handleRuntimeOAuthCallback } from "./oauth-callback.js";
 import { createRuntimeStepLifecycle } from "./step-lifecycle.js";
 import type { AgentOptions, AgentResolver, EveRuntime, RuntimeAgentInput } from "./types.js";
+import { createInProcessWorkflowRunsPort } from "./workflow-host.js";
 
 /**
  * Creates an embedded eve agent backed by the chosen persistence strategy (`memory()`,
@@ -31,14 +33,35 @@ export function createAgent(
       await backend.deliverAuthorizationCallback?.(sessionId, callback);
     },
   });
+  let workflowRunsHandle:
+    | Promise<{ readonly port: WorkflowRunsPort; close(): Promise<void> }>
+    | undefined;
+  const ensureWorkflowRuns = () => {
+    workflowRunsHandle ??= createInProcessWorkflowRunsPort({
+      onWake: async (sessionId, wake) => {
+        await backend.deliverContinuationWake?.(sessionId, wake);
+      },
+    });
+    return workflowRunsHandle;
+  };
+  const lazyWorkflowRuns: WorkflowRunsPort = {
+    start: async (request) => (await ensureWorkflowRuns()).port.start(request),
+    send: async (address, command) => (await ensureWorkflowRuns()).port.send(address, command),
+    interrupt: async (address) => (await ensureWorkflowRuns()).port.interrupt(address),
+    stop: async (targets, stop, opts) =>
+      workflowRunsHandle === undefined
+        ? undefined
+        : (await workflowRunsHandle).port.stop(targets, stop, opts),
+  };
   const channels =
     options.channels !== undefined ? createRuntimeChannelRegistry(options.channels) : undefined;
   const channelHost = channels !== undefined ? createActorChannelHost(channels) : undefined;
   const base = createRuntimeWithInit(input, options, {
     ...(channelHost !== undefined && { channelHost }),
     ...(channels !== undefined && { channels }),
+    continuations: [workflowToolContinuationDriver],
     hostPorts: mergeCoreHost(createEveCoreHost(), {
-      host: { stepLifecycle: lifecycle.port },
+      host: { stepLifecycle: lifecycle.port, workflowRuns: lazyWorkflowRuns },
     }),
     toCoreAgent: (agent, name) => {
       const resolved = unwrapAgent(agent);
@@ -68,6 +91,9 @@ export function createAgent(
     ...base,
     async close() {
       try {
+        if (workflowRunsHandle !== undefined) {
+          await (await workflowRunsHandle).close();
+        }
         await base.close();
       } finally {
         await lifecycle.close();

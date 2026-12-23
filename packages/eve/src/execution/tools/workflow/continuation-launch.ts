@@ -430,6 +430,7 @@ export async function launchStartingBatch(
           hookToken: op.hookToken,
           input: op.entry.input,
           sequence: op.entry.sequence,
+          sessionId: store.session().sessionId,
           stepIndex: op.entry.stepIndex,
           toolName: op.entry.toolName,
           turnId: op.entry.turnId,
