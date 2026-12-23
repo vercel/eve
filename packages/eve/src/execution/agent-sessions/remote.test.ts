@@ -1797,6 +1797,55 @@ describe("readRemoteAgentTurnState", () => {
       "https://remote.example.com/eve/v1/session/remote-long-session/stream?follow=false&startIndex=-512",
     );
   });
+
+  it("reads legacy protocol-2 (v26) remote streams without misreporting running or paused turns as idle", async () => {
+    const legacyLines = [
+      JSON.stringify({
+        data: { sequence: 1, turnId: "turn-v26" },
+        meta: { id: "e1", position: 0, timestamp: "2026-01-01T00:00:00.000Z" },
+        type: "turn.started",
+      }),
+      JSON.stringify({
+        data: {
+          requests: [
+            {
+              callId: "call-approve",
+              description: "Deploy release",
+              kind: "tool-approval",
+              options: [{ id: "approve", label: "Approve" }],
+              requestId: "req-1",
+              toolName: "deploy",
+            },
+          ],
+          sequence: 1,
+          stepIndex: 0,
+          turnId: "turn-v26",
+        },
+        meta: { id: "e2", position: 1, timestamp: "2026-01-01T00:00:01.000Z" },
+        type: "input.requested",
+      }),
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(
+        async () =>
+          new Response(`${legacyLines.join("\n")}\n`, {
+            headers: { "content-type": "application/x-ndjson" },
+            status: 200,
+          }),
+      ),
+    );
+
+    const state = await readRemoteAgentTurnState({
+      remote: createRemoteAgent(),
+      sessionId: "remote-v26-session",
+    });
+    expect(state).toMatchObject({
+      status: "paused",
+      turnId: "turn-v26",
+      waitingOn: ["approval"],
+    });
+  });
 });
 
 function createAction(): RuntimeRemoteAgentDispatchRequest {

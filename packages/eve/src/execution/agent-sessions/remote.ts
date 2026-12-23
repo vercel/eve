@@ -21,6 +21,8 @@ import {
   createEveSessionRoutePath,
   createEveSessionStreamRoutePath,
 } from "#protocol/routes.js";
+import { createV26HistoryReader, type V26HistoryReader } from "#backcompat/v26/history.js";
+import { isV26Line } from "#backcompat/v26/lines.js";
 import { isStoredLine, type StoredLine } from "#protocol/session-events/envelope.js";
 import {
   ACTIVE_TURN_EXPANDED_TAIL_LINES,
@@ -588,6 +590,8 @@ async function readRemoteTailLines(
   let currentChunks: Uint8Array[] = [];
   let currentBytes = 0;
   let discardCurrent = false;
+  let v26History: V26HistoryReader | undefined;
+  let fallbackV26TurnId: string | undefined;
   const kept: ({ readonly bytes: number; readonly line: StoredLine } | undefined)[] = [];
   let keptHead = 0;
   let keptBytes = 0;
@@ -622,6 +626,7 @@ async function readRemoteTailLines(
     currentBytes = 0;
     const trimmed = decoder.decode(rawBytes).trim();
     if (trimmed.length === 0) return;
+    const linePosition = totalLines;
     totalLines += 1;
     let parsed: unknown;
     try {
@@ -629,7 +634,43 @@ async function readRemoteTailLines(
     } catch {
       return;
     }
-    if (!isStoredLine(parsed)) return;
+    const v26 = isV26Line(parsed);
+    if (v26History === undefined && v26) {
+      v26History = createV26HistoryReader();
+    }
+    const line =
+      v26History === undefined
+        ? isStoredLine(parsed)
+          ? parsed
+          : undefined
+        : v26History.read(parsed, linePosition);
+    if (line === undefined) {
+      if (v26) {
+        const record = parsed as {
+          readonly data?: Record<string, unknown>;
+          readonly type?: unknown;
+        };
+        const type = record.type;
+        if (
+          type === "turn.completed" ||
+          type === "turn.cancelled" ||
+          type === "turn.failed" ||
+          type === "session.completed" ||
+          type === "session.failed"
+        ) {
+          fallbackV26TurnId = undefined;
+        } else if (
+          typeof record.data?.turnId === "string" &&
+          type !== "session.started" &&
+          type !== "session.waiting" &&
+          type !== "context.cleared"
+        ) {
+          fallbackV26TurnId = record.data.turnId;
+        }
+      }
+      return;
+    }
+    fallbackV26TurnId = undefined;
     while (keptHead < kept.length && keptBytes + rawBytes.byteLength > maxBytes) {
       const evicted = kept[keptHead];
       if (evicted !== undefined) keptBytes -= evicted.bytes;
@@ -641,7 +682,7 @@ async function readRemoteTailLines(
       kept.splice(0, keptHead);
       keptHead = 0;
     }
-    kept.push({ bytes: rawBytes.byteLength, line: parsed });
+    kept.push({ bytes: rawBytes.byteLength, line });
     keptBytes += rawBytes.byteLength;
   };
 
@@ -672,6 +713,15 @@ async function readRemoteTailLines(
     for (let i = keptHead; i < kept.length; i += 1) {
       const entry = kept[i];
       if (entry !== undefined) lines.push(entry.line);
+    }
+    if (lines.length === 0 && fallbackV26TurnId !== undefined) {
+      lines.push({
+        progress: {
+          data: { delta: "", partId: "v26_tail" },
+          scope: { turnId: fallbackV26TurnId },
+          type: "content.delta",
+        },
+      });
     }
     return { droppedPrefix, lines, totalLines };
   } finally {
