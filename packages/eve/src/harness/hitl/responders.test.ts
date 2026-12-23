@@ -177,4 +177,67 @@ describe("checkResponders expired interactions", () => {
     expect(checked.admit).toEqual([]);
     expect(checked.refused).toEqual([{ reason: "Interaction timed out", responseId: "resp-late" }]);
   });
+
+  it("refuses a pending responder answer in weighResponders once its approval deadline has passed", async () => {
+    const view = pendingApprovalView();
+    (view.projection.view.interactions as Record<string, unknown>)["ask-1"] = {
+      interactionId: "ask-1",
+      introducedAt: 1,
+      request: {
+        expiresAt: "2026-12-23T12:00:30.000Z",
+        kind: "approval",
+        prompt: "Approve deploy?",
+      },
+      status: "open",
+      subject: { callId: "call-1" },
+    };
+    const policyCalls: number[] = [];
+    const definition = {
+      approval: {
+        request: () => "user-approval",
+        response: async () => {
+          policyCalls.push(1);
+          return { status: "allowed" as const };
+        },
+      },
+      description: "deploy",
+      execute: async () => "done",
+      inputSchema: jsonSchema({ type: "object" }),
+      name: "deploy",
+    } as HarnessToolDefinition;
+
+    const ctx = sessionContext();
+    const weighed = await withCoreHost({}, () =>
+      contextStorage.run(ctx, () =>
+        weighResponders(
+          {
+            ...view,
+            responders: {
+              "resp-1": {
+                expiresAt: Date.parse("2026-12-23T12:10:00.000Z"),
+                responder: RESPONDER,
+              },
+            },
+          },
+          {
+            ctx,
+            now: Date.parse("2026-12-23T12:00:40.000Z"),
+            tools: async () => new Map([["deploy", definition]]),
+          },
+        ),
+      ),
+    );
+
+    expect(policyCalls).toEqual([]);
+    expect(weighed.events).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({
+          outcome: "refused",
+          reason: "Interaction timed out",
+          responseId: "resp-1",
+        }),
+        type: "response.settled",
+      }),
+    ]);
+  });
 });

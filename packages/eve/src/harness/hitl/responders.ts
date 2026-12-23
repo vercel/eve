@@ -164,6 +164,14 @@ export async function weighResponders(
   for (const [responseId, pending] of Object.entries(recorded)) {
     const row = tables.responses[responseId];
     if (row?.status !== "submitted") continue;
+    const interaction = tables.interactions[row.interactionId];
+    if (
+      interaction !== undefined &&
+      (isInteractionExpired(interaction, input.now) || interaction.outcome === "expired")
+    ) {
+      events.push(responseSettled(responseId, "refused", INTERACTION_EXPIRED_REASON));
+      continue;
+    }
     if (pending.expiresAt <= input.now) {
       events.push(responseSettled(responseId, "expired", EXPIRED_REASON));
       continue;
