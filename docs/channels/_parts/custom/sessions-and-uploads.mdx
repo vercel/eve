@@ -57,21 +57,21 @@ try {
 
 `session.getTurnState()` returns an `ActiveTurnSnapshot` describing whether the session is idle, running a turn, or paused on external input or background tasks. Built-in channel hooks (such as Slack and Teams) expose the same read as `ctx.activeTurn()`, which returns `undefined` when no session owns the conversation.
 
-| Field          | Type                               | Meaning                                                                                                                 |
-| -------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `status`       | `"idle" \| "running" \| "paused"`  | Current turn state.                                                                                                     |
-| `turnId`       | `string`                           | Active turn ID when `status` is `"running"` or `"paused"`.                                                              |
-| `caller`       | `Principal \| null`                | User who started the active turn (`{ id, type, issuer? }`), `null` if unauthenticated, or unset when idle or truncated. |
-| `steeredBy`    | `readonly Principal[]`             | Distinct non-caller users whose messages joined the active turn via steering.                                           |
-| `waitingOn`    | `readonly ActiveTurnWaitKind[]`    | Open wait categories: `"approval"`, `"question"`, `"sign_in"`, or `"tasks"`.                                            |
-| `workingTasks` | `readonly ActiveTurnTaskSummary[]` | Working background tasks for the active turn, each with `{ id, tool, label? }`.                                         |
-| `truncated`    | `true`                             | Set when a bounded stream read did not reach the active turn's start.                                                   |
+| Field          | Type                               | Meaning                                                                                                                                   |
+| -------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`       | `"idle" \| "running" \| "paused"`  | Current turn state.                                                                                                                       |
+| `turnId`       | `string`                           | Active turn ID when `status` is `"running"` or `"paused"`.                                                                                |
+| `caller`       | `Principal \| null`                | Principal who started the active turn (`{ id, type, issuer? }`), `null` if unauthenticated or anonymous, or unset when idle or truncated. |
+| `steeredBy`    | `readonly Principal[]`             | Distinct non-caller principals whose messages joined the active turn via steering.                                                        |
+| `waitingOn`    | `readonly ActiveTurnWaitKind[]`    | Open wait categories: `"approval"`, `"question"`, `"sign_in"`, or `"tasks"`.                                                              |
+| `workingTasks` | `readonly ActiveTurnTaskSummary[]` | Working background tasks for the active turn, each with `{ id, tool, label? }`.                                                           |
+| `truncated`    | `true`                             | Set when a bounded stream read did not reach the active turn's start.                                                                     |
 
 Import `ActiveTurnSnapshot`, `ActiveTurnTaskSummary`, and `ActiveTurnWaitKind` from `eve/sessions`, `eve/server`, or `eve/channels`.
 
 - **Server-side only.** Available on server `Session` handles and channel hook contexts (`ctx.activeTurn()`), never on browser or client `SessionReader` handles or public HTTP routes.
 - **Token-free.** Includes caller and steerer identity (`id`, `type`, optional `issuer`), wait categories, and task summaries. Never exposes credentials, raw auth attributes, tool inputs or outputs, or message text.
-- **Non-waking.** Reads turn state without creating, waking, or changing a session. On local and in-memory hosts, reads run in constant time. On Vercel Workflow, eve reads a bounded tail of the stream and sets `truncated: true` (omitting `caller`) when an active turn started before that window.
+- **Non-waking.** Reads turn state without creating, waking, or changing a session. Record-backed hosts (`FencedActor`/`WorldActor`) run in constant time; `createLocalRuntime` and Vercel Workflow read a bounded stream tail and set `truncated: true` (omitting `caller` and `steeredBy`) when the active turn started before that window.
 - **Advisory only.** Use snapshots for pre-dispatch triage and routing. eve's turn admission and approval rules remain the security authority.
 
 `respond()` accepts exact response literals. Validate responses already widened to `Answer[]`, for example decoded from a platform payload, with `parseAnswers`; the validated type carries that proof across channel wrappers:
