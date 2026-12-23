@@ -131,26 +131,34 @@ export function teamsContinuationToken(input: {
     .join(":");
 }
 
-/**
- * Builds a speaker-scoped Teams continuation token by appending the encoded
- * speaker id to a conversation/thread token.
- */
-export function teamsSpeakerContinuationToken(input: {
+export function deriveTeamsContinuationToken(input: {
+  readonly activityId?: string;
   readonly baseToken: string;
-  readonly speakerId: string;
+  readonly isPersonal: boolean;
+  readonly sessionKey?:
+    | "thread"
+    | "speaker"
+    | { readonly personal?: "conversation" | "message"; readonly shared?: "thread" | "speaker" }
+    | ((...args: never[]) => unknown);
+  readonly speakerId?: string | null;
 }): string {
-  return `${input.baseToken}:speaker:${encodeURIComponent(input.speakerId)}`;
-}
-
-/**
- * Builds a per-message Teams continuation token by appending the encoded
- * inbound activity id to a personal conversation token.
- */
-export function teamsMessageContinuationToken(input: {
-  readonly activityId: string;
-  readonly baseToken: string;
-}): string {
-  return `${input.baseToken}:msg:${encodeURIComponent(input.activityId)}`;
+  const personalMode =
+    typeof input.sessionKey === "object" && input.sessionKey !== null
+      ? input.sessionKey.personal
+      : undefined;
+  const sharedScope =
+    input.sessionKey === "speaker"
+      ? "speaker"
+      : typeof input.sessionKey === "object" && input.sessionKey !== null
+        ? input.sessionKey.shared
+        : undefined;
+  if (input.isPersonal && personalMode === "message" && input.activityId) {
+    return `${input.baseToken}:msg:${encodeURIComponent(input.activityId)}`;
+  }
+  if (!input.isPersonal && sharedScope === "speaker" && input.speakerId) {
+    return `${input.baseToken}:speaker:${encodeURIComponent(input.speakerId)}`;
+  }
+  return input.baseToken;
 }
 
 export function normalizeTeamsContinuationAddress(input: {

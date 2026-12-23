@@ -103,10 +103,10 @@
   "SlackRendererEvents",
   "SlackRespondOptions",
   "SlackSendOptions",
+  "SlackSessionKey",
   "SlackSessionKeyContext",
   "SlackSessionKeyResolver",
   "SlackSessionOperations",
-  "SlackSessionScope",
   "SlackSessionStatus",
   "SlackSessionTarget",
   "SlackShortcut",
@@ -159,6 +159,5 @@
   "slackChannel",
   "slackCodeChannelContinuationToken",
   "slackContinuationToken",
-  "slackModelTurn",
-  "slackSpeakerContinuationToken"
+  "slackModelTurn"
 ]

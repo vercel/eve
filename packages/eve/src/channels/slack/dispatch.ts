@@ -13,6 +13,7 @@ import { buildSlackTurnMessage, collectInboundFileParts } from "#channels/slack/
 import {
   buildSlackBinding,
   buildSlackWorkspaceHandle,
+  deriveSlackContinuationToken,
   fetchSlackFileInfo,
   fetchSlackThreadWindow,
   slackCodeChannelContinuationToken,
@@ -176,13 +177,17 @@ export async function dispatchSlackMessage(input: {
   const threadTs = codeChannel ? "" : input.message.threadTs;
   const isThreadReply = input.message.threadTs !== input.message.ts;
   const replyThreadTs = codeChannel && isThreadReply ? input.message.threadTs : null;
-  const defaultKey = codeChannel
-    ? slackCodeChannelContinuationToken(input.message.channelId)
-    : slackContinuationToken({ channelId: input.message.channelId, threadTs });
+  const defaultKey = deriveSlackContinuationToken({
+    channelId: input.message.channelId,
+    codeChannel,
+    isDirectMessage: input.kind === "direct_message",
+    sessionKey: input.sessionKey,
+    threadTs,
+    userId: author?.userId,
+  });
   const continuationToken = applyResolvedSessionKey(
-    input.sessionKey === undefined
-      ? undefined
-      : await input.sessionKey({
+    typeof input.sessionKey === "function"
+      ? await input.sessionKey({
           channelId: input.message.channelId,
           codeChannel,
           defaultKey,
@@ -191,7 +196,8 @@ export async function dispatchSlackMessage(input: {
           message,
           teamId: input.message.teamId,
           threadTs,
-        }),
+        })
+      : undefined,
     defaultKey,
   );
   const channelState: SlackChannelState = {
