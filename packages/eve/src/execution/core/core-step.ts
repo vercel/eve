@@ -591,8 +591,24 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           ]);
         }
       }
-      const activeKernelConfig: KernelConfig =
-        signInCompletions === undefined ? kernelConfig : { ...kernelConfig, signInCompletions };
+      const resolvedIdentity = ctx.get(AgentIdentityKey) ?? input.agentIdentity;
+      const runtimeIdentity =
+        resolvedIdentity !== undefined
+          ? {
+              agentId: resolvedIdentity.id,
+              ...(resolvedIdentity.name !== undefined && { agentName: resolvedIdentity.name }),
+              eveVersion: "",
+            }
+          : undefined;
+      const publishDirect = lifecycleScope?.wrapHandleEvent?.(publish) ?? publish;
+      const activeKernelConfig: KernelConfig = {
+        ...kernelConfig,
+        ...(lifecycleScope?.instrumentation !== undefined && {
+          instrumentation: lifecycleScope.instrumentation,
+        }),
+        ...(runtimeIdentity !== undefined && { runtimeIdentity }),
+        ...(signInCompletions !== undefined && { signInCompletions }),
+      };
       const activeStep = createKernel(activeKernelConfig);
 
       const runBody = async (): Promise<void> => {
@@ -615,7 +631,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         };
         const recovery =
           stop === undefined && (control === undefined || control === "compact")
-            ? await settleInterruptedCalls(ctx, session, publish, continuations)
+            ? await settleInterruptedCalls(ctx, session, publishDirect, continuations)
             : { exhausted: false, session };
         session = recovery.session;
         const setSlice = (outcome: StepOutcome, next: HarnessSession, stepsRun = 0) => {
@@ -642,7 +658,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                   ),
                   { batches: [], remembered: view.turn.remembered },
                 ),
-                publish,
+                publishDirect,
               );
           setSlice({ kind: "ended", output: undefined }, ended, stepsRun);
         };
@@ -668,7 +684,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                 admitDeliveries([], { start: {} }),
                 sessionView(currentProjection(ctx), current.state).turn,
               ),
-              publish,
+              publishDirect,
             );
           }
           const controlled = await createKernel({
@@ -700,7 +716,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           const stopped = await applyTransition(
             current,
             stop === "cancel" ? cancel(view) : fail(view, stop),
-            publish,
+            publishDirect,
           );
           const { outputSchema: _clearedSchema, ...settled } = saveSessionProjection(stopped, ctx);
           slice = {
@@ -733,7 +749,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                   ),
                   sessionView(projection, session.state).turn,
                 ),
-                publish,
+                publishDirect,
               );
             } catch (error) {
               if (!isTurnCancellation(error)) throw error;
@@ -764,7 +780,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                     })),
                   }),
               }),
-              publish,
+              publishDirect,
             );
           }
         }

@@ -33,6 +33,7 @@ import type { WrittenEvent } from "#protocol/session-event.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { consumeAuthorizationCallbacks, dropClosedSignInResults } from "#connections/auth-ports.js";
+import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
 import { owningSandboxDefinition } from "#sandbox/registry.js";
 import type { AgentSandbox } from "#execution/session/session-agent.js";
 import type {
@@ -254,6 +255,18 @@ export function createRuntimeStepLifecycle(
       }
     }
 
+    const boundInstrumentation = bindSessionInstrumentation({
+      agentName:
+        ctx.get(AgentIdentityKey)?.name ??
+        ctx.get(AgentIdentityKey)?.id ??
+        resources?.agentName ??
+        resources?.agentId ??
+        "eve",
+      ctx,
+      rootSessionId: hydratedSession.rootSessionId ?? hydratedSession.sessionId,
+      sessionId: hydratedSession.sessionId,
+    });
+
     const sandboxCreated = await createStepSandboxAccess(
       ctx,
       hydratedSession,
@@ -377,8 +390,13 @@ export function createRuntimeStepLifecycle(
       async dispose() {
         if (sandboxCreated) await sandboxProvider.dispose?.(sandboxCreated.value);
         if (connectionRegistry) await connectionProvider.dispose?.(connectionRegistry);
+        await boundInstrumentation?.flush?.();
       },
       idleWakeAt: () => computedIdleWakeAt,
+      instrumentation: boundInstrumentation?.prepareExecution(),
+      ...(boundInstrumentation !== undefined && {
+        wrapHandleEvent: (handleEvent) => boundInstrumentation.createHandleEvent({ handleEvent }),
+      }),
       async onEnd(reason) {
         if (activeSessionId !== undefined) sessionCallbackBaseUrls.delete(activeSessionId);
         if (!sandboxCreated) return;

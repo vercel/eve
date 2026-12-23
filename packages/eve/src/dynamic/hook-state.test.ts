@@ -3,14 +3,10 @@ import { context, propagation, trace } from "@opentelemetry/api";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { ResponseSegment } from "#client/session-utils.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineState } from "#definitions/authoring/state.js";
-import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import {
   finalizeInstrumentationProviders,
   registerInstrumentationProvider,
@@ -18,7 +14,6 @@ import {
 } from "#instrumentation/providers.js";
 import { otelIntegration } from "#instrumentation/tracing/eve/otel-declaration.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
@@ -61,21 +56,10 @@ function scriptedModel(name: Choice, served: Choice[]) {
   );
 }
 
-async function nextTurn(reader: ReadableStreamDefaultReader<SessionStreamEvent>) {
-  const segment = new ResponseSegment();
-  const events: SessionStreamEvent[] = [];
-  for (let next = await reader.read(); !next.done; next = await reader.read()) {
-    events.push(next.value);
-    if (segment.observe(next.value)) return events;
-  }
-  throw new Error("Session stream closed before turn settled.");
-}
-
 async function runTwoTurns(): Promise<readonly Choice[]> {
   const served: Choice[] = [];
   const models = { first: scriptedModel("first", served), second: scriptedModel("second", served) };
-  const agent = await createAgent({
-    appRoot: "/virtual/eve-memory-app",
+  const agent = createAgent({
     defaultTools: false,
     hooks: {
       choose: defineHook({
@@ -102,33 +86,12 @@ async function runTwoTurns(): Promise<readonly Choice[]> {
       }),
     },
   });
-  const continuationToken = "http:hook-state";
-  const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
   try {
-    const handle = await runtime.createSession({
-      adapter: { kind: "http", state: {} },
-      auth: caller("pro"),
-      continuationToken,
-      input: { message: "Use the first model." },
-    });
-    const reader = handle.events.getReader();
-    try {
-      await nextTurn(reader);
-      await runtime.dispatchContinuation({
-        command: {
-          auth: caller("team"),
-          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-          kind: "send",
-          payload: { message: "Use the second model." },
-        },
-        continuationToken,
-      });
-      await nextTurn(reader);
-    } finally {
-      reader.releaseLock();
-    }
+    const session = agent.session("hook-state");
+    await (await session.send("Use the first model.", { auth: caller("pro") })).result();
+    await (await session.send("Use the second model.", { auth: caller("team") })).result();
   } finally {
-    await runtime.dispose();
+    await agent.close();
   }
   return served;
 }

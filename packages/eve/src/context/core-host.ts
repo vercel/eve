@@ -155,6 +155,7 @@ export interface AuthorizationPort {
 }
 
 export interface StepLifecycleScope {
+  readonly instrumentation?: import("#harness/types.js").SessionInstrumentation;
   readonly session: HarnessSession;
   readonly signInCompletions?: SignInCompletions;
   readonly stepInput?: HarnessStepInput;
@@ -165,6 +166,15 @@ export interface StepLifecycleScope {
   dispose?(): Promise<void>;
   onEnd?(reason: "completed" | "failed" | "cancelled"): Promise<void>;
   idleWakeAt?(): number | undefined;
+  wrapHandleEvent?(
+    handleEvent: (
+      publication: import("#harness/session-machine/commit.js").SessionPublication,
+      messages?: readonly import("ai").ModelMessage[],
+    ) => Promise<void>,
+  ): (
+    publication: import("#harness/session-machine/commit.js").SessionPublication,
+    messages?: readonly import("ai").ModelMessage[],
+  ) => Promise<void>;
 }
 
 export interface StepLifecyclePort {
