@@ -12,11 +12,36 @@ const CARD_ACTION_KEY = /^(\d+)\.(\d+)$/u;
 
 const CARD_ACTION_ANSWER_PREFIX = "chat_sdk_card:";
 
+const CARD_TOKEN_VALUE_PREFIX = "eve_tok:v1:";
+
+export function encodeChatSdkCardToken(threadId: string, continuationToken: string): string {
+  return `${CARD_TOKEN_VALUE_PREFIX}${encodeURIComponent(threadId)}:${encodeURIComponent(continuationToken)}`;
+}
+
+export function decodeChatSdkCardToken(
+  value: string | undefined,
+  expectedThreadId: string,
+): string | undefined {
+  if (value === undefined || !value.startsWith(CARD_TOKEN_VALUE_PREFIX)) return undefined;
+  const rest = value.slice(CARD_TOKEN_VALUE_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0) return undefined;
+  try {
+    const encodedThread = decodeURIComponent(rest.slice(0, sep));
+    const token = decodeURIComponent(rest.slice(sep + 1));
+    if (encodedThread !== expectedThreadId || token.length === 0) return undefined;
+    return token;
+  } catch {
+    return undefined;
+  }
+}
+
 export function renderInteractions(
   requests: readonly Interaction[],
   inputActionPrefix: string,
   resolved: Readonly<Record<string, RequestSettlement>> = {},
   names?: Readonly<Record<string, string>>,
+  cardTokenValue?: string,
 ) {
   const outcome = (request: Interaction) => {
     const resolution = resolved[request.interactionId];
@@ -29,7 +54,7 @@ export function renderInteractions(
       children: requests.flatMap((request, requestIndex) => {
         const label = outcome(request);
         return label === undefined
-          ? renderInteraction(request, requestIndex, inputActionPrefix)
+          ? renderInteraction(request, requestIndex, inputActionPrefix, cardTokenValue)
           : [CardText(request.request.prompt), CardText(label)];
       }),
     }),
@@ -54,7 +79,12 @@ function renderInteractionText(request: Interaction): string {
   return `${renderTextInteraction(request.request)}\n\n${textReplyInstruction(request.request)}`;
 }
 
-function renderInteraction(request: Interaction, requestIndex: number, inputActionPrefix: string) {
+function renderInteraction(
+  request: Interaction,
+  requestIndex: number,
+  inputActionPrefix: string,
+  cardTokenValue?: string,
+) {
   const children: CardChild[] = [CardText(request.request.prompt)];
   if (request.request.options && request.request.options.length > 0) {
     children.push(
@@ -64,6 +94,7 @@ function renderInteraction(request: Interaction, requestIndex: number, inputActi
             id: `${inputActionPrefix}${requestIndex}.${optionIndex}`,
             label: option.label,
             style: optionStyle(option),
+            ...(cardTokenValue !== undefined && { value: cardTokenValue }),
           }),
         ),
       ),

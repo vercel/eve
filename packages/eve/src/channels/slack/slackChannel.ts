@@ -89,12 +89,25 @@ function rebuildSlackContext(
     installationTeamId: state.installationTeamId ?? undefined,
     teamId: state.teamId ?? undefined,
     onThreadTsChanged(ts) {
+      const previousThreadTs = state.threadTs ?? "";
       state.threadTs = ts;
       markTypingCleared(state);
-      if (state.channelId && sessionKey === undefined) {
-        session.continuation?.alias(
-          slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
-        );
+      if (state.channelId) {
+        const currentToken = session.continuation?.token;
+        const defaultPrevious = slackContinuationToken({
+          channelId: state.channelId,
+          threadTs: previousThreadTs,
+        });
+        const isDefaultOrThreadless =
+          sessionKey === undefined ||
+          currentToken === undefined ||
+          currentToken === defaultPrevious ||
+          (previousThreadTs === "" && currentToken.startsWith(`${state.channelId}:`));
+        if (isDefaultOrThreadless) {
+          session.continuation?.alias(
+            slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
+          );
+        }
       }
     },
     threadRootGone: () => checkThreadRootGone({ slack, state }),

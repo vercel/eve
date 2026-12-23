@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   interaction as interactionOf,
   type Interaction,
@@ -84,11 +85,34 @@ interface CardPart {
   readonly message: SlackCardMessage;
 }
 
+const MAX_INLINE_ROUTE_TOKEN_CHARS = 120;
+
+function compactSlackRouteToken(
+  channel: RequestCardContext["channel"],
+  activeToken: string,
+): string {
+  if (encodeURIComponent(activeToken).length <= MAX_INLINE_ROUTE_TOKEN_CHARS) {
+    return activeToken;
+  }
+  const compact = `k:${createHash("sha256").update(activeToken).digest("hex").slice(0, 24)}`;
+  channel.continuation?.alias(compact);
+  return compact;
+}
+
 function routeForChannel(channel: RequestCardContext["channel"], forceRoute: boolean) {
   const base = slackSessionTargetOf(channel.slack);
   const activeToken = channel.continuation?.token;
-  if (activeToken !== undefined && activeToken !== slackSessionToken(base)) {
-    return { ...base, continuationToken: activeToken };
+  const isDefaultThreadlessPlaceholder =
+    base.codeChannel !== true &&
+    base.threadTs === "" &&
+    activeToken !== undefined &&
+    activeToken.startsWith(`${base.channelId}:`);
+  if (
+    activeToken !== undefined &&
+    activeToken !== slackSessionToken(base) &&
+    !isDefaultThreadlessPlaceholder
+  ) {
+    return { ...base, continuationToken: compactSlackRouteToken(channel, activeToken) };
   }
   return forceRoute || channel.slack.codeChannel ? base : undefined;
 }
