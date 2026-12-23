@@ -151,11 +151,28 @@ function continuationToStepInput(
     continuation.deliveryMetadata?.[0]?.deliveryId ??
     `continue_${crypto.randomUUID()}`;
   const auth: SessionAuthContext | null =
-    continuation.auth !== undefined ? continuation.auth : (recordAuth?.current ?? null);
+    continuation.auth !== undefined ? continuation.auth : null;
+  const metaList = continuation.deliveryMetadata;
+  const deliveries =
+    metaList !== undefined && metaList.length > 0
+      ? metaList.map((meta, index) => {
+          const payload = continuation.payloads[meta.payloadIndex] ?? continuation.payloads[index];
+          const source = definedFields({
+            channel: meta.channelKind ?? "runtime",
+            channelName: meta.channelName,
+            hook: meta.hook,
+          });
+          return {
+            deliveryId: meta.deliveryId,
+            parts: textPartsOf(payload?.message),
+            source,
+          };
+        })
+      : [{ deliveryId, parts: textPartsOf(message) }];
   return definedFields({
     auth,
     context: contexts.length ? contexts : undefined,
-    deliveries: [{ deliveryId, parts: textPartsOf(message) }],
+    deliveries,
     deliveryId,
     message,
     principalPolicy: continuation.principalPolicy,
@@ -335,7 +352,7 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
       : undefined;
   const control: CoreControl | undefined =
     state.activeControl?.control ??
-    (hookEnd !== undefined ? { kind: "end", reason: `hook:${hookEnd.hook}` } : undefined);
+    (hookEnd !== undefined ? { hook: hookEnd.hook, kind: "end" } : undefined);
   const turnId = activeTurnOf(session.state);
   local.activeTurnId = turnId;
   const counted = record.turnSteps;

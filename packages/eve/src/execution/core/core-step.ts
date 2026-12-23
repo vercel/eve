@@ -11,6 +11,7 @@ import {
   AnswerRespondersKey,
   AuthKey,
   CapabilitiesKey,
+  ChannelInstrumentationKey,
   InitiatorAuthKey,
   LiveCacheScopeKey,
   ParentSessionKey,
@@ -187,7 +188,10 @@ export function stripResponderSteerInput(input: HarnessStepInput): HarnessStepIn
 
 export type CoreStop = "cancel" | { readonly code: string; readonly message: string };
 
-export type CoreControl = "clear" | "compact" | { readonly kind: "end"; readonly reason?: string };
+export type CoreControl =
+  | "clear"
+  | "compact"
+  | { readonly hook?: string; readonly kind: "end"; readonly reason?: string };
 
 export interface CoreSnapshot {
   readonly activeUploadPolicy?: UploadPolicy;
@@ -317,7 +321,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         const ends = events.some(
           (event) => event.type === "turn.settled" || event.type === "session.ended",
         );
-        const canCancel = !ends && input.control === undefined;
+        const canCancel = !ends && !cancelled && input.control === undefined;
         await stepLifecycle.onPublish({
           abortSignal: effectiveAbortSignal,
           cancelTurn: canCancel
@@ -672,10 +676,14 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             return;
           }
           if (typeof control === "object") {
-            const { reason } = control;
+            const { hook, reason } = control;
             await endNow(
               session,
-              reason !== undefined && reason.length > 0 ? { policy: reason } : undefined,
+              hook !== undefined
+                ? { hook }
+                : reason !== undefined && reason.length > 0
+                  ? { policy: reason }
+                  : undefined,
               0,
             );
             return;
@@ -712,6 +720,10 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                   },
           })(current);
           setSlice(controlled.outcome, controlled.session);
+          const controlEnd = isEnded() ? undefined : lifecycleScope?.requestedEnd?.();
+          if (controlEnd !== undefined) {
+            await endNow(controlled.session, { hook: controlEnd.hook }, 0);
+          }
           return;
         }
         const stopWith = async (stop: CoreStop, from: HarnessSession) => {
@@ -738,6 +750,24 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             (d) => projection.view.deliveries[d.deliveryId] === undefined,
           );
           if (fresh.length > 0) {
+            const admissionAuth = effectiveInput.auth;
+            const defaultPrincipal =
+              admissionAuth !== undefined && admissionAuth !== null
+                ? {
+                    authenticator: admissionAuth.authenticator,
+                    id: admissionAuth.principalId,
+                    ...(admissionAuth.issuer !== undefined && { issuer: admissionAuth.issuer }),
+                    type: admissionAuth.principalType,
+                  }
+                : undefined;
+            const channelInfo = ctx.get(ChannelInstrumentationKey);
+            const defaultSource =
+              channelInfo !== undefined
+                ? {
+                    channel: channelInfo.kind,
+                    channelName: channelInfo.channelType ?? channelInfo.kind,
+                  }
+                : undefined;
             try {
               session = await applyTransition(
                 session,
@@ -745,6 +775,12 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                   admitDeliveries(
                     fresh.map((d) => ({
                       deliveryId: d.deliveryId,
+                      ...((d.principal ?? defaultPrincipal) !== undefined && {
+                        principal: d.principal ?? defaultPrincipal,
+                      }),
+                      ...((d.source ?? defaultSource) !== undefined && {
+                        source: d.source ?? defaultSource,
+                      }),
                       ...(ignoredDroppedAnswerDelivery && {
                         ignored: { reason: "unknown-or-unauthorized-response" },
                       }),
@@ -758,7 +794,26 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             } catch (error) {
               if (!isTurnCancellation(error)) throw error;
               cancelled = true;
+              if (
+                isBetweenTurns(currentProjection(ctx)) &&
+                (effectiveInput.message !== undefined || effectiveInput.context !== undefined)
+              ) {
+                session = await applyTransition(
+                  session,
+                  receive(sessionView(currentProjection(ctx), session.state), {
+                    deliveries: effectiveInput.deliveries.map((d) => ({
+                      deliveryId: d.deliveryId,
+                      parts: [],
+                    })),
+                  }),
+                  publishDirect,
+                );
+              }
               await stopWith("cancel", session);
+              const cancelledEnd = isEnded() ? undefined : lifecycleScope?.requestedEnd?.();
+              if (cancelledEnd !== undefined) {
+                await endNow(slice.session, { hook: cancelledEnd.hook }, slice.stepsRun);
+              }
               return;
             }
           }

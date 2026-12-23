@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 
 import { InMemoryFs } from "just-bash";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { attachSlackFiles, slackAttachFilesTool } from "#channels/slack/attach-files.js";
