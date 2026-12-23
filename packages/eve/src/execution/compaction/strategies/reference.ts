@@ -66,7 +66,7 @@ export function referenceCompaction(options: ReferenceCompactionOptions = {}): H
               MAX_COUNT_PLACEHOLDER,
             ),
           ]),
-          role: "assistant",
+          role: "user",
         },
       ]);
       const kept = await text(

@@ -25,6 +25,7 @@ import {
   budgetAt,
   type CompactionBudget,
   historyBudget,
+  thresholdTokens,
 } from "./budget.js";
 import { COMPACTION_PROMPT_OVERHEAD_TOKENS } from "./checkpoint-prompt.js";
 import {
@@ -49,6 +50,15 @@ function emptySummaryError(finishReason: string): Error {
   return new Error(
     finishReason === "length"
       ? `${stopped} It used its whole output token budget before writing any text, usually on reasoning. Use a compaction model that doesn't reason by default, or turn its reasoning off.`
+      : stopped,
+  );
+}
+
+function incompleteSummaryError(finishReason: string): Error {
+  const stopped = `The compaction model returned an incomplete summary (finish reason: ${finishReason}).`;
+  return new Error(
+    finishReason === "length"
+      ? `${stopped} It reached its output token limit before finishing the summary. Raise \`maxOutputTokens\` or use a compaction model with a larger output limit.`
       : stopped,
   );
 }
@@ -101,6 +111,7 @@ export function textCompactionStrategy(
     ctx: HarnessCompactContext,
     budget: CompactionBudget,
     nextStepRoom: "optional" | "required",
+    summaryWindowTokens: number,
   ): Promise<readonly EveModelMessage[] | undefined> => {
     if (belowThreshold(ctx, budget.threshold, COMPACTION_PROMPT_OVERHEAD_TOKENS)) return undefined;
     const history = toAiSdkMessages(ctx.history);
@@ -115,6 +126,10 @@ export function textCompactionStrategy(
     });
     const reactive = ctx.overflow && !ctx.requested;
     const forced = ctx.requested || ctx.overflow;
+    const effectiveThreshold = thresholdClearingTrigger(fitted.threshold);
+    const effectiveTarget =
+      effectiveThreshold > 1 ? Math.max(1, Math.min(fitted.target, effectiveThreshold - 1)) : 1;
+    const summaryBudget = Math.max(1, Math.floor(summaryWindowTokens / ratio));
     const { messages } = await compactMessages(
       history,
       {
@@ -131,9 +146,9 @@ export function textCompactionStrategy(
         recentWindowSize:
           options.keepRecentTokens !== undefined ? Number.POSITIVE_INFINITY : RECENT_WINDOW_SIZE,
         target: reactive
-          ? Math.max(1, Math.min(fitted.target, Math.floor(ctx.tokens * 0.5)))
-          : fitted.target,
-        threshold: thresholdClearingTrigger(fitted.threshold),
+          ? Math.max(1, Math.min(effectiveTarget, Math.floor(ctx.tokens * 0.5)))
+          : effectiveTarget,
+        threshold: effectiveThreshold,
       },
       async (prompt) => {
         const { finishReason, text } = await ctx.call({
@@ -153,16 +168,22 @@ export function textCompactionStrategy(
         });
         if (finishReason === "content-filter") throw new ContentFilteredModelResponseError();
         if (text.trim().length === 0) throw emptySummaryError(finishReason);
+        if (finishReason !== "stop" && finishReason !== "other") {
+          throw incompleteSummaryError(finishReason);
+        }
         return text;
       },
-      forced,
+      ctx.overflow,
       !ctx.requested,
       reactive
         ? Math.max(
             1,
-            Math.min(thresholdClearingTrigger(fitted.threshold), Math.floor(own(history) * 0.75)),
+            Math.min(
+              summaryBudget,
+              Math.floor(own(history) * 0.75) + COMPACTION_PROMPT_OVERHEAD_TOKENS,
+            ),
           )
-        : undefined,
+        : summaryBudget,
     );
     return fromAiSdkMessages(messages);
   };
@@ -172,12 +193,17 @@ export function textCompactionStrategy(
     assertThreshold(fraction);
     const window = ctx.model.contextWindowTokens;
     const own = budgetAt(window, fraction, options.thresholdTokens);
+    const summaryWindowTokens =
+      options.model === undefined
+        ? Math.max(own.threshold, thresholdTokens(window, fraction))
+        : own.threshold;
     const scope = { sessionId: ctx.session.id };
     try {
       return await compactWithin(
         ctx,
         own,
         window !== undefined && window > own.threshold ? "required" : "optional",
+        summaryWindowTokens,
       );
     } catch (error) {
       if (!(error instanceof CompactionOverLimitError)) throw error;
@@ -195,7 +221,7 @@ export function textCompactionStrategy(
           scope,
         );
         try {
-          return await compactWithin(ctx, budgetAgainstWindow(window), "optional");
+          return await compactWithin(ctx, budgetAgainstWindow(window), "optional", window);
         } catch (overWindow) {
           if (!(overWindow instanceof CompactionOverLimitError)) throw overWindow;
         }
