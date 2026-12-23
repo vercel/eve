@@ -20,9 +20,9 @@ import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
-import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
+import { ensureSandboxAccess } from "#sandbox/ensure.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 
 const durable = vi.hoisted(() => ({
@@ -45,7 +45,7 @@ const bundle = vi.hoisted(() => ({
   loadedFrom: [] as unknown[],
   registry: undefined as RuntimeSandboxRegistry | undefined,
 }));
-vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
+vi.mock("#execution/session/compiled-agent-cache.js", () => ({
   getCompiledRuntimeAgentBundle: async (input: { compiledArtifactsSource: unknown }) => {
     bundle.loadedFrom.push(input.compiledArtifactsSource);
     return {
@@ -54,7 +54,7 @@ vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
     };
   },
 }));
-vi.mock("#runtime/sandbox/prepared-artifacts.js", () => ({
+vi.mock("#sandbox/prepared-artifacts.js", () => ({
   loadSandboxPreparedArtifact: async () => null,
 }));
 vi.mock("#hosts/workflow/runtime/runtime.js", () => ({

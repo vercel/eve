@@ -9,7 +9,7 @@ import type {
 } from "#schedules/subscription.js";
 import type { ScheduleCollectionPayload } from "#schedules/runtime/payload.js";
 import type { ScheduleProviderContext } from "#schedules/provider-types.js";
-import type { AgentNodeBundle } from "#runtime/graph.js";
+import type { AgentNodeBundle } from "#compiler/resolve/graph.js";
 
 type ScheduleDispatchBundle = Pick<AgentNodeBundle, "compiledArtifactsSource" | "graph">;
 

@@ -31,8 +31,8 @@ import {
   VERBOSE_BUNDLING_DESCRIPTOR,
 } from "#testing/scenario-apps/index.js";
 import { defineInstructions } from "../../src/public/instructions/index.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "../../src/runtime/graph.js";
-import { declared } from "../../src/runtime/types.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "../../src/compiler/resolve/graph.js";
+import { declared } from "../../src/compiler/types.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const scenarioApp = useScenarioApp();

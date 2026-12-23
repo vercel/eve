@@ -7,8 +7,8 @@ import {
   resolveModelEndpointStatus,
 } from "#internal/resolve-model-endpoint-status.js";
 import type { ChatGptAuthState } from "#models/openai/chatgpt/token-broker.js";
-import type { ResolvedRuntimeAgentNode } from "#runtime/graph.js";
-import { declared } from "#runtime/types.js";
+import type { ResolvedRuntimeAgentNode } from "#compiler/resolve/graph.js";
+import { declared } from "#compiler/types.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import type { JsonObject } from "#shared/json.js";
 import { serializeInputSchema, serializeOutputSchema } from "#tools/schema.js";

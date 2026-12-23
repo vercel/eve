@@ -1,4 +1,4 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { APICallError, jsonSchema, TypeValidationError } from "ai";
 import { MockLanguageModelV4 } from "ai/test";

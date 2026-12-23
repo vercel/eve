@@ -9,7 +9,7 @@ import { buildChannelContext } from "#channel/session.js";
 import type { ContextAccessor } from "#context/key.js";
 import { SandboxKey, SessionIdKey, UploadPolicyKey } from "#context/keys.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 import { isUnresolvedFileData, readFileData } from "#attachments/data.js";
 import { EveAttachmentError } from "#attachments/errors.js";
 import { createLogger } from "#context/logging.js";

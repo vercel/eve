@@ -15,9 +15,9 @@ import {
   type HarnessMount,
 } from "#public/experimental/harness/index.js";
 import { createModelCallError } from "#shared/model-error.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
-import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#compiler/resolve/graph.js";
+import type { CompiledBundle } from "#execution/session/runtime-context-keys.js";
+import { runtimeNodeId } from "#execution/session/session-agent.js";
 
 const source = { kind: "bundled" } as const;
 const sandboxRegistry = {

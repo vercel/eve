@@ -11,7 +11,7 @@ import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { workflowStepHost } from "#testing/session-host/in-process-host.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { defineTool } from "#public/tools/index.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { createScriptedModel } from "#testing/scripted-model.js";

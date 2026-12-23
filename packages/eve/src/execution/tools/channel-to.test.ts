@@ -6,8 +6,8 @@ import { SessionIdKey } from "#context/keys.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { CompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
 
 function inbox() {
   const receive = vi.fn(async (_input: unknown) => ({ id: "session_inbox" }) as never);

@@ -3,15 +3,15 @@ import { createWorkflowRuntime, installWorkflowHost } from "#hosts/workflow/runt
 
 export { installWorkflowHost };
 import type { RemoteAgentStreamHeadersResolver } from "#channel/route-context.js";
-import { readBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
+import { readBundledCompiledArtifacts } from "#compiler/resolve/bundled-artifacts.js";
 import {
   getCompiledRuntimeAgentBundle,
   type CompiledRuntimeAgentBundle,
-} from "#runtime/sessions/compiled-agent-cache.js";
-import { readCompiledArtifactsOverride } from "#runtime/compiled-artifacts-override.js";
+} from "#execution/session/compiled-agent-cache.js";
+import { readCompiledArtifactsOverride } from "#compiler/resolve/compiled-artifacts-override.js";
 import { bindRequestToAgent, servedAgentId } from "#execution/request-agent.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
 import {
   type NitroArtifactsConfig,
   resolveNitroCompiledArtifactsSource,

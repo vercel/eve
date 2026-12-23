@@ -35,7 +35,7 @@ import {
   type SubscriptionEvent,
   type SubscriptionKeySource,
   type SubscriptionOwnerMessage,
-} from "#runtime/subscriptions/state.js";
+} from "#execution/subscriptions/state.js";
 
 const FIRST_CLOSE_RETRY_MS = 5_000;
 const LAST_CLOSE_RETRY_MS = 3_600_000;

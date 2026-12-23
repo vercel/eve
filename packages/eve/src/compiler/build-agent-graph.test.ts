@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { declared } from "#runtime/types.js";
+import { declared } from "#compiler/types.js";
 
 import { createAgentSourceManifest, createLocalSubagentSourceRef } from "#discover/manifest.js";
 import { scheduleCollectionTools } from "#schedules/tools/collection.js";
@@ -28,7 +28,7 @@ import {
   EVE_NAMESPACE_RESERVATION,
   NAMES_OUTSIDE_EVE_NAMESPACE,
 } from "#testing/catalog-fixtures.js";
-import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
+import { resolveRuntimeModelReference } from "#models/resolve-model.js";
 import { labelCallbacks } from "#testing/tool-labels.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { defineTool, disableTool } from "#tools/definition.js";

@@ -3,7 +3,7 @@ import { buildAdapterContext } from "#channel/adapter-context.js";
 import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
 import { ChannelInstrumentationKey } from "#context/keys.js";
-import { deserializeContext } from "#runtime/sessions/serialize-context.js";
+import { deserializeContext } from "#execution/session/serialize-context.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { routeProxiedDeliver } from "#hosts/workflow/runtime/proxied-deliver-step.js";
 import {
@@ -29,7 +29,7 @@ import {
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { createLogger } from "#context/logging.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 
 const log = createLogger("execution.session.ingest-delivery");
 

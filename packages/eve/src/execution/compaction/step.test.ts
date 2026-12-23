@@ -26,7 +26,7 @@ import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { createCompactionHarness } from "#execution/compaction/strategies/default.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#models/bootstrap.js";
 import type { PublicAgentDynamicModelDefinition } from "#shared/agent-definition.js";
 import { CompactionOverflowError } from "#shared/compaction.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
@@ -36,7 +36,7 @@ import type {
   HarnessCompactionStrategy,
 } from "#shared/harness-definition.js";
 import { filterEventsByType } from "#testing/events.js";
-import { catalogFloorLayerFor } from "#compiler/stack/catalog.js";
+import { catalogFloorLayerFor } from "#execution/catalog/floor-layer.js";
 import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import { createBareStepRunner, type BareStepRunnerConfig } from "#testing/bare-core-session.js";

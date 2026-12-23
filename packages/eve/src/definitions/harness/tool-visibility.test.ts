@@ -724,7 +724,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
 
     const { ContextContainer, contextStorage } = await import("#context/container.js");
     const { SessionIdKey, SessionKey } = await import("#context/keys.js");
-    const { catalogFloorLayerFor } = await import("#compiler/stack/catalog.js");
+    const { catalogFloorLayerFor } = await import("#execution/catalog/floor-layer.js");
     const { harnessStepDraft, stackOf, stepCatalogFromTable } =
       await import("#definitions/harness/stack.js");
     const { enterSessionProjection } = await import("#harness/session-machine/current.js");

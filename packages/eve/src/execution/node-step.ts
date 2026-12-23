@@ -13,13 +13,13 @@ import {
   resolveRuntimeModelReference,
   type RuntimeModel,
   type RuntimeModelResolutionScope,
-} from "#runtime/agent/resolve-model.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { ResolvedRuntimeAgentNode } from "#runtime/graph.js";
-import type { PreparedRuntimeTool } from "#runtime/sessions/turn.js";
-import { workflowIdForHandling } from "#runtime/subagents/workflow-reference.js";
-import { findRegisteredRuntimeTool } from "#runtime/tools/registry.js";
-import type { ResolvedToolDefinition } from "#runtime/types.js";
+} from "#models/resolve-model.js";
+import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { ResolvedRuntimeAgentNode } from "#compiler/resolve/graph.js";
+import type { PreparedRuntimeTool } from "#execution/session/prepared-runtime-tool.js";
+import { workflowIdForHandling } from "#subagents/workflow-reference.js";
+import { findRegisteredRuntimeTool } from "#tools/registry.js";
+import type { ResolvedToolDefinition } from "#compiler/types.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import {
   createPreparedWorkflowToolHarnessDefinition,

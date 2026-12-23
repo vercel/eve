@@ -19,7 +19,7 @@ import {
   getAuthoredModuleExport,
   materializeAuthoredModuleExport,
 } from "#internal/authored-module.js";
-import type { ResolvedChannelDefinition, ResolvedModuleSourceRef } from "#runtime/types.js";
+import type { ResolvedChannelDefinition, ResolvedModuleSourceRef } from "#compiler/types.js";
 import type { ProgrammaticModuleNamespace } from "#shared/agent-source.js";
 import type { ChannelRouteDescriptor } from "#shared/host-metadata.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";

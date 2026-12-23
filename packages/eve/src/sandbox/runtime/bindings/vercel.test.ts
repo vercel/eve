@@ -12,7 +12,7 @@ import {
   sandboxConnectionDisposal,
   sandboxConnectionPooling,
 } from "#sandbox/runtime/connection-disposal.js";
-import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
+import { ensureSandboxAccess } from "#sandbox/ensure.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { Readable } from "node:stream";
@@ -39,7 +39,7 @@ import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 
-vi.mock("#runtime/sandbox/prepared-artifacts.js", () => ({
+vi.mock("#sandbox/prepared-artifacts.js", () => ({
   loadSandboxPreparedArtifact: vi.fn(async () => ({ snapshotId: "prepared-snapshot" })),
 }));
 

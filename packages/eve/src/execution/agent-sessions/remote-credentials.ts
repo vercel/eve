@@ -6,9 +6,9 @@ import type { SessionView } from "#protocol/session-projection/tables.js";
 import { openMemos } from "#definitions/memos.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import { latestTurn } from "#definitions/turn.js";
-import { normalizeDynamicRemoteAgent } from "#runtime/subagents/dynamic-remote-agent-config.js";
-import type { RemoteAgentCredentials } from "#runtime/subagents/dynamic-remote-agent-config.js";
-import type { ResolvedDynamicSubagentResolver } from "#runtime/subagents/registry.js";
+import { normalizeDynamicRemoteAgent } from "#subagents/dynamic-remote-agent-config.js";
+import type { RemoteAgentCredentials } from "#subagents/dynamic-remote-agent-config.js";
+import type { ResolvedDynamicSubagentResolver } from "#subagents/registry.js";
 
 export async function remoteAgentCredentials(input: {
   readonly resolvers: readonly ResolvedDynamicSubagentResolver[];

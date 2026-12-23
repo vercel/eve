@@ -7,10 +7,10 @@ import {
 } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import { readDefinitionsState } from "#definitions/cached-slot.js";
-import { getRuntimeCompiledArtifactsCacheKey } from "#runtime/compiled-artifacts-source.js";
+import { getRuntimeCompiledArtifactsCacheKey } from "#compiler/resolve/compiled-artifacts-source.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import type { FrameworkContextProvider } from "#execution/session/step-scope/provider.js";
 
 export { ConnectionRegistryKey } from "#context/keys.js";

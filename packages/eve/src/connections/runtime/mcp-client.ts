@@ -1,5 +1,5 @@
 import { resolveEvePackageVersion } from "#instrumentation/setup-context.js";
-import { ConnectionEventActions } from "#runtime/subscriptions/actions.js";
+import { ConnectionEventActions } from "#execution/subscriptions/actions.js";
 import type { ListToolsResult, MCPClient } from "@ai-sdk/mcp";
 import type { ToolSet } from "ai";
 
@@ -7,7 +7,7 @@ import {
   ConnectionAuthorizationRequiredError,
   isConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import { holdCallerIdentity } from "#connections/runtime/identity-hold.js";
 import type { McpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import {
@@ -103,6 +103,7 @@ export class McpConnectionClient implements ConnectionClient {
         connection.experimental_events,
         () => resolveHeaders(connection),
         this.#forwardingFetch(),
+        resolveEvePackageVersion(),
       );
       this.eventActions = {
         getEvents: async () => {

@@ -2,10 +2,7 @@ import type { Experimental_SandboxSession } from "ai";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import type * as Vercel from "@vercel/sandbox";
-import {
-  createSandboxPrepareContext,
-  type SandboxTemplateResources,
-} from "#runtime/sandbox/prewarm.js";
+import { createSandboxPrepareContext, type SandboxTemplateResources } from "#sandbox/prewarm.js";
 import { defineSandboxProvider, type SandboxConnection } from "#sandbox/provider.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 import { DockerSandbox } from "#sandbox/providers/docker.js";

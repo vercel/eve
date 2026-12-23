@@ -7,8 +7,8 @@ import { createFakePrompter } from "#testing/fake-prompter.js";
 import { browseRegistryCatalog, installRegistryItem } from "../../src/cli/commands/registry.js";
 import { runRegistryFlow } from "../../src/setup/flows/registry.js";
 import { compileAgent } from "../../src/compiler/compile-agent.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "../../src/runtime/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "../../src/runtime/sessions/compiled-agent-cache.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "../../src/compiler/resolve/compiled-artifacts-source.js";
+import { getCompiledRuntimeAgentBundle } from "../../src/execution/session/compiled-agent-cache.js";
 const createAppRoot = useTemporaryAppRoots();
 it("installs an addressed addition without a review and makes it available to the agent", async () => {
   const { appRoot, agentRoot } = await createAppRoot("eve-add-chat-");

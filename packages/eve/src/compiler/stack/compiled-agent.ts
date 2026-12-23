@@ -1,5 +1,5 @@
-import "#runtime/register-eve-host.js";
-import { resolveAgentApproval } from "#runtime/agent/resolve-approval.js";
+import "#hosts/register-eve-host.js";
+import { resolveAgentApproval } from "#approval/resolve-approval.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { compiledDelegates } from "#execution/agent-sessions/metadata.js";
 import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
@@ -11,11 +11,15 @@ import {
 } from "#hosts/local/code-workflows.js";
 import { memoryLayer, memoryToolsLayer } from "#memory/definition.js";
 export { memoryLayer, memoryToolsLayer };
-import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
-import { createAgentNodeBundle, type AgentGraph, type AgentNodeBundle } from "#runtime/graph.js";
-import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import { type SessionAgent, type SessionAgentSettings } from "#runtime/sessions/session-agent.js";
-import { declared, type ResolvedScheduleCollection } from "#runtime/types.js";
+import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#compiler/resolve/cache-key.js";
+import {
+  createAgentNodeBundle,
+  type AgentGraph,
+  type AgentNodeBundle,
+} from "#compiler/resolve/graph.js";
+import type { CompiledBundle } from "#execution/session/runtime-context-keys.js";
+import { type SessionAgent, type SessionAgentSettings } from "#execution/session/session-agent.js";
+import { declared, type ResolvedScheduleCollection } from "#compiler/types.js";
 import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js";
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 import {
@@ -31,10 +35,14 @@ import {
 import { connectionLayerFor } from "./connections.js";
 import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { hookLayer } from "./hooks.js";
-import { dynamicInstructionsLayer } from "./instructions.js";
+import { dynamicInstructionsLayer } from "#execution/instructions/layer.js";
 import { createSessionAgent } from "#definitions/session-agent.js";
-import { createSkillFileSync, owningSandboxProviderFromBundle, skillLayer } from "./skills.js";
-import { subagentLayerFor } from "./subagents.js";
+import {
+  createSkillFileSync,
+  owningSandboxProviderFromBundle,
+  skillLayer,
+} from "#execution/skills/layer.js";
+import { subagentLayerFor } from "#execution/subagents/layer.js";
 import {
   dynamicToolNodeInfoOf,
   staticToolsLayer,

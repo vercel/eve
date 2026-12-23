@@ -40,7 +40,7 @@ const tenantRemote = {
   nodeId: "subagents/finance",
 };
 
-vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
+vi.mock("#execution/session/compiled-agent-cache.js", () => ({
   getCompiledRuntimeAgentBundle: async () => ({
     subagentRegistry: {
       dynamicResolvers: [tenantRemote],

@@ -2,15 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
-import { buildDirectoryHarness } from "./catalog.js";
+import { buildDirectoryHarness } from "#execution/catalog/floor-layer.js";
 import {
   buildAgentStack,
   parentModelLayerFor,
   settingsOf,
   type AgentPlan,
 } from "./compiled-stack.js";
-import { instructionsLayerFor } from "./instructions.js";
-import { skillsLayerFor } from "./skills.js";
+import { instructionsLayerFor } from "#execution/instructions/layer.js";
+import { skillsLayerFor } from "#execution/skills/layer.js";
 import { staticToolsLayer } from "./tools.js";
 import { harnessContext, toPublicTools } from "#definitions/harness/context.js";
 import {

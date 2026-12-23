@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { buildAgentGraph } from "#compiler/build-agent-graph.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { buildMemoryAgentProject } from "#testing/memory-agent-source.js";
-import { declared } from "#runtime/types.js";
+import { declared } from "#compiler/types.js";
 
 const AUDIT_HOOK = {
   events: {

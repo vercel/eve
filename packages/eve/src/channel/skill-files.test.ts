@@ -7,7 +7,7 @@ import {
   readSkillFile,
   type SkillFileSource,
 } from "#channel/skill-files.js";
-import { createRuntimeSession, withRuntimeSession } from "#runtime/sessions/runtime-session.js";
+import { createRuntimeSession, withRuntimeSession } from "#execution/session/runtime-session.js";
 
 const files: Readonly<Record<string, Uint8Array>> = {
   "skill.md": new TextEncoder().encode("# Triage\n"),

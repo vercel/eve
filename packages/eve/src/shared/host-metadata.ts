@@ -1,8 +1,8 @@
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import type { DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph-types.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph-types.js";
 import type { ChannelRouteMethod } from "#shared/channel-route-method.js";
-import type { ResolvedScheduleCollection, WorkspaceResourceRoot } from "#runtime/types.js";
+import type { ResolvedScheduleCollection, WorkspaceResourceRoot } from "#compiler/types.js";
 import type {
   AgentModuleBinding,
   AgentSourceComposition,

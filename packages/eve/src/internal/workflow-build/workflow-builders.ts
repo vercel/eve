@@ -9,7 +9,7 @@ import {
 } from "#internal/bundler/extension-mount-plugin.js";
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import { preserveFrameworkWorkflowFilename } from "#internal/workflow-build/workflow-file-identity.js";
-import { AGENT_TOOL_SERVE_WORKFLOW_NAME } from "#runtime/subagents/workflow-reference.js";
+import { AGENT_TOOL_SERVE_WORKFLOW_NAME } from "#subagents/workflow-reference.js";
 import { prepareAuthoredWorkflowDirectives } from "#internal/workflow-build/authored-workflow-directives.js";
 import {
   findWorkflowDirectiveFunctions,

@@ -15,9 +15,9 @@ import {
   type SubscriptionAccessSnapshot,
 } from "#execution/subscriptions/harness.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
-import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
+import type { CompiledBundle } from "#execution/session/session-agent-key.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
-import { createWorkspaceHarness } from "./instructions.js";
+import { createWorkspaceHarness } from "#execution/instructions/layer.js";
 
 export interface DefaultRuntimeHarnessOptions {
   readonly hasDynamicSubagents?: boolean;

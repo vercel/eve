@@ -14,7 +14,7 @@ import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
 } from "../../../eve/dist/src/internal/nitro/host/build-extension.js";
-import { declared } from "../../../eve/dist/src/runtime/types.js";
+import { declared } from "../../../eve/dist/src/compiler/types.js";
 import { toInputSchema } from "../../../eve/dist/src/tools/schema.js";
 
 const packageRoot = fileURLToPath(new URL("../../", import.meta.url));

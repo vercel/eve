@@ -8,7 +8,7 @@ import {
   iMessageTapbackTool,
   toIMessageTapback,
 } from "#channels/imessage/tapbacks.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 
 const author = { fullName: "Alice", isBot: false, isMe: false, userId: "alice", userName: "alice" };
 

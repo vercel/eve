@@ -1,7 +1,7 @@
 import type { ContextReader } from "#context/key.js";
 import { EMPTY_STACK, type HarnessStack } from "#definitions/harness/stack.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 
 export function sessionAgent(ctx: Pick<ContextReader, "get">): SessionAgent {
   const agent = ctx.get(SessionAgentKey);

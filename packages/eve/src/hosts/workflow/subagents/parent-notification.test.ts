@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 
 import { ContextContainer } from "#context/container.js";
-import { serializeContext } from "#runtime/sessions/serialize-context.js";
+import { serializeContext } from "#execution/session/serialize-context.js";
 import { SessionCallbackKey, SessionIdKey } from "#context/keys.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
 import {
   bindTurnCallerContext,
   NOT_PENDING_RETRY_DELAYS_MS,
@@ -20,7 +20,7 @@ import { HookNotFoundError } from "@workflow/errors";
 import { resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { requestPublicDestination } from "#execution/public-destination.js";
 
-vi.mock("../../../runtime/sessions/compiled-agent-cache.js", () => ({
+vi.mock("#execution/session/compiled-agent-cache.js", () => ({
   getCompiledRuntimeAgentBundle: vi.fn(),
 }));
 

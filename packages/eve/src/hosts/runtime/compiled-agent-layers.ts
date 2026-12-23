@@ -10,8 +10,8 @@ import {
 } from "#embed/core-agent.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
 import type { KernelConfig } from "#harness/types.js";
-import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
-import { createAgentNodeBundle, type AgentGraph } from "#runtime/graph.js";
+import { resolveRuntimeModelReference } from "#models/resolve-model.js";
+import { createAgentNodeBundle, type AgentGraph } from "#compiler/resolve/graph.js";
 import { definedFields } from "#shared/objects.js";
 
 import type { RuntimeStepLifecycle } from "./step-lifecycle.js";

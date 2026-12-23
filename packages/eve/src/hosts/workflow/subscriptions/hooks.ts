@@ -6,7 +6,7 @@ import {
   type SubscriptionKeyMessage,
   type SubscriptionOwnerMessage,
   type SubscriptionKeySource,
-} from "#runtime/subscriptions/state.js";
+} from "#execution/subscriptions/state.js";
 
 export async function findOwnerHook(bindingId: string) {
   try {
