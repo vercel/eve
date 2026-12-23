@@ -1,5 +1,17 @@
 # @eve/self-improvement
 
+## 0.9.0
+
+Released 2026-12-22 · [Compare with 0.8.2](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.8.2...%40eve%2Fself-improvement%400.9.0)
+
+### Features
+
+- Self-improvement reports now show how corrected turns ended and can identify recurring follow-up requests from consenting users without retaining prior messages. ([#8198](https://github.com/vercel/eve/pull/8198))
+
+### Dependencies
+
+- Updated eve to 1.25.0.
+
 ## 0.8.2
 
 Released 2026-12-21 · [Compare with 0.8.1](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.8.1...%40eve%2Fself-improvement%400.8.2)

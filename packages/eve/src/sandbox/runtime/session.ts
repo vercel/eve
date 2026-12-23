@@ -191,6 +191,7 @@ export function createConnectionSession<Extensions extends object>(
   }
   const combined = { ...extensions, ...session } as SandboxSession & Extensions;
   const connectionJobsRoot = fastPaths?.jobsRoot;
+  const connectionResolveCanonicalWorkspaceFile = fastPaths?.resolveCanonicalWorkspaceFile;
   const connectionRunFast = fastPaths?.runFast;
   const connectionSkillsRoot = fastPaths?.skillsRoot;
   const connectionSpawnBounded = fastPaths?.spawnBounded;
@@ -207,6 +208,14 @@ export function createConnectionSession<Extensions extends object>(
   }
   withSessionFastPaths(combined, {
     ...(connectionJobsRoot !== undefined && { jobsRoot: connectionJobsRoot }),
+    ...(connectionResolveCanonicalWorkspaceFile !== undefined && {
+      resolveCanonicalWorkspaceFile: (options) =>
+        connectionResolveCanonicalWorkspaceFile({
+          path: resolveSandboxPath(options.path),
+          root: resolveSandboxPath(options.root),
+          signal: options.signal,
+        }),
+    }),
     runFast: async (options: InternalCommandOptions) => {
       const mutates = options.readOnly !== true;
       if (mutates) evict();

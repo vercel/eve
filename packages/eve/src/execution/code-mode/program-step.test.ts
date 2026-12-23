@@ -214,6 +214,49 @@ describe("code-mode program step (unit over createCoreSession)", () => {
     });
   });
 
+  it("resumes the program with a catchable error when its only pending approval is denied", async () => {
+    const sent: string[] = [];
+    const session = createProgramSession({
+      js: `
+        try { return await tools.send_email({ to: "bob@example.com" }); }
+        catch (error) { return "caught: " + error.message; }
+      `,
+      tools: {
+        send_email: defineTool({
+          approval: always(),
+          description: "Send one email.",
+          execute: async ({ to }: { to: string }) => {
+            sent.push(to);
+            return { sent: to };
+          },
+          inputSchema: stringField("to"),
+        }),
+      },
+    });
+
+    expect((await session.send("Email bob.")).status).toBe("parked");
+    const [interaction] = await session.pending();
+    expect(interaction).toBeDefined();
+
+    const answered = await session.runtime.deliver(session.sessionId, {
+      answers: [
+        {
+          deliveryId: "d-deny",
+          interactionId: interaction!.interactionId,
+          optionId: "deny",
+          responseId: `r-${interaction!.interactionId}`,
+        },
+      ],
+      deliveries: [{ deliveryId: "d-deny", parts: [] }],
+    });
+
+    expect(answered.settledTurn?.output).toBe("Done.");
+    expect(sent).toEqual([]);
+    expect(toolResultValue(session.calls.at(-1))).toMatchObject({
+      result: expect.stringContaining("caught: "),
+    });
+  });
+
   it("enforces maxSubagents, call limits, and rejects unknown, search, and nested workflow() calls", async () => {
     const workerModel = createScriptedModel(["billing are current."]);
     const session = createProgramSession({

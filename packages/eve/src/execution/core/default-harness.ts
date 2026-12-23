@@ -1,6 +1,5 @@
 import { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 import { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
-import { defaultMaxStepsHarness } from "#execution/core/max-steps-harness.js";
 import { defaultPromptCacheHarness } from "#execution/core/cache-aware-waits.js";
 import { defaultStructuredOutputHarness } from "#execution/core/structured-output-harness.js";
 import { defaultRecoveryHarness } from "#execution/model-port/default-policies.js";
@@ -28,7 +27,6 @@ export const defaultCoreHarness: Harness = /*#__PURE__*/ defineHarness({
     defaultStructuredOutputHarness,
     defaultContinuationHarness,
     defaultCompactionHarness,
-    defaultMaxStepsHarness,
     defaultPromptCacheHarness,
   ],
 });

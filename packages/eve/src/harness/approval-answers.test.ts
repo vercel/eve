@@ -333,7 +333,7 @@ describe("approval answers (real AI SDK)", () => {
       {
         output: {
           reason:
-            'Tool execution was denied. The person who denied it wrote: "use 900 instead of 1250"',
+            'The person asked to approve this call declined it, so it did not run. The person who denied it wrote: "use 900 instead of 1250"',
           type: "execution-denied",
         },
         toolCallId: "call-deploy",

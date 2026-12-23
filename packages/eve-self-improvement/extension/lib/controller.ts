@@ -5,6 +5,7 @@ import { digest, hmacSecret, namespace, permitted, type Config } from "./config.
 import { requesterKey } from "./delegation.js";
 import { ensurePseudonymKey, pseudonym } from "./observe.js";
 import {
+  correctionOutcomes,
   describeFinding,
   failureStudy,
   overview,
@@ -161,6 +162,7 @@ function reportFor(
       : undefined,
   };
   if (experiment?.failureCoverage) report.failureCoverage = experiment.failureCoverage;
+  if (experiment?.correctionOutcomes) report.correctionOutcomes = experiment.correctionOutcomes;
   if (experiment?.transcripts) report.transcripts = experiment.transcripts;
   if (experiment?.window) report.window = experiment.window;
   return report;
@@ -361,8 +363,12 @@ export async function prepare(
       }
     }
     let extraFindings: Finding[] = traces ? traceFindings(traces) : [];
+    const roots = withoutRoots(evidence.observations, excludedRoots);
+    const canLink =
+      evidence.complete && evidence.observationsComplete && !roots.some((o) => o.kind === "gap");
+    const corrections = canLink ? correctionOutcomes(roots) : undefined;
     const transcripts = c.telemetry.transcripts
-      ? transcriptInsights(withoutRoots(evidence.observations, excludedRoots))
+      ? transcriptInsights(roots, canLink && !!c.telemetry.transcripts.includeFollowUps)
       : undefined;
     if (transcripts) extraFindings.push(...transcripts.patterns);
     if (evidence.complete) extraFindings.push(...(await frictionFindings(c)));
@@ -444,6 +450,7 @@ export async function prepare(
       if (tracesCheck) reportChecks.push(tracesCheck);
       if (signalsCheck) reportChecks.push(signalsCheck);
       const report = reportFor(null, status, reportChecks, findings, runId);
+      if (corrections) report.correctionOutcomes = corrections;
       if (transcripts) report.transcripts = transcripts;
       if (failureCoverage) report.failureCoverage = failureCoverage;
       report.usage = summarizeUsage(evidence);
@@ -468,6 +475,7 @@ export async function prepare(
       finding: selected,
       ...(findingEvidence && { evidence: findingEvidence }),
       ...(failureCoverage && { failureCoverage }),
+      ...(corrections && { correctionOutcomes: corrections }),
       ...(transcripts && { transcripts }),
       ...(traces && { traces }),
       context: {

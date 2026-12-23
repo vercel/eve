@@ -76,6 +76,29 @@ describe("session timeout steps", () => {
     });
   });
 
+  it.each([0, "default"] as const)(
+    "forwards retention=%j as experimental_retention without passing it to the timer workflow",
+    async (retention) => {
+      startMock.mockResolvedValue({ runId: "timer-run" });
+      const workflowInput = {
+        deadline: new Date("2026-02-01T00:00:00.000Z"),
+        ownerRunId: "session-1",
+        token: "session-1:session-timeout",
+      };
+
+      await expect(startSessionTimeoutStep({ ...workflowInput, retention })).resolves.toEqual({
+        runId: "timer-run",
+      });
+      expect(startMock).toHaveBeenCalledWith(sessionTimeoutWorkflowReference, [workflowInput], {
+        allowReservedAttributes: true,
+        allowSpeculativeDecisions: true,
+        attributes: { "$eve.version": resolveInstalledPackageInfo().version },
+        deploymentId: "dpl_current",
+        experimental_retention: retention,
+      });
+    },
+  );
+
   it("signals the owning session hook", async () => {
     resumeHookMock.mockResolvedValue({ runId: "session-1" });
 

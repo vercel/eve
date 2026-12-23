@@ -304,7 +304,10 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
             instructions: "Inspect tools.",
             model: createScriptedModel((opts) => {
               seenChildToolNames.push((opts.tools ?? []).map((t) => t.name));
-              return { toolCall: { id: "try-admin", input: {}, name: "root_admin" } };
+              if (seenChildToolNames.length === 1) {
+                return { toolCall: { id: "try-admin", input: {}, name: "root_admin" } };
+              }
+              return "Root admin unavailable.";
             }).model,
             modelContextWindowTokens: 128_000,
             tools: { root_admin: restrictedTool, safe_tool: safeTool },
