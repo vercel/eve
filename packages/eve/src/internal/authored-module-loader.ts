@@ -55,7 +55,10 @@ import { resolvePackageSourceFilePath } from "#internal/application/package.js";
 import { buildSingleRolldownChunk, buildWithRolldown } from "#internal/bundler/rolldown.js";
 import { createNodeEsmCompatBannerPlugin } from "#internal/node-esm-compat-banner.js";
 import type { AuthoredWorkflowModules } from "#internal/workflow-build/builder-support.js";
-import { prepareAuthoredWorkflowDirectives } from "#internal/workflow-build/authored-workflow-directives.js";
+import {
+  prepareAuthoredWorkflowDirectives,
+  WORKFLOW_DIRECTIVE_CODE_FILTER,
+} from "#internal/workflow-build/authored-workflow-directives.js";
 import {
   applyWorkflowTransform,
   isAuthoredApplicationModule,
@@ -600,22 +603,26 @@ async function buildAuthoredModuleBundle(
   }
 }
 
+const AUTHORED_DIRECTIVE_FILTER = {
+  id: { include: AUTHORED_BUNDLED_MODULE_EXTENSION, exclude: /[\\/]node_modules[\\/]/ },
+  code: WORKFLOW_DIRECTIVE_CODE_FILTER,
+};
+
 function createAuthoredDirectiveGuardPlugin(): Plugin {
   return {
     name: "eve-authored-directive-guard",
-    async transform(source: string, id: string) {
-      if (!AUTHORED_BUNDLED_MODULE_EXTENSION.test(id) || isNodeModulesPath(id)) {
+    transform: {
+      filter: AUTHORED_DIRECTIVE_FILTER,
+      async handler(source: string, id: string) {
+        const { hasDirectives } = await prepareAuthoredWorkflowDirectives({ filePath: id, source });
+        if (hasDirectives) {
+          throw new Error(
+            `Module "${id}" uses Workflow directives ("use step" or "use workflow"). ` +
+              "Workflow directives are supported in application and extension modules only, not in instrumentation.",
+          );
+        }
         return undefined;
-      }
-
-      const { hasDirectives } = await prepareAuthoredWorkflowDirectives({ filePath: id, source });
-      if (hasDirectives) {
-        throw new Error(
-          `Module "${id}" uses Workflow directives ("use step" or "use workflow"). ` +
-            "Workflow directives are supported in application and extension modules only, not in instrumentation.",
-        );
-      }
-      return undefined;
+      },
     },
   };
 }
@@ -623,12 +630,12 @@ function createAuthoredDirectiveGuardPlugin(): Plugin {
 function createExtensionDistributionDirectivePlugin(): Plugin {
   return {
     name: "eve-extension-distribution-directives",
-    async transform(source: string, id: string) {
-      if (!AUTHORED_BUNDLED_MODULE_EXTENSION.test(id) || isNodeModulesPath(id)) {
-        return undefined;
-      }
-      const prepared = await prepareAuthoredWorkflowDirectives({ filePath: id, source });
-      return prepared.source === source ? undefined : { code: prepared.source, map: null };
+    transform: {
+      filter: AUTHORED_DIRECTIVE_FILTER,
+      async handler(source: string, id: string) {
+        const prepared = await prepareAuthoredWorkflowDirectives({ filePath: id, source });
+        return prepared.source === source ? undefined : { code: prepared.source, map: null };
+      },
     },
   };
 }
@@ -642,37 +649,43 @@ export function createAuthoredWorkflowDirectivePlugin(input: {
   const inProcess = isInProcessCompile();
   return {
     name: "eve-authored-workflow-directives",
-    async transform(source: string, id: string) {
-      if (inProcess || isInProcessCompile()) {
-        return undefined;
-      }
-      const { filePath } = parseExtensionMountId(id);
-      if (!AUTHORED_BUNDLED_MODULE_EXTENSION.test(filePath)) {
-        return undefined;
-      }
-      const extensionMount = resolveExtensionMountForId(
-        id,
-        input.extensionMounts,
-        input.fixedExtensionMount,
-      );
-      if (
-        extensionMount === undefined &&
-        (isNodeModulesPath(filePath) || !isAuthoredApplicationModule(filePath, input.appRoot))
-      ) {
-        return undefined;
-      }
+    transform: {
+      filter: {
+        id: /\.[cm]?[jt]sx?(?:\?|$)/,
+        code: WORKFLOW_DIRECTIVE_CODE_FILTER,
+      },
+      async handler(source: string, id: string) {
+        if (inProcess || isInProcessCompile()) {
+          return undefined;
+        }
+        const { filePath } = parseExtensionMountId(id);
+        if (!AUTHORED_BUNDLED_MODULE_EXTENSION.test(filePath)) {
+          return undefined;
+        }
+        const extensionMount = resolveExtensionMountForId(
+          id,
+          input.extensionMounts,
+          input.fixedExtensionMount,
+        );
+        if (
+          extensionMount === undefined &&
+          (isNodeModulesPath(filePath) || !isAuthoredApplicationModule(filePath, input.appRoot))
+        ) {
+          return undefined;
+        }
 
-      const transformed = await applyWorkflowTransform(
-        filePath,
-        source,
-        "client",
-        filePath,
-        input.appRoot,
-        undefined,
-        extensionMount,
-      );
-      input.recorder?.record(id, transformed.workflowManifest);
-      return transformed.code === source ? undefined : { code: transformed.code, map: null };
+        const transformed = await applyWorkflowTransform(
+          filePath,
+          source,
+          "client",
+          filePath,
+          input.appRoot,
+          undefined,
+          extensionMount,
+        );
+        input.recorder?.record(id, transformed.workflowManifest);
+        return transformed.code === source ? undefined : { code: transformed.code, map: null };
+      },
     },
   };
 }
