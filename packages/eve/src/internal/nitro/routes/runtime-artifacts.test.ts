@@ -55,6 +55,37 @@ describe("resolveNitroCompiledArtifactsSource", () => {
     });
   });
 
+  it("preserves continuationScope on bundled and disk artifact sources", async () => {
+    await withScopedRuntimeSession(async () => {
+      await installEmptyBundledArtifacts();
+
+      expect(
+        resolveNitroCompiledArtifactsSource({
+          continuationScope: "alpha",
+          kind: "production",
+          sandboxScope: "test-sandbox-scope",
+        }),
+      ).toEqual({
+        continuationScope: "alpha",
+        kind: "bundled",
+        sandboxScope: "test-sandbox-scope",
+      });
+
+      expect(
+        resolveNitroCompiledArtifactsSource({
+          appRoot: "/tmp/dev-app",
+          continuationScope: "beta",
+          kind: "development",
+        }),
+      ).toMatchObject({
+        appRoot: "/tmp/dev-app",
+        continuationScope: "beta",
+        kind: "disk",
+        sandboxAppRoot: "/tmp/dev-app",
+      });
+    });
+  });
+
   it("does not fall back to the authored build path in production", async () => {
     await withScopedRuntimeSession(() => {
       const productionConfig = {

@@ -78,6 +78,7 @@ import { walkCauseChain } from "#shared/errors.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
 import {
   SESSION_AGENT_ATTRIBUTE,
+  resolveContinuationScope,
   scopeRuntimeContinuations,
   unscopeContinuationToken,
 } from "#execution/request-agent.js";
@@ -155,7 +156,7 @@ function sessionHandle(
 
 export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
   installWorkflowHost();
-  const servedAgent = config?.compiledArtifactsSource?.agentId;
+  const servedAgent = resolveContinuationScope(config?.compiledArtifactsSource);
   const startSession = async (
     input: RunInput,
     predecessor?: SessionPredecessor,

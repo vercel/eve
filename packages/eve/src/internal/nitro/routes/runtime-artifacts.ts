@@ -9,6 +9,7 @@ import type { SessionAgent } from "#execution/session/session-agent.js";
 
 export interface DevelopmentNitroArtifactsConfig {
   readonly appRoot: string;
+  readonly continuationScope?: string;
   readonly inProcess?: {
     readonly getAgent: () => SessionAgent;
     readonly runtime: Runtime;
@@ -17,6 +18,7 @@ export interface DevelopmentNitroArtifactsConfig {
 }
 
 export interface ProductionNitroArtifactsConfig {
+  readonly continuationScope?: string;
   readonly kind: "production";
   readonly sandboxScope: string;
 }
@@ -32,12 +34,19 @@ export function resolveNitroCompiledArtifactsSource(
       if (source !== undefined) return source;
     }
     return createDiskRuntimeCompiledArtifactsSource(config.appRoot, {
+      ...(config.continuationScope !== undefined && {
+        continuationScope: config.continuationScope,
+      }),
       sandboxAppRoot: config.appRoot,
     });
   }
 
   if (readBundledCompiledArtifacts() !== null) {
-    return createBundledRuntimeCompiledArtifactsSource(config.sandboxScope);
+    return createBundledRuntimeCompiledArtifactsSource(config.sandboxScope, {
+      ...(config.continuationScope !== undefined && {
+        continuationScope: config.continuationScope,
+      }),
+    });
   }
 
   throw new Error("eve Nitro production requires bundled artifacts.");

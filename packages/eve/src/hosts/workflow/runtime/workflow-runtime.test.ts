@@ -506,6 +506,34 @@ describe("createWorkflowRuntime#resolveContinuation", () => {
     expect(getHookByTokenMock).toHaveBeenCalledWith(sessionInboxHookToken("slack:C1"));
   });
 
+  it("isolates continuation lookups across multi-agent runtimes sharing one world via continuationScope", async () => {
+    const { HookNotFoundError } = await import("@workflow/errors");
+    getHookByTokenMock.mockImplementation(async (token: string) => {
+      if (token === sessionInboxHookToken("slack@alpha:C1:1700.001")) {
+        return currentSessionHook("slack@alpha:C1:1700.001", "alpha-session");
+      }
+      throw new HookNotFoundError(token);
+    });
+
+    const alpha = createWorkflowRuntime({
+      compiledArtifactsSource: {
+        continuationScope: "alpha",
+        kind: "bundled",
+      },
+    });
+    const beta = createWorkflowRuntime({
+      compiledArtifactsSource: {
+        continuationScope: "beta",
+        kind: "bundled",
+      },
+    });
+
+    await expect(alpha.resolveContinuation("slack:C1:1700.001")).resolves.toEqual({
+      sessionId: "alpha-session",
+    });
+    await expect(beta.resolveContinuation("slack:C1:1700.001")).resolves.toBeUndefined();
+  });
+
   it("returns undefined for an unknown token", async () => {
     const { HookNotFoundError } = await import("@workflow/errors");
     getHookByTokenMock.mockRejectedValue(new HookNotFoundError("test:token"));

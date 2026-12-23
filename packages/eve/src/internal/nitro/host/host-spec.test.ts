@@ -314,4 +314,20 @@ describe("createHostSpec", () => {
     });
     expect(spec(manifest, PRODUCTION).vercel).toBeUndefined();
   });
+
+  it("derives continuationScope only for workspace, Vercel service, or prefixed multi-agent builds", async () => {
+    const manifest = await compileAgent({}, "alpha");
+
+    expect(spec(manifest, PRODUCTION).continuationScope).toBeUndefined();
+    expect(spec(manifest, VERCEL).continuationScope).toBeUndefined();
+    expect(spec(manifest, { preset: "vercel", workspaceMember: true }).continuationScope).toBe(
+      "alpha",
+    );
+    expect(spec(manifest, { preset: "vercel", vercelService: true }).continuationScope).toBe(
+      "alpha",
+    );
+    expect(
+      spec(manifest, { preset: "vercel", publicRoutePrefix: "/eve/sales" }).continuationScope,
+    ).toBe("sales");
+  });
 });

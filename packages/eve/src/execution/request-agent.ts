@@ -5,6 +5,26 @@ export const SESSION_AGENT_ATTRIBUTE = "$eve.session_agent";
 
 const requestAgents = new WeakMap<Request, string | undefined>();
 
+export function resolveContinuationScope(
+  source: Pick<RuntimeCompiledArtifactsSource, "agentId" | "continuationScope"> | undefined,
+): string | undefined {
+  return source?.agentId ?? source?.continuationScope;
+}
+
+export function deriveAgentContinuationScope(input: {
+  readonly agentName: string;
+  readonly publicRoutePrefix?: string;
+}): string | undefined {
+  const rawPrefix = input.publicRoutePrefix?.trim();
+  if (rawPrefix !== undefined && rawPrefix.length > 0) {
+    const trimmed = rawPrefix.replace(/^\/+|\/+$/g, "");
+    const withoutEvePrefix = trimmed.startsWith("eve/") ? trimmed.slice("eve/".length) : trimmed;
+    if (withoutEvePrefix.length > 0 && withoutEvePrefix !== "eve") return withoutEvePrefix;
+  }
+  const agentName = input.agentName.trim();
+  return agentName.length > 0 ? agentName : undefined;
+}
+
 export function servedAgentId(source: RuntimeCompiledArtifactsSource): string {
   if (source.agentId !== undefined) return source.agentId;
   if (source.kind === "memory") return `memory:${source.id}`;
