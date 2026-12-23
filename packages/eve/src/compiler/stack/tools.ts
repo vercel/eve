@@ -23,6 +23,8 @@ import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#shared/grammar.js";
 import { parseJsonObject, parseJsonValue, type JsonObject } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
+import { readAgentToolModels } from "#tools/agent-models.js";
+import { readToolBehavior } from "#tools/behavior.js";
 import type { InternalToolDefinition, ToolDefinition } from "#tools/definition.js";
 import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
 import { isFrameworkTool, isInteractionOnly } from "#tools/provided/framework-tool.js";
@@ -161,6 +163,7 @@ export function toolsLayer(
                     readonly endsTurn?: boolean;
                     readonly fallback?: WebSearchFallbackProvider;
                     readonly frameworkTool?: boolean;
+                    readonly interactionOnly?: boolean;
                     readonly name: string;
                     readonly provider?: WebSearchProvider;
                     readonly providerOptions?: WebSearchProviderOptions;
@@ -191,6 +194,7 @@ export function toolsLayer(
                               description: info.description ?? "",
                               ...(info.endsTurn === true && { endsTurn: true }),
                               ...(info.frameworkTool === true && { frameworkTool: true }),
+                              ...(info.interactionOnly === true && { interactionOnly: true }),
                               inputSchema: UNSPECIFIED_INPUT_SCHEMA,
                               name: info.name,
                               ...(info.startsTasks === true && { startsTasks: true }),
@@ -336,13 +340,8 @@ interface CompiledWorkflow {
   readonly workflowId: string;
 }
 
-function compiledWorkflow(
-  source: ToolSource,
-  name: string,
-  entry: object,
-  workflowProgram: WorkflowProgramOptions | undefined,
-): CompiledWorkflow {
-  if (isFrameworkTool(entry) && workflowProgram === undefined) {
+function compiledWorkflow(source: ToolSource, name: string, entry: object): CompiledWorkflow {
+  if (isFrameworkTool(entry) && readAgentToolModels(entry) !== undefined) {
     throw new Error(
       `The defineDynamic() in "${source.logicalPath}" returned eve's built-in workflow tool "${name}", which only works as a static tool. Export it from its own file under agent/tools/ instead.`,
     );
@@ -450,7 +449,7 @@ function liveTool(
   };
   const workflowProgram = readWorkflowProgramOptions(entry);
   if (isWorkflowToolDefinition(entry) && workflowProgram?.tools !== true) {
-    const { entryPoint, workflowId } = compiledWorkflow(source, name, entry, workflowProgram);
+    const { entryPoint, workflowId } = compiledWorkflow(source, name, entry);
     return createWorkflowToolHarnessDefinition({
       definition: {
         ...common,
@@ -486,6 +485,16 @@ function liveTool(
       ...programFields(workflowProgram),
     };
   }
+  const behavior = readToolBehavior(entry);
+  if (
+    isFrameworkTool(entry) &&
+    behavior?.handling?.kind === "dispatch" &&
+    behavior.handling.action === "self-agent"
+  ) {
+    throw new Error(
+      `The defineDynamic() in "${source.logicalPath}" returned eve's built-in tool "${name}", which only works as a static tool. Export it from its own file under agent/tools/ instead.`,
+    );
+  }
   const prewarm = readToolPrewarm(entry);
   return {
     ...common,
@@ -512,6 +521,7 @@ function declaration(tool: HarnessToolDefinition): JsonObject {
   if (tool.endsTurn === true) result.endsTurn = true;
   if (tool.availableInSubagents === false) result.availableInSubagents = false;
   if (tool.frameworkTool === true) result.frameworkTool = true;
+  if (tool.interactionOnly === true) result.interactionOnly = true;
   if (startsTasks(tool)) result.startsTasks = true;
   if (tool.workflowProgram !== undefined) {
     result.workflowProgram = {
