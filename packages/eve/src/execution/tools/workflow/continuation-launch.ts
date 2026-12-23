@@ -572,24 +572,33 @@ export async function launchStartingBatch(
               (call) => call.callId !== op.entry.callId,
             );
             if (otherCalls.length > 0) {
+              const remainingHeld = target.state.heldCommands?.filter(
+                (cmd) => cmd.kind !== "call" || cmd.callId !== op.entry.callId,
+              );
+              const { heldCommands: _prevHeld, ...restState } = target.state;
+              const nextState: WorkflowToolDetachedState = {
+                ...restState,
+                activeCalls: otherCalls,
+                ...(remainingHeld?.length && { heldCommands: remainingHeld }),
+              };
               await store.apply(
-                settleTask(store.view(), {
-                  calls: otherCalls,
-                  outcome: { error: err.message, status: "failed" },
+                saveContinuations(store.view(), [
+                  detachedContinuationEntry(nextState, target.continuation.task?.authSnapshot),
+                ]),
+              );
+            } else {
+              const requestIds = runRequestIds(store.session(), target.state.runId);
+              await store.apply(finishRun(store.view(), { requestIds, taskId: op.taskId }));
+              await store.apply(
+                endTask(store.view(), {
+                  outcome: { output: "", status: "completed" },
+                  taskId: op.taskId,
                 }),
               );
+              await store.apply(
+                endContinuation(store.view(), target.continuation.callId, "completed"),
+              );
             }
-            const requestIds = runRequestIds(store.session(), target.state.runId);
-            await store.apply(finishRun(store.view(), { requestIds, taskId: op.taskId }));
-            await store.apply(
-              endTask(store.view(), {
-                outcome: { output: "", status: "completed" },
-                taskId: op.taskId,
-              }),
-            );
-            await store.apply(
-              endContinuation(store.view(), target.continuation.callId, "completed"),
-            );
           }
           continue;
         }

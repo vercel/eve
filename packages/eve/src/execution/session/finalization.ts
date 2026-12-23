@@ -185,7 +185,7 @@ export async function finalizeSession(
         settled: notification,
       });
     }
-  } else if (outcome.kind === "expired") {
+  } else if (outcome.kind === "expired" || outcome.kind === "ended" || outcome.kind === "failed") {
     const idleCaller =
       context.idleCaller ??
       (serializedContext[SESSION_CALLBACK_CONTEXT_KEY_NAME] !== undefined

@@ -551,4 +551,27 @@ describe("session finalization with an unsettled caller", () => {
       sessionId: "detector",
     });
   });
+
+  it("notifies idleCaller when an idle session ends explicitly via hook", async () => {
+    const idleCaller = {
+      callId: "call-local",
+      replyTo: { kind: "hook" as const, token: "parent-hook" },
+      subagentName: "worker",
+    };
+
+    await finalizeSession(
+      { kind: "ended" },
+      {
+        caller: undefined,
+        cursor: { serializedContext: {}, sessionState: subagentSession() },
+        idleCaller,
+        sessionWritable: new WritableStream(),
+      },
+    );
+
+    expect(notifySessionExpiredCallerStep).toHaveBeenCalledExactlyOnceWith({
+      caller: idleCaller,
+      sessionId: "detector",
+    });
+  });
 });

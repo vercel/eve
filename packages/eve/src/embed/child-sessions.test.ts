@@ -1035,4 +1035,81 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
     }
     expect(usageEvents).toHaveLength(1);
   });
+
+  it("wakes a resumable tool waiting in state.pending.child when its waited child retires", async () => {
+    let clock = 1_000;
+    const workerAgent = {
+      defaultTools: false as const,
+      description: "Approval worker.",
+      limits: { sessionTimeoutMs: 50 },
+      model: createScriptedModel([
+        { toolCall: { id: "a1", input: {}, name: "need_ok" } },
+        "approved-done",
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      harness: defineHarness({
+        tools: {
+          need_ok: defineTool({
+            approval: () => true,
+            description: "Requires approval.",
+            execute: async () => "ok",
+            inputSchema: z.object({}),
+          }),
+        },
+      }),
+    };
+
+    let childId: string | undefined;
+    let resumedWith: readonly ChildSessionEvent[] | undefined;
+    const harness = defineHarness({
+      tools: {
+        watch_worker: defineResumableTool<Record<string, never>, { readonly name: string }>({
+          description: "Start worker and wait on it.",
+          inputSchema: z.object({}),
+          resume: (_state, ev) => {
+            resumedWith = ev.kind === "child" ? ev.childEvents : [];
+            return { done: "woke-after-retire" };
+          },
+          start: async (_input, ctx) => {
+            const opened = await ctx.sessions!.open("gated", {
+              agent: workerAgent,
+              onSettle: "manual",
+              relayApprovals: "human",
+            });
+            childId = opened.childSessionId;
+            await ctx.sessions!.send("gated", "run");
+            return { state: { name: "gated" }, wait: { child: ["gated"] } };
+          },
+        }),
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness,
+        model: createScriptedModel([
+          { toolCall: { id: "w1", input: {}, name: "watch_worker" } },
+          "done",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      now: () => clock,
+      sessionId: "pending-child-retire-parent",
+      storage: memory(),
+    });
+
+    const paused = await session.send("Watch gated worker.");
+    expect(paused.status).toBe("parked");
+    expect(childId).toBeDefined();
+
+    const childRuntime = session.runtime.subagent?.("gated");
+    expect(childRuntime).toBeDefined();
+    clock += 100;
+    await childRuntime!.end(childId!, "session-timeout");
+
+    const woken = await session.wake();
+    expect(woken?.status).toBe("idle");
+    expect(resumedWith).toBeDefined();
+  });
 });

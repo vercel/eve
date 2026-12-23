@@ -101,11 +101,6 @@ async function serveAgentLoop<TCall extends AgentToolCall>(
     }
     if (!turn.signal.aborted) {
       const reply = turnReply(event.result, ctx.toolName);
-      if (event.result.sessionEnded) {
-        ctx.reply(reply);
-        next.catch(() => undefined);
-        return "";
-      }
       const following = receive();
       if (following !== next) {
         turn = send(await next);
@@ -113,6 +108,10 @@ async function serveAgentLoop<TCall extends AgentToolCall>(
         continue;
       }
       ctx.reply(reply);
+      if (event.result.sessionEnded) {
+        next.catch(() => undefined);
+        return "";
+      }
     }
     const idle = await Promise.race([
       next.then((call) => ({ call, kind: "call" }) as const),

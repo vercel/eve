@@ -1684,13 +1684,11 @@ describe("workflowToolContinuationDriver", () => {
 
     expect(sendCalls).toBe(1);
     const [detachedAfter] = readWorkflowToolContinuations(afterStarted.session.state).detached;
-    expect(detachedAfter).toBeUndefined();
-    expect(
-      storedProjection(afterStarted.session.state).view.tasks[detached1!.state.taskId]?.status,
-    ).toBe("ended");
+    expect(detachedAfter?.state.activeCalls.map((c) => c.callId)).not.toContain("follow-1");
+    expect(detachedAfter?.state.activeCalls.map((c) => c.callId)).toContain("start-1");
   });
 
-  it("retires the detached task and returns UNKNOWN_TASK when receive port.send returns false without aborting sibling launches", async () => {
+  it("refuses with UNKNOWN_TASK and preserves active calls when receive port.send returns false without aborting sibling launches", async () => {
     const mock = createMockWorkflowRunsPort();
     let sendCalls = 0;
     mock.port.send = async () => {
@@ -1742,10 +1740,8 @@ describe("workflowToolContinuationDriver", () => {
     const workerAfter = readWorkflowToolContinuations(afterReceive.session.state).detached.find(
       ({ state }) => state.taskId === detached1!.state.taskId,
     );
-    expect(workerAfter).toBeUndefined();
-    expect(
-      storedProjection(afterReceive.session.state).view.tasks[detached1!.state.taskId]?.status,
-    ).toBe("ended");
+    expect(workerAfter?.state.activeCalls.map((c) => c.callId)).not.toContain("recv-1");
+    expect(workerAfter?.state.activeCalls.map((c) => c.callId)).toContain("start-1");
     expect(storedProjection(afterReceive.session.state).view.calls["recv-1"]?.status).toBe(
       "settled",
     );
@@ -1954,6 +1950,7 @@ describe("workflowToolContinuationDriver", () => {
       turns: [
         { toolCall: { id: "start-1", input: { message: "hi" }, name: "worker" } },
         "Started.",
+        "First reply received.",
         () => {
           const entry = mock.started[0]!.entry;
           const taskId = entry.entryPoint === "execute" ? "" : entry.taskId;
@@ -1984,12 +1981,99 @@ describe("workflowToolContinuationDriver", () => {
         kind: "started",
       }),
     );
+    const afterReply = await drain(
+      afterStarted.session,
+      wakeInput(detached1!.state.hookToken, {
+        callIds: ["start-1"],
+        from: {
+          callId: "start-1",
+          input: {},
+          runId: detached1!.state.runId,
+          sequence: 0,
+          stepIndex: 0,
+          taskId: detached1!.state.taskId,
+          toolName: "worker",
+          turnId: "turn_0",
+        },
+        kind: "reply",
+        output: "First turn settled.",
+      }),
+    );
 
-    const afterReceive = await drain(afterStarted.session, { message: "Continue worker." });
+    const afterReceive = await drain(afterReply.session, { message: "Continue worker." });
     const view = storedProjection(afterReceive.session.state).view;
     expect(readWorkflowToolContinuations(afterReceive.session.state).detached).toHaveLength(0);
-    expect(view.tasks[detached1!.state.taskId]?.status).toBe("ended");
+    expect(view.tasks[detached1!.state.taskId]?.status).not.toBe("running");
     expect(view.calls["recv-expired"]?.status).toBe("settled");
     expect(view.calls["recv-expired"]?.error).toMatchObject({ code: "UNKNOWN_TASK" });
+  });
+
+  it("preserves an active task call and its eventual outcome when a follow-up hits a dead hook", async () => {
+    const mock = createMockWorkflowRunsPort();
+    mock.port.send = async () => false;
+    const { base, drain } = setupRunner({
+      port: mock.port,
+      tools: [makeAgentServeTool("worker")],
+      turns: [
+        { toolCall: { id: "start-1", input: { message: "hi" }, name: "worker" } },
+        "Started.",
+        () => {
+          const entry = mock.started[0]!.entry;
+          const taskId = entry.entryPoint === "execute" ? "" : entry.taskId;
+          return {
+            toolCall: { id: "recv-race", input: { message: "late", taskId }, name: "worker" },
+          };
+        },
+        "Handled refusal.",
+        "Observed real outcome.",
+      ],
+    });
+
+    const afterFirst = await drain(base, { message: "Start worker." });
+    const [detached1] = readWorkflowToolContinuations(afterFirst.session.state).detached;
+    const afterStarted = await drain(
+      afterFirst.session,
+      wakeInput(detached1!.state.hookToken, {
+        from: {
+          callId: "start-1",
+          input: {},
+          runId: detached1!.state.runId,
+          sequence: 0,
+          stepIndex: 0,
+          taskId: detached1!.state.taskId,
+          toolName: "worker",
+          turnId: "turn_0",
+        },
+        kind: "started",
+      }),
+    );
+
+    const afterRace = await drain(afterStarted.session, { message: "Send racing follow-up." });
+    const viewMid = storedProjection(afterRace.session.state).view;
+    expect(viewMid.calls["recv-race"]?.error).toMatchObject({ code: "UNKNOWN_TASK" });
+    expect(readWorkflowToolContinuations(afterRace.session.state).detached).toHaveLength(1);
+    expect(viewMid.tasks[detached1!.state.taskId]?.status).toBe("running");
+
+    const { sessionUsage } = await import("#harness/session-usage.js");
+    const afterOutcome = await drain(
+      afterRace.session,
+      wakeInput(detached1!.state.hookToken, {
+        from: {
+          callId: "start-1",
+          input: {},
+          runId: detached1!.state.runId,
+          sequence: 0,
+          stepIndex: 0,
+          taskId: detached1!.state.taskId,
+          toolName: "worker",
+          turnId: "turn_0",
+        },
+        kind: "outcome",
+        result: { output: "Real final output.", status: "completed" },
+        usage: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 80, outputTokens: 20 },
+      }),
+    );
+    expect(readWorkflowToolContinuations(afterOutcome.session.state).detached).toHaveLength(0);
+    expect(sessionUsage(afterOutcome.session).inputTokens).toBeGreaterThanOrEqual(80);
   });
 });

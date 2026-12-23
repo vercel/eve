@@ -662,11 +662,19 @@ export function createChildSessionsHost<
       (Object.hasOwn(predefined, target) ? predefined[target] : dynamicDefs.get(target));
     if (!def) return undefined;
     if (inlineDef && !Object.hasOwn(predefined, target)) dynamicDefs.set(target, inlineDef);
-    return (
-      runtimes.get(target) ??
-      (runtimes.set(target, adapter.child(target, def, [...baseRoute, target])),
-      runtimes.get(target)!)
-    );
+    const cached = runtimes.get(target);
+    if (cached) return cached;
+    const raw = adapter.child(target, def, [...baseRoute, target]);
+    const wrapped: CoreActorRuntime = {
+      ...raw,
+      async end(sid, reason) {
+        const res = await raw.end(sid, reason);
+        endedChildren.add(sid);
+        return res;
+      },
+    };
+    runtimes.set(target, wrapped);
+    return wrapped;
   };
   const readMap = async (pid: string, store?: SessionStore) =>
     readChildSessionsState(
@@ -1267,9 +1275,15 @@ export function createChildSessionsHost<
       );
       return summaries.map((s) => {
         const cont = contByCallId.get(s.callId);
+        const pendingWait =
+          isObject(cont?.state) && isObject(cont.state.pending)
+            ? cont.state.pending
+            : isObject(cont?.state) && isObject(cont.state.wait)
+              ? cont.state.wait
+              : undefined;
         const waitChildNames =
-          isObject(cont?.state) && isObject(cont.state.wait) && Array.isArray(cont.state.wait.child)
-            ? cont.state.wait.child.filter((n): n is string => typeof n === "string")
+          pendingWait !== undefined && Array.isArray(pendingWait.child)
+            ? pendingWait.child.filter((n): n is string => typeof n === "string")
             : undefined;
         if (
           waitChildNames?.some((n) => {
