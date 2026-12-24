@@ -74,13 +74,15 @@ test("rule 13 detects parenthesized, unparenthesized, and multiline spread terna
   assert.equal(state.current.get("packages/eve/src/a.ts"), 4);
 });
 
-test("rule 19 flags new AsyncLocalStorage() and ignores comments/strings", () => {
+test("rule 19 flags new AsyncLocalStorage(), value imports of async_hooks, and nodeBuiltin('node:async_hooks') while ignoring type imports, comments, and strings", () => {
   const state = { allowlist: new Set(), current: new Set(), lines: new Map() };
   checkRule19(
     makeFile(
       "packages/eve/src/a.ts",
       `// new AsyncLocalStorage()
-       const s = "new AsyncLocalStorage()";`,
+       import type { AsyncLocalStorage } from "node:async_hooks";
+       import type * as AsyncHooks from "node:async_hooks";
+       const s = "new AsyncLocalStorage() node:async_hooks";`,
     ),
     state,
   );
@@ -91,6 +93,25 @@ test("rule 19 flags new AsyncLocalStorage() and ignores comments/strings", () =>
     state,
   );
   assert.ok(state.current.has("packages/eve/src/b.ts"));
+
+  checkRule19(
+    makeFile(
+      "packages/eve/src/c.ts",
+      `import { AsyncLocalStorage } from "node:async_hooks";
+       const snap = AsyncLocalStorage.snapshot();`,
+    ),
+    state,
+  );
+  assert.ok(state.current.has("packages/eve/src/c.ts"));
+
+  checkRule19(makeFile("packages/eve/src/d.ts", `import * as ah from "async_hooks";`), state);
+  assert.ok(state.current.has("packages/eve/src/d.ts"));
+
+  checkRule19(
+    makeFile("packages/eve/src/e.ts", `const mod = nodeBuiltin("node:async_hooks");`),
+    state,
+  );
+  assert.ok(state.current.has("packages/eve/src/e.ts"));
 });
 
 test("rule 21 flags top-level authored name/id on define* calls and ignores nested keys", () => {
@@ -917,16 +938,19 @@ test("rule 94 counts ambient ALS calls and ignores comments, strings, tests, and
   checkRule94(
     makeFile(
       "packages/eve/src/execution/sample.ts",
-      `// loadContext() contextStorage.getStore()
-       const s = "withContextScopeValue(k, v, fn) contextScopeValue(k)";
+      `// loadContext() contextStorage.getStore() activeAlsContext()
+       const s = "withContextScopeValue(k, v, fn) contextScopeValue(k) readActiveContextKey(k)";
        const a = loadContext();
        const b = contextStorage.getStore();
        const c = withContextScopeValue(k, v, () => contextScopeValue(k));
+       const d = activeAlsContext();
+       const e = readActiveContextKey(k);
+       updateActiveVirtualContext(k, (cur) => cur);
        other.getStore();`,
     ),
     state,
   );
-  assert.equal(state.ambientContextByFile.get("packages/eve/src/execution/sample.ts"), 4);
+  assert.equal(state.ambientContextByFile.get("packages/eve/src/execution/sample.ts"), 7);
 
   checkRule94(
     makeFile(

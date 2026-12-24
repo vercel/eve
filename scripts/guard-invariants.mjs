@@ -16,9 +16,9 @@
  *   rule 13 — No spread-ternary object composition
  *             (`...(c ? {} : { k: v })`). (Rationale: hard to read, easy
  *             to mistype; declare the object then assign optional keys.)
- *   rule 19 — No `new AsyncLocalStorage()` outside the allowlisted
- *             files. All ambient runtime state flows through a single
- *             `EveContext`.
+ *   rule 19 — No direct `node:async_hooks` value imports, `nodeBuiltin("node:async_hooks")`,
+ *             or `new AsyncLocalStorage()` outside the allowlisted files. All ambient
+ *             runtime state flows through `#context/container.js`.
  *   rule 21 — No authored `name:` (or `id:`) field on
  *             `defineMcpClientConnection`, `defineTool`, `defineSkill`,
  *             `defineSandbox`, `defineSchedule`, `defineAgent`, or
@@ -302,7 +302,8 @@
  *             `src/extensions/computer-use/extension` paths.
  *   rule 94 — Shrink-only ratchet on ambient ALS context access (`loadContext()`,
  *             `contextStorage.getStore()`, `withContextScopeValue()`,
- *             `contextScopeValue()`) in production `packages/eve/src/` files.
+ *             `contextScopeValue()`, `activeAlsContext()`, `readActiveContextKey()`,
+ *             `updateActiveVirtualContext()`) in production `packages/eve/src/` files.
  *             Thread explicit `ctx` / `ContextReader` parameters instead of
  *             reading ambient ALS. Permanent allowlist covers only the ALS
  *             boundary (`context/container.ts`, `definitions/authoring/state.ts`,
@@ -1529,7 +1530,7 @@ async function main() {
       rule: 19,
       file,
       line: state.rule19.lines.get(file),
-      message: `\`new AsyncLocalStorage()\` outside the allowlist. All ambient runtime state must flow through the unified EveContext (one AsyncLocalStorage). If you genuinely need a new ALS, justify it in code review and add this file to scripts/guard-invariants-baseline.json under "rule19_asyncLocalStorageAllowlist".`,
+      message: `Direct \`node:async_hooks\` or \`new AsyncLocalStorage()\` usage outside the allowlist. All ambient runtime state must flow through the unified EveContext (\`#context/container.js\`). If you genuinely need a new ALS, justify it in code review and add this file to scripts/guard-invariants-baseline.json under "rule19_asyncLocalStorageAllowlist".`,
     });
   }
 
@@ -1609,7 +1610,7 @@ async function main() {
     violations.push({
       rule: 94,
       file,
-      message: `has ${now} ambient ALS context call${now === 1 ? "" : "s"} (\`loadContext\`, \`contextStorage.getStore\`, \`withContextScopeValue\`, \`contextScopeValue\`) (baseline: ${was}). Thread an explicit \`ctx\` / \`ContextReader\` parameter instead.`,
+      message: `has ${now} ambient ALS context call${now === 1 ? "" : "s"} (\`loadContext\`, \`contextStorage.getStore\`, \`withContextScopeValue\`, \`contextScopeValue\`, \`activeAlsContext\`, \`readActiveContextKey\`, \`updateActiveVirtualContext\`) (baseline: ${was}). Thread an explicit \`ctx\` / \`ContextReader\` parameter instead.`,
     });
   }
 
