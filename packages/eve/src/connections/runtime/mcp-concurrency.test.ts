@@ -458,6 +458,39 @@ describe("MCP session lifecycle under concurrency", () => {
     expect(evict).toHaveBeenCalledTimes(row.evictions);
   });
 
+  it("evicts the bearer used by a late tool challenge, not the handshake bearer", async () => {
+    const late = gate();
+    const evict = vi.fn();
+    let token = "a";
+    const { client, call, sent } = server(
+      async (request) => {
+        if (request.params?.name === "private") {
+          await late.wait();
+          return challenge(request);
+        }
+        if (request.method === "tools/call" && request.session === "1") return status(404);
+      },
+      {
+        authorization: app(
+          async () => ({ token, expiresAt: token === "a" ? 0 : Date.now() + 60_000 }),
+          evict,
+        ),
+      },
+    );
+    await inSession(async () => {
+      await client.getToolMetadata();
+      token = "b";
+      const pending = settle(call("private"));
+      await late.entered;
+      await call();
+      late.release();
+      await expect(pending).resolves.toEqual(signInRequired);
+    });
+    expect(sent("initialize")[0]?.headers.get("authorization")).toBe("Bearer a");
+    expect(sent("tools/call")[0]?.headers.get("authorization")).toBe("Bearer b");
+    expect(evict).toHaveBeenCalledOnce();
+  });
+
   it("retries a late 404 from an expired session on the replacement session", async () => {
     const bothEntered = Promise.withResolvers<void>();
     const expire = {

@@ -62,7 +62,6 @@ interface McpToolCatalog {
 
 interface McpTransport {
   active: number;
-  bearerDigest?: string;
   client?: MCPClient;
   credentials?: string;
   kind?: "http" | "sse";
@@ -72,6 +71,10 @@ interface McpTransport {
 interface McpRequest {
   allowTransportRefresh: boolean;
   headers: ResolvedConnectionHeaders;
+}
+
+interface McpSentBearer {
+  digest: string | undefined;
 }
 
 class McpSessionExpiredError extends Error {
@@ -87,23 +90,30 @@ class McpSessionExpiredError extends Error {
 class McpUnauthorizedError extends Error {
   readonly statusCode = 401;
   readonly anonymous: boolean;
+  readonly bearerDigest: string | undefined;
   readonly transport: McpTransport;
 
-  constructor(anonymous: boolean, transport: McpTransport) {
+  constructor(resolved: ResolvedConnectionHeaders, transport: McpTransport) {
     super("MCP HTTP request failed (HTTP 401).");
-    this.anonymous = anonymous;
+    this.anonymous = resolved.anonymous;
+    this.bearerDigest = bearerDigest(resolved);
     this.transport = transport;
   }
 }
 
+function bearerDigest(resolved: ResolvedConnectionHeaders): string | undefined {
+  if (resolved.anonymous || resolved.token === undefined) return undefined;
+  return sha256Base64Url(resolved.token);
+}
+
 async function checkAuthorizationResponse(
   response: Response,
-  anonymous: boolean,
+  resolved: ResolvedConnectionHeaders,
   transport: McpTransport,
 ): Promise<Response> {
   if (response.status === 401) {
     await response.body?.cancel();
-    throw new McpUnauthorizedError(anonymous, transport);
+    throw new McpUnauthorizedError(resolved, transport);
   }
   return response;
 }
@@ -117,6 +127,7 @@ export class McpConnectionClient implements ConnectionClient {
   #catalogEpoch = 0;
   #skills: { key: string; cache: McpSkillCache<SkillManifest> } | undefined;
   readonly #request = connectionRequestScope<McpRequest>();
+  readonly #sentBearer = connectionRequestScope<McpSentBearer>();
   readonly #catalogCache: McpToolCatalogCache | undefined;
   #connection: ResolvedConnectionDefinition;
   #failed = false;
@@ -290,6 +301,8 @@ export class McpConnectionClient implements ConnectionClient {
         if (transport.credentials && transport.credentials !== this.#credentialScope(resolved)) {
           throw new McpSessionExpiredError(transport);
         }
+        const sent = init?.method === "GET" ? undefined : this.#sentBearer.current();
+        if (sent !== undefined) sent.digest = bearerDigest(resolved);
         const response = await fetcher(request, { ...init, headers });
         if (response.status === 404 && headers.has("mcp-session-id")) {
           await response.body?.cancel();
@@ -302,7 +315,6 @@ export class McpConnectionClient implements ConnectionClient {
             init?.method === "GET")
         ) {
           if (this.#credentialBound) transport.credentials ??= this.#credentialScope(resolved);
-          if (resolved.token) transport.bearerDigest ??= sha256Base64Url(resolved.token);
         }
         return response;
       };
@@ -319,23 +331,19 @@ export class McpConnectionClient implements ConnectionClient {
         this.#connection.authorization === undefined ||
         init?.signal?.aborted
       ) {
-        return await checkAuthorizationResponse(response, resolved.anonymous, transport);
+        return await checkAuthorizationResponse(response, resolved, transport);
       }
 
       const refreshed = await resolve(resolved.token);
       if (refreshed.anonymous) {
-        return await checkAuthorizationResponse(response, true, transport);
+        return await checkAuthorizationResponse(response, refreshed, transport);
       }
       await response.body?.cancel();
       if (scope !== undefined) {
         scope.headers = refreshed;
         scope.allowTransportRefresh = false;
       }
-      return await checkAuthorizationResponse(
-        await send(refreshed),
-        refreshed.anonymous,
-        transport,
-      );
+      return await checkAuthorizationResponse(await send(refreshed), refreshed, transport);
     };
   }
 
@@ -464,6 +472,7 @@ export class McpConnectionClient implements ConnectionClient {
     }
     let result: unknown;
     let transport: McpTransport | undefined;
+    const sentBearer: McpSentBearer = { digest: undefined };
     try {
       const catalog = await this.#ensureToolCatalog(toolName);
 
@@ -474,43 +483,12 @@ export class McpConnectionClient implements ConnectionClient {
         toolName,
       });
 
-      result = await this.#retryExpiredSession(async (client, active) => {
+      result = await this.#retryExpiredSession((client, active) => {
         transport = active;
-        const onProgress = options.onProgress;
-        if (onProgress !== undefined && typeof client.callTool === "function") {
-          return await withMcpToolCallSpan({
-            arguments: args,
-            connectionName: this.#connection.connectionName,
-            execute: async () => {
-              options.abortSignal?.throwIfAborted();
-              return await client.callTool({
-                arguments: resolvedArgs as Record<string, unknown>,
-                name: toolName,
-                options: {
-                  onProgress: (event) => {
-                    onProgress({
-                      ...(event.message !== undefined && { message: event.message }),
-                      progress: event.progress,
-                      ...(event.total !== undefined && { total: event.total }),
-                    });
-                  },
-                  signal: options.abortSignal,
-                },
-              });
-            },
-            protocolVersion: client.initializeResult?.protocolVersion,
-            toolName,
-          });
-        }
-        const execute = this.#sdkTool(toolName, client, catalog);
-        return await withMcpToolCallSpan({
-          arguments: args,
-          connectionName: this.#connection.connectionName,
-          execute: async () =>
-            await execute(resolvedArgs, { abortSignal: options.abortSignal } as never),
-          protocolVersion: client.initializeResult?.protocolVersion,
-          toolName,
-        });
+        sentBearer.digest = undefined;
+        return this.#sentBearer.run(sentBearer, () =>
+          this.#callTool(toolName, args, resolvedArgs, options, client, catalog),
+        );
       });
     } catch (error) {
       if (this.#catalog?.fromCache === true) {
@@ -528,9 +506,55 @@ export class McpConnectionClient implements ConnectionClient {
         `the server asked for sign-in to call "${toolName}"`,
         undefined,
         transport,
+        sentBearer.digest,
       );
     }
     return result;
+  }
+
+  async #callTool(
+    toolName: string,
+    args: unknown,
+    resolvedArgs: unknown,
+    options: ConnectionToolExecuteOptions,
+    client: MCPClient,
+    catalog: McpToolCatalog,
+  ): Promise<unknown> {
+    const onProgress = options.onProgress;
+    if (onProgress !== undefined && typeof client.callTool === "function") {
+      return await withMcpToolCallSpan({
+        arguments: args,
+        connectionName: this.#connection.connectionName,
+        execute: async () => {
+          options.abortSignal?.throwIfAborted();
+          return await client.callTool({
+            arguments: resolvedArgs as Record<string, unknown>,
+            name: toolName,
+            options: {
+              onProgress: (event) => {
+                onProgress({
+                  ...(event.message !== undefined && { message: event.message }),
+                  progress: event.progress,
+                  ...(event.total !== undefined && { total: event.total }),
+                });
+              },
+              signal: options.abortSignal,
+            },
+          });
+        },
+        protocolVersion: client.initializeResult?.protocolVersion,
+        toolName,
+      });
+    }
+    const execute = this.#sdkTool(toolName, client, catalog);
+    return await withMcpToolCallSpan({
+      arguments: args,
+      connectionName: this.#connection.connectionName,
+      execute: async () =>
+        await execute(resolvedArgs, { abortSignal: options.abortSignal } as never),
+      protocolVersion: client.initializeResult?.protocolVersion,
+      toolName,
+    });
   }
 
   async #getCatalog(): Promise<McpToolCatalog> {
@@ -833,6 +857,7 @@ export class McpConnectionClient implements ConnectionClient {
       anonymous ? "the server requires sign-in" : "the server rejected the token",
       anonymous,
       requestError?.transport,
+      requestError?.bearerDigest,
     );
   }
 
@@ -840,6 +865,7 @@ export class McpConnectionClient implements ConnectionClient {
     reason: string,
     anonymous?: boolean,
     transport = this.#transport,
+    rejectedBearer?: string,
   ): Promise<never> {
     anonymous ??= (
       await resolveConnectionHeaders(this.#connection, { anonymousWhenAuthorizationRequired: true })
@@ -852,8 +878,8 @@ export class McpConnectionClient implements ConnectionClient {
       if (transport !== undefined) await this.#closeRetiredTransport(transport);
     } else if (
       !anonymous &&
-      transport?.bearerDigest !== undefined &&
-      (await this.#evictCachedToken(transport.bearerDigest))
+      rejectedBearer !== undefined &&
+      (await this.#evictCachedToken(rejectedBearer))
     ) {
       this.#toolsPromise = undefined;
       await this.invalidateToolMetadata();
