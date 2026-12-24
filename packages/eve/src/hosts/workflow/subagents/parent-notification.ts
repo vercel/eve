@@ -15,6 +15,7 @@ import type { AgentTurnOutcome } from "#shared/agent-turn-outcome.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+import { SESSION_EXPIRED_REPLY_ID } from "#execution/agent-sessions/reply-ids.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { postSessionCallbackRequest } from "#execution/session-callback-request.js";
 import {
@@ -107,6 +108,45 @@ export async function notifyCancelledTaskCallerStep(input: {
     return;
   }
   await resumeSettledTurnHook(input.caller.replyTo.token, result);
+}
+
+export async function notifySessionExpiredCallerStep(input: {
+  readonly caller: TurnCaller;
+  readonly sessionId: string;
+}): Promise<void> {
+  "use step";
+
+  if (input.caller.replyTo.kind === "callback") {
+    const response = await postSessionCallbackRequest({
+      body: {
+        callId: input.caller.callId,
+        kind: "session.expired",
+        sessionId: input.sessionId,
+        subagentName: input.caller.subagentName,
+      },
+      logFailures: false,
+      url: input.caller.replyTo.url,
+    });
+    if (response.ok) return;
+    if (response.status === 400 || (await isCallbackNotPending(response))) {
+      return;
+    }
+    throw new Error(`Session expiry callback failed with HTTP ${response.status}.`);
+  }
+  const result: RuntimeSubagentChildResult = {
+    callId: input.caller.callId,
+    kind: "subagent-result",
+    origin: "child",
+    outcome: {
+      kind: "terminal",
+      result: { kind: "succeeded", output: "" },
+      usageDelta: ZERO_TOKEN_USAGE,
+    },
+    output: "",
+    replyId: SESSION_EXPIRED_REPLY_ID,
+    subagentName: input.caller.subagentName,
+  };
+  await resumeSettledTurnHook(input.caller.replyTo.token, result, { silentNotFound: true });
 }
 
 function createSettledTurnResult(input: {
@@ -299,6 +339,7 @@ async function isCallbackNotPending(response: Response): Promise<boolean> {
 async function resumeSettledTurnHook(
   token: string,
   result: RuntimeSubagentChildResult,
+  options?: { readonly silentNotFound?: boolean },
 ): Promise<void> {
   try {
     await resumeRoutedHook(token, {
@@ -309,6 +350,7 @@ async function resumeSettledTurnHook(
     if (!isHookNotFound(error)) {
       throw error;
     }
+    if (options?.silentNotFound === true) return;
 
     log.warn("turn caller hook no longer exists", {
       callId: result.callId,

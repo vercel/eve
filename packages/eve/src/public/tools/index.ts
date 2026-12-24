@@ -51,6 +51,7 @@ export {
   type AgentResponse,
   type AgentSendOptions,
   type AgentSession,
+  type AgentSessionCancelOptions,
   type AgentSessionModelSelection,
   type AgentSessionOptions,
   type WorkflowAgentMetadata,

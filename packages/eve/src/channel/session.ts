@@ -1,5 +1,6 @@
 import type { RemoteChildBinding } from "#execution/child-binding.js";
 import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
+import { createChildSessionReader } from "#channel/child-session-reader.js";
 import type { Session, SessionReplyOptions, SessionRespondOptions } from "#shared/session.js";
 export type { Session, SessionReplyOptions, SessionRespondOptions };
 import { commandDelivery } from "#channel/delivery.js";
@@ -25,7 +26,11 @@ import type {
   TurnCaller,
 } from "#channel/types.js";
 import { controlCommand, DEFAULT_TURN_POLICY, storedTurnPolicy } from "#channel/types.js";
-import { prepareSessionHistory, serializeFilePartsInMessage } from "#channel/send-input.js";
+import {
+  assertSendHasContent,
+  prepareSessionHistory,
+  serializeFilePartsInMessage,
+} from "#channel/send-input.js";
 import type { SessionAuth } from "#context/keys.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import {
@@ -120,9 +125,41 @@ export function createSession(
     ? { preserveAuthAttributes: metadata.preserveAuthAttributes }
     : undefined;
 
+  const openSessionStream = (
+    targetSessionId: string,
+    options?: SessionStreamOptions,
+    onEvent?: (event: SessionStreamEvent) => void,
+  ): AsyncIterable<SessionStreamEvent> => ({
+    [Symbol.asyncIterator]() {
+      let reader: Promise<ReadableStreamDefaultReader<SessionStreamEvent>> | undefined;
+      return {
+        async next() {
+          reader ??= runtime
+            .getEventStream(targetSessionId, options)
+            .then((stream) => stream.getReader());
+          const result = await (await reader).read();
+          if (result.done) return { done: true, value: undefined };
+          onEvent?.(result.value);
+          return result;
+        },
+        async return() {
+          await (await reader?.catch(() => undefined))?.cancel();
+          return { done: true, value: undefined };
+        },
+      };
+    },
+  });
+
+  const agent = createChildSessionReader(
+    (targetSessionId, streamOptions) => openSessionStream(targetSessionId, streamOptions),
+    { parentSessionId: id },
+  );
+
   return {
+    agent,
     id,
     async send(message, options) {
+      assertSendHasContent(message, options.context);
       validateDeliveryIdempotencyKey(options.idempotencyKey);
       const internalOptions = options as InternalSessionDeliveryOptions;
       const canSkipPrefix =
@@ -150,7 +187,9 @@ export function createSession(
         payload,
         ...preserveAuth,
         requestId: metadata.requestId,
-        ...storedTurnPolicy(options.turnPolicy ?? metadata.turnPolicy ?? DEFAULT_TURN_POLICY),
+        ...(message === undefined
+          ? { turnPolicy: undefined }
+          : storedTurnPolicy(options.turnPolicy ?? metadata.turnPolicy ?? DEFAULT_TURN_POLICY)),
         title: options.title,
       };
       const result = await runtime.dispatchSession({
@@ -257,24 +296,7 @@ export function createSession(
       return IDLE_ACTIVE_TURN;
     },
     stream(options?: SessionStreamOptions) {
-      return {
-        [Symbol.asyncIterator]() {
-          let reader: Promise<ReadableStreamDefaultReader<SessionStreamEvent>> | undefined;
-          return {
-            async next() {
-              reader ??= runtime.getEventStream(id, options).then((stream) => stream.getReader());
-              const result = await (await reader).read();
-              if (result.done) return { done: true, value: undefined };
-              observeEvent(result.value);
-              return result;
-            },
-            async return() {
-              await (await reader?.catch(() => undefined))?.cancel();
-              return { done: true, value: undefined };
-            },
-          };
-        },
-      };
+      return openSessionStream(id, options, observeEvent);
     },
     async getLineStream(options?: LineStreamOptions) {
       return runtime.getLineStream(id, options);

@@ -296,6 +296,7 @@ function acceptedDelivery(sessionId = "worker-session"): Delivery {
 
 function attachedSession(id: string, send = vi.fn<Session["send"]>()): Session {
   const session = {
+    agent: vi.fn(),
     cancel: vi.fn<Session["cancel"]>(),
     clear: vi.fn<Session["clear"]>(),
     compact: vi.fn<Session["compact"]>(),

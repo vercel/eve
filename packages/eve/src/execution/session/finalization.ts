@@ -26,9 +26,13 @@ import type { WorkflowEntryResult } from "#execution/session/entry-input.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
+import { SESSION_CALLBACK_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { resolveLocalInitialTurnCaller } from "#subagents/initial-caller.js";
 import {
   notifyCancelledTaskCallerStep,
+  notifySessionExpiredCallerStep,
   notifyTurnCallerStep,
+  resolveInitialTurnCallerStep,
 } from "#hosts/workflow/subagents/parent-notification.js";
 
 export type SessionTerminalOutcome =
@@ -53,6 +57,7 @@ interface SessionFinalizationContext {
     readonly serializedContext: Record<string, unknown>;
     readonly sessionState: DurableSessionState | undefined;
   };
+  readonly idleCaller?: TurnCaller;
   readonly sessionWritable: WritableStream<Uint8Array>;
 }
 
@@ -178,6 +183,18 @@ export async function finalizeSession(
         lifecycle: "terminal",
         sessionId,
         settled: notification,
+      });
+    }
+  } else if (outcome.kind === "expired" || outcome.kind === "ended" || outcome.kind === "failed") {
+    const idleCaller =
+      context.idleCaller ??
+      (serializedContext[SESSION_CALLBACK_CONTEXT_KEY_NAME] !== undefined
+        ? await resolveInitialTurnCallerStep({ serializedContext }).catch(() => undefined)
+        : resolveLocalInitialTurnCaller(serializedContext));
+    if (idleCaller !== undefined) {
+      await notifySessionExpiredCallerStep({
+        caller: idleCaller,
+        sessionId,
       });
     }
   }

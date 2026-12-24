@@ -1,3 +1,8 @@
+import type {
+  BoundChannelRespondOptions,
+  BoundChannelSendOptions,
+  BoundChannelSessionOperations,
+} from "#channel/channel-operations.js";
 import type { ChannelInboundResult } from "#channel/inbound-result.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import { sameEnvironmentVercelOidc } from "#channel/auth/same-environment-oidc.js";
@@ -66,13 +71,27 @@ interface LinqDeliveryStatusEvent {
   readonly raw: unknown;
 }
 
-interface LinqSendOptions {
+interface LinqAdapterSendOptions {
   readonly textDecorations?: LinqAPIV3.TextDecoration[];
   readonly idempotencyKey?: string;
 }
 
+/** Options for a message send already bound to one Linq conversation. */
+export type LinqSendOptions = BoundChannelSendOptions<ChatSdkChannelState>;
+
+/** Options for an input response already bound to one Linq conversation. */
+export type LinqRespondOptions = BoundChannelRespondOptions<ChatSdkChannelState>;
+
+/**
+ * Operations on the session that owns one Linq conversation, keyed by the same continuation token
+ * eve dispatches the message to. `auth` defaults to the message's author.
+ */
+export interface LinqSessionOperations extends BoundChannelSessionOperations<ChatSdkChannelState> {}
+
 /** Context passed to {@link LinqChannelConfig.onMessage}. */
-export interface LinqInboundMessageContext {
+export interface LinqInboundMessageContext extends LinqSessionOperations {
+  /** Returns whether this conversation has an active eve session. */
+  isSubscribed(): Promise<boolean>;
   /** Low-level Chat SDK thread for Linq-specific operations. */
   readonly thread: Thread;
 }
@@ -86,7 +105,7 @@ export interface LinqAdapter extends Adapter<LinqThreadId, LinqRawMessage> {
   postMessage(
     threadId: string,
     message: AdapterPostableMessage,
-    options?: LinqSendOptions,
+    options?: LinqAdapterSendOptions,
   ): Promise<RawMessage<LinqRawMessage>>;
   openDM(handle: string): Promise<string>;
   markRead(threadId: string, messageId?: string): Promise<void>;
@@ -294,7 +313,16 @@ async function dispatchMessage(
   thread: Thread,
   message: Message,
 ): Promise<void> {
-  const result = await onMessage({ thread }, message);
+  const sessionOperations = bridge.sessionOperations({
+    defaultAuth: defaultLinqAuth(message),
+    thread,
+  });
+  const ctx: LinqInboundMessageContext = {
+    ...sessionOperations,
+    isSubscribed: async () => (await sessionOperations.resolveSession()) !== undefined,
+    thread,
+  };
+  const result = await onMessage(ctx, message);
   if (result === null) return;
   const adapter = bridge.bot.getAdapter("linq");
   const content = linqInboundContent(message);

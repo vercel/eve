@@ -3,8 +3,10 @@ export type {
   ActiveTurnSnapshot,
   ActiveTurnTaskSummary,
   ActiveTurnWaitKind,
+  ChildSessionReader,
   SessionReader,
   SessionStreamOptions,
+  SubagentReadable,
 } from "#shared/session.js";
 export type {
   Session,

@@ -84,7 +84,7 @@ The model sees a `<telegram_context>` block with `bot_username` and `is_mentione
 
 Addressed messages share one session per chat or per topic. Reply threads outside a topic do not split the session.
 
-Override `onMessage` to choose which messages run the agent, and as whom. Return `{ auth }` to run it, optionally with `title` to set the run title. Set group privacy mode in BotFather.
+Override `onMessage` to choose which messages run the agent, and as whom. Return `{ auth }` to run it, optionally with `title` to set the run title. The hook's `ctx` (typed `TelegramInboundMessageContext` from `eve/channels/telegram`) also exposes bound session operations (`ctx.send`, `ctx.respond`, `ctx.cancel`, `ctx.compact`, `ctx.clear`, `ctx.end`, `ctx.resolveSession`, and `ctx.activeTurn()`). Set group privacy mode in BotFather.
 
 Custom `onMessage` hooks can import `defaultTelegramAuth` from
 `eve/channels/telegram` and return `{ auth: defaultTelegramAuth(message) }` to

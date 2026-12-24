@@ -9,6 +9,7 @@ import type { SessionView as SessionTables } from "#protocol/session-projection/
 
 export interface WaitFacts {
   readonly activeTurnId: string | undefined;
+  readonly hasQueuedSteeringInput?: boolean;
   readonly hasQueuedTurnInput: boolean;
   readonly hasOtherPersonWait: boolean;
   readonly ownOpenRequestIds: ReadonlySet<string>;
@@ -57,6 +58,7 @@ export function sessionWait(
   if (facts.taskCallIds.length > 0) reasons.push("tasks");
   const steers =
     facts.hasQueuedTurnInput &&
+    (facts.hasQueuedSteeringInput ?? true) &&
     foreground.every((entry) => {
       const policy = facts.steerActions?.[entry.callId] ?? entry.onSteer;
       return policy === "cancel" || policy === "background";

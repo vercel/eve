@@ -176,6 +176,7 @@ export function hasQueuedTurnInput(view: SessionView): boolean {
 export function waitFactsOf(view: SessionView, state: HarnessSession["state"]): WaitFacts {
   return {
     activeTurnId: activeTurnIdOf(view.projection),
+    hasQueuedSteeringInput: view.turn.queued?.message !== undefined,
     hasQueuedTurnInput: hasQueuedTurnInput(view),
     hasOtherPersonWait: view.signIns.length > 0,
     ownOpenRequestIds: ownOpenRequestIds(view),

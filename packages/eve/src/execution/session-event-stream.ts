@@ -3,6 +3,7 @@ import { parseNdjsonStream } from "#execution/ndjson-stream.js";
 import { sessionLineStore } from "#execution/hosts.js";
 import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import { createEventReader } from "#protocol/session-lines.js";
+import { createActiveTurnLineDecoder } from "#backcompat/v26/active-turn-lines.js";
 import { createV26HistoryReader, type V26HistoryReader } from "#backcompat/v26/history.js";
 import { isV26Line } from "#backcompat/v26/lines.js";
 import { isStoredLine, type StoredLine } from "#protocol/session-events/envelope.js";
@@ -151,8 +152,7 @@ export async function readSessionActiveTurn(sessionId: string): Promise<ActiveTu
       getTailInfo: () => readSessionStreamTailInfo(sessionId),
       async readLines(startIndex, tailIndex) {
         if (startIndex > tailIndex) return [];
-        let history: V26HistoryReader | undefined;
-        let fallbackV26TurnId: string | undefined;
+        const lineDecoder = createActiveTurnLineDecoder();
         const lines: StoredLine[] = [];
         const reader = readSessionRecords(sessionId, startIndex).getReader();
         try {
@@ -160,56 +160,17 @@ export async function readSessionActiveTurn(sessionId: string): Promise<ActiveTu
           while (position <= tailIndex) {
             const { done, value } = await reader.read();
             if (done) break;
-            const v26 = isV26Line(value);
-            if (history === undefined && v26) {
-              history = createV26HistoryReader();
-            }
-            const line =
-              history === undefined
-                ? isStoredLine(value)
-                  ? value
-                  : undefined
-                : history.read(value, position);
-            if (line !== undefined) {
-              lines.push(line);
-              fallbackV26TurnId = undefined;
-            } else if (v26) {
-              const record = value as {
-                readonly data?: Record<string, unknown>;
-                readonly type?: unknown;
-              };
-              const type = record.type;
-              if (
-                type === "turn.completed" ||
-                type === "turn.cancelled" ||
-                type === "turn.failed" ||
-                type === "session.completed" ||
-                type === "session.failed"
-              ) {
-                fallbackV26TurnId = undefined;
-              } else if (
-                typeof record.data?.turnId === "string" &&
-                type !== "session.started" &&
-                type !== "session.waiting" &&
-                type !== "context.cleared"
-              ) {
-                fallbackV26TurnId = record.data.turnId;
-              }
-            }
+            const line = lineDecoder.read(value, position);
+            if (line !== undefined) lines.push(line);
             position += 1;
           }
         } finally {
           await reader.cancel().catch(() => {});
           reader.releaseLock();
         }
-        if (lines.length === 0 && fallbackV26TurnId !== undefined) {
-          lines.push({
-            progress: {
-              data: { delta: "", partId: "v26_tail" },
-              scope: { turnId: fallbackV26TurnId },
-              type: "content.delta",
-            },
-          });
+        if (lines.length === 0) {
+          const fallback = lineDecoder.fallbackLine();
+          if (fallback !== undefined) lines.push(fallback);
         }
         return lines;
       },

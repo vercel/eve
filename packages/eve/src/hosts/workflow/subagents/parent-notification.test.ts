@@ -566,4 +566,47 @@ describe("turn caller binding", () => {
       },
     });
   });
+
+  it("posts session.expired to remote callback callers and ignores 404/400 without retrying", async () => {
+    const { notifySessionExpiredCallerStep } =
+      await import("#hosts/workflow/subagents/parent-notification.js");
+    const caller = {
+      callId: "call-remote",
+      replyTo: {
+        kind: "callback" as const,
+        token: "parent-turn",
+        url: "https://caller.example/eve/v1/callback/parent-turn",
+      },
+      subagentName: "remote",
+    };
+
+    requestPublicDestinationMock.mockResolvedValueOnce(new Response(null, { status: 202 }));
+    await notifySessionExpiredCallerStep({ caller, sessionId: "remote-session" });
+    expect(
+      JSON.parse((requestPublicDestinationMock.mock.calls[0]![2] as { body: string }).body),
+    ).toEqual({
+      callId: "call-remote",
+      kind: "session.expired",
+      sessionId: "remote-session",
+      subagentName: "remote",
+    });
+
+    requestPublicDestinationMock.mockResolvedValueOnce(
+      Response.json(
+        { code: "CALLBACK_NOT_PENDING", error: "Session callback not pending.", ok: false },
+        { status: 404 },
+      ),
+    );
+    await expect(
+      notifySessionExpiredCallerStep({ caller, sessionId: "remote-session" }),
+    ).resolves.toBeUndefined();
+
+    requestPublicDestinationMock.mockResolvedValueOnce(
+      Response.json({ error: "Unsupported callback kind.", ok: false }, { status: 400 }),
+    );
+    await expect(
+      notifySessionExpiredCallerStep({ caller, sessionId: "remote-session" }),
+    ).resolves.toBeUndefined();
+    expect(requestPublicDestinationMock).toHaveBeenCalledTimes(3);
+  });
 });

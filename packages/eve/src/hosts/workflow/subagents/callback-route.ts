@@ -1,3 +1,4 @@
+import { SESSION_EXPIRED_REPLY_ID } from "#execution/agent-sessions/reply-ids.js";
 import { isRemoteReplyHookToken } from "#execution/callback-hook-tokens.js";
 import { deliverToHostedHook } from "#execution/hosts.js";
 import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
@@ -111,6 +112,11 @@ const sessionResultCallbackSchema = z.discriminatedUnion("kind", [
     outcome: agentTurnOutcomeWithCostSchema,
     subagentName: z.string().min(1),
   }),
+  z.object({
+    callId: z.string().min(1),
+    kind: z.literal("session.expired"),
+    subagentName: z.string().min(1),
+  }),
 ]);
 
 export async function handleSessionCallbackRequest(
@@ -191,7 +197,7 @@ function projectSessionCallbackResult(value: unknown): RuntimeSubagentChildResul
   }
 
   const kind = callbackKind(value);
-  if (kind !== "turn.completed" && kind !== "turn.failed") {
+  if (kind !== "turn.completed" && kind !== "turn.failed" && kind !== "session.expired") {
     return Response.json({ error: "Unsupported callback kind.", ok: false }, { status: 400 });
   }
 
@@ -200,6 +206,27 @@ function projectSessionCallbackResult(value: unknown): RuntimeSubagentChildResul
     return Response.json({ error: "Invalid session result callback.", ok: false }, { status: 400 });
   }
   const payload = parsed.data;
+
+  if (payload.kind === "session.expired") {
+    return {
+      callId: payload.callId,
+      kind: "subagent-result",
+      origin: "child",
+      outcome: {
+        kind: "terminal",
+        result: { kind: "succeeded", output: "" },
+        usageDelta: {
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+        },
+      },
+      output: "",
+      replyId: SESSION_EXPIRED_REPLY_ID,
+      subagentName: payload.subagentName,
+    };
+  }
 
   if (payload.kind === "turn.completed") {
     return {

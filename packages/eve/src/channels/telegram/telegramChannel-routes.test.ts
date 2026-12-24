@@ -191,4 +191,330 @@ describe("telegramChannel press no session takes", () => {
     });
     expect(methods).toEqual(["editMessageText", "answerCallbackQuery"]);
   });
+
+  it("exposes ctx.activeTurn(), ctx.resolveSession(), and ctx.isSubscribed() in onMessage without waking parked sessions", async () => {
+    const getTurnState = vi.fn().mockResolvedValue({
+      status: "running",
+      turnId: "turn_tg",
+      waitingOn: ["approval"],
+      workingTasks: [],
+    });
+    const fakeSession = { getTurnState, id: "sess_tg" };
+    const resolveSession = vi.fn().mockResolvedValue(fakeSession);
+    const send = vi.fn().mockResolvedValue(undefined);
+    let observedTurn: unknown;
+    let observedSubscribed: boolean | undefined;
+    let observedSessionId: string | undefined;
+
+    const channel = telegramChannel({
+      api: { fetch: async () => Response.json({ ok: true, result: true }) },
+      botUsername: BOT.username,
+      credentials: { botToken: "bot-token", webhookSecretToken: SECRET },
+      async onMessage(ctx) {
+        observedTurn = await ctx.activeTurn();
+        observedSubscribed = await ctx.isSubscribed();
+        observedSessionId = (await ctx.resolveSession())?.id;
+        return null;
+      },
+    });
+
+    if (!isCompiledChannel(channel)) throw new Error("Expected a compiled channel.");
+    const post = channel.routes.find((route) => route.method === "POST");
+    if (!post || !isHttpRouteDefinition(post)) throw new Error("Expected a POST route.");
+    const waitUntil = vi.fn();
+    await post.handler(
+      new Request("https://example.com/eve/v1/telegram", {
+        body: JSON.stringify({
+          message: {
+            chat: { id: 42, type: "supergroup" },
+            from: ALICE,
+            message_id: 77,
+            text: "status?",
+          },
+        }),
+        headers: {
+          "content-type": "application/json",
+          "x-telegram-bot-api-secret-token": SECRET,
+        },
+        method: "POST",
+      }),
+      {
+        ...mockAgentRouteArgs(),
+        attachSession: vi.fn() as never,
+        ...mockChannelContext(send),
+        resolveSession,
+        to: vi.fn() as never,
+        params: {},
+        requestIp: null,
+        waitUntil,
+      },
+    );
+    await Promise.allSettled(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
+
+    expect(observedTurn).toEqual({
+      status: "running",
+      turnId: "turn_tg",
+      waitingOn: ["approval"],
+      workingTasks: [],
+    });
+    expect(observedSubscribed).toBe(true);
+    expect(observedSessionId).toBe("sess_tg");
+    expect(getTurnState).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("skips posted-message alias lookup when onMessage ignores a reply-to-bot message", async () => {
+    const resolveSession = vi.fn().mockResolvedValue(undefined);
+    const send = vi.fn().mockResolvedValue(undefined);
+
+    const channel = telegramChannel({
+      api: { fetch: async () => Response.json({ ok: true, result: true }) },
+      botUsername: BOT.username,
+      credentials: { botToken: "bot-token", webhookSecretToken: SECRET },
+      onMessage() {
+        return null;
+      },
+    });
+
+    if (!isCompiledChannel(channel)) throw new Error("Expected a compiled channel.");
+    const post = channel.routes.find((route) => route.method === "POST");
+    if (!post || !isHttpRouteDefinition(post)) throw new Error("Expected a POST route.");
+    const waitUntil = vi.fn();
+    await post.handler(
+      new Request("https://example.com/eve/v1/telegram", {
+        body: JSON.stringify({
+          message: {
+            chat: { id: 42, type: "supergroup" },
+            from: ALICE,
+            message_id: 78,
+            reply_to_message: { chat: { id: 42, type: "supergroup" }, from: BOT, message_id: 50 },
+            text: "ignore me",
+          },
+        }),
+        headers: {
+          "content-type": "application/json",
+          "x-telegram-bot-api-secret-token": SECRET,
+        },
+        method: "POST",
+      }),
+      {
+        ...mockAgentRouteArgs(),
+        attachSession: vi.fn() as never,
+        ...mockChannelContext(send),
+        resolveSession,
+        to: vi.fn() as never,
+        params: {},
+        requestIp: null,
+        waitUntil,
+      },
+    );
+    await Promise.all(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
+
+    expect(resolveSession).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(["delivery", "handler"] as const)(
+    "logs resolveSession storage failures during %s instead of rejecting waitUntil",
+    async (phase) => {
+      const resolveSession = vi.fn().mockRejectedValue(new Error("storage unavailable"));
+      const send = vi.fn().mockResolvedValue(undefined);
+
+      const channel = telegramChannel({
+        api: { fetch: async () => Response.json({ ok: true, result: true }) },
+        botUsername: BOT.username,
+        credentials: { botToken: "bot-token", webhookSecretToken: SECRET },
+        async onMessage(ctx) {
+          if (phase === "handler") {
+            await ctx.activeTurn();
+          }
+          return { auth: null };
+        },
+      });
+
+      if (!isCompiledChannel(channel)) throw new Error("Expected a compiled channel.");
+      const post = channel.routes.find((route) => route.method === "POST");
+      if (!post || !isHttpRouteDefinition(post)) throw new Error("Expected a POST route.");
+      const waitUntil = vi.fn();
+      await post.handler(
+        new Request("https://example.com/eve/v1/telegram", {
+          body: JSON.stringify({
+            message: {
+              chat: { id: 42, type: "supergroup" },
+              from: ALICE,
+              message_id: 79,
+              reply_to_message: { chat: { id: 42, type: "supergroup" }, from: BOT, message_id: 51 },
+              text: "reply to bot",
+            },
+          }),
+          headers: {
+            "content-type": "application/json",
+            "x-telegram-bot-api-secret-token": SECRET,
+          },
+          method: "POST",
+        }),
+        {
+          ...mockAgentRouteArgs(),
+          attachSession: vi.fn() as never,
+          ...mockChannelContext(send),
+          resolveSession,
+          to: vi.fn() as never,
+          params: {},
+          requestIp: null,
+          waitUntil,
+        },
+      );
+      await expect(
+        Promise.all(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>)),
+      ).resolves.toBeDefined();
+
+      expect(resolveSession).toHaveBeenCalledWith("message:42:51");
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it("memoizes the resolved reply-to-bot alias across ctx.activeTurn() and delivery", async () => {
+    const fakeSession = {
+      getTurnState: vi.fn().mockResolvedValue({ status: "idle" }),
+      id: "sess_alias",
+    };
+    const resolveSession = vi
+      .fn()
+      .mockImplementation(async (address: string) =>
+        address === "message:42:52" ? fakeSession : undefined,
+      );
+    const send = vi.fn().mockResolvedValue(undefined);
+    const fromAddresses: string[] = [];
+    const baseCtx = mockChannelContext(send);
+
+    const channel = telegramChannel({
+      api: { fetch: async () => Response.json({ ok: true, result: true }) },
+      botUsername: BOT.username,
+      credentials: { botToken: "bot-token", webhookSecretToken: SECRET },
+      async onMessage(ctx) {
+        expect(await ctx.activeTurn()).toEqual({ status: "idle" });
+        return { auth: null };
+      },
+    });
+
+    if (!isCompiledChannel(channel)) throw new Error("Expected a compiled channel.");
+    const post = channel.routes.find((route) => route.method === "POST");
+    if (!post || !isHttpRouteDefinition(post)) throw new Error("Expected a POST route.");
+    const waitUntil = vi.fn();
+    await post.handler(
+      new Request("https://example.com/eve/v1/telegram", {
+        body: JSON.stringify({
+          message: {
+            chat: { id: 42, type: "supergroup" },
+            from: ALICE,
+            message_id: 80,
+            reply_to_message: { chat: { id: 42, type: "supergroup" }, from: BOT, message_id: 52 },
+            text: "continue thread",
+          },
+        }),
+        headers: {
+          "content-type": "application/json",
+          "x-telegram-bot-api-secret-token": SECRET,
+        },
+        method: "POST",
+      }),
+      {
+        ...mockAgentRouteArgs(),
+        attachSession: vi.fn() as never,
+        ...baseCtx,
+        from: ((address: string) => {
+          fromAddresses.push(address);
+          return baseCtx.from(address);
+        }) as typeof baseCtx.from,
+        resolveSession,
+        to: vi.fn() as never,
+        params: {},
+        requestIp: null,
+        waitUntil,
+      },
+    );
+    await Promise.all(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
+
+    expect(fromAddresses).toEqual(["message:42:52"]);
+    expect(resolveSession).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes the cached reply alias after onMessage ends that session so delivery falls back to the chat address", async () => {
+    let ended = false;
+    const resolveSession = vi.fn(async (address: string) =>
+      !ended && address === "message:42:52"
+        ? ({
+            getTurnState: vi.fn().mockResolvedValue({ status: "idle" }),
+            id: "sess-alias",
+          } as never)
+        : undefined,
+    );
+    const send = vi.fn().mockResolvedValue(undefined);
+    const end = vi.fn(async () => {
+      ended = true;
+      return undefined as never;
+    });
+    const sentAddresses: string[] = [];
+    const baseCtx = mockChannelContext(send);
+
+    const channel = telegramChannel({
+      api: { fetch: async () => Response.json({ ok: true, result: true }) },
+      botUsername: BOT.username,
+      credentials: { botToken: "bot-token", webhookSecretToken: SECRET },
+      async onMessage(ctx) {
+        expect(await ctx.activeTurn()).toEqual({ status: "idle" });
+        await ctx.end({ reason: "reset" });
+        return { auth: null };
+      },
+    });
+
+    if (!isCompiledChannel(channel)) throw new Error("Expected a compiled channel.");
+    const post = channel.routes.find((route) => route.method === "POST");
+    if (!post || !isHttpRouteDefinition(post)) throw new Error("Expected a POST route.");
+    const waitUntil = vi.fn();
+    await post.handler(
+      new Request("https://example.com/eve/v1/telegram", {
+        body: JSON.stringify({
+          message: {
+            chat: { id: 42, type: "supergroup" },
+            from: ALICE,
+            message_id: 81,
+            reply_to_message: { chat: { id: 42, type: "supergroup" }, from: BOT, message_id: 52 },
+            text: "start fresh",
+          },
+        }),
+        headers: {
+          "content-type": "application/json",
+          "x-telegram-bot-api-secret-token": SECRET,
+        },
+        method: "POST",
+      }),
+      {
+        ...mockAgentRouteArgs(),
+        attachSession: vi.fn() as never,
+        ...baseCtx,
+        from: ((address: string) => {
+          const ops = baseCtx.from(address);
+          return {
+            ...ops,
+            end,
+            send: async (...args: Parameters<typeof ops.send>) => {
+              sentAddresses.push(address);
+              return await ops.send(...args);
+            },
+          };
+        }) as typeof baseCtx.from,
+        resolveSession,
+        to: vi.fn() as never,
+        params: {},
+        requestIp: null,
+        waitUntil,
+      },
+    );
+    await Promise.all(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
+
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(sentAddresses).toEqual(["42::"]);
+  });
 });

@@ -3,8 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 import { createChannelOperations, type ChannelSource } from "#channel/channel-operations.js";
 import type { Runtime } from "#channel/types.js";
 import { createSession } from "#channel/session.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import { createAgent } from "#embed/create-agent.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { markMockModel } from "#internal/mock-model-identity.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { type Answer, parseAnswers } from "#shared/input.js";
 import { readInputText } from "#shared/input-text.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import { workflowStepHost } from "#testing/session-host/in-process-host.js";
 
 function authoredChannelRespondTypeChecks(source: ChannelSource): void {
   const responseWithMetadata = {
@@ -200,5 +207,113 @@ describe("createChannelOperations", () => {
       command: { deliveryId: expect.any(String), kind: "clear" },
       sessionId: "sess_2",
     });
+  });
+
+  it("delivers context-only input without message on ChannelSource and Session and rejects empty send(undefined)", async () => {
+    const runtime = createRuntime();
+    const { from } = createChannelOperations({
+      adapter: { kind: "linq" },
+      channelName: "linq",
+      runtime,
+    });
+
+    await from("chat:1").send(undefined, {
+      auth: null,
+      context: ["OAuth account connected in browser."],
+    });
+
+    expect(runtime.dispatchContinuation).toHaveBeenCalledWith({
+      command: {
+        auth: null,
+        delivery: {
+          channelKind: "channel:linq",
+          channelName: "linq",
+          deliveryId: expect.any(String),
+        },
+        kind: "send",
+        payload: {
+          context: ["OAuth account connected in browser."],
+          message: undefined,
+        },
+        requestId: undefined,
+        turnPolicy: undefined,
+      },
+      continuationToken: "linq:chat:1",
+      successor: expect.objectContaining({
+        input: expect.objectContaining({
+          context: ["OAuth account connected in browser."],
+        }),
+      }),
+    });
+    const successor = vi.mocked(runtime.dispatchContinuation).mock.calls[0]?.[0]?.successor;
+    expect(successor?.input.message).toBeUndefined();
+
+    const session = createSession("sess_ctx", runtime);
+    await session.send(undefined, {
+      auth: null,
+      context: ["Background sync completed."],
+    });
+    expect(runtime.dispatchSession).toHaveBeenCalledWith({
+      command: expect.objectContaining({
+        kind: "send",
+        payload: {
+          context: ["Background sync completed."],
+          message: undefined,
+        },
+        turnPolicy: undefined,
+      }),
+      inbox: undefined,
+      sessionId: "sess_ctx",
+    });
+
+    await expect(from("chat:1").send(undefined, { auth: null })).rejects.toThrow(
+      /non-empty `context` array/,
+    );
+    await expect(from("chat:1").send(undefined, { auth: null, context: [] })).rejects.toThrow(
+      /non-empty `context` array/,
+    );
+    await expect(session.send(undefined, { auth: null })).rejects.toThrow(
+      /non-empty `context` array/,
+    );
+    await expect(session.send(undefined, { auth: null, context: [] })).rejects.toThrow(
+      /non-empty `context` array/,
+    );
+  });
+
+  it("creates a session, runs an initial turn, and settles delivery for a context-only channel send on a new address", async () => {
+    const scripted = createScriptedModel(["Sync acknowledged."]);
+    const channel = defineChannel({
+      routes: [POST("/messages", async () => new Response(null, { status: 204 }))],
+      state: {},
+    });
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-context-only-app",
+      channels: { chat: channel },
+      limits: { sessionTimeoutMs: false },
+      model: markMockModel(scripted.model),
+      modelContextWindowTokens: 200_000,
+      name: "context-only",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
+    });
+    const localRuntime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+    try {
+      const { from } = createChannelOperations({
+        adapter: { kind: "channel:chat" },
+        channelName: "chat",
+        runtime: localRuntime,
+      });
+
+      const delivery = await from("new-context-address").send(undefined, {
+        auth: null,
+        context: ["sync finished"],
+      });
+      const result = await delivery.result();
+
+      expect(result.outcome).toBe("handled");
+      expect(scripted.calls).toHaveLength(1);
+      expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain("sync finished");
+    } finally {
+      await localRuntime.dispose();
+    }
   });
 });

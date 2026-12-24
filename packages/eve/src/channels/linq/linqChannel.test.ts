@@ -29,16 +29,29 @@ const {
 }));
 
 vi.mock("#channels/chat-sdk/index.js", () => ({
-  chatSdkChannel: chatSdkChannel.mockImplementation(() => ({
-    bot: {
-      getAdapter: () => ({ fetchMessage, markRead }),
-      onDirectMessage: directMessage,
-      onNewMessage: newMessage,
-      onReaction: reaction,
-    },
-    channel: { routes: [] },
-    send,
-  })),
+  chatSdkChannel: chatSdkChannel.mockImplementation(() => {
+    const mockSessionOps = {
+      activeTurn: vi.fn().mockResolvedValue({ status: "running", turnId: "turn_linq" }),
+      cancel: vi.fn(),
+      clear: vi.fn(),
+      compact: vi.fn(),
+      end: vi.fn(),
+      resolveSession: vi.fn().mockResolvedValue({ id: "sess_linq" }),
+      respond: vi.fn(),
+      send: vi.fn(),
+    };
+    return {
+      bot: {
+        getAdapter: () => ({ fetchMessage, markRead }),
+        onDirectMessage: directMessage,
+        onNewMessage: newMessage,
+        onReaction: reaction,
+      },
+      channel: { routes: [] },
+      send,
+      sessionOperations: vi.fn(() => mockSessionOps),
+    };
+  }),
   messageContentOf: (message: Message) => message.text,
 }));
 vi.mock("@chat-adapter/state-memory", () => ({ createMemoryState }));
@@ -314,5 +327,41 @@ describe("linqChannel", () => {
       apiKey: "",
       signingSecret: "standalone-signing-secret",
     });
+  });
+
+  it("exposes ctx.activeTurn(), ctx.resolveSession(), and ctx.isSubscribed() in onMessage", async () => {
+    let observedTurn: unknown;
+    let observedSessionId: string | undefined;
+    let observedSubscribed: boolean | undefined;
+
+    linqChannel({
+      credentials: { apiKey: "linq-api-key", signingSecret: "linq-signing-secret" },
+      async onMessage(ctx) {
+        observedTurn = await ctx.activeTurn();
+        observedSessionId = (await ctx.resolveSession())?.id;
+        observedSubscribed = await ctx.isSubscribed();
+        return null;
+      },
+    });
+    const handler = directMessage.mock.calls[0]?.[0];
+    if (handler === undefined) throw new Error("Expected an inbound direct-message handler.");
+    const thread = { id: "thread-id" };
+    const message = new Message({
+      attachments: [],
+      formatted: { type: "root", children: [] },
+      metadata: { dateSent: new Date(0), edited: false },
+      author: { fullName: "User", isBot: false, isMe: false, userId: "user", userName: "user" },
+      id: "message-id",
+      raw: {},
+      text: "Check turn",
+      threadId: thread.id,
+    });
+
+    await handler(thread, message);
+
+    expect(observedTurn).toEqual({ status: "running", turnId: "turn_linq" });
+    expect(observedSessionId).toBe("sess_linq");
+    expect(observedSubscribed).toBe(true);
+    expect(send).not.toHaveBeenCalled();
   });
 });

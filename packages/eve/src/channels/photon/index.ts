@@ -9,6 +9,9 @@ export {
   type PhotonInboundMessageContext,
   type PhotonInboundResult,
   type PhotonProjectCredentials,
+  type PhotonRespondOptions,
+  type PhotonSendOptions,
+  type PhotonSessionOperations,
 } from "#channels/photon/photonIMessageChannel.js";
 export {
   IMESSAGE_TAPBACKS,

@@ -194,8 +194,8 @@ async function handleDetachedWake(
       store,
       detachedContinuationEntry(startedState, continuation.task?.authSnapshot),
     );
-    const failedCallIds = await sendHeldCommands(port, address, held);
-    if (failedCallIds.length > 0) {
+    const { failedCallIds, runDead } = await sendHeldCommands(port, address, held);
+    if (runDead || failedCallIds.length > 0) {
       const failedSet = new Set(failedCallIds);
       const failedCalls = startedState.activeCalls.filter((call) => failedSet.has(call.callId));
       const remainingCalls = startedState.activeCalls.filter((call) => !failedSet.has(call.callId));
@@ -209,6 +209,15 @@ async function handleDetachedWake(
             },
           }),
         );
+      }
+      if (runDead && remainingCalls.length === 0) {
+        const requestIds = runRequestIds(store.session(), state.runId);
+        await store.apply(finishRun(store.view(), { requestIds, taskId }));
+        await store.apply(
+          endTask(store.view(), { outcome: { output: "", status: "completed" }, taskId }),
+        );
+        await store.apply(endContinuation(store.view(), continuation.callId, "completed"));
+        return;
       }
       await replaceContinuation(
         store,

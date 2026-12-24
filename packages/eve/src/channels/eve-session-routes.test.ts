@@ -66,6 +66,14 @@ function createFixedSession(overrides: Partial<Session> = {}): Session {
     createStream: async function* () {},
   });
   return {
+    agent: vi.fn((target) => {
+      const childId = typeof target === "string" ? target : target.data.sessionId;
+      return {
+        agent: vi.fn() as never,
+        id: childId,
+        stream: async function* () {},
+      };
+    }),
     id: "wrun_A",
     stream: async function* () {},
     send: vi.fn().mockResolvedValue(receipt),

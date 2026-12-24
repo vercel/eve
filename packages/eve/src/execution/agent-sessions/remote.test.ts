@@ -8,6 +8,7 @@ import {
   RemoteAgentSessionGoneError,
   cancelRemoteAgentTurn,
   continueRemoteAgentSession,
+  readRemoteAgentTurnState,
   resetRemoteAgentSession,
   resolveRemoteAgentStreamHeaders,
   respondToRemoteAgentSession,
@@ -1434,6 +1435,7 @@ describe("cancelRemoteAgentTurn", () => {
           "x-static": "yes",
         },
         method: "POST",
+        redirect: "error",
       },
     );
     expect(fetchMock.mock.calls[1]?.[1]?.headers).toEqual({
@@ -1558,6 +1560,352 @@ describe("resetRemoteAgentSession", () => {
         sessionId: "remote-session",
       }),
     ).rejects.toThrow("response was invalid");
+  });
+});
+
+describe("readRemoteAgentTurnState", () => {
+  it("folds bounded NDJSON tail into ActiveTurnSnapshot with redirect: error and returns idle on 404", async () => {
+    const line = JSON.stringify({
+      at: "2026-10-10T00:00:00.000Z",
+      facts: [
+        {
+          data: {
+            cause: { deliveryId: "del-1" },
+            sequence: 1,
+            turnId: "turn-remote-1",
+          },
+          type: "turn.started",
+        },
+        {
+          data: {
+            interactionId: "req-1",
+            request: { kind: "approval", prompt: "Approve?" },
+            subject: { turnId: "turn-remote-1" },
+          },
+          type: "interaction.opened",
+        },
+      ],
+      v: 27,
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(`${line}\n`, {
+          headers: { "content-type": "application/x-ndjson" },
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(new Response("not found", { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const paused = await readRemoteAgentTurnState({
+      remote: createRemoteAgent(),
+      sessionId: "remote-session",
+    });
+    expect(paused).toMatchObject({
+      status: "paused",
+      turnId: "turn-remote-1",
+      waitingOn: ["approval"],
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "https://remote.example.com/eve/v1/session/remote-session/stream?follow=false&startIndex=-64",
+      {
+        headers: {
+          authorization: "Bearer remote-token",
+          "x-static": "yes",
+        },
+        method: "GET",
+        redirect: "error",
+      },
+    );
+
+    const missing = await readRemoteAgentTurnState({
+      remote: createRemoteAgent(),
+      sessionId: "gone-session",
+    });
+    expect(missing).toEqual({ status: "idle" });
+  });
+
+  it("keeps the newest lines when the tail window exceeds the 1 MiB buffer budget", async () => {
+    const startLine = JSON.stringify({
+      at: "2026-10-10T00:00:00.000Z",
+      facts: [
+        {
+          data: { cause: { deliveryId: "del-big" }, sequence: 1, turnId: "turn-big" },
+          type: "turn.started",
+        },
+      ],
+      v: 27,
+    });
+    const bigToolOutputLine = (id: string) =>
+      JSON.stringify({
+        at: "2026-10-10T00:00:01.000Z",
+        facts: [
+          {
+            data: { callId: id, outcome: "completed", output: "x".repeat(450_000) },
+            scope: { turnId: "turn-big" },
+            type: "call.settled",
+          },
+        ],
+        v: 27,
+      });
+    const settledLine = JSON.stringify({
+      at: "2026-10-10T00:00:02.000Z",
+      facts: [
+        {
+          data: { outcome: "completed", turnId: "turn-big" },
+          type: "turn.settled",
+        },
+      ],
+      v: 27,
+    });
+    const ndjson = [
+      startLine,
+      bigToolOutputLine("c1"),
+      bigToolOutputLine("c2"),
+      bigToolOutputLine("c3"),
+      settledLine,
+    ].join("\n");
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(`${ndjson}\n`, {
+        headers: { "content-type": "application/x-ndjson" },
+        status: 200,
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const state = await readRemoteAgentTurnState({
+      remote: createRemoteAgent(),
+      sessionId: "remote-big-session",
+    });
+    expect(state).toEqual({ status: "idle" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("discards a single over-1-MiB line without losing subsequent newest lines", async () => {
+    const oversizedLine = JSON.stringify({
+      at: "2026-10-10T00:00:00.000Z",
+      facts: [
+        {
+          data: { callId: "huge", outcome: "completed", output: "y".repeat(1_200_000) },
+          scope: { turnId: "turn-huge" },
+          type: "call.settled",
+        },
+      ],
+      v: 27,
+    });
+    const interactionLine = JSON.stringify({
+      at: "2026-10-10T00:00:01.000Z",
+      facts: [
+        {
+          data: {
+            interactionId: "req-after-huge",
+            request: { kind: "approval", prompt: "Approve?" },
+            subject: { turnId: "turn-huge" },
+          },
+          type: "interaction.opened",
+        },
+      ],
+      v: 27,
+    });
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(`${oversizedLine}\n${interactionLine}\n`, {
+        headers: { "content-type": "application/x-ndjson" },
+        status: 200,
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const state = await readRemoteAgentTurnState({
+      remote: createRemoteAgent(),
+      sessionId: "remote-huge-line",
+    });
+    expect(state).toMatchObject({
+      status: "paused",
+      truncated: true,
+      turnId: "turn-huge",
+      waitingOn: ["approval"],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries with the expanded 512-line tail when the initial 64-line window misses turn start and caller", async () => {
+    const admittedLine = JSON.stringify({
+      at: "2026-10-10T00:00:00.000Z",
+      facts: [
+        {
+          data: {
+            deliveryId: "del-long",
+            principal: { id: "user-alice", type: "user" },
+          },
+          type: "delivery.admitted",
+        },
+      ],
+      v: 27,
+    });
+    const startedLine = JSON.stringify({
+      at: "2026-10-10T00:00:01.000Z",
+      facts: [
+        {
+          data: { cause: { deliveryId: "del-long" }, sequence: 1, turnId: "turn-long" },
+          type: "turn.started",
+        },
+      ],
+      v: 27,
+    });
+    const stepLines = Array.from({ length: 68 }, (_, index) =>
+      JSON.stringify({
+        at: "2026-10-10T00:00:02.000Z",
+        facts: [
+          {
+            data: { callId: `call-${String(index)}`, outcome: "completed", output: "ok" },
+            scope: { turnId: "turn-long" },
+            type: "call.settled",
+          },
+        ],
+        v: 27,
+      }),
+    );
+    const allLines = [admittedLine, startedLine, ...stepLines];
+    const fetchMock = vi.fn().mockImplementation(async (inputUrl: string) => {
+      const parsed = new URL(inputUrl);
+      const startIndex = Number(parsed.searchParams.get("startIndex"));
+      const slice = startIndex < 0 ? allLines.slice(startIndex) : allLines.slice(startIndex);
+      return new Response(`${slice.join("\n")}\n`, {
+        headers: { "content-type": "application/x-ndjson" },
+        status: 200,
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const state = await readRemoteAgentTurnState({
+      remote: createRemoteAgent(),
+      sessionId: "remote-long-session",
+    });
+    expect(state).toMatchObject({
+      caller: { id: "user-alice", type: "user" },
+      status: "running",
+      turnId: "turn-long",
+    });
+    expect(state.truncated).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "https://remote.example.com/eve/v1/session/remote-long-session/stream?follow=false&startIndex=-64",
+    );
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      "https://remote.example.com/eve/v1/session/remote-long-session/stream?follow=false&startIndex=-512",
+    );
+  });
+
+  it("reads legacy protocol-2 (v26) remote streams without misreporting running or paused turns as idle", async () => {
+    const legacyLines = [
+      JSON.stringify({
+        data: { sequence: 1, turnId: "turn-v26" },
+        meta: { id: "e1", position: 0, timestamp: "2026-01-01T00:00:00.000Z" },
+        type: "turn.started",
+      }),
+      JSON.stringify({
+        data: {
+          requests: [
+            {
+              callId: "call-approve",
+              description: "Deploy release",
+              kind: "tool-approval",
+              options: [{ id: "approve", label: "Approve" }],
+              requestId: "req-1",
+              toolName: "deploy",
+            },
+          ],
+          sequence: 1,
+          stepIndex: 0,
+          turnId: "turn-v26",
+        },
+        meta: { id: "e2", position: 1, timestamp: "2026-01-01T00:00:01.000Z" },
+        type: "input.requested",
+      }),
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(
+        async () =>
+          new Response(`${legacyLines.join("\n")}\n`, {
+            headers: { "content-type": "application/x-ndjson" },
+            status: 200,
+          }),
+      ),
+    );
+
+    const state = await readRemoteAgentTurnState({
+      remote: createRemoteAgent(),
+      sessionId: "remote-v26-session",
+    });
+    expect(state).toMatchObject({
+      status: "paused",
+      turnId: "turn-v26",
+      waitingOn: ["approval"],
+    });
+  });
+
+  it("evicts expanded legacy v26 translated records using their serialized byte size to enforce the tail budget", async () => {
+    const requests = Array.from({ length: 400 }, (_, i) => ({
+      callId: `call-${String(i)}`,
+      description: "Approve action",
+      kind: "tool-approval",
+      options: [{ id: "approve", label: "Approve" }],
+      requestId: `req-interaction-${String(i).padStart(6, "0")}`,
+      toolName: "deploy",
+    }));
+    const legacyLines = [
+      JSON.stringify({
+        data: { sequence: 1, turnId: "turn-v26-expand" },
+        meta: { id: "e0", position: 0, timestamp: "2026-01-01T00:00:00.000Z" },
+        type: "turn.started",
+      }),
+      JSON.stringify({
+        data: { requests, sequence: 1, stepIndex: 0, turnId: "turn-v26-expand" },
+        meta: { id: "e1", position: 1, timestamp: "2026-01-01T00:00:01.000Z" },
+        type: "input.requested",
+      }),
+      ...Array.from({ length: 100 }, (_, i) => [
+        JSON.stringify({
+          data: { on: "input", sequence: 1, turnId: "turn-v26-expand" },
+          meta: { id: `w${String(i)}`, position: i * 2 + 2, timestamp: "2026-01-01T00:00:02.000Z" },
+          type: "turn.waiting",
+        }),
+        JSON.stringify({
+          data: { sequence: 1, turnId: "turn-v26-expand" },
+          meta: { id: `r${String(i)}`, position: i * 2 + 3, timestamp: "2026-01-01T00:00:02.000Z" },
+          type: "turn.resumed",
+        }),
+      ]).flat(),
+      JSON.stringify({
+        data: { on: "input", sequence: 1, turnId: "turn-v26-expand" },
+        meta: { id: "w-final", position: 202, timestamp: "2026-01-01T00:00:03.000Z" },
+        type: "turn.waiting",
+      }),
+    ];
+    const rawPayload = `${legacyLines.join("\n")}\n`;
+    expect(Buffer.byteLength(rawPayload)).toBeLessThan(200 * 1024);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(
+        async () =>
+          new Response(rawPayload, {
+            headers: { "content-type": "application/x-ndjson" },
+            status: 200,
+          }),
+      ),
+    );
+
+    const state = await readRemoteAgentTurnState({
+      remote: createRemoteAgent(),
+      sessionId: "remote-v26-expand",
+    });
+    expect(state.truncated).toBe(true);
+    expect(state.status).toBe("paused");
+    expect(state.turnId).toBe("turn-v26-expand");
   });
 });
 

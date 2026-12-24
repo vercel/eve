@@ -120,7 +120,8 @@ export async function bootInitialOwner<Hook extends InboxHook>(
   const sessionTimeoutMs = input.sessionTimeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS;
   const continuationToken = (serializedContext["eve.continuationToken"] as string) || "";
   try {
-    const history = input.input.message === undefined ? input.input.history : undefined;
+    const startsTurn = hasInitialTurnInput(input.input);
+    const history = startsTurn ? undefined : input.input.history;
     const created = createInitialSessionValues({
       continuationToken,
       history,
@@ -175,10 +176,9 @@ export async function bootInitialOwner<Hook extends InboxHook>(
         capabilities: serializedContext["eve.capabilities"] as SessionCapabilities | undefined,
         deploymentId: input.ownerDeploymentId,
         history: created.history,
-        start:
-          input.input.message === undefined
-            ? { kind: "first-message" }
-            : { input: createInitialDelivery(input, serializedContext), kind: "turn" },
+        start: startsTurn
+          ? { input: createInitialDelivery(input, serializedContext), kind: "turn" }
+          : { kind: "first-message" },
         initialTurnControl: prepared.turnControl,
         retention: input.retention,
         serializedContext,
@@ -201,11 +201,15 @@ export async function bootInitialOwner<Hook extends InboxHook>(
   }
 }
 
+function hasInitialTurnInput(input: InitialWorkflowEntryInput["input"]): boolean {
+  return input.message !== undefined || (input.context !== undefined && input.context.length > 0);
+}
+
 function createInitialDelivery(
   input: InitialWorkflowEntryInput,
   serializedContext: Record<string, unknown>,
 ): DeliverHookPayload | undefined {
-  if (input.input.message === undefined) return undefined;
+  if (!hasInitialTurnInput(input.input)) return undefined;
   return {
     auth: serializedContext["eve.auth"] as SessionAuthContext | null | undefined,
     idempotencyKey: input.idempotencyKey,
@@ -224,7 +228,7 @@ function createInitialDelivery(
       attachClientContext(
         attachInputText(
           {
-            message: input.input.message,
+            ...(input.input.message !== undefined && { message: input.input.message }),
             ...(input.input.metadata !== undefined && { metadata: input.input.metadata }),
             context: input.input.context,
             history: input.input.history,

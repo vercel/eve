@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { defineTool, type ChildSessionEvent } from "#embed/core-entry.js";
@@ -778,6 +778,367 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
     expect(errors).toEqual([
       'Cannot downgrade live child session "guarded" from human approval relay.',
       expect.stringContaining('Child session "guarded" is already open for target'),
+    ]);
+  });
+
+  it("preserves uncollected child output across expiry for status() and task-wait, then retires and reopens", async () => {
+    let clock = 1_000;
+    const workerAgent = {
+      defaultTools: false as const,
+      description: "Short-lived worker.",
+      limits: { sessionTimeoutMs: 50 },
+      model: createScriptedModel(["worker-turn-1", "worker-reopened"]).model,
+      modelContextWindowTokens: 128_000,
+    };
+
+    const observations: {
+      sendError?: string;
+      statusBeforeHarvest?: { state?: string; output?: unknown };
+      statusAfterExpiry?: string;
+      reopenedId?: string;
+      firstId?: string;
+    } = {};
+
+    const harness = defineHarness({
+      tools: {
+        start_worker: defineTool({
+          description: "Open worker in background and start turn 1.",
+          execute: async (_input, ctx) => {
+            const opened = await ctx.sessions!.open("echo", {
+              agent: workerAgent,
+              onSettle: "deliver",
+            });
+            observations.firstId = opened.childSessionId;
+            await ctx.sessions!.send("echo", "turn 1");
+            return "started";
+          },
+          inputSchema: z.object({}),
+        }),
+        probe_worker: defineTool({
+          description: "Inspect and try sending to echo after expiry.",
+          execute: async (_input, ctx) => {
+            const [before] = await ctx.sessions!.status("echo");
+            observations.statusBeforeHarvest = { output: before?.output, state: before?.state };
+            try {
+              await ctx.sessions!.send("echo", "turn 2");
+            } catch (error) {
+              observations.sendError = error instanceof Error ? error.message : String(error);
+            }
+            const [after] = await ctx.sessions!.status("echo");
+            observations.statusAfterExpiry = after?.state;
+            return "probed";
+          },
+          inputSchema: z.object({}),
+        }),
+        reopen_worker: defineTool({
+          description: "Reopen echo after expiry.",
+          execute: async (_input, ctx) => {
+            const reopened = await ctx.sessions!.open("echo", {
+              agent: workerAgent,
+              onSettle: "deliver",
+            });
+            observations.reopenedId = reopened.childSessionId;
+            return "reopened";
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness,
+        model: createScriptedModel([
+          { toolCall: { id: "c1", input: {}, name: "start_worker" } },
+          "started",
+          { toolCall: { id: "c2", input: {}, name: "probe_worker" } },
+          "probed",
+          { toolCall: { id: "c3", input: {}, name: "reopen_worker" } },
+          "reopened",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      now: () => clock,
+      sessionId: "timeout-parent",
+      storage: memory(),
+    });
+
+    const turn1 = await session.send("Run echo.");
+    expect(turn1.status).toBe("idle");
+    expect(observations.firstId).toBeDefined();
+    const recAfterTurn1 = await session.runtime.getRecord("timeout-parent");
+    expect(storedProjection(recAfterTurn1?.state).view.tasks.echo?.status).toBe("running");
+
+    clock += 100;
+    const childRuntime = session.runtime.subagent?.("echo");
+    expect(childRuntime).toBeDefined();
+    await childRuntime!.end(observations.firstId!, "session-timeout");
+
+    const turn2 = await session.send("Check echo.");
+    expect(turn2.status).toBe("idle");
+    expect(observations.statusBeforeHarvest).toEqual({
+      output: "worker-turn-1",
+      state: "completed",
+    });
+    expect(observations.sendError).toContain("UNKNOWN_TASK");
+    expect(observations.statusAfterExpiry).toBe("closed");
+
+    const recAfterTurn2 = await session.runtime.getRecord("timeout-parent");
+    expect(storedProjection(recAfterTurn2?.state).view.tasks.echo).toBeUndefined();
+    const endedEvents: string[] = [];
+    for await (const ev of session.stream({ follow: false })) {
+      if (ev.type === "task.ended") endedEvents.push(ev.data.taskId);
+    }
+    expect(endedEvents).toContain("echo");
+
+    const turn3 = await session.send("Reopen echo.");
+    expect(turn3.status).toBe("idle");
+    expect(observations.reopenedId).toBeDefined();
+    expect(observations.reopenedId).not.toBe(observations.firstId);
+  });
+
+  it("delivers completed background subagent output through task-wait even after the child expires", async () => {
+    let clock = 1_000;
+    const parentModel = createScriptedModel([
+      { toolCall: { id: "bg1", input: { background: true, prompt: "do work" }, name: "worker" } },
+      "dispatched",
+      { toolCall: { id: "w1", input: {}, name: "eve__task_wait" } },
+      "harvested",
+    ]);
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        model: parentModel.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          worker: {
+            defaultTools: false,
+            description: "Background worker.",
+            limits: { sessionTimeoutMs: 50 },
+            model: createScriptedModel(["finished-before-expiry"]).model,
+            modelContextWindowTokens: 128_000,
+          },
+        },
+      },
+      now: () => clock,
+      sessionId: "task-wait-expiry-parent",
+      storage: memory(),
+    });
+
+    const first = await session.send("Start background worker.");
+    expect(first.status).toBe("idle");
+
+    const childRuntime = session.runtime.subagent?.("worker");
+    expect(childRuntime).toBeDefined();
+    const parentRec = await session.runtime.getRecord("task-wait-expiry-parent");
+    const childId = Object.keys(storedProjection(parentRec?.state).view.children)[0];
+    expect(childId).toBeDefined();
+
+    await vi.waitFor(async () => {
+      const childRec = await childRuntime!.getRecord(childId!);
+      const turns = Object.values(storedProjection(childRec?.state).view.turns);
+      expect(turns.at(-1)?.status).toBe("settled");
+    });
+
+    clock += 100;
+    await childRuntime!.end(childId!, "session-timeout");
+
+    const second = await session.send("Wait for worker.");
+    expect(second.status).toBe("idle");
+    const waitCallPrompt = parentModel.calls.at(-1)?.prompt;
+    expect(promptText(waitCallPrompt)).toContain("finished-before-expiry");
+    const afterHarvest = await session.runtime.getRecord("task-wait-expiry-parent");
+    expect(storedProjection(afterHarvest?.state).view.tasks.bg1).toBeUndefined();
+  });
+
+  it("serializes concurrent open() calls after expiry so child token usage is billed only once", async () => {
+    let clock = 1_000;
+    const workerAgent = {
+      defaultTools: false as const,
+      description: "Metered worker.",
+      limits: { sessionTimeoutMs: 50 },
+      model: createScriptedModel(["done-once"]).model,
+      modelContextWindowTokens: 128_000,
+    };
+
+    let firstChildId: string | undefined;
+    const harness = defineHarness({
+      tools: {
+        start_worker: defineTool({
+          description: "Start worker.",
+          execute: async (_input, ctx) => {
+            const opened = await ctx.sessions!.open("metered", {
+              agent: workerAgent,
+              onSettle: "deliver",
+            });
+            firstChildId = opened.childSessionId;
+            await ctx.sessions!.send("metered", "bill once");
+            return "started";
+          },
+          inputSchema: z.object({}),
+        }),
+        concurrent_reopen: defineTool({
+          description: "Call open() concurrently after expiry.",
+          execute: async (_input, ctx) => {
+            await Promise.all([
+              ctx.sessions!.open("metered", { agent: workerAgent, onSettle: "deliver" }),
+              ctx.sessions!.open("metered", { agent: workerAgent, onSettle: "deliver" }),
+            ]);
+            return "reopened";
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness,
+        model: createScriptedModel([
+          { toolCall: { id: "c1", input: {}, name: "start_worker" } },
+          "started",
+          { toolCall: { id: "c2", input: {}, name: "concurrent_reopen" } },
+          "reopened",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      now: () => clock,
+      sessionId: "concurrent-retire-parent",
+      storage: memory(),
+    });
+
+    await session.send("Start metered worker.");
+    const childRuntime = session.runtime.subagent?.("metered");
+    expect(childRuntime).toBeDefined();
+    await vi.waitFor(async () => {
+      const rec = await childRuntime!.getRecord(firstChildId!);
+      expect(Object.values(storedProjection(rec?.state).view.turns).at(-1)?.status).toBe("settled");
+    });
+
+    clock += 100;
+    await childRuntime!.end(firstChildId!, "session-timeout");
+    await session.send("Reopen concurrently.");
+
+    const usageEvents: unknown[] = [];
+    for await (const ev of session.stream({ follow: false })) {
+      if (
+        ev.type === "usage.recorded" &&
+        ev.data.owner !== undefined &&
+        "callId" in ev.data.owner &&
+        ev.data.owner.callId === "c2"
+      ) {
+        usageEvents.push(ev.data);
+      }
+    }
+    expect(usageEvents).toHaveLength(1);
+  });
+
+  it("preserves child runtime identity and wakes state.pending.child waits after child retirement", async () => {
+    const { createChildSessionsHost } = await import("#hosts/fenced/child-sessions.js");
+    const { ContextContainer } = await import("#context/container.js");
+    const { initialSessionProjection } = await import("#protocol/session-projection.js");
+    const { SESSION_PROJECTION_STATE_KEY } = await import("#harness/session-machine/view.js");
+    const rawChild = {
+      cancel: async () => undefined,
+      clear: async () => ({ status: "idle" as const }),
+      compact: async () => ({ status: "idle" as const }),
+      deliver: async () => ({ status: "idle" as const }),
+      end: async () => ({ status: "idle" as const }),
+      getRecord: async () => ({
+        endedAt: "2026-01-01T00:00:01.000Z",
+        fence: 1,
+        historyChunkIds: [],
+        pendingInputs: [],
+        sessionId: "parent::sub::gated",
+        state: {
+          [SESSION_PROJECTION_STATE_KEY]: {
+            ...initialSessionProjection(),
+            view: {
+              ...initialSessionProjection().view,
+              session: { endedAt: "2026-01-01T00:00:01.000Z", status: "ended" as const },
+            },
+          },
+        },
+        updatedAt: 1,
+      }),
+      getTurnState: async () => ({ status: "idle" as const }),
+      pending: async () => [],
+      scanDueAlarms: async () => [],
+      wake: async () => undefined,
+    };
+    const hostPort = createChildSessionsHost(
+      { gated: { description: "Gated child." } },
+      {
+        child: () => rawChild as never,
+        history: async () => [],
+        parentRecord: async () => undefined,
+      },
+    );
+    let sessionState: Record<string, unknown> = {
+      [SESSION_PROJECTION_STATE_KEY]: initialSessionProjection(),
+    };
+    const continuations = [
+      {
+        callId: "w1",
+        kind: "resumable-tool",
+        onSteer: "keep" as const,
+        state: { pending: { child: ["gated"] } },
+        version: 1,
+        waiting: { askIds: ["w1~a1"] },
+      },
+    ];
+    const store = {
+      apply: async (transition: { readonly state?: Record<string, unknown> }) => {
+        if (transition.state) sessionState = { ...sessionState, ...transition.state };
+      },
+      position: () => ({ sequence: 1, stepIndex: 0, turnId: "t1" }),
+      session: () => ({
+        compaction: {},
+        continuationToken: "parent",
+        history: [],
+        sessionId: "parent",
+        state: sessionState,
+      }),
+      setSession: (next: { readonly state?: Record<string, unknown> }) => {
+        if (next.state) sessionState = next.state;
+      },
+      view: () => ({
+        projection: storedProjection(sessionState),
+        relayedRequestIds: new Set<string>(),
+        responders: {},
+        turn: { batches: [], continuations, remembered: {} },
+      }),
+    };
+    const port = hostPort.createPort({ callId: "w1", store: store as never });
+    await port.open("gated", { agent: "gated", onSettle: "manual", relayApprovals: "human" });
+    expect(hostPort.subagent("gated")).toBe(rawChild);
+
+    const [st] = await port.status("gated");
+    expect(st?.state).toBe("closed");
+
+    const inspected = hostPort.inspectChildWaits!(
+      { ctx: new ContextContainer() } as never,
+      store as never,
+      [
+        {
+          callId: "w1",
+          kind: "resumable-tool",
+          onSteer: "keep",
+          version: 1,
+          waiting: { askIds: ["w1~a1"] },
+        },
+      ],
+    );
+    expect(inspected).toEqual([
+      {
+        callId: "w1",
+        kind: "resumable-tool",
+        onSteer: "keep",
+        version: 1,
+      },
     ]);
   });
 });

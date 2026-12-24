@@ -9,7 +9,7 @@ import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
 import { runServingToolStubs, type ToolStubHost } from "#execution/tool-stub-host.js";
 import type { DeliverHookPayload, SessionCapabilities, TurnCaller } from "#channel/types.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
-import { SESSION_CALLBACK_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { CHANNEL_CONTEXT_KEY_NAME, SESSION_CALLBACK_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import { resolveLocalInitialTurnCaller } from "#subagents/initial-caller.js";
 import {
   notifyCancelledTaskCallerStep,
@@ -103,6 +103,7 @@ type SessionActionResult =
 
 interface SessionProgress {
   caller: TurnCaller | undefined;
+  lastCaller?: TurnCaller;
   turnId?: string;
 }
 
@@ -150,7 +151,11 @@ export async function runPreparedSession(
     serializedContext: boot.serializedContext,
     sessionState: boot.sessionState,
   });
-  const progress: SessionProgress = { caller: boot.caller };
+  const initialIdleCaller = boot.caller ?? resolveLocalInitialTurnCaller(boot.serializedContext);
+  const progress: SessionProgress = {
+    caller: boot.caller,
+    ...(initialIdleCaller !== undefined && { lastCaller: initialIdleCaller }),
+  };
   const handoff = host.moves ?? RETAINED;
   let result: WorkflowEntryResult = { output: "", isError: true };
   let loop: SessionLoopOutcome | undefined;
@@ -171,6 +176,7 @@ export async function runPreparedSession(
       result = await finalizeSession(loop.outcome, {
         caller: progress.caller,
         cursor,
+        idleCaller: progress.lastCaller,
         sessionWritable: boot.sessionWritable,
       });
       return result;
@@ -433,14 +439,50 @@ async function runSessionLoop(
     if (control !== undefined) turnControl ??= nextTurnControl(control);
     progress.turnId = undefined;
     sessionTimeout?.recordActivity();
-    if (outcome.caller !== undefined) progress.caller = outcome.caller;
+    if (outcome.caller !== undefined) {
+      progress.caller = outcome.caller;
+      progress.lastCaller = outcome.caller;
+    }
     if (outcome.compacted === true) compactionHandoffDue = true;
     return outcome;
+  };
+  const serializedContextForTransfer = (): Record<string, unknown> => {
+    const caller = progress.lastCaller;
+    if (caller === undefined) return cursor.serializedContext;
+    if (caller.replyTo.kind === "callback") {
+      return {
+        ...cursor.serializedContext,
+        [SESSION_CALLBACK_CONTEXT_KEY_NAME]: {
+          callId: caller.callId,
+          subagentName: caller.subagentName,
+          token: caller.replyTo.token,
+          url: caller.replyTo.url,
+        },
+      };
+    }
+    if (resolveLocalInitialTurnCaller(cursor.serializedContext) === undefined) {
+      return cursor.serializedContext;
+    }
+    const adapter = cursor.serializedContext[CHANNEL_CONTEXT_KEY_NAME] as Record<string, unknown>;
+    const { replyId: _previousReplyId, ...restState } = adapter.state as Record<string, unknown>;
+    return {
+      ...cursor.serializedContext,
+      [CHANNEL_CONTEXT_KEY_NAME]: {
+        ...adapter,
+        state: {
+          ...restState,
+          callId: caller.callId,
+          ...(caller.replyId !== undefined && { replyId: caller.replyId }),
+          parentContinuationToken: caller.replyTo.token,
+          subagentName: caller.subagentName,
+        },
+      },
+    };
   };
   const transferState = () => ({
     admittedDeliveryKeys: queue.admittedDeliveryKeys,
     history: cursor.history,
-    serializedContext: cursor.serializedContext,
+    serializedContext: serializedContextForTransfer(),
     sessionState: cursor.sessionState,
   });
   const compactionHandoffReady = (): boolean =>
@@ -460,7 +502,10 @@ async function runSessionLoop(
         ? { kind: "continue" as const }
         : await handoff.tryTransfer(next, transferState());
     if (transfer.kind === "transferred") return transfer;
-    if (next.delivery.caller !== undefined) progress.caller = next.delivery.caller;
+    if (next.delivery.caller !== undefined) {
+      progress.caller = next.delivery.caller;
+      progress.lastCaller = next.delivery.caller;
+    }
     const payload = next.context === undefined ? {} : { context: next.context };
     return { action: await runTurn({ ...payload, delivery: next.delivery }), kind: "action" };
   };

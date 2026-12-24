@@ -6,10 +6,13 @@ import { contentPhase } from "#protocol/session-events/catalog.js";
 import { type PromptQueueState, promptQueue } from "#channel/prompt-queue.js";
 import type { MessageContent } from "#shared/message-content.js";
 
-import type {
-  ChannelFrom,
-  ChannelRespondOptions,
-  ChannelSendOptions,
+import {
+  bindChannelSessionOperations,
+  type BoundChannelSessionOperations,
+  type ChannelFrom,
+  type ChannelResolveSession,
+  type ChannelRespondOptions,
+  type ChannelSendOptions,
 } from "#channel/channel-operations.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 import type { ChannelContext } from "#shared/channel-context.js";
@@ -86,6 +89,7 @@ const SURFACE_NAME = "this chat";
 type ChatSdkAdapters = Record<string, Adapter>;
 interface ActiveWebhookContext {
   readonly from: ChannelFrom<ChatSdkChannelState>;
+  readonly resolveSession: ChannelResolveSession;
 }
 
 const ActiveWebhookKey = new ContextKey<ActiveWebhookContext>("chat-sdk.active-webhook");
@@ -294,6 +298,16 @@ export interface ChatSdkChannelBridge<TAdapters extends ChatSdkAdapters = ChatSd
     answers: StrictAnswers<TResponses>,
     options: ChatSdkRespondOptions,
   ): Promise<Delivery>;
+  /**
+   * Returns session operations bound to `thread` for use inside a Chat SDK
+   * webhook handler (`activeTurn`, `resolveSession`, `send`, `respond`,
+   * `cancel`, `compact`, `clear`, `end`).
+   */
+  sessionOperations(options: {
+    readonly adapterName?: string;
+    readonly defaultAuth: SessionAuthContext | null;
+    readonly thread: SerializedThread | Thread<any, any> | string;
+  }): BoundChannelSessionOperations<ChatSdkChannelState>;
 }
 
 /**
@@ -410,7 +424,10 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
       ): Promise<Response> => {
         const webhook = bot.webhooks[adapterName];
         const ctx = new ContextContainer();
-        ctx.setVirtualContext(ActiveWebhookKey, { from: args.from });
+        ctx.setVirtualContext(ActiveWebhookKey, {
+          from: args.from,
+          resolveSession: args.resolveSession,
+        });
         return contextStorage.run(ctx, () =>
           webhook(request, {
             ...config.webhook,
@@ -466,6 +483,9 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
     },
     respond(answers, options) {
       return bridgeRespond(bot, answers, options);
+    },
+    sessionOperations(options) {
+      return bindChatSdkSessionOperations(bot, options);
     },
   };
 }
@@ -773,14 +793,49 @@ function resolveInputAnswer(
     : { optionId: answer.optionId, interactionId: request.interactionId };
 }
 
-function activeFrom(operation: "respond" | "send"): ChannelFrom<ChatSdkChannelState> {
+function activeWebhook(operation: string): ActiveWebhookContext {
   const active = contextStorage.getStore()?.get(ActiveWebhookKey);
   if (!active) {
     throw new Error(
       `chatSdkChannel().${operation} can only run during a Chat SDK webhook handler for this bridge.`,
     );
   }
-  return active.from;
+  return active;
+}
+
+function activeFrom(operation: "respond" | "send"): ChannelFrom<ChatSdkChannelState> {
+  return activeWebhook(operation).from;
+}
+
+function bindChatSdkSessionOperations<TAdapters extends ChatSdkAdapters>(
+  bot: Chat<TAdapters>,
+  options: {
+    readonly adapterName?: string;
+    readonly defaultAuth: SessionAuthContext | null;
+    readonly thread: SerializedThread | Thread<any, any> | string;
+  },
+): BoundChannelSessionOperations<ChatSdkChannelState> {
+  const resolveBound = (operation: string): BoundChannelSessionOperations<ChatSdkChannelState> => {
+    const active = activeWebhook(operation);
+    const thread = serializeThread(bot, options.thread, options.adapterName);
+    return bindChannelSessionOperations({
+      address: thread.id,
+      defaultAuth: options.defaultAuth,
+      from: active.from,
+      resolveSession: active.resolveSession,
+      state: { thread },
+    });
+  };
+  return {
+    activeTurn: () => resolveBound("activeTurn").activeTurn(),
+    cancel: (opts) => resolveBound("cancel").cancel(opts),
+    clear: () => resolveBound("clear").clear(),
+    compact: () => resolveBound("compact").compact(),
+    end: (opts) => resolveBound("end").end(opts),
+    resolveSession: () => resolveBound("resolveSession").resolveSession(),
+    respond: (answers, opts) => resolveBound("respond").respond(answers, opts),
+    send: (message, opts) => resolveBound("send").send(message, opts),
+  };
 }
 
 function initialState(): ChatSdkChannelState {

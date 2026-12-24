@@ -335,4 +335,83 @@ describe("HITL intake and security boundary below extends: false", () => {
     const interaction = setup.store.view().projection.view.interactions["req-approve-1"];
     expect(interaction?.status).toBe("open");
   });
+
+  it("queues context-only delivery without steering or withdrawing an open approval, and opens a turn when idle", async () => {
+    const { z } = await import("zod");
+    const { createCoreSession, memory } = await import("#embed/core-session.js");
+    const { createScriptedModel } = await import("#testing/scripted-model.js");
+    const { defineTool } = await import("#tools/definition.js");
+    const { openInteractions } = await import("#protocol/session-projection/selectors.js");
+    const { storedProjection } = await import("#harness/session-machine/view.js");
+
+    let executedCount = 0;
+    const seenRequests: unknown[] = [];
+    const scripted = createScriptedModel((call) => {
+      seenRequests.push(call.prompt);
+      if (seenRequests.length === 1) {
+        return {
+          toolCall: { id: "call_send_draft", input: { body: "hello" }, name: "send_draft" },
+        };
+      }
+      if (seenRequests.length === 2) {
+        return { text: "Draft sent and OAuth noted." };
+      }
+      return { text: "Handled idle context notice." };
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          send_draft: defineTool({
+            approval: () => true,
+            description: "Send a draft email.",
+            execute: async () => {
+              executedCount += 1;
+              return "sent";
+            },
+            inputSchema: z.object({ body: z.string() }),
+          }),
+        },
+      },
+      sessionId: "sess-context-only",
+      storage: memory(),
+    });
+
+    const parked = await session.send("Send the draft.", { auth: ALICE });
+    expect(parked.status).toBe("parked");
+    const openBefore = openInteractions(
+      storedProjection((await session.runtime.getRecord("sess-context-only"))?.state).view,
+    );
+    expect(openBefore).toHaveLength(1);
+
+    const duringApproval = await session.runtime.deliver("sess-context-only", {
+      auth: ALICE,
+      context: ["OAuth account connected in browser."],
+      deliveries: [{ deliveryId: "d-ctx-1", parts: [] }],
+    });
+    expect(duringApproval.status).toBe("parked");
+    const openAfterContext = openInteractions(
+      storedProjection((await session.runtime.getRecord("sess-context-only"))?.state).view,
+    );
+    expect(openAfterContext).toHaveLength(1);
+    expect(openAfterContext[0]?.interactionId).toBe(openBefore[0]?.interactionId);
+    expect(executedCount).toBe(0);
+
+    const approved = await session.send("approve", { auth: ALICE });
+    expect(approved.status).toBe("idle");
+    expect(executedCount).toBe(1);
+    expect(JSON.stringify(seenRequests[1])).toContain("OAuth account connected in browser.");
+
+    const idleContext = await session.runtime.deliver("sess-context-only", {
+      auth: ALICE,
+      context: ["Webhook sync finished while idle."],
+      deliveries: [{ deliveryId: "d-ctx-2", parts: [] }],
+    });
+    expect(idleContext.status).toBe("idle");
+    expect(idleContext.settledTurn?.output).toBe("Handled idle context notice.");
+    expect(JSON.stringify(seenRequests[2])).toContain("Webhook sync finished while idle.");
+  });
 });

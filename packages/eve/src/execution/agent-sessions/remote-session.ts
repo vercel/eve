@@ -4,11 +4,13 @@ import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import {
   cancelRemoteAgentTurn,
   continueRemoteAgentSession,
+  readRemoteAgentTurnState,
   resetRemoteAgentSession,
   resolveRemoteAgentForAction,
   resolveRemoteNodeUrl,
   startRemoteAgentSession,
 } from "#execution/agent-sessions/remote.js";
+import type { ActiveTurnSnapshot } from "#shared/active-turn.js";
 import { remoteAgentCredentials } from "#execution/agent-sessions/remote-credentials.js";
 import {
   AGENT_SESSION_RUN_FINISHED_REASON,
@@ -134,9 +136,25 @@ function remoteReplyToken(replyTo: string, name: string): string {
 export async function cancelRemoteSessionTurn(
   context: AgentSessionContext,
   address: RemoteAgentSession["address"],
+  options?: { readonly steeredBy?: SessionAuth["steeredBy"]; readonly turnId?: string | null },
 ): Promise<void> {
   const remote = await resolveSessionRemote(context, address);
-  await cancelRemoteAgentTurn({ remote, sessionId: address.sessionId });
+  holdForwardedCaller(remote, options?.steeredBy, address.name);
+  await cancelRemoteAgentTurn({
+    remote,
+    sessionId: address.sessionId,
+    ...(options?.turnId !== undefined && { turnId: options.turnId }),
+  });
+}
+
+export async function getRemoteSessionTurnState(
+  context: AgentSessionContext,
+  address: RemoteAgentSession["address"],
+  options?: { readonly steeredBy?: SessionAuth["steeredBy"] },
+): Promise<ActiveTurnSnapshot> {
+  const remote = await resolveSessionRemote(context, address);
+  holdForwardedCaller(remote, options?.steeredBy, address.name);
+  return await readRemoteAgentTurnState({ remote, sessionId: address.sessionId });
 }
 
 export async function endRemoteSession(

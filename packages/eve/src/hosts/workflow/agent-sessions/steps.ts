@@ -19,6 +19,9 @@ import { resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { HookNotFoundError } from "@workflow/errors";
 import { resumeSessionStartHook } from "#hosts/workflow/session-inbox/resume.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
+import { readSessionActiveTurn } from "#execution/session-event-stream.js";
+import type { AgentSessionCancelInput, AgentSessionStatusInput } from "#execution/run-host.js";
+import type { ActiveTurnSnapshot } from "#shared/active-turn.js";
 import {
   createWorkflowRuntime,
   dispatchWorkflowSessionCommand,
@@ -50,6 +53,7 @@ const WORKFLOW_LOCAL_SESSIONS: LocalAgentSessions = {
       if ((await resumeSessionStartHook(sessionId, command)) === undefined) throw error;
     }
   },
+  getTurnState: (sessionId) => readSessionActiveTurn(sessionId),
 };
 
 function messageDigest(input: AgentSessionMessage, extra?: Record<string, unknown>): string {
@@ -93,7 +97,15 @@ export async function createRemoteReplyTokenStep(): Promise<string> {
   return remoteReplyHookToken(crypto.randomUUID());
 }
 
-export async function cancelAgentSessionTurnStep(input: OpenedAgentSession): Promise<void> {
+export async function getAgentSessionStatusStep(
+  input: AgentSessionStatusInput,
+): Promise<ActiveTurnSnapshot> {
+  "use step";
+
+  return await workflowAgentSessions.status!(input);
+}
+
+export async function cancelAgentSessionTurnStep(input: AgentSessionCancelInput): Promise<void> {
   "use step";
 
   await workflowAgentSessions.cancelTurn(input);

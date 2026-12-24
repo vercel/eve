@@ -291,4 +291,90 @@ describe("runPreparedSession deferred session timeout", () => {
       expect.anything(),
     );
   });
+
+  it("preserves idle-expiry caller ownership across idle compaction handoff to a successor", async () => {
+    const initialCaller = {
+      callId: "call-1",
+      replyId: "0",
+      replyTo: { kind: "hook" as const, token: "reply-hook-0" },
+      subagentName: "worker",
+    };
+    const transferredContexts: Array<Record<string, unknown>> = [];
+    const { inbox: sourceInbox } = makeInbox();
+    await sourceInbox.claimSessionHook("session:session-1");
+    const sourceTimeout = makeTimeout(() => new Promise<void>(() => {}));
+    const sourceMoves = {
+      ...makeMoves(
+        vi.fn(async () => ({ kind: "retained" as const, reason: "same-deployment" as const })),
+      ),
+      tryCompactionTransfer: vi.fn(
+        async (state: { readonly serializedContext: Record<string, unknown> }) => {
+          transferredContexts.push(state.serializedContext);
+          return { kind: "transferred" as const };
+        },
+      ),
+    };
+    const sourceHost: SessionHost = {
+      applyRunMessages: vi.fn(async () => ({ cancelled: false, stateDelta: {} })),
+      moves: sourceMoves,
+      runTurnStep: vi.fn(async () => ({
+        action: "parked" as const,
+        compacted: true as const,
+        settled: { output: "compacted reply" },
+        stateDelta: {},
+      })),
+      until: () => new Promise<never>(() => {}),
+    };
+    const sourceBoot: SessionBoot = {
+      ...makeBoot(sourceTimeout),
+      caller: initialCaller,
+      serializedContext: {
+        "eve.channel": {
+          kind: "subagent",
+          state: {
+            callId: "call-0",
+            parentContinuationToken: "old-hook",
+            parentSessionId: "parent",
+            subagentName: "worker",
+          },
+        },
+      },
+    };
+
+    await expect(runPreparedSession(sourceBoot, sourceInbox, sourceHost)).resolves.toEqual({
+      output: "handed-off",
+    });
+    expect(transferredContexts).toHaveLength(1);
+    expect(transferredContexts[0]).toMatchObject({
+      "eve.channel": {
+        kind: "subagent",
+        state: expect.objectContaining({
+          callId: "call-1",
+          parentContinuationToken: "reply-hook-0",
+          replyId: "0",
+          subagentName: "worker",
+        }),
+      },
+    });
+
+    const { inbox: successorInbox, push: pushSuccessor } = makeInbox();
+    await successorInbox.claimSessionHook("session:session-1");
+    const successorTimeout = makeTimeout(() => new Promise<void>(() => {}));
+    const successorBoot: SessionBoot = {
+      ...makeBoot(successorTimeout, { kind: "parked" }),
+      anchor: { kind: "successor", notify: vi.fn(async () => {}) },
+      caller: undefined,
+      serializedContext: transferredContexts[0]!,
+    };
+    pushSuccessor({ kind: "session-timeout", ownerRunId: "owner-1" });
+
+    await runPreparedSession(successorBoot, successorInbox, makeHost("parked"));
+    expect(finalizeSession).toHaveBeenCalledWith(
+      { kind: "expired" },
+      expect.objectContaining({
+        caller: undefined,
+        idleCaller: initialCaller,
+      }),
+    );
+  });
 });

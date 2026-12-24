@@ -7,6 +7,7 @@ import type { ChannelDeliverySource } from "#channel/delivery-metadata.js";
 import { type ChannelCreateResult, createChannelAddressFn } from "#channel/channel-address.js";
 
 export type { ChannelCreateResult } from "#channel/channel-address.js";
+import { assertSendHasContent } from "#channel/send-input.js";
 import type { SessionSendOptions, Session } from "#channel/session.js";
 import type {
   Runtime,
@@ -61,8 +62,12 @@ export interface ChannelSource<TState = undefined> {
    * address, then create again.
    */
   create(options: ChannelCreateOptions<TState>): Promise<ChannelCreateResult>;
-  /** Starts or resumes a turn with a user message. May create a session. */
-  send(message: MessageContent, options: ChannelSendOptions<TState>): Promise<Delivery>;
+  /**
+   * Starts or resumes a turn with a user message, or passes `undefined` with a non-empty
+   * `options.context` array for a context-only delivery that queues behind open approvals without
+   * steering them. May create a session.
+   */
+  send(message: MessageContent | undefined, options: ChannelSendOptions<TState>): Promise<Delivery>;
   /** Answers pending input requests. Never creates a session. */
   respond<const TResponses extends readonly Answer[]>(
     answers: StrictAnswers<TResponses>,
@@ -108,8 +113,15 @@ export type BoundChannelRespondOptions<TState = undefined> = Omit<
 
 /** Operations on whichever session currently owns one conversation, already bound to its address. */
 export interface BoundChannelSessionOperations<TState = undefined> {
-  /** Starts or resumes a turn with a user message, creating a session when none owns the conversation. */
-  send(message: MessageContent, options?: BoundChannelSendOptions<TState>): Promise<Delivery>;
+  /**
+   * Starts or resumes a turn with a user message, or passes `undefined` with a non-empty
+   * `options.context` array for a context-only delivery that queues behind open approvals without
+   * steering them. Creates a session when none owns the conversation.
+   */
+  send(
+    message: MessageContent | undefined,
+    options?: BoundChannelSendOptions<TState>,
+  ): Promise<Delivery>;
   /** Answers pending input requests. Never creates a session. */
   respond<const TResponses extends readonly Answer[]>(
     answers: StrictAnswers<TResponses>,
@@ -133,7 +145,7 @@ export interface BoundChannelSessionOperations<TState = undefined> {
 }
 
 export function bindChannelSessionOperations<TState>(input: {
-  readonly address: string;
+  readonly address: string | (() => Promise<string> | string);
   readonly defaultAuth: SessionAuthContext | null;
   readonly from: ChannelFrom<TState>;
   readonly resolveSession: ChannelResolveSession;
@@ -143,13 +155,19 @@ export function bindChannelSessionOperations<TState>(input: {
   ) => Partial<TState> | undefined;
   readonly state: TState;
 }): BoundChannelSessionOperations<TState> {
-  const source = input.from(input.address);
+  const resolveAddress =
+    typeof input.address === "string"
+      ? async () => input.address as string
+      : async () => await (input.address as () => Promise<string> | string)();
+  const source = async () => input.from(await resolveAddress());
   const auth = (value: SessionAuthContext | null | undefined) =>
     value === undefined ? input.defaultAuth : value;
 
   return {
     async send(message, options = {}) {
-      return await source.send(message, {
+      return await (
+        await source()
+      ).send(message, {
         ...options,
         auth: auth(options.auth),
         state: input.state,
@@ -157,29 +175,31 @@ export function bindChannelSessionOperations<TState>(input: {
     },
     async respond(answers, options = {}) {
       const responder = auth(options.auth);
-      return await source.respond(answers, {
+      return await (
+        await source()
+      ).respond(answers, {
         ...options,
         auth: responder,
         state: input.respondState?.(options.state, responder) ?? options.state,
       });
     },
     async cancel(options) {
-      return await source.cancel(options);
+      return await (await source()).cancel(options);
     },
     async compact() {
-      return await source.compact();
+      return await (await source()).compact();
     },
     async clear() {
-      return await source.clear();
+      return await (await source()).clear();
     },
     async end(options) {
-      return await source.end(options);
+      return await (await source()).end(options);
     },
     async resolveSession() {
-      return await input.resolveSession(input.address);
+      return await input.resolveSession(await resolveAddress());
     },
     async activeTurn() {
-      const session = await input.resolveSession(input.address);
+      const session = await input.resolveSession(await resolveAddress());
       if (session === undefined) return undefined;
       return await session.getTurnState();
     },
@@ -200,6 +220,7 @@ export function createChannelOperations<TState = undefined>(input: {
       const bound = channelAddress(address);
       const source: ChannelSource<TState> = {
         async send(message, options) {
+          assertSendHasContent(message, options.context);
           return await bound.deliver(
             attachInputText(
               {

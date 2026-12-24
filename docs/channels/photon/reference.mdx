@@ -66,7 +66,7 @@ Images and other files people send reach the agent as file parts. A failed downl
 
 ## Message hook
 
-Customize inbound handling with `onMessage`. Return `null` to ignore a message, or return `title` alongside `auth` to set the run title when the message starts a run:
+Customize inbound handling with `onMessage`. Return `null` to ignore a message, or return `title` alongside `auth` to set the run title when the message starts a run. The hook's `ctx` (typed `PhotonInboundMessageContext` from `eve/channels/photon`) also exposes bound session operations (`ctx.send`, `ctx.respond`, `ctx.cancel`, `ctx.compact`, `ctx.clear`, `ctx.end`, `ctx.resolveSession`, and `ctx.activeTurn()`):
 
 ```ts
 export default photonIMessageChannel({

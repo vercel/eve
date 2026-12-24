@@ -4,7 +4,14 @@ import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { TelegramInstrumentationMetadata } from "#channels/telegram/index.js";
 import { defaultDeliverResult, type ChannelAdapterContext } from "#channel/adapter.js";
-import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
+import {
+  bindChannelSessionOperations,
+  type BoundChannelRespondOptions,
+  type BoundChannelSendOptions,
+  type BoundChannelSessionOperations,
+  type ChannelFrom,
+  type ChannelResolveSession,
+} from "#channel/channel-operations.js";
 import {
   INACTIVE_REQUEST_NOTICE,
   respondOrRetireInactivePrompt,
@@ -79,9 +86,30 @@ import { parseJsonObject, type JsonObject } from "#shared/json.js";
 
 const log = createLogger("telegram.channel");
 
-/** Minimal Telegram context (only `telegram`, no `state` or session ops), passed to `onMessage` and `onCallbackQuery` hooks before a session exists. Event handlers receive the richer {@link TelegramEventContext}. */
+/** Minimal Telegram context passed to `onCallbackQuery` hooks. Event handlers receive the richer {@link TelegramEventContext}, and `onMessage` receives {@link TelegramInboundMessageContext}. */
 export interface TelegramContext {
   readonly telegram: TelegramHandle;
+}
+
+/** Options for a message send already bound to one Telegram chat or topic. */
+export type TelegramSendOptions = BoundChannelSendOptions<TelegramChannelState>;
+
+/** Options for an input response already bound to one Telegram chat or topic. */
+export type TelegramRespondOptions = BoundChannelRespondOptions<TelegramChannelState>;
+
+/**
+ * Operations on the session that owns one Telegram chat or topic, keyed by the same continuation
+ * token eve dispatches the message to. `auth` defaults to the message's sender.
+ */
+export interface TelegramSessionOperations extends BoundChannelSessionOperations<TelegramChannelState> {}
+
+/**
+ * Message-scoped context handed to `telegramChannel({ onMessage })`. Session operations act on
+ * this message's chat or topic without waking parked sessions on reads.
+ */
+export interface TelegramInboundMessageContext extends TelegramContext, TelegramSessionOperations {
+  /** Returns whether this message belongs to a chat or topic with an active eve session. */
+  isSubscribed(): Promise<boolean>;
 }
 
 /** Channel-owned Telegram context returned by `context()`. */
@@ -173,7 +201,7 @@ export interface TelegramChannelConfig {
   ) => void | Promise<void>;
   /** Inbound message hook. Defaults to Telegram user auth and dispatch gating. */
   readonly onMessage?: (
-    ctx: TelegramContext,
+    ctx: TelegramInboundMessageContext,
     message: TelegramMessage,
   ) => TelegramInboundResult | Promise<TelegramInboundResult>;
   /** Override the default webhook route path (`/eve/v1/telegram`). */
@@ -522,13 +550,44 @@ async function dispatchMessage(input: {
   if (input.message.from?.isBot === true) return;
 
   const state = stateFromTelegramMessage(input.message, input.config.botUsername);
-  const telegram: TelegramContext = {
+  let resolvedToken: Promise<string> | undefined;
+  const resolveToken = (): Promise<string> => {
+    resolvedToken ??= resolveTelegramContinuationToken(
+      state,
+      state.replyToBotMessageId,
+      input.resolveSession,
+    ).catch((error) => {
+      resolvedToken = undefined;
+      throw error;
+    });
+    return resolvedToken;
+  };
+  const boundOperations = bindChannelSessionOperations({
+    address: resolveToken,
+    defaultAuth: defaultTelegramAuth(input.message),
+    from: input.from,
+    resolveSession: input.resolveSession,
+    state,
+  });
+  const sessionOperations: TelegramSessionOperations = {
+    ...boundOperations,
+    async end(options) {
+      try {
+        return await boundOperations.end(options);
+      } finally {
+        resolvedToken = undefined;
+      }
+    },
+  };
+  const ctx: TelegramInboundMessageContext = {
     telegram: buildTelegramHandle({ config: input.config, state }),
+    ...sessionOperations,
+    isSubscribed: async () => (await sessionOperations.resolveSession()) !== undefined,
   };
 
   let result: TelegramInboundResult;
   try {
-    result = await input.onMessage(telegram, input.message);
+    result = await input.onMessage(ctx, input.message);
   } catch (error) {
     log.error("message handler failed", { error });
     return;
@@ -551,11 +610,7 @@ async function dispatchMessage(input: {
   const channelContext = result.context ?? [];
 
   try {
-    const token = await resolveTelegramContinuationToken(
-      state,
-      state.replyToBotMessageId,
-      input.resolveSession,
-    );
+    const token = await resolveToken();
     await input.from(token).send(turnMessage, {
       auth: result.auth,
       context: [contextBlock, ...channelContext],

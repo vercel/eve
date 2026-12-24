@@ -8,6 +8,7 @@ import {
   forwardAgentSessionRequest,
   type AgentSessionRequest,
 } from "#execution/agent-sessions/requests.js";
+import { SESSION_EXPIRED_REPLY_ID } from "#execution/agent-sessions/reply-ids.js";
 import type {
   AgentSessionMessage,
   AgentSessionReceipt,
@@ -20,11 +21,13 @@ import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";
 import { normalizeRequestedOutputSchema } from "#subagents/invocation.js";
 import { serializeOutputSchema } from "#shared/schema-emission.js";
+import { IDLE_ACTIVE_TURN, type ActiveTurnSnapshot } from "#shared/active-turn.js";
 import type {
   AgentMessageResult,
   AgentResponse,
   AgentSendOptions,
   AgentSession,
+  AgentSessionCancelOptions,
   AgentSessionOptions,
 } from "#tools/workflow-definition.js";
 
@@ -82,13 +85,25 @@ class RunAgentSession implements AgentSession {
   readonly #usage: RunUsageTally;
   #opened: Promise<OpenedAgentSession> | undefined;
   #opener: WorkflowToolRunContext["from"] | undefined;
+  #sessionId: string | undefined;
   readonly #awaited: AwaitedReply[] = [];
   #delivered: Promise<void> = Promise.resolve();
   #remote = false;
   #remoteReplyHooks: Promise<unknown> = Promise.resolve();
   #localHook: RunHook<AgentTurnReply> | undefined;
-  #localIterator: AsyncIterator<AgentTurnReply> | undefined;
+  #localPump: Promise<void> | undefined;
+  #localReply:
+    | {
+        readonly expectsData: boolean;
+        readonly reply: AwaitedReply;
+        readonly replyId: string;
+      }
+    | undefined;
+  #sessionEnded = false;
+  readonly #ended: Promise<void>;
+  #resolveSessionEnded: (() => void) | undefined;
   #replySeq = 0;
+  #idleHook: RunHook<AgentTurnReply> | undefined;
   readonly #disposableHooks = new Set<RunHook<AgentTurnReply>>();
 
   constructor(input: {
@@ -105,6 +120,37 @@ class RunAgentSession implements AgentSession {
     this.#run = input.run;
     this.#sessions = input.sessions;
     this.#usage = input.usage;
+    this.#ended = new Promise<void>((resolve) => {
+      this.#resolveSessionEnded = resolve;
+    });
+  }
+
+  get ended(): Promise<void> {
+    return this.#ended;
+  }
+
+  get sessionId(): string | undefined {
+    return this.#sessionId;
+  }
+
+  async status(): Promise<ActiveTurnSnapshot> {
+    if (this.#opened === undefined) return IDLE_ACTIVE_TURN;
+    const opened = await this.#opened;
+    if (this.#run.host.agentSessions.status === undefined) return IDLE_ACTIVE_TURN;
+    return await this.#run.host.agentSessions.status({
+      ...opened,
+      ...(this.#run.auth.steeredBy !== undefined && { steeredBy: this.#run.auth.steeredBy }),
+    });
+  }
+
+  async cancel(options?: AgentSessionCancelOptions): Promise<void> {
+    if (this.#opened === undefined) return;
+    const opened = await this.#opened;
+    await this.#run.host.agentSessions.cancelTurn({
+      ...opened,
+      ...(this.#run.auth.steeredBy !== undefined && { steeredBy: this.#run.auth.steeredBy }),
+      ...(options?.turnId !== undefined && { turnId: options.turnId }),
+    });
   }
 
   async send<TOutput = unknown>(
@@ -145,9 +191,10 @@ class RunAgentSession implements AgentSession {
       const index = this.#awaited.indexOf(reply);
       if (index >= 0) this.#awaited.splice(index, 1);
       if (reply.reusable) {
+        if (this.#localReply?.reply === reply) this.#localReply = undefined;
         if (this.#localHook === reply.hook) {
           this.#localHook = undefined;
-          this.#localIterator = undefined;
+          this.#localPump = undefined;
         }
         await releaseHook(reply.hook);
       } else if (this.#disposableHooks.delete(reply.hook)) {
@@ -163,12 +210,39 @@ class RunAgentSession implements AgentSession {
   async disposeHooks(): Promise<void> {
     const hooks: RunHook<AgentTurnReply>[] = [...this.#disposableHooks];
     this.#disposableHooks.clear();
+    if (this.#idleHook !== undefined) {
+      hooks.push(this.#idleHook);
+      this.#idleHook = undefined;
+    }
     if (this.#localHook !== undefined) {
       hooks.push(this.#localHook);
       this.#localHook = undefined;
-      this.#localIterator = undefined;
+      this.#localPump = undefined;
+      this.#localReply = undefined;
     }
     await Promise.all(hooks.map(releaseHook));
+  }
+
+  #markSessionEnded(): void {
+    if (this.#sessionEnded) return;
+    this.#sessionEnded = true;
+    this.#resolveSessionEnded?.();
+    this.#clearIdleHook();
+  }
+
+  #setIdleHook(hook: RunHook<AgentTurnReply>): void {
+    const previous = this.#idleHook;
+    if (previous === hook) return;
+    this.#idleHook = hook;
+    if (previous !== undefined) void releaseHook(previous);
+  }
+
+  #clearIdleHook(hook?: RunHook<AgentTurnReply>): void {
+    if (this.#idleHook === undefined) return;
+    if (hook !== undefined && this.#idleHook !== hook) return;
+    const active = this.#idleHook;
+    this.#idleHook = undefined;
+    void releaseHook(active);
   }
 
   #openRemoteReplyHook(): Promise<RunHook<AgentTurnReply>> {
@@ -201,13 +275,11 @@ class RunAgentSession implements AgentSession {
     };
     this.#awaited.push(reply);
     if (replyId !== undefined) {
-      this.#localIterator ??= hook[Symbol.asyncIterator]();
-      void this.#readLocalTurn(hook, this.#localIterator, expectsData, replyId).then((end) =>
-        this.#settleThrough(reply, end),
-      );
+      this.#localReply = { expectsData, reply, replyId };
+      this.#ensureLocalPump(hook);
     } else {
       this.#disposableHooks.add(hook);
-      void this.#readTurn(hook, expectsData).then((end) => this.#settleThrough(reply, end));
+      this.#pumpDisposableHook(reply, hook, expectsData);
     }
     return reply;
   }
@@ -215,47 +287,78 @@ class RunAgentSession implements AgentSession {
   #resetLocalHook(hook: RunHook<AgentTurnReply>): void {
     if (this.#localHook === hook) {
       this.#localHook = undefined;
-      this.#localIterator = undefined;
+      this.#localPump = undefined;
     }
     void releaseHook(hook);
   }
 
-  async #readLocalTurn(
-    hook: RunHook<AgentTurnReply>,
-    iterator: AsyncIterator<AgentTurnReply>,
-    expectsData: boolean,
-    expectedReplyId: string,
-  ): Promise<AgentTurnEnd> {
-    try {
-      for (;;) {
-        const next = await iterator.next();
-        if (next.done) {
-          this.#resetLocalHook(hook);
-          return {
-            error: new Error(`Agent "${this.#name}" stopped reporting before its turn ended.`),
-            kind: "failed",
-          };
-        }
-        const reply = next.value;
-        if (reply.kind !== "runtime-action-result") {
-          await this.#forwardRequest(hook.token, reply);
-          continue;
-        }
-        const result = reply.results.find(
-          (candidate): candidate is RuntimeSubagentResult => candidate.kind === "subagent-result",
-        );
-        if (result !== undefined) {
-          if (result.origin === "child" && result.replyId !== expectedReplyId) {
+  #ensureLocalPump(hook: RunHook<AgentTurnReply>): void {
+    if (this.#localPump !== undefined) return;
+    const iterator = hook[Symbol.asyncIterator]();
+    this.#localPump = (async () => {
+      try {
+        for (;;) {
+          const next = await iterator.next();
+          if (this.#localHook !== hook) return;
+          if (next.done) {
+            this.#resetLocalHook(hook);
+            const active = this.#localReply?.reply.hook === hook ? this.#localReply : undefined;
+            if (active !== undefined) {
+              this.#localReply = undefined;
+              this.#settleThrough(active.reply, {
+                error: new Error(`Agent "${this.#name}" stopped reporting before its turn ended.`),
+                kind: "failed",
+              });
+            }
+            return;
+          }
+          const reply = next.value;
+          if (reply.kind !== "runtime-action-result") {
+            await this.#forwardRequest(hook.token, reply);
             continue;
           }
-          if (result.origin === "child") this.#usage.record(result.outcome.usageDelta);
-          return { kind: "ended", result: toAgentMessageResult(result, expectsData) };
+          const result = reply.results.find(
+            (candidate): candidate is RuntimeSubagentResult => candidate.kind === "subagent-result",
+          );
+          if (result === undefined) continue;
+          if (result.origin === "child" && result.replyId === SESSION_EXPIRED_REPLY_ID) {
+            this.#markSessionEnded();
+            const active = this.#localReply?.reply.hook === hook ? this.#localReply : undefined;
+            if (active !== undefined) {
+              this.#localReply = undefined;
+              this.#settleThrough(active.reply, {
+                kind: "ended",
+                result: toAgentMessageResult(result, active.expectsData),
+              });
+            }
+            this.#resetLocalHook(hook);
+            return;
+          }
+          const active = this.#localReply;
+          if (active === undefined || active.reply.hook !== hook) continue;
+          if (result.origin === "child" && result.replyId !== active.replyId) {
+            continue;
+          }
+          this.#localReply = undefined;
+          if (result.origin === "child") {
+            this.#usage.record(result.outcome.usageDelta);
+            if (result.outcome.kind === "terminal") this.#markSessionEnded();
+          }
+          this.#settleThrough(active.reply, {
+            kind: "ended",
+            result: toAgentMessageResult(result, active.expectsData),
+          });
+        }
+      } catch (error) {
+        if (this.#localHook !== hook) return;
+        this.#resetLocalHook(hook);
+        const active = this.#localReply?.reply.hook === hook ? this.#localReply : undefined;
+        if (active !== undefined) {
+          this.#localReply = undefined;
+          this.#settleThrough(active.reply, { error, kind: "failed" });
         }
       }
-    } catch (error) {
-      this.#resetLocalHook(hook);
-      return { error, kind: "failed" };
-    }
+    })();
   }
 
   async #forwardRequest(replyTo: string, request: AgentSessionRequest): Promise<void> {
@@ -290,39 +393,116 @@ class RunAgentSession implements AgentSession {
     });
   }
 
-  async #readTurn(hook: RunHook<AgentTurnReply>, expectsData: boolean): Promise<AgentTurnEnd> {
-    try {
-      for await (const reply of hook) {
-        if (reply.kind !== "runtime-action-result") {
-          await this.#forwardRequest(hook.token, reply);
-          continue;
+  #pumpDisposableHook(
+    reply: AwaitedReply,
+    hook: RunHook<AgentTurnReply>,
+    expectsData: boolean,
+  ): void {
+    const iterator = hook[Symbol.asyncIterator]();
+    void (async () => {
+      try {
+        for (;;) {
+          const next = await iterator.next();
+          if (next.done) {
+            this.#settleThrough(reply, {
+              error: new Error(`Agent "${this.#name}" stopped reporting before its turn ended.`),
+              kind: "failed",
+            });
+            return;
+          }
+          const message = next.value;
+          if (message.kind !== "runtime-action-result") {
+            await this.#forwardRequest(hook.token, message);
+            continue;
+          }
+          const result = message.results.find(
+            (candidate): candidate is RuntimeSubagentResult => candidate.kind === "subagent-result",
+          );
+          if (result === undefined) continue;
+          if (!this.#awaited.includes(reply)) return;
+          if (result.origin === "child" && result.replyId === SESSION_EXPIRED_REPLY_ID) {
+            this.#markSessionEnded();
+            this.#settleThrough(reply, {
+              kind: "ended",
+              result: toAgentMessageResult(result, expectsData),
+            });
+            return;
+          }
+          let keepForIdleExpiry = false;
+          if (result.origin === "child") {
+            this.#usage.record(result.outcome.usageDelta);
+            if (result.outcome.kind === "terminal") {
+              this.#markSessionEnded();
+            } else {
+              keepForIdleExpiry = !this.#sessionEnded;
+            }
+          }
+          this.#settleThrough(
+            reply,
+            { kind: "ended", result: toAgentMessageResult(result, expectsData) },
+            keepForIdleExpiry,
+          );
+          if (!keepForIdleExpiry || this.#idleHook !== hook) return;
+          await this.#awaitIdleExpiry(hook, iterator);
+          return;
         }
-        const result = reply.results.find(
+      } catch (error) {
+        if (this.#idleHook === hook) {
+          this.#clearIdleHook(hook);
+          return;
+        }
+        this.#settleThrough(reply, { error, kind: "failed" });
+      }
+    })();
+  }
+
+  async #awaitIdleExpiry(
+    hook: RunHook<AgentTurnReply>,
+    iterator: AsyncIterator<AgentTurnReply>,
+  ): Promise<void> {
+    try {
+      for (;;) {
+        const next = await iterator.next();
+        if (next.done) return;
+        const message = next.value;
+        if (message.kind !== "runtime-action-result") continue;
+        const result = message.results.find(
           (candidate): candidate is RuntimeSubagentResult => candidate.kind === "subagent-result",
         );
-        if (result !== undefined) {
-          if (result.origin === "child") this.#usage.record(result.outcome.usageDelta);
-          return { kind: "ended", result: toAgentMessageResult(result, expectsData) };
+        if (result === undefined) continue;
+        if (
+          result.origin === "child" &&
+          (result.replyId === SESSION_EXPIRED_REPLY_ID || result.outcome.kind === "terminal")
+        ) {
+          this.#markSessionEnded();
+          return;
         }
       }
-      return {
-        error: new Error(`Agent "${this.#name}" stopped reporting before its turn ended.`),
-        kind: "failed",
-      };
-    } catch (error) {
-      return { error, kind: "failed" };
+    } catch {
+      return;
+    } finally {
+      this.#clearIdleHook(hook);
     }
   }
 
-  #settleThrough(reply: AwaitedReply, end: AgentTurnEnd): void {
+  #settleThrough(reply: AwaitedReply, end: AgentTurnEnd, keepForIdleExpiry = false): void {
     const index = this.#awaited.indexOf(reply);
     if (index < 0) return;
     for (const settled of this.#awaited.splice(0, index + 1)) {
       settled.settle(end);
       if (settled.reusable) {
-        if (settled !== reply) this.#resetLocalHook(settled.hook);
+        if (settled !== reply) {
+          if (this.#localReply?.reply === settled) this.#localReply = undefined;
+          this.#resetLocalHook(settled.hook);
+        } else {
+          this.#clearIdleHook();
+        }
       } else if (this.#disposableHooks.delete(settled.hook)) {
-        void releaseHook(settled.hook);
+        if (settled === reply && keepForIdleExpiry && !this.#sessionEnded) {
+          this.#setIdleHook(settled.hook);
+        } else {
+          void releaseHook(settled.hook);
+        }
       }
     }
   }
@@ -352,6 +532,7 @@ class RunAgentSession implements AgentSession {
         callId: reply.turnCallId,
       });
       if (receipt.sessionId !== opened.address.sessionId) {
+        this.#sessionId = receipt.sessionId;
         const redirected = {
           ...opened,
           address: { ...opened.address, sessionId: receipt.sessionId },
@@ -392,6 +573,7 @@ class RunAgentSession implements AgentSession {
         toolName: from.toolName,
       });
       opened = { address, context, key: this.#key };
+      this.#sessionId = address.sessionId;
       this.#sessions.push(opened);
       await this.#run.owner.send({ context, from, kind: "agent-started", session: address });
       return { opened, receipt: { deliveryId, sessionId: address.sessionId } };

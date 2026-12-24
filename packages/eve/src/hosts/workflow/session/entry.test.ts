@@ -404,4 +404,40 @@ describe("bootInitialOwner", () => {
     await boot!.session.sessionTimeoutControl!.start();
     expect(startSessionTimeoutStep).toHaveBeenCalledWith(expect.objectContaining({ retention: 0 }));
   });
+
+  it("boots a context-only initial input as a turn with its delivery metadata instead of first-message", async () => {
+    const inbox = createInbox();
+    vi.mocked(createSessionInbox).mockReturnValue(inbox as never);
+
+    const boot = await bootInitialOwner(
+      initialInput({
+        input: { context: ["sync finished"] },
+        serializedContext: {
+          "eve.channelDelivery": {
+            channelKind: "channel:linq",
+            channelName: "linq",
+            deliveryId: "deliv-ctx-1",
+          },
+        },
+      }),
+      "session-ctx-1",
+      workflowOwnerPorts("session-ctx-1"),
+    );
+
+    expect(boot?.session.start).toEqual({
+      input: expect.objectContaining({
+        deliveryMetadata: [
+          {
+            channelKind: "channel:linq",
+            channelName: "linq",
+            deliveryId: "deliv-ctx-1",
+            payloadIndex: 0,
+          },
+        ],
+        kind: "deliver",
+        payloads: [expect.objectContaining({ context: ["sync finished"] })],
+      }),
+      kind: "turn",
+    });
+  });
 });

@@ -3,6 +3,7 @@
   "AgentResponse",
   "AgentSendOptions",
   "AgentSession",
+  "AgentSessionCancelOptions",
   "AgentSessionModelSelection",
   "AgentSessionOptions",
   "ApprovalResponder",

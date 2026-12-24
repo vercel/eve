@@ -12,6 +12,9 @@
   "LinqCredentialValue",
   "LinqInboundMessageContext",
   "LinqInboundResult",
+  "LinqRespondOptions",
+  "LinqSendOptions",
+  "LinqSessionOperations",
   "LinqWebhookVerifier",
   "defaultLinqAuth",
   "linqChannel"
