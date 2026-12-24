@@ -4,7 +4,7 @@ import { requestAuthorization } from "#harness/authorization.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ApprovalPolicy } from "#approval/definition.js";
-import { withAgentApprovalOnEntries } from "#approval/agent.js";
+import { composeCatalogEntry } from "#approval/agent.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { invokeTool, type InvokeToolRuntime } from "#execution/invoke-tool.js";
@@ -332,7 +332,12 @@ describe("invokeTool", () => {
         : toolName === "release"
           ? "approved"
           : undefined;
-    const governed = { ...runtime, tools: withAgentApprovalOnEntries(runtime.tools, agent) };
+    const governed = {
+      ...runtime,
+      tools: new Map(
+        [...runtime.tools].map(([name, def]) => [name, composeCatalogEntry(def, agent)]),
+      ),
+    };
 
     expect(await invokeTool(governed, "deploy", {}, { auth: alice })).toMatchObject({
       outcome: "rejected",

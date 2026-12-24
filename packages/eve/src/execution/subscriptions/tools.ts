@@ -92,7 +92,6 @@ export function stopSubscriptionEntry(gate: ConnectionSubscriptionGate): Harness
       ({ input }) => `Stop subscription ${JSON.stringify(input.id)}?`,
       (toolInput) => String(isObject(toolInput) ? toolInput.id : ""),
     ),
-    agentApprovalIncluded: true,
     frameworkTool: true,
     inputSchema: idSchema(),
     label: { start: () => "Stop subscription" },
