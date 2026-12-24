@@ -210,6 +210,9 @@ export function validateHarnessRequest(value: unknown, label: string): HarnessRe
       mustBe(label, "promptCache.ttl", '"5m" or "1h"');
     }
   }
+  if (value.allowEmptyStop !== undefined && typeof value.allowEmptyStop !== "boolean") {
+    mustBe(label, "allowEmptyStop", "a boolean");
+  }
   validateToolChoiceAndTimeout(value.toolChoice, value.timeout, value.tools, label);
   const validated: unknown =
     Array.isArray(value.instructions) &&

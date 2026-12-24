@@ -580,19 +580,15 @@ export async function runModelStep(
         store.setSession(changeHistory(store.session(), { extend: await discard("retried") }));
       });
     }
-    const perUserModel = resolved.scoped !== undefined;
     if (compactionFailure) {
       const { error: compErr } = compactionFailure;
       return compErr instanceof CompactionOverLimitError ||
         compErr instanceof CompactionOverflowError
         ? reportCompactionFailure(store, compErr)
-        : await reportModelCallFailure(runtime, store, compErr, {
-            perUserModel: perUserModel && agentSettings(runtime).compactionModel === undefined,
-          });
+        : await reportModelCallFailure(runtime, store, compErr);
     }
     if (generation.interrupted) return await steered();
     return await reportModelCallFailure(runtime, store, error, {
-      perUserModel,
       usage: takeUnkeptUsage(),
     });
   } finally {
@@ -672,6 +668,7 @@ export async function runModelStep(
       toolMessages,
       effectiveToolChoice,
       effectiveTimeout,
+      effectiveAllowEmptyStop,
     ] = await shapeAttemptRequest(
       runtime,
       store,
@@ -822,6 +819,7 @@ export async function runModelStep(
       },
       target.snapshot,
       toolMessages,
+      effectiveAllowEmptyStop,
     );
     succeededModel = active;
     if (pendingRequest !== undefined) request = pendingRequest;

@@ -86,6 +86,7 @@ export async function shapeAttemptRequest(
   let maxOutputTokens = override.maxOutputTokens;
   let toolChoice = override.toolChoice;
   let timeout = override.timeout;
+  let allowEmptyStop = override.allowEmptyStop;
   let pendingRequest: RequestMessages | undefined;
   let requestShaped = false;
   let shapedRequest: HarnessRequest | undefined;
@@ -104,6 +105,7 @@ export async function shapeAttemptRequest(
       }
     }
     const baseRequest = definedFields<HarnessRequest>({
+      allowEmptyStop: override.allowEmptyStop,
       instructions: override.instructions,
       maxOutputTokens: override.maxOutputTokens,
       messages: override.messages,
@@ -150,6 +152,7 @@ export async function shapeAttemptRequest(
       requestHeaders = shaped.headers;
       toolChoice = shaped.toolChoice;
       timeout = shaped.timeout;
+      allowEmptyStop = shaped.allowEmptyStop;
     }
   }
   messages ??= await materializeAttempt(
@@ -309,5 +312,6 @@ export async function shapeAttemptRequest(
     toolMessages,
     toolChoice,
     timeout,
+    allowEmptyStop,
   ] as const;
 }

@@ -36,7 +36,7 @@ describe("createCoreSession", () => {
     { path: "gateway cause", billing: true, wrapped: true },
     { path: "malformed request", billing: false, wrapped: false },
   ])(
-    "preserves the session after a billing 400, not every 400 ($path)",
+    "keeps the session open across repeated 400 errors and recovers on the next turn ($path)",
     async ({ billing, wrapped }) => {
       const message = billing
         ? "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."
@@ -55,23 +55,31 @@ describe("createCoreSession", () => {
             type: "invalid_request_error",
           })
         : upstream;
-      const scripted = createScriptedModel(["Ready.", { error }, "Back online."]);
+      const scripted = createScriptedModel([
+        "Ready.",
+        { error },
+        { error },
+        { error },
+        { error },
+        { error },
+        "Back online.",
+      ]);
       const session = coreTestSession({
         agent: { model: scripted.model },
       });
       expect((await session.send("Start.")).settledTurn?.output).toBe("Ready.");
-      const failure = await session.send("Check the report.");
-      const callsAfterFailure = scripted.callCount();
-      const next = await session.send("Try again.");
-      expect(callsAfterFailure).toBe(2);
-      if (billing) {
-        expect(failure.settledTurn?.isError).toBe(true);
-        expect(next.settledTurn?.output).toBe("Back online.");
-      } else {
-        expect(failure.exit?.kind).toBe("ended");
-        expect(next.exit?.kind).toBe("ended");
-        expect(scripted.callCount()).toBe(2);
+
+      for (let i = 0; i < 5; i += 1) {
+        const failed = await session.send(`Retry ${i + 1}.`);
+        expect(failed.exit?.kind).toBe("settled");
+        expect(failed.settledTurn?.isError).toBe(true);
       }
+
+      const recovered = await session.send("Recovered.");
+      expect(recovered.exit?.kind).toBe("settled");
+      expect(recovered.settledTurn?.isError).toBeUndefined();
+      expect(recovered.settledTurn?.output).toBe("Back online.");
+      expect(scripted.callCount()).toBe(7);
     },
   );
 

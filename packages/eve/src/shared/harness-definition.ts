@@ -138,7 +138,7 @@ export type HarnessToolChoice = "auto" | "none" | "required" | { readonly tool: 
 
 /**
  * Timeout overrides (in milliseconds) passed to a model call.
- * `firstChunkMs` and `chunkMs` default to 600,000 ms (10 minutes); `totalMs` has no default cap.
+ * `firstChunkMs` defaults to 240,000 ms (4 minutes) and `chunkMs` defaults to 360,000 ms (6 minutes); `totalMs` has no default cap.
  * All values must be positive finite numbers at most `2_147_483_647` ms.
  */
 export interface HarnessCallTimeout {
@@ -159,6 +159,12 @@ export interface HarnessModelOptions {
   readonly toolChoice?: HarnessToolChoice;
   /** Stream timeout overrides for this model call. */
   readonly timeout?: HarnessCallTimeout;
+  /**
+   * Controls whether an empty assistant response ending with `finishReason: "stop"` is accepted as-is.
+   * Defaults to `true` for root sessions and `false` for delegated sessions.
+   * Set to `false` in a root session to throw an empty-response error and trigger recovery retries.
+   */
+  readonly allowEmptyStop?: boolean;
 }
 
 /** Declarative prompt-caching intent attached to a {@link HarnessRequest}. */

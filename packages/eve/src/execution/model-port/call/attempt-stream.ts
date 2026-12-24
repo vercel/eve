@@ -87,6 +87,7 @@ export async function executeAttemptStream(
   onInterruptedNote: (note: HarnessModelMessage) => void,
   modelSnapshot?: HarnessModelSnapshot,
   unfoldedMessages: readonly ModelMessage[] = messages,
+  allowEmptyStop?: boolean,
 ): Promise<HarnessStepResult> {
   const beforeToolStart = async () => {
     await runtime.config.checkpoint?.(store.session());
@@ -190,7 +191,7 @@ export async function executeAttemptStream(
         }
       }
       assertUsableResponse(stepResult, responseMessages, {
-        allowEmptyStop: !runtime.hasDelegatedCaller,
+        allowEmptyStop: allowEmptyStop ?? !runtime.hasDelegatedCaller,
         hasInlineResults: trailingInlineToolResultParts.length > 0,
         ...(stepResult.finishReason === "length" &&
           startedToolNames.size > 0 && { truncatedToolNames: [...startedToolNames] }),
