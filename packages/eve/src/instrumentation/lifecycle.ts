@@ -52,6 +52,8 @@ export interface InstrumentationModelRef {
 export interface InstrumentationUsage {
   /** Provider-reported cost in US dollars. Absent when the provider omits pricing. */
   readonly costUsd?: number;
+  /** Provider-reported list/market cost in US dollars (e.g. AI Gateway BYOK `marketCost`). */
+  readonly marketCostUsd?: number;
   readonly inputTokenDetails?: {
     readonly cacheReadTokens?: number;
     readonly cacheWriteTokens?: number;

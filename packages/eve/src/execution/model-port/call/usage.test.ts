@@ -9,7 +9,10 @@ import {
 } from "./usage.js";
 import { toJsonUsage } from "#harness/hitl/budget-request.js";
 import { structuralProviderMetadata } from "#instrumentation/content-policy.js";
-import { gatewayCostAttributes, readGatewayCostData } from "#instrumentation/tracing/eve/gateway.js";
+import {
+  gatewayCostAttributes,
+  readGatewayCostData,
+} from "#instrumentation/tracing/eve/gateway.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import { addTokenUsage, sameTokenUsage, usageSince } from "#shared/token-usage-math.js";
 
@@ -64,6 +67,7 @@ describe("provider cost and BYOK marketCostUsd extraction", () => {
     expect(extractProviderCostUsd({ openrouter: { usage: { cost: "0.04" } } })).toBe(0.04);
     expect(extractGatewayCostUsd({ openrouter: { usage: { cost: 0.03 } } })).toBeUndefined();
     expect(extractProviderCostUsd({ gateway: { cost: "-1" } })).toBeUndefined();
+    expect(extractProviderCostUsd({ gateway: { cost: "0x10" } })).toBeUndefined();
   });
 
   it("preserves Gateway marketCostUsd alongside charged costUsd through usage math", () => {
@@ -119,7 +123,10 @@ describe("provider cost and BYOK marketCostUsd extraction", () => {
     expect(view.usage.total.marketCostUsd).toBeCloseTo(0.05);
     expect(view.usage.byKind.model?.marketCostUsd).toBeCloseTo(0.05);
     expect(toJsonUsage(view.usage.total)).toMatchObject({ costUsd: 0, marketCostUsd: 0.05 });
-    expect("marketCostUsd" in toJsonUsage({ cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 1, outputTokens: 1 })).toBe(false);
+    expect(
+      "marketCostUsd" in
+        toJsonUsage({ cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 1, outputTokens: 1 }),
+    ).toBe(false);
   });
 
   it("keeps telemetry cost parsing and structuralProviderMetadata consistent for Gateway and OpenRouter", () => {

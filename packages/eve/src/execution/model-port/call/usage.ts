@@ -27,7 +27,7 @@ export function gatewayModelId(model: LanguageModel): string | undefined {
 }
 
 export function extractTokenUsageDelta(input: {
-  readonly costUsd: number | undefined;
+  readonly costUsd?: number | undefined;
   readonly marketCostUsd?: number | undefined;
   readonly usage: HarnessStepResult["usage"] | undefined;
 }): TokenUsageDelta | undefined {
@@ -46,7 +46,7 @@ export function extractTokenUsageDelta(input: {
 }
 
 export function runUsageOf(input: {
-  readonly costUsd: number | undefined;
+  readonly costUsd?: number | undefined;
   readonly marketCostUsd?: number | undefined;
   readonly usage: LanguageModelUsage | undefined;
 }): Usage | undefined {
