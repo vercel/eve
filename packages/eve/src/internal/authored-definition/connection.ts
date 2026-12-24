@@ -24,6 +24,7 @@ const KNOWN_TOP_LEVEL_KEYS = [
   "headers",
   "instanceKey",
   "listingTimeoutMs",
+  "skills",
   "protocolVersionDiscovery",
   "toolCall",
   "tools",
@@ -138,6 +139,12 @@ export function normalizeMcpClientConnectionDefinition(
     result.forwardPrincipal = record.forwardPrincipal;
   }
 
+  if (record.skills !== undefined) {
+    if (typeof record.skills !== "boolean") {
+      throw new Error(`${message} "skills" must be a boolean.`);
+    }
+    result.skills = record.skills;
+  }
   if (record.listingTimeoutMs !== undefined) {
     result.listingTimeoutMs = normalizeListingTimeoutMs(record.listingTimeoutMs, message);
   }

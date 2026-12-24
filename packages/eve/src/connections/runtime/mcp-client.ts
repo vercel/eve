@@ -23,6 +23,7 @@ import {
 } from "#connections/runtime/approval-scope.js";
 import { isObject } from "#shared/guards.js";
 import { sha256Base64Url } from "#shared/sha256.js";
+import { waitWithSignal } from "#shared/wait-with-signal.js";
 import { readHttpStatus, walkErrorChain } from "#shared/error-status.js";
 import { readTurnPrincipals } from "#context/turn-principals.js";
 import {
@@ -48,6 +49,8 @@ import type {
   HeaderValue,
 } from "#shared/connection-types.js";
 
+import { listMcpSkills, readMcpSkill } from "./mcp-skills.js";
+
 const MAX_TOOL_LIST_PAGES = 100;
 
 interface McpToolCatalog {
@@ -66,6 +69,7 @@ interface McpTransport {
 }
 
 interface McpRequest {
+  readonly signal?: AbortSignal;
   allowTransportRefresh: boolean;
   headers: ResolvedConnectionHeaders;
 }
@@ -122,6 +126,7 @@ export class McpConnectionClient implements ConnectionClient {
     | undefined;
   #catalog: McpToolCatalog | undefined;
   #catalogEpoch = 0;
+  #skills: Awaited<ReturnType<typeof listMcpSkills>> | undefined;
   readonly #request = connectionRequestScope<McpRequest>();
   readonly #sentBearer = connectionRequestScope<McpSentBearer>();
   readonly #catalogCache: McpToolCatalogCache | undefined;
@@ -187,6 +192,7 @@ export class McpConnectionClient implements ConnectionClient {
   setConnection(connection: ResolvedConnectionDefinition): void {
     if (this.#connection === connection) return;
     this.#connection = connection;
+    this.#skills = undefined;
     this.#catalogEpoch += 1;
     this.#catalog = undefined;
     this.#toolsPromise = undefined;
@@ -368,7 +374,68 @@ export class McpConnectionClient implements ConnectionClient {
     );
   }
 
+  async #skillOperation<T>(
+    signal: AbortSignal,
+    run: (client: MCPClient) => Promise<T>,
+  ): Promise<T> {
+    const connection = this.#connection;
+    let rejectedToken: string | undefined;
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        if (connection.forwardPrincipal) holdCallerIdentity(connection.connectionName);
+        const headers = await resolveConnectionHeaders(connection, {
+          anonymousWhenAuthorizationRequired: rejectedToken === undefined,
+          rejectedToken,
+        });
+        if (connection !== this.#connection)
+          throw new Error("MCP connection changed during skill retrieval.");
+        try {
+          return await this.#request.run({ headers, signal, allowTransportRefresh: false }, () =>
+            this.#retryExpiredSession(run),
+          );
+        } catch (error) {
+          if (rejectedToken !== undefined || !headers.token || !isMcpAuthRequiredError(error))
+            throw error;
+          rejectedToken = headers.token;
+        }
+      }
+    } catch (error) {
+      return await this.#rethrowClassified(error, signal.aborted);
+    }
+  }
+
+  async listSkills() {
+    if (!this.#connection.skills) return [];
+    const cacheable =
+      !this.#connection.authorization &&
+      !this.#connection.forwardPrincipal &&
+      !this.#connection.headers &&
+      !hasConnectionApproval();
+    if (cacheable && this.#skills && this.#skills.expiresAt > Date.now())
+      return this.#skills.entries;
+    const epoch = this.#catalogEpoch;
+    const signal = AbortSignal.timeout(this.#connection.listingTimeoutMs ?? 10_000);
+    const result = await this.#skillOperation(signal, (client) => listMcpSkills(client, signal));
+    if (cacheable && this.#catalogEpoch === epoch) this.#skills = result;
+    return result.entries;
+  }
+
+  async readSkill(
+    name: string,
+    path: string | undefined,
+    abortSignal: AbortSignal,
+  ): Promise<string> {
+    if (!this.#connection.skills) throw new Error("MCP skills are disabled.");
+    const signal = AbortSignal.any([
+      abortSignal,
+      AbortSignal.timeout(this.#connection.listingTimeoutMs ?? 10_000),
+    ]);
+    return await this.#skillOperation(signal, (client) => readMcpSkill(client, name, path, signal));
+  }
+
   async invalidateToolMetadata(): Promise<void> {
+    this.#skills = undefined;
     this.#catalogEpoch += 1;
     this.#catalog = undefined;
     await this.#catalogCache?.invalidate(this.#connection);
@@ -534,6 +601,7 @@ export class McpConnectionClient implements ConnectionClient {
     const request = this.#request.current();
     let retried = false;
     for (;;) {
+      request?.signal?.throwIfAborted();
       const credentials = request && this.#credentialScope(request.headers);
       const prior = this.#transport;
       const replaced =
@@ -545,7 +613,7 @@ export class McpConnectionClient implements ConnectionClient {
       if (replaced !== undefined) transport.credentials = credentials;
       transport.active += 1;
       try {
-        const client = await pending;
+        const client = await waitWithSignal(pending, request?.signal);
         if (credentials && transport.credentials && transport.credentials !== credentials) continue;
         return await operation(client, transport);
       } catch (error) {
@@ -641,7 +709,9 @@ export class McpConnectionClient implements ConnectionClient {
     },
     client: MCPClient,
   ): Promise<McpToolCatalog> {
-    const listedTools = await this.#listAllTools(client);
+    const skillsOnly =
+      this.#connection.skills && client.initializeResult?.capabilities.tools === undefined;
+    const listedTools = skillsOnly ? [] : await this.#listAllTools(client);
 
     const providedArgumentNames = Object.keys(this.#connection.toolCall?.providedArguments ?? {});
     const projectedTools = listedTools.map((tool) => ({
@@ -725,6 +795,7 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   async close(): Promise<void> {
+    this.#skills = undefined;
     this.#catalogEpoch += 1;
     this.#toolsPromise = undefined;
     this.#catalog = undefined;

@@ -209,6 +209,7 @@ function dynamicPoolKeyFor(
       staticHeadersSummary(connection.headers),
       connection.forwardPrincipal === true,
       connection.protocolVersionDiscovery ?? null,
+      connection.skills === true,
       providedArgs,
     ]),
   ).slice(0, 22);

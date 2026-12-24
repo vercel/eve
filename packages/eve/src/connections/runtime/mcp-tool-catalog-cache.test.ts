@@ -309,6 +309,13 @@ describe("McpToolCatalogCache", () => {
     );
   });
 
+  it("does not reuse an empty skills-only catalog when skill discovery is disabled", async () => {
+    const cache = new McpToolCatalogCache();
+    const ctx = makeContext(makeSession({ sessionId: "s1" }));
+    await runIn(ctx, () => cache.write(makeConnection({ skills: true }), []));
+    expect(await runIn(ctx, () => cache.read(makeConnection({ skills: false })))).toBeUndefined();
+  });
+
   it("isolates dynamic headers, forwardPrincipal, providedArguments, and static headers without leaking secrets", async () => {
     const cache = new McpToolCatalogCache();
     const withDynamicHeaders = makeConnection({ headers: () => ({ "X-Tenant": "t1" }) });

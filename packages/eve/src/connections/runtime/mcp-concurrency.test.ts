@@ -44,7 +44,13 @@ function server(
           jsonrpc: "2.0",
           id: rpc.id,
           result: {
-            capabilities: { tools: {} },
+            capabilities: {
+              tools: {},
+              ...(connection.skills && {
+                resources: {},
+                extensions: { "io.modelcontextprotocol/skills": {} },
+              }),
+            },
             protocolVersion: "2025-06-18",
             serverInfo: { name: "concurrency", version: "1" },
           },
@@ -56,6 +62,7 @@ function server(
     const custom = await respond(incoming);
     if (custom !== undefined) return custom;
     if (rpc.method === "tools/list") return reply(incoming, { tools });
+    if (rpc.method === "skills/list") return reply(incoming, { skills: [] });
     if (rpc.method === "tools/call") return reply(incoming, content);
     throw new Error(`Unexpected MCP request: ${rpc.method}`);
   });
@@ -139,6 +146,54 @@ afterEach(async () => {
 });
 
 describe("MCP session lifecycle under concurrency", () => {
+  it.each(["tools/list", "skills/list"])(
+    "preserves a public %s when the other catalog needs sign-in",
+    async (publicMethod) => {
+      const pending = gate();
+      const { client } = server(
+        async (request) => {
+          if (request.method !== publicMethod) return status(401);
+          await pending.wait();
+        },
+        { skills: true, credentialBoundSessions: true },
+      );
+      const list = (method: string) =>
+        method === "tools/list" ? client.getToolMetadata() : client.listSkills();
+      const visible = settle(list(publicMethod));
+      await pending.entered;
+      await expect(
+        settle(list(publicMethod === "tools/list" ? "skills/list" : "tools/list")),
+      ).resolves.toEqual(signInRequired);
+      pending.release();
+      await expect(visible).resolves.toHaveProperty("value");
+      expect(client.reusable).toBe(true);
+    },
+  );
+
+  it.each(["tools/list", "skills/list"])(
+    "shares a reconnect when %s expires before the other listing",
+    async (first) => {
+      const late = gate();
+      const { client, sent } = server(
+        async (request) => {
+          if (request.session !== "1") return;
+          if (request.method !== first) await late.wait();
+          else await late.entered;
+          return status(404);
+        },
+        { skills: true, credentialBoundSessions: true },
+      );
+      const tools = client.getToolMetadata();
+      const skills = client.listSkills();
+      await (first === "tools/list" ? tools : skills);
+      late.release();
+      await Promise.all([tools, skills]);
+      expect(sent("initialize")).toHaveLength(2);
+      expect(sent("skills/list").map((r) => r.session)).toEqual(["1", "2"]);
+      expect(sent("tools/list").map((r) => r.session)).toEqual(["1", "2"]);
+    },
+  );
+
   it("keeps listings and parallel tool calls on the session their per-request headers opened", async () => {
     let next = 0;
     const { client, call, sent } = server(undefined, {
@@ -164,28 +219,92 @@ describe("MCP session lifecycle under concurrency", () => {
     }
   });
 
-  it.each(["HTTP 401", "auth challenge"])(
-    "does not cancel an in-flight public call when a private call gets an %s",
+  it.each(["HTTP 401", "auth challenge", "skill 401"])(
+    "does not cancel an in-flight public call when another request gets a %s",
     async (kind) => {
       const publicCall = gate();
       const { client, call, sent } = server(
         async (request) => {
           if (request.params?.name === "public") await publicCall.wait();
+          if (request.method === "skills/get") return status(401);
           if (request.params?.name !== "private") return undefined;
           return kind === "HTTP 401" ? status(401) : challenge(request);
         },
-        { sessionful: false },
+        {
+          sessionful: false,
+          skills: kind === "skill 401",
+          credentialBoundSessions: kind === "skill 401",
+        },
       );
       await client.getToolMetadata();
       const pending = settle(call());
       await publicCall.entered;
-      await expect(settle(call("private"))).resolves.toEqual(signInRequired);
+      const denied =
+        kind === "skill 401"
+          ? client.readSkill("guide", undefined, new AbortController().signal)
+          : call("private");
+      await expect(settle(denied)).resolves.toEqual(signInRequired);
       publicCall.release();
       await expect(pending).resolves.toEqual({ value: content });
       expect(sent("tools/call").filter((r) => r.params?.name === "public")).toHaveLength(1);
       expect(client.reusable).toBe(true);
     },
   );
+
+  it("does not let a late challenge invalidate a replacement catalog", async () => {
+    const late = gate();
+    const { client, call, sent } = server(
+      async (request) => {
+        if (request.method === "skills/get") {
+          await late.wait();
+          return status(401);
+        }
+        if (request.params?.name === "private") return status(401);
+      },
+      { skills: true, credentialBoundSessions: true },
+    );
+    await client.getToolMetadata();
+    const pending = settle(client.readSkill("guide", undefined, new AbortController().signal));
+    await late.entered;
+    await expect(settle(call("private"))).resolves.toEqual(signInRequired);
+    await client.getToolMetadata();
+    late.release();
+    await expect(pending).resolves.toEqual(signInRequired);
+    await call();
+    expect(sent("initialize")).toHaveLength(2);
+    expect(sent("tools/list")).toHaveLength(2);
+  });
+
+  it("keeps a stale anonymous listing out of the signed-in catalog", async () => {
+    const anonymous = gate();
+    let auth = "anonymous";
+    const { client, sent } = server(
+      async (request) => {
+        if (request.method === "skills/list") return status(401);
+        const name = request.headers.get("authorization");
+        if (name === "anonymous") await anonymous.wait();
+        return reply(request, { tools: [{ name, inputSchema: { type: "object" } }] });
+      },
+      {
+        sessionful: false,
+        skills: true,
+        credentialBoundSessions: true,
+        headers: { Authorization: () => auth },
+      },
+    );
+    await inSession(async () => {
+      const pending = client.getToolMetadata();
+      await anonymous.entered;
+      await expect(settle(client.listSkills())).resolves.toEqual(signInRequired);
+      auth = "signed-in";
+      const signedIn = await client.getToolMetadata();
+      anonymous.release();
+      expect((await pending)[0]?.name).toBe("anonymous");
+      expect(signedIn[0]?.name).toBe(auth);
+      expect(await client.getToolMetadata()).toEqual(signedIn);
+      expect(sent("tools/list")).toHaveLength(2);
+    });
+  });
 
   it("evicts a bearer challenged on a cold call and lists again on a fresh session", async () => {
     const evict = vi.fn();

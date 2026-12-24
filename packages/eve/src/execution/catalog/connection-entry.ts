@@ -40,12 +40,13 @@ import type { JsonObject } from "#shared/json.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { refineJsonSchema } from "#tools/schema-combinators.js";
 import { defineJsonSchema } from "#tools/schema.js";
-import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
+import { SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 
 import {
   authorizationRequired,
   completeConnectionSignIn,
   listConnectionTools,
+  listConnectionSkills,
   listingFailureMessage,
   listToolMetadata,
 } from "./connection-auth.js";
@@ -193,12 +194,14 @@ export function connectionSignInEntry(
   connection: ResolvedConnectionDefinition,
 ): HarnessToolDefinition {
   const displayName = displayProperName(connection.connectionName);
-  const signIn = `Sign in to use the ${displayName} tools`;
+  const signIn = connection.skills
+    ? `Sign in to ${displayName}`
+    : `Sign in to use the ${displayName} tools`;
   return {
     deferred: true,
     description:
       connection.description === "" ? `${signIn}.` : `${signIn}: ${connection.description}`,
-    execute: (_input, options) => connect(registry, connection, options.ctx),
+    execute: (_input, options) => connect(registry, connection, options),
     inputSchema: defineJsonSchema({ type: "object", properties: {}, additionalProperties: false }),
     label: { start: () => `Sign in to ${displayName}` },
     name: connection.connectionName,
@@ -208,17 +211,30 @@ export function connectionSignInEntry(
 async function connect(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
-  ctx?: ToolExecuteOptions["ctx"],
+  options: ToolExecuteOptions,
 ): Promise<string | AuthorizationSignal> {
-  const session = await completeConnectionSignIn(registry, connection, ctx);
+  const session = await completeConnectionSignIn(registry, connection, options.ctx);
   const listing = await listConnectionTools(connection, session, { refresh: true });
-  if ("failure" in listing) throw new Error(listing.failure);
   if ("authorization" in listing) {
     return await session.auth.handleError(listing.error, listing.authorization);
   }
+  const includeSkills = connection.skills && options.toolDirectory?.has(SKILL_TOOL_NAME);
+  const skills = includeSkills ? await listConnectionSkills(connection, session) : { skills: [] };
+  if ("authorization" in skills)
+    return await session.auth.handleError(skills.error, skills.authorization);
+  if ("failure" in listing && !("skills" in skills && skills.skills.length > 0)) {
+    throw new Error(listing.failure);
+  }
+  if ("failure" in skills && !("tools" in listing && listing.tools.length > 0)) {
+    if (isConnectionAuthorizationFailedError(skills.error)) throw skills.error;
+    throw new Error(skills.failure);
+  }
   const displayName = displayProperName(connection.connectionName);
   const search = `${SEARCH_TOOL_NAME}({ query: "${connection.connectionName}__" })`;
-  return session.scoped !== undefined && session.auth.isJustAuthorized(session.scoped)
+  const signedIn = session.scoped !== undefined && session.auth.isJustAuthorized(session.scoped);
+  if (includeSkills)
+    return `${signedIn ? `Signed in to ${displayName}` : `${displayName} is available`}. Search with ${search}.`;
+  return signedIn
     ? `Signed in to ${displayName}. Find the ${displayName} tools with ${search}.`
     : `The ${displayName} tools are available. Find them with ${search}.`;
 }

@@ -277,7 +277,8 @@ export default {
       package: "@ai-sdk/mcp@2.0.114",
       path: "patches/@ai-sdk__mcp@2.0.114.patch",
       issue: "https://github.com/vercel/eve/issues/7292",
-      sunset: "when @ai-sdk/mcp ships protocol discovery fallback, single SSE, and bounded DELETE",
+      sunset:
+        "when @ai-sdk/mcp ships protocol discovery fallback, single SSE, bounded DELETE, and skills/list and skills/get with capability checks",
     },
     {
       package: "@workflow/core@5.13.2",

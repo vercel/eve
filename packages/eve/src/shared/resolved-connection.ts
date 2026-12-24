@@ -32,6 +32,7 @@ export interface ResolvedConnectionDefinition
   readonly forwardPrincipal?: boolean;
   readonly credentialBoundSessions?: boolean;
   readonly listingTimeoutMs?: number;
+  readonly skills?: boolean;
   readonly approval?: Approval;
   readonly authorization?: Readonly<AuthorizationDefinition> | ConnectionAuthResolver;
   readonly headers?: Readonly<HeadersDefinition>;
