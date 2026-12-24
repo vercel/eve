@@ -388,19 +388,6 @@ function foldSpecifics(
       };
       delete view.selection;
       return;
-    case "turn.settled": {
-      const outcome = fact.data.outcome;
-      if (outcome === "failed") {
-        view.session = {
-          ...view.session,
-          consecutiveFailedTurns: (view.session.consecutiveFailedTurns ?? 0) + 1,
-        };
-      } else if (outcome === "completed" && view.session.consecutiveFailedTurns !== undefined) {
-        const { consecutiveFailedTurns: _reset, ...session } = view.session;
-        view.session = session;
-      }
-      return;
-    }
     case "model.requested": {
       const { owner, runId } = fact.data;
       const turn = "turnId" in owner ? view.turns[owner.turnId] : undefined;

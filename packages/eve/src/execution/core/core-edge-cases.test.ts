@@ -940,51 +940,46 @@ describe("core edge cases: models that fail and controls", () => {
     expect(failure(viewOfEvents(events).view, "turn_0")?.message).toContain("Invalid API key");
   });
 
-  it("escalates to session.ended on the fourth consecutive failed turn and resets the streak on completion", async () => {
-    let shouldFail = true;
-    const { session } = openEdgeSession("edge-model-unauthorized-escalates", {
+  it("keeps the session open across repeated 401/403/400 provider errors and recovers once the provider succeeds", async () => {
+    const errors = [
+      Object.assign(new Error("Invalid API key"), { statusCode: 401 }),
+      Object.assign(new Error("Forbidden model"), { statusCode: 403 }),
+      Object.assign(new Error("Bad request"), { statusCode: 400 }),
+      Object.assign(new Error("Invalid API key"), { statusCode: 401 }),
+      Object.assign(new Error("Invalid API key"), { statusCode: 401 }),
+    ];
+    let call = 0;
+    const { session } = openEdgeSession("edge-model-repeated-terminal-errors-stay-open", {
       model: scriptedModel(() => {
-        if (shouldFail) throw Object.assign(new Error("Invalid API key"), { statusCode: 401 });
-        return "Recovered.";
+        const err = errors[call];
+        call += 1;
+        if (err !== undefined) throw err;
+        return "Recovered after five failures.";
       }),
     });
 
-    for (let i = 0; i < 3; i += 1) {
+    for (let i = 0; i < errors.length; i += 1) {
       const turn = await session.send(`Attempt ${i + 1}`);
       expect(turn.exit?.kind).toBe("settled");
       expect(turn.settledTurn?.isError).toBe(true);
     }
 
-    shouldFail = false;
-    expect((await session.send("Back online")).settledTurn?.output).toBe("Recovered.");
+    const recovered = await session.send("Back online");
+    expect(recovered.exit?.kind).toBe("settled");
+    expect(recovered.settledTurn?.isError).toBeUndefined();
+    expect(recovered.settledTurn?.output).toBe("Recovered after five failures.");
 
-    shouldFail = true;
-    for (let i = 0; i < 3; i += 1) {
-      const turn = await session.send(`Post-recovery failure ${i + 1}`);
-      expect(turn.exit?.kind).toBe("settled");
-      expect(turn.settledTurn?.isError).toBe(true);
-    }
-
-    const fourth = await session.send("Fourth consecutive failure");
-    expect(fourth.exit?.kind).toBe("ended");
     const events = await readAllEvents(session);
     expect(turnOutcomes(events)).toEqual([
       "turn_0:failed",
       "turn_1:failed",
       "turn_2:failed",
-      "turn_3:completed",
+      "turn_3:failed",
       "turn_4:failed",
-      "turn_5:failed",
-      "turn_6:failed",
-      "turn_7:failed",
+      "turn_5:completed",
     ]);
-    expect(ofType(events, "session.ended")[0]?.data).toMatchObject({
-      cause: { turnId: "turn_7" },
-      error: { message: expect.stringContaining("Invalid API key") },
-      outcome: "failed",
-    });
-    expect(events.at(-1)?.type).toBe("session.ended");
-    expect(failure(viewOfEvents(events).view, "turn_7")?.message).toContain("Invalid API key");
+    expect(ofType(events, "session.ended")).toEqual([]);
+    expect(failure(viewOfEvents(events).view, "turn_4")?.message).toContain("Invalid API key");
   });
 
   it("cancels a turn still generating when the conversation is cleared", async () => {

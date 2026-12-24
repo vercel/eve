@@ -64,7 +64,6 @@ export interface SessionRow extends Ended {
   readonly error?: ErrorInfo;
   readonly turnCount: number;
   readonly latestTurnId?: string;
-  readonly consecutiveFailedTurns?: number;
 }
 
 export interface DeliveryRow extends Introduced, Ended {
