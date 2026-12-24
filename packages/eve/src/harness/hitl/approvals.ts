@@ -209,7 +209,7 @@ export function admitAnswers(
     }));
   return transition({
     events: [...responses.facts(), ...refused, ...ignored],
-    responders: check.weigh,
+    responders: { ...check.admitted, ...check.weigh },
     ...(input.responderContext !== undefined && { responderContext: input.responderContext }),
     turn: view.turn,
   });

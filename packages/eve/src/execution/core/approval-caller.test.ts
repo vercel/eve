@@ -323,6 +323,33 @@ describe("core approval caller identity over coreTestSession", () => {
     expect(JSON.stringify(allEvents)).not.toContain("staging db");
   });
 
+  it("exposes the requester as ctx.approval.responder when the tool has no response policy", async () => {
+    const { approvalFor, approvedBy, seen, session } = openChainSession(
+      "approval-caller-no-response-policy",
+      { firstApproval: always() },
+    );
+
+    await session.send("Use deploy_change, then read_notes.", { auth: ALICE });
+    const deploy = await approvalFor("deploy_change");
+    await session.answer(deploy!.interactionId, { optionId: "approve" }, { auth: BOB });
+    expect(seen).toEqual([]);
+    expect(
+      (await session.answer(deploy!.interactionId, { optionId: "approve" }, { auth: ALICE }))
+        .status,
+    ).toBe("idle");
+
+    expect(seen).toEqual([
+      { caller: "alice", tool: "deploy_change" },
+      { caller: "alice", tool: "read_notes" },
+    ]);
+    expect(approvedBy).toEqual([{ responder: "alice", tool: "deploy_change" }]);
+    const events = await session.readEvents();
+    expect(ofType(events, "response.settled").map((e) => e.data.outcome)).toEqual([
+      "refused",
+      "applied",
+    ]);
+  });
+
   it("never credits an approval sent with null auth to the turn's caller", async () => {
     const { approvalFor, approvedBy, secondRequesters, seen, session } = openChainSession(
       "approval-caller-null-auth",
@@ -348,7 +375,10 @@ describe("core approval caller identity over coreTestSession", () => {
 
     expect(seen.map((entry) => entry.caller)).toEqual(["alice", "alice", "alice"]);
     expect(secondRequesters).toEqual(["alice"]);
-    expect(approvedBy).toEqual([{ responder: "alice", tool: "publish_change" }]);
+    expect(approvedBy).toEqual([
+      { responder: "alice", tool: "deploy_change" },
+      { responder: "alice", tool: "publish_change" },
+    ]);
     const events = await session.readEvents();
     expect(ofType(events, "response.settled").map((e) => e.data.outcome)).toEqual([
       "refused",
