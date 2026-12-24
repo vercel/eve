@@ -216,6 +216,7 @@ export type HarnessLayer = {
   readonly prepareAnnouncements?: (run: InternalLayerRun) => Promise<unknown>;
   readonly prepareSystem?: (run: InternalLayerRun) => Promise<unknown>;
   readonly prepareTools?: (run: InternalLayerRun) => Promise<unknown>;
+  readonly prepareTurnContext?: (run: InternalLayerRun) => Promise<unknown>;
   readonly resolveAnnouncements?: Resolver<Readonly<Record<string, Announcement>>>;
   readonly resolveHarnessModel?: ResolveHarnessModel;
   readonly resolveMessages?: Resolver<readonly AnchoredEntry[]>;
@@ -728,15 +729,38 @@ export function harnessStepDraft(
   const loadSystem = runStage<readonly Section[]>([], "System", async () =>
     baseRun(await loadTools(), []),
   );
+  const runTurnContext = runStage<readonly EveModelMessage[]>([], "TurnContext", async () =>
+    baseRun(await loadTools(), await loadSystem()),
+  );
+  const prepareTurnContextLayers = hasNativeAsyncContext
+    ? stack.layers.flatMap((layer) =>
+        layer.prepareTurnContext !== undefined ? [layer.prepareTurnContext] : [],
+      )
+    : [];
   return {
     announcements: runStage<Readonly<Record<string, Announcement>>>({}, "Announcements", async () =>
       baseRun(await loadTools(), []),
     ),
     system: loadSystem,
     tools: loadTools,
-    turnContext: runStage<readonly EveModelMessage[]>([], "TurnContext", async () =>
-      baseRun(await loadTools(), await loadSystem()),
-    ),
+    turnContext:
+      prepareTurnContextLayers.length === 0
+        ? runTurnContext
+        : once(() =>
+            withCtx(async () => {
+              const earlyRun = baseRun(await loadTools(), []);
+              const pending = prepareTurnContextLayers.map((prepare) =>
+                Promise.resolve()
+                  .then(() => prepare(earlyRun))
+                  .catch(() => {}),
+              );
+              try {
+                return await runTurnContext();
+              } finally {
+                await Promise.all(pending);
+              }
+            }),
+          ),
   };
 }
 

@@ -232,7 +232,13 @@ function planHarnessParts(plan: AgentPlan, options?: { readonly skipTaskTools?: 
   const floorMemory = plan.memory.map((layer) => {
     if (layer.definition?.compact === undefined) return layer;
     const { compact: _moved, ...rest } = layer.definition;
-    return stackOf([{ harness: defineHarness(rest), label: layer.label }]).layers[0]!;
+    return {
+      ...stackOf([{ harness: defineHarness(rest), label: layer.label }]).layers[0]!,
+      ...(layer.id !== undefined && { id: layer.id }),
+      ...(layer.prepareTurnContext !== undefined && {
+        prepareTurnContext: layer.prepareTurnContext,
+      }),
+    };
   });
   const preLayers = [
     ...(plan.model.parent !== undefined ? [plan.model.parent] : []),
