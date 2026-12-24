@@ -14,7 +14,10 @@ import {
 } from "#instrumentation/lifecycle.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
-import { readSessionTraceDecision } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
+import {
+  ContextAgentTraceStateStore,
+  readSessionTraceDecision,
+} from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 import { createLogger, formatError } from "#context/logging.js";
 import {
@@ -110,17 +113,30 @@ async function traced(
     },
     resolveInstrumentationEnvironment(),
   );
+  const activeCtx = activeAlsContext();
+  const savedSession =
+    activeCtx === undefined
+      ? undefined
+      : new ContextAgentTraceStateStore(activeCtx).get("session", input.sessionId);
+  const session =
+    activeCtx === undefined ? undefined : readInstrumentationSessionContext(activeCtx);
   const hooks =
-    runtime.hooks.forTrace?.({ agentName: input.agentName, ...conversation }) ?? runtime.hooks;
+    runtime.hooks.forTrace?.(
+      { agentName: input.agentName, ...conversation },
+      {
+        ceiling: session?.forwardedTracePolicy?.ceiling,
+        ...(activeCtx !== undefined && { ctx: activeCtx }),
+      },
+    ) ?? runtime.hooks;
   const scope: InstrumentationScope = instrumentationScope(
     {
       runId: input.callId,
       attempt: 0,
       channelAudience: conversation.audience,
       functionId: input.agentName,
-      rootSessionId: input.sessionId,
+      rootSessionId: savedSession?.rootSessionId ?? input.sessionId,
       sessionId: input.sessionId,
-      traceSessionId: input.sessionId,
+      traceSessionId: savedSession?.traceSessionId ?? input.sessionId,
     },
     0,
   );
@@ -129,9 +145,6 @@ async function traced(
   const settings = runtime.otelSettings;
   if (settings === undefined) return await events.run(run, undefined);
 
-  const activeCtx = activeAlsContext();
-  const session =
-    activeCtx === undefined ? undefined : readInstrumentationSessionContext(activeCtx);
   const activeSessionId = activeCtx?.get(SessionIdKey);
   const persisted =
     activeCtx === undefined
@@ -203,9 +216,11 @@ async function traced(
     attributes["eve.channel.kind"] = conversation.channel.kind;
     attributes["eve.channel.name"] = input.origin.channelName;
   }
-  const span = telemetry.startSpan(
-    { type: "tool", operationId: input.callId, name: spanName, kind: "INTERNAL", attributes },
-    { context: parent },
+  const span = otelContext.with(parent, () =>
+    telemetry.startSpan(
+      { type: "tool", operationId: input.callId, name: spanName, kind: "INTERNAL", attributes },
+      { context: parent },
+    ),
   );
   const capture = { emit: true, recordInputs, recordOutputs };
   const host = markAgentTraceContext(withErrorContent(parent, recordOutputs));

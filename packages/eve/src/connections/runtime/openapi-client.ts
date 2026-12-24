@@ -1,5 +1,9 @@
 import { createLogger } from "#context/logging.js";
 import type { ResolvedConnectionDefinition } from "#compiler/types.js";
+import {
+  currentConnectionApproval,
+  withConnectionApprovalScope,
+} from "#connections/runtime/approval-scope.js";
 import { resolveHeaders } from "#connections/runtime/mcp-client.js";
 import {
   omitProvidedArgumentsFromSchema,
@@ -115,6 +119,7 @@ export class OpenApiConnectionClient implements ConnectionClient {
     }
     return this.#request(operation, cache.baseUrl, isObject(args) ? args : {}, {
       abortSignal: options.abortSignal,
+      ...(options.approval !== undefined && { approval: options.approval }),
       callId: options.callId,
     });
   }
@@ -465,94 +470,98 @@ export class OpenApiConnectionClient implements ConnectionClient {
     args: Record<string, unknown>,
     options: ConnectionToolExecuteOptions,
   ): Promise<OpenApiToolResult> {
-    const resolvedArgs = await resolveProvidedArguments({
-      args,
-      callId: options.callId,
-      connection: this.#connection,
-      toolName: operation.toolName,
-    });
-    const headers = await resolveHeaders(this.#connection);
-    const protectedHeaders = new Set<string>(ALWAYS_PROTECTED_HEADERS);
-    for (const key of Object.keys(headers)) {
-      protectedHeaders.add(key.toLowerCase());
-    }
-
-    let path = operation.pathTemplate;
-    const query = new URLSearchParams();
-    const cookies: string[] = [];
-
-    for (const param of operation.parameters) {
-      const value = resolvedArgs[param.name];
-      if (value === undefined || value === null) {
-        continue;
+    const approval = options.approval ?? currentConnectionApproval();
+    return await withConnectionApprovalScope(approval, async () => {
+      const resolvedArgs = await resolveProvidedArguments({
+        ...(approval !== undefined && { approval }),
+        args,
+        callId: options.callId,
+        connection: this.#connection,
+        toolName: operation.toolName,
+      });
+      const headers = await resolveHeaders(this.#connection, approval);
+      const protectedHeaders = new Set<string>(ALWAYS_PROTECTED_HEADERS);
+      for (const key of Object.keys(headers)) {
+        protectedHeaders.add(key.toLowerCase());
       }
-      if (param.location === "path") {
-        const pathValue = String(value);
-        if (pathValue === "." || pathValue === "..") {
-          throw new Error(
-            `Path parameter "${param.name}" for tool "${operation.toolName}" in connection "${this.#connection.connectionName}" must not be "." or "..".`,
-          );
-        }
-        path = path.replace(`{${param.name}}`, encodeURIComponent(pathValue));
-      } else if (param.location === "query") {
-        appendQuery(query, param.name, value);
-      } else if (param.location === "cookie") {
-        cookies.push(`${param.name}=${encodeURIComponent(String(value))}`);
-      } else {
-        const lowerName = param.name.toLowerCase();
-        if (protectedHeaders.has(lowerName)) {
+
+      let path = operation.pathTemplate;
+      const query = new URLSearchParams();
+      const cookies: string[] = [];
+
+      for (const param of operation.parameters) {
+        const value = resolvedArgs[param.name];
+        if (value === undefined || value === null) {
           continue;
         }
-        const headerValue = String(value);
-        if (!RFC7230_TOKEN_PATTERN.test(param.name)) {
-          throw new Error(
-            `Header parameter "${param.name}" for tool "${operation.toolName}" in connection "${this.#connection.connectionName}" is not a valid HTTP header token.`,
-          );
+        if (param.location === "path") {
+          const pathValue = String(value);
+          if (pathValue === "." || pathValue === "..") {
+            throw new Error(
+              `Path parameter "${param.name}" for tool "${operation.toolName}" in connection "${this.#connection.connectionName}" must not be "." or "..".`,
+            );
+          }
+          path = path.replace(`{${param.name}}`, encodeURIComponent(pathValue));
+        } else if (param.location === "query") {
+          appendQuery(query, param.name, value);
+        } else if (param.location === "cookie") {
+          cookies.push(`${param.name}=${encodeURIComponent(String(value))}`);
+        } else {
+          const lowerName = param.name.toLowerCase();
+          if (protectedHeaders.has(lowerName)) {
+            continue;
+          }
+          const headerValue = String(value);
+          if (!RFC7230_TOKEN_PATTERN.test(param.name)) {
+            throw new Error(
+              `Header parameter "${param.name}" for tool "${operation.toolName}" in connection "${this.#connection.connectionName}" is not a valid HTTP header token.`,
+            );
+          }
+          if (HEADER_VALUE_FORBIDDEN_PATTERN.test(headerValue)) {
+            throw new Error(
+              `Header parameter "${param.name}" for tool "${operation.toolName}" in connection "${this.#connection.connectionName}" contains invalid control characters.`,
+            );
+          }
+          headers[param.name] = headerValue;
         }
-        if (HEADER_VALUE_FORBIDDEN_PATTERN.test(headerValue)) {
-          throw new Error(
-            `Header parameter "${param.name}" for tool "${operation.toolName}" in connection "${this.#connection.connectionName}" contains invalid control characters.`,
-          );
-        }
-        headers[param.name] = headerValue;
       }
-    }
 
-    applySecurity(operation.security, this.#connection, headers, query, cookies);
+      applySecurity(operation.security, this.#connection, headers, query, cookies);
 
-    if (cookies.length > 0) {
-      const existing = headers.cookie ?? headers.Cookie;
-      delete headers.Cookie;
-      headers.cookie = [existing, ...cookies].filter((part) => Boolean(part)).join("; ");
-    }
+      if (cookies.length > 0) {
+        const existing = headers.cookie ?? headers.Cookie;
+        delete headers.Cookie;
+        headers.cookie = [existing, ...cookies].filter((part) => Boolean(part)).join("; ");
+      }
 
-    const url = new URL(joinPath(baseUrl, path));
-    url.search = query.toString();
+      const url = new URL(joinPath(baseUrl, path));
+      url.search = query.toString();
 
-    let body: string | undefined;
-    if (operation.requestBody !== undefined && resolvedArgs.body !== undefined) {
-      body = JSON.stringify(resolvedArgs.body);
-      headers["content-type"] = operation.requestBody.contentType;
-    }
+      let body: string | undefined;
+      if (operation.requestBody !== undefined && resolvedArgs.body !== undefined) {
+        body = JSON.stringify(resolvedArgs.body);
+        headers["content-type"] = operation.requestBody.contentType;
+      }
 
-    const { response, location } = await fetchWithinOrigin(
-      url,
-      {
-        method: operation.method.toUpperCase(),
-        headers,
-        body,
-        signal: options?.abortSignal,
-      },
-      this.#connection.connectionName,
-    );
+      const { response, location } = await fetchWithinOrigin(
+        url,
+        {
+          method: operation.method.toUpperCase(),
+          headers,
+          body,
+          signal: options?.abortSignal,
+        },
+        this.#connection.connectionName,
+      );
 
-    const result: OpenApiToolResult = {
-      status: response.status,
-      statusText: response.statusText,
-      body: await readResponseBody(response, this.#connection.connectionName),
-    };
-    if (location !== undefined) result.location = location;
-    return result;
+      const result: OpenApiToolResult = {
+        status: response.status,
+        statusText: response.statusText,
+        body: await readResponseBody(response, this.#connection.connectionName),
+      };
+      if (location !== undefined) result.location = location;
+      return result;
+    });
   }
 }
 

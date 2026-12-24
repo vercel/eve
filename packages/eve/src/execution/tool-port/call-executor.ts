@@ -277,6 +277,7 @@ export async function executeToolCall(
       abortSignal: input.abortSignal,
       approvalMemory: input.approvalMemory,
       callId,
+      ctx: input.ctx,
       input: args,
       recheck: approval === "recheck",
       toolDirectory: input.toolDirectory,

@@ -1,7 +1,7 @@
 import type { TelemetryOptions } from "ai";
 import type { SessionTraceSeed } from "#context/keys.js";
 import type { InstrumentationEvent } from "#instrumentation/lifecycle.js";
-import { applyPrincipalTraceDecision } from "#instrumentation/principal-summary.js";
+import { applyPrincipalTraceDecision } from "#instrumentation/principal-types.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { ConversationContext } from "#context/conversation-context.js";
 import { readGatewayRouting } from "#shared/gateway-routing.js";

@@ -4,7 +4,11 @@ import type {
   MemoryInstrumentationResult,
 } from "#instrumentation/memory.js";
 import type { ConversationEnvironment } from "#context/conversation-context.js";
-import type { AgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-state.js";
+import type { ContextReader } from "#context/key.js";
+import {
+  bindTraceStateStore,
+  type AgentTraceStateStore,
+} from "#instrumentation/tracing/eve/agent-trace-state.js";
 import { withChannelAudience } from "#instrumentation/tracing/eve/channel-audience-context.js";
 import { eveTurnIdentity } from "#instrumentation/tracing/eve/operation-input.js";
 import { createEveCapturePolicy } from "#instrumentation/tracing/eve/policy.js";
@@ -32,15 +36,14 @@ export function createAgentMemoryInstrumentation(input: {
     async runInContext<T>(
       operation: InstrumentationMemoryExecutionOperation,
       execute: () => PromiseLike<T>,
+      ctx?: ContextReader,
     ): Promise<T> {
-      const session = await input.stateStore.get("session", operation.sessionId);
+      const store = bindTraceStateStore(input.stateStore, ctx);
+      const session = await store.get("session", operation.sessionId);
       const turn =
         operation.turnId === undefined
           ? undefined
-          : await input.stateStore.get(
-              "turn",
-              JSON.stringify([operation.sessionId, operation.turnId]),
-            );
+          : await store.get("turn", JSON.stringify([operation.sessionId, operation.turnId]));
       const active = activeTraceOperation();
       const reference = active?.reference ?? turn?.context ?? session?.context;
       if (reference === undefined) return await execute();
@@ -53,7 +56,7 @@ export function createAgentMemoryInstrumentation(input: {
           : context.active();
       const capture = {
         emit: (reference.traceFlags & 1) !== 0,
-        ...(await capturePolicy.forOperation({ sessionId: operation.sessionId })),
+        ...(await capturePolicy.forOperation({ sessionId: operation.sessionId }, ctx)),
       };
       const data = {
         identity: eveTurnIdentity({ ...operation, turnId: operation.turnId ?? "" }),
