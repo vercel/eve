@@ -86,8 +86,8 @@ type WorkerInboundMessage =
   | WorkerResultMessage;
 
 const WORKER_SCRIPT = `
-const { parentPort, workerData } = require("node:worker_threads");
-const { posix } = require("node:path");
+import { posix } from "node:path";
+import { parentPort, workerData } from "node:worker_threads";
 
 const MUTATION_METHODS = new Set([
   "appendFile", "chmod", "cp", "createExclusive", "link",

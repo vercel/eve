@@ -115,7 +115,20 @@ export async function createBashSandbox(input: {
 
   await filesystem.mkdir(WORKSPACE_ROOT, { recursive: true });
   if (usesCustomFilesystem && typeof Reflect.get(filesystem, "writeFileSync") === "function") {
-    new justBash.Bash({ cwd: WORKSPACE_ROOT, fs: filesystem });
+    new justBash.Bash({
+      customCommands: [
+        justBash.defineCommand("realpath", async () => ({ exitCode: 1, stderr: "", stdout: "" })),
+        ...(input.experimental?.customCommands ?? []).map((command) =>
+          justBash.defineCommand(command.name, async () => ({
+            exitCode: 1,
+            stderr: "",
+            stdout: "",
+          })),
+        ),
+      ],
+      cwd: WORKSPACE_ROOT,
+      fs: filesystem,
+    });
   }
 
   const initialEnv =
