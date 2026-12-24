@@ -8,6 +8,7 @@ import type {
 } from "#execution/catalog/skills.js";
 import {
   changedSkillAnnouncements,
+  dynamicSkillAnnouncements,
   formatAvailableSkillsSection,
 } from "#execution/skills/instructions.js";
 import { announce } from "#definitions/messages.js";
@@ -91,6 +92,12 @@ describe("formatAvailableSkillsSection", () => {
     expect(result).toContain("- test-skill: A test skill");
     expect(result).not.toContain("Skill (test-skill)");
     expect(result).not.toContain("# Full Instructions");
+  });
+
+  it("does not emit an empty dynamic skills announcement on turn 1", () => {
+    const draft: CallRecord = { historyState: {}, record: [] };
+    const next = announce(draft, new Set(), dynamicSkillAnnouncements([]));
+    expect(next.record).toEqual([]);
   });
 });
 

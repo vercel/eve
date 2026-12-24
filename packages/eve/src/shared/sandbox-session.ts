@@ -190,6 +190,7 @@ export interface SandboxSessionState {
   readonly providerName: string;
   readonly state: SandboxPreparedArtifact;
   readonly stateProtocolVersion: number;
+  readonly templateFingerprint?: string;
 }
 
 export interface SandboxRunning {
@@ -209,9 +210,11 @@ export interface SandboxAccess {
   captureState(): Promise<SandboxState>;
   currentGeneration?(): string | null;
   delete?(options?: SandboxDeleteOptions): Promise<void>;
+  ensurePrepared?(work: (sandbox: SandboxSession) => Promise<void>): void;
   get(): Promise<SandboxSession | null>;
   open(): Promise<SandboxSession | null>;
   peek?(): SandboxSession | null;
   prepare(work?: SandboxPreparation): void;
+  resolvedProviderName?(): string | undefined;
   stop(): Promise<void>;
 }

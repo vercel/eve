@@ -251,6 +251,18 @@ export interface SandboxProviderImplementation<
 export interface SandboxPrepareOption<Session> {
   /** Runs once per template, after eve seeds workspace and skill files. */
   readonly prepare?: (sandbox: Session) => void | Promise<void>;
+  /**
+   * Optional string mixed into the template key so authors can force a template
+   * rebuild when an external dependency or helper version changes.
+   */
+  readonly revalidationKey?: string;
+  /**
+   * When `true`, existing sessions whose sandbox was created from an older
+   * template artifact are replaced with a fresh sandbox built from the current
+   * template on next access instead of keeping the old sandbox.
+   * @default false
+   */
+  readonly rotateOnTemplateChange?: boolean;
 }
 
 /** The standard `idleTimeoutMs` option every sandbox environment accepts. */
@@ -326,6 +338,8 @@ export interface SandboxProviderRuntime {
   readonly idleTimeoutMs: number | false;
   readonly prepare: ((sandbox: SandboxSession) => void | Promise<void>) | undefined;
   readonly providerName: string;
+  readonly revalidationKey?: string;
+  readonly rotateOnTemplateChange?: boolean;
   readonly stateProtocolVersion: number;
 }
 
@@ -365,7 +379,13 @@ export function defineSandboxProvider<
   return {
     name: definition.name,
     environment(options?: WithPrepareOption<EnvironmentOptions, Session>) {
-      const { idleTimeoutMs, prepare, ...environmentOptions } = options ?? {};
+      const {
+        idleTimeoutMs,
+        prepare,
+        revalidationKey,
+        rotateOnTemplateChange,
+        ...environmentOptions
+      } = options ?? {};
       return createSandboxEnvironment<OpenOptions, Session>({
         idleTimeoutMs: resolveIdleTimeoutMs(definition.name, idleTimeoutMs),
         implementation: definition.environment(
@@ -373,6 +393,8 @@ export function defineSandboxProvider<
         ) as SandboxProviderRuntime["implementation"],
         prepare: prepare as SandboxProviderRuntime["prepare"],
         providerName: definition.name,
+        ...(revalidationKey !== undefined && { revalidationKey }),
+        rotateOnTemplateChange: rotateOnTemplateChange === true,
         stateProtocolVersion: definition.stateProtocolVersion ?? 1,
       });
     },

@@ -25,7 +25,12 @@ import {
   stripSkillFrontmatter,
   writeSkillPackagesToSandbox,
 } from "#sandbox/skill-package.js";
-import { MODEL_HOST_SKILL_ROOT, MODEL_SKILL_ROOT } from "#sandbox/skill-paths.js";
+import { getSessionSkillsRoot } from "#sandbox/runtime/internal-shell.js";
+import {
+  MODEL_HOST_SKILL_ROOT,
+  MODEL_SKILL_ROOT,
+  resolveSandboxSkillWritePath,
+} from "#sandbox/skill-paths.js";
 import { authoredEvaluate, dynamicLayer, mergeSkills, slotsOf } from "#definitions/cached-slot.js";
 import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
@@ -51,10 +56,19 @@ export function owningSandboxProviderOf(container: Pick<ContextReader, "get">): 
 }
 
 export function modelSkillRootForProvider(provider: string | undefined): string {
-  return provider === "host" ? MODEL_HOST_SKILL_ROOT : MODEL_SKILL_ROOT;
+  return provider === "host" || provider === "just-bash" ? MODEL_HOST_SKILL_ROOT : MODEL_SKILL_ROOT;
 }
 
 export function modelSkillRootOf(container: Pick<ContextReader, "get">): string {
+  const access = container.get(SandboxKey);
+  const peeked = access?.peek?.();
+  if (peeked != null && getSessionSkillsRoot(peeked) !== undefined) {
+    return MODEL_HOST_SKILL_ROOT;
+  }
+  const resolved = access?.resolvedProviderName?.();
+  if (resolved !== undefined) {
+    return modelSkillRootForProvider(resolved);
+  }
   return modelSkillRootForProvider(owningSandboxProviderOf(container));
 }
 
@@ -81,11 +95,11 @@ function resolveStaticSkillEntries(
   const own: readonly StaticSkillEntry[] = options?.skills ?? [];
   const nodeId = options?.nodeId ?? ctx?.get(SessionAgentKey)?.nodeId ?? null;
   const skillRoot =
-    options !== undefined
+    options !== undefined && options.sandboxProvider !== "default"
       ? modelSkillRootForProvider(options.sandboxProvider)
       : ctx !== undefined
         ? modelSkillRootOf(ctx)
-        : MODEL_SKILL_ROOT;
+        : modelSkillRootForProvider(options?.sandboxProvider);
   const syncStatic = options?.syncStaticToSandbox;
   const sandboxAccess =
     syncStatic === undefined || ctx === undefined ? undefined : ctx.get(SandboxKey);
@@ -217,7 +231,9 @@ export function skillLayer(
     {
       tools: (lower, kept, run) => {
         const skillRoot =
-          options !== undefined && "sandboxProvider" in options
+          options !== undefined &&
+          "sandboxProvider" in options &&
+          options.sandboxProvider !== "default"
             ? modelSkillRootForProvider(options.sandboxProvider)
             : modelSkillRootOf(run.container);
         const hasSandbox = run.container.get(SandboxKey) !== undefined;
@@ -302,7 +318,10 @@ export async function syncDynamicSkillFiles(
     return;
   }
 
-  access.prepare(async (open) => {
+  const runSync = async (
+    open: () => Promise<Parameters<typeof removeSkillPackageFromSandbox>[0]["sandbox"]>,
+    openedSandbox?: Parameters<typeof removeSkillPackageFromSandbox>[0]["sandbox"],
+  ) => {
     const written = ctx.get(DynamicSkillSandboxKey) ?? {};
     const identity = sandboxIdentity(await access.captureState());
     const mark = (name: string) => `${identity}#${desired.get(name) ?? ""}`;
@@ -310,9 +329,21 @@ export async function syncDynamicSkillFiles(
     const stale = withdrawn.filter(
       (name) => identity !== null && written[name]?.startsWith(`${identity}#`) === true,
     );
-    const pending = [...desired.keys()].filter(
-      (name) => packages.has(name) && (identity === null || written[name] !== mark(name)),
+    const pendingSet = new Set(
+      [...desired.keys()].filter(
+        (name) => packages.has(name) && (identity === null || written[name] !== mark(name)),
+      ),
     );
+    if (openedSandbox !== undefined && typeof openedSandbox.readTextFile === "function") {
+      const markedNames = [...desired.keys()].filter(
+        (name) => packages.has(name) && !pendingSet.has(name),
+      );
+      if (markedNames.length > 0) {
+        const missing = await findMissingInstalledSkills(openedSandbox, markedNames);
+        for (const name of missing) pendingSet.add(name);
+      }
+    }
+    const pending = [...pendingSet];
     if (withdrawn.length === 0 && pending.length === 0) return;
 
     const next = { ...written };
@@ -321,7 +352,7 @@ export async function syncDynamicSkillFiles(
       ctx.set(DynamicSkillSandboxKey, next);
       return;
     }
-    const sandbox = await open();
+    const sandbox = openedSandbox ?? (await open());
     const pendingSkills = pending
       .map((name) => packages.get(name))
       .filter((skill): skill is MaterializableSkillPackage => skill !== undefined);
@@ -338,7 +369,35 @@ export async function syncDynamicSkillFiles(
       }
     }
     ctx.set(DynamicSkillSandboxKey, next);
-  });
+  };
+
+  if (access.ensurePrepared !== undefined) {
+    access.ensurePrepared((sandbox) => runSync(async () => sandbox, sandbox));
+  } else {
+    access.prepare((open) => runSync(open));
+  }
+}
+
+async function findMissingInstalledSkills(
+  sandbox: Parameters<typeof removeSkillPackageFromSandbox>[0]["sandbox"],
+  names: readonly string[],
+): Promise<string[]> {
+  const checks = await Promise.all(
+    names.map(async (name) => {
+      try {
+        const path = await resolveSandboxSkillWritePath({
+          name,
+          relativePath: "SKILL.md",
+          sandbox,
+        });
+        const head = await sandbox.readTextFile({ endLine: 1, path, startLine: 1 });
+        return head === null ? name : undefined;
+      } catch {
+        return name;
+      }
+    }),
+  );
+  return checks.filter((name): name is string => name !== undefined);
 }
 
 const SKILL_REMOVAL_CONCURRENCY = 8;
