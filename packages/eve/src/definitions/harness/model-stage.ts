@@ -1,6 +1,6 @@
 import type { LanguageModel } from "ai";
 
-import { ContextContainer } from "#context/container.js";
+import { isContextContainer, type ContextContainer } from "#context/container.js";
 import { ContextKey, type ContextAccessor, type ContextReader } from "#context/key.js";
 import {
   AgentSessionRuntimeOverridesKey,
@@ -336,7 +336,7 @@ export async function chooseModel(
   ctx: ContextAccessor,
   input: Pick<InternalLayerRun, "container" | "mode" | "where">,
 ): Promise<ModelChoice | undefined> {
-  if (ctx instanceof ContextContainer) invalidateHarnessCaches(ctx, stack);
+  if (isContextContainer(ctx)) invalidateHarnessCaches(ctx, stack);
   const fns = stack.layers.flatMap((l) => {
     if (l.resolveModel) return [l.resolveModel];
     const m = l.definition?.model;

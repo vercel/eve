@@ -1270,9 +1270,21 @@ describe("fromPublicTools and mergeProvidedTools", () => {
 
   it("enforces table.agentApproval on buildCoreStepCatalog lazySource.get() lookups", () => {
     const policy = () => "user-approval" as const;
+    const providerTool = {
+      ...inlineTool("provider__search"),
+      behavior: {
+        availability: [],
+        handling: { kind: "provider-tool" as const, provider: "native" as const },
+      },
+    };
     const lazySource: LazyToolSource = {
       describe: async () => undefined,
-      get: (name) => (name === "mcp__run" ? inlineTool("mcp__run") : undefined),
+      get: (name) =>
+        name === "mcp__run"
+          ? inlineTool("mcp__run")
+          : name === "provider__search"
+            ? providerTool
+            : undefined,
       list: async () => [],
       namespaces: [{ description: "MCP", kind: "mcp", name: "mcp" }],
       resolve: async () => undefined,
@@ -1288,6 +1300,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       false,
     );
     expect(catalog.get("mcp__run")?.approval).toBe(policy);
+    expect(catalog.get("provider__search")?.approval).toBeUndefined();
   });
 
   it("populates ctx.namespaces once below() resolves floor lazy sources without eagerly evaluating them", async () => {

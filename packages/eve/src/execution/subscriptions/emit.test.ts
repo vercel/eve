@@ -6,7 +6,7 @@ import { channelEventKey } from "./keys.js";
 
 const host = vi.hoisted(() => ({ emit: vi.fn() }));
 vi.mock("#execution/hosts.js", () => ({
-  installedDurableHost: () => ({ subscriptions: { emit: host.emit } }),
+  installedSubscriptionOwners: () => ({ emit: host.emit }),
 }));
 
 const { createEmitChannelEventFn } = await import("./emit.js");

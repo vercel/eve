@@ -19,15 +19,13 @@ const host = vi.hoisted(() => ({
   find: undefined as undefined | ((id: string) => Promise<unknown>),
 }));
 vi.mock("#execution/hosts.js", () => ({
-  installedDurableHost: () => ({
-    subscriptions: {
-      start: host.start,
-      retire: host.retire,
-      async find(id: string) {
-        if (host.find !== undefined) return host.find(id);
-        const binding = host.bindings.get(id);
-        return binding && { binding, opened: undefined };
-      },
+  installedSubscriptionOwners: () => ({
+    start: host.start,
+    retire: host.retire,
+    async find(id: string) {
+      if (host.find !== undefined) return host.find(id);
+      const binding = host.bindings.get(id);
+      return binding && { binding, opened: undefined };
     },
   }),
 }));

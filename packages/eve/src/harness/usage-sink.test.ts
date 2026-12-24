@@ -12,8 +12,9 @@ import {
 import { defineDynamic } from "#definitions/authoring/model.js";
 import { createAgent } from "#embed/create-agent.js";
 import { createCoreSession } from "#embed/core-session.js";
+import { attachParentContext, ContextContainer, contextStorage } from "#context/container.js";
 import type { Publish } from "#harness/session-machine/commit.js";
-import { recordUsage } from "#harness/usage-sink.js";
+import { recordUsage, withUsageSink } from "#harness/usage-sink.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { workflowStepHost } from "#testing/session-host/in-process-host.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -119,6 +120,44 @@ describe("usage-sink and core-host under fallback scope storage", () => {
       releaseFirst();
       expect(await first).toBe("shared-browser/1.0.0");
     });
+  });
+
+  it("records usage when withUsageSink is called with a child context attached to a parent root", async () => {
+    const root = new ContextContainer();
+    const child = attachParentContext(new ContextContainer(), root);
+    const recorded: unknown[] = [];
+    const publish: Publish = async (publication) => {
+      if (Array.isArray(publication)) recorded.push(...publication);
+    };
+
+    await contextStorage.run(child, () =>
+      withUsageSink(child, publish, async () => {
+        await recordUsage({ inputTokens: 11, outputTokens: 4 });
+        await contextStorage.run(root, () => recordUsage({ inputTokens: 7, outputTokens: 2 }));
+      }),
+    );
+
+    expect(recorded).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({
+          kind: "auxiliary",
+          usage: expect.objectContaining({ inputTokens: 11, outputTokens: 4 }),
+        }),
+        type: "usage.recorded",
+      }),
+      expect.objectContaining({
+        data: expect.objectContaining({
+          kind: "auxiliary",
+          usage: expect.objectContaining({ inputTokens: 7, outputTokens: 2 }),
+        }),
+        type: "usage.recorded",
+      }),
+    ]);
+
+    const after: unknown[] = [];
+    await contextStorage.run(child, () => recordUsage({ inputTokens: 1, outputTokens: 1 }));
+    expect(after).toEqual([]);
+    expect(eveGlobalRegistry().get("eve.harness.usageSinks")).toBeInstanceOf(WeakMap);
   });
 });
 

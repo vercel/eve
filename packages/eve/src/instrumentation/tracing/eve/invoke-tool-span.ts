@@ -1,3 +1,4 @@
+import { activeAlsContext } from "#context/container.js";
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { context as otelContext, type Context } from "@opentelemetry/api";
 
@@ -11,11 +12,26 @@ import {
   type InstrumentationHooks,
 } from "#instrumentation/lifecycle.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
+import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
+import { readSessionTraceDecision } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 import { createLogger, formatError } from "#context/logging.js";
-import { applyLiveDeliveryAudienceCeiling } from "#shared/trace-policy.js";
-import { resolveTracePolicy } from "#shared/trace-policy.js";
-import { otelTelemetry, type Attributes, type SpanWriter } from "@vercel/agent-runs";
+import {
+  applyLiveDeliveryAudienceCeiling,
+  DROP_INSTRUMENTATION,
+  intersectInstrumentationDecisions,
+  isSampledTrace,
+  readInstrumentationDecision,
+  resolveTracePolicy,
+  resolveTracePolicyDecision,
+  traceContentCeilingToDecision,
+} from "#shared/trace-policy.js";
+import {
+  currentCapture,
+  otelTelemetry,
+  type Attributes,
+  type SpanWriter,
+} from "@vercel/agent-runs";
 import { contentAttribute, mcpLifecycle, withErrorContent } from "@vercel/agent-runs/otel";
 import {
   DIRECT_TOOL_CALL_ATTRIBUTE,
@@ -110,15 +126,39 @@ async function traced(
   const settings = runtime.otelSettings;
   if (settings === undefined) return await events.run(run, undefined);
 
-  const decision = resolveTracePolicy(
-    settings.tracePolicy,
-    { agentName: input.agentName, ...conversation },
-    (error) =>
-      log.warn("tracePolicy threw; dropping the tool call's trace", {
-        error: formatError(error),
-      }),
-  );
-  if (decision.action === "drop") {
+  const activeCtx = activeAlsContext();
+  const session =
+    activeCtx === undefined ? undefined : readInstrumentationSessionContext(activeCtx);
+  const persisted =
+    activeCtx === undefined ? undefined : readSessionTraceDecision(activeCtx, input.sessionId);
+  const forwardedTracePolicy = session?.forwardedTracePolicy;
+  const ceilingDecision =
+    forwardedTracePolicy === undefined
+      ? undefined
+      : traceContentCeilingToDecision(forwardedTracePolicy.ceiling);
+  const baseDecision =
+    session?.traceSeed?.decision !== undefined
+      ? session.traceSeed.decision
+      : persisted !== undefined
+        ? readInstrumentationDecision(persisted)
+        : session?.traceSeed !== undefined
+          ? resolveTracePolicyDecision(isSampledTrace(session.traceSeed), conversation)
+          : resolveTracePolicy(
+              settings.tracePolicy,
+              { agentName: input.agentName, ...conversation },
+              (error) =>
+                log.warn("tracePolicy threw; dropping the tool call's trace", {
+                  error: formatError(error),
+                }),
+            );
+  const decision =
+    baseDecision === undefined
+      ? DROP_INSTRUMENTATION
+      : ceilingDecision === undefined
+        ? baseDecision
+        : intersectInstrumentationDecisions(baseDecision, ceilingDecision);
+  const inherited = currentCapture();
+  if (decision.action === "drop" || inherited?.emit === false) {
     const suppressed = telemetry.suppressed;
     return await (suppressed !== undefined
       ? suppressed(() => events.run(run, undefined))
@@ -127,11 +167,13 @@ async function traced(
   const content = applyLiveDeliveryAudienceCeiling(
     decision,
     conversation.audience,
-    undefined,
+    forwardedTracePolicy,
     conversation.environment,
   );
-  const recordInputs = content.action === "record" && content.recordInputs;
-  const recordOutputs = content.action === "record" && content.recordOutputs;
+  const recordInputs =
+    content.action === "record" && content.recordInputs && inherited?.recordInputs !== false;
+  const recordOutputs =
+    content.action === "record" && content.recordOutputs && inherited?.recordOutputs !== false;
 
   const spanName = `execute_tool ${input.toolName}`;
   const parent = withOperationTraceContext(withChannelAudience(base, conversation.audience), scope);

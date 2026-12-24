@@ -18,6 +18,7 @@ import {
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
+import { createPresentedRuntimeActionRequestFromToolCall } from "#execution/tool-port/action-presentation.js";
 import {
   executeCalls,
   raceAbort,
@@ -55,7 +56,7 @@ import type {
 } from "#shared/harness-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
-import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { JsonValue } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
 
 const MAX_HARNESS_NEXT_STEPS = 25;
@@ -415,15 +416,19 @@ async function executeHarnessCalls(
 
   await store.publish(
     requestCalls(
-      toolCalls.map((c) => ({
-        action: {
-          callId: c.toolCallId,
-          input: c.input as JsonObject,
-          kind: "tool-call" as const,
-          toolName: c.toolName,
-        },
-        owner: { turnId },
-      })),
+      toolCalls.map((toolCall) => {
+        const { action, hidden, presentationLabel } =
+          createPresentedRuntimeActionRequestFromToolCall({
+            toolCall,
+            tools: catalog,
+          });
+        return {
+          action,
+          hidden,
+          label: presentationLabel,
+          owner: { turnId },
+        };
+      }),
     ),
   );
 

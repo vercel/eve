@@ -133,6 +133,7 @@ export function buildCoreStepCatalog(
         hooks ||
         !table.agentApproval ||
         d.agentApprovalIncluded ||
+        d.behavior?.handling?.kind === "provider-tool" ||
         d.frameworkAction !== undefined ||
         d.interactionOnly
         ? d

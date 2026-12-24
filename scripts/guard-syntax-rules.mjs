@@ -1270,10 +1270,6 @@ const LEAF_IMPORTS = [
   ["evals", ["cli/"]],
   ["self-modification", ["setup/"]],
 ];
-const EXTENSION_MOUNT_IMPORTS = new Set([
-  "#extensions/git/extension/lib/signed-commit.js",
-  "#extensions/git/extension/lib/tooling.js",
-]);
 const EXTENDED_LEAF_IMPORTS = [
   ["acp", ["cli/"]],
   ["source-change", ["cli/", "setup/"]],
@@ -1338,8 +1334,7 @@ export function checkDomainImports(file, violations) {
         ([leaf, callers]) =>
           target.startsWith(`#${leaf}/`) &&
           ![`${leaf}/`, ...callers].some((prefix) => from.startsWith(prefix)),
-      ) &&
-      !(from === "public/internal/git.ts" && EXTENSION_MOUNT_IMPORTS.has(target))
+      )
     ) {
       rule = 78;
     } else if (

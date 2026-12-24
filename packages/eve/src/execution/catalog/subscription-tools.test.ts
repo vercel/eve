@@ -20,12 +20,10 @@ import type { Callable } from "./step-catalog.js";
 
 const held = vi.hoisted(() => ({ bindings: new Map<string, unknown>() }));
 vi.mock("#execution/hosts.js", () => ({
-  installedDurableHost: () => ({
-    subscriptions: {
-      find: async (id: string) => {
-        const binding = held.bindings.get(id);
-        return binding === undefined ? undefined : { binding };
-      },
+  installedSubscriptionOwners: () => ({
+    find: async (id: string) => {
+      const binding = held.bindings.get(id);
+      return binding === undefined ? undefined : { binding };
     },
   }),
 }));

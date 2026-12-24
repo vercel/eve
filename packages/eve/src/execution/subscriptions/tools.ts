@@ -2,8 +2,7 @@ import type { ApprovalPrompt } from "#approval/definition.js";
 import type { AlsContext } from "#context/container.js";
 import { steeredModelCall, turnSteeredMessage } from "#connections/runtime/identity-hold.js";
 import { AuthKey, SessionIdKey, SessionTraceSeedKey } from "#context/keys.js";
-import { installedDurableHost } from "#execution/hosts.js";
-import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
+import { installedSubscriptionOwners } from "#execution/hosts.js";
 import { principalOf } from "#execution/session/principal.js";
 import {
   channelEventKey,
@@ -104,12 +103,7 @@ export function stopSubscriptionEntry(gate: ConnectionSubscriptionGate): Harness
 
 export async function connectionOfSubscription(id: unknown): Promise<string | undefined> {
   if (typeof id !== "string") return undefined;
-  const activeOwners =
-    installedDurableHost()?.subscriptions ??
-    ((globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-subscriptions")] as
-      | SubscriptionOwners
-      | undefined);
-  const found = await activeOwners?.find(id);
+  const found = await installedSubscriptionOwners()?.find(id);
   return found?.binding.source.kind === "connection" ? found.binding.source.name : undefined;
 }
 
@@ -144,10 +138,7 @@ function idSchema() {
 }
 
 function owners() {
-  const host =
-    ((globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-subscriptions")] as
-      | SubscriptionOwners
-      | undefined) ?? installedDurableHost()?.subscriptions;
+  const host = installedSubscriptionOwners();
   if (host === undefined)
     throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
   return host;

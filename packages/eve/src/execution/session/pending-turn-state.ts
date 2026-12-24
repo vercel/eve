@@ -1,9 +1,5 @@
 import { sessionView } from "#harness/session-machine/commit.js";
-import {
-  detachedContinuations,
-  ownOpenRequestIds,
-  storedProjection,
-} from "#harness/session-machine/view.js";
+import { ownOpenRequestIds, storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { SessionProjection } from "#protocol/session-projection.js";
 
@@ -47,10 +43,7 @@ export function pausedOnContinuations(
 ): TurnPause | undefined {
   const view = sessionView(storedProjection(session.state), session.state);
   const hookTokens: string[] = [];
-  for (const entry of [
-    ...(view.turn.continuations ?? []),
-    ...detachedContinuations(session.state),
-  ]) {
+  for (const entry of view.turn.continuations ?? []) {
     for (const token of entry.waiting?.hookTokens ?? []) {
       if (!hookTokens.includes(token)) hookTokens.push(token);
     }

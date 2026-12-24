@@ -8,7 +8,8 @@ import {
   type ApprovalStatus,
 } from "#approval/definition.js";
 import { evaluateApproval } from "#approval/evaluation.js";
-import { markSteeredResponseContext } from "#approval/steered-marker.js";
+import { isSteeredResponseContext, markSteeredResponseContext } from "#approval/steered-marker.js";
+import { eveGlobalRegistry } from "#shared/eve-global.js";
 import { always, never, once, steered } from "#tools/approval/policies.js";
 
 const ctx = (toolName: string, toolInput?: Record<string, unknown>) =>
@@ -202,5 +203,18 @@ describe("strictestApproval", () => {
     expect(await decide(recombined, "bash")).toBe("user-approval");
     expect(parentCalls).toBe(1);
     expect(childCalls).toBe(1);
+  });
+});
+
+describe("steered response context marker", () => {
+  it("tracks steered response contexts in the shared eve global WeakSet, including frozen objects", () => {
+    const frozen = Object.freeze({ responseId: "resp-frozen" });
+    expect(isSteeredResponseContext(frozen)).toBe(false);
+    markSteeredResponseContext(frozen);
+    expect(isSteeredResponseContext(frozen)).toBe(true);
+
+    const shared = eveGlobalRegistry().get("eve.approval.steeredContexts");
+    expect(shared).toBeInstanceOf(WeakSet);
+    expect((shared as WeakSet<object>).has(frozen)).toBe(true);
   });
 });
