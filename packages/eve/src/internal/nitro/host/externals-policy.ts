@@ -42,8 +42,6 @@ export function createExternalsPolicy(input: {
   const untracedExternals = Object.entries(OPTIONAL_ENGINE_PACKAGES_BY_BACKEND_NAME)
     .filter(([backendName]) => !backendNames.has(backendName))
     .map(([, packageName]) => packageName);
-  // A trailing `*` asks Nitro for a full package trace, so a configured external
-  // keeps files no module imports (such as `.wasm` assets) in the hosted output.
   const configuredExternals = new Set(hostMetadata.externalDependencies);
   const traceDeps = collectHostTracedDependencies(hostMetadata).map((dependency) =>
     configuredExternals.has(dependency) ? `${dependency}*` : dependency,
