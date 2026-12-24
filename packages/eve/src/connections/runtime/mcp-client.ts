@@ -365,7 +365,7 @@ export class McpConnectionClient implements ConnectionClient {
 
   async #skillOperation<T>(
     signal: AbortSignal,
-    run: (client: MCPClient, cache: McpSkillCache<SkillManifest>) => Promise<T>,
+    run: (cache: McpSkillCache<SkillManifest>) => Promise<T>,
   ): Promise<T> {
     const connection = this.#connection;
     let rejectedToken: string | undefined;
@@ -382,7 +382,7 @@ export class McpConnectionClient implements ConnectionClient {
         const cache = this.#skillCache(headers);
         try {
           return await this.#request.run({ headers, allowTransportRefresh: false }, () =>
-            this.#retryExpiredSession((client) => run(client, cache)),
+            run(cache),
           );
         } catch (error) {
           if (
@@ -415,8 +415,8 @@ export class McpConnectionClient implements ConnectionClient {
   async listSkills() {
     if (!this.#connection.skills) return [];
     const signal = AbortSignal.timeout(this.#connection.listingTimeoutMs ?? 10_000);
-    return await this.#skillOperation(signal, (client, cache) =>
-      cache.list((staged) => listMcpSkills(client, signal, staged)),
+    return await this.#skillOperation(signal, (cache) =>
+      cache.list(() => this.#retryExpiredSession((client) => listMcpSkills(client, signal))),
     );
   }
 
@@ -430,8 +430,8 @@ export class McpConnectionClient implements ConnectionClient {
       abortSignal,
       AbortSignal.timeout(this.#connection.listingTimeoutMs ?? 10_000),
     ]);
-    return await this.#skillOperation(signal, (client, cache) =>
-      readMcpSkill(client, name, path, signal, cache),
+    return await this.#skillOperation(signal, (cache) =>
+      this.#retryExpiredSession((client) => readMcpSkill(client, name, path, signal, cache)),
     );
   }
 
@@ -773,7 +773,6 @@ export class McpConnectionClient implements ConnectionClient {
     if (this.#transport !== transport) return;
     this.#clientPromise = undefined;
     this.#transport = undefined;
-    this.#skills = undefined;
     this.#catalog = undefined;
   }
 

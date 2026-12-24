@@ -9,7 +9,7 @@ export class McpSkillCache<Manifest extends { uri: string }> {
   #files = new Map<string, { manifest: Manifest; expiresAt: number; bytes: number }>();
   #bytes = 0;
   #catalog?: Catalog;
-  #pending?: Promise<Catalog>;
+  #pending?: Promise<Catalog & { staged: McpSkillCache<Manifest> }>;
 
   get(uri: string): Manifest | undefined {
     const entry = this.#files.get(uri);
@@ -35,13 +35,12 @@ export class McpSkillCache<Manifest extends { uri: string }> {
     this.#bytes += bytes;
   }
 
-  async list(load: (staged: McpSkillCache<Manifest>) => Promise<Catalog>) {
+  async list(load: () => Promise<Catalog & { staged: McpSkillCache<Manifest> }>) {
     if (this.#catalog && this.#catalog.expiresAt > Date.now()) return this.#catalog.entries;
     if (this.#pending) return (await this.#pending).entries;
-    const staged = new McpSkillCache<Manifest>();
-    this.#pending = load(staged);
+    this.#pending = load();
     try {
-      const catalog = await this.#pending;
+      const { staged, ...catalog } = await this.#pending;
       for (const entry of staged.#files.values())
         entry.expiresAt = Math.min(entry.expiresAt, catalog.expiresAt);
       this.#files = staged.#files;

@@ -83,14 +83,11 @@ function validateManifest(skill: z.infer<typeof manifest>) {
   return { name: identity.name, files };
 }
 
-export async function listMcpSkills(
-  client: MCPClient,
-  signal: AbortSignal,
-  staged: McpSkillCache<SkillManifest>,
-) {
+export async function listMcpSkills(client: MCPClient, signal: AbortSignal) {
+  const staged = new McpSkillCache<SkillManifest>();
   const entries: ConnectionSkillMetadata[] = [];
   let expiresAt = Date.now() + maxSkillAgeMs;
-  if (!supportsSkills(client)) return { entries, expiresAt };
+  if (!supportsSkills(client)) return { entries, expiresAt, staged };
   const seen = new Set<string>();
   const cursors = new Set<string>();
   let cursor: string | undefined;
@@ -125,7 +122,7 @@ export async function listMcpSkills(
       entries.push({ name, description: parsed.data.frontmatter.description });
     }
     cursor = result.nextCursor;
-    if (cursor === undefined) return { entries, expiresAt };
+    if (cursor === undefined) return { entries, expiresAt, staged };
     if (cursors.has(cursor)) throw new Error("Repeated skills/list cursor.");
     cursors.add(cursor);
   }

@@ -288,6 +288,35 @@ describe("MCP concurrent requests", () => {
     },
   );
 
+  it("serves a scoped skill cache hit without replacing another scope's live tool session", async () => {
+    let tenant = "tools";
+    const { client, call, requests, initializes } = server(
+      async (request) =>
+        request.method === "skills/list"
+          ? reply(request, { skills: [], ttlMs: 60_000 })
+          : undefined,
+      { sessionful: true, headers: { "X-Tenant": () => tenant } },
+    );
+    await contextStorage.run(sessionContext(), async () => {
+      await client.getToolMetadata();
+      tenant = "manuals";
+      await client.listSkills();
+      tenant = "tools";
+      await call();
+      const before = requests.length;
+      tenant = "manuals";
+      await expect(client.listSkills()).resolves.toEqual([]);
+      expect(requests).toHaveLength(before);
+      tenant = "tools";
+      await call();
+    });
+    expect(initializes()).toBe(3);
+    expect(requests.filter((r) => r.method === "tools/call").map((r) => r.session)).toEqual([
+      "3",
+      "3",
+    ]);
+  });
+
   it("keeps sessionful listings and tool calls usable with per-request headers", async () => {
     const ctx = sessionContext();
     let next = 0;
