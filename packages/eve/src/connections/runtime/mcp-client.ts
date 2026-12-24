@@ -113,7 +113,7 @@ export class McpConnectionClient implements ConnectionClient {
   #skills: { key: string; cache: McpSkillCache<SkillManifest> } | undefined;
   readonly #request = connectionRequestScope<{
     headers: ResolvedConnectionHeaders;
-    skill: boolean;
+    allowTransportRefresh: boolean;
   }>();
   readonly #catalogCache: McpToolCatalogCache | undefined;
   #connection: ResolvedConnectionDefinition;
@@ -304,7 +304,7 @@ export class McpConnectionClient implements ConnectionClient {
       const resolved = scope?.headers ?? (initializing ? initial : await resolve());
       const response = await send(resolved);
       if (
-        scope?.skill ||
+        scope?.allowTransportRefresh === false ||
         response.status !== 401 ||
         resolved.anonymous ||
         resolved.token === undefined ||
@@ -319,7 +319,10 @@ export class McpConnectionClient implements ConnectionClient {
         return await checkAuthorizationResponse(response, true, transport);
       }
       await response.body?.cancel();
-      if (scope) scope.headers = refreshed;
+      if (scope) {
+        scope.headers = refreshed;
+        scope.allowTransportRefresh = false;
+      }
       return await checkAuthorizationResponse(
         await send(refreshed),
         refreshed.anonymous,
@@ -378,7 +381,7 @@ export class McpConnectionClient implements ConnectionClient {
           throw new Error("MCP connection changed during skill retrieval.");
         const cache = this.#skillCache(headers);
         try {
-          return await this.#request.run({ headers, skill: true }, () =>
+          return await this.#request.run({ headers, allowTransportRefresh: false }, () =>
             this.#retryExpiredSession((client) => run(client, cache)),
           );
         } catch (error) {
@@ -577,7 +580,7 @@ export class McpConnectionClient implements ConnectionClient {
       const headers = await resolveConnectionHeaders(this.#connection, {
         anonymousWhenAuthorizationRequired: true,
       });
-      return await this.#request.run({ headers, skill: false }, () =>
+      return await this.#request.run({ headers, allowTransportRefresh: true }, () =>
         this.#runOnTransport(operation),
       );
     }
