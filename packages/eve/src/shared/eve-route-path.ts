@@ -1,4 +1,6 @@
-import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
+export const EVE_ROUTE_PREFIX = "/eve/v1";
+
+export const EVE_SESSION_ROUTE_PATH = `${EVE_ROUTE_PREFIX}/session`;
 
 const EVE_NAMED_AGENT_MOUNT_PATTERN = /^\/eve\/[a-z0-9][a-z0-9_-]*$/;
 const EVE_NAMED_AGENT_PROTOCOL_PATTERN = /^\/eve\/[a-z0-9][a-z0-9_-]*\/v1$/;

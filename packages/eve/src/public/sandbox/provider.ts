@@ -1,6 +1,10 @@
 export {
   defineSandboxProvider,
+  SANDBOX_AGENT_ENV,
+  SandboxSessionGoneError,
+  SandboxTemplateNotProvisionedError,
   type SandboxConnection,
+  type SandboxDeleteOptions,
   type SandboxIdentity,
   type SandboxIdleTimeoutOption,
   type SandboxJson,
@@ -8,13 +12,10 @@ export {
   type SandboxPrepareOption,
   type SandboxProvider,
   type SandboxProviderDefinition,
+  type SandboxProviderFiles,
   type SandboxProviderImplementation,
   type SandboxSessionContext,
   type SandboxSessionEndOptions,
   type SandboxSessionIdleOptions,
   type WithPrepareOption,
-} from "#sandbox/provider.js";
-export type { SandboxDeleteOptions, SandboxProviderFiles } from "#shared/sandbox-provider.js";
-export { SANDBOX_AGENT_ENV } from "#sandbox/runtime/session.js";
-export { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
-export { SandboxTemplateNotProvisionedError } from "#shared/sandbox-template-error.js";
+} from "#sandbox/contracts/provider.js";

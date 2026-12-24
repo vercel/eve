@@ -30,7 +30,7 @@ import {
   type SandboxJson,
   type SandboxProviderImplementation,
   type SandboxSessionContext,
-} from "#public/sandbox/provider.js";
+} from "#sandbox/contracts/provider.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { isErrnoCode, isObject } from "#shared/guards.js";
 import {

@@ -8,7 +8,7 @@ import type { Plugin, PluginOption, ProxyOptions, UserConfig, ViteBuilder } from
 
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { escapeRegex } from "#internal/bundler/filters.js";
-import { stampDevelopmentProxyPeerHeader } from "#internal/http/dev-client-address.js";
+import { stampDevelopmentProxyPeerHeader } from "#services/dev-client/address.js";
 import {
   parseVercelServicesConfig,
   type VercelServicesConfig,

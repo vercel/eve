@@ -14,7 +14,7 @@ import {
   MAX_OUTPUT_LINES,
   truncateTail,
 } from "#sandbox/runtime/truncate-output.js";
-import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { isEveDevEnvironment } from "#shared/dev-environment.js";
 import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
 
 export const BASH_YIELD_SECONDS = 120;

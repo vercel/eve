@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { isEveDevEnvironment } from "#shared/dev-environment.js";
 import { isLoopbackHostname } from "#shared/network-address.js";
 import {
   DEVELOPMENT_WORKFLOW_SECRET_ENV,
   DEVELOPMENT_WORKFLOW_TRANSPORT_HEADER,
-} from "#internal/application/dev-transport.js";
+} from "#services/dev-client/transport.js";
 import { authJson } from "./vercel.js";
 import {
   DEVELOPMENT_MODEL_CREDENTIAL_ROUTE,

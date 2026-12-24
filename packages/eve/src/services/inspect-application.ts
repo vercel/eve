@@ -11,7 +11,7 @@ import {
   EVE_SESSION_STREAM_ROUTE_PATTERN,
 } from "#protocol/routes.js";
 
-export { classifyModelRouting } from "#internal/classify-model-routing.js";
+export { classifyModelRouting } from "#models/classify-model-routing.js";
 export interface ApplicationInspectionMessaging {
   readonly createSessionRoutePath: string;
   readonly sessionMessagesRoutePattern: string;

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { EveProjectContext } from "#internal/project-context.js";
+import type { EveProjectContext } from "#discover/project-context.js";
 import { createFakePrompter } from "#testing/fake-prompter.js";
 import { headlessAsker, interactiveAsker, withAnswers } from "#setup/ask.js";
 import { integrationSetupEnvironment } from "../shared/environment.js";

@@ -28,20 +28,18 @@ import type {
   HostSandboxEnvironmentOptions,
   HostSandboxRuntimeOptions,
 } from "#sandbox/contracts/host-sandbox.js";
-import type {
-  SandboxCommandResult,
-  SandboxProcess,
-  SandboxRemovePathOptions,
-  SandboxWriteFilesOptions,
-} from "#public/sandbox/index.js";
 import {
   SANDBOX_AGENT_ENV,
   SandboxSessionGoneError,
+  type SandboxCommandResult,
   type SandboxConnection,
   type SandboxJson,
+  type SandboxProcess,
   type SandboxProviderImplementation,
+  type SandboxRemovePathOptions,
   type SandboxSessionContext,
-} from "#public/sandbox/provider.js";
+  type SandboxWriteFilesOptions,
+} from "#sandbox/contracts/provider.js";
 import { isErrnoCode, isObject } from "#shared/guards.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 import {

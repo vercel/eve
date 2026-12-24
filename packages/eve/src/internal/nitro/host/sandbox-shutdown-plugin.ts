@@ -1,4 +1,4 @@
-import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { isEveDevEnvironment } from "#shared/dev-environment.js";
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
 
 const SANDBOX_SHUTDOWN_TIMEOUT_MS = 15_000;

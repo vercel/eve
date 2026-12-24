@@ -9,7 +9,7 @@ import {
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { hasEnvValue } from "#internal/resolve-model-endpoint-status.js";
+import { hasEnvValue } from "#models/resolve-model-endpoint-status.js";
 import { isObject } from "#shared/guards.js";
 import { AI_GATEWAY_API_KEY_ENV_VAR } from "#setup/ai-gateway-api-key.js";
 import { findEnvFileWithKey } from "#setup/boxes/detect-ai-gateway.js";

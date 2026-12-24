@@ -1,7 +1,6 @@
-import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { isEveDevEnvironment } from "#shared/dev-environment.js";
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import type { DockerSandboxEnvironmentOptions } from "#sandbox/contracts/docker-sandbox.js";
-import type { SandboxSession } from "#public/sandbox/index.js";
 import type { JustBashSandboxCreateOptions } from "#sandbox/contracts/just-bash-sandbox.js";
 import {
   defineSandboxProvider,
@@ -11,7 +10,8 @@ import {
   type SandboxJson,
   type SandboxProvider,
   type SandboxProviderImplementation,
-} from "#public/sandbox/provider.js";
+  type SandboxSession,
+} from "#sandbox/contracts/provider.js";
 import type { VercelSandboxCreateOptions } from "#sandbox/contracts/vercel-sandbox.js";
 import { withAdoptedSandboxSessionStates, withRecordedSandboxProvider } from "#sandbox/state.js";
 import { isObject } from "#shared/guards.js";

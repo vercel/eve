@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { EveProjectContext } from "#internal/project-context.js";
+import type { EveProjectContext } from "#discover/project-context.js";
 import { createFakePrompter } from "#testing/fake-prompter.js";
 import { FRAMEWORK_HOSTED_CONFIGS } from "#setup/integrations/web/hosted-config.js";
 import { WizardCancelledError } from "#setup/step.js";
@@ -72,7 +72,7 @@ vi.mock("./registry-client.js", async (importOriginal) => ({
 }));
 
 vi.mock("#setup/scaffold/index.js", () => ({ isEveProject }));
-vi.mock("#internal/project-context.js", () => ({ resolveEveProjectContext }));
+vi.mock("#discover/project-context.js", () => ({ resolveEveProjectContext }));
 vi.mock("./registry-pnpm-build-policy-flow.js", () => ({ prepareDeclaredPnpmBuildPolicy }));
 vi.mock("#setup/scaffold/workspace-root.js", () => ({ applyPackageManagerWorkspaceConfiguration }));
 vi.mock("#internal/application/package.js", () => ({ resolveInstalledPackageInfo }));

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   DEVELOPMENT_WORKFLOW_SECRET_ENV,
   DEVELOPMENT_WORKFLOW_TRANSPORT_HEADER,
-} from "#internal/application/dev-transport.js";
+} from "#services/dev-client/transport.js";
 import {
   DEVELOPMENT_MODEL_CREDENTIAL_ROUTE,
   DEVELOPMENT_MODEL_MISSING_CREDENTIAL_REASON,
@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   key: vi.fn(),
   chatgpt: vi.fn(),
 }));
-vi.mock("#internal/development-environment.js", () => ({
+vi.mock("#services/dev-client/environment.js", () => ({
   loadDevelopmentEnvironmentFiles: mocks.environment,
 }));
 vi.mock("./gateway-credential.js", () => ({ resolveGatewayModelCredential: mocks.gateway }));

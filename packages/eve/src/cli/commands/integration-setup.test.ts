@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { EveProjectContext } from "#internal/project-context.js";
+import type { EveProjectContext } from "#discover/project-context.js";
 import { createFakePrompter } from "#testing/fake-prompter.js";
 import { InteractionRequired, select } from "#setup/ask.js";
 import { ensureVercelProject } from "#setup/flows/ensure-vercel-project.js";
@@ -35,7 +35,7 @@ vi.mock("#setup/scaffold/index.js", async (importOriginal) => ({
   isEveProject,
 }));
 vi.mock("#setup/integrations/runner.js", () => ({ runIntegrationSetup: vi.fn() }));
-vi.mock("#internal/project-context.js", () => ({ resolveEveProjectContext }));
+vi.mock("#discover/project-context.js", () => ({ resolveEveProjectContext }));
 vi.mock("#setup/flows/ensure-vercel-project.js", () => ({ ensureVercelProject: vi.fn() }));
 
 function logger(): RegistryCommandLogger & { errors: string[] } {

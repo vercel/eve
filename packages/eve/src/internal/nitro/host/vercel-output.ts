@@ -14,7 +14,7 @@ import { dirname, join, relative } from "node:path";
 
 import { copyJustBashSandboxTemplates } from "#internal/just-bash-template-staging.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
-import type { HostRouteTable } from "#internal/nitro/host/host-routes.js";
+import type { HostRouteTable } from "#routes/host-route-table.js";
 import { VERCEL_SCHEDULES_FUNCTION_ROUTE } from "#internal/nitro/host/vercel-build-output-config.js";
 import { WORKFLOW_FLOW_ASSETS_DIR } from "#internal/workflow-build/builder-support.js";
 import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";

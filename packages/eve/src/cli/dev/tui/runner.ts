@@ -9,7 +9,7 @@ import {
 } from "#client/session-store.js";
 import { isAbortError } from "#client/session-store-helpers.js";
 import type { SendTurnPayload } from "#client/types.js";
-import { devBootPhase, type DevBootProgressReporter } from "#internal/dev-boot-progress.js";
+import { devBootPhase, type DevBootProgressReporter } from "#hosts/dev-server/boot-progress.js";
 import {
   activeTurn,
   delivery,

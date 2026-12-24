@@ -15,7 +15,7 @@ import {
   clientUrl,
   validateHttpEndpointRequest,
   validateHttpMetadataRequest,
-} from "#internal/http/request-guards.js";
+} from "#services/http/request-guards.js";
 import { readRouteSessionCreator } from "#channel/route-context.js";
 import { routeAuth, type AuthFn } from "#channels/auth.js";
 import {

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { RunInput, SessionAuthContext } from "#channel/types.js";
 import { ChannelKey } from "#execution/session/runtime-context-keys.js";
-import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
+import { resolveInstrumentationEnvironment } from "#shared/dev-environment.js";
 import { buildConversationContext, toAudienceCaller } from "#channel/conversation-context.js";
 import {
   ConversationContextKey,

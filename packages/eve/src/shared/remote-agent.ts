@@ -1,6 +1,6 @@
 import type { HeadersValue } from "#client/types.js";
 import type { OutboundAuthFn } from "#shared/outbound-auth.js";
-import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
+import { EVE_SESSION_ROUTE_PATH } from "#shared/eve-route-path.js";
 import type { AgentToolExposure } from "#shared/agent-definition.js";
 
 /**

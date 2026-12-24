@@ -1,7 +1,7 @@
 import { createGateway, type LanguageModel } from "ai";
 import { registerSemanticErrorRules } from "#execution/model-port/semantic-errors/index.js";
 import { GATEWAY_RULES } from "#execution/model-port/semantic-errors/rules/gateway.js";
-import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { isEveDevEnvironment } from "#shared/dev-environment.js";
 import { resolveModelApiKey } from "./api-key.js";
 import {
   developmentModelBrokerAvailable,

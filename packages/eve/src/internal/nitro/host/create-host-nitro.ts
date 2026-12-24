@@ -19,7 +19,7 @@ import { resolveRolldownPackageDir } from "#internal/bundler/rolldown.js";
 import { onVendoredDependencyLog } from "#internal/bundler/vendored-dependency-log.js";
 import { createHostNoExternals } from "#internal/nitro/host/externals-policy.js";
 import { createHostPlugins } from "#internal/nitro/host/host-plugins.js";
-import { type HostNitroRoutes, renderHostRoutes } from "#internal/nitro/host/host-routes.js";
+import { type HostNitroRoutes, renderHostRoutes } from "#internal/nitro/host/render-host-routes.js";
 import type { HostRuntimePlugin, HostSpec } from "#internal/nitro/host/host-spec.js";
 import { createInstrumentationEntry } from "#internal/nitro/host/instrumentation-entry.js";
 import {

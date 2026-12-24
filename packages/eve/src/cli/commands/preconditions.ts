@@ -1,5 +1,5 @@
-import type { EveProjectContext } from "#internal/project-context.js";
-import { findEveProjectContext } from "#internal/project-context.js";
+import type { EveProjectContext } from "#discover/project-context.js";
+import { findEveProjectContext } from "#discover/project-context.js";
 import { isEveProject } from "#setup/scaffold/index.js";
 
 export const NOT_AN_AGENT_MESSAGE =

@@ -12,7 +12,7 @@ import {
   type RegistryConfig,
   type RegistrySource,
 } from "./registry-client.js";
-import { resolveEveProjectContext } from "#internal/project-context.js";
+import { resolveEveProjectContext } from "#discover/project-context.js";
 import type { Asker } from "#setup/ask.js";
 import {
   detectWebChatFramework,

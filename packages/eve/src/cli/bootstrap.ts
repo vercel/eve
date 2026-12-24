@@ -4,7 +4,7 @@ import { resolveCliApplicationProject } from "#cli/application-root.js";
 import type { EveCliTelemetry } from "#cli/telemetry/index.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { resolveApplicationRoot } from "#internal/application/paths.js";
-import { resolveEveProjectContext } from "#internal/project-context.js";
+import { resolveEveProjectContext } from "#discover/project-context.js";
 
 export interface CliOutputLogger {
   error(message: string): void;

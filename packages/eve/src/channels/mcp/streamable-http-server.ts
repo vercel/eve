@@ -16,7 +16,7 @@ import {
 
 import type { SessionAuthContext } from "#channel/types.js";
 import type { StandardSchemaV1 } from "#shared/standard-schema.js";
-import { readJsonBody } from "#internal/http/json-body.js";
+import { readJsonBody } from "#services/http/json-body.js";
 import { createLogger, logError } from "#context/logging.js";
 import { withMcpRequestTraceContext } from "#channels/mcp/request-trace-context.js";
 

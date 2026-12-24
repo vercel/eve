@@ -3,10 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eveGlobalRegistry } from "#shared/eve-global.js";
 
 import { turnIdempotencyKey } from "#instrumentation/lifecycle.js";
-import {
-  EVE_EVALUATION_ENV_FLAG,
-  EVE_EVALUATION_RUN_ID_ENV,
-} from "#internal/application/dev-environment.js";
+import { EVE_EVALUATION_ENV_FLAG, EVE_EVALUATION_RUN_ID_ENV } from "#shared/dev-environment.js";
 import {
   finalizeInstrumentationProviders,
   getInstrumentationProviders,
@@ -14,7 +11,7 @@ import {
   seedInstrumentationProviders,
   shutdownInstrumentationProviders,
 } from "#instrumentation/providers.js";
-import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
+import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#shared/dev-environment.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
 import { agentRuns, localTraces, otelIntegration } from "#public/instrumentation/otel.js";
 import {

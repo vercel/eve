@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { SessionAuthContext } from "#channel/types.js";
-import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
+import { startInProcessHttpServer } from "#hosts/dev-server/in-process-http.js";
 import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
 import { startRemoteAgentSession } from "#execution/agent-sessions/remote.js";

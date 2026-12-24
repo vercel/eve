@@ -1,7 +1,7 @@
 // @linux-only: in-process MCP agent channel protocol behavior is OS-independent
 import { describe, expect, it } from "vitest";
 
-import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
+import { startInProcessHttpServer } from "#hosts/dev-server/in-process-http.js";
 import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
 import { requiredRecord, requiredString } from "#testing/scenario-values.js";

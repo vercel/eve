@@ -1,10 +1,16 @@
-import type { JsonObject, JsonValue } from "#protocol/session-events/json.js";
-export type {
-  JsonArray,
-  JsonObject,
-  JsonPrimitive,
-  JsonValue,
-} from "#protocol/session-events/json.js";
+/** JSON-serializable primitive values. */
+export type JsonPrimitive = boolean | number | string | null;
+
+/** JSON-serializable array values. */
+export type JsonArray = readonly JsonValue[];
+
+/** JSON-serializable object values. */
+export interface JsonObject {
+  readonly [key: string]: JsonValue;
+}
+
+/** JSON-serializable values. */
+export type JsonValue = JsonArray | JsonObject | JsonPrimitive;
 
 const INVALID_JSON_VALUE_CANDIDATE = Symbol("invalid-json-value-candidate");
 const JSON_VALUE_ERROR_MESSAGE = "Expected a JSON-serializable value.";
