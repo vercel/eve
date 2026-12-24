@@ -455,11 +455,8 @@ test("rules 74–79 reject upward and cross-domain imports without changing test
     ["testing/example.ts", 'import("#testing/fixture.js");', undefined],
     ["execution/example.test.ts", 'import("#testing/fixture.js");', undefined],
     ["execution/example.ts", 'import("#computer-use/commands.js");', 78],
-    [
-      "public/internal/git.ts",
-      'export * from "#extensions/git/extension/lib/tooling.js";',
-      undefined,
-    ],
+    ["public/internal/git.ts", 'export * from "#extensions/git/extension/lib/tooling.js";', 78],
+    ["public/internal/git.ts", 'export * from "#shared/github-tooling.js";', undefined],
     ["public/internal/git.ts", 'export * from "#extensions/new-extension/index.js";', 78],
     ["client/example.ts", 'import("#evals/runner/run-evals.js");', 78],
     ["cli/run.ts", 'import("#evals/runner/run-evals.js");', undefined],
