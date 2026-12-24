@@ -12,7 +12,7 @@ import {
   isProjectMarkerEntry,
 } from "#discover/filesystem.js";
 import { createDiskProjectSource, type ProjectSource } from "#discover/project-source.js";
-import { findEveProjectContext } from "#internal/project-context.js";
+import { findEveProjectContext } from "#discover/project-context.js";
 
 export type DiscoveryProjectLayout = "flat" | "nested";
 

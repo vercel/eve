@@ -13,7 +13,7 @@ import {
   ConversationContextKey,
   resolveConversationContext,
 } from "#context/conversation-context.js";
-import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
+import { resolveInstrumentationEnvironment } from "#shared/dev-environment.js";
 import { resolveParentLineage } from "#instrumentation/parent-lineage.js";
 import { readInstrumentationPrincipals } from "#instrumentation/principal-summary.js";
 import { ChannelKey } from "#execution/session/runtime-context-keys.js";

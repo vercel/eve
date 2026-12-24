@@ -1,4 +1,4 @@
-import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { isEveDevEnvironment } from "#shared/dev-environment.js";
 import { MODEL_CONNECTION_ENV } from "#shared/model-helper.js";
 import { markMissingModelCredential } from "./development-broker-protocol.js";
 import { readModelSecret, modelKeySecretName } from "./store.js";

@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import type { CliApplicationContext } from "#cli/application-command.js";
-import { findEveProjectContext } from "#internal/project-context.js";
+import { findEveProjectContext } from "#discover/project-context.js";
 
 interface ProjectCommandLogger {
   error(message: string): void;

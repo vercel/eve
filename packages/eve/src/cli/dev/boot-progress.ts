@@ -1,5 +1,5 @@
 import { createLogger } from "#context/logging.js";
-import type { DevBootProgressReporter } from "#internal/dev-boot-progress.js";
+import type { DevBootProgressReporter } from "#hosts/dev-server/boot-progress.js";
 import { startCliLiveRow } from "#cli/ui/live-row.js";
 
 const devBootLog = createLogger("dev.boot");

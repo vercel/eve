@@ -32,7 +32,7 @@ import {
   parseReasoningOption,
 } from "#cli/option-parsers.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
-import { findEveProjectContext } from "#internal/project-context.js";
+import { findEveProjectContext } from "#discover/project-context.js";
 import { parseDevelopmentServerUrl } from "#cli/dev/url.js";
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
 import { registerEveTelemetryCommands } from "#cli/telemetry/command.js";
@@ -41,11 +41,8 @@ import {
   createEveCliTelemetry,
   type EveCliTelemetry,
 } from "#cli/telemetry/index.js";
-import type {
-  DevelopmentServer,
-  DevelopmentServerOptions,
-  ProductionServerHandle,
-} from "#internal/nitro/host/types.js";
+import type { DevelopmentServer, DevelopmentServerOptions } from "#hosts/dev-server/types.js";
+import type { ProductionServerHandle } from "#internal/nitro/host/types.js";
 
 export { resolveDevUiMode, resolveTuiDisplayOptions };
 

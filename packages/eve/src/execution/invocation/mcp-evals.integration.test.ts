@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { mcpChannel } from "#channels/mcp/index.js";
-import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
+import { createInProcessEvalHarness } from "#evals/in-process-eval.js";
 import {
   defineDynamic as defineDynamicConnection,
   defineMcpClientConnection,

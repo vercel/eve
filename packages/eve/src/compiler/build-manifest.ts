@@ -91,7 +91,7 @@ import {
 } from "#internal/authored-module-graph.js";
 import { runWithInProcessCompile } from "#internal/in-process-compile-scope.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
-import { findEveProjectContext } from "#internal/project-context.js";
+import { findEveProjectContext } from "#discover/project-context.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { BUNDLE_FORMAT_VERSION } from "#shared/bundle-format.js";
 import {

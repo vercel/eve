@@ -31,7 +31,7 @@ import type {
   InstrumentationTraceContext,
   InstrumentationTurnStartedEvent,
 } from "#instrumentation/lifecycle.js";
-import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
+import { resolveInstrumentationEnvironment } from "#shared/dev-environment.js";
 import type { ConversationEnvironment } from "#context/conversation-context.js";
 import { createEveTracing } from "#instrumentation/tracing/eve/operation-input.js";
 import {

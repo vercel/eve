@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { findEveProjectContext } from "#internal/project-context.js";
+import { findEveProjectContext } from "#discover/project-context.js";
 import { assembleEveVercelServices } from "#framework/adapters/vercel/assemble-eve-services.js";
 import {
   quoteVercelShellArgument,

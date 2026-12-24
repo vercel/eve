@@ -5,11 +5,6 @@ import {
 import { randomBytes } from "node:crypto";
 import { posix } from "node:path";
 
-import type {
-  SandboxProcess,
-  SandboxRemovePathOptions,
-  SandboxWriteFilesOptions,
-} from "#public/sandbox/index.js";
 import {
   SANDBOX_AGENT_ENV,
   SandboxSessionGoneError,
@@ -17,15 +12,18 @@ import {
   type SandboxConnection,
   type SandboxJson,
   type SandboxPrepareContext,
+  type SandboxProcess,
   type SandboxProviderImplementation,
+  type SandboxRemovePathOptions,
   type SandboxSessionContext,
-} from "#public/sandbox/provider.js";
+  type SandboxWriteFilesOptions,
+} from "#sandbox/contracts/provider.js";
 import type {
   VercelSandboxMountMode,
   VercelSandboxMounts,
   VercelSandboxRuntimeOptions,
+  VercelSandboxSession,
 } from "#sandbox/contracts/vercel-sandbox.js";
-import type { VercelSandboxSession } from "#public/sandbox/vercel.js";
 import {
   VERCEL_EVE_GIT_SANDBOX_IMAGE,
   VERCEL_EVE_SANDBOX_IMAGE,

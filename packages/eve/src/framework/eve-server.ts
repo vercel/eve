@@ -4,7 +4,7 @@ import { access, mkdir, open, readFile, realpath, rm, stat, writeFile } from "no
 import { delimiter, join } from "node:path";
 
 import { resolvePackageRoot } from "#internal/application/package.js";
-import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
+import { DevelopmentServerState } from "#hosts/dev-server/state.js";
 import { readDevelopmentServerId } from "#services/dev-client/runtime-artifacts.js";
 import { readBuiltServerStartFailure } from "#shared/built-server-start-failure.js";
 import { isLoopbackHostname } from "#shared/network-address.js";

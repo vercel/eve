@@ -1,7 +1,7 @@
 import { headlessAsker, interactiveAsker, withAnswers, withPolicy } from "#setup/ask.js";
 import { WEB_CHAT_TEAM_REQUIREMENT } from "#setup/integrations/web/auth-options.js";
 import { ensureVercelProject } from "#setup/flows/ensure-vercel-project.js";
-import { resolveEveProjectContext } from "#internal/project-context.js";
+import { resolveEveProjectContext } from "#discover/project-context.js";
 import { createHeadlessPrompter } from "#setup/headless.js";
 import { createPrompter, type Prompter } from "#setup/prompter.js";
 import { createRegistrySetupClient, type SetupProcess } from "#setup/registry-setup-client.js";

@@ -13,7 +13,7 @@ import {
   type InstrumentationMemoryRecord,
   type MemoryInstrumentation,
 } from "#instrumentation/memory.js";
-import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { isEveDevEnvironment } from "#shared/dev-environment.js";
 import { configuredModelIdOf } from "#models/options.js";
 import { createLogger } from "#context/logging.js";
 import { defaultNamespace, type MemoryScope, type MemoryTurnContext } from "#memory/index.js";

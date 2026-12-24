@@ -1,5 +1,5 @@
 import type { SessionAuthContext } from "#channel/types.js";
-import { readJsonBody } from "#internal/http/json-body.js";
+import { readJsonBody } from "#services/http/json-body.js";
 import { createErrorId, createLogger } from "#context/logging.js";
 
 import type { A2aCallContext, A2aTaskExecution } from "./execution.js";

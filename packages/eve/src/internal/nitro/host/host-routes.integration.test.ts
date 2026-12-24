@@ -17,8 +17,9 @@ import { installCompiledArtifactsOverride } from "#execution/session/runtime-art
 import { EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
-import { createHostRouteTable, renderHostRoutes } from "#internal/nitro/host/host-routes.js";
-import type { WorkflowBacklogModules } from "#internal/nitro/routes/workflow-backlog.js";
+import { createHostRouteTable } from "#routes/host-route-table.js";
+import { renderHostRoutes } from "#internal/nitro/host/render-host-routes.js";
+import type { WorkflowBacklogModules } from "#routes/workflow-backlog.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#protocol/routes.js";
 
@@ -38,18 +39,18 @@ const routeModules = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("#internal/nitro/routes/channel-dispatch.js", () => ({
+vi.mock("#routes/channel-dispatch.js", () => ({
   dispatchChannelPreflightRequest: routeModules.dispatchChannelPreflightRequest,
   dispatchChannelRequest: routeModules.dispatchChannelRequest,
   dispatchChannelWebSocketRequest: routeModules.dispatchChannelWebSocketRequest,
 }));
-vi.mock("#internal/nitro/routes/connection-events.js", () => ({
+vi.mock("#routes/connection-events.js", () => ({
   handleConnectionEventRequest: routeModules.handleConnectionEventRequest,
 }));
-vi.mock("#internal/nitro/routes/workflow-backlog.js", () => ({
+vi.mock("#routes/workflow-backlog.js", () => ({
   handleWorkflowBacklogRequest: routeModules.handleWorkflowBacklogRequest,
 }));
-vi.mock("#internal/nitro/routes/schedule-task.js", () => ({
+vi.mock("#routes/schedule-task.js", () => ({
   dispatchScheduleTask: routeModules.dispatchScheduleTask,
 }));
 

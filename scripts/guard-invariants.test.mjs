@@ -36,6 +36,7 @@ import {
   checkRule95,
   checkRule96WorkflowQuarantine,
   checkRule97NoFunctionToStringCacheKey,
+  checkRule98NitroProductionOnly,
   checkWorkflowBoundary,
   WORKFLOW_ENTRY_CALLERS,
   WORKFLOW_QUARANTINE_FILES,
@@ -551,7 +552,12 @@ test("rules 81–82 keep built-in adapters out of runtime and public entries thi
     ["public/memory/index.ts", "export const implementedHere = () => true;", 82],
     ["public/memory/index.ts", 'export * from "#memory/index.js";', undefined],
     ["execution/example.ts", 'import("#public/memory/index.js");', 82],
-    ["sandbox/providers/docker.ts", 'import("#public/sandbox/provider.js");', undefined],
+    ["sandbox/providers/docker.ts", 'import("#public/sandbox/provider.js");', 82],
+    [
+      "sandbox/runtime/bindings/vercel-errors.ts",
+      'import("#public/workflow/index.js");',
+      undefined,
+    ],
     ["tools/provided/sleep.ts", 'import("#public/tools/index.js");', undefined],
     ["public/react/index.ts", 'export * from "#client/frameworks/react/index.js";', undefined],
     ["public/react/index.ts", 'export * from "#client/frameworks/vue/index.js";', 82],
@@ -610,7 +616,7 @@ test("rule 44 blocks sandbox orchestration imports inside sandbox bindings and p
       'import "#sandbox/state.js"; export const p = defineSandboxProvider({});',
       [],
     ],
-    ["sandbox/runtime/bindings/docker.ts", 'import "#public/sandbox/provider.js";', []],
+    ["sandbox/runtime/bindings/docker.ts", 'import "#sandbox/contracts/provider.js";', []],
   ];
   for (const [file, code, expected] of cases) {
     const violations = [];
@@ -1054,7 +1060,7 @@ test("rule 96 permits allowlisted quarantine files and dynamic-only imports in t
   );
   checkRule96WorkflowQuarantine(
     makeFile(
-      "packages/eve/src/internal/nitro/routes/runtime-stack.ts",
+      "packages/eve/src/routes/runtime-stack.ts",
       `import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";`,
     ),
     violations,
@@ -1090,4 +1096,23 @@ test("rule 97 bans prepare.toString() cache keys in sandbox and hosts", () => {
     clean,
   );
   assert.deepEqual(clean, []);
+});
+
+test("rule 98 keeps Nitro host production-only", () => {
+  const cases = [
+    ["hosts/dev-server/in-process-http.ts", 'import "#internal/nitro/host/types.js";', [98]],
+    ["cli/dev/command.ts", 'import "#internal/nitro/host.js";', [98]],
+    ["routes/channel-dispatch.ts", 'import "#internal/nitro/host/render-host-routes.js";', [98]],
+    ["hosts/dev-server/in-process-http.ts", 'import "#routes/host-route-table.js";', []],
+    ["cli/commands/build.ts", 'import "#internal/nitro/host.js";', []],
+  ];
+  for (const [file, code, expected] of cases) {
+    const violations = [];
+    checkRule98NitroProductionOnly(makeFile(`packages/eve/src/${file}`, code), violations);
+    assert.deepEqual(
+      violations.map(({ rule }) => rule),
+      expected,
+      `${file}: ${code}`,
+    );
+  }
 });

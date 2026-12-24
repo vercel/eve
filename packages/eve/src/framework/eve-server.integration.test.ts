@@ -4,7 +4,7 @@ import { delimiter, dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
+import { DevelopmentServerState } from "#hosts/dev-server/state.js";
 
 const spawnMock = vi.hoisted(() => vi.fn());
 

@@ -14,7 +14,7 @@ import {
   isOtelDeclaration,
   isOtelIntegration,
 } from "#instrumentation/tracing/eve/otel-declaration.js";
-import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
+import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#shared/dev-environment.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { eveGlobal } from "#shared/eve-global.js";
 

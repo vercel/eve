@@ -4,7 +4,7 @@ import type {
   UpdateScheduleParams,
 } from "@vercel/schedules";
 
-import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { isEveDevEnvironment } from "#shared/dev-environment.js";
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { isVercelSchedulesDevEnvironment } from "#schedules/internal/dev-environment.js";
 import {

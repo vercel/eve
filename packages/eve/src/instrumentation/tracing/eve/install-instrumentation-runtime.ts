@@ -10,7 +10,7 @@ import {
   installProviderOnlyInstrumentationRuntime,
   settleInstrumentationOperations,
 } from "#instrumentation/non-otel-runtime.js";
-import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
+import { resolveInstrumentationEnvironment } from "#shared/dev-environment.js";
 import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { createAgentOtelInstrumentation } from "#instrumentation/tracing/eve/agent-otel-provider.js";
 import {

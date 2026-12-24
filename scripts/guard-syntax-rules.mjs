@@ -400,6 +400,7 @@ function checkRule37(file, violations) {
     file.posix.startsWith("packages/eve/src/harness/") && !isTestFile(file.posix);
   const productionExecution =
     ["execution/", "hosts/"].some((dir) => file.posix.startsWith(`${EVE_SRC}${dir}`)) &&
+    file.posix !== "packages/eve/src/hosts/dev-server/in-process-dev.ts" &&
     !isTestFile(file.posix);
   if (
     file.posix !== INSTRUMENTATION_LIFECYCLE_CONTRACT &&
@@ -480,7 +481,7 @@ export function checkRule44(file, violations) {
   const exemptions = SANDBOX_CORE_IMPORT_EXEMPTIONS.get(file.posix);
   checkImports(file, violations, 44, (_imp, resolved) =>
     SANDBOX_CORE_IMPORT_RE.test(resolved) && !exemptions?.has(resolved)
-      ? "Sandbox providers reach the provider contract only through #public/sandbox/* and may not import core sandbox modules. Use the public contract, or an engine helper such as another binding module."
+      ? "Sandbox providers reach the provider contract only through #sandbox/contracts/* and may not import core sandbox modules. Use the contract module, or an engine helper such as another binding module."
       : undefined,
   );
   if (!file.posix.startsWith("packages/eve/src/sandbox/providers/")) return;
@@ -1431,9 +1432,9 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "hosts/runtime/world-strategy.ts": ["default-world.js"],
     "internal/nitro/host/build-deployment-id.ts": ["deployment-id.js"],
     "internal/nitro/host/compiled-artifacts.ts": ["world-target.js"],
-    "internal/nitro/host/host-routes.ts": ["flow-route.js", "queue.js"],
     "internal/nitro/host/vercel-build-output-config.ts": ["flow-route.js", "queue.js"],
-    "internal/nitro/routes/runtime-stack.ts": ["runtime.js"],
+    "routes/host-route-table.ts": ["flow-route.js", "queue.js"],
+    "routes/runtime-stack.ts": ["runtime.js"],
     "internal/workflow-build/builder-support.ts": [
       "runtime/quickjs-assets.js",
       "runtime/workflow-registry.js",
@@ -1510,7 +1511,7 @@ const CHANNEL_ADAPTER_IMPORTERS =
 const BUILTIN_CHANNEL_IMPORT = /^(?:#(?:public\/)?channels\/|eve\/channels(?:\/|$))/;
 const CLIENT_FRAMEWORK_ENTRY = /^public\/(react|vue|solid|svelte)\/index\.ts$/;
 const PUBLIC_CONTRACT_IMPORTERS =
-  /^(?:public\/|testing\/|index\.ts$|tools\/provided\/|hosts\/workflow\/tools\/provided\/|hosts\/workflow\/subagents\/workflow\.ts$|sandbox\/providers\/|sandbox\/runtime\/bindings\/)/;
+  /^(?:public\/|testing\/|index\.ts$|tools\/provided\/|hosts\/workflow\/tools\/provided\/|hosts\/workflow\/subagents\/workflow\.ts$|sandbox\/runtime\/bindings\/vercel-errors\.ts$)/;
 
 export function checkAdapterBoundary(file, violations) {
   if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
@@ -1759,7 +1760,8 @@ export const WORKFLOW_QUARANTINE_FILES = new Set([
   ...WORKFLOW_DYNAMIC_BRIDGE_FILES,
   "hosts/runtime/provided-workflow-tools.ts",
   "hosts/runtime/world-strategy.ts",
-  "internal/nitro/routes/runtime-stack.ts",
+  "routes/host-route-table.ts",
+  "routes/runtime-stack.ts",
   "internal/package-imports.ts",
   "cli/commands/logs-events.ts",
   "cli/dev/diagnostic-dump.ts",
@@ -1841,6 +1843,7 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkRule95(file, v);
   checkRule96WorkflowQuarantine(file, v);
   checkRule97NoFunctionToStringCacheKey(file, v);
+  checkRule98NitroProductionOnly(file, v);
 }
 
 export function checkRule97NoFunctionToStringCacheKey(file, violations) {
@@ -1873,4 +1876,17 @@ export function checkRule97NoFunctionToStringCacheKey(file, violations) {
       );
     }
   });
+}
+
+const NITRO_PRODUCTION_ONLY_FORBIDDEN_CALLERS = ["cli/dev/", "hosts/dev-server/", "routes/"];
+
+export function checkRule98NitroProductionOnly(file, violations) {
+  if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
+  const from = file.posix.slice(EVE_SRC.length);
+  if (!NITRO_PRODUCTION_ONLY_FORBIDDEN_CALLERS.some((prefix) => from.startsWith(prefix))) return;
+  checkImports(file, violations, 98, (_imp, resolved) =>
+    resolved.startsWith("#internal/nitro/")
+      ? `imports ${resolved} from ${from}. The Nitro host is production-only (internal/nitro/AGENTS.md rule 2); shared HTTP routes belong in #routes/* and local dev host code belongs in #hosts/dev-server/*.`
+      : undefined,
+  );
 }

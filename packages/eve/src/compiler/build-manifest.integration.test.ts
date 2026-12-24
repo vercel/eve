@@ -11,7 +11,7 @@ import {
 } from "#execution/session/runtime-artifacts-source.js";
 import { createRuntimeSession, withRuntimeSession } from "#execution/session/runtime-session.js";
 import { buildVercelAgentSummary } from "#internal/nitro/host/build-vercel-agent-summary.js";
-import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
+import { buildAgentInfoResponse } from "#routes/agent-info/build-agent-info-response.js";
 import { toServerCoreAgentInput } from "#hosts/runtime/lower-agent-config.js";
 import { resolveRuntimeModelSelection } from "#models/resolve-model.js";
 import { loadResolvedCompiledSchedules } from "#schedules/runtime/resolve-schedule.js";

@@ -15,7 +15,7 @@ import {
   collectSubagentRegistries,
   sessionAgentFromConfig,
 } from "#hosts/runtime/lower-agent-config.js";
-import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
+import { buildAgentInfoResponse } from "#routes/agent-info/build-agent-info-response.js";
 import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
 import { defineModel, isDefinedModel } from "#models/definition.js";
 import { configuredModelIdOf } from "#models/options.js";

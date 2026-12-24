@@ -1,7 +1,7 @@
 import { join } from "node:path";
 
 import type { AgentInfoResult } from "#client/index.js";
-import { hasEnvValue, resolveGatewayCredential } from "#internal/resolve-model-endpoint-status.js";
+import { hasEnvValue, resolveGatewayCredential } from "#models/resolve-model-endpoint-status.js";
 import { pathExists } from "#setup/path-exists.js";
 
 export interface SetupIssue {

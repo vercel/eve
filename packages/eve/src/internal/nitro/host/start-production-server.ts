@@ -4,7 +4,8 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { loadDevelopmentEnvironmentFiles } from "#internal/development-environment.js";
+import { readEnvironmentPort } from "#hosts/dev-server/port.js";
+import { loadDevelopmentEnvironmentFiles } from "#services/dev-client/environment.js";
 import type { ProductionServerHandle } from "#internal/nitro/host/types.js";
 import { EVE_SCHEDULES_DISABLED_ENV } from "#schedules/internal/disabled.js";
 import { extendByWorkflowShutdownGrace } from "#shared/postgres-chart.js";
@@ -12,6 +13,8 @@ import {
   BuiltServerPortInUseError,
   readBuiltServerStartFailure,
 } from "#shared/built-server-start-failure.js";
+
+export { readEnvironmentPort };
 
 const DEFAULT_PRODUCTION_SERVER_HOST = "0.0.0.0";
 const DEFAULT_PRODUCTION_SERVER_PORT = 3000;
@@ -24,24 +27,6 @@ const WILDCARD_LISTEN_HOSTNAMES: ReadonlySet<string> = new Set(["[::]", "::", "0
 
 function resolveOutputServerEntry(appRoot: string): string {
   return join(resolve(appRoot), ".output", "server", "index.mjs");
-}
-
-export function readEnvironmentPort(
-  raw: string | undefined = process.env.PORT,
-): number | undefined {
-  if (raw === undefined || raw.trim() === "") {
-    return undefined;
-  }
-
-  const parsed = Number(raw);
-
-  if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65_535) {
-    throw new Error(
-      `Invalid PORT environment variable "${raw}". Expected an integer between 0 and 65535.`,
-    );
-  }
-
-  return parsed;
 }
 
 function normalizeServerClientUrl(serverUrl: string): string {

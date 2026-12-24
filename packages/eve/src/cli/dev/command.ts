@@ -6,7 +6,7 @@ import { FORCED_EXIT_BACKSTOP_MS, installShutdownSignal } from "#cli/shutdown.js
 import { startCliLiveRow } from "#cli/ui/live-row.js";
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
 import type { EveCliSetupStepEvent, EveCliTelemetry } from "#cli/telemetry/index.js";
-import type { DevelopmentServer, DevelopmentServerOptions } from "#internal/nitro/host/types.js";
+import type { DevelopmentServer, DevelopmentServerOptions } from "#hosts/dev-server/types.js";
 
 import { createDevBootProgressReporter } from "./boot-progress.js";
 import {
@@ -54,7 +54,7 @@ async function loadDevelopmentTuiStartupModule() {
 }
 
 async function loadStartHost(): Promise<NonNullable<DevelopmentCommandRuntime["startHost"]>> {
-  return (await import("#cli/dev/in-process-dev.js")).createInProcessDevelopmentServer;
+  return (await import("#hosts/dev-server/in-process-dev.js")).createInProcessDevelopmentServer;
 }
 
 async function runOnboardingWhileServerStarts(input: {
@@ -66,7 +66,7 @@ async function runOnboardingWhileServerStarts(input: {
 }): Promise<StartupOnboardingResult> {
   const [{ runStartupOnboarding }, { findEveProjectContext }] = await Promise.all([
     import("#cli/dev/tui/startup-onboarding.js"),
-    import("#internal/project-context.js"),
+    import("#discover/project-context.js"),
   ]);
   const projectContext = await findEveProjectContext(input.applicationRoot);
   return await runStartupOnboarding({
@@ -208,7 +208,7 @@ export function registerRemoteCommands(input: {
         }
         const { loadDevelopmentEnvironmentFiles } = await import("#cli/dev/environment.js");
         const { runRemotePrint } = await import("#cli/dev/remote-print.js");
-        const { findEveProjectContext } = await import("#internal/project-context.js");
+        const { findEveProjectContext } = await import("#discover/project-context.js");
         await loadDevelopmentEnvironmentFiles(applicationContext.root);
         const projectContext = await findEveProjectContext(applicationContext.root);
         const lifecycle = installShutdownSignal();
@@ -464,7 +464,7 @@ export function registerDevelopmentCommand(input: {
 
       const inProcessServer =
         useInProcessSession && handle.kind === "started" && "createSession" in server
-          ? (server as import("./in-process-dev.js").InProcessDevelopmentServer)
+          ? (server as import("#hosts/dev-server/in-process-dev.js").InProcessDevelopmentServer)
           : undefined;
       if (inProcessServer?.ready !== undefined) {
         startSettled = false;

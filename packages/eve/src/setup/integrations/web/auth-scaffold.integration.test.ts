@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { resolveEveProjectContext } from "#internal/project-context.js";
+import { resolveEveProjectContext } from "#discover/project-context.js";
 import { createFakePrompter } from "#testing/fake-prompter.js";
 import { headlessAsker, withAnswers } from "#setup/ask.js";
 import { detectPackageManager } from "#setup/package-manager.js";

@@ -1,14 +1,14 @@
-import type { VercelSandboxSession } from "#public/sandbox/vercel.js";
 import { createVercelSandbox } from "#sandbox/runtime/bindings/vercel.js";
 import type { VercelCreateOptions } from "#sandbox/runtime/bindings/vercel-sdk-types.js";
 import {
   defineSandboxProvider,
   type SandboxProvider,
   type WithPrepareOption,
-} from "#public/sandbox/provider.js";
+} from "#sandbox/contracts/provider.js";
 import type {
   VercelSandboxCreateOptions,
   VercelSandboxRuntimeOptions,
+  VercelSandboxSession,
 } from "#sandbox/contracts/vercel-sandbox.js";
 
 /** Vercel create options plus `prepare`, which receives a {@link VercelSandboxSession}. */

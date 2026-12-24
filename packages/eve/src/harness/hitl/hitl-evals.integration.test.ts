@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
+import { createInProcessEvalHarness } from "#evals/in-process-eval.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/agent.js";
 import { createAgent } from "#embed/create-agent.js";
 import { eveChannel, type EveAuthFn } from "#eve-channel/index.js";

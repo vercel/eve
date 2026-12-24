@@ -5,7 +5,7 @@ import type {
   VercelCreateOptions,
   VercelSandbox,
 } from "#sandbox/runtime/bindings/vercel-sdk-types.js";
-import type { VercelSandboxNetworkPolicyOptions } from "#public/sandbox/vercel.js";
+import type { VercelSandboxNetworkPolicyOptions } from "#sandbox/contracts/vercel-sandbox.js";
 import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
 
 export async function ensureVercelSandboxBaseRuntime(sandbox: VercelSandbox): Promise<void> {

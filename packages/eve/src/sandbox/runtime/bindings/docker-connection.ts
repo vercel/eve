@@ -8,8 +8,8 @@ import { expectDockerSuccess } from "#sandbox/runtime/bindings/docker-utils.js";
 import { withConnectionFastPaths } from "#sandbox/runtime/internal-shell.js";
 import { shellQuote } from "#shared/shell-quote.js";
 import { streamToBuffer } from "#sandbox/runtime/stream-utils.js";
-import type { DockerSandboxSession } from "#public/sandbox/docker.js";
-import type { SandboxConnection } from "#public/sandbox/provider.js";
+import type { DockerSandboxSession } from "#sandbox/contracts/docker-sandbox.js";
+import type { SandboxConnection } from "#sandbox/contracts/provider.js";
 
 export type DockerSandboxExtensions = Pick<DockerSandboxSession, "setNetworkPolicy">;
 

@@ -7,7 +7,7 @@ import { createCliProgram, resolveDevUiMode, resolveTuiDisplayOptions, runCli } 
 import { cliTelemetryCommandPaths, internalCliCommandPaths } from "#cli/telemetry/index.js";
 import { MockScreen } from "#testing/tui/mock-terminal.js";
 import type { RunDevelopmentTuiInput } from "#cli/dev/tui/tui.js";
-import type { DevelopmentServerOptions } from "#internal/nitro/host/types.js";
+import type { DevelopmentServerOptions } from "#hosts/dev-server/types.js";
 import { EVE_MESSAGE_STREAM_VERSION, EVE_STREAM_VERSION_HEADER } from "#protocol/session-http.js";
 import { encodeTestLine, testTurnFacts } from "#testing/events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
@@ -29,7 +29,7 @@ vi.mock("#cli/application-root.js", () => ({
 vi.mock("#cli/commands/deploy.js", () => ({ runDeployCommand }));
 vi.mock("#cli/commands/init.js", () => ({ runInitCommand }));
 vi.mock("#cli/commands/set.js", () => ({ runSetCommand }));
-vi.mock("#internal/project-context.js", () => ({
+vi.mock("#discover/project-context.js", () => ({
   findEveProjectContext: vi.fn(async () => undefined),
   resolveEveProjectContext: vi.fn(async (appRoot: string) => ({
     appRoot,

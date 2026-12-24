@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import type { ResolvedDiscoveryProject } from "#discover/project.js";
-import type { EveProjectContext } from "#internal/project-context.js";
+import type { EveProjectContext } from "#discover/project-context.js";
 
 export interface CliApplicationContext {
   root: string;
