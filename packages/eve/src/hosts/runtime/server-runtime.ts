@@ -147,6 +147,10 @@ export function createServerAgent(
           root.config.modelContextWindowTokens !== undefined && {
             modelContextWindowTokens: root.config.modelContextWindowTokens,
           }),
+        ...(rawSub.limits?.sessionUsage === undefined &&
+          root.config.limits?.sessionUsage !== undefined && {
+            limits: { ...rawSub.limits, sessionUsage: root.config.limits.sessionUsage },
+          }),
         ...(usesParentSandbox &&
           root.config.sandbox !== undefined && { sandbox: root.config.sandbox }),
       } as RuntimeAgentDefinition;
@@ -205,7 +209,6 @@ export function createServerAgent(
   };
 
   const collectChildTurnResult = async (
-    rt: EveRuntime,
     sessionId: string,
     delivery: Awaited<ReturnType<ReturnType<EveRuntime["session"]>["send"]>>,
   ) => {
@@ -216,7 +219,7 @@ export function createServerAgent(
     let outputTokens = 0;
     let cacheReadTokens = 0;
     let cacheWriteTokens = 0;
-    for await (const event of rt.session(sessionId).stream({ follow: false })) {
+    for await (const event of delivery.stream()) {
       if (event.type === "usage.recorded") {
         inputTokens += event.data.usage.inputTokens;
         outputTokens += event.data.usage.outputTokens;
@@ -273,7 +276,7 @@ export function createServerAgent(
           const delivery = await rt.session(id).respond(answers, {
             ...(respondOptions?.auth !== undefined && { auth: respondOptions.auth }),
           });
-          return await collectChildTurnResult(rt, id, delivery);
+          return await collectChildTurnResult(id, delivery);
         },
         send: async (id, message, sendOptions) => {
           const isNewChild = !childSessionRuntime.has(id);
@@ -290,7 +293,7 @@ export function createServerAgent(
               outputSchema: sendOptions.outputSchema,
             }),
           });
-          return await collectChildTurnResult(rt, id, delivery);
+          return await collectChildTurnResult(id, delivery);
         },
       },
       onWake: async (sessionId, wake) => {
@@ -404,10 +407,10 @@ export function createServerAgent(
         if (workflowRunsHandle !== undefined) {
           await (await workflowRunsHandle).close();
         }
+        await base.close();
         await Promise.allSettled([...childRuntimes.values()].map((child) => child.close()));
         childRuntimes.clear();
         childSessionRuntime.clear();
-        await base.close();
       } finally {
         await lifecycle.close();
       }

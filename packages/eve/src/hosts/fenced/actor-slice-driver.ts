@@ -57,22 +57,30 @@ export function createActorSliceDriver(
           : baseSerializedContext;
       const startsNewTurn = plan.turnId === undefined;
       const stepChannel: ChannelBindingRecord | undefined =
-        startsNewTurn &&
         channelMeta !== undefined &&
         (currentChannel === undefined || currentChannel.channelKey === channelMeta.channelKey)
-          ? {
-              auth:
-                drive.taken?.auth === undefined ? (currentChannel?.auth ?? null) : drive.taken.auth,
-              channelKey: channelMeta.channelKey,
-              ...(channelMeta.continuationToken !== undefined
-                ? { continuationToken: channelMeta.continuationToken }
-                : currentChannel?.continuationToken !== undefined
-                  ? { continuationToken: currentChannel.continuationToken }
-                  : {}),
-              dispatchedSeq: currentChannel?.dispatchedSeq ?? (drive.record.nextLineSeq ?? 0) - 1,
-              state: { ...currentChannel?.state, ...channelMeta.statePatch },
-              ...(currentChannel?.turnId !== undefined && { turnId: currentChannel.turnId }),
-            }
+          ? startsNewTurn
+            ? {
+                auth:
+                  drive.taken?.auth === undefined
+                    ? (currentChannel?.auth ?? null)
+                    : drive.taken.auth,
+                channelKey: channelMeta.channelKey,
+                ...(channelMeta.continuationToken !== undefined
+                  ? { continuationToken: channelMeta.continuationToken }
+                  : currentChannel?.continuationToken !== undefined
+                    ? { continuationToken: currentChannel.continuationToken }
+                    : {}),
+                dispatchedSeq: currentChannel?.dispatchedSeq ?? (drive.record.nextLineSeq ?? 0) - 1,
+                state: { ...currentChannel?.state, ...channelMeta.statePatch },
+                ...(currentChannel?.turnId !== undefined && { turnId: currentChannel.turnId }),
+              }
+            : currentChannel !== undefined && channelMeta.statePatch !== undefined
+              ? {
+                  ...currentChannel,
+                  state: { ...currentChannel.state, ...channelMeta.statePatch },
+                }
+              : currentChannel
           : currentChannel;
       local.activeControl = plan.control;
       try {

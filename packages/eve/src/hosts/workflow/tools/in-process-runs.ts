@@ -192,6 +192,16 @@ export function createInProcessWorkflowRunsPort(options: {
           ...(input.model !== undefined && { model: input.model }),
           ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
         });
+        const addUsage = (a: TokenUsage, b: TokenUsage | undefined): TokenUsage =>
+          b === undefined
+            ? a
+            : {
+                cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
+                cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+                inputTokens: a.inputTokens + b.inputTokens,
+                outputTokens: a.outputTokens + b.outputTokens,
+              };
+        let totalUsage: TokenUsage = addUsage(ZERO_USAGE, turn.usage);
         while (
           turn.status === "awaiting-input" &&
           turn.interactions !== undefined &&
@@ -254,8 +264,9 @@ export function createInProcessWorkflowRunsPort(options: {
             answers,
             responderAuth !== undefined ? { auth: responderAuth } : { auth: input.auth.current },
           );
+          totalUsage = addUsage(totalUsage, turn.usage);
         }
-        return turn;
+        return { ...turn, usage: totalUsage };
       })
         .then((turn) => {
           const succeededOutput = (
@@ -382,8 +393,18 @@ export function createInProcessWorkflowRunsPort(options: {
         hooks.open<T>(`eve:in-process-remote:${runId}:${String(seq++)}`),
       sleep: (ms) =>
         new Promise((resolve) => {
-          const timer = setTimeout(resolve, Math.max(0, ms));
-          timer.unref?.();
+          const MAX_TIMEOUT_MS = 2_147_483_647;
+          const deadline = Date.now() + Math.max(0, ms);
+          const schedule = () => {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+              resolve();
+              return;
+            }
+            const timer = setTimeout(schedule, Math.min(remaining, MAX_TIMEOUT_MS));
+            timer.unref?.();
+          };
+          schedule();
         }),
       async resumeHook(token, payload) {
         if (hooks.deliver(token, payload)) return;
