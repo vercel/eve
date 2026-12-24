@@ -3,11 +3,8 @@ import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { resumeRoutedHook, sessionLineStore } from "#execution/hosts.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { attemptIdempotencyKey, type InstrumentationEvent } from "#instrumentation/lifecycle.js";
 import {
   finalizeInstrumentationProviders,
@@ -16,12 +13,7 @@ import {
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
-import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import { createTestRuntime } from "#testing/app-harness.js";
 import { ALICE } from "#testing/core-session.js";
-import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#testing/events.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
@@ -154,13 +146,10 @@ describe("instrumentation lifecycle event pairs", () => {
       }),
     );
 
-    const runtime = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
-        }),
-        name: agentName,
-      },
+    const agent = createAgent({
+      defaultTools: false,
+      model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+      name: agentName,
       tools: {
         deploy: defineTool({
           approval: always(),
@@ -170,67 +159,40 @@ describe("instrumentation lifecycle event pairs", () => {
         }),
       },
     });
-    const continuationToken = `http:${agentName}`;
+    const sessionId = `session-${agentName}`;
     const events: SessionStreamEvent[] = [];
-    const sessionId = await runtime.run(async () => {
-      const local = createLocalRuntime({
-        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-      });
-      const { sessionId: runId } = await local.startEntry({
-        input: { message: "Deploy it." },
-        kind: "initial",
-        serializedContext: {
-          ...buildSerializedContext({ auth: { ...ALICE }, channelKind: "http", continuationToken }),
-          "eve.capabilities": { requestInput: true },
-        },
-      });
-      const commandInbox = sessionInboxHookToken(sessionCommandHookToken(runId));
-      const stream = captureTurnEvents({
-        cancel: () => local.dispose(),
-        readable: sessionLineStore(runId).readable(runId),
-      });
-      try {
-        events.push(...(await stream.nextTurn()));
-        const approval = events.find(
-          (e) => e.type === "interaction.opened" && e.data.request.kind === "approval",
-        );
-        await resumeRoutedHook(commandInbox, {
-          auth: ALICE,
-          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-          kind: "send",
-          payload: {
-            answers: [
-              {
-                interactionId:
-                  approval?.type === "interaction.opened" ? approval.data.interactionId : "",
-                optionId: "approve",
-              },
-            ],
-          },
-        });
-        events.push(...(await stream.nextTurn()));
-        await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
-          auth: ALICE,
-          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-          kind: "send",
-          payload: { message: "Cancel me." },
-        });
-        events.push(...(await stream.nextTurn()));
-        await resumeRoutedHook(commandInbox, {
-          auth: ALICE,
-          deliveryId: "control_0",
-          kind: "cancel",
-        });
-        events.push(...(await stream.nextTurn()));
-        await vi.waitFor(() => expectInstrumentationPairs(events, heard, runId));
-      } finally {
-        stream.dispose();
-        const beforeCleanup = heard.length;
-        await local.dispose().catch(() => {});
-        heard.splice(beforeCleanup);
+    try {
+      const session = agent.session(sessionId);
+      const first = await session.send("Deploy it.", { auth: ALICE });
+      await first.result();
+      const snap = await session.snapshot();
+      const approval = snap.events.find(
+        (entry) => entry.type === "interaction.opened" && entry.data.request.kind === "approval",
+      );
+      expect(approval).toBeDefined();
+      await (
+        await session.respond(
+          [
+            {
+              interactionId:
+                approval?.type === "interaction.opened" ? approval.data.interactionId : "",
+              optionId: "approve",
+            },
+          ],
+          { auth: ALICE },
+        )
+      ).result();
+      await (await session.send("Cancel me.", { auth: ALICE })).result();
+      await (await session.cancel()).result();
+      for await (const event of session.stream({ follow: false })) {
+        events.push(event);
       }
-      return runId;
-    });
+      await vi.waitFor(() => expectInstrumentationPairs(events, heard, sessionId));
+    } finally {
+      const beforeCleanup = heard.length;
+      await agent.close().catch(() => {});
+      heard.splice(beforeCleanup);
+    }
 
     expectInstrumentationPairs(events, heard, sessionId);
     expect(heard.some((e) => e.type === "model.retried")).toBe(true);

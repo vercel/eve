@@ -11,7 +11,12 @@ import {
   type ActorSlicePlan,
 } from "./actor-shared.js";
 import type { FencedActorConfig } from "./fenced-actor.js";
-import { fromPendingDelivery, joinSessionContext, type SessionRecord } from "./session-record.js";
+import {
+  fromPendingDelivery,
+  joinSessionContext,
+  type ChannelBindingRecord,
+  type SessionRecord,
+} from "./session-record.js";
 
 export interface ActorSliceCommit {
   readonly snapshot: CoreSnapshot;
@@ -42,11 +47,48 @@ export function createActorSliceDriver(
       const slice = new AbortController();
       local.slice = slice;
       local.steering = new AbortController();
+      const channelMeta = drive.taken?.channelMeta;
+      const currentChannel = drive.record.channel;
+      const baseSerializedContext = joinSessionContext(drive.record);
+      const userStatePatch = channelMeta?.userStatePatch;
+      const serializedContext =
+        userStatePatch !== undefined
+          ? { ...baseSerializedContext, ...userStatePatch }
+          : baseSerializedContext;
+      const startsNewTurn = plan.turnId === undefined;
+      const stepChannel: ChannelBindingRecord | undefined =
+        channelMeta !== undefined &&
+        (currentChannel === undefined || currentChannel.channelKey === channelMeta.channelKey)
+          ? startsNewTurn
+            ? {
+                auth:
+                  drive.taken?.auth === undefined
+                    ? (currentChannel?.auth ?? null)
+                    : drive.taken.auth,
+                channelKey: channelMeta.channelKey,
+                ...(channelMeta.continuationToken !== undefined
+                  ? { continuationToken: channelMeta.continuationToken }
+                  : currentChannel?.continuationToken !== undefined
+                    ? { continuationToken: currentChannel.continuationToken }
+                    : {}),
+                dispatchedSeq: currentChannel?.dispatchedSeq ?? (drive.record.nextLineSeq ?? 0) - 1,
+                state: { ...currentChannel?.state, ...channelMeta.statePatch },
+                ...(currentChannel?.turnId !== undefined && { turnId: currentChannel.turnId }),
+              }
+            : currentChannel !== undefined && channelMeta.statePatch !== undefined
+              ? {
+                  ...currentChannel,
+                  state: { ...currentChannel.state, ...channelMeta.statePatch },
+                }
+              : currentChannel
+          : currentChannel;
+      local.activeControl = plan.control;
       try {
         return await runCoreStep({
           abortSignal: collectSliceAbortSignal(drive, plan, leaseLost, claimSignal),
           ...(config.agentIdentity !== undefined && { agentIdentity: config.agentIdentity }),
           ...(config.cacheScope !== undefined && { cacheScope: config.cacheScope }),
+          cancelDeliveryId: () => local.cancelDeliveryId,
           capabilities: config.capabilities,
           checkpoint: async (snapshot) => {
             if (!open) return;
@@ -85,7 +127,17 @@ export function createActorSliceDriver(
           },
           priority,
           resolveModel: config.resolveModel,
-          serializedContext: joinSessionContext(drive.record),
+          ...(stepChannel !== undefined &&
+            stepChannel.retired !== true &&
+            config.channelHost?.seedStepContext !== undefined && {
+              seedContext: (ctx) =>
+                config.channelHost!.seedStepContext!(ctx, {
+                  binding: stepChannel,
+                  drive,
+                  sessionId: drive.record.sessionId,
+                }),
+            }),
+          serializedContext,
           session,
           ...(config.sessionUsageLimit !== undefined && {
             sessionUsageLimit: config.sessionUsageLimit,
@@ -96,7 +148,9 @@ export function createActorSliceDriver(
         });
       } finally {
         open = false;
-        if (local.slice === slice) local.slice = local.steering = undefined;
+        if (local.slice === slice) {
+          local.slice = local.steering = local.activeControl = undefined;
+        }
         stream.publisher.closeOpening();
       }
     },
@@ -134,6 +188,7 @@ export function createActorSliceDriver(
         (local.cancelling.kind === "turn" && local.cancelling.turnId !== afterTurnId)
       ) {
         local.cancelling = NO_CANCEL;
+        local.cancelDeliveryId = undefined;
       }
       const turn = finishSliceOutcome(
         drive,

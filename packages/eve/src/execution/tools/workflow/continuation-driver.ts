@@ -1,3 +1,4 @@
+import { AnswerRespondersKey } from "#context/keys.js";
 import type { WorkflowRunAddress } from "#context/core-host.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
@@ -28,6 +29,7 @@ import {
   programAgentExecuteInput,
   sendHeldCommands,
 } from "#execution/tools/workflow/continuation-launch.js";
+import { workflowAskPayload } from "#execution/tools/workflow/ask-payload.js";
 import {
   captureCallAuth,
   deltaUsage,
@@ -56,25 +58,71 @@ import {
   workflowToolRunOutcomeToToolResult,
 } from "#execution/tools/workflow/outcome.js";
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
+import { readHitlState } from "#harness/hitl/index.js";
 import {
   endTask,
+  relay,
   settleTask,
   startTask,
   type TaskCallOutcome,
 } from "#harness/session-machine/host-transitions.js";
 import { lateTaskSpend, taskSpend } from "#harness/session-machine/runs.js";
+import { unchangedBy } from "#harness/session-machine/commit.js";
 import {
+  acceptAnswers,
   CANCELLED_CALL_RESULT,
   endContinuation,
   finishRun,
+  openChild,
+  recordChildSent,
   saveContinuations,
+  withdrawInteractions,
 } from "#harness/session-machine/transitions.js";
 import type { StepResult } from "#harness/types.js";
 import { earliestWakeAt, type ContinuationSummary } from "#kernel/continuation.js";
 import { nextTaskHold } from "#kernel/session-state.js";
+import { createEveSessionStreamRoutePath } from "#protocol/routes.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
+import type { ResponseRow } from "#protocol/session-projection/tables.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { resolveToolCallInputObject } from "#shared/tool-call-input.js";
+
+function standingAdmittedAnswer(
+  store: SessionStore,
+  interactionId: string,
+): ResponseRow | undefined {
+  return Object.values(store.view().projection.view.responses)
+    .filter((row) => row.interactionId === interactionId && row.status === "admitted")
+    .sort((a, b) => a.introducedAt - b.introducedAt)
+    .at(-1);
+}
+
+async function syncWorkflowAskWaitIds(store: SessionStore): Promise<void> {
+  const interactions = store.view().projection.view.interactions;
+  const { detached, foreground } = readWorkflowToolContinuations(store.session().state);
+  for (const { continuation, state } of [...foreground, ...detached]) {
+    if (state.phase === "starting") continue;
+    const openAskIds = runRequestIds(store.session(), state.runId).filter(
+      (id) => interactions[id]?.status === "open",
+    );
+    const currentAskIds = continuation.waiting?.askIds ?? [];
+    if (
+      openAskIds.length === currentAskIds.length &&
+      openAskIds.every((id, index) => currentAskIds[index] === id)
+    ) {
+      continue;
+    }
+    const nextWaiting =
+      openAskIds.length > 0
+        ? ({ askIds: [openAskIds[0]!, ...openAskIds.slice(1)] } as const)
+        : ({ hookTokens: [state.hookToken] } as const);
+    const { waiting: _existingWaiting, ...baseContinuation } = continuation;
+    await replaceContinuation(store, {
+      ...baseContinuation,
+      waiting: nextWaiting,
+    });
+  }
+}
 
 async function handleForegroundWake(
   runtime: StepRuntime,
@@ -431,6 +479,12 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
         summaries.push(summary);
         continue;
       }
+      const openAskIds = runRequestIds(store.session(), state.runId).filter(
+        (id) => interactions[id]?.status === "open",
+      );
+      const hasAnsweredAsk = openAskIds.some(
+        (id) => standingAdmittedAnswer(store, id) !== undefined,
+      );
       const hasOutcome = wakes.some(
         (m) =>
           m.from.taskId === undefined &&
@@ -438,17 +492,27 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
           m.from.callId === state.callId &&
           m.from.runId === state.runId,
       );
-      if (hasOutcome) {
+      const hasAskWake = wakes.some(
+        (m) =>
+          (m.kind === "request" ||
+            m.kind === "withdraw" ||
+            m.kind === "agent-started" ||
+            m.kind === "agent-sent") &&
+          m.from.runId === state.runId,
+      );
+      if (hasOutcome || hasAskWake || hasAnsweredAsk) {
         const { canBackground: _bg, waiting: _waiting, ...runnable } = summary;
-        summaries.push({ ...runnable, onSteer: "keep", woken: true });
-      } else if (
-        summary.canBackground === true &&
-        runRequestIds(store.session(), state.runId).some(
-          (id) => interactions[id]?.status === "open",
-        )
-      ) {
+        summaries.push({
+          ...runnable,
+          ...(hasOutcome && { onSteer: "keep" as const }),
+          woken: true,
+        });
+      } else if (openAskIds.length > 0) {
         const { canBackground: _bg, ...nonBackgroundable } = summary;
-        summaries.push(nonBackgroundable);
+        summaries.push({
+          ...nonBackgroundable,
+          waiting: { askIds: [openAskIds[0]!, ...openAskIds.slice(1)] },
+        });
       } else {
         summaries.push(summary);
       }
@@ -456,14 +520,25 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
 
     for (const { continuation, state } of detached) {
       const { state: _state, ...summary } = continuation;
+      const openAskIds = runRequestIds(store.session(), state.runId).filter(
+        (id) => interactions[id]?.status === "open",
+      );
+      const hasAnsweredAsk = openAskIds.some(
+        (id) => standingAdmittedAnswer(store, id) !== undefined,
+      );
       const hasWake = wakes.some(
         (m) =>
           m.from.runId === state.runId &&
           (m.from.taskId === undefined || m.from.taskId === state.taskId),
       );
-      if (hasWake) {
+      if (hasWake || hasAnsweredAsk) {
         const { waiting: _waiting, ...runnable } = summary;
         summaries.push({ ...runnable, woken: true });
+      } else if (openAskIds.length > 0) {
+        summaries.push({
+          ...summary,
+          waiting: { askIds: [openAskIds[0]!, ...openAskIds.slice(1)] },
+        });
       } else {
         summaries.push(summary);
       }
@@ -486,6 +561,80 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
 
     let endedTurn = false;
     for (const message of wakes) {
+      if (message.kind === "agent-started") {
+        const turnId = message.from.turnId ?? activeTurnIdOf(store.view().projection);
+        if (
+          turnId !== undefined &&
+          store.view().projection.view.children[message.session.sessionId] === undefined
+        ) {
+          const commit = openChild(
+            {
+              name: message.session.name,
+              owner: { callId: message.from.callId },
+              sessionId: message.session.sessionId,
+              stream: createEveSessionStreamRoutePath(message.session.sessionId),
+            },
+            { taskId: message.from.taskId, turnId },
+          );
+          await store.apply(unchangedBy(commit, store.view().turn));
+        }
+        continue;
+      }
+      if (message.kind === "agent-sent") {
+        const turnId = message.from.turnId ?? activeTurnIdOf(store.view().projection);
+        if (turnId !== undefined) {
+          const commit = recordChildSent(
+            {
+              callId: message.from.callId,
+              childDeliveryId: message.deliveryId,
+              sessionId: message.sessionId,
+            },
+            { taskId: message.from.taskId, turnId },
+          );
+          await store.apply(unchangedBy(commit, store.view().turn));
+        }
+        continue;
+      }
+      if (message.kind === "request") {
+        if (message.request.kind === "ask") {
+          await store.apply(
+            relay(store.view(), {
+              payload: workflowAskPayload({ ...message, request: message.request }),
+              runId: message.from.runId,
+              workflowAsk: { control: message.request.control },
+            }),
+          );
+        } else if (message.request.kind === "relay") {
+          const control = message.request.event.route?.childSessionInbox?.inbox;
+          const payload =
+            control !== undefined
+              ? {
+                  ...message.request.event,
+                  route: {
+                    childContinuationToken:
+                      message.request.event.route?.childContinuationToken ??
+                      `wf:${message.from.runId}`,
+                  },
+                }
+              : message.request.event;
+          await store.apply(
+            relay(store.view(), {
+              payload,
+              runId: message.from.runId,
+              ...(control !== undefined && { workflowAsk: { control } }),
+            }),
+          );
+        }
+        continue;
+      }
+      if (message.kind === "withdraw") {
+        await runtime.hostPorts.host.workflowRuns?.send(
+          { hookToken: message.control, runId: message.from.runId },
+          { kind: "withdrawn", requestId: message.replyTo },
+        );
+        await store.apply(withdrawInteractions(store.view(), [message.replyTo], "withdrawn"));
+        continue;
+      }
       if (message.from.taskId === undefined) {
         const handledForeground =
           message.kind === "outcome" &&
@@ -500,6 +649,37 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
       }
     }
 
+    const workflowRuns = runtime.hostPorts.host.workflowRuns;
+    if (workflowRuns !== undefined) {
+      const responders = runtime.ctx.get(AnswerRespondersKey) ?? {};
+      const interactions = store.view().projection.view.interactions;
+      const relays = readHitlState(store.session().state).relays;
+      for (const [askId, route] of relays) {
+        if (route.workflowAsk === undefined || route.runId === undefined) continue;
+        if (interactions[askId]?.status !== "open") continue;
+        const ans = standingAdmittedAnswer(store, askId);
+        if (ans === undefined) continue;
+        const responderAuth = responders[ans.responseId] ?? undefined;
+        const responder = store.view().projection.view.deliveries[ans.deliveryId]?.principal;
+        await workflowRuns.send(
+          { hookToken: route.workflowAsk.control, runId: route.runId },
+          packJsonRecord({
+            kind: "answer",
+            requestId: askId,
+            ...(responderAuth !== undefined && { responderAuth }),
+            response: {
+              ...(ans.value?.optionId !== undefined && { optionId: ans.value.optionId }),
+              ...(responder !== undefined && { responder }),
+              status: "answered",
+              ...(ans.value?.text !== undefined && { text: ans.value.text }),
+            },
+          }),
+        );
+        await store.apply(acceptAnswers(store.view(), [ans]));
+      }
+    }
+
+    await syncWorkflowAskWaitIds(store);
     await launchStartingBatch(runtime, store, getCatalog);
     const activeTurnId = activeTurnIdOf(store.view().projection);
     if (endedTurn && store.view().turn.batches.length === 0 && !hasQueuedTurnInput(store.view())) {

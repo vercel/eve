@@ -11,6 +11,7 @@ import type { RunHost } from "#execution/run-host.js";
 import type { ToolStubHost } from "#execution/tool-stub-host.js";
 import { resumeHookWherever } from "#execution/tools/workflow/resume-hook.js";
 import { runWorkflowToolRun } from "#hosts/workflow/tools/run.js";
+import { runWithInProcessWorkflowHost } from "#hosts/runtime/workflow-host.js";
 import {
   workflowToolRunHookToken,
   type StartWorkflowToolRun,
@@ -19,8 +20,7 @@ import type { WorkflowToolRunInput } from "#execution/tools/workflow/types.js";
 import { createLogger, logError } from "#context/logging.js";
 import { createUlid } from "#shared/ulid.js";
 import type { ActorMailbox, ActorTimers } from "./actor.js";
-import { lookupCodeWorkflow } from "./code-workflows.js";
-import { runWithInProcessWorkflowHost } from "./workflow-shim.js";
+import { lookupCodeWorkflow } from "#execution/tools/workflow/code-workflows.js";
 
 const log = createLogger("execution.in-process.runs");
 const FRAMEWORK_BODIES = new Map(

@@ -110,6 +110,9 @@ export interface ConsumedDelivery {
   readonly deliveryId: string;
   readonly parts: readonly UserPart[];
   readonly history?: readonly ImportedMessage[];
+  readonly principal?: import("#protocol/session-events/envelope.js").Principal;
+  readonly reply?: true;
+  readonly source?: import("#protocol/session-events/families/delivery.js").DeliverySource;
 }
 
 function followedTurn(projection: SessionProjection): string | null {

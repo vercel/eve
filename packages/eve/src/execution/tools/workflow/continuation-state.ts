@@ -43,6 +43,13 @@ export type WorkflowToolWakeMessage = Extract<
   { readonly kind: "started" | "reply" | "usage" | "outcome" }
 >;
 
+export type WorkflowToolDriverWakeMessage =
+  | WorkflowToolWakeMessage
+  | Extract<
+      WorkflowToolRunMessage,
+      { readonly kind: "agent-started" | "agent-sent" | "request" | "withdraw" }
+    >;
+
 export interface WorkflowToolTaskCallRef {
   readonly callId: string;
   readonly turnId: string;
@@ -331,7 +338,9 @@ export function isContinuationWakeMessage(
   );
 }
 
-export function toContinuationWake(message: WorkflowToolWakeMessage): ContinuationWakePayload {
+export function toContinuationWake(
+  message: WorkflowToolDriverWakeMessage,
+): ContinuationWakePayload {
   return {
     callId: message.from.taskId ?? message.from.callId,
     payload: packJsonRecord(message),
@@ -340,13 +349,22 @@ export function toContinuationWake(message: WorkflowToolWakeMessage): Continuati
 
 export function parseWorkflowToolWake(
   wake: ContinuationWakePayload,
-): WorkflowToolWakeMessage | undefined {
+): WorkflowToolDriverWakeMessage | undefined {
   const payload = wake.payload;
   if (!isObject(payload) || !isObject(payload.from)) return undefined;
   const raw: object = payload;
   const kind = payload.kind;
-  if (kind === "started" || kind === "reply" || kind === "usage" || kind === "outcome") {
-    return raw as WorkflowToolWakeMessage;
+  if (
+    kind === "started" ||
+    kind === "reply" ||
+    kind === "usage" ||
+    kind === "outcome" ||
+    kind === "agent-started" ||
+    kind === "agent-sent" ||
+    kind === "request" ||
+    kind === "withdraw"
+  ) {
+    return raw as WorkflowToolDriverWakeMessage;
   }
   return undefined;
 }

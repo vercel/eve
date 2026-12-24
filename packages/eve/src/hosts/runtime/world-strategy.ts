@@ -1,3 +1,4 @@
+import { STUB_CONTEXT_KEY } from "#context/key-names.js";
 import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
 import { createImportedHistoryMessages } from "#harness/messages.js";
 import { createInitialSessionRecord } from "#hosts/fenced/session-record.js";
@@ -427,7 +428,50 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             track: inflight.track,
           }),
         readRecord,
-        async seedHistory(sessionId, history, channel) {
+        async patchChannelState(sessionId, patch) {
+          const { io } = await ensureWorld();
+          const handle = await io.open(sessionId, false);
+          if (handle === undefined) return;
+          await io.cas(handle, (existing) => {
+            if (existing === undefined || existing.linesClosed === true) {
+              return { kind: "done", result: undefined };
+            }
+            const currentChannel = existing.channel;
+            if (currentChannel !== undefined && currentChannel.channelKey !== patch.channelKey) {
+              return { kind: "done", result: undefined };
+            }
+            const nextChannel =
+              patch.statePatch !== undefined
+                ? {
+                    auth: currentChannel?.auth ?? null,
+                    channelKey: patch.channelKey,
+                    ...(patch.continuationToken !== undefined
+                      ? { continuationToken: patch.continuationToken }
+                      : currentChannel?.continuationToken !== undefined
+                        ? { continuationToken: currentChannel.continuationToken }
+                        : {}),
+                    dispatchedSeq: currentChannel?.dispatchedSeq ?? (existing.nextLineSeq ?? 0) - 1,
+                    state: { ...currentChannel?.state, ...patch.statePatch },
+                    ...(currentChannel?.turnId !== undefined && { turnId: currentChannel.turnId }),
+                  }
+                : currentChannel;
+            const nextUserState =
+              patch.userStatePatch !== undefined
+                ? { ...existing.userState, ...patch.userStatePatch }
+                : existing.userState;
+            return {
+              kind: "write",
+              record: {
+                ...existing,
+                ...(nextChannel !== undefined && { channel: nextChannel }),
+                ...(nextUserState !== undefined && { userState: nextUserState }),
+                updatedAt: init.now(),
+              },
+              result: undefined,
+            };
+          });
+        },
+        async seedHistory(sessionId, history, channel, toolStubs) {
           const imported = history.length > 0 ? createImportedHistoryMessages(history) : [];
           const { io } = await ensureWorld();
           const handle = (await io.open(sessionId, true))!;
@@ -439,6 +483,9 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
                   record: {
                     ...createInitialSessionRecord(sessionId, init.now()),
                     ...(channel !== undefined && { channel }),
+                    ...(toolStubs !== undefined && {
+                      harnessState: { [STUB_CONTEXT_KEY]: toolStubs },
+                    }),
                     ...(imported.length > 0 && { historyTail: imported }),
                   },
                   result: true,

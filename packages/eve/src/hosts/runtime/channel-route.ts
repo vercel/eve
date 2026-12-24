@@ -8,7 +8,9 @@ import {
 } from "#channel/adapter.js";
 import { createChannelOperations } from "#channel/channel-operations.js";
 import { applyChannelCors, buildChannelCorsHeaders } from "#channel/cors.js";
+import { EveAttachmentError } from "#attachments/errors.js";
 import { attachCommandDelivery } from "#channel/delivery.js";
+import type { Runtime } from "#channel/types.js";
 import {
   isHttpRouteDefinition,
   type HttpRouteDefinition,
@@ -21,6 +23,7 @@ import {
   type UploadPolicy,
 } from "#channel/upload-policy.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { deserializeValidatedCoreEntries, serializeCoreEntries } from "#context/serialize.js";
 import { createLogger, logError } from "#context/logging.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
 import type { ChannelBindingRecord, ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
@@ -242,10 +245,24 @@ async function resolveAdapterMessageFiles(
           : typeof part.data === "string" && /^https?:\/\//i.test(part.data)
             ? part.data
             : undefined;
-    const fetched =
-      href === undefined
-        ? null
-        : await contextStorage.run(container, () => fetchFile(href, adapterCtx));
+    let fetched: Awaited<ReturnType<NonNullable<ChannelAdapter["fetchFile"]>>>;
+    try {
+      fetched =
+        href === undefined
+          ? null
+          : await contextStorage.run(container, () => fetchFile(href, adapterCtx));
+    } catch (error) {
+      const reason =
+        error instanceof EveAttachmentError
+          ? error.message
+          : `Attachment retrieval failed in the "${adapter.kind}" channel.`;
+      changed = true;
+      resolved.push({
+        text: `Attachment ${part.filename?.trim() || "file"} could not be retrieved: ${reason}`,
+        type: "text",
+      });
+      continue;
+    }
     if (fetched === null) {
       resolved.push(part);
       continue;
@@ -263,6 +280,376 @@ async function resolveAdapterMessageFiles(
   return changed ? resolved : message;
 }
 
+export interface EmbeddedRuntimeOptions {
+  readonly channelName?: string;
+  readonly continuationGenerations?: Map<string, number>;
+  readonly defaultAdapter?: ChannelAdapter;
+  readonly waitUntil?: (promise: Promise<unknown>) => void;
+}
+
+export function createEmbeddedRuntime(
+  runtime: EveRuntime,
+  options: EmbeddedRuntimeOptions = {},
+): Runtime {
+  const backend = getRuntimeBackend(runtime);
+  const channelName = options.channelName;
+  const compiled = channelName !== undefined ? backend.channels?.find?.(channelName) : undefined;
+  const defaultAdapter: ChannelAdapter = options.defaultAdapter ??
+    compiled?.adapter ?? { kind: channelName ?? "http" };
+  const continuationGenerations = options.continuationGenerations ?? new Map<string, number>();
+
+  const lookup = async (sessionId: string) => {
+    const record = await backend.readRecord(sessionId);
+    if (
+      record &&
+      (record.sessionId !== sessionId ||
+        (channelName !== undefined &&
+          record.channel !== undefined &&
+          record.channel.channelKey !== channelName))
+    ) {
+      throw new Error("Channel binding mismatch.");
+    }
+    return record;
+  };
+
+  const locate = async (token: string, key = channelName ?? "http") => {
+    const safeKey = key.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "channel";
+    const hashInput = channelName !== undefined ? `${channelName}\0${token}` : token;
+    const prefix = channelName !== undefined ? `ch_${safeKey}` : "ch";
+    const base = `${prefix}_${(await sha256HexAsync(hashInput)).slice(0, 20)}`;
+    for (
+      let gen = continuationGenerations.get(hashInput) ?? 0;
+      gen < MAX_CONTINUATION_GENERATIONS;
+      gen++
+    ) {
+      const sessionId = gen === 0 ? base : `${base}_${gen}`;
+      const record = await lookup(sessionId);
+      if (record?.linesClosed || record?.channel?.retired) continue;
+      continuationGenerations.delete(hashInput);
+      continuationGenerations.set(hashInput, gen);
+      if (continuationGenerations.size > MAX_CONTINUATION_CACHE) {
+        const oldest = continuationGenerations.keys().next().value;
+        if (oldest !== undefined) continuationGenerations.delete(oldest);
+      }
+      return { sessionId, exists: record !== undefined };
+    }
+    throw new Error("Channel session reset limit exceeded.");
+  };
+
+  const resolveActiveSessionId = async (token: string) => {
+    const aliased = backend.channels?.resolveAlias?.(token);
+    if (aliased !== undefined) {
+      const record = await lookup(aliased);
+      if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
+        return aliased;
+      }
+    }
+    const { sessionId, exists } = await locate(token);
+    return exists ? sessionId : undefined;
+  };
+
+  const waitUntil = (task: Promise<unknown>): void => {
+    task.catch(() => undefined);
+    options.waitUntil?.(task);
+  };
+
+  const runDeliver = async (
+    sessionId: string,
+    payload: Parameters<NonNullable<ChannelAdapter["deliver"]>>[0],
+    adapter: ChannelAdapter,
+    opts: {
+      readonly auth?: Parameters<typeof backend.deliverStepInput>[1]["auth"];
+      readonly channelKey?: string;
+      readonly continuationToken?: string;
+      readonly deliveryId?: string;
+      readonly principalPolicy?: Parameters<typeof backend.deliverStepInput>[1]["principalPolicy"];
+      readonly reply?: true;
+      readonly toolStubs?: Parameters<typeof backend.deliverStepInput>[1]["toolStubs"];
+      readonly turnPolicy?: Parameters<typeof backend.deliverStepInput>[1]["turnPolicy"];
+      readonly typedAnswers?: false;
+    },
+  ): Promise<{ readonly delivery: Delivery; readonly ignored: boolean }> => {
+    const effectiveDeliveryId = opts.deliveryId ?? `d_${crypto.randomUUID()}`;
+    const explicitKey =
+      opts.channelKey ??
+      channelName ??
+      (adapter.kind.startsWith("channel:") ? adapter.kind.slice("channel:".length) : undefined);
+    let existingRecordLoaded = false;
+    let existingRecord: Awaited<ReturnType<typeof lookup>>;
+    const loadExistingRecord = async () => {
+      if (!existingRecordLoaded) {
+        existingRecordLoaded = true;
+        existingRecord = await lookup(sessionId);
+      }
+      return existingRecord;
+    };
+    const resolvedKey =
+      explicitKey ??
+      (adapter === defaultAdapter ? (await loadExistingRecord())?.channel?.channelKey : undefined);
+    const registered =
+      resolvedKey !== undefined ? backend.channels?.find?.(resolvedKey) : undefined;
+    const effectiveAdapter = registered?.adapter ?? adapter;
+    const baseAdapter = registered?.adapter ?? defaultAdapter;
+    const adapterPatch =
+      adapter === baseAdapter
+        ? undefined
+        : diffStatePatch(asRecord(baseAdapter.state), asRecord(adapter.state));
+    const mergedPatch = diffStatePatch(undefined, asRecord(payload.state), adapterPatch);
+
+    let stepInput;
+    let deliverStatePatch = mergedPatch;
+    let userStatePatch: JsonObject | undefined;
+    let adapterCtxPair: ReturnType<typeof buildChannelAdapterCtx> | undefined;
+
+    if (opts.reply === true) {
+      stepInput = { message: payload.message };
+    } else if (effectiveAdapter.deliver !== undefined || effectiveAdapter.fetchFile !== undefined) {
+      const record = await loadExistingRecord();
+      const existingBinding = record?.channel;
+      const deliverState = seedChannelState(
+        effectiveAdapter.state,
+        existingBinding?.state === undefined
+          ? mergedPatch
+          : mergedPatch === undefined
+            ? existingBinding.state
+            : { ...existingBinding.state, ...mergedPatch },
+      );
+      const before = snapshotValue(deliverState);
+      adapterCtxPair = buildChannelAdapterCtx({
+        adapter: effectiveAdapter,
+        auth: opts.auth === undefined ? (existingBinding?.auth ?? null) : opts.auth,
+        continuationToken: opts.continuationToken ?? existingBinding?.continuationToken,
+        sessionId,
+        state: deliverState,
+        waitUntil,
+      });
+      const existingUserState = record?.userState;
+      if (existingUserState !== undefined) {
+        await deserializeValidatedCoreEntries(existingUserState, adapterCtxPair.container);
+      }
+      const beforeUserEntries = new Map<string, string>();
+      for (const [key, value] of Object.entries(existingUserState ?? {})) {
+        beforeUserEntries.set(key, JSON.stringify(value));
+      }
+      stepInput = await contextStorage.run(adapterCtxPair.container, () =>
+        effectiveAdapter.deliver !== undefined
+          ? effectiveAdapter.deliver(payload, adapterCtxPair!.ctx)
+          : defaultDeliverResult(payload),
+      );
+      deliverStatePatch = diffStatePatch(before, adapterCtxPair.ctx.state, mergedPatch);
+      const afterUserEntries = serializeCoreEntries(adapterCtxPair.container);
+      const changedUser: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(afterUserEntries)) {
+        if (key.startsWith("eve.") || key.startsWith("eve:")) continue;
+        if (beforeUserEntries.get(key) !== JSON.stringify(value)) {
+          changedUser[key] = value;
+        }
+      }
+      if (Object.keys(changedUser).length > 0) {
+        userStatePatch = JSON.parse(JSON.stringify(changedUser)) as JsonObject;
+      }
+    } else {
+      stepInput = defaultDeliverResult(payload);
+    }
+
+    if (stepInput === undefined) {
+      if (
+        registered !== undefined &&
+        resolvedKey !== undefined &&
+        (deliverStatePatch !== undefined || userStatePatch !== undefined)
+      ) {
+        const serializedPatch =
+          deliverStatePatch !== undefined
+            ? (JSON.parse(JSON.stringify(deliverStatePatch)) as JsonObject)
+            : undefined;
+        await backend.patchChannelState?.(sessionId, {
+          channelKey: resolvedKey,
+          ...(opts.continuationToken !== undefined && {
+            continuationToken: opts.continuationToken,
+          }),
+          ...(serializedPatch !== undefined && { statePatch: serializedPatch }),
+          ...(userStatePatch !== undefined && { userStatePatch }),
+        });
+      }
+      return { delivery: createIgnoredDelivery(sessionId, effectiveDeliveryId), ignored: true };
+    }
+
+    const channelMeta: ChannelDeliveryMeta | undefined =
+      registered !== undefined && resolvedKey !== undefined
+        ? {
+            channelKey: resolvedKey,
+            ...(opts.continuationToken !== undefined && {
+              continuationToken: opts.continuationToken,
+            }),
+            ...(deliverStatePatch !== undefined && {
+              statePatch: JSON.parse(JSON.stringify(deliverStatePatch)) as JsonObject,
+            }),
+            ...(userStatePatch !== undefined && { userStatePatch }),
+          }
+        : undefined;
+    if (channelMeta !== undefined) assertChannelMetaBounds(channelMeta, "delivery metadata");
+
+    const fetchedMessage =
+      adapterCtxPair !== undefined
+        ? await resolveAdapterMessageFiles(
+            stepInput.message,
+            effectiveAdapter,
+            adapterCtxPair.ctx,
+            adapterCtxPair.container,
+          )
+        : stepInput.message;
+    const sanitizedMessage = sanitizeMessageByUploadPolicy(
+      fetchedMessage,
+      effectiveAdapter.uploadPolicy,
+    );
+    const delivery =
+      stepInput.answers !== undefined && stepInput.answers.length > 0
+        ? await backend.deliverStepInput(sessionId, {
+            answers: stepInput.answers,
+            auth: opts.auth,
+            ...(channelMeta !== undefined && { channelMeta }),
+            deliveryId: effectiveDeliveryId,
+            outputSchema: stepInput.outputSchema,
+            preserveAuthAttributes: effectiveAdapter.preserveAuthAttributes,
+            waitUntil,
+          })
+        : await backend.deliverStepInput(sessionId, {
+            auth: opts.auth,
+            ...(channelMeta !== undefined && { channelMeta }),
+            context: stepInput.context,
+            deliveryId: effectiveDeliveryId,
+            history: sanitizeHistoryByUploadPolicy(
+              [...(payload.history ?? []), ...(stepInput.history ?? [])],
+              effectiveAdapter.uploadPolicy,
+            ),
+            inputText: readInputText(stepInput) ?? readInputText(payload),
+            message: sanitizedMessage,
+            ...(stepInput.metadata !== undefined && { metadata: stepInput.metadata }),
+            outputSchema: stepInput.outputSchema,
+            preserveAuthAttributes: effectiveAdapter.preserveAuthAttributes,
+            principalPolicy: opts.principalPolicy,
+            ...(opts.reply === true && { reply: true as const }),
+            ...(opts.toolStubs !== undefined && { toolStubs: opts.toolStubs }),
+            ...((opts.typedAnswers === false || effectiveAdapter.kind === "subagent") && {
+              typedAnswers: false as const,
+            }),
+            turnPolicy: opts.turnPolicy,
+            uploadPolicy: effectiveAdapter.uploadPolicy,
+            waitUntil,
+          });
+    return { delivery, ignored: false };
+  };
+
+  return createEmbeddedChannelRuntime(runtime, backend, {
+    getStreamTailIndex: async (sessionId) => ((await lookup(sessionId))?.nextLineSeq ?? 0) - 1,
+    hasRunnableOwner: async (sessionId) => {
+      const record = await lookup(sessionId);
+      return record !== undefined && !record.linesClosed && !record.channel?.retired;
+    },
+    resolveActiveSessionId,
+    send: async (sessionId, payload, adapter, opts) =>
+      (await runDeliver(sessionId, payload, adapter ?? defaultAdapter, opts)).delivery,
+    waitUntil,
+    async createSession(input) {
+      const key = input.channelName ?? channelName ?? "http";
+      const safeKey = key.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "channel";
+      const sessionId =
+        input.continuationToken === undefined
+          ? `ch_${safeKey}_${crypto.randomUUID()}`
+          : (await locate(input.continuationToken, key)).sessionId;
+      const adapter = input.adapter ?? defaultAdapter;
+      const hasMessage =
+        input.input.message !== undefined &&
+        (typeof input.input.message !== "string" || input.input.message.length > 0);
+      if (!hasMessage && (input.input.context?.length ?? 0) === 0) {
+        const sanitized = input.input.history?.length
+          ? sanitizeHistoryByUploadPolicy(input.input.history, adapter.uploadPolicy)
+          : [];
+        const registered = backend.channels?.find?.(key);
+        const initialChannel: ChannelBindingRecord | undefined =
+          registered !== undefined
+            ? {
+                auth: input.auth ?? null,
+                channelKey: key,
+                ...(input.continuationToken !== undefined && {
+                  continuationToken: input.continuationToken,
+                }),
+                dispatchedSeq: -1,
+                state: JSON.parse(
+                  JSON.stringify(seedChannelState(adapter.state, asRecord(input.input.state))),
+                ) as JsonObject,
+              }
+            : undefined;
+        if (initialChannel !== undefined) {
+          assertChannelMetaBounds(initialChannel, "initial channel state");
+        }
+        const initialToolStubs =
+          input.toolStubs !== undefined
+            ? {
+                ...input.toolStubs,
+                rootSessionId: input.toolStubs.rootSessionId ?? sessionId,
+              }
+            : undefined;
+        const claimed = await backend.seedHistory(
+          sessionId,
+          sanitized,
+          initialChannel,
+          initialToolStubs,
+        );
+        if (claimed) await backend.prewarm(sessionId);
+        return {
+          claimedContinuation: claimed,
+          events: toReadable(runtime.session(sessionId).stream({ follow: false })),
+          sessionId,
+        };
+      }
+      const conflictSend = input.continuationConflictCommand;
+      const { delivery, ignored } = await runDeliver(
+        sessionId,
+        attachInputText(
+          {
+            ...(input.auth !== undefined && { auth: input.auth }),
+            context: input.input.context,
+            history: input.input.history,
+            message: input.input.message,
+            metadata: input.input.metadata,
+            outputSchema: input.input.outputSchema,
+            state: input.input.state,
+          },
+          readInputText(input.input),
+        ),
+        adapter,
+        {
+          auth: input.auth,
+          channelKey: key,
+          continuationToken: input.continuationToken,
+          deliveryId: input.idempotencyKey ?? input.delivery?.deliveryId,
+          principalPolicy: conflictSend?.principalPolicy,
+          ...(input.toolStubs !== undefined && {
+            toolStubs: {
+              ...input.toolStubs,
+              rootSessionId: input.toolStubs.rootSessionId ?? sessionId,
+            },
+          }),
+          turnPolicy: conflictSend?.turnPolicy,
+        },
+      );
+      const streamCancel = new AbortController();
+      return attachCommandDelivery(
+        {
+          claimedContinuation: !ignored,
+          deliveryId: delivery.deliveryId,
+          events: toReadable(delivery.stream({ signal: streamCancel.signal }), () =>
+            streamCancel.abort(),
+          ),
+          sessionId,
+        },
+        delivery,
+      );
+    },
+  });
+}
+
 /** Creates a Fetch handler for a channel registered by name in the second argument to `createAgent()`. */
 export function createChannelHandler(
   runtime: EveRuntime,
@@ -277,46 +664,7 @@ export function createChannelHandler(
   }
   const compiled = backend.channels.require(channelName);
   const httpRoutes = compiled.routes.filter(isHttpRouteDefinition);
-  const safeChannelName = channelName.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "channel";
   const continuationGenerations = new Map<string, number>();
-
-  const lookup = async (sessionId: string) => {
-    const record = await backend.readRecord(sessionId);
-    if (
-      record &&
-      (record.sessionId !== sessionId ||
-        (record.channel && record.channel.channelKey !== channelName))
-    ) {
-      throw new Error("Channel binding mismatch.");
-    }
-    return record;
-  };
-
-  const locate = async (token: string) => {
-    const base = `ch_${safeChannelName}_${(await sha256HexAsync(`${channelName}\0${token}`)).slice(0, 20)}`;
-    for (
-      let gen = continuationGenerations.get(token) ?? 0;
-      gen < MAX_CONTINUATION_GENERATIONS;
-      gen++
-    ) {
-      const sessionId = gen === 0 ? base : `${base}_${gen}`;
-      const record = await lookup(sessionId);
-      if (record?.linesClosed || record?.channel?.retired) continue;
-      continuationGenerations.delete(token);
-      continuationGenerations.set(token, gen);
-      if (continuationGenerations.size > MAX_CONTINUATION_CACHE) {
-        const oldest = continuationGenerations.keys().next().value;
-        if (oldest !== undefined) continuationGenerations.delete(oldest);
-      }
-      return { sessionId, exists: record !== undefined };
-    }
-    throw new Error("Channel session reset limit exceeded.");
-  };
-
-  const resolveActiveSessionId = async (token: string) => {
-    const { sessionId, exists } = await locate(token);
-    return exists ? sessionId : undefined;
-  };
 
   return async (request: Request, ctx?: FetchHandlerContext): Promise<Response> => {
     const url = new URL(request.url, "http://localhost");
@@ -351,197 +699,11 @@ export function createChannelHandler(
       (ctx?.waitUntil ?? options.waitUntil)?.(task);
     };
 
-    const runDeliver = async (
-      sessionId: string,
-      payload: Parameters<NonNullable<ChannelAdapter["deliver"]>>[0],
-      adapter: ChannelAdapter,
-      opts: {
-        readonly auth?: Parameters<typeof backend.deliverStepInput>[1]["auth"];
-        readonly continuationToken?: string;
-        readonly deliveryId?: string;
-        readonly principalPolicy?: Parameters<
-          typeof backend.deliverStepInput
-        >[1]["principalPolicy"];
-        readonly turnPolicy?: Parameters<typeof backend.deliverStepInput>[1]["turnPolicy"];
-      },
-    ): Promise<{ readonly delivery: Delivery; readonly ignored: boolean }> => {
-      const effectiveDeliveryId = opts.deliveryId ?? `d_${crypto.randomUUID()}`;
-      const adapterPatch =
-        adapter === compiled.adapter
-          ? undefined
-          : diffStatePatch(asRecord(compiled.adapter.state), asRecord(adapter.state));
-      const mergedPatch = diffStatePatch(undefined, asRecord(payload.state), adapterPatch);
-
-      let stepInput;
-      let deliverStatePatch = mergedPatch;
-      let adapterCtxPair: ReturnType<typeof buildChannelAdapterCtx> | undefined;
-
-      if (adapter.deliver !== undefined || adapter.fetchFile !== undefined) {
-        const existingBinding = (await lookup(sessionId))?.channel;
-        if (existingBinding !== undefined && existingBinding.channelKey !== channelName) {
-          throw new Error("Channel binding mismatch.");
-        }
-        const deliverState = seedChannelState(
-          adapter.state,
-          existingBinding?.state === undefined
-            ? mergedPatch
-            : mergedPatch === undefined
-              ? existingBinding.state
-              : { ...existingBinding.state, ...mergedPatch },
-        );
-        const before = snapshotValue(deliverState);
-        adapterCtxPair = buildChannelAdapterCtx({
-          adapter,
-          auth: opts.auth === undefined ? (existingBinding?.auth ?? null) : opts.auth,
-          continuationToken: opts.continuationToken ?? existingBinding?.continuationToken,
-          sessionId,
-          state: deliverState,
-          waitUntil,
-        });
-        stepInput = await contextStorage.run(adapterCtxPair.container, () =>
-          adapter.deliver !== undefined
-            ? adapter.deliver(payload, adapterCtxPair!.ctx)
-            : defaultDeliverResult(payload),
-        );
-        if (stepInput !== undefined) {
-          deliverStatePatch = diffStatePatch(before, adapterCtxPair.ctx.state, mergedPatch);
-        }
-      } else {
-        stepInput = defaultDeliverResult(payload);
-      }
-
-      if (stepInput === undefined) {
-        return { delivery: createIgnoredDelivery(sessionId, effectiveDeliveryId), ignored: true };
-      }
-
-      const channelMeta: ChannelDeliveryMeta = {
-        channelKey: channelName,
-        ...(opts.continuationToken !== undefined && { continuationToken: opts.continuationToken }),
-        ...(deliverStatePatch !== undefined && {
-          statePatch: JSON.parse(JSON.stringify(deliverStatePatch)) as JsonObject,
-        }),
-      };
-      assertChannelMetaBounds(channelMeta, "delivery metadata");
-
-      const fetchedMessage =
-        adapterCtxPair !== undefined
-          ? await resolveAdapterMessageFiles(
-              stepInput.message,
-              adapter,
-              adapterCtxPair.ctx,
-              adapterCtxPair.container,
-            )
-          : stepInput.message;
-      const sanitizedMessage = sanitizeMessageByUploadPolicy(fetchedMessage, adapter.uploadPolicy);
-      const delivery =
-        stepInput.answers !== undefined && stepInput.answers.length > 0
-          ? await backend.deliverStepInput(sessionId, {
-              answers: stepInput.answers,
-              auth: opts.auth,
-              channelMeta,
-              deliveryId: effectiveDeliveryId,
-              outputSchema: stepInput.outputSchema,
-              preserveAuthAttributes: adapter.preserveAuthAttributes,
-              waitUntil,
-            })
-          : await backend.deliverStepInput(sessionId, {
-              auth: opts.auth,
-              channelMeta,
-              context: stepInput.context,
-              deliveryId: effectiveDeliveryId,
-              history: sanitizeHistoryByUploadPolicy(
-                [...(payload.history ?? []), ...(stepInput.history ?? [])],
-                adapter.uploadPolicy,
-              ),
-              inputText: readInputText(stepInput) ?? readInputText(payload),
-              message: sanitizedMessage,
-              ...(stepInput.metadata !== undefined && { metadata: stepInput.metadata }),
-              outputSchema: stepInput.outputSchema,
-              preserveAuthAttributes: adapter.preserveAuthAttributes,
-              principalPolicy: opts.principalPolicy,
-              turnPolicy: opts.turnPolicy,
-              uploadPolicy: adapter.uploadPolicy,
-              waitUntil,
-            });
-      return { delivery, ignored: false };
-    };
-
-    const channelRuntime = createEmbeddedChannelRuntime(runtime, backend, {
-      getStreamTailIndex: async (sessionId) => ((await lookup(sessionId))?.nextLineSeq ?? 0) - 1,
-      hasRunnableOwner: async (sessionId) => {
-        const record = await lookup(sessionId);
-        return record !== undefined && !record.linesClosed && !record.channel?.retired;
-      },
-      resolveActiveSessionId,
-      send: async (sessionId, payload, adapter, opts) =>
-        (await runDeliver(sessionId, payload, adapter ?? compiled.adapter, opts)).delivery,
+    const channelRuntime = createEmbeddedRuntime(runtime, {
+      channelName,
+      continuationGenerations,
+      defaultAdapter: compiled.adapter,
       waitUntil,
-      async createSession(input) {
-        const sessionId =
-          input.continuationToken === undefined
-            ? `ch_${safeChannelName}_${crypto.randomUUID()}`
-            : (await locate(input.continuationToken)).sessionId;
-        const adapter = input.adapter ?? compiled.adapter;
-        const hasMessage =
-          input.input.message !== undefined &&
-          (typeof input.input.message !== "string" || input.input.message.length > 0);
-        if (!hasMessage && (input.input.context?.length ?? 0) === 0) {
-          const sanitized = input.input.history?.length
-            ? sanitizeHistoryByUploadPolicy(input.input.history, adapter.uploadPolicy)
-            : [];
-          const initialChannel: ChannelBindingRecord = {
-            auth: input.auth ?? null,
-            channelKey: channelName,
-            ...(input.continuationToken !== undefined && {
-              continuationToken: input.continuationToken,
-            }),
-            dispatchedSeq: -1,
-            state: JSON.parse(
-              JSON.stringify(seedChannelState(adapter.state, asRecord(input.input.state))),
-            ) as JsonObject,
-          };
-          assertChannelMetaBounds(initialChannel, "initial channel state");
-          const claimed = await backend.seedHistory(sessionId, sanitized, initialChannel);
-          if (claimed) await backend.prewarm(sessionId);
-          return {
-            claimedContinuation: claimed,
-            events: toReadable(runtime.session(sessionId).stream({ follow: false })),
-            sessionId,
-          };
-        }
-        const conflictSend = input.continuationConflictCommand;
-        const { delivery, ignored } = await runDeliver(
-          sessionId,
-          attachInputText(
-            {
-              context: input.input.context,
-              history: input.input.history,
-              message: input.input.message,
-              ...(input.input.metadata !== undefined && { metadata: input.input.metadata }),
-              outputSchema: input.input.outputSchema,
-              state: input.input.state,
-            },
-            readInputText(input.input),
-          ),
-          adapter,
-          {
-            auth: input.auth,
-            continuationToken: input.continuationToken,
-            deliveryId: input.idempotencyKey ?? input.delivery?.deliveryId,
-            principalPolicy: conflictSend?.principalPolicy,
-            turnPolicy: conflictSend?.turnPolicy,
-          },
-        );
-        return attachCommandDelivery(
-          {
-            claimedContinuation: !ignored,
-            deliveryId: delivery.deliveryId,
-            events: toReadable(delivery.stream()),
-            sessionId,
-          },
-          delivery,
-        );
-      },
     });
 
     const deliverySource = {

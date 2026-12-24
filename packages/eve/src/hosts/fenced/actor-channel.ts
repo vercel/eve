@@ -1,3 +1,4 @@
+import type { ContextContainer } from "#context/container.js";
 import type { Logger } from "#context/logging.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
@@ -35,6 +36,14 @@ export interface ActorChannelHost {
   ): Promise<ChannelBindingRecord>;
   dispatchProgress(input: ActorChannelProgressInput): Promise<void>;
   dispatchCommitted(input: ActorChannelDispatchInput): Promise<ChannelBindingRecord>;
+  seedStepContext?(
+    ctx: ContextContainer,
+    input: {
+      readonly binding: ChannelBindingRecord;
+      readonly drive: object;
+      readonly sessionId: string;
+    },
+  ): void;
 }
 
 export type ChannelBatchItem =

@@ -2,8 +2,8 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { loadAgent } from "#embed/load-agent.js";
-import { createSession } from "#hosts/local/dev-session.js";
+import { loadAgent } from "#hosts/runtime/load-agent.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
@@ -39,7 +39,7 @@ describe("gatewayAgentTag", () => {
     const script = [
       () =>
         toolCallStreamResult({
-          input: JSON.stringify({ message: "Review the release notes." }),
+          input: JSON.stringify({ prompt: "Review the release notes." }),
           toolCallId: "call-review",
           toolName: "reviewer",
         }),
@@ -57,12 +57,14 @@ describe("gatewayAgentTag", () => {
       }),
     );
 
-    const session = await createSession(await loadAgent(app.agentRoot));
+    const agent = createAgent(await loadAgent(app.agentRoot));
+    const session = agent.session("gateway-agent-tag");
     try {
       await (await session.send("Check the release notes.")).result();
     } finally {
       delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
       await (await session.end()).result().catch(() => {});
+      await agent.close();
     }
 
     expect(tags.slice(0, 2)).toEqual([["agent:release-desk"], ["agent:reviewer"]]);

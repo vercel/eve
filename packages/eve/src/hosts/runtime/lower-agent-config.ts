@@ -96,7 +96,7 @@ import {
   createWorkflowToolHarnessDefinition,
 } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { registerCodeWorkflow } from "#hosts/local/code-workflows.js";
+import { registerCodeWorkflow } from "#execution/tools/workflow/code-workflows.js";
 import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
 import { isDefinedModel } from "#models/definition.js";
 import { configuredModelIdOf, matchConfiguredModel, selectionModel } from "#models/options.js";
@@ -953,6 +953,7 @@ function createServerLoweringHooks(
       const def = flattenAgentConfigExtensions(rawDef);
       const isolatedSandboxAppRoot =
         options.sandboxAppRoot ??
+        options.appRoot ??
         join(
           tmpdir(),
           `eve-inline-sandbox-${name.replace(/[^a-zA-Z0-9._-]+/g, "_")}-${runtimeInstanceId}`,
@@ -987,6 +988,7 @@ function createServerLoweringHooks(
         ...def.tools,
       };
       const disabledToolNames: string[] = [...(def.disabledTools ?? [])];
+      const selfCopyToolNames: string[] = [];
       const staticTools: Record<string, ToolDefinition<any, any>> = {};
       const staticHarnessTools = new Map<string, HarnessToolDefinition>();
       const pendingDynamicTools: ResolvedDynamicDefinition<"tool">[] = [];
@@ -1034,12 +1036,17 @@ function createServerLoweringHooks(
               if (workflowRuns) staticHarnessTools.set(toolName, lowered);
               else extraStaticToolEntries.push([toolName, lowered]);
             }
+          } else if (agentToolModels !== undefined) {
+            selfCopyToolNames.push(toolName);
           }
           continue;
         }
         const isPortableBuiltin =
           isObject(entry) && Reflect.get(entry, PORTABLE_BUILTIN_TOOL) !== undefined;
-        if (!isPortableBuiltin && (workflowRuns || durableWorkflow)) {
+        if (
+          !isPortableBuiltin &&
+          (workflowRuns || durableWorkflow || isWorkflowToolDefinition(entry))
+        ) {
           if (
             isObject(entry) &&
             !isWorkflowToolDefinition(entry) &&
@@ -1126,6 +1133,19 @@ function createServerLoweringHooks(
       const scheduleCollections = resolveInlineScheduleCollections(def.schedules, name);
 
       const localSubagents: Record<string, AgentDefinition> = {};
+      if (selfCopyToolNames.length > 0) {
+        const selfCopySet = new Set(selfCopyToolNames);
+        const copyTools = Object.fromEntries(
+          Object.entries(def.tools ?? {}).filter(([key]) => !selfCopySet.has(key)),
+        );
+        for (const toolName of selfCopyToolNames) {
+          localSubagents[toolName] = {
+            ...def,
+            subagents: undefined,
+            tools: copyTools,
+          };
+        }
+      }
       const dynamicSubagents: HarnessLayer[] = [];
       if (def.tool !== false) {
         for (const node of base.subagents.delegationNodes) {

@@ -157,6 +157,7 @@ export interface ActorDeliverOptions {
 }
 
 export interface ActorInterruptOptions {
+  readonly deliveryId?: string;
   readonly turnId?: string | null;
   readonly onMatch?: () => void;
 }
@@ -184,7 +185,7 @@ export interface FencedActorRuntime {
     sessionId: string,
     options?: { readonly abortSignal?: AbortSignal },
   ): Promise<ActorDeliverResult>;
-  end(sessionId: string, reason?: string): Promise<ActorDeliverResult>;
+  end(sessionId: string, reason?: string, deliveryId?: string): Promise<ActorDeliverResult>;
   scanDueAlarms(at?: number): Promise<readonly string[]>;
   getRecord(sessionId: string): Promise<SessionRecord | undefined>;
   getTurnState(sessionId: string): Promise<ActiveTurnSnapshot>;
@@ -968,7 +969,12 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         return await pending!.outcome.catch(attachDeliveryIdOnError(deliveryId));
       }),
 
-    end: (sessionId, reason) => controls.runControl(sessionId, { kind: "end", reason }),
+    end: (sessionId, reason, deliveryId) =>
+      controls.runControl(sessionId, {
+        ...(deliveryId !== undefined && { deliveryId }),
+        kind: "end",
+        reason,
+      }),
     getRecord: readRecord,
     getTurnState: async (sessionId) =>
       projectActiveTurnFromRecord(await readRecord(sessionId), now()),

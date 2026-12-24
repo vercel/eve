@@ -26,7 +26,6 @@ import {
   toPendingDelivery,
   type ChannelDeliveryMeta,
   type PendingDelivery,
-  type SessionAuthRecord,
   splitSessionContext,
   type SessionRecord,
 } from "./session-record.js";
@@ -77,8 +76,10 @@ export function cancelIntentMatchesTurn(intent: CancelIntent, turnId: string | u
 }
 
 export interface BaseLocalSession<TResult extends ActorDeliverResult = ActorDeliverResult> {
+  activeControl?: CoreControl;
   activeTurnAuth?: PrincipalAuth | null;
   activeTurnId?: string;
+  cancelDeliveryId?: string;
   claims: number;
   driving: number;
   fence?: number;
@@ -127,7 +128,6 @@ export const textPartsOf = (message: HarnessStepInput["message"]): UserPart[] =>
 
 function continuationToStepInput(
   continuation: PendingContinuationDelivery,
-  recordAuth: SessionAuthRecord | undefined,
 ): PendingDelivery | undefined {
   if (continuation.payloads.length === 0) return undefined;
   const rawMessages = continuation.payloads
@@ -151,11 +151,31 @@ function continuationToStepInput(
     continuation.deliveryMetadata?.[0]?.deliveryId ??
     `continue_${crypto.randomUUID()}`;
   const auth: SessionAuthContext | null =
-    continuation.auth !== undefined ? continuation.auth : (recordAuth?.current ?? null);
+    continuation.auth !== undefined ? continuation.auth : null;
+  const metaList = continuation.deliveryMetadata;
+  const deliveries =
+    metaList !== undefined && metaList.length > 0
+      ? metaList.map((meta, index) => {
+          const payload =
+            (meta.payloadIndex !== undefined
+              ? continuation.payloads[meta.payloadIndex]
+              : undefined) ?? continuation.payloads[index];
+          const source = definedFields({
+            channel: meta.channelKind ?? "runtime",
+            channelName: meta.channelName,
+            hook: meta.hook,
+          });
+          return {
+            deliveryId: meta.deliveryId ?? deliveryId,
+            parts: textPartsOf(payload?.message),
+            source,
+          };
+        })
+      : [{ deliveryId, parts: textPartsOf(message) }];
   return definedFields({
     auth,
     context: contexts.length ? contexts : undefined,
-    deliveries: [{ deliveryId, parts: textPartsOf(message) }],
+    deliveries,
     deliveryId,
     message,
     principalPolicy: continuation.principalPolicy,
@@ -168,7 +188,7 @@ export function addressDeliveryInput(input: HarnessStepInput, channelMeta?: Chan
   const deliveryId = deliveryIdOf(input) ?? `d_${crypto.randomUUID()}`;
   const base = toPendingDelivery(input);
   const addressed: PendingDelivery = {
-    ...(base.deliveries !== undefined && base.deliveries.length > 0
+    ...(base.deliveries !== undefined
       ? base
       : { ...base, deliveries: [{ deliveryId, parts: textPartsOf(input.message) }] }),
     ...(channelMeta !== undefined && { channelMeta }),
@@ -306,7 +326,10 @@ export function observeMailboxForSlice(
   const { fence, knownInputs, local } = state;
   if (local.fence !== fence || local.slice === undefined) return;
   const latestCancel = cancelIntentOf(latest.cancelRequested);
-  if (cancelIntentMatchesTurn(latestCancel, local.activeTurnId)) {
+  if (
+    local.activeControl === undefined &&
+    cancelIntentMatchesTurn(latestCancel, local.activeTurnId)
+  ) {
     local.cancelling = latestCancel;
     local.slice.abort();
   } else if (
@@ -335,7 +358,7 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
       : undefined;
   const control: CoreControl | undefined =
     state.activeControl?.control ??
-    (hookEnd !== undefined ? { kind: "end", reason: `hook:${hookEnd.hook}` } : undefined);
+    (hookEnd !== undefined ? { hook: hookEnd.hook, kind: "end" } : undefined);
   const turnId = activeTurnOf(session.state);
   local.activeTurnId = turnId;
   const counted = record.turnSteps;
@@ -499,7 +522,7 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
       const key = continuation.idempotencyKey;
       const alreadyDelivered = key !== undefined && (deliveredIds ?? []).includes(key);
       if (!alreadyDelivered) {
-        const nextInput = continuationToStepInput(continuation, context.auth);
+        const nextInput = continuationToStepInput(continuation);
         if (nextInput !== undefined) {
           pendingInputs = [...pendingInputs, nextInput];
         }
@@ -701,14 +724,20 @@ export function createActorControls<
   return {
     cancel: (
       sessionId: string,
-      options?: { readonly turnId?: string | null; readonly onMatch?: () => void },
+      options?: {
+        readonly deliveryId?: string;
+        readonly turnId?: string | null;
+        readonly onMatch?: () => void;
+      },
     ): Promise<ActorDeliverResult | undefined> =>
       claimed(sessionId, async (local) => {
         const turnId = options?.turnId;
         if (turnId === null || turnId === "") return undefined;
         if (local.driving > 0) {
+          if (local.activeControl !== undefined) return undefined;
           if (turnId !== undefined && local.activeTurnId !== turnId) return undefined;
           local.cancelling = cancelIntentOf(turnId ?? true);
+          local.cancelDeliveryId = options?.deliveryId;
           local.slice?.abort();
           options?.onMatch?.();
           return undefined;
@@ -721,6 +750,7 @@ export function createActorControls<
           return buildActorReport(claim.record, false, now());
         }
         local.cancelling = cancelIntentOf(turnId ?? true);
+        local.cancelDeliveryId = options?.deliveryId;
         options?.onMatch?.();
         return await drive(sessionId, claim, local);
       }),

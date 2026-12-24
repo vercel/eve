@@ -2,17 +2,14 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { createChannelAddress } from "#channel/channel-address.js";
-import type { Runtime } from "#channel/types.js";
-import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { storage as storageStrategy } from "#hosts/runtime/fenced-strategy.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
+import type { EveRuntime } from "#hosts/runtime/types.js";
+import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { defineSkill } from "#public/skills/index.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
-import { setRuntimeSessionCompiledArtifacts } from "#execution/session/runtime-session.js";
 import type { AgentSourceOwner } from "#shared/agent-source.js";
-import { createTestRuntime, type TestRuntime } from "#testing/app-harness.js";
 import {
   textStreamResult,
   toolCallStreamResult,
@@ -50,73 +47,54 @@ function recordingModel(respond: Respond) {
   return { model, prompts, toolPrompts };
 }
 
-async function deployment(
+function buildAgent(
+  strategy: ReturnType<typeof storageStrategy>,
   model: unknown,
   skills: Readonly<Record<string, string>>,
   owners?: Readonly<Record<string, AgentSourceOwner>>,
-): Promise<TestRuntime> {
-  const runtime = await createTestRuntime({
-    agent: {
-      definition: defineAgent({
-        model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
-      } as never),
+): EveRuntime {
+  return createAgent(
+    {
+      model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
       name: "changed-skill",
-    },
-    skills: Object.fromEntries(
-      Object.entries(skills).map(([name, content]) => [
-        name,
-        defineSkill({ content, description: `The ${name} procedure.` }),
-      ]),
-    ),
-  });
-  if (owners === undefined) return runtime;
-  return {
-    ...runtime,
-    run: (fn) =>
-      runtime.run(() => {
-        const artifacts = runtime.session.compiledArtifacts!;
-        const currentConfig = artifacts.agentConfig!;
-        const updatedSkills = Object.fromEntries(
-          Object.entries(currentConfig.skills ?? {}).map(([name, skill]) => {
-            const owner = owners[name];
-            return [name, owner === undefined ? skill : { ...(skill as object), owner }];
-          }),
-        );
-        setRuntimeSessionCompiledArtifacts(runtime.session, {
-          ...artifacts,
-          agentConfig: { ...currentConfig, skills: updatedSkills as never },
-        });
-        return fn();
-      }),
-  };
-}
-
-async function redeploy(current: TestRuntime, next: TestRuntime): Promise<void> {
-  await next.run(() => {});
-  setRuntimeSessionCompiledArtifacts(current.session, next.session.compiledArtifacts!);
+      skills: Object.fromEntries(
+        Object.entries(skills).map(([name, content]) => {
+          const skill = defineSkill({ content, description: `The ${name} procedure.` });
+          const owner = owners?.[name];
+          return [name, owner === undefined ? skill : { ...skill, owner }];
+        }),
+      ),
+    } as never,
+    { storage: strategy },
+  );
 }
 
 async function conversation(
-  first: TestRuntime,
-  token: string,
-  fn: (say: (text: string) => Promise<{ readonly sessionId: string }>, runtime: Runtime) => unknown,
+  initial: EveRuntime,
+  sessionId: string,
+  fn: (ctx: {
+    readonly compact: () => Promise<void>;
+    readonly redeploy: (next: EveRuntime) => Promise<void>;
+    readonly say: (text: string) => Promise<void>;
+  }) => Promise<unknown>,
 ): Promise<void> {
-  await first.run(async () => {
-    const runtime = createLocalRuntime({
-      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+  let current = initial;
+  try {
+    await fn({
+      compact: async () => {
+        await (await current.session(sessionId).compact()).result();
+      },
+      redeploy: async (next) => {
+        await current.close();
+        current = next;
+      },
+      say: async (text) => {
+        await (await current.session(sessionId).send(text, { auth: null })).result();
+      },
     });
-    const address = createChannelAddress({
-      adapter: { kind: "http" },
-      channelName: "http",
-      continuationToken: token,
-      runtime,
-    });
-    try {
-      await fn(async (text) => await (await address.send(text, { auth: null })).result(), runtime);
-    } finally {
-      await runtime.dispose();
-    }
-  });
+  } finally {
+    await current.close();
+  }
 }
 
 const notices = (prompt: string) => prompt.split(NOTICE).length - 1;
@@ -145,12 +123,13 @@ describe("a skill a new deployment changed", () => {
       }
       return textStreamResult("Ok.");
     });
-    const first = await deployment(model, { bar: "Bar procedure.", foo: "Foo procedure v1." });
-    const second = await deployment(model, { bar: "Bar procedure.", foo: "Foo procedure v2." });
+    const store = storageStrategy(createMemoryStorage());
+    const first = buildAgent(store, model, { bar: "Bar procedure.", foo: "Foo procedure v1." });
+    const second = buildAgent(store, model, { bar: "Bar procedure.", foo: "Foo procedure v2." });
 
-    await conversation(first, "changed-skill", async (say) => {
+    await conversation(first, "changed-skill", async ({ redeploy, say }) => {
       await say("Load the skills.");
-      await redeploy(first, second);
+      await redeploy(second);
       await say("What next?");
       await say("Anything else?");
     });
@@ -197,9 +176,11 @@ describe("a skill a new deployment changed", () => {
     };
     const procedures = (revision: number) =>
       Object.fromEntries(names.map((name) => [name, `${name} procedure v${revision}.`]));
-    const first = await deployment(model, procedures(1), owners);
-    const second = await deployment(model, procedures(2), owners);
-    const third = await deployment(
+    const store = storageStrategy(createMemoryStorage());
+    const first = buildAgent(store, model, procedures(1), owners);
+    const second = buildAgent(store, model, procedures(2), owners);
+    const third = buildAgent(
+      store,
       model,
       { report: "Replacement procedure.", review: "review procedure v2." },
       {
@@ -208,11 +189,11 @@ describe("a skill a new deployment changed", () => {
       },
     );
 
-    await conversation(first, "changed-packaged-skill", async (say) => {
+    await conversation(first, "changed-packaged-skill", async ({ redeploy, say }) => {
       await say("Load the procedures.");
-      await redeploy(first, second);
+      await redeploy(second);
       await say("What next?");
-      await redeploy(first, third);
+      await redeploy(third);
       await say("Anything else?");
     });
 
@@ -229,12 +210,13 @@ describe("a skill a new deployment changed", () => {
     const { model, prompts } = recordingModel((input) =>
       input === "Load foo." ? loadSkill("foo", "call-foo") : textStreamResult("Ok."),
     );
-    const first = await deployment(model, { bar: "Bar procedure.", foo: "Foo procedure v1." });
-    const second = await deployment(model, { bar: "Bar procedure." });
+    const store = storageStrategy(createMemoryStorage());
+    const first = buildAgent(store, model, { bar: "Bar procedure.", foo: "Foo procedure v1." });
+    const second = buildAgent(store, model, { bar: "Bar procedure." });
 
-    await conversation(first, "removed-skill", async (say) => {
+    await conversation(first, "removed-skill", async ({ redeploy, say }) => {
       await say("Load foo.");
-      await redeploy(first, second);
+      await redeploy(second);
       await say("What next?");
     });
 
@@ -246,17 +228,15 @@ describe("a skill a new deployment changed", () => {
     const { model, prompts } = recordingModel((input) =>
       input === "Load foo." ? loadSkill("foo", "call-foo") : textStreamResult("Ok."),
     );
-    const first = await deployment(model, { foo: "Foo procedure v1." });
-    const second = await deployment(model, { foo: "Foo procedure v2." });
+    const store = storageStrategy(createMemoryStorage());
+    const first = buildAgent(store, model, { foo: "Foo procedure v1." });
+    const second = buildAgent(store, model, { foo: "Foo procedure v2." });
 
-    await conversation(first, "compacted-skill", async (say, runtime) => {
-      const { sessionId } = await say("Load foo.");
+    await conversation(first, "compacted-skill", async ({ compact, redeploy, say }) => {
+      await say("Load foo.");
       for (let turn = 1; turn <= 6; turn += 1) await say(`Filler ${turn}.`);
-      await runtime.dispatchSession({
-        command: { deliveryId: "compacted-skill-compact", kind: "compact" },
-        sessionId,
-      });
-      await redeploy(first, second);
+      await compact();
+      await redeploy(second);
       await say("What next?");
     });
 

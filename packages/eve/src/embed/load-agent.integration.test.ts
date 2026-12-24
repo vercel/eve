@@ -5,16 +5,18 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
-import { createChannelAddress } from "#channel/channel-address.js";
 import { buildStaticManifest } from "#compiler/build-manifest.js";
 import { loadAgent } from "#embed/load-agent.js";
-import { createSession } from "#hosts/local/dev-session.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import {
+  createDiskRuntimeCompiledArtifactsSource,
+  loadStaticAgentEntry,
+} from "#execution/session/runtime-artifacts-source.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
+import type { EveRuntime } from "#hosts/runtime/types.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { traceTestPhases } from "#testing/test-phase-trace.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 
 const MODEL_GLOBAL = "__eveLoadAgentModel";
 const TOOL_PHASE_GLOBAL = "__eveLoadAgentToolPhase";
@@ -91,13 +93,12 @@ function normalize(calls: readonly Call[]): unknown {
   );
 }
 
-async function endEmbeddedSession(
-  session: Awaited<ReturnType<typeof createSession>>,
-): Promise<void> {
+async function endEmbeddedSession(agent: EveRuntime, sessionId: string): Promise<void> {
   try {
-    const delivery = await session.end();
+    const delivery = await agent.session(sessionId).end();
     await delivery.result();
   } catch {}
+  await agent.close();
 }
 
 async function requestsOf(
@@ -139,26 +140,22 @@ describe("loadAgent", () => {
     };
     const compiled = await run("compiled", async () => {
       await trace.run("compiled:compile", () => buildStaticManifest({ startPath: app.appRoot }));
-      const runtime = createLocalRuntime({
+      const entry = await loadStaticAgentEntry({
         compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
       });
+      const agent = createAgent(entry.agentConfig!);
       try {
-        const alice = createChannelAddress({
-          adapter: { kind: "http" },
-          channelName: "http",
-          continuationToken: "alice",
-          runtime,
-        });
         await trace.run("compiled:turn result", async () =>
-          (await alice.send("What's in the release?", { auth: null })).result(),
+          (await agent.session("alice").send("What's in the release?", { auth: null })).result(),
         );
       } finally {
-        await trace.run("compiled:runtime cleanup", () => runtime.dispose());
+        await trace.run("compiled:runtime cleanup", () => agent.close());
       }
     });
     const loaded = await run("loaded", async () => {
-      const agent = await trace.run("loaded:compile", () => loadAgent(app.agentRoot));
-      const session = await trace.run("loaded:session setup", () => createSession(agent));
+      const loadedAgent = await trace.run("loaded:compile", () => loadAgent(app.agentRoot));
+      const agent = createAgent(loadedAgent.config!);
+      const session = agent.session("loaded-session");
       let turnSucceeded = false;
       try {
         await trace.run("loaded:turn result", async () =>
@@ -169,6 +166,7 @@ describe("loadAgent", () => {
         const cleanup = async () => {
           const end = await trace.run("loaded:session end admission", () => session.end());
           await trace.run("loaded:session end and runtime cleanup", () => end.result());
+          await agent.close();
         };
         if (turnSucceeded) await cleanup();
         else await cleanup().catch(() => {});
@@ -177,16 +175,15 @@ describe("loadAgent", () => {
 
     expect(compiled).toHaveLength(2);
     expect(compiled[0]!.tools).toEqual([
+      "reviewer",
+      "eve__task_wait",
+      "eve__task_cancel",
       "bash",
       "read_file",
       "write_file",
       "edit_file",
       "web_fetch",
-      "agent",
       "lookup",
-      "reviewer",
-      "eve__task_wait",
-      "eve__task_cancel",
       "eve__skill",
     ]);
     expect(normalize(loaded)).toEqual(normalize(compiled));
@@ -238,14 +235,15 @@ export default defineChannel({
 `,
       },
     });
-    const session = await createSession(await loadAgent(app.agentRoot));
+    const agent = createAgent((await loadAgent(app.agentRoot)).config!);
+    const sessionId = "load-agent-channel";
     try {
       const loaded = await requestsOf(async () => {
-        await (await session.send("Hello.")).result();
+        await (await agent.session(sessionId).send("Hello.")).result();
       });
       expect(loaded.length).toBeGreaterThan(0);
     } finally {
-      await endEmbeddedSession(session);
+      await endEmbeddedSession(agent, sessionId);
     }
   });
 
@@ -259,11 +257,12 @@ export default defineChannel({
       },
     });
     const loaded = await requestsOf(async () => {
-      const session = await createSession(await loadAgent(app.agentRoot));
+      const agent = createAgent((await loadAgent(app.agentRoot)).config!);
+      const sessionId = "load-agent-skill";
       try {
-        await (await session.send("Roll it back.")).result();
+        await (await agent.session(sessionId).send("Roll it back.")).result();
       } finally {
-        await endEmbeddedSession(session);
+        await endEmbeddedSession(agent, sessionId);
       }
     });
     expect(JSON.stringify(loaded[0]!.prompt)).toContain("- rollback: Roll a release back.");
@@ -290,15 +289,16 @@ export default defineHook({
 `,
       },
     });
-    let session: Awaited<ReturnType<typeof createSession>> | undefined;
+    let agent: EveRuntime | undefined;
+    const sessionId = "load-agent-hooks";
     try {
-      session = await createSession(await loadAgent(app.agentRoot));
+      agent = createAgent((await loadAgent(app.agentRoot)).config!);
       await requestsOf(async () => {
-        await (await session!.send("Hello.")).result();
+        await (await agent!.session(sessionId).send("Hello.")).result();
       });
       expect(seenEvents).toContain("turn.started");
     } finally {
-      if (session !== undefined) await endEmbeddedSession(session);
+      if (agent !== undefined) await endEmbeddedSession(agent, sessionId);
       delete global.__eveLoadAgentHookEvents;
     }
   });
@@ -342,16 +342,17 @@ Run deploy carefully.
       }),
     );
     const systemPrompt = async (loaded: typeof agent) => {
-      const session = await createSession(loaded);
+      const runtime = createAgent(loaded.config!);
+      const sessionId = "load-agent-md";
       try {
-        await (await session.send("Hi")).result();
+        await (await runtime.session(sessionId).send("Hi")).result();
         return seen
           .at(-1)!
           .prompt.filter((m) => m.role === "system")
           .map((m) => m.content)
           .join("\n");
       } finally {
-        await endEmbeddedSession(session);
+        await endEmbeddedSession(runtime, sessionId);
       }
     };
     try {
@@ -401,7 +402,8 @@ export default defineWorkflowTool({
     });
     const global = globalThis as Record<string, unknown>;
     const previousModel = global[MODEL_GLOBAL];
-    const session = await createSession(await loadAgent(app.agentRoot));
+    const agent = createAgent((await loadAgent(app.agentRoot)).config!);
+    const sessionId = "load-agent-workflow";
     try {
       let observedToolOutput: unknown;
       global[MODEL_GLOBAL] = markMockModel(
@@ -420,11 +422,11 @@ export default defineWorkflowTool({
           },
         }),
       );
-      const result = await (await session.send("Ship it.")).result();
+      const result = await (await agent.session(sessionId).send("Ship it.")).result();
       expect(result.status).toBe("completed");
       expect(JSON.stringify(observedToolOutput)).toContain('"shipped":true');
     } finally {
-      await endEmbeddedSession(session);
+      await endEmbeddedSession(agent, sessionId);
       if (previousModel === undefined) delete global[MODEL_GLOBAL];
       else global[MODEL_GLOBAL] = previousModel;
     }

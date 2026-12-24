@@ -1,6 +1,6 @@
 import { eveGlobal } from "#shared/eve-global.js";
 
-export type CodeWorkflowFunction = (...args: readonly unknown[]) => Promise<unknown>;
+export type CodeWorkflowFunction = (...args: never[]) => unknown;
 
 const codeWorkflows = eveGlobal(
   "eve.in-process.code-workflows",

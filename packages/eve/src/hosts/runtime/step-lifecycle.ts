@@ -11,10 +11,17 @@ import {
   SandboxTerminalCleanupKey,
   SessionIdKey,
   SessionKey,
+  TaskOutputObserverKey,
+  ToolStubsKey,
 } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
-import { installStack, readDefinitionsState, runEffects } from "#definitions/cached-slot.js";
+import {
+  forgetSessionLive,
+  readDefinitionsState,
+  restoreStack,
+  runEffects,
+} from "#definitions/cached-slot.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { ResumeSignInKey } from "#execution/hitl/sign-in-callbacks.js";
 import {
@@ -26,13 +33,18 @@ import {
   sandboxProvider,
 } from "#execution/session/step-scope/providers/sandbox.js";
 import { sessionProvider } from "#execution/session/step-scope/providers/session.js";
+import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
+import { toolStubPlayback } from "#execution/tool-stub-host.js";
+import { observeToolOutput } from "#tool-stubs/execute.js";
+import { createInProcessToolStubs } from "#tool-stubs/in-process-host.js";
 import { eventsOf } from "#harness/publication.js";
-import { currentProjection } from "#harness/session-machine/current.js";
+import { currentProjection, liveProjection } from "#harness/session-machine/current.js";
 import type { AuthorizationCallbackInput, SignInCompletions } from "#harness/types.js";
 import type { WrittenEvent } from "#protocol/session-event.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { consumeAuthorizationCallbacks, dropClosedSignInResults } from "#connections/auth-ports.js";
+import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
 import { owningSandboxDefinition } from "#sandbox/registry.js";
 import type { AgentSandbox } from "#execution/session/session-agent.js";
 import type {
@@ -135,6 +147,7 @@ export function createRuntimeStepLifecycle(
   const trackedSandboxes = new Map<string, TrackedSandboxSession>();
   const idleSandboxTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const sessionCallbackBaseUrls = new Map<string, string>();
+  const toolStubs = createInProcessToolStubs();
   const explicitBaseUrl = options.callbackBaseUrl?.trim().replace(/\/+$/, "") || undefined;
 
   const clearIdleTimer = (key: string | undefined) => {
@@ -161,6 +174,15 @@ export function createRuntimeStepLifecycle(
       ctx.set(ChannelInstrumentationKey, { kind: "runtime", metadata: {} });
     }
     const activeSessionId = ctx.get(SessionIdKey);
+    const activeToolStubs =
+      (input?.toolStubs as import("#tool-stubs/types.js").StubScope | undefined) ??
+      ctx.get(ToolStubsKey);
+    if (activeToolStubs !== undefined) {
+      ctx.set(ToolStubsKey, activeToolStubs);
+      toolStubs.ensure(activeToolStubs, activeToolStubs.rootSessionId ?? activeSessionId ?? "");
+      ctx.setVirtualContext(ToolStubPlaybackKey, toolStubPlayback(toolStubs, activeToolStubs));
+      ctx.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
+    }
     const callbackBaseUrl =
       explicitBaseUrl ??
       defaultEnvCallbackBaseUrl() ??
@@ -254,6 +276,18 @@ export function createRuntimeStepLifecycle(
       }
     }
 
+    const boundInstrumentation = bindSessionInstrumentation({
+      agentName:
+        ctx.get(AgentIdentityKey)?.name ??
+        ctx.get(AgentIdentityKey)?.id ??
+        resources?.agentName ??
+        resources?.agentId ??
+        "eve",
+      ctx,
+      rootSessionId: hydratedSession.rootSessionId ?? hydratedSession.sessionId,
+      sessionId: hydratedSession.sessionId,
+    });
+
     const sandboxCreated = await createStepSandboxAccess(
       ctx,
       hydratedSession,
@@ -315,7 +349,14 @@ export function createRuntimeStepLifecycle(
       }
     }
 
-    await installStack(ctx, harness);
+    const deploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();
+    const liveProj = liveProjection(ctx);
+    await restoreStack(ctx, {
+      conversation: hydratedSession.history,
+      harness,
+      restoreLive: liveProj !== undefined && activeTurnIdOf(liveProj) !== undefined,
+      revision: deploymentId ? `deployment:${deploymentId}` : undefined,
+    });
 
     const syncSandboxState = async () => {
       if (sandboxCreated) {
@@ -323,10 +364,15 @@ export function createRuntimeStepLifecycle(
       }
     };
 
+    let keepLive = false;
+
     return definedFields<StepLifecycleScope>({
       checkpoint: syncSandboxState,
       async commit(nextSession) {
         dropClosedSignInResults(ctx);
+        const commitProj = currentProjection(ctx);
+        keepLive =
+          activeTurnIdOf(commitProj) !== undefined && commitProj.view.session.status !== "ended";
         let committed = nextSession;
         if (sandboxCreated && sandboxProvider.commit) {
           committed = await sandboxProvider.commit(sandboxCreated.value, committed);
@@ -377,8 +423,17 @@ export function createRuntimeStepLifecycle(
       async dispose() {
         if (sandboxCreated) await sandboxProvider.dispose?.(sandboxCreated.value);
         if (connectionRegistry) await connectionProvider.dispose?.(connectionRegistry);
+        await boundInstrumentation?.flush?.();
+        if (!keepLive && activeSessionId !== undefined && activeSessionId.length > 0) {
+          forgetSessionLive(activeSessionId);
+        }
       },
       idleWakeAt: () => computedIdleWakeAt,
+      instrumentation: boundInstrumentation?.prepareExecution(),
+      ...(boundInstrumentation !== undefined && {
+        wrapHandleEvent: (handleEvent) =>
+          boundInstrumentation.createHandleEvent({ handleEvent }) ?? handleEvent,
+      }),
       async onEnd(reason) {
         if (activeSessionId !== undefined) sessionCallbackBaseUrls.delete(activeSessionId);
         if (!sandboxCreated) return;
@@ -448,6 +503,7 @@ export function createRuntimeStepLifecycle(
       for (const entry of trackedSandboxes.values()) sandboxConnectionPool.discardSession(entry);
       trackedSandboxes.clear();
       sessionCallbackBaseUrls.clear();
+      toolStubs.clear();
     },
     port: bindNode(),
     setCallbackBaseUrl(baseUrl: string, sessionId?: string) {

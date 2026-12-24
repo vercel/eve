@@ -177,7 +177,7 @@ coverage stays in `agent-subagents`.
 for a needed result, fanning out, keeping or correcting tasks after a new
 message, and ordering a side effect after the result it depends on. Every eval
 in it is tagged `real-model`. Deterministic task coverage lives in
-`packages/eve/src/hosts/local/workflow-tools-evals.integration.test.ts`
+`packages/eve/src/cli/dev/workflow-tools-evals.integration.test.ts`
 (in-process behavioral suite) and
 [`world-canary-core`](./fixtures/world-canary-core) (deployed world canary).
 

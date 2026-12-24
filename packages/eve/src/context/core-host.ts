@@ -155,6 +155,7 @@ export interface AuthorizationPort {
 }
 
 export interface StepLifecycleScope {
+  readonly instrumentation?: import("#harness/types.js").SessionInstrumentation;
   readonly session: HarnessSession;
   readonly signInCompletions?: SignInCompletions;
   readonly stepInput?: HarnessStepInput;
@@ -165,6 +166,15 @@ export interface StepLifecycleScope {
   dispose?(): Promise<void>;
   onEnd?(reason: "completed" | "failed" | "cancelled"): Promise<void>;
   idleWakeAt?(): number | undefined;
+  wrapHandleEvent?(
+    handleEvent: (
+      publication: import("#harness/types.js").SessionPublication,
+      messages?: readonly import("ai").ModelMessage[],
+    ) => Promise<void>,
+  ): (
+    publication: import("#harness/types.js").SessionPublication,
+    messages?: readonly import("ai").ModelMessage[],
+  ) => Promise<void> | void;
 }
 
 export interface StepLifecyclePort {
@@ -272,11 +282,13 @@ export type WorkflowRunEntry =
 export interface WorkflowRunStartRequest {
   readonly auth: import("#kernel/continuation.js").DetachedTaskAuthSnapshot;
   readonly callId: string;
+  readonly capabilities?: import("#shared/session-types.js").SessionCapabilities;
   readonly entry: WorkflowRunEntry;
   readonly executeInput?: JsonValue;
   readonly hookToken: string;
   readonly input: JsonObject;
   readonly sequence: number;
+  readonly sessionId?: string;
   readonly stepIndex: number;
   readonly toolName: string;
   readonly turnId: string;

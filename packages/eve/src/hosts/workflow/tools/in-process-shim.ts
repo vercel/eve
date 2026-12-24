@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 import {
   contextScopeValue,
   withContextScopeValue,
@@ -406,7 +404,7 @@ const workflowShim: InProcessWorkflowShim = {
   createWebhook(options) {
     const ownerRunId = currentHost()?.runId();
     if (ownerRunId !== undefined) assertNoLostLockLease(ownerRunId);
-    const token = options?.token ?? `whk_${randomUUID()}`;
+    const token = options?.token ?? `whk_${crypto.randomUUID()}`;
     const baseUrl = (process.env.WORKFLOW_LOCAL_BASE_URL ?? "http://127.0.0.1:3000").replace(
       /\/+$/,
       "",

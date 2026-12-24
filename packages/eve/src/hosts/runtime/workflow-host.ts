@@ -56,6 +56,65 @@ const loadRunStorage = () => import("#hosts/workflow/run-storage.js");
 const loadSubagentAdapter = async () =>
   (await import("#hosts/workflow/subagents/adapter.js")).SUBAGENT_ADAPTER;
 
+export async function dispatchInProcessWebhook(token: string, request: Request) {
+  const { dispatchInProcessWebhook: dispatch } = await import("#hosts/workflow/webhook-route.js");
+  return dispatch(token, request);
+}
+
+export async function runWithInProcessWorkflowHost<T>(
+  host: import("#execution/run-host.js").RunHost,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const { runWithInProcessWorkflowHost: run } = await import("#hosts/workflow/webhook-route.js");
+  return run(host, fn);
+}
+
+export interface InProcessWorkflowAgentTurnResult {
+  readonly data?: unknown;
+  readonly error?: unknown;
+  readonly interactions?: readonly import("#channel/types.js").RelayedInteractionEvent[];
+  readonly reply?: string;
+  readonly status: string;
+  readonly usage?: import("#shared/token-usage.js").TokenUsage;
+}
+
+export interface InProcessWorkflowAgentRuntime {
+  readonly agents?: Readonly<Record<string, { readonly description: string }>>;
+  send(
+    sessionId: string,
+    message: MessageContent,
+    options?: {
+      readonly auth?: SessionAuthContext | null;
+      readonly model?: import("#tools/workflow-definition.js").AgentSessionModelSelection;
+      readonly name?: string;
+      readonly outputSchema?: import("#shared/json.js").JsonObject;
+    },
+  ): Promise<InProcessWorkflowAgentTurnResult>;
+  respond?(
+    sessionId: string,
+    answers: readonly {
+      readonly interactionId: string;
+      readonly optionId?: string;
+      readonly text?: string;
+    }[],
+    options?: { readonly auth?: SessionAuthContext | null },
+  ): Promise<InProcessWorkflowAgentTurnResult>;
+  cancel(sessionId: string, name?: string): Promise<void>;
+  end(sessionId: string, name?: string): Promise<void>;
+}
+
+export async function createInProcessWorkflowRunsPort(options: {
+  readonly agentRuntime?: InProcessWorkflowAgentRuntime;
+  readonly onWake: (
+    sessionId: string,
+    wake: import("#kernel/continuation.js").ContinuationWakePayload,
+  ) => Promise<void> | void;
+}) {
+  const { createInProcessWorkflowRunsPort: create } =
+    await import("#hosts/workflow/webhook-route.js");
+  return create(options);
+}
+
 export const workflowRuns = {
   async createAgentInvocationExecution(
     input: AgentInvocationExecutionInput,

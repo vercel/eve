@@ -2,7 +2,6 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
-import { ResponseSegment } from "#client/session-utils.js";
 import type { HostPorts } from "#context/core-host.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import {
@@ -10,12 +9,10 @@ import {
   defineInstructions,
 } from "#definitions/authoring/instructions.js";
 import { defineDynamic } from "#definitions/authoring/model.js";
-import { createAgent } from "#embed/create-agent.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { createCoreSession } from "#embed/core-session.js";
 import type { Publish } from "#harness/session-machine/commit.js";
 import { recordUsage } from "#harness/usage-sink.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -134,8 +131,7 @@ describe("usage a session's code records", () => {
         provider: "openai",
       }),
     );
-    const agent = await createAgent({
-      appRoot: "/virtual/eve-memory-app",
+    const agent = createAgent({
       defaultTools: false,
       hooks: {
         audit: defineHook({
@@ -170,29 +166,17 @@ describe("usage a session's code records", () => {
         }),
       },
     });
-    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
     let events: SessionStreamEvent[];
     try {
-      const handle = await runtime.createSession({
-        adapter: { kind: "http", state: {} },
-        auth: null,
-        continuationToken: `http:usage-sink-${Math.random()}`,
-        input: { message: "Summarize my notes." },
-      });
-      const reader = handle.events.getReader();
-      try {
-        const segment = new ResponseSegment();
-        const collected: SessionStreamEvent[] = [];
-        for (let next = await reader.read(); !next.done; next = await reader.read()) {
-          collected.push(next.value);
-          if (segment.observe(next.value)) break;
-        }
-        events = collected;
-      } finally {
-        reader.releaseLock();
+      const session = agent.session(`usage-sink-${Math.random()}`);
+      await (await session.send("Summarize my notes.", { auth: null })).result();
+      const collected: SessionStreamEvent[] = [];
+      for await (const event of session.stream({ follow: false })) {
+        collected.push(event);
       }
+      events = collected;
     } finally {
-      await runtime.dispose();
+      await agent.close();
     }
 
     const auxiliary = filterEventsByType(events, "usage.recorded").filter(

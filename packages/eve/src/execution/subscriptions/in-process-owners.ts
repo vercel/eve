@@ -17,13 +17,54 @@ import {
   type SubscriptionBinding,
   type SubscriptionOccurrence,
 } from "#execution/subscriptions/state.js";
-import { createActorTimers } from "#hosts/local/actor.js";
 
 interface ActiveEntry {
   readonly binding: SubscriptionBinding;
   readonly opened: OpenedSubscription;
   readonly target: SubscriptionRuntimeTarget;
   cancelTimer?: () => void;
+}
+
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function createSubscriptionTimers() {
+  const handles = new Set<ReturnType<typeof setTimeout>>();
+  let disposed = false;
+
+  const schedule = (atMs: number, run: () => void): (() => void) => {
+    let active: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      if (disposed) return;
+      const delay = Math.max(0, atMs - Date.now());
+      const step = Math.min(delay, MAX_TIMEOUT_MS);
+      active = setTimeout(() => {
+        if (active !== undefined) handles.delete(active);
+        active = undefined;
+        if (disposed) return;
+        if (Date.now() < atMs) arm();
+        else run();
+      }, step);
+      active.unref?.();
+      handles.add(active);
+    };
+    arm();
+    return () => {
+      if (active !== undefined) {
+        clearTimeout(active);
+        handles.delete(active);
+        active = undefined;
+      }
+    };
+  };
+
+  return {
+    dispose() {
+      disposed = true;
+      for (const handle of handles) clearTimeout(handle);
+      handles.clear();
+    },
+    schedule,
+  };
 }
 
 const channelKey = (channelName: string, key: string) => `${channelName}\0${key}`;
@@ -53,7 +94,7 @@ export function createInProcessSubscriptionOwners(): {
 } {
   const entries = new Map<string, ActiveEntry>();
   const byChannelKey = new Map<string, Set<string>>();
-  const timers = createActorTimers();
+  const timers = createSubscriptionTimers();
 
   const removeEntry = (bindingId: string): ActiveEntry | undefined => {
     const entry = entries.get(bindingId);

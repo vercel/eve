@@ -13,8 +13,9 @@ import { registerInProcessRuntime } from "#execution/hosts.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { dispatchWorkflowSessionCommand } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { createTestRuntime } from "#testing/app-harness.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
+import type { Runtime } from "#channel/types.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#testing/scripted-model.js";
 import { getRun, setWorld } from "#hosts/workflow/runtime/runtime.js";
@@ -30,11 +31,10 @@ import {
   latestData,
 } from "#protocol/session-projection/public-view.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { sessions } from "#server/index.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import type { createTestRuntime } from "#testing/app-harness.js";
 
 async function readAllEvents(
   stream: ReadableStream<SessionStreamEvent>,
@@ -72,39 +72,33 @@ async function withCustomDataSession(
   },
   fn: (ctx: {
     readonly channelAddress: ReturnType<typeof createChannelAddress>;
-    readonly runtime: ReturnType<typeof createLocalRuntime>;
+    readonly runtime: Runtime;
   }) => Promise<void>,
 ): Promise<void> {
-  const test = await createTestRuntime({
-    agent: {
-      definition: defineAgent({
-        model: defineDynamic(() => ({ model: options.model, modelContextWindowTokens: 200_000 })),
-      }),
+  const agent = createAgent(
+    {
+      defaultTools: false,
+      ...(options.hooks !== undefined && { hooks: options.hooks as never }),
+      model: defineDynamic(() => ({ model: options.model, modelContextWindowTokens: 200_000 })),
       name: options.name,
     },
-    channels: options.channels,
-    hooks: options.hooks,
-  });
-
-  await test.run(async () => {
-    const runtime = createLocalRuntime({
-      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+    options.channels !== undefined ? { channels: options.channels as never } : undefined,
+  );
+  const channelName = options.channelName ?? "http";
+  const runtime = createEmbeddedRuntime(agent, { channelName });
+  const unregisterRuntime = registerInProcessRuntime(runtime);
+  try {
+    const channelAddress = createChannelAddress({
+      adapter: { kind: options.adapterKind ?? channelName },
+      channelName,
+      continuationToken: options.continuationToken,
+      runtime,
     });
-    const unregisterRuntime = registerInProcessRuntime(runtime);
-    try {
-      const channelName = options.channelName ?? "http";
-      const channelAddress = createChannelAddress({
-        adapter: { kind: options.adapterKind ?? channelName },
-        channelName,
-        continuationToken: options.continuationToken,
-        runtime,
-      });
-      await fn({ channelAddress, runtime });
-    } finally {
-      unregisterRuntime();
-      await runtime.dispose();
-    }
-  });
+    await fn({ channelAddress, runtime });
+  } finally {
+    unregisterRuntime();
+    await agent.close();
+  }
 }
 
 describe("server sessions.emitData and Workflow World custom data integration", () => {
@@ -229,72 +223,79 @@ describe("server sessions.emitData and Workflow World custom data integration", 
           name: "custom-data-mid-turn-agent",
         },
         async ({ channelAddress, runtime }) => {
-          const prewarmed = await channelAddress.create({ auth: null });
-          await sessions.emitData(
-            prewarmed.session.id,
-            "prewarm-title",
-            { title: "Prewarmed title" },
-            { id: "prewarm" },
-          );
+          try {
+            const prewarmed = await channelAddress.create({ auth: null });
+            await sessions.emitData(
+              prewarmed.session.id,
+              "prewarm-title",
+              { title: "Prewarmed title" },
+              { id: "prewarm" },
+            );
 
-          const delivery = await channelAddress.send("Generate a title while thinking", {
-            auth: null,
-          });
-          const reader = (
-            await runtime.getEventStream(delivery.sessionId, { follow: true })
-          ).getReader();
-          const dataArrived = Promise.withResolvers<void>();
-          const liveEvents: SessionStreamEvent[] = [];
-          const pump = (async () => {
-            for (let next = await reader.read(); !next.done; next = await reader.read()) {
-              liveEvents.push(next.value);
-              if (next.value.type === "data.emitted" && next.value.data.kind === "session-title") {
-                modelSettledBeforeData = modelDone;
-                dataArrived.resolve();
+            const delivery = await channelAddress.send("Generate a title while thinking", {
+              auth: null,
+            });
+            const reader = (
+              await runtime.getEventStream(delivery.sessionId, { follow: true })
+            ).getReader();
+            const dataArrived = Promise.withResolvers<void>();
+            const liveEvents: SessionStreamEvent[] = [];
+            const pump = (async () => {
+              for (let next = await reader.read(); !next.done; next = await reader.read()) {
+                liveEvents.push(next.value);
+                if (
+                  next.value.type === "data.emitted" &&
+                  next.value.data.kind === "session-title"
+                ) {
+                  modelSettledBeforeData = modelDone;
+                  dataArrived.resolve();
+                }
               }
-            }
-          })();
+            })();
 
-          await modelStarted.promise;
-          await sessions.emitData(
-            delivery.sessionId,
-            "session-title",
-            { title: "Ready mid-turn" },
-            { id: "current" },
-          );
-          await dataArrived.promise;
+            await modelStarted.promise;
+            await sessions.emitData(
+              delivery.sessionId,
+              "session-title",
+              { title: "Ready mid-turn" },
+              { id: "current" },
+            );
+            await dataArrived.promise;
 
-          expect(modelDone).toBe(false);
-          expect(modelSettledBeforeData).toBe(false);
-          expect(liveEvents.some((event) => event.type === "model.settled")).toBe(false);
+            expect(modelDone).toBe(false);
+            expect(modelSettledBeforeData).toBe(false);
+            expect(liveEvents.some((event) => event.type === "model.settled")).toBe(false);
 
-          modelGate.resolve();
-          await delivery.result();
-          await reader.cancel();
-          await pump.catch(() => undefined);
+            modelGate.resolve();
+            await delivery.result();
+            await reader.cancel();
+            await pump.catch(() => undefined);
 
-          const session = createSession(delivery.sessionId, runtime, {
-            channelKind: "channel:custom-ended",
-            channelName: "custom-ended",
-          });
-          await session.end();
-          await vi.waitFor(() => {
-            expect(endedEmitError).toBeInstanceOf(SessionNotActiveError);
-          });
+            const session = createSession(delivery.sessionId, runtime, {
+              channelKind: "channel:custom-ended",
+              channelName: "custom-ended",
+            });
+            await session.end();
+            await vi.waitFor(() => {
+              expect(endedEmitError).toBeInstanceOf(SessionNotActiveError);
+            });
 
-          const replayEvents = await readAllEvents(
-            await runtime.getEventStream(delivery.sessionId, { follow: false }),
-          );
-          expect(replayEvents[0]?.type).toBe("session.started");
-          expect(replayEvents.at(-1)?.type).toBe("session.ended");
-          const view = foldEvents(emptySessionView(), replayEvents);
-          expect(latestData(view, "prewarm-title")).toEqual({ title: "Prewarmed title" });
-          expect(latestData(view, "session-title")).toEqual({ title: "Ready mid-turn" });
-          expect(
-            await checkViolations(
-              await runtime.getLineStream(delivery.sessionId, { follow: false }),
-            ),
-          ).toEqual([]);
+            const replayEvents = await readAllEvents(
+              await runtime.getEventStream(delivery.sessionId, { follow: false }),
+            );
+            expect(replayEvents[0]?.type).toBe("session.started");
+            expect(replayEvents.at(-1)?.type).toBe("session.ended");
+            const view = foldEvents(emptySessionView(), replayEvents);
+            expect(latestData(view, "prewarm-title")).toEqual({ title: "Prewarmed title" });
+            expect(latestData(view, "session-title")).toEqual({ title: "Ready mid-turn" });
+            expect(
+              await checkViolations(
+                await runtime.getLineStream(delivery.sessionId, { follow: false }),
+              ),
+            ).toEqual([]);
+          } finally {
+            modelGate.resolve();
+          }
         },
       );
     } finally {
