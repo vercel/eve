@@ -25,6 +25,11 @@ import type {
   SessionCommandResult,
   TurnMode,
 } from "#channel/types.js";
+import {
+  createCrossChannelToFn,
+  type CrossChannelTarget,
+  type CrossChannelToFn,
+} from "#channel/cross-channel-receive.js";
 import { buildConversationContext } from "#channel/conversation-context.js";
 import { withLiveChannelState } from "#channel/live-channel-state.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -58,6 +63,7 @@ import type { EveRuntime, RuntimeChannelInput } from "./types.js";
 
 export interface RuntimeChannelRegistry {
   alias?(token: string, sessionId: string): void;
+  entries?(): ReadonlyArray<readonly [string, CompiledChannel<any, any, any>]>;
   find?(key: string): CompiledChannel<any, any, any> | undefined;
   require(key: string, sessionId?: string): CompiledChannel<any, any, any>;
   resolveAlias?(token: string): string | undefined;
@@ -120,6 +126,7 @@ export function assertChannelMetaBounds(
 
 export function createRuntimeChannelRegistry(
   channels: Readonly<Record<string, RuntimeChannelInput>>,
+  sharedAliases?: Map<string, string>,
 ): RuntimeChannelRegistry {
   const compiled = new Map<string, CompiledChannel<any, any, any>>();
   for (const [key, input] of Object.entries(channels)) {
@@ -136,10 +143,13 @@ export function createRuntimeChannelRegistry(
     setChannelInstrumentationKind(ch, `channel:${key}`);
     compiled.set(key, ch);
   }
-  const aliases = new Map<string, string>();
+  const aliases = sharedAliases ?? new Map<string, string>();
   return {
     alias(token, sessionId) {
       aliases.set(token, sessionId);
+    },
+    entries() {
+      return [...compiled.entries()];
     },
     find(key) {
       return compiled.get(key);
@@ -434,7 +444,10 @@ export async function capAdapterWait<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorChannelHost {
+export function createActorChannelHost(
+  registry: RuntimeChannelRegistry,
+  options: { readonly getRuntime?: () => Runtime | undefined } = {},
+): ActorChannelHost {
   const liveSlices = new WeakMap<object, LiveSliceState>();
 
   const requireAdapter = (
@@ -538,6 +551,21 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
         );
       };
       refreshChannelContext();
+      const crossChannelTargets: CrossChannelTarget[] = (registry.entries?.() ?? []).map(
+        ([name, compiled]) => ({
+          adapter: compiled.adapter,
+          definition: compiled,
+          name,
+          ...(compiled.receive !== undefined && { receive: compiled.receive }),
+        }),
+      );
+      const crossChannelTo: CrossChannelToFn = (targetChannel, target) => {
+        const rt = options.getRuntime?.();
+        if (rt === undefined) {
+          throw new Error("Cross-channel delivery is unavailable in this runtime context.");
+        }
+        return createCrossChannelToFn(rt, crossChannelTargets)(targetChannel, target);
+      };
       ctx.setVirtualContext(ToolChannelKey, {
         get channel() {
           return withLiveChannelState(channelOf(ctx), {
@@ -545,9 +573,7 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
             persist: refreshChannelContext,
           });
         },
-        to: () => {
-          throw new Error("Cross-channel delivery is unavailable in this runtime context.");
-        },
+        to: crossChannelTo,
       });
     },
     async recover({ binding, drive, ended, nextLineSeq, readLines, sessionId, filteredSkips }) {
@@ -649,7 +675,7 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
       }
 
       const baseBinding: ChannelBindingRecord = {
-        ...binding,
+        ...live.binding,
         dispatchedSeq: nextDispatchedSeq,
         ...(sawEnded && { retired: true as const }),
       };

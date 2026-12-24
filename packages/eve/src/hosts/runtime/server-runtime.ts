@@ -1,4 +1,4 @@
-import type { RelayedInteractionEvent } from "#channel/types.js";
+import type { RelayedInteractionEvent, SessionAuthContext } from "#channel/types.js";
 import { mergeCoreHost, type WorkflowRunsPort } from "#context/core-host.js";
 import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
 import { registerHost } from "#execution/hosts.js";
@@ -6,8 +6,10 @@ import { workflowToolContinuationDriver } from "#execution/tools/workflow/contin
 import type { AuthorizationCallbackInput } from "#harness/types.js";
 import { createEveCoreHost } from "#hosts/register-eve-host.js";
 import { resolveRuntimeModelReference } from "#models/resolve-model.js";
+import type { TokenUsage } from "#shared/token-usage.js";
 import type { RuntimeAgentDefinition } from "./blueprint.js";
 import { createActorChannelHost, createRuntimeChannelRegistry } from "./channel-dispatch.js";
+import { createEmbeddedRuntime } from "./channel-route.js";
 import { createRuntimeWithInit } from "./create-runtime.js";
 import { memory } from "./fenced-strategy.js";
 import {
@@ -23,7 +25,14 @@ import { createRuntimeStepLifecycle } from "./step-lifecycle.js";
 import type { AgentOptions, AgentResolver, EveRuntime, RuntimeAgentInput } from "./types.js";
 import { createInProcessWorkflowRunsPort } from "./workflow-host.js";
 
+const PARENT_SANDBOX_SYMBOL = Symbol.for("eve.sandbox-parent-definition");
+
 export interface InternalServerAgentOptions {
+  readonly channelAliases?: Map<string, string>;
+  readonly onChildSession?: (
+    sessionId: string,
+    auth: SessionAuthContext | null,
+  ) => Promise<void> | void;
   readonly workflowRuns?: boolean;
 }
 
@@ -79,14 +88,12 @@ export function createServerAgent(
       return out;
     }
     const def = root.config;
-    if (def.tool !== false) {
-      out.agent = {
-        description:
-          typeof def.description === "string" && def.description.trim().length > 0
-            ? def.description
-            : "Delegate a task to a copy of this agent.",
-      };
-    }
+    out.agent = {
+      description:
+        typeof def.description === "string" && def.description.trim().length > 0
+          ? def.description
+          : "Delegate a task to a copy of this agent.",
+    };
     if (def.subagents !== undefined) {
       for (const [subName, subDef] of Object.entries(def.subagents)) {
         const desc =
@@ -129,6 +136,10 @@ export function createServerAgent(
         throw new Error(`Unknown subagent "${targetName}".`);
       }
       const rawSub = subEntry as Partial<RuntimeAgentDefinition>;
+      const usesParentSandbox =
+        rawSub.sandbox === undefined ||
+        (typeof rawSub.sandbox === "function" &&
+          Reflect.get(rawSub.sandbox, PARENT_SANDBOX_SYMBOL) === true);
       targetDef = {
         ...rawSub,
         model: rawSub.model ?? root.config.model,
@@ -136,7 +147,7 @@ export function createServerAgent(
           root.config.modelContextWindowTokens !== undefined && {
             modelContextWindowTokens: root.config.modelContextWindowTokens,
           }),
-        ...(rawSub.sandbox === undefined &&
+        ...(usesParentSandbox &&
           root.config.sandbox !== undefined && { sandbox: root.config.sandbox }),
       } as RuntimeAgentDefinition;
     }
@@ -179,7 +190,15 @@ export function createServerAgent(
         }),
         storage: sharedStorage,
       },
-      { workflowRuns },
+      {
+        ...(internalOptions.channelAliases !== undefined && {
+          channelAliases: internalOptions.channelAliases,
+        }),
+        ...(internalOptions.onChildSession !== undefined && {
+          onChildSession: internalOptions.onChildSession,
+        }),
+        workflowRuns,
+      },
     );
     childRuntimes.set(key, childRuntime);
     return childRuntime;
@@ -191,18 +210,19 @@ export function createServerAgent(
     delivery: Awaited<ReturnType<ReturnType<EveRuntime["session"]>["send"]>>,
   ) => {
     const result = await delivery.result();
-    if (result.status !== "awaiting-input") {
-      return {
-        data: result.data,
-        error: result.error,
-        reply: result.reply,
-        status: result.status,
-      };
-    }
     const byId = new Map(result.interactions.map((item) => [item.interactionId, item]));
     const events: RelayedInteractionEvent[] = [];
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let cacheReadTokens = 0;
+    let cacheWriteTokens = 0;
     for await (const event of rt.session(sessionId).stream({ follow: false })) {
-      if (event.type === "interaction.opened") {
+      if (event.type === "usage.recorded") {
+        inputTokens += event.data.usage.inputTokens;
+        outputTokens += event.data.usage.outputTokens;
+        cacheReadTokens += event.data.usage.cacheReadTokens;
+        cacheWriteTokens += event.data.usage.cacheWriteTokens;
+      } else if (result.status === "awaiting-input" && event.type === "interaction.opened") {
         const item = byId.get(event.data.interactionId);
         if (item !== undefined) {
           events.push({
@@ -219,12 +239,19 @@ export function createServerAgent(
         }
       }
     }
+    const usage: TokenUsage = {
+      cacheReadTokens,
+      cacheWriteTokens,
+      inputTokens,
+      outputTokens,
+    };
     return {
       data: result.data,
       error: result.error,
-      interactions: events,
+      ...(result.status === "awaiting-input" && { interactions: events }),
       reply: result.reply,
       status: result.status,
+      usage,
     };
   };
 
@@ -249,10 +276,14 @@ export function createServerAgent(
           return await collectChildTurnResult(rt, id, delivery);
         },
         send: async (id, message, sendOptions) => {
+          const isNewChild = !childSessionRuntime.has(id);
           const rt =
             childSessionRuntime.get(id) ??
             runtimeForAgentTarget(sendOptions?.name, sendOptions?.model);
           childSessionRuntime.set(id, rt);
+          if (isNewChild) {
+            await internalOptions.onChildSession?.(id, sendOptions?.auth ?? null);
+          }
           const delivery = await rt.session(id).send(message, {
             ...(sendOptions?.auth !== undefined && { auth: sendOptions.auth }),
             ...(sendOptions?.outputSchema !== undefined && {
@@ -279,9 +310,18 @@ export function createServerAgent(
   };
   const channels =
     effectiveOptions.channels !== undefined
-      ? createRuntimeChannelRegistry(effectiveOptions.channels)
+      ? createRuntimeChannelRegistry(effectiveOptions.channels, internalOptions.channelAliases)
       : undefined;
-  const channelHost = channels !== undefined ? createActorChannelHost(channels) : undefined;
+  let embeddedForCrossChannel: ReturnType<typeof createEmbeddedRuntime> | undefined;
+  const channelHost =
+    channels !== undefined
+      ? createActorChannelHost(channels, {
+          getRuntime: () =>
+            baseRuntime === undefined
+              ? undefined
+              : (embeddedForCrossChannel ??= createEmbeddedRuntime(baseRuntime)),
+        })
+      : undefined;
   const base = createRuntimeWithInit(input, effectiveOptions, {
     ...(channelHost !== undefined && { channelHost }),
     ...(channels !== undefined && { channels }),

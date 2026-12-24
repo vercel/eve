@@ -66,6 +66,7 @@ export function createDevAgentRuntime(
   const sharedLines = createActorLineStore(memStorage);
   const store = storageStrategy(memStorage, { pubsub: sharedPubSub });
   const continuationGenerations = new Map<string, number>();
+  const channelAliases = new Map<string, string>();
   const registeredSessions = new Set<string>();
   const cleanups: Array<() => void> = [];
   let currentSource: SessionAgent | undefined;
@@ -149,7 +150,15 @@ export function createDevAgentRuntime(
         },
         storage: store,
       },
-      { workflowRuns: true },
+      {
+        channelAliases,
+        onChildSession: (childSessionId, auth) =>
+          trackSession(childSessionId, {
+            auth,
+            input: {},
+          } as RunInput),
+        workflowRuns: true,
+      },
     );
     const channel = createEmbeddedRuntime(eve, { continuationGenerations });
     currentSource = source;

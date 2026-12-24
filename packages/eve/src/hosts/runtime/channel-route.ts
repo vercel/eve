@@ -370,10 +370,22 @@ export function createEmbeddedRuntime(
     },
   ): Promise<{ readonly delivery: Delivery; readonly ignored: boolean }> => {
     const effectiveDeliveryId = opts.deliveryId ?? `d_${crypto.randomUUID()}`;
-    const resolvedKey =
+    const explicitKey =
       opts.channelKey ??
       channelName ??
       (adapter.kind.startsWith("channel:") ? adapter.kind.slice("channel:".length) : undefined);
+    let existingRecordLoaded = false;
+    let existingRecord: Awaited<ReturnType<typeof lookup>>;
+    const loadExistingRecord = async () => {
+      if (!existingRecordLoaded) {
+        existingRecordLoaded = true;
+        existingRecord = await lookup(sessionId);
+      }
+      return existingRecord;
+    };
+    const resolvedKey =
+      explicitKey ??
+      (adapter === defaultAdapter ? (await loadExistingRecord())?.channel?.channelKey : undefined);
     const registered =
       resolvedKey !== undefined ? backend.channels?.find?.(resolvedKey) : undefined;
     const effectiveAdapter = registered?.adapter ?? adapter;
@@ -392,8 +404,8 @@ export function createEmbeddedRuntime(
     if (opts.reply === true) {
       stepInput = { message: payload.message };
     } else if (effectiveAdapter.deliver !== undefined || effectiveAdapter.fetchFile !== undefined) {
-      const existingRecord = await lookup(sessionId);
-      const existingBinding = existingRecord?.channel;
+      const record = await loadExistingRecord();
+      const existingBinding = record?.channel;
       const deliverState = seedChannelState(
         effectiveAdapter.state,
         existingBinding?.state === undefined
@@ -411,7 +423,7 @@ export function createEmbeddedRuntime(
         state: deliverState,
         waitUntil,
       });
-      const existingUserState = existingRecord?.userState;
+      const existingUserState = record?.userState;
       if (existingUserState !== undefined) {
         await deserializeValidatedCoreEntries(existingUserState, adapterCtxPair.container);
       }

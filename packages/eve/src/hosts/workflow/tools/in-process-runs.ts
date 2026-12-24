@@ -6,6 +6,7 @@ import type {
 import { withoutActiveContextScope } from "#context/container.js";
 import type { WorkflowRunAddress, WorkflowRunsPort } from "#context/core-host.js";
 import { createLogger, logError } from "#context/logging.js";
+import { registerHost } from "#execution/hosts.js";
 import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
 import type { RunHost, RunHook } from "#execution/run-host.js";
 import { lookupCodeWorkflow } from "#execution/tools/workflow/code-workflows.js";
@@ -35,6 +36,7 @@ export interface InProcessWorkflowAgentTurnResult {
   readonly interactions?: readonly RelayedInteractionEvent[];
   readonly reply?: string;
   readonly status: string;
+  readonly usage?: TokenUsage;
 }
 
 export interface InProcessWorkflowAgentRuntime {
@@ -147,6 +149,11 @@ export function createInProcessWorkflowRunsPort(options: {
   readonly onWake: (sessionId: string, wake: ContinuationWakePayload) => Promise<void> | void;
 }): { readonly port: WorkflowRunsPort; close(): Promise<void> } {
   const hooks = createHookBroker();
+  const unregisterHost = registerHost({
+    cancelRun: () => undefined,
+    deliver: async (token, payload) => (hooks.deliver(token, payload) ? "delivered" : undefined),
+    runEnded: () => undefined,
+  });
   const runs = new Map<
     string,
     {
@@ -279,7 +286,7 @@ export function createInProcessWorkflowRunsPort(options: {
                                   : "Agent turn failed.",
                             kind: "failed",
                           },
-                  usageDelta: ZERO_USAGE,
+                  usageDelta: turn.usage ?? ZERO_USAGE,
                 },
                 output:
                   turn.status === "completed"
@@ -549,6 +556,7 @@ export function createInProcessWorkflowRunsPort(options: {
   return {
     port,
     async close() {
+      unregisterHost();
       const pending: Promise<void>[] = [];
       for (const entry of runs.values()) {
         if (!entry.ended) {

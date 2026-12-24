@@ -75,6 +75,7 @@ export interface InProcessWorkflowAgentTurnResult {
   readonly interactions?: readonly import("#channel/types.js").RelayedInteractionEvent[];
   readonly reply?: string;
   readonly status: string;
+  readonly usage?: import("#shared/token-usage.js").TokenUsage;
 }
 
 export interface InProcessWorkflowAgentRuntime {

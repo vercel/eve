@@ -953,6 +953,7 @@ function createServerLoweringHooks(
       const def = flattenAgentConfigExtensions(rawDef);
       const isolatedSandboxAppRoot =
         options.sandboxAppRoot ??
+        options.appRoot ??
         join(
           tmpdir(),
           `eve-inline-sandbox-${name.replace(/[^a-zA-Z0-9._-]+/g, "_")}-${runtimeInstanceId}`,
