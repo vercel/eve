@@ -57,8 +57,8 @@
     "test:blob": "node scripts/verify-blob.mjs"
   },
   "dependencies": {
-    "@vercel/oidc": "6.0.5",
-    "@vercel/sandbox": "3.6.1",
+    "@vercel/oidc": "6.0.8",
+    "@vercel/sandbox": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {

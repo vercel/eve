@@ -53,7 +53,7 @@ Install the packages for each integration entry you import. Most are optional pe
 | Postgres workflow world (`@workflow/world-postgres`)          | `@workflow/world-postgres` 5.5.0 or later before 5.10 |
 | `braintrustReporter` (`eve/evals/reporters`)                  | `braintrust` 3                                        |
 | `datadogReporter` (`eve/evals/reporters`)                     | `dd-trace` 6.20.1 or later in v6                      |
-| `@vercel/connect/eve` with eve connections                    | `@vercel/connect` 2.7.0 or later in v2                |
+| `@vercel/connect/eve` with eve connections                    | `@vercel/connect` 2.7.0 or later (v2 or v3)           |
 
 Connections with `experimental.events` require a static Connect auth provider with its events bridge.
 SDK-backed handles use the SDK classes installed in your app, not copies bundled with eve.

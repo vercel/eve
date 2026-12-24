@@ -338,6 +338,7 @@ describe("mcpChannel tool metadata and resources", () => {
   });
 
   it("does not advertise io.modelcontextprotocol/ui when only non-ui resources are registered", async () => {
+    const receivedUris: string[] = [];
     const handler = postHandler({
       agent: false,
       auth: () => principal,
@@ -347,6 +348,15 @@ describe("mcpChannel tool metadata and resources", () => {
           name: "Logo",
           read: () => new Uint8Array([1, 2, 3]),
           uri: "data://app/logo.bin",
+        },
+        {
+          mimeType: "text/plain",
+          name: "Root",
+          read: ({ uri }) => {
+            receivedUris.push(uri);
+            return uri === "https://example.com" ? "exact" : undefined;
+          },
+          uri: "https://example.com",
         },
         {
           name: "Gated",
@@ -377,6 +387,14 @@ describe("mcpChannel tool metadata and resources", () => {
       await handler(modernRequest("resources/read", { uri: "data://app/gated" }), args),
     );
     expect(gated.error).toMatchObject({ code: -32602 });
+
+    const exact = await jsonRpcResponse(
+      await handler(modernRequest("resources/read", { uri: "https://example.com" }), args),
+    );
+    expect(receivedUris).toEqual(["https://example.com"]);
+    expect(exact.result?.contents).toEqual([
+      { mimeType: "text/plain", text: "exact", uri: "https://example.com" },
+    ]);
   });
 
   it("composes custom resources with skills: true and tools options", async () => {

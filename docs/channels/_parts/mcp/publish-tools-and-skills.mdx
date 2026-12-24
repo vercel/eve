@@ -197,7 +197,7 @@ The channel declares the `io.modelcontextprotocol/skills` extension and serves t
 | `skills/list`, `skills/get` | Each skill's entry, `skill://<name>/SKILL.md`, with `resources` listing every file's `size` in bytes and `sha256:` digest |
 | `resources/list`            | One resource per skill, its `SKILL.md`                                                                                    |
 | `resources/directory/read`  | Every directory of a skill, including empty ones                                                                          |
-| `resources/templates/list`  | Always empty                                                                                                              |
+| `resources/templates/list`  | The `skill://{+path}` resource template for `io.modelcontextprotocol/skills`                                              |
 | `resources/read`            | UTF-8 text as `text`, anything else, such as images or Latin-1 files, as a base64 `blob`                                  |
 
 Every skill and resource method carries the same private, 5-minute cache hint as `tools/list`. The `resources` capability declares `listChanged: false`, so clients re-read after the hint expires. A file removed after eve indexed the skill is an unknown resource (`-32602`).
