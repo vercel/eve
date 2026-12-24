@@ -307,9 +307,7 @@ export function createEmbeddedChannelRuntime(
     if (command.kind === "cancel" || command.kind === "clear" || command.kind === "compact") {
       if (channel.hasRunnableOwner !== undefined && !(await channel.hasRunnableOwner(sessionId))) {
         return (
-          command.kind === "cancel"
-            ? { status: "no_active_turn" }
-            : { status: "session_not_active" }
+          command.kind === "cancel" ? { status: "no_active_turn" } : { status: "no_active_session" }
         ) as SessionCommandResult<TCommand>;
       }
       const delivery =

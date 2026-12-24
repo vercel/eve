@@ -117,6 +117,7 @@ export interface ActorSlicePlan {
   readonly steps: number;
   readonly stop: CoreStop | undefined;
   readonly takenId: string | undefined;
+  readonly takenIds: readonly string[];
   readonly turnId: string | undefined;
 }
 
@@ -479,7 +480,7 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
   const takenId = deliveryIdOf(state.taken);
   for (const id of takenIds) state.takenIds.add(id);
   state.knownInputs = new Set(record.pendingInputs.map(deliveryIdOf));
-  return { control, steps, stop, takenId, turnId };
+  return { control, steps, stop, takenId, takenIds, turnId };
 }
 
 export function collectSliceAbortSignal(
@@ -488,6 +489,8 @@ export function collectSliceAbortSignal(
   leaseLostSignal: AbortSignal,
   claimSignal?: AbortSignal,
 ): AbortSignal {
+  const takenSet = new Set(plan.takenIds);
+  if (plan.takenId !== undefined) takenSet.add(plan.takenId);
   return AbortSignal.any(
     [
       state.local.slice?.signal,
@@ -495,7 +498,7 @@ export function collectSliceAbortSignal(
       claimSignal,
       state.activeControl?.signal,
       ...[...state.local.waiters].flatMap(([id, waiters]) =>
-        id === plan.takenId || (plan.turnId !== undefined && state.turnOf.get(id) === plan.turnId)
+        takenSet.has(id) || (plan.turnId !== undefined && state.turnOf.get(id) === plan.turnId)
           ? [...waiters].map((waiter) => waiter.signal)
           : [],
       ),
@@ -673,11 +676,12 @@ export function resolveCompletedSliceMeta(
   const after = storedProjection(sessionState);
   const afterTurnId = activeTurnIdOf(after);
   const latestTurnId = after.view.session.latestTurnId;
-  const takenTurnId =
-    plan.takenId === undefined
-      ? undefined
-      : (after.view.deliveries[plan.takenId]?.turnId ?? afterTurnId ?? latestTurnId);
-  if (takenTurnId !== undefined) state.turnOf.set(plan.takenId!, takenTurnId);
+  const resolvedTakenIds =
+    plan.takenIds.length > 0 ? plan.takenIds : plan.takenId !== undefined ? [plan.takenId] : [];
+  for (const id of resolvedTakenIds) {
+    const idTurnId = after.view.deliveries[id]?.turnId ?? afterTurnId ?? latestTurnId;
+    if (idTurnId !== undefined) state.turnOf.set(id, idTurnId);
+  }
   const turnSteps =
     afterTurnId === undefined
       ? undefined
