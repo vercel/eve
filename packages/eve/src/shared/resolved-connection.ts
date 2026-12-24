@@ -30,6 +30,7 @@ export interface ResolvedConnectionDefinition
   readonly experimental_events?: ResolvedConnectionEvents;
   readonly protocolVersionDiscovery?: boolean;
   readonly forwardPrincipal?: boolean;
+  readonly credentialBoundSessions?: boolean;
   readonly listingTimeoutMs?: number;
   readonly approval?: Approval;
   readonly authorization?: Readonly<AuthorizationDefinition> | ConnectionAuthResolver;
