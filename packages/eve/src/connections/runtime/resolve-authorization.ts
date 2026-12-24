@@ -1,6 +1,7 @@
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { type AlsContext, ContextContainer, contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
+import { CONNECTION_AUTHORIZATION_RESOLVERS_KEY_NAME } from "#context/key-names.js";
 import type { SessionContext } from "#context/session-context.js";
 import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import type { AuthorizationDefinition } from "#shared/connection-types.js";
@@ -10,7 +11,7 @@ type ResolvedAuthorization = Readonly<AuthorizationDefinition> | undefined;
 type AuthorizationResolverCache = Map<ResolvedConnectionDefinition, Promise<ResolvedAuthorization>>;
 
 const ConnectionAuthorizationResolversKey = new ContextKey<AuthorizationResolverCache>(
-  "eve.connectionAuthorizationResolvers",
+  CONNECTION_AUTHORIZATION_RESOLVERS_KEY_NAME,
 );
 
 export async function resolveConnectionAuthorization(

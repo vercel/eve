@@ -1,7 +1,8 @@
 import type { PrincipalPolicy, SessionAuthContext, TurnMode } from "#channel/types.js";
 import type { HostPorts } from "#context/core-host.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
-import type { AuthorizationCallbackInput, KernelConfig } from "#harness/types.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
+import type { AuthorizationCallbackInput } from "#harness/types.js";
 import type { ActorChannelHost } from "#hosts/fenced/actor-channel.js";
 import type {
   ChannelBindingRecord,

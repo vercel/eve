@@ -2,13 +2,20 @@ import type { ToolResultPart } from "ai";
 
 import { ContextKey } from "#context/key.js";
 import {
+  continuationsOfKind,
+  findContinuation,
   hasQueuedTurnInput,
+  inspectContinuations,
   parkSession,
+  replaceContinuation,
   waitOf,
   workingTaskIdsOf,
+  type ContinuationDriver,
+  type ContinuationStartInput,
+  type InlineStartResult,
   type SessionStore,
   type StepRuntime,
-} from "#execution/core/step-session.js";
+} from "#execution/core/step-wait.js";
 import type { SettledTaskWaitEntry } from "#execution/core/tool-registration.js";
 import { renderModelOutputText, renderTaskResults } from "#execution/tasks/render.js";
 import {
@@ -27,32 +34,17 @@ import { interruptCalls } from "#harness/session-machine/calls.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
   endContinuation,
-  saveContinuations,
   settle,
   withdrawInteractions,
-  type ContinuationTransitionHooks,
 } from "#harness/session-machine/transitions.js";
-import {
-  detachedOwnerOfCall,
-  detachedTreeContinuations,
-  hasForegroundBatches,
-} from "#harness/session-machine/view.js";
+import { detachedTreeContinuations, hasForegroundBatches } from "#harness/session-machine/view.js";
 import { isObject } from "#shared/guards.js";
-import type { StepCoordinates, StepResult } from "#harness/types.js";
+import type { StepResult } from "#harness/types.js";
 import { nextTaskHold } from "#kernel/session-state.js";
-import {
-  earliestWakeAt,
-  type ContinuationSummary,
-  type ContinuationWakePayload,
-  type ToolContinuation,
-} from "#kernel/continuation.js";
-import type { ClearedBy } from "#protocol/session-events/families/call-types.js";
+import { earliestWakeAt, type ContinuationWakePayload } from "#kernel/continuation.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
-import type { ToolDirectory } from "#shared/harness-definition.js";
-import type { HistoryMessage } from "#shared/history-message.js";
 import type { JsonValue } from "#shared/json.js";
 import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
-import type { SessionAuthContext } from "#shared/session-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
 export const ContinuationWakesKey = /*#__PURE__*/ new ContextKey<ContinuationWakePayload[]>(
@@ -81,129 +73,15 @@ export function consumeContinuationWakes(
   return taken;
 }
 
-export interface ContinuationStartInput {
-  readonly callId: string;
-  readonly clearedBy?: ClearedBy;
-  readonly ctx?: import("#context/container.js").AlsContext;
-  readonly definition: HarnessToolDefinition | undefined;
-  readonly detached?: readonly ToolContinuation[];
-  readonly event: StepCoordinates;
-  readonly excludedTools?: readonly string[];
-  readonly input: unknown;
-  readonly programCall?: boolean;
-  readonly toolName: string;
-}
-
-export type InlineStartResult =
-  | { readonly kind: "done"; readonly isError?: true; readonly output: JsonValue }
-  | { readonly kind: "continuation"; readonly continuation: ToolContinuation }
-  | {
-      readonly kind: "detach";
-      readonly continuation: ToolContinuation;
-      readonly receipt: string;
-    };
-
-export interface ContinuationDriver extends ContinuationTransitionHooks {
-  readonly kind: string;
-  readonly hitl?: import("#execution/core/hitl-handlers.js").HitlExecutionHandlers;
-  start?(input: ContinuationStartInput): ToolContinuation | undefined;
-  startInline?(
-    continuation: ToolContinuation,
-    definition: HarnessToolDefinition,
-    options: {
-      readonly abortSignal?: AbortSignal;
-      readonly ctx?: import("#context/container.js").AlsContext;
-      readonly messages?: readonly HistoryMessage[];
-      readonly onProgress?: (partial: unknown) => Promise<void> | void;
-      readonly responder?: SessionAuthContext;
-      readonly toolDirectory?: ToolDirectory;
-      readonly yieldSignal?: AbortSignal;
-    },
-  ): Promise<InlineStartResult | undefined> | InlineStartResult | undefined;
-  cancelInline?(
-    continuation: ToolContinuation,
-    definition: HarnessToolDefinition,
-    options: {
-      readonly ctx?: import("#context/container.js").AlsContext;
-      readonly toolDirectory?: ToolDirectory;
-    },
-  ): Promise<void> | void;
-  inspect(
-    runtime: StepRuntime,
-    store: SessionStore,
-    activeTurnId: string | undefined,
-  ): readonly ContinuationSummary[];
-  resume(runtime: StepRuntime, store: SessionStore, callId: string): Promise<StepResult>;
-  cancel(runtime: StepRuntime, store: SessionStore, callId: string): Promise<void>;
-  detach?(runtime: StepRuntime, store: SessionStore, callId: string): Promise<void>;
-  terminate?(runtime: StepRuntime, store: SessionStore, callId: string): Promise<boolean>;
-}
-
-export function inspectContinuations(
-  runtime: StepRuntime,
-  store: SessionStore,
-  activeTurnId: string | undefined,
-): readonly ContinuationSummary[] {
-  const drivers = runtime.config.continuations ?? [];
-  const ownedKinds = new Set(drivers.map((driver) => driver.kind));
-  const seenCallIds = new Set<string>();
-  const detachedOwned = detachedOwnerOfCall(store.view().turn);
-  return [
-    ...drivers.flatMap((driver) => driver.inspect(runtime, store, activeTurnId)),
-    ...(store.view().turn.continuations ?? [])
-      .filter((entry) => !ownedKinds.has(entry.kind))
-      .map(({ callId, canBackground, detached, kind, onSteer, startedAtMs, version, waiting }) => ({
-        callId,
-        ...(canBackground !== undefined && { canBackground }),
-        ...(detached && { detached: true as const }),
-        kind,
-        onSteer,
-        ...(startedAtMs !== undefined && { startedAtMs }),
-        version,
-        ...(waiting !== undefined && { waiting }),
-      })),
-  ]
-    .filter((entry) => {
-      if (seenCallIds.has(entry.callId)) return false;
-      seenCallIds.add(entry.callId);
-      return true;
-    })
-    .map((entry) =>
-      entry.detached !== true && detachedOwned.has(entry.callId)
-        ? { ...entry, detached: true as const }
-        : entry,
-    );
-}
-
-export function findContinuation(
-  store: SessionStore,
-  callId: string,
-  kind: string,
-): ToolContinuation | undefined {
-  return (store.view().turn.continuations ?? []).find(
-    (entry) => entry.callId === callId && entry.kind === kind,
-  );
-}
-
-export function continuationsOfKind(store: SessionStore, kind: string): ContinuationSummary[] {
-  return (store.view().turn.continuations ?? []).flatMap(({ state: _state, ...summary }) =>
-    summary.kind === kind ? [summary] : [],
-  );
-}
-
-export async function replaceContinuation(
-  store: SessionStore,
-  updated: ToolContinuation,
-): Promise<void> {
-  await store.apply(
-    saveContinuations(
-      store.view(),
-      (store.view().turn.continuations ?? []).map((entry) =>
-        entry.callId === updated.callId ? updated : entry,
-      ),
-    ),
-  );
-}
+export {
+  continuationsOfKind,
+  findContinuation,
+  inspectContinuations,
+  replaceContinuation,
+  type ContinuationDriver,
+  type ContinuationStartInput,
+  type InlineStartResult,
+};
 
 export async function cancelOwnedBatchDescendants(
   runtime: StepRuntime,

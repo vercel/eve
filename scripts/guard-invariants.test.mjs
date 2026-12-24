@@ -658,6 +658,9 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
     ["context/example.ts", 'import type { T } from "#internal/session-history.js";', undefined],
     ["context/example.ts", 'import { x } from "#shared/json.js";', undefined],
     ["context/example.ts", 'import { x } from "#execution/session/session-agent.js";', 86],
+    ["context/example.ts", 'import { x } from "#execution/core/step-session.js";', 86],
+    ["context/example.ts", 'import { x } from "#definitions/harness/stack.js";', 86],
+    ["context/example.ts", 'import { x } from "#protocol/session-event.js";', undefined],
     ["context/example.ts", 'import { z } from "zod";', undefined],
     ["context/example.ts", 'import { generateText } from "ai";', undefined],
     // Rule 87: extended leaf domains (acp, source-change, setup, memory, framework)
@@ -707,6 +710,29 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
     ["client/example.ts", 'import { x } from "zod";', undefined],
     ["client/example.ts", 'import { x } from "#backcompat/events.js";', undefined],
     ["client/example.ts", 'import { useState } from "react";', undefined],
+    // Rule 98: execution/compaction/strategies/ cannot import #execution/core/*
+    [
+      "execution/compaction/strategies/default.ts",
+      'import { x } from "#execution/core/default-harness.js";',
+      98,
+    ],
+    [
+      "execution/compaction/strategies/default.ts",
+      'import { x } from "#execution/compaction/strategies/budget.js";',
+      undefined,
+    ],
+    // Rule 99: definitions/harness/* cannot import #definitions/harness/stack.js
+    [
+      "definitions/harness/model-stage.ts",
+      'import { runOnion } from "#definitions/harness/stack.js";',
+      99,
+    ],
+    ["definitions/harness/context.ts", 'import type { ToolTable } from "./stack.js";', 99],
+    [
+      "definitions/harness/call-stage.ts",
+      'import { runOnion } from "#definitions/harness/stack-model.js";',
+      undefined,
+    ],
   ];
   for (const [file, code, expected] of cases) {
     const violations = [];

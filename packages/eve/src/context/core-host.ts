@@ -11,6 +11,8 @@ import {
   withContextScopeValue,
 } from "#context/container.js";
 import { ContextKey, type ContextAccessor, type ContextReader } from "#context/key.js";
+import { setLogTelemetrySink } from "#context/log-telemetry.js";
+import { coreHostRealmFor, MODULE_REALM } from "#context/realm.js";
 import type { ModelProfile, NativeCompactionProfile } from "#execution/model-port/prompt-cache.js";
 import type { ModelCredentialFailure } from "#execution/model-port/call/errors.js";
 import type { AuthorizationSignal } from "#harness/authorization.js";
@@ -27,6 +29,7 @@ import type {
   ScopedAuthorizationRequiredError,
 } from "#shared/authorization-errors.js";
 import type { SessionEvent } from "#protocol/session-event.js";
+import type { RuntimeIdentity } from "#protocol/session-events/families/session.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { RenderAttachment } from "#shared/harness-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
@@ -173,7 +176,7 @@ export interface StepLifecyclePort {
   openStep?(input: {
     readonly abortSignal?: AbortSignal;
     readonly ctx: ContextContainer;
-    readonly harness: import("#definitions/harness/stack.js").HarnessStack;
+    readonly harness: import("#definitions/harness/stack-model.js").HarnessStack;
     readonly input?: HarnessStepInput;
     readonly now?: () => number;
     readonly session: HarnessSession;
@@ -182,7 +185,7 @@ export interface StepLifecyclePort {
     readonly abortSignal?: AbortSignal;
     readonly cancelTurn?: (cancel: { readonly hook: string; readonly reason?: string }) => void;
     readonly ctx: ContextContainer;
-    readonly harness: import("#definitions/harness/stack.js").HarnessStack;
+    readonly harness: import("#definitions/harness/stack-model.js").HarnessStack;
     readonly history: readonly ModelMessage[];
     readonly publication: SessionPublication;
     readonly view: SessionView;
@@ -234,7 +237,7 @@ export interface ModelErrorsPort {
 export interface GatewayModelPort {
   attributionHeaders?(
     profile: ModelProfile,
-    runtimeIdentity: import("#harness/types.js").KernelConfig["runtimeIdentity"],
+    runtimeIdentity: RuntimeIdentity | undefined,
   ): Record<string, string> | undefined;
   withTraceContext?(
     model: LanguageModel,
@@ -370,18 +373,9 @@ interface ScopedHostState {
   readonly resolved: ResolvedCoreHost;
 }
 
-export function coreHostRealmFor(frame: unknown): string {
-  return typeof frame === "string" && /\.ts(?::\d|$)/.test(frame) ? ":src" : "";
-}
+export { coreHostRealmFor };
 
-function currentModuleFrame(): string | undefined {
-  const stack = new Error().stack;
-  if (typeof stack !== "string") return undefined;
-  const lines = stack.split("\n");
-  return lines[0]?.startsWith("Error") ? lines[1] : lines[0];
-}
-
-export const CORE_HOST_REALM = coreHostRealmFor(currentModuleFrame());
+export const CORE_HOST_REALM = MODULE_REALM;
 const CORE_HOST_SCOPE = Symbol.for(`eve.core-host${CORE_HOST_REALM}`);
 
 function resolveTelemetry(t: TelemetryHost | undefined): ResolvedTelemetryHost {
@@ -467,3 +461,10 @@ export function hostOf(ctx?: Pick<ContextReader, "get">): CoreHost {
 export function resolvedCoreHost(ctx?: Pick<ContextReader, "get">): ResolvedCoreHost {
   return selectCoreHostState(ctx).resolved;
 }
+
+setLogTelemetrySink(CORE_HOST_REALM, {
+  inspectError: (error) => coreHost().telemetry?.inspectError?.(error),
+  recordErrorOnActiveSpan: (message, fields) =>
+    resolvedCoreHost().telemetry.recordErrorOnActiveSpan(message, fields),
+  redactsErrorContent: () => resolvedCoreHost().telemetry.redactsErrorContent?.() === true,
+});

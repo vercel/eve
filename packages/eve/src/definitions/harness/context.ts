@@ -60,7 +60,12 @@ import {
   toOutputSchema,
   UNSPECIFIED_INPUT_SCHEMA,
 } from "#tools/schema.js";
-import type { Section, ToolEntry, ToolTable } from "./stack.js";
+import type {
+  InternalLayerRun,
+  Section,
+  ToolEntry,
+  ToolTable,
+} from "#definitions/harness/stack-model.js";
 
 const REPLY_TOOL_DESCRIPTION =
   "Reply with your final answer in the required structure by calling this tool. Call it when you are done, as your final step; do not answer in prose.";
@@ -206,6 +211,18 @@ export function harnessObserverContext(
     input,
     ...(tasks !== undefined && { tasks }),
   };
+}
+
+export function observerCtxFor(run: InternalLayerRun): HarnessObserverContext {
+  const s = run.where.step;
+  const base = harnessObserverContext(run.container, {
+    finalReplyOnly: s?.finalReplyOnly,
+    history: run.where.history ?? run.where.call?.record ?? [],
+    outputSchema: s?.session.outputSchema,
+    session: s?.session,
+    view: s?.view?.().projection.view,
+  });
+  return run.where.signal !== undefined ? { ...base, abortSignal: run.where.signal } : base;
 }
 
 export function harnessContext(container: ContextReader, where: HarnessWhere): HarnessContext {

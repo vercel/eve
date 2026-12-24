@@ -2,7 +2,7 @@ import { gateway, type LanguageModel, type LanguageModelMiddleware, wrapLanguage
 
 import type { GatewayModelPort } from "#context/core-host.js";
 import type { ModelProfile } from "#execution/model-port/prompt-cache.js";
-import type { KernelConfig } from "#harness/types.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
 import { appendPackageUserAgent } from "#internal/user-agent.js";
 import { readEnv } from "#shared/node-runtime.js";
 

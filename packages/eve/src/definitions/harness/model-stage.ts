@@ -8,19 +8,21 @@ import {
   DynamicSubagentAgentConfigKey,
   LiveCacheScopeKey,
   SessionIdKey,
-  type LiveDynamicModelSelection,
 } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { runInReadOnlyState, runOutsideReadOnlyState } from "#context/read-only-state.js";
 import { mergeProviderOptionsShallow } from "#definitions/harness/call-stage.js";
+import { observerCtxFor } from "#definitions/harness/context.js";
 import {
   EMPTY_TOOLS,
-  observerCtxFor,
   once,
   runOnion,
   type HarnessStack,
   type InternalLayerRun,
-} from "#definitions/harness/stack.js";
+  type ModelChoice,
+  type ResolvedModelChoice,
+  type ResolveHarnessModel,
+} from "#definitions/harness/stack-model.js";
 import { digestOf } from "#definitions/memo-version.js";
 import type { ModelProfile } from "#execution/model-port/prompt-cache.js";
 import { isDefinedModel } from "#models/definition.js";
@@ -42,11 +44,7 @@ type KeptModel = {
   readonly reference: AD.RuntimeModelReference | null;
 };
 
-export type ModelChoice = LiveDynamicModelSelection;
-export type ResolvedModelChoice = { readonly choice: ModelChoice; readonly live?: ModelChoice };
-export type ResolveHarnessModel = (
-  result: AD.PublicAgentDynamicModelResult,
-) => ResolvedModelChoice | Promise<ResolvedModelChoice>;
+export type { ModelChoice, ResolvedModelChoice, ResolveHarnessModel };
 export const ChosenModelKey = /*#__PURE__*/ new ContextKey<{
   readonly reference: AD.RuntimeModelReference;
 }>("eve.model");

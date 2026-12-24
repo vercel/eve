@@ -1,6 +1,7 @@
 export { defineState, type StateHandle } from "#definitions/authoring/state.js";
 export {
   createCompactionHarness,
+  defaultCompactionHarness,
   type CompactionHarnessOptions,
 } from "#execution/compaction/strategies/default.js";
 export type { CheckpointPlacement } from "#execution/compaction/strategies/default-engine.js";
@@ -21,7 +22,6 @@ export {
   defaultPromptCacheHarness,
   type PromptCacheHarnessOptions,
 } from "#execution/core/cache-aware-waits.js";
-export { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 export { defaultCoreHarness } from "#execution/core/default-harness.js";
 export {

@@ -13,7 +13,7 @@ import {
   type CoreModelResolver,
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
-import { LiveStepScopeKey } from "#execution/core/step-session.js";
+import { LiveStepScopeKey } from "#context/live-step-scope.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import {
   addUsage,

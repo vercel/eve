@@ -1,4 +1,5 @@
-import { coreHost, resolvedCoreHost } from "#context/core-host.js";
+import { logTelemetrySink } from "#context/log-telemetry.js";
+import { MODULE_REALM } from "#context/realm.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import { readEnv } from "#shared/node-runtime.js";
@@ -133,7 +134,7 @@ function redactErrorObject(value: {
 
 function write(level: LogLevel, namespace: string, message: string, fields?: LogFields): void {
   if (LEVEL_SEVERITY[level] < resolveThreshold()) return;
-  const redactErrors = resolvedCoreHost().telemetry.redactsErrorContent?.() === true;
+  const redactErrors = logTelemetrySink(MODULE_REALM)?.redactsErrorContent?.() === true;
   const rendered = fields === undefined ? undefined : renderLogFields(fields, { redactErrors });
   if (logRecordSubscriber !== undefined) {
     try {
@@ -178,12 +179,12 @@ export function renderLogFields(
 }
 
 function recordOnActiveSpan(message: string, fields?: LogFields): void {
-  resolvedCoreHost().telemetry.recordErrorOnActiveSpan(message, fields);
+  logTelemetrySink(MODULE_REALM)?.recordErrorOnActiveSpan(message, fields);
 }
 
 export function inspectError(error: unknown): string {
   return (
-    coreHost().telemetry?.inspectError?.(error) ??
+    logTelemetrySink(MODULE_REALM)?.inspectError?.(error) ??
     (error instanceof Error
       ? String(error.stack ?? `${error.name}: ${error.message}`)
       : String(error))
