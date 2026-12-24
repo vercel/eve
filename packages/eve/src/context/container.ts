@@ -121,7 +121,10 @@ interface ScopeStorage<T> {
 }
 
 interface AsyncContextGlobals {
-  readonly AsyncLocalStorage?: new <T>() => ScopeStorage<T>;
+  readonly AsyncLocalStorage?: {
+    new <T>(): ScopeStorage<T>;
+    snapshot?(): <R>(fn: () => R) => R;
+  };
   readonly AsyncContext?: {
     readonly Variable: new <T>() => { get(): T | undefined; run<R>(value: T, fn: () => R): R };
   };
@@ -330,24 +333,34 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
   };
 }
 
+function resolveNativeAsyncLocalStorage(): AsyncContextGlobals["AsyncLocalStorage"] {
+  const globals = globalThis as AsyncContextGlobals;
+  return globals.AsyncLocalStorage ?? nodeBuiltin("node:async_hooks")?.AsyncLocalStorage;
+}
+
 export const hasNativeAsyncContext: boolean = (() => {
   const globals = globalThis as AsyncContextGlobals;
-  return (
-    (globals.AsyncLocalStorage ?? nodeBuiltin("node:async_hooks")?.AsyncLocalStorage) !==
-      undefined || globals.AsyncContext !== undefined
-  );
+  return resolveNativeAsyncLocalStorage() !== undefined || globals.AsyncContext !== undefined;
 })();
 
 function createScopeStorage<T>(): ScopeStorage<T> {
   const globals = globalThis as AsyncContextGlobals;
-  const NativeStorage =
-    globals.AsyncLocalStorage ?? nodeBuiltin("node:async_hooks")?.AsyncLocalStorage;
+  const NativeStorage = resolveNativeAsyncLocalStorage();
   if (NativeStorage !== undefined) return new NativeStorage<T>();
   if (globals.AsyncContext !== undefined) {
     const variable = new globals.AsyncContext.Variable<T>();
     return { getStore: () => variable.get(), run: (store, fn) => variable.run(store, fn) };
   }
   return createFallbackScopeStorage<T>();
+}
+
+export function snapshotAsyncContext(): <R>(fn: () => R) => R {
+  const NativeStorage = resolveNativeAsyncLocalStorage();
+  if (typeof NativeStorage?.snapshot === "function") {
+    return NativeStorage.snapshot();
+  }
+  const current = storage.getStore();
+  return (fn) => storage.run(current ?? { context: undefined }, fn);
 }
 
 const storage = eveGlobal("eve.context-storage", () => createScopeStorage<ContextScope>());
