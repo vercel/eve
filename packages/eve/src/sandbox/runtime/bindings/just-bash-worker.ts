@@ -119,7 +119,7 @@ function createProxyFilesystem() {
     const res = await callMain({ type: "fs", method, args });
     return transform ? transform(res) : res;
   };
-  return {
+  const fs = {
     readFile: asyncMethod("readFile"),
     readFileBuffer: asyncMethod("readFileBuffer", (v) => (v instanceof Uint8Array ? v : new Uint8Array(v))),
     writeFile: asyncMethod("writeFile"),
@@ -129,7 +129,6 @@ function createProxyFilesystem() {
     lstat: asyncMethod("lstat", hydrateStat),
     mkdir: asyncMethod("mkdir"),
     readdir: asyncMethod("readdir"),
-    readdirWithFileTypes: asyncMethod("readdirWithFileTypes"),
     rm: asyncMethod("rm"),
     cp: asyncMethod("cp"),
     mv: asyncMethod("mv"),
@@ -142,6 +141,10 @@ function createProxyFilesystem() {
     resolvePath: (base, path) => posix.resolve(base, path),
     getAllPaths: () => cachedAllPaths,
   };
+  if (workerData.hasReaddirWithFileTypes) {
+    fs.readdirWithFileTypes = asyncMethod("readdirWithFileTypes");
+  }
+  return fs;
 }
 
 function wrapTrustedMutations(filesystem, defenseInDepthBox) {
@@ -285,6 +288,8 @@ export function createJustBashWorkerExecutor(
   let currentEnv: Record<string, string> = { ...options.initialEnv };
   const idleWorkers: Worker[] = [];
   const activeWorkers = new Set<Worker>();
+  const activeExecControllers = new Set<AbortController>();
+  const hasReaddirWithFileTypes = typeof options.filesystem.readdirWithFileTypes === "function";
   let disposed = false;
   let nextExecId = 1;
 
@@ -295,6 +300,7 @@ export function createJustBashWorkerExecutor(
       workerData: {
         customCommandNames,
         filesystemRootPath: options.filesystemRootPath,
+        hasReaddirWithFileTypes,
         javascript: options.javascript,
         justBashEntrypoint: entrypoint,
         network: options.network,
@@ -377,6 +383,10 @@ export function createJustBashWorkerExecutor(
   return {
     async dispose() {
       disposed = true;
+      for (const controller of activeExecControllers) {
+        controller.abort(new DOMException("The just-bash sandbox was stopped.", "AbortError"));
+      }
+      activeExecControllers.clear();
       const toStop = [...activeWorkers, ...idleWorkers];
       activeWorkers.clear();
       idleWorkers.length = 0;
@@ -401,6 +411,8 @@ export function createJustBashWorkerExecutor(
       const stdoutChannel = createStreamChannel();
       const stderrChannel = createStreamChannel();
       const waitDeferred = Promise.withResolvers<{ exitCode: number }>();
+      const execController = new AbortController();
+      activeExecControllers.add(execController);
 
       let settled = false;
       let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
@@ -410,6 +422,7 @@ export function createJustBashWorkerExecutor(
           clearTimeout(timeoutHandle);
           timeoutHandle = undefined;
         }
+        activeExecControllers.delete(execController);
         worker.off("message", onMessage);
         worker.off("error", onWorkerError);
         worker.off("exit", onWorkerExit);
@@ -418,6 +431,7 @@ export function createJustBashWorkerExecutor(
 
       const finish = (outcome: {
         readonly abortError?: unknown;
+        readonly cancelReason?: unknown;
         readonly exitCode?: number;
         readonly reusable: boolean;
         readonly stderr?: string;
@@ -425,6 +439,13 @@ export function createJustBashWorkerExecutor(
       }) => {
         if (settled) return;
         settled = true;
+        if (!outcome.reusable) {
+          execController.abort(
+            outcome.abortError ??
+              outcome.cancelReason ??
+              new DOMException("The command was terminated.", "AbortError"),
+          );
+        }
         cleanupListeners();
         releaseWorker(worker, outcome.reusable);
         if (outcome.abortError !== undefined) {
@@ -490,7 +511,7 @@ export function createJustBashWorkerExecutor(
           return;
         }
         if (message.type === "cmd") {
-          void handleCmdRequest(message, spawnOptions.signal).then(
+          void handleCmdRequest(message, execController.signal).then(
             (value) => {
               if (!settled) {
                 worker.postMessage({ id: message.id, ok: true, type: "cmdResult", value });

@@ -252,9 +252,57 @@ describe("just-bash persisted identities", () => {
     const opened = await provider.openSession({ appRoot, sandboxName: "session_experimental" });
     await opened.sandbox.writeTextFile({ content: "hello\n", path: "greeting.txt" });
 
-    const result = await opened.sandbox.run({ command: "greet world && cat greeting.txt" });
-    expect(result).toMatchObject({ exitCode: 0, stderr: "", stdout: "hello world\nhello\n" });
+    const result = await opened.sandbox.run({ command: "greet world && ls && cat greeting.txt" });
+    expect(result).toMatchObject({
+      exitCode: 0,
+      stderr: "",
+      stdout: "hello world\ngreeting.txt\nhello\n",
+    });
     expect(customFsReads).toBeGreaterThan(0);
+    await opened.connection.stop();
+  });
+
+  it("aborts the host custom command signal when commandTimeoutMs expires", async () => {
+    const appRoot = await createScratchDirectory("eve-just-bash-custom-cmd-abort-");
+    const started = Promise.withResolvers<void>();
+    const aborted = Promise.withResolvers<boolean>();
+    const provider = createProvider({
+      commandTimeoutMs: 1_200,
+      experimental: {
+        customCommands: [
+          {
+            name: "slow",
+            async execute(_args, context) {
+              started.resolve();
+              await new Promise<void>((resolve) => {
+                if (context.signal?.aborted) {
+                  aborted.resolve(true);
+                  resolve();
+                  return;
+                }
+                context.signal?.addEventListener(
+                  "abort",
+                  () => {
+                    aborted.resolve(true);
+                    resolve();
+                  },
+                  { once: true },
+                );
+              });
+              return { exitCode: 130, stderr: "aborted", stdout: "" };
+            },
+          },
+        ],
+      },
+    });
+    await provider.prepare({ appRoot });
+    const opened = await provider.openSession({ appRoot, sandboxName: "session_slow_cmd" });
+    await opened.sandbox.run({ command: "true" });
+    const pending = opened.sandbox.run({ command: "slow" });
+    await started.promise;
+    const result = await pending;
+    expect(result.exitCode).toBe(124);
+    await expect(aborted.promise).resolves.toBe(true);
     await opened.connection.stop();
   });
 });
