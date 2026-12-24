@@ -21,7 +21,7 @@ import {
 } from "#shared/trace-policy.js";
 import type { OtelHarnessSettings } from "#instrumentation/tracing/eve/otel-declaration.js";
 
-const SAFE_MODEL_ERROR_TYPES: ReadonlySet<string> = new Set([
+export const SAFE_MODEL_ERROR_TYPES: ReadonlySet<string> = new Set([
   "AI_APICallError",
   "AI_LoadAPIKeyError",
   "AI_RetryError",
@@ -186,7 +186,17 @@ export function withInstrumentationDecision(
         return decision.recordOutputs ? event : Object.freeze({ ...event, error: undefined });
       return decision.recordInputs ? event : Object.freeze({ ...event, outputRecords: undefined });
     case "model.retried":
-    case "model.settled":
+    case "model.settled": {
+      if (decision.recordOutputs) return event;
+      const rawType = event.error instanceof Error ? event.error.name : event.errorType;
+      const errorType =
+        rawType !== undefined && SAFE_MODEL_ERROR_TYPES.has(rawType) ? rawType : undefined;
+      return Object.freeze({
+        ...event,
+        error: undefined,
+        errorType,
+      });
+    }
     case "session.ended":
     case "turn.settled":
       return decision.recordOutputs ? event : Object.freeze({ ...event, error: undefined });

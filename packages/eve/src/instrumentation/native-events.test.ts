@@ -639,4 +639,123 @@ describe("interactions", () => {
       turnId: "turn_0",
     });
   });
+
+  it("restores error.name on model.retried and model.settled from ErrorInfo", async () => {
+    const { commit, heard } = session({ capturesContent: true });
+    await commit(...opening);
+    await commit(started("run_0", 0));
+    await commit({
+      data: {
+        attempt: 0,
+        error: { code: "MODEL_CALL_FAILED", message: "boom", name: "APICallError" },
+        runId: "run_0",
+      },
+      scope: { runId: "run_0", turnId: "turn_0" },
+      type: "model.retried",
+    } as SessionEvent);
+    await commit({
+      data: {
+        error: { code: "MODEL_CALL_FAILED", message: "boom", name: "APICallError" },
+        outcome: "failed",
+        runId: "run_0",
+      },
+      scope: { runId: "run_0", turnId: "turn_0" },
+      type: "model.settled",
+    } as SessionEvent);
+
+    const retried = of(heard, "model.retried")[0] as { error?: unknown } | undefined;
+    const settled = of(heard, "model.settled")[0] as { error?: unknown } | undefined;
+    expect((retried?.error as Error | undefined)?.name).toBe("APICallError");
+    expect((settled?.error as Error | undefined)?.name).toBe("APICallError");
+  });
+
+  it("preserves thrown AI_APICallError class from fail() through native-events and redaction without leaking message", async () => {
+    const { thrownErrorClassName } = await import("#execution/model-port/call/failure.js");
+    const { fail, receive } = await import("#harness/session-machine/transitions.js");
+    const { emptySessionView } = await import("#protocol/session-projection/fold.js");
+    const { instrumentationEventForTraceDecision } =
+      await import("#instrumentation/content-policy.js");
+
+    const apiErr = new Error("sensitive upstream body");
+    apiErr.name = "AI_APICallError";
+    const className = thrownErrorClassName(apiErr);
+    expect(className).toBe("AI_APICallError");
+
+    const { commit, heard } = session({ capturesContent: true });
+    const deployA = { agentId: "demo", eveVersion: "1.0.0", build: { gitSha: "aaa" } };
+    const deployB = { agentId: "demo", eveVersion: "1.0.1", build: { gitSha: "bbb" } };
+    const startView = { projection: { view: emptySessionView() }, state: {} } as never;
+    const t1 = receive(startView, { runtime: deployA });
+    expect(t1.events.find((e) => e.type === "turn.started")?.data).toMatchObject({
+      runtime: deployA,
+    });
+    const t2 = receive(
+      {
+        projection: {
+          view: {
+            ...emptySessionView(),
+            session: { ...emptySessionView().session, status: "active", turnCount: 1 },
+          },
+        },
+        state: {},
+      } as never,
+      { runtime: deployB },
+    );
+    expect(t2.events.find((e) => e.type === "turn.started")?.data).toMatchObject({
+      runtime: deployB,
+    });
+
+    await commit(...opening);
+    await commit(started("run_0", 0));
+    const failedTransition = fail(
+      {
+        projection: {
+          view: {
+            ...emptySessionView(),
+            session: {
+              ...emptySessionView().session,
+              latestTurnId: "turn_0",
+              status: "active",
+              turnCount: 1,
+            },
+            runs: {
+              run_0: {
+                attempt: 0,
+                owner: { turnId: "turn_0" },
+                runId: "run_0",
+                status: "running",
+              },
+            },
+            turns: {
+              turn_0: {
+                cause: { policy: "system" },
+                follows: null,
+                status: "running",
+                turnId: "turn_0",
+              },
+            },
+          },
+        },
+        state: {},
+        turn: { batches: [] },
+      } as never,
+      {
+        code: "MODEL_CALL_FAILED",
+        details: { name: "AI Gateway model request rejected" },
+        message: apiErr.message,
+        name: className,
+      },
+    );
+    const settledFact = failedTransition.events.find((e) => e.type === "model.settled")!;
+    await commit(settledFact as SessionEvent);
+    const emitted = of(heard, "model.settled")[0]!;
+    const redacted = instrumentationEventForTraceDecision(
+      emitted,
+      { action: "record", recordInputs: false, recordOutputs: false },
+      { audience: "public", environment: "production" },
+    ) as { error?: unknown; errorCode?: string; errorType?: string };
+    expect(redacted.error).toBeUndefined();
+    expect(redacted.errorCode).toBe("MODEL_CALL_FAILED");
+    expect(redacted.errorType).toBe("AI_APICallError");
+  });
 });

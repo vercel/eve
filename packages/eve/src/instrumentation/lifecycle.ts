@@ -373,6 +373,8 @@ export interface InstrumentationModelRetriedEvent {
   readonly error?: unknown;
   /** The eve error code, when known. Retained even when outputs are not recorded. */
   readonly errorCode?: string;
+  /** Allowlisted thrown error class name (for example `AI_APICallError`). Retained even when outputs are not recorded. */
+  readonly errorType?: string;
 }
 
 /**
@@ -389,6 +391,8 @@ export interface InstrumentationModelSettledEvent {
   readonly error?: unknown;
   /** The eve error code, when known. Retained even when outputs are not recorded. */
   readonly errorCode?: string;
+  /** Allowlisted thrown error class name (for example `AI_APICallError`). Retained even when outputs are not recorded. */
+  readonly errorType?: string;
 }
 
 export type InstrumentationModelTerminalEvent =

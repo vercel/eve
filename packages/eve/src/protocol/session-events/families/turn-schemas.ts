@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { cause, conforming, envelopeOf, errorInfo, id, jsonObject, known } from "../common.js";
-import { traceContext } from "./session-schemas.js";
+import { runtimeIdentity, traceContext } from "./session-schemas.js";
 import type { TurnOutcome, TurnPausedData, TurnSettledData, TurnStartedData } from "./turn.js";
 
 export const turnSchemas = {
@@ -30,6 +30,7 @@ export const turnSchemas = {
         cause,
         follows: id.nullable(),
         metadata: jsonObject.optional(),
+        runtime: runtimeIdentity.optional(),
         trace: traceContext.optional(),
         turnId: id,
       }),

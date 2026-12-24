@@ -96,4 +96,30 @@ describe("instrumentationEventForTraceDecision", () => {
       instrumentationEventForTraceDecision(event, { action: "drop" }, contentContext("public")),
     ).toMatchObject({ input: undefined });
   });
+
+  it("preserves only allowlisted error class names via errorType while keeping errorCode stable when recordOutputs is false", () => {
+    const safeError = new Error("secret response body");
+    safeError.name = "AI_APICallError";
+    const unsafeError = new Error("secret response body");
+    unsafeError.name = "sk-secret-value";
+    for (const type of ["model.retried", "model.settled"] as const) {
+      const allowed = instrumentationEventForTraceDecision(
+        { error: safeError, errorCode: "MODEL_CALL_FAILED", outcome: "failed", type } as never,
+        { action: "record", recordInputs: false, recordOutputs: false },
+        contentContext("public"),
+      ) as { error?: Error; errorCode?: string; errorType?: string };
+      expect(allowed.error).toBeUndefined();
+      expect(allowed.errorCode).toBe("MODEL_CALL_FAILED");
+      expect(allowed.errorType).toBe("AI_APICallError");
+
+      const blocked = instrumentationEventForTraceDecision(
+        { error: unsafeError, errorCode: "MODEL_CALL_FAILED", outcome: "failed", type } as never,
+        { action: "record", recordInputs: false, recordOutputs: false },
+        contentContext("public"),
+      ) as { error?: Error; errorCode?: string; errorType?: string };
+      expect(blocked.error).toBeUndefined();
+      expect(blocked.errorCode).toBe("MODEL_CALL_FAILED");
+      expect(blocked.errorType).toBeUndefined();
+    }
+  });
 });

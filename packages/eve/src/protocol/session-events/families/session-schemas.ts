@@ -9,24 +9,24 @@ export const traceContext = z.object({
   traceId: z.string(),
 });
 
+export const runtimeIdentity = z.object({
+  agentId: z.string(),
+  agentName: z.string().optional(),
+  build: z
+    .object({
+      deployedAt: z.string().optional(),
+      gitBranch: z.string().optional(),
+      gitSha: z.string().optional(),
+    })
+    .optional(),
+  eveVersion: z.string(),
+});
+
 const sessionStartedData = conforming<SessionStartedData>()(
   z.object({
     parent: z.object({ callId: id, sessionId: id }).optional(),
     predecessor: z.object({ sessionId: id }).optional(),
-    runtime: z
-      .object({
-        agentId: z.string(),
-        agentName: z.string().optional(),
-        build: z
-          .object({
-            deployedAt: z.string().optional(),
-            gitBranch: z.string().optional(),
-            gitSha: z.string().optional(),
-          })
-          .optional(),
-        eveVersion: z.string(),
-      })
-      .optional(),
+    runtime: runtimeIdentity.optional(),
     trace: traceContext.optional(),
   }),
 );

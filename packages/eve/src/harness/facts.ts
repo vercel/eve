@@ -33,6 +33,7 @@ export function errorInfoOf(failure: {
   readonly code: string;
   readonly details?: JsonObject;
   readonly message: string;
+  readonly name?: string;
 }): ErrorInfo {
   const { errorId, hint } = failure.details ?? {};
   return defined({
@@ -40,6 +41,7 @@ export function errorInfoOf(failure: {
     hint: typeof hint === "string" && hint.trim().length > 0 ? hint.trim() : undefined,
     id: typeof errorId === "string" ? errorId : undefined,
     message: failure.message,
+    name: failure.name,
   });
 }
 
