@@ -14,8 +14,10 @@ import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
-import { storedProjection } from "#harness/session-machine/view.js";
+import { SESSION_PROJECTION_STATE_KEY, storedProjection } from "#harness/session-machine/view.js";
+import { tablesOf } from "#testing/session-machine.js";
 import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineState } from "#definitions/authoring/state.js";
@@ -645,5 +647,118 @@ describe("stripResponderSteerInput", () => {
       runtimeActionResults: input.runtimeActionResults,
       steeredBy,
     });
+  });
+});
+
+describe("core-step stale-only answer steeredBy parity", () => {
+  const alice = {
+    attributes: {},
+    authenticator: "chat",
+    principalId: "alice",
+    principalType: "user" as const,
+  };
+  const bob = {
+    attributes: {},
+    authenticator: "chat",
+    principalId: "bob",
+    principalType: "user" as const,
+  };
+
+  it("does not clear steeredBy when a pure stale-only answer arrives during a steered active turn", async () => {
+    const model = createScriptedModel(["Done."]);
+    const core = createCoreAgent({
+      model: model.model,
+      name: "stale-steered-parity",
+      tools: {},
+    });
+    const baseProj = storedProjection(undefined);
+    const view = tablesOf([
+      { data: {}, type: "session.started" },
+      {
+        data: { cause: { deliveryId: "d0" }, follows: null, turnId: "turn_0" },
+        type: "turn.started",
+      },
+      {
+        data: { owner: { turnId: "turn_0" }, runId: "run_0" },
+        scope: { turnId: "turn_0" },
+        type: "model.requested",
+      },
+      {
+        data: {
+          callId: "call-1",
+          capability: { kind: "tool", name: "deploy" },
+          input: {},
+          owner: { runId: "run_0" },
+        },
+        scope: { turnId: "turn_0" },
+        type: "call.requested",
+      },
+      {
+        data: {
+          interactionId: "ap-old",
+          request: {
+            kind: "approval",
+            options: [{ id: "approve", label: "Approve" }],
+            prompt: "Old approval?",
+          },
+          subject: { callId: "call-1" },
+        },
+        scope: { turnId: "turn_0" },
+        type: "interaction.opened",
+      },
+      {
+        data: { interactionId: "ap-old", outcome: "accepted" },
+        scope: { turnId: "turn_0" },
+        type: "interaction.settled",
+      },
+      {
+        data: {
+          interactionId: "q-open",
+          request: {
+            kind: "question",
+            options: [{ id: "ok", label: "OK" }],
+            prompt: "Continue?",
+          },
+          subject: { callId: "call-1" },
+        },
+        scope: { turnId: "turn_0" },
+        type: "interaction.opened",
+      },
+    ] as SessionEvent[]);
+
+    const result = await runCoreStep({
+      cacheScope: core.cacheScope,
+      capabilities: { requestInput: true },
+      harness: core.harness,
+      input: {
+        answers: [
+          {
+            deliveryId: "d-stale",
+            interactionId: "ap-old",
+            optionId: "approve",
+            responseId: "r-stale",
+          },
+        ],
+        auth: alice,
+        deliveries: [{ deliveryId: "d-stale", parts: [] }],
+      },
+      resolveModel: core.resolveModel,
+      serializedContext: {
+        "eve.auth": alice,
+        "eve.initiatorAuth": alice,
+        "eve.steeredBy": [bob],
+      },
+      session: {
+        compaction: {},
+        continuationToken: "core:stale-steered",
+        history: [],
+        sessionId: "core-stale-steered-session",
+        state: {
+          [SESSION_PROJECTION_STATE_KEY]: { ...baseProj, view },
+        },
+      },
+    });
+
+    expect(result.serializedContext["eve.steeredBy"]).toEqual([bob]);
   });
 });
