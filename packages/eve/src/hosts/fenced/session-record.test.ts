@@ -8,6 +8,7 @@ import { contextStorage } from "#context/container.js";
 import { UploadPolicyKey } from "#context/keys.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import { projectActorCheckpoint } from "#hosts/fenced/actor-shared.js";
 import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
@@ -574,5 +575,58 @@ describe("SessionRecord v1 schema & context split", () => {
         alice,
       ),
     ).toBe(false);
+  });
+
+  it("records every coalesced delivery ID in deliveredIds so retried follow-ups deduplicate", () => {
+    const initial = createInitialSessionRecord("sess-coalesce-dedup", 1_000);
+    const alice = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const first = toPendingDelivery({
+      auth: alice,
+      deliveries: [{ deliveryId: "del-a1", parts: [{ kind: "text", text: "first" }] }],
+      message: "first",
+    });
+    const second = toPendingDelivery({
+      auth: alice,
+      deliveries: [{ deliveryId: "del-a2", parts: [{ kind: "text", text: "second" }] }],
+      message: "second",
+    });
+    const latest: SessionRecord = {
+      ...initial,
+      pendingInputs: [first, second],
+    };
+    const coalesced = toPendingDelivery({
+      auth: alice,
+      deliveries: [
+        { deliveryId: "del-a1", parts: [{ kind: "text", text: "first" }] },
+        { deliveryId: "del-a2", parts: [{ kind: "text", text: "second" }] },
+      ],
+      message: "first\n\nsecond",
+    });
+    const next = projectActorCheckpoint(latest, {
+      hasControls: false,
+      historyChunkIds: [],
+      leaseMs: 30_000,
+      now: 2_000,
+      ownerId: "owner-1",
+      runnable: false,
+      snapshot: {
+        serializedContext: {},
+        session: {
+          compaction: initial.compaction!,
+          continuationToken: "",
+          history: [],
+          sessionId: initial.sessionId,
+          state: initial.state,
+        },
+      },
+      taken: coalesced,
+    });
+    expect(next.pendingInputs).toEqual([]);
+    expect(next.deliveredIds).toEqual(["del-a1", "del-a2"]);
   });
 });

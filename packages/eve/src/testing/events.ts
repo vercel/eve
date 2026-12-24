@@ -19,6 +19,57 @@ export interface CapturedTurnStream {
 
 const DEFAULT_NEXT_UNTIL_TIMEOUT_MS = 25_000;
 
+export function captureEventStream(events: ReadableStream<SessionStreamEvent>): CapturedTurnStream {
+  const reader = events.getReader();
+  let disposed = false;
+  const readUntil = async (matches: (event: SessionStreamEvent) => boolean, timeoutMs?: number) => {
+    if (disposed) {
+      throw new Error("CapturedTurnStream: stream already disposed.");
+    }
+    const collected: SessionStreamEvent[] = [];
+    const read = async () => {
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) {
+          throw new Error("Event stream closed before reaching a turn boundary.");
+        }
+        collected.push(next.value);
+        if (matches(next.value)) return collected;
+      }
+    };
+    if (timeoutMs === undefined) return await read();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        read(),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`Timed out after ${String(timeoutMs)}ms waiting for event.`)),
+            timeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  return {
+    async nextTurn() {
+      const segment = new ResponseSegment();
+      return await readUntil((event) => segment.observe(event));
+    },
+    async nextUntil(matches, nextOptions = {}) {
+      return await readUntil(matches, nextOptions.timeoutMs ?? DEFAULT_NEXT_UNTIL_TIMEOUT_MS);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      void reader.cancel().catch(() => {});
+      reader.releaseLock();
+    },
+  };
+}
+
 export function captureTurnEvents(
   run: WorkflowRunHandle,
   options: CaptureTurnEventsOptions = {},

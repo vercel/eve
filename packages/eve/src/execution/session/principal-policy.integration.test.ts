@@ -9,20 +9,25 @@ import {
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { defineDynamic } from "#definitions/authoring/model.js";
-import { resumeRoutedHook } from "#execution/hosts.js";
+import {
+  createBundledRuntimeCompiledArtifactsSource,
+  resolveSessionAgentFromSource,
+} from "#execution/session/runtime-artifacts-source.js";
+import type { AuthorizationCallbackInput } from "#harness/types.js";
+import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
+import { getRuntimeBackend } from "#hosts/runtime/internal.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
 import { byPrincipal } from "#public/memory/scope.js";
 import type { AuthorizationDefinition } from "#shared/connection-types.js";
-import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { always } from "#public/tools/approval/index.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { ALICE, BOB, gate } from "#testing/core-session.js";
-import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
-import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
-import { startInProcessEntry } from "#testing/session-host/in-process-host.js";
+import { withTimeout } from "#testing/entry-test-helpers.js";
+import { captureEventStream, filterEventsByType } from "#testing/events.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -40,10 +45,10 @@ interface AccessReport {
   readonly token: string | undefined;
 }
 
-type Stage = Awaited<ReturnType<ReturnType<typeof captureTurnEvents>["nextTurn"]>>;
+type Stage = Awaited<ReturnType<ReturnType<typeof captureEventStream>["nextTurn"]>>;
 
 interface SessionRun {
-  readonly commandInbox: string;
+  readonly deliverAuthorizationCallback: (callback: AuthorizationCallbackInput) => Promise<void>;
   readonly flushDeliveries: () => Promise<void>;
   readonly next: (label: string) => Promise<Stage>;
   readonly nextUntil: (
@@ -90,37 +95,68 @@ async function withSession(
   const continuationToken = `${channelKind}:${name}`;
 
   await runtime.run(async () => {
-    const run = await startInProcessEntry({
-      input: { message: input.message },
-      kind: "initial",
-      ownerDeploymentId: "dpl_inline",
-      serializedContext: {
-        ...buildSerializedContext({ auth: { ...ALICE }, channelKind, continuationToken }),
-        "eve.capabilities": { requestInput: true },
-      },
+    const agent = await resolveSessionAgentFromSource({
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
     });
-    const stream = captureTurnEvents(run);
+    const channels = agent.config?.channels;
+    const channelName = channelKind.startsWith("channel:")
+      ? channelKind.slice("channel:".length)
+      : undefined;
+    const embedded = createAgent(agent.config!, {
+      callbackBaseUrl: "http://session-host.in-process",
+      ...(channels !== undefined &&
+        Object.keys(channels).length > 0 && { channels: channels as never }),
+    });
+    const backend = getRuntimeBackend(embedded);
+    const sessionRuntime = createEmbeddedRuntime(embedded, {
+      ...(channelName !== undefined && { channelName }),
+    });
+    const created = await sessionRuntime.createSession({
+      adapter: { kind: channelKind },
+      auth: { ...ALICE },
+      capabilities: { requestInput: true },
+      ...(channelName !== undefined && { channelName }),
+      continuationToken,
+      input: { message: input.message },
+    });
+    const stream = captureEventStream(await sessionRuntime.getEventStream(created.sessionId));
     try {
       await body({
-        commandInbox: sessionInboxHookToken(sessionCommandHookToken(run.runId)),
-        flushDeliveries: () => run.flushDeliveries(),
+        deliverAuthorizationCallback: async (callback) => {
+          await backend.deliverAuthorizationCallback?.(created.sessionId, callback);
+        },
+        flushDeliveries: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        },
         next: (label) => withTimeout(stream.nextTurn(), label),
         nextUntil: (label, matches) => withTimeout(stream.nextUntil(matches), label),
         release: input.release ?? (() => {}),
         async send(auth, message, principalPolicy) {
-          await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
-            auth,
-            delivery: createChannelDeliveryMetadata({ channelKind, channelName: "test" }),
-            kind: "send",
-            payload: { message },
-            ...(principalPolicy !== undefined && { principalPolicy }),
+          await sessionRuntime.dispatchSession({
+            command: {
+              auth,
+              delivery: createChannelDeliveryMetadata({ channelKind, channelName: "test" }),
+              kind: "send",
+              payload: { message },
+              ...(principalPolicy !== undefined && { principalPolicy }),
+            },
+            sessionId: created.sessionId,
           });
         },
-        waitForTurnStepIdle: () => withTimeout(run.waitForTurnStepIdle(), "turnStep idle"),
+        waitForTurnStepIdle: () =>
+          withTimeout(
+            (async () => {
+              while ((await backend.readRecord(created.sessionId))?.ownerId !== undefined) {
+                await new Promise((resolve) => setTimeout(resolve, 10));
+              }
+            })(),
+            "turnStep idle",
+          ),
       });
     } finally {
+      input.release?.();
       stream.dispose();
-      await run.cancel().catch(() => {});
+      await embedded.close().catch(() => {});
     }
   });
 }
@@ -334,17 +370,10 @@ describe("principal policy (host, channel, and Workflow cache integration)", () 
         )!;
         await run.send(BOB, "Actually include everyone.", "retain");
         await run.flushDeliveries();
-        await resumeRoutedHook(run.commandInbox, {
-          kind: "authorization-callback",
-          payloads: [
-            {
-              authorizationCallback: {
-                attemptId: signIn.data.interactionId,
-                callback: { method: "GET", params: { code: "oauth-code" } },
-                connectionName: signIn.data.request.signIn!.name,
-              },
-            },
-          ],
+        await run.deliverAuthorizationCallback({
+          attemptId: signIn.data.interactionId,
+          callback: { method: "GET", params: { code: "oauth-code" } },
+          connectionName: signIn.data.request.signIn!.name,
         });
         const consumed = await run.nextUntil(
           "bob's message consumed",
@@ -463,28 +492,34 @@ describe("principal policy (host, channel, and Workflow cache integration)", () 
     const continuationToken = "http:principal-live-cache";
 
     await runtime.run(async () => {
-      const run = await startInProcessEntry({
-        input: { message: "Alice turn 1" },
-        kind: "initial",
-        ownerDeploymentId: "dpl_inline",
-        serializedContext: {
-          ...buildSerializedContext({ auth: { ...ALICE }, channelKind: "http", continuationToken }),
-          "eve.capabilities": { requestInput: true },
-        },
+      const agent = await resolveSessionAgentFromSource({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
-      const stream = captureTurnEvents(run);
+      const embedded = createAgent(agent.config!);
+      const sessionRuntime = createEmbeddedRuntime(embedded);
+      const created = await sessionRuntime.createSession({
+        adapter: { kind: "http" },
+        auth: { ...ALICE },
+        capabilities: { requestInput: true },
+        continuationToken,
+        input: { message: "Alice turn 1" },
+      });
+      const stream = captureEventStream(await sessionRuntime.getEventStream(created.sessionId));
       try {
         await withTimeout(stream.nextTurn(), "turn 1 settled");
-        await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
-          auth: BOB,
-          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-          kind: "send",
-          payload: { message: "Bob turn 2" },
+        await sessionRuntime.dispatchSession({
+          command: {
+            auth: BOB,
+            delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+            kind: "send",
+            payload: { message: "Bob turn 2" },
+          },
+          sessionId: created.sessionId,
         });
         await withTimeout(stream.nextTurn(), "turn 2 settled");
       } finally {
         stream.dispose();
-        await run.cancel().catch(() => {});
+        await embedded.close().catch(() => {});
       }
     });
 

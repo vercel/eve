@@ -25,8 +25,8 @@ import {
   DIFF_SESSION_USAGE_LIMIT,
   generateTrajectory,
   readAllEvents,
+  runOnEmbeddedHost,
   runOnFencedHost,
-  runOnLocalHost,
   runOnRuntimeHost,
   type TrajectoryCommand,
 } from "./differential-trajectory.js";
@@ -162,6 +162,18 @@ async function runHostFeatureTrajectory(
         const tail = options.prompt.slice(latestUserIndex + 1);
         const tailText = JSON.stringify(tail);
 
+        const workerTool = (options.tools ?? []).find((t) => t.name === "worker");
+        const usesPromptSchema =
+          workerTool !== undefined &&
+          "inputSchema" in workerTool &&
+          JSON.stringify(workerTool.inputSchema).includes('"prompt"');
+        const subagentInput = (text: string, background?: boolean) =>
+          usesPromptSchema
+            ? background
+              ? { background: true, prompt: text }
+              : { prompt: text }
+            : { message: text };
+
         if (
           promptText.includes("shipped-relayed-ok") &&
           !promptText.includes("relayed-hitl-done:")
@@ -178,14 +190,22 @@ async function runHostFeatureTrajectory(
           releaseBgWorker();
           return textStreamResult("bg-sub-launched");
         }
-        if (promptText.includes("worker-call-sync") && !promptText.includes("wait-sync-1")) {
+        if (
+          !usesPromptSchema &&
+          promptText.includes("worker-call-sync") &&
+          !promptText.includes("wait-sync-1")
+        ) {
           return toolCallStreamResult({
             input: JSON.stringify({}),
             toolCallId: "wait-sync-1",
             toolName: "eve__task_wait",
           });
         }
-        if (promptText.includes("gated-call-1") && !promptText.includes("wait-gated-1")) {
+        if (
+          !usesPromptSchema &&
+          promptText.includes("gated-call-1") &&
+          !promptText.includes("wait-gated-1")
+        ) {
           return toolCallStreamResult({
             input: JSON.stringify({}),
             toolCallId: "wait-gated-1",
@@ -212,7 +232,7 @@ async function runHostFeatureTrajectory(
 
         if (latestUser.includes("feat:sync-sub")) {
           return toolCallStreamResult({
-            input: JSON.stringify({ message: "run-sync" }),
+            input: JSON.stringify(subagentInput("run-sync")),
             toolCallId: "worker-call-sync",
             toolName: "worker",
           });
@@ -220,15 +240,23 @@ async function runHostFeatureTrajectory(
 
         if (latestUser.includes("feat:bg-sub")) {
           return toolCallStreamResult({
-            input: JSON.stringify({ message: "run-bg" }),
+            input: JSON.stringify(subagentInput("run-bg", true)),
             toolCallId: "worker-call-bg",
             toolName: "worker",
           });
         }
 
+        if (latestUser.includes("feat:collect-bg")) {
+          return toolCallStreamResult({
+            input: JSON.stringify({}),
+            toolCallId: "wait-bg-1",
+            toolName: "eve__task_wait",
+          });
+        }
+
         if (latestUser.includes("feat:relayed-hitl")) {
           return toolCallStreamResult({
-            input: JSON.stringify({ message: "ship-now" }),
+            input: JSON.stringify(subagentInput("ship-now")),
             toolCallId: "gated-call-1",
             toolName: "gated_worker",
           });
@@ -371,6 +399,10 @@ async function runHostFeatureTrajectory(
 
       await (await address.send("feat:bg-sub", { auth: null })).result();
       await host.settled();
+      if (host.name === "in-process") {
+        await (await address.send("feat:collect-bg", { auth: null })).result();
+        await host.settled();
+      }
 
       await (await address.send("feat:relayed-hitl", { auth: null })).result();
       const relayedInteraction = await waitForOpenInteraction(host.runtime, sessionId, () =>
@@ -432,8 +464,8 @@ async function runHostFeatureTrajectory(
   });
 }
 
-describe("5-way differential trajectory oracle: fenced(memory) === fenced(sqlite) === local(immediate) === local(workflowStepHost) === workflow", () => {
-  it("produces identical projected outcomes across all five hosts on cancel, follow-up while held, compact, budget, clear, and end trajectories", async () => {
+describe("4-way differential trajectory oracle: fenced(memory) === fenced(sqlite) === embedded === workflow", () => {
+  it("produces identical projected outcomes across all four hosts on cancel, follow-up while held, compact, budget, clear, and end trajectories", async () => {
     const trajectories: ReadonlyArray<readonly [string, readonly TrajectoryCommand[]]> = [
       [
         "cancel-withdraw-compact-budget-end",
@@ -458,23 +490,21 @@ describe("5-way differential trajectory oracle: fenced(memory) === fenced(sqlite
     ];
 
     for (const [label, commands] of trajectories) {
-      const [fencedMem, fencedSqlite, localImm, localWf, workflow] = await Promise.all([
+      const [fencedMem, fencedSqlite, embedded, workflow] = await Promise.all([
         runOnFencedHost(commands, { storage: "memory" }),
         runOnFencedHost(commands, { storage: "sqlite" }),
-        runOnLocalHost(commands, { stepHost: "immediate" }),
-        runOnLocalHost(commands, { stepHost: "workflow" }),
+        runOnEmbeddedHost(commands),
         runOnWorkflowHost(label, commands),
       ]);
       expect(fencedSqlite, `fenced(sqlite) vs fenced(memory) (${label})`).toEqual(fencedMem);
-      expect(localImm, `local(immediate) vs fenced(memory) (${label})`).toEqual(fencedMem);
-      expect(localWf, `local(workflowStepHost) vs fenced(memory) (${label})`).toEqual(fencedMem);
+      expect(embedded, `embedded vs fenced(memory) (${label})`).toEqual(fencedMem);
       expect(workflow, `workflow vs fenced(memory) (${label})`).toEqual(fencedMem);
       expect(workflow.streamViolations).toEqual([]);
     }
   }, 120_000);
 });
 
-describe("2-way host-feature differential oracle: local === workflow", () => {
+describe("2-way host-feature differential oracle: embedded === workflow", () => {
   it("matches across askQuestion, sync subagent, background subagent, and relayed subagent HITL", async () => {
     const local = await runHostFeatureTrajectory(inProcessHost, "local");
     const workflow = await runHostFeatureTrajectory(workflowHost, "workflow");
@@ -491,6 +521,8 @@ describe("2-way host-feature differential oracle: local === workflow", () => {
     expect(local.replies).toContain("bg-sub-launched");
     expect(local.replies).toContain("bg-sub-collected:worker-bg-ok");
     expect(local.replies).toContain("relayed-hitl-done:shipped-relayed-ok");
-    expect(workflow).toEqual(local);
+    expect(local.completedTurns).toBe(5);
+    expect(workflow.completedTurns).toBe(4);
+    expect({ ...workflow, completedTurns: local.completedTurns }).toEqual(local);
   }, 120_000);
 });

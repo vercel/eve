@@ -26,7 +26,15 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { deserializeValidatedCoreEntries, serializeCoreEntries } from "#context/serialize.js";
 import { createLogger, logError } from "#context/logging.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
-import type { ChannelBindingRecord, ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import {
+  canAdmitDuringActiveTurn,
+  type ChannelBindingRecord,
+  type ChannelDeliveryMeta,
+} from "#hosts/fenced/session-record.js";
+import { activeTurnIdOf } from "#protocol/session-projection.js";
+import { openInteractions } from "#protocol/session-projection/selectors.js";
+import { resolvePreDeliverPrincipal } from "#kernel/principal.js";
 import { verifyMediaType } from "#shared/attachments/media-metadata.js";
 import { deepEqual } from "#shared/deep-equal.js";
 import type { Delivery } from "#shared/delivery.js";
@@ -415,12 +423,66 @@ export function createEmbeddedRuntime(
             : { ...existingBinding.state, ...mergedPatch },
       );
       const before = snapshotValue(deliverState);
+      const projection = record?.state !== undefined ? storedProjection(record.state) : undefined;
+      const activeTurn = projection !== undefined && activeTurnIdOf(projection) !== undefined;
+      const hasMessagePayload =
+        payload.message !== undefined &&
+        (typeof payload.message !== "string" || payload.message.length > 0);
+      const joinsActiveTurn =
+        activeTurn &&
+        record !== undefined &&
+        canAdmitDuringActiveTurn(
+          record.state,
+          {
+            auth: opts.auth,
+            message: payload.message,
+            principalPolicy: opts.principalPolicy,
+            turnPolicy: opts.turnPolicy,
+          },
+          record.auth?.current,
+          record.auth,
+        );
+      const previousAuth =
+        record?.auth !== undefined
+          ? record.auth.current
+          : record?.channel?.auth !== undefined
+            ? record.channel.auth
+            : null;
+      const hasOpenApproval =
+        projection !== undefined &&
+        openInteractions(projection.view).some((item) => item.request.kind === "approval");
+      const preDeliver = joinsActiveTurn
+        ? resolvePreDeliverPrincipal({
+            deliveryAuth: opts.auth,
+            deliverySteeredBy: undefined,
+            hasDelivery: true,
+            hasMessagePayload,
+            hasOpenApproval,
+            preserveAuthAttributes: effectiveAdapter.preserveAuthAttributes,
+            previousAuth,
+            previousSteeredBy: record?.auth?.steeredBy,
+            principalPolicy: opts.principalPolicy,
+            sessionStarted: true,
+            startedBetweenTurns: false,
+          })
+        : undefined;
+      const deliverAuth =
+        preDeliver !== undefined
+          ? (preDeliver.turnAuth ?? null)
+          : opts.auth === undefined
+            ? (existingBinding?.auth ?? null)
+            : opts.auth;
+      const deliverSteeredBy =
+        preDeliver !== undefined ? preDeliver.steeredBy : record?.auth?.steeredBy;
       adapterCtxPair = buildChannelAdapterCtx({
         adapter: effectiveAdapter,
-        auth: opts.auth === undefined ? (existingBinding?.auth ?? null) : opts.auth,
+        auth: deliverAuth,
         continuationToken: opts.continuationToken ?? existingBinding?.continuationToken,
+        initiator: record?.auth?.initiator ?? deliverAuth,
         sessionId,
         state: deliverState,
+        ...(deliverSteeredBy !== undefined &&
+          deliverSteeredBy.length > 0 && { steeredBy: deliverSteeredBy }),
         waitUntil,
       });
       const existingUserState = record?.userState;
@@ -431,10 +493,14 @@ export function createEmbeddedRuntime(
       for (const [key, value] of Object.entries(existingUserState ?? {})) {
         beforeUserEntries.set(key, JSON.stringify(value));
       }
+      const deliverPayload =
+        opts.auth !== undefined && payload.auth === undefined
+          ? { ...payload, auth: opts.auth }
+          : payload;
       stepInput = await contextStorage.run(adapterCtxPair.container, () =>
         effectiveAdapter.deliver !== undefined
-          ? effectiveAdapter.deliver(payload, adapterCtxPair!.ctx)
-          : defaultDeliverResult(payload),
+          ? effectiveAdapter.deliver(deliverPayload, adapterCtxPair!.ctx)
+          : defaultDeliverResult(deliverPayload),
       );
       deliverStatePatch = diffStatePatch(before, adapterCtxPair.ctx.state, mergedPatch);
       const afterUserEntries = serializeCoreEntries(adapterCtxPair.container);
