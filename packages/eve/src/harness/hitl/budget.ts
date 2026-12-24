@@ -62,7 +62,10 @@ export function checkSessionUsageLimit(input: {
   );
   if (
     readable &&
-    ((window.inputTokens === 0 && window.outputTokens === 0 && !window.costUsd) ||
+    ((window.inputTokens === 0 &&
+      window.outputTokens === 0 &&
+      !window.costUsd &&
+      !window.marketCostUsd) ||
       !limit({ total: { ...total }, window: { ...window } }))
   )
     return { kind: "within" };
