@@ -182,4 +182,21 @@ describe("withSlackUserInfo", () => {
     ).resolves.toBe(bot);
     expect(request).not.toHaveBeenCalled();
   });
+
+  it("partitions cached profiles by appId so apps without email scope cannot read another app's cached email", async () => {
+    const resolver = createSlackUserResolver({ email: true })!;
+    const withEmail = await withSlackUserInfo(message, resolver, {
+      appId: "A_WITH_EMAIL",
+      request: slackUsers({ U1: alice }),
+      teamId: "T1",
+    });
+    const withoutEmail = await withSlackUserInfo(message, resolver, {
+      appId: "A_NO_EMAIL",
+      request: slackUsers({ U1: { display_name: "alice", real_name: "Alice Doe" } }),
+      teamId: "T1",
+    });
+
+    expect(withEmail.author?.email).toBe("a@example.com");
+    expect(withoutEmail.author?.email).toBeUndefined();
+  });
 });

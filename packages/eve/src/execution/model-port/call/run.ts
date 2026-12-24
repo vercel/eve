@@ -113,7 +113,8 @@ import {
   type EndsTurnTools,
 } from "./tools.js";
 import { withUniqueCallIds } from "./unique-call-ids.js";
-import { extractGatewayCostUsd, modelUsageRecorder, runUsageOf } from "./usage.js";
+import { extractProviderCosts } from "#shared/provider-cost.js";
+import { modelUsageRecorder, runUsageOf } from "./usage.js";
 
 const environment = readEnv("NODE_ENV") ?? "unknown";
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
@@ -580,19 +581,15 @@ export async function runModelStep(
         store.setSession(changeHistory(store.session(), { extend: await discard("retried") }));
       });
     }
-    const perUserModel = resolved.scoped !== undefined;
     if (compactionFailure) {
       const { error: compErr } = compactionFailure;
       return compErr instanceof CompactionOverLimitError ||
         compErr instanceof CompactionOverflowError
         ? reportCompactionFailure(store, compErr)
-        : await reportModelCallFailure(runtime, store, compErr, {
-            perUserModel: perUserModel && agentSettings(runtime).compactionModel === undefined,
-          });
+        : await reportModelCallFailure(runtime, store, compErr);
     }
     if (generation.interrupted) return await steered();
     return await reportModelCallFailure(runtime, store, error, {
-      perUserModel,
       usage: takeUnkeptUsage(),
     });
   } finally {
@@ -672,6 +669,7 @@ export async function runModelStep(
       toolMessages,
       effectiveToolChoice,
       effectiveTimeout,
+      effectiveAllowEmptyStop,
     ] = await shapeAttemptRequest(
       runtime,
       store,
@@ -762,7 +760,7 @@ export async function runModelStep(
               attemptInstrumentation?.onLanguageModelCallEnd(event);
               if (generation.interrupted) return;
               unkeptUsage = runUsageOf({
-                costUsd: extractGatewayCostUsd(event.providerMetadata),
+                ...extractProviderCosts(event.providerMetadata),
                 usage: event.usage,
               });
             },
@@ -822,6 +820,7 @@ export async function runModelStep(
       },
       target.snapshot,
       toolMessages,
+      effectiveAllowEmptyStop,
     );
     succeededModel = active;
     if (pendingRequest !== undefined) request = pendingRequest;

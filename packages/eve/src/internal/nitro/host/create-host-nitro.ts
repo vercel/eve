@@ -40,7 +40,7 @@ const INSTRUMENTATION_ALIAS_PATHS = {
 const EVE_NITRO_BUILDER = "rolldown";
 const TIMEZONE_SCHEDULES_PLUGIN_ID = "#eve/timezone-schedules.mjs";
 
-const EVE_NITRO_COMPATIBILITY_DATE = "2026-11-03";
+const EVE_NITRO_COMPATIBILITY_DATE = "2026-12-23";
 
 function createNitroLoadOptions(buildDir: string): LoadConfigOptions {
   return {
@@ -70,7 +70,9 @@ export async function createHostNitro(spec: HostSpec): Promise<Nitro> {
   });
   const routes = await renderHostRoutes(spec.routes, {
     appRoot: locations.appRoot,
-    artifactsConfig: createProductionNitroArtifactsConfig(locations.appRoot),
+    artifactsConfig: createProductionNitroArtifactsConfig(locations.appRoot, {
+      agentId: spec.agentId,
+    }),
     artifactsConfigPath: join(locations.buildDir, "eve-route-config.json"),
     workflowArtifacts,
     workflowWorldPluginPath: locations.compiledArtifacts.workflowWorldPluginPath,

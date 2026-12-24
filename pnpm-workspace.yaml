@@ -54,24 +54,24 @@ packageExtensions:
       vfile: "^6.0.0" # Published index.d.ts imports vfile without declaring it.
 
 catalog:
-  "@ai-sdk/anthropic": "^4.0.119"
-  "@ai-sdk/google": "^4.0.138"
-  "@ai-sdk/mcp": "^2.0.114"
-  "@ai-sdk/openai": "^4.0.133"
-  "@ai-sdk/otel": "^1.0.195"
-  "@ai-sdk/provider": "^4.0.40"
-  "@ai-sdk/provider-utils": "^5.0.91"
+  "@ai-sdk/anthropic": "^4.0.128"
+  "@ai-sdk/google": "^4.0.149"
+  "@ai-sdk/mcp": "^2.0.122"
+  "@ai-sdk/openai": "^4.0.144"
+  "@ai-sdk/otel": "^1.0.211"
+  "@ai-sdk/provider": "^4.0.43"
+  "@ai-sdk/provider-utils": "^5.0.99"
   "@opentelemetry/context-async-hooks": "2.12.1"
   "@opentelemetry/core": "2.12.1"
   "@opentelemetry/sdk-trace-base": "2.12.1"
   "@types/node": "26.6.6"
   "@types/react": "19.3.0"
   "@types/react-dom": "19.3.0"
-  "@vercel/connect": "2.9.2"
+  "@vercel/connect": "3.0.8"
   "@vercel/otel": "2.3.0"
-  "@vercel/sandbox": "4.0.0"
+  "@vercel/sandbox": "5.4.1"
   "@workflow/world-postgres": "5.9.0"
-  ai: "^7.1.4"
+  ai: "^7.1.20"
   better-auth: "1.7.21"
   marked: "18.2.0"
   next: "16.5.1"
@@ -103,6 +103,12 @@ overrides:
   # @vercel/cli-config, which @vercel/oidc uses, pins its own Zod 4 release;
   # align it to the workspace Zod catalog version.
   "@vercel/cli-config>zod": "catalog:"
+  # @vercel/sandbox, @ai-sdk/gateway, @workflow/world-vercel, @vercel/queue,
+  # and @vercel/functions pin @vercel/oidc 5.x / 6.0.x (6.0.0 only raised the
+  # Node engine floor to Node 22, and 6.0.4+ drops embedded Zod from OIDC);
+  # align them to 6.0.8 so they share one @vercel/oidc, @vercel/cli-config,
+  # and @vercel/cli-exec.
+  "@vercel/oidc@>=5.0.0 <6.0.8": "6.0.8"
   # Third-party packages such as @vercel/connect and capable-kit peer on eve.
   # Without an override, pnpm can resolve those peers to a published eve from
   # npm when the importer does not link the workspace package. Since pnpm 12.9,
@@ -115,7 +121,7 @@ overrides:
   "node-liblzma:optional": "-"
 
 patchedDependencies:
-  "@ai-sdk/mcp@2.0.114": patches/@ai-sdk__mcp@2.0.114.patch
+  "@ai-sdk/mcp@2.0.122": patches/@ai-sdk__mcp@2.0.122.patch
   "@workflow/core@5.13.2": patches/@workflow__core@5.13.2.patch
 
 minimumReleaseAge: 2880 # 2 days
@@ -128,6 +134,10 @@ minimumReleaseAgeExclude:
   - "@workflow/*"
   - workflow
   - nitro
+  - "env-runner@0.3.15"
+  - "rolldown@1.6.0"
+  - "@rolldown/*"
+  - "vite@8.4.6"
   - typescript
   - "@typescript/*"
   - "mixpart@0.0.7"

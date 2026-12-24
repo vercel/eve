@@ -225,6 +225,7 @@ async function resolveCatalogKey(
         instanceIdentity,
         connection.url,
         revision,
+        connection.skills === true,
         providedArgs,
         staticHeadersDigest ?? null,
         callerScope,

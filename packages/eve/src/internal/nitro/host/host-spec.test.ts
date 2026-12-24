@@ -314,4 +314,21 @@ describe("createHostSpec", () => {
     });
     expect(spec(manifest, PRODUCTION).vercel).toBeUndefined();
   });
+
+  it("derives collision-free agentId only for workspace or prefixed multi-agent builds, never standalone vercelService", async () => {
+    const manifest = await compileAgent({}, "alpha");
+
+    expect(spec(manifest, PRODUCTION).agentId).toBeUndefined();
+    expect(spec(manifest, VERCEL).agentId).toBeUndefined();
+    expect(spec(manifest, { preset: "vercel", vercelService: true }).agentId).toBeUndefined();
+    expect(spec(manifest, { preset: "vercel", workspaceMember: true }).agentId).toBe(
+      "workspace:alpha",
+    );
+    expect(spec(manifest, { preset: "vercel", publicRoutePrefix: "/eve/sales" }).agentId).toBe(
+      "route:/eve/sales",
+    );
+    expect(spec(manifest, { preset: "vercel", publicRoutePrefix: "/sales" }).agentId).toBe(
+      "route:/sales",
+    );
+  });
 });

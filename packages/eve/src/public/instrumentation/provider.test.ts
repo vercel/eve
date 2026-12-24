@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { defineInstrumentation } from "#public/instrumentation/index.js";
 
@@ -89,3 +89,23 @@ describe("isInstrumentationProvider", () => {
 });
 
 import { isInstrumentationProvider } from "#instrumentation/provider.js";
+import { isOtelDeclaration } from "#instrumentation/otel-value.js";
+
+describe("otel from eve/instrumentation", () => {
+  it("exports pure-data otel() without importing @vercel/otel", async () => {
+    vi.resetModules();
+    vi.doMock("@vercel/otel", () => {
+      throw new Error("eve/instrumentation must not load @vercel/otel");
+    });
+    try {
+      const mod = await import("#public/instrumentation/index.js");
+      const tracePolicy = () => true;
+      const declaration = mod.otel({ tracePolicy });
+      expect(isOtelDeclaration(declaration)).toBe(true);
+      expect(declaration.options.tracePolicy).toBe(tracePolicy);
+    } finally {
+      vi.doUnmock("@vercel/otel");
+      vi.resetModules();
+    }
+  });
+});

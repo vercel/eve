@@ -2,17 +2,18 @@ import {
   boundToolModelOutput,
   validateToolOutputMaxBytes,
 } from "#execution/tool-port/output-budget.js";
+import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
 
 /** Options for {@link createToolOutputBudgetHarness}. */
 export interface ToolOutputBudgetHarnessOptions {
-  /** Maximum UTF-8 byte budget for model-facing tool text outputs. Defaults to `48_000`; set to `Infinity` to disable. */
+  /** Maximum UTF-8 byte budget for model-facing tool text outputs. Defaults to `100_000`; set to `Infinity` to disable. */
   readonly maxBytes?: number;
 }
 
 const activeToolResultBudget = new WeakSet<object>();
 
-/** Creates a composable harness layer that bounds model-facing tool text outputs to a UTF-8 byte budget. */
+/** Creates a composable harness layer that bounds model-facing tool text outputs to a UTF-8 byte budget (exempting `eve__skill`). */
 export function createToolOutputBudgetHarness(
   options: ToolOutputBudgetHarnessOptions = {},
 ): Harness {
@@ -23,7 +24,13 @@ export function createToolOutputBudgetHarness(
       activeToolResultBudget.add(ctx);
       try {
         const output = await below();
-        if (ctx.outcome === "denied" || maxBytes === Number.POSITIVE_INFINITY) return output;
+        if (
+          ctx.outcome === "denied" ||
+          ctx.toolName === SKILL_TOOL_NAME ||
+          maxBytes === Number.POSITIVE_INFINITY
+        ) {
+          return output;
+        }
         return boundToolModelOutput(output, maxBytes);
       } finally {
         activeToolResultBudget.delete(ctx);
@@ -32,6 +39,6 @@ export function createToolOutputBudgetHarness(
   });
 }
 
-/** Default tool-output budget harness enforcing a 48,000-byte UTF-8 model-facing text budget, included in {@link defaultCoreHarness}. */
+/** Default tool-output budget harness enforcing a 100,000-byte UTF-8 model-facing text budget (exempting `eve__skill`), included in {@link defaultCoreHarness}. */
 export const defaultToolOutputBudgetHarness: Harness =
   /*#__PURE__*/ createToolOutputBudgetHarness();

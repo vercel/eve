@@ -74,6 +74,7 @@ const tokenUsageWithCostSchema: z.ZodType<TokenUsage> = z.object({
   cacheWriteTokens: z.number().int().nonnegative(),
   costUsd: z.number().finite().nonnegative().optional(),
   inputTokens: z.number().int().nonnegative(),
+  marketCostUsd: z.number().finite().nonnegative().optional(),
   outputTokens: z.number().int().nonnegative(),
 });
 

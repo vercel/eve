@@ -17,6 +17,7 @@ import {
   modelCallIdempotencyKey,
   toolCallIdempotencyKey,
 } from "#instrumentation/lifecycle.js";
+import { extractProviderCosts } from "#shared/provider-cost.js";
 import { structuralProviderMetadata } from "#instrumentation/content-policy.js";
 import { modelContent, modelUsage } from "@vercel/agent-runs/ai-sdk";
 
@@ -313,7 +314,10 @@ function toModelCallCompleted(
     scope: state.scope,
     ...(timeToFirstResponseMs !== undefined && { timeToFirstResponseMs }),
     type: "model.call.settled",
-    usage: Object.freeze(modelUsage(source.usage)),
+    usage: Object.freeze({
+      ...modelUsage(source.usage),
+      ...extractProviderCosts(providerMetadata),
+    }),
   });
 }
 

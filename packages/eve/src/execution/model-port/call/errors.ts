@@ -290,11 +290,6 @@ export function credentialErrorIn(
 export const rejectsCredential = (error: unknown): boolean =>
   readModelSignals(extractErrorSignals(error)).statusCode === 401;
 
-export function refusesOnlyTheCaller(error: unknown, perUserModel: boolean): boolean {
-  const status = readModelSignals(extractErrorSignals(error)).statusCode;
-  return perUserModel && status !== undefined && status >= 400 && status < 500;
-}
-
 function classifyReason(
   error: unknown,
   modelErrors?: ModelErrorsPort,

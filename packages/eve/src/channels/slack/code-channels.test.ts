@@ -272,6 +272,51 @@ describe("slackChannel() code channels", () => {
     expect(input.auth.attributes).not.toHaveProperty("thread_ts");
   });
 
+  it("applies sessionKey when opening a code channel so initial send and follow-up messages share one session", async () => {
+    fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith("/agents.conversations.create")) {
+        return Response.json({ ok: true, channel_id: "C_CODE_KEYED" });
+      }
+      const body = decodeBody(init);
+      return Response.json({
+        ok: true,
+        channel:
+          body.channel === "C_CODE_KEYED"
+            ? {
+                is_private: false,
+                properties: { record_channel: { record_type: "agent_channel" } },
+              }
+            : { is_private: false },
+        ts: "1700000001.000001",
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const channel = slackChannel({
+      codeChannels: true,
+      credentials: { botToken: "xoxb-test", signingSecret: SIGNING_SECRET },
+      async onAppMention(ctx, message) {
+        if (message.channelId === "C_CODE_KEYED") return { auth: null };
+        const opened = await ctx.openCodeChannel({ name: "Keyed task" });
+        await opened.send(message.text);
+        return null;
+      },
+      sessionKey: ({ defaultKey }) => `app:${defaultKey}`,
+    });
+    const mention = buildMentionBody({
+      channel: "C_ORIGIN_KEYED",
+      threadTs: "1700000000.000100",
+      ts: "1700000000.000200",
+      user: "U_ALICE",
+    });
+
+    const first = await firePost(channel, buildSignedRequest({ body: mention.body }));
+    expect(first.send.mock.calls.map(([address]) => address)).toEqual(["app:code:C_CODE_KEYED"]);
+
+    const followUp = channelMessage({ channel: "C_CODE_KEYED", user: "U_ALICE" });
+    const second = await firePost(channel, buildSignedRequest({ body: followUp }));
+    expect(second.send.mock.calls.map(([address]) => address)).toEqual(["app:code:C_CODE_KEYED"]);
+  });
+
   it("serves a mention as the channel's one session and replies top-level", async () => {
     useCodeChannels(["C_CODE_MENTION"]);
     let isCodeChannel: boolean | undefined;

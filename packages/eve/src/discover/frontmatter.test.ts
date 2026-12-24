@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { hasFrontmatter, parseFrontmatter, parseYaml } from "#internal/helpers/frontmatter.js";
+import { parseFrontmatterJson } from "#channel/mcp-skill-frontmatter.js";
+import { hasFrontmatter, parseFrontmatter, parseYaml } from "#discover/frontmatter.js";
 
 describe("parseFrontmatter", () => {
   it.each([
@@ -36,6 +37,15 @@ describe("parseFrontmatter", () => {
       expect(Reflect.get(globalThis, marker)).toBeUndefined();
     },
   );
+
+  it("rejects aliases before expanding MCP metadata to JSON without changing authored YAML", () => {
+    const source = "---\nname: guide\na: &a [one, two]\nb: [*a, *a]\n---\n";
+    expect(parseFrontmatterJson(source)).toBeUndefined();
+    expect(parseFrontmatter(source)?.data).toHaveProperty("b", [
+      ["one", "two"],
+      ["one", "two"],
+    ]);
+  });
 
   it("refuses code-evaluating YAML tags", () => {
     expect(() =>

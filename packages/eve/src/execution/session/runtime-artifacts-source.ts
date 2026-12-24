@@ -120,15 +120,24 @@ export const EMPTY_MODEL_METADATA: ModelMetadata = {
 
 export const createBundledRuntimeCompiledArtifactsSource = (
   sandboxScope?: string,
-): RuntimeBundledCompiledArtifactsSource =>
-  sandboxScope === undefined ? { kind: "bundled" } : { kind: "bundled", sandboxScope };
+  options: { readonly agentId?: string } = {},
+): RuntimeBundledCompiledArtifactsSource => ({
+  kind: "bundled",
+  ...(options.agentId !== undefined && { agentId: options.agentId }),
+  ...(sandboxScope !== undefined && { sandboxScope }),
+});
 
 export const createDiskRuntimeCompiledArtifactsSource = (
   appRoot: string,
-  options: { readonly sandboxAppRoot?: string; readonly sandboxScope?: string } = {},
+  options: {
+    readonly agentId?: string;
+    readonly sandboxAppRoot?: string;
+    readonly sandboxScope?: string;
+  } = {},
 ): RuntimeDiskCompiledArtifactsSource => ({
   appRoot,
   kind: "disk",
+  ...(options.agentId !== undefined && { agentId: options.agentId }),
   ...(options.sandboxAppRoot !== undefined && { sandboxAppRoot: options.sandboxAppRoot }),
   ...(options.sandboxScope !== undefined && { sandboxScope: options.sandboxScope }),
 });

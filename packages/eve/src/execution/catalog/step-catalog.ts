@@ -19,7 +19,8 @@ import { isProgramTool } from "#harness/execute-tool.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { Callable as CoreCallable, StepCatalog } from "#shared/step-catalog.js";
 import type { HarnessSession } from "#harness/types.js";
-import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
+import { CALL_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
+import { localSkillInput } from "./skills.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { ToolDirectoryEntry } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
@@ -211,6 +212,13 @@ export function buildStepCatalog(input: CatalogInput): StepCatalog {
           agentApproval !== undefined && isProgramTool(raw)
             ? { ...raw, approval: withAgentApproval(denyOnly, raw.approval) }
             : (approved.get(name) ?? raw);
+        if (
+          name === SKILL_TOOL_NAME &&
+          definition.skillLoad &&
+          !connections.some((c) => c.skills)
+        ) {
+          return [name, { ...entry, definition: { ...definition, inputSchema: localSkillInput } }];
+        }
         return [name, { ...entry, definition }];
       });
     })(),
@@ -322,6 +330,13 @@ export function buildStepCatalog(input: CatalogInput): StepCatalog {
         return describeEntry(definition, input.endsTurn, hasProgramTool ? callable : undefined);
       },
       extraNarrow: (_catalog, advertised, excluded) => {
+        const skillEntry = advertised.get(SKILL_TOOL_NAME);
+        if (
+          skillEntry?.skillLoad &&
+          !connections.some((c) => c.skills && !excluded.has(c.connectionName))
+        ) {
+          advertised.set(SKILL_TOOL_NAME, { ...skillEntry, inputSchema: localSkillInput });
+        }
         const callEntry = advertised.get(CALL_TOOL_NAME);
         if (callEntry === undefined) return;
         advertised.set(CALL_TOOL_NAME, {

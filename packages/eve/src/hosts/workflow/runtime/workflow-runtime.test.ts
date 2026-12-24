@@ -506,6 +506,34 @@ describe("createWorkflowRuntime#resolveContinuation", () => {
     expect(getHookByTokenMock).toHaveBeenCalledWith(sessionInboxHookToken("slack:C1"));
   });
 
+  it("isolates continuation lookups across multi-agent runtimes sharing one world via agentId", async () => {
+    const { HookNotFoundError } = await import("@workflow/errors");
+    getHookByTokenMock.mockImplementation(async (token: string) => {
+      if (token === sessionInboxHookToken("slack@alpha:C1:1700.001")) {
+        return currentSessionHook("slack@alpha:C1:1700.001", "alpha-session");
+      }
+      throw new HookNotFoundError(token);
+    });
+
+    const alpha = createWorkflowRuntime({
+      compiledArtifactsSource: {
+        agentId: "alpha",
+        kind: "bundled",
+      },
+    });
+    const beta = createWorkflowRuntime({
+      compiledArtifactsSource: {
+        agentId: "beta",
+        kind: "bundled",
+      },
+    });
+
+    await expect(alpha.resolveContinuation("slack:C1:1700.001")).resolves.toEqual({
+      sessionId: "alpha-session",
+    });
+    await expect(beta.resolveContinuation("slack:C1:1700.001")).resolves.toBeUndefined();
+  });
+
   it("returns undefined for an unknown token", async () => {
     const { HookNotFoundError } = await import("@workflow/errors");
     getHookByTokenMock.mockRejectedValue(new HookNotFoundError("test:token"));
@@ -659,6 +687,33 @@ describe("createWorkflowRuntime#createSession", () => {
 
     expect(startMock.mock.calls[0]?.[2]).toMatchObject({
       attributes: { "$eve.session_agent": "tenant-1/alpha" },
+    });
+  });
+
+  it("scopes continuation hooks and stamps $eve.session_agent when bundled agentId is set", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
+    const compiledArtifactsSource = {
+      agentId: "alpha",
+      kind: "bundled",
+    } satisfies RuntimeCompiledArtifactsSource;
+    mockBundleAndRun(compiledArtifactsSource);
+    startMock.mockResolvedValue({ runId: OWNER_RUN_ID });
+
+    await buildRuntime(compiledArtifactsSource).createSession({
+      adapter,
+      auth: null,
+      continuationToken: "slack:C1:1700.001",
+      input: { message: "hello" },
+    });
+
+    expect(startMock.mock.calls[0]?.[2]).toMatchObject({
+      attributes: {
+        "$eve.session_address": "slack:C1:1700.001",
+        "$eve.session_agent": "alpha",
+      },
+      hook: {
+        token: sessionInboxHookToken("slack@alpha:C1:1700.001"),
+      },
     });
   });
 

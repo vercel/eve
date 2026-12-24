@@ -1,5 +1,18 @@
 # eve
 
+## 1.27.0
+
+Released 2026-12-23 · [Compare with 1.26.0](https://github.com/vercel/eve/compare/eve%401.26.0...eve%401.27.0)
+
+### Features
+
+- Add `createSleep({ maxSeconds })` to `eve/tools/sleep` so agents can cap per-call durable sleep durations without overriding the built-in tool's schema locally. ([#8262](https://github.com/vercel/eve/pull/8262))
+
+### Bug Fixes
+
+- Omit disabled tools (`disableTool()`) and provider-managed `webSearch()` tools from `eve info --json` `toolInputSchemas`, and exclude disabled and dynamic tools from `eve info` tool lists. ([#8267](https://github.com/vercel/eve/pull/8267))
+- Skip Slack code-channel origin context messages (`agent_channel_origin_context`) before authored `onMessage`, `onAppMention`, `onDirectMessage`, and `onMessageEdited` handlers when `codeChannels: true`. ([#8263](https://github.com/vercel/eve/pull/8263))
+
 ## 1.26.0
 
 Released 2026-12-23 · [Compare with 1.25.0](https://github.com/vercel/eve/compare/eve%401.25.0...eve%401.26.0)

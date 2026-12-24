@@ -61,7 +61,8 @@ import {
   ModelStreamStalledError,
 } from "./errors.js";
 import { answerSkippedToolCalls, extractToolResultCallIds, withCallResults } from "./response.js";
-import { extractGatewayCostUsd, runUsageOf } from "./usage.js";
+import { extractProviderCosts } from "#shared/provider-cost.js";
+import { runUsageOf } from "./usage.js";
 
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 
@@ -87,6 +88,7 @@ export async function executeAttemptStream(
   onInterruptedNote: (note: HarnessModelMessage) => void,
   modelSnapshot?: HarnessModelSnapshot,
   unfoldedMessages: readonly ModelMessage[] = messages,
+  allowEmptyStop?: boolean,
 ): Promise<HarnessStepResult> {
   const beforeToolStart = async () => {
     await runtime.config.checkpoint?.(store.session());
@@ -190,7 +192,7 @@ export async function executeAttemptStream(
         }
       }
       assertUsableResponse(stepResult, responseMessages, {
-        allowEmptyStop: !runtime.hasDelegatedCaller,
+        allowEmptyStop: allowEmptyStop ?? !runtime.hasDelegatedCaller,
         hasInlineResults: trailingInlineToolResultParts.length > 0,
         ...(stepResult.finishReason === "length" &&
           startedToolNames.size > 0 && { truncatedToolNames: [...startedToolNames] }),
@@ -200,7 +202,7 @@ export async function executeAttemptStream(
         if (notifiedInlineUsage) return;
         notifiedInlineUsage = true;
         const earlyUsage = runUsageOf({
-          costUsd: extractGatewayCostUsd(stepResult.providerMetadata),
+          ...extractProviderCosts(stepResult.providerMetadata),
           usage: stepResult.usage,
         });
         if (earlyUsage) onEarlyUsage(earlyUsage);

@@ -166,6 +166,12 @@ export function brandResumableTool<
     [TOOL_BRAND]: true as const,
   };
   Object.defineProperty(body, AUTHORED_TOOL_KIND, { enumerable: false, value: "defineTool" });
+  if (typeof fields.description === "string") {
+    Object.defineProperty(body, Symbol.for("eve.definition-source-key"), {
+      configurable: true,
+      value: `tool:${fields.description}`,
+    });
+  }
   return Object.assign(body, withRegistration(reg)) as ToolDefinition<TInput, TOutput>;
 }
 

@@ -2720,4 +2720,174 @@ describe("slackChannel thread context in the model input", () => {
 
     expect(input).toMatchObject({ history, message: threadContextMessage });
   });
+
+  it("invokes sessionKey uniformly across messages, Stop, and onInteraction with appId and partitions dedupe by appId", async () => {
+    const tokenCalls: Array<{ readonly appId?: string; readonly teamId?: string }> = [];
+    const seenSources: Array<{
+      readonly appId?: string;
+      readonly source: string;
+      readonly userId?: string;
+    }> = [];
+    const resolvedStopTokens: string[] = [];
+    const interactionTokens: string[] = [];
+    const channel = slackChannel({
+      api: { fetch: async () => Response.json({ ok: true }) },
+      credentials: {
+        botToken: (ctx) => {
+          tokenCalls.push(ctx);
+          return `xoxb-${ctx.appId ?? "none"}-${ctx.teamId ?? "none"}`;
+        },
+        webhookVerifier: () => true,
+      },
+      onInteraction: async (_action, ctx) => {
+        await ctx.send("from button");
+      },
+      onMessage: async (ctx) => {
+        await ctx.slack.request("auth.test", {});
+        return { auth: null };
+      },
+      onStop: async () => null,
+      sessionKey: (ctx) => {
+        seenSources.push({ appId: ctx.appId, source: ctx.source, userId: ctx.userId });
+        return `${ctx.appId ?? "single"}:${ctx.defaultKey}:${ctx.userId ?? "anon"}`;
+      },
+    });
+
+    if (!isCompiledChannel(channel)) throw new Error("Expected compiled Slack channel.");
+    const post = channel.routes.find((route) => route.method === "POST");
+    if (!post || !isHttpRouteDefinition(post)) throw new Error("Expected Slack POST route.");
+
+    const deliveredTokens: string[] = [];
+    const deliveredStates: Array<Record<string, unknown>> = [];
+    for (const apiAppId of ["A_SALES", "A_SUPPORT"]) {
+      const waitUntil = vi.fn();
+      await post.handler(
+        new Request("https://example.com/eve/v1/slack", {
+          body: JSON.stringify({
+            api_app_id: apiAppId,
+            authorizations: [{ team_id: "T_SHARED" }],
+            event: {
+              channel: "C01",
+              channel_type: "channel",
+              text: "<@U_BOT> hi",
+              thread_ts: "1700.001",
+              ts: "1700.002",
+              type: "app_mention",
+              user: "U_ALICE",
+            },
+            event_id: "Ev_SAME",
+            team_id: "T_SHARED",
+            type: "event_callback",
+          }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }),
+        {
+          ...mockAgentRouteArgs(),
+          attachSession: vi.fn() as never,
+          from: ((token: string) => ({
+            send: async (_msg: unknown, opts: { state?: Record<string, unknown> }) => {
+              deliveredTokens.push(token);
+              if (opts.state) deliveredStates.push(opts.state);
+              return { deliveryId: "d1", sessionId: `s_${apiAppId}` };
+            },
+          })) as never,
+          params: {},
+          requestIp: null,
+          resolveSession: async () => undefined,
+          to: vi.fn() as never,
+          waitUntil,
+        },
+      );
+      await Promise.allSettled(waitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
+    }
+
+    expect(deliveredTokens).toEqual([
+      "A_SALES:C01:1700.001:U_ALICE",
+      "A_SUPPORT:C01:1700.001:U_ALICE",
+    ]);
+    expect(deliveredStates.map((s) => s.appId)).toEqual(["A_SALES", "A_SUPPORT"]);
+    expect(tokenCalls).toContainEqual({ appId: "A_SALES", teamId: "T_SHARED" });
+    expect(tokenCalls).toContainEqual({ appId: "A_SUPPORT", teamId: "T_SHARED" });
+
+    const stopWaitUntil = vi.fn();
+    await post.handler(
+      new Request("https://example.com/eve/v1/slack", {
+        body: JSON.stringify({
+          api_app_id: "A_SALES",
+          authorizations: [{ team_id: "T_SHARED" }],
+          event: {
+            channel: "C01",
+            thread_ts: "1700.001",
+            type: "agent_session_stopped",
+            user: "U_ALICE",
+          },
+          event_id: "Ev_STOP",
+          team_id: "T_SHARED",
+          type: "event_callback",
+        }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+      {
+        ...mockAgentRouteArgs(),
+        attachSession: vi.fn() as never,
+        from: vi.fn() as never,
+        params: {},
+        requestIp: null,
+        resolveSession: async (token: string) => {
+          resolvedStopTokens.push(token);
+          return undefined;
+        },
+        to: vi.fn() as never,
+        waitUntil: stopWaitUntil,
+      },
+    );
+    await Promise.allSettled(stopWaitUntil.mock.calls.map(([task]) => task as Promise<unknown>));
+    expect(resolvedStopTokens).toEqual(["A_SALES:C01:1700.001:U_ALICE"]);
+
+    const interactionWaitUntil = vi.fn();
+    await post.handler(
+      new Request("https://example.com/eve/v1/slack", {
+        body: new URLSearchParams({
+          payload: JSON.stringify({
+            actions: [{ action_id: "custom_btn", value: "go" }],
+            api_app_id: "A_SUPPORT",
+            channel: { id: "C01" },
+            message: { thread_ts: "1700.001", ts: "1700.009" },
+            team: { id: "T_SHARED" },
+            type: "block_actions",
+            user: { id: "U_BOB" },
+          }),
+        }).toString(),
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        method: "POST",
+      }),
+      {
+        ...mockAgentRouteArgs(),
+        attachSession: vi.fn() as never,
+        from: ((token: string) => ({
+          send: async () => {
+            interactionTokens.push(token);
+            return { deliveryId: "d2", sessionId: "s2" };
+          },
+        })) as never,
+        params: {},
+        requestIp: null,
+        resolveSession: async () => undefined,
+        to: vi.fn() as never,
+        waitUntil: interactionWaitUntil,
+      },
+    );
+    await Promise.allSettled(
+      interactionWaitUntil.mock.calls.map(([task]) => task as Promise<unknown>),
+    );
+    expect(interactionTokens).toEqual(["A_SUPPORT:C01:1700.001:U_BOB"]);
+    expect(seenSources).toEqual([
+      { appId: "A_SALES", source: "message", userId: "U_ALICE" },
+      { appId: "A_SUPPORT", source: "message", userId: "U_ALICE" },
+      { appId: "A_SALES", source: "stop", userId: "U_ALICE" },
+      { appId: "A_SUPPORT", source: "interaction", userId: "U_BOB" },
+    ]);
+  });
 });

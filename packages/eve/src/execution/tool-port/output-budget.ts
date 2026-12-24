@@ -3,7 +3,7 @@ import type { ToolResultPart } from "ai";
 import { utf8ByteLength } from "#shared/bytes.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 
-export const DEFAULT_TOOL_OUTPUT_MAX_BYTES = 48_000;
+export const DEFAULT_TOOL_OUTPUT_MAX_BYTES = 100_000;
 
 const SHORT_TRUNCATION_NOTICE = "[truncated]";
 

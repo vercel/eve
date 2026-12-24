@@ -1,60 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  MAX_SKILL_FILE_BYTES,
-  type SkillFileSource,
-  SkillReadError,
-} from "#channel/skill-files.js";
-import { createMcpSkillsFeature, type McpSkillSource } from "#channels/mcp/skills.js";
+import { MAX_SKILL_FILE_BYTES, SkillReadError } from "#channel/skill-files.js";
+import { createMcpSkillsFeature } from "#channels/mcp/skills.js";
 import { createMcpStreamableHttpServer } from "#channels/mcp/streamable-http-server.js";
-
-type Files = Readonly<Record<string, string | Uint8Array | null | (() => string)>>;
+import { skillSource, type Files } from "#testing/mcp-skill-source.js";
 
 const PROTOCOL = "2026-07-28";
-const encode = (content: string | Uint8Array) =>
-  typeof content === "string" ? new TextEncoder().encode(content) : content;
-
-function skillSource(skills: Readonly<Record<string, Files>>) {
-  const calls = { list: new Map<string, number>(), read: new Map<string, number>() };
-  const count = (calls: Map<string, number>, key: string) =>
-    calls.set(key, (calls.get(key) ?? 0) + 1);
-  const files: SkillFileSource = {
-    async listFiles(skill) {
-      count(calls.list, skill);
-      return Object.entries(skills[skill] ?? {})
-        .filter(([path]) => !path.endsWith("/"))
-        .map(([path, content]) => ({
-          path,
-          size: content === null || typeof content === "function" ? 1 : encode(content).length,
-        }))
-        .sort((left, right) => (left.path < right.path ? -1 : 1));
-    },
-    async listDirectories(skill) {
-      const directories = new Set<string>();
-      for (const path of Object.keys(skills[skill] ?? {})) {
-        const segments = path.split("/").filter(Boolean);
-        const depth = path.endsWith("/") ? segments.length : segments.length - 1;
-        for (let index = 1; index <= depth; index += 1) {
-          directories.add(segments.slice(0, index).join("/"));
-        }
-      }
-      return [...directories].sort();
-    },
-    async readFile(skill, path) {
-      count(calls.read, `${skill}/${path}`);
-      const content = skills[skill]?.[path];
-      if (content === undefined || content === null) {
-        throw new SkillReadError("unknown-file", `Skill "${skill}" has no file "${path}".`);
-      }
-      return encode(typeof content === "function" ? content() : content);
-    },
-  };
-  const source: McpSkillSource = {
-    files,
-    skills: Object.keys(skills).map((name) => ({ name, description: "Catalog description." })),
-  };
-  return { calls, source };
-}
 
 function handler(skills: Readonly<Record<string, Files>>, source = skillSource(skills).source) {
   return async (method: string, params: Record<string, unknown> = {}) => {
@@ -127,6 +78,10 @@ describe("MCP skills (SEP-2640)", () => {
       "multi-byte": doc("multi-byte", "é".repeat(1024)),
       synthesized: { "SKILL.md": "Body\n", "notes.md": "notes\n" },
       "lower-entry": { "skill.md": "Body\n", "notes.md": "notes\n" },
+      "yaml-fence": {
+        "SKILL.md": '---yaml\nname: yaml-fence\ndescription: "Fenced YAML."\n---\nBody\n',
+        "notes.md": "notes\n",
+      },
     };
     const refused: Record<string, Files> = {
       Hello_World: doc("Hello_World", "Underscore."),
@@ -281,6 +236,9 @@ describe("MCP skills catalog", () => {
       const { result } = await call(method, params);
       expect(result, method).toMatchObject(hint);
     }
+    expect((await call("resources/templates/list")).result?.resourceTemplates).toEqual([
+      { name: "io.modelcontextprotocol/skills", uriTemplate: "skill://{+path}" },
+    ]);
   });
 
   it("reports a file removed after listing as an unknown resource", async () => {
@@ -345,13 +303,23 @@ describe("MCP skills catalog", () => {
     const call = handler({
       proto: {
         ...doc("proto", "Prototype-named files."),
+        ["__proto__"]: "proto-file\n",
         "notes.constructor": "text\n",
         "x.__proto__": new Uint8Array([0, 1, 2]),
         "y.hasOwnProperty": "text\n",
       },
     });
+    const get = await call("skills/get", { uri: "skill://proto/SKILL.md" });
+    expect(get.result?.skill?.resources.map((r: { uri: string }) => r.uri)).toContain(
+      "skill://proto/__proto__",
+    );
     const read = async (path: string) =>
       (await call("resources/read", { uri: `skill://proto/${path}` })).result?.contents[0];
+    expect(await read("__proto__")).toEqual({
+      uri: "skill://proto/__proto__",
+      mimeType: "text/plain",
+      text: "proto-file\n",
+    });
     expect(await read("notes.constructor")).toEqual({
       uri: "skill://proto/notes.constructor",
       mimeType: "text/plain",

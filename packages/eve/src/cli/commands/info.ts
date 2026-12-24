@@ -9,6 +9,8 @@ import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import type { HostNodeMetadata, HostSubagentMetadata } from "#shared/host-metadata.js";
 import type { JsonObject } from "#shared/json.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
+import { isDisabledToolSentinel } from "#tools/definition.js";
+import { isWebSearchToolDefinition } from "#tools/provided/web-search.js";
 import {
   serializeModelInputSchema,
   toInputSchema,
@@ -83,12 +85,36 @@ function summarizeInstructions(
   return entries.length === 0 ? null : entries.join(", ");
 }
 
+function staticToolNames(config: RuntimeAgentDefinition | undefined): string[] {
+  if (config === undefined) return [];
+  const flat = flattenAgentConfigExtensions(config);
+  const disabled = new Set(flat.disabledTools ?? []);
+  return Object.entries(flat.tools ?? {}).flatMap(([name, entry]) =>
+    disabled.has(name) ||
+    isDynamicSentinel(entry) ||
+    isDisabledToolSentinel(entry) ||
+    typeof entry !== "object" ||
+    entry === null
+      ? []
+      : [name],
+  );
+}
+
 function modelInputSchemas(config: RuntimeAgentDefinition | undefined): Record<string, JsonObject> {
   if (config === undefined) return {};
   const flat = flattenAgentConfigExtensions(config);
+  const disabled = new Set(flat.disabledTools ?? []);
   const out: Record<string, JsonObject> = {};
   for (const [name, entry] of Object.entries(flat.tools ?? {})) {
-    if (isDynamicSentinel(entry) || typeof entry !== "object" || entry === null) continue;
+    if (
+      disabled.has(name) ||
+      isDynamicSentinel(entry) ||
+      isDisabledToolSentinel(entry) ||
+      isWebSearchToolDefinition(entry) ||
+      typeof entry !== "object" ||
+      entry === null
+    )
+      continue;
     const raw = (entry as { readonly inputSchema?: unknown }).inputSchema;
     const schema = serializeModelInputSchema(
       toInputSchema((raw ?? null) as never) ?? UNSPECIFIED_INPUT_SCHEMA,
@@ -141,7 +167,7 @@ export function buildApplicationInfoJson(inspection: ApplicationInspection): App
     const name = (entry as { readonly name?: unknown }).name;
     return [typeof name === "string" ? name : key];
   });
-  const tools = Object.keys(rootConfig?.tools ?? {});
+  const tools = staticToolNames(rootConfig);
   const schedules = resolveSchedulesFromConfig(
     rootConfig?.schedules,
     rootConfig?.name ?? "agent",
