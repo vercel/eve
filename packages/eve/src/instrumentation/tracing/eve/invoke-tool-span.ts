@@ -1,4 +1,5 @@
 import { activeAlsContext } from "#context/container.js";
+import { SessionIdKey } from "#context/keys.js";
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { context as otelContext, type Context } from "@opentelemetry/api";
 
@@ -68,10 +69,11 @@ export async function withInvokeToolSpan(
   },
   run: (observer: InvokeToolObserver) => Promise<InvokeToolResult>,
 ): Promise<InvokeToolResult> {
+  const inherited = currentCapture();
   const base = withErrorContent(otelContext.active(), false);
   const runtime = getInstrumentationRuntime();
   try {
-    return await otelContext.with(base, () => traced(input, base, run));
+    return await otelContext.with(base, () => traced(input, base, inherited, run));
   } finally {
     await runtime?.forceFlush().catch((error: unknown) => {
       log.warn("flushing a tool call's trace failed", { error: formatError(error) });
@@ -93,6 +95,7 @@ export interface InvokeToolObserver {
 async function traced(
   input: Parameters<typeof withInvokeToolSpan>[0],
   base: Context,
+  inherited: ReturnType<typeof currentCapture>,
   run: (observer: InvokeToolObserver) => Promise<InvokeToolResult>,
 ): Promise<InvokeToolResult> {
   const runtime = getInstrumentationRuntime();
@@ -129,8 +132,14 @@ async function traced(
   const activeCtx = activeAlsContext();
   const session =
     activeCtx === undefined ? undefined : readInstrumentationSessionContext(activeCtx);
+  const activeSessionId = activeCtx?.get(SessionIdKey);
   const persisted =
-    activeCtx === undefined ? undefined : readSessionTraceDecision(activeCtx, input.sessionId);
+    activeCtx === undefined
+      ? undefined
+      : (readSessionTraceDecision(activeCtx, input.sessionId) ??
+        (activeSessionId !== undefined && activeSessionId !== input.sessionId
+          ? readSessionTraceDecision(activeCtx, activeSessionId)
+          : undefined));
   const forwardedTracePolicy = session?.forwardedTracePolicy;
   const ceilingDecision =
     forwardedTracePolicy === undefined
@@ -157,7 +166,6 @@ async function traced(
       : ceilingDecision === undefined
         ? baseDecision
         : intersectInstrumentationDecisions(baseDecision, ceilingDecision);
-  const inherited = currentCapture();
   if (decision.action === "drop" || inherited?.emit === false) {
     const suppressed = telemetry.suppressed;
     return await (suppressed !== undefined
