@@ -167,6 +167,28 @@ describe("GitHub checkout", () => {
     expect(sandbox.networkPolicyUpdates).toEqual([]);
   });
 
+  it("refuses to overwrite a network policy whose credential-broker headers are redacted", async () => {
+    const headSha = "2".repeat(40);
+    const sandbox = mockSandbox({
+      initialNetworkPolicy: {
+        allow: {
+          "api.example.com": [{ transform: [{ headers: { authorization: "<redacted>" } }] }],
+        },
+      },
+    });
+
+    await expect(
+      checkoutGitHubRepository(sandbox.session, {
+        credentials,
+        headSha,
+        installationId: 55,
+        owner: "vercel",
+        repo: "eve",
+      }),
+    ).rejects.toThrow(/redacted/);
+    expect(sandbox.networkPolicyUpdates).toEqual([]);
+  });
+
   it("skips fetch when the workspace is already at the target commit", async () => {
     const headSha = "a".repeat(40);
     const fetchMock = vi.fn();

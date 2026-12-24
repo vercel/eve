@@ -232,10 +232,20 @@ export function createVercelSandbox(
     async start(context, options, artifact) {
       const sandboxName = vercelSessionName(context.session.id);
       const sandbox = await openSession(context, options, artifact, sandboxName);
+      const initialNetworkPolicy =
+        options?.networkPolicy ?? (createOptions.networkPolicy as SandboxNetworkPolicy | undefined);
       return {
-        connection: createVercelConnection(sandbox, {
-          homeDir: usesEveBase ? VERCEL_EVE_SANDBOX_HOME_DIR : undefined,
-        }),
+        connection: createVercelConnection(
+          sandbox,
+          { homeDir: usesEveBase ? VERCEL_EVE_SANDBOX_HOME_DIR : undefined },
+          initialNetworkPolicy === undefined
+            ? undefined
+            : {
+                hasTrackedPolicy: true,
+                liveNetworkPolicy: initialNetworkPolicy,
+                ok: true,
+              },
+        ),
         state: { sandboxName, version: 3 },
       };
     },

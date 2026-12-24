@@ -83,6 +83,11 @@ export async function checkoutGitHubRepository(
     );
   }
   const priorNetworkPolicy = await sandbox.getNetworkPolicy();
+  if (hasRedactedNetworkPolicyHeader(priorNetworkPolicy)) {
+    throw new Error(
+      "GitHub checkout cannot safely restore the sandbox network policy because its credential-broker headers are redacted.",
+    );
+  }
   const restorePolicy = priorNetworkPolicy ?? "allow-all";
 
   let failed = false;
@@ -309,4 +314,27 @@ function normalizeCheckoutDepth(value: number | undefined): number {
 
 function readNonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function hasRedactedNetworkPolicyHeader(policy: unknown): boolean {
+  if (policy === null || typeof policy !== "object") return false;
+  const allow = Reflect.get(policy, "allow");
+  if (allow === null || typeof allow !== "object") return false;
+  for (const rules of Object.values(allow)) {
+    if (!Array.isArray(rules)) continue;
+    for (const rule of rules) {
+      if (rule === null || typeof rule !== "object") continue;
+      const transforms = Reflect.get(rule, "transform");
+      if (!Array.isArray(transforms)) continue;
+      for (const transform of transforms) {
+        if (transform === null || typeof transform !== "object") continue;
+        const headers = Reflect.get(transform, "headers");
+        if (headers === null || typeof headers !== "object") continue;
+        if (Object.values(headers).some((value) => value === "<redacted>")) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
