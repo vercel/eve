@@ -84,7 +84,7 @@ async function setup(
           skills: [
             {
               uri: "skill://care/SKILL.md",
-              frontmatter: { description: "Pet care" },
+              frontmatter: { name: "care", description: "Pet care" },
               resources: [
                 { uri: "skill://care/SKILL.md", size: 0, digest: `sha256:${"0".repeat(64)}` },
               ],

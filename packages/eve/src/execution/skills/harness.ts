@@ -200,7 +200,7 @@ export function createSkillsHarness(options: SkillsHarnessOptions = {}): Harness
         if (!Object.hasOwn(ctx.request.tools, SKILL_TOOL_NAME)) return;
         const searchable =
           hasDeferredSkill(resolveSkills().entries) ||
-          ctx.request.tools[SKILL_TOOL_NAME]?.description === SEARCHABLE_SKILL_DESCRIPTION;
+          skillConnections([], ctx.request.tools).length > 0;
         const prev = offered.read();
         if (!prev.offered || (searchable && !prev.searchable)) {
           offered.update((cur) => ({ offered: true, searchable: cur.searchable || searchable }));
