@@ -80,6 +80,7 @@ function server(
   clients.push(client);
   return {
     client,
+    requests,
     call: (name = "public", callId = name) => client.executeTool(name, {}, { callId }),
     sent: (method: string) => requests.filter((request) => request.method === method),
   };
@@ -250,6 +251,32 @@ describe("MCP session lifecycle under concurrency", () => {
       expect(client.reusable).toBe(true);
     },
   );
+
+  it("serves a scoped cache hit without replacing another scope's live tool session", async () => {
+    let tenant = "tools";
+    const { client, call, requests, sent } = server(
+      (request) =>
+        request.method === "skills/list"
+          ? reply(request, { skills: [], ttlMs: 60_000 })
+          : undefined,
+      { skills: true, credentialBoundSessions: true, headers: { "X-Tenant": () => tenant } },
+    );
+    await inSession(async () => {
+      await client.getToolMetadata();
+      tenant = "manuals";
+      await client.listSkills();
+      tenant = "tools";
+      await call();
+      const before = requests.length;
+      tenant = "manuals";
+      await expect(client.listSkills()).resolves.toEqual([]);
+      expect(requests).toHaveLength(before);
+      tenant = "tools";
+      await call();
+    });
+    expect(sent("initialize")).toHaveLength(3);
+    expect(sent("tools/call").map((r) => r.session)).toEqual(["3", "3"]);
+  });
 
   it("does not let a late challenge invalidate a replacement catalog", async () => {
     const late = gate();

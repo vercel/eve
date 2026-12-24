@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { MCPClient } from "@ai-sdk/mcp";
 import { z } from "zod";
+import { McpSkillCache, maxSkillAgeMs } from "./mcp-skill-cache.js";
 import { createLogger } from "#context/logging.js";
 import type { ConnectionSkillMetadata } from "#shared/connection-types.js";
 import { parseFrontmatterJson } from "#channel/mcp-skill-frontmatter.js";
@@ -31,6 +32,10 @@ const manifest = z.object({
   }),
   resources: z.array(resource).min(1).max(512),
 });
+export type SkillManifest = z.infer<typeof manifest>;
+const lookup = z.object({ skill: manifest, ttlMs: z.number().int().nonnegative().optional() });
+class StaleManifest extends Error {}
+
 const page = z.object({
   resultType: z.literal("complete").optional(),
   skills: z.array(z.unknown()).max(512),
@@ -79,9 +84,10 @@ function validateManifest(skill: z.infer<typeof manifest>) {
 }
 
 export async function listMcpSkills(client: MCPClient, signal: AbortSignal) {
+  const staged = new McpSkillCache<SkillManifest>();
   const entries: ConnectionSkillMetadata[] = [];
-  let expiresAt = Date.now() + 300_000;
-  if (!supportsSkills(client)) return { entries, expiresAt };
+  let expiresAt = Date.now() + maxSkillAgeMs;
+  if (!supportsSkills(client)) return { entries, expiresAt, staged };
   const seen = new Set<string>();
   const cursors = new Set<string>();
   let cursor: string | undefined;
@@ -112,10 +118,11 @@ export async function listMcpSkills(client: MCPClient, signal: AbortSignal) {
       if (seen.has(parsed.data.uri)) continue;
       if (entries.length >= 512) throw new Error("MCP skill catalog exceeds 512 supported skills.");
       seen.add(parsed.data.uri);
+      staged.store(parsed.data, expiresAt);
       entries.push({ name, description: parsed.data.frontmatter.description });
     }
     cursor = result.nextCursor;
-    if (cursor === undefined) return { entries, expiresAt };
+    if (cursor === undefined) return { entries, expiresAt, staged };
     if (cursors.has(cursor)) throw new Error("Repeated skills/list cursor.");
     cursors.add(cursor);
   }
@@ -148,19 +155,39 @@ export async function readMcpSkill(
   name: string,
   path = "SKILL.md",
   signal: AbortSignal,
+  cache: McpSkillCache<SkillManifest>,
 ): Promise<string> {
   if (!supportsSkills(client)) throw new Error("This MCP server does not advertise skills.");
   if (!client.initializeResult?.capabilities.resources)
     throw new Error("This MCP server does not support resource reads.");
   const uri = `skill://${name}/SKILL.md`;
   if (!skillIdentity(uri) || !safePath(path)) throw new Error("Invalid MCP skill name or path.");
-  const { skill } = z
-    .object({ skill: manifest })
-    .parse(await client.requestSkills("skills/get", { uri }, { signal }));
-  if (skill.uri !== uri) throw new Error("MCP skill manifest does not match request.");
+  const cached = cache.get(uri);
+  if (cached) {
+    try {
+      return await readSkillText(client, cached, path, signal);
+    } catch (error) {
+      if (!(error instanceof StaleManifest)) throw error;
+    }
+  }
+  const skill = await cache.refresh(async () => {
+    const result = lookup.parse(await client.requestSkills("skills/get", { uri }, { signal }));
+    if (result.skill.uri !== uri) throw new Error("MCP skill manifest does not match request.");
+    validateManifest(result.skill);
+    return result;
+  });
+  return await readSkillText(client, skill, path, signal);
+}
+
+async function readSkillText(
+  client: MCPClient,
+  skill: SkillManifest,
+  path: string,
+  signal: AbortSignal,
+): Promise<string> {
   const { files } = validateManifest(skill);
   const file = files.get(path);
-  if (!file) throw new Error("Resource not listed by this skill.");
+  if (!file) throw new StaleManifest("Resource not listed by this skill.");
   if (file.size > maxTextBytes) throw new Error("MCP skill text resource exceeds 512 KiB.");
   const { contents } = await client.readResource({ uri: file.uri, options: { signal } });
   const item = contents[0];
@@ -171,7 +198,7 @@ export async function readMcpSkill(
     bytes.length !== file.size ||
     `sha256:${createHash("sha256").update(bytes).digest("hex")}` !== file.digest
   ) {
-    throw new Error("MCP skill resource changed; reload its manifest.");
+    throw new StaleManifest("MCP skill resource changed; reload its manifest.");
   }
   let text: string;
   try {
@@ -185,7 +212,7 @@ export async function readMcpSkill(
   if (path !== "SKILL.md") return text;
   const parsed = parseFrontmatterJson(text);
   if (!parsed?.present || !isDeepStrictEqual(parsed.data, skill.frontmatter)) {
-    throw new Error("MCP skill frontmatter changed; reload its manifest.");
+    throw new StaleManifest("MCP skill frontmatter changed; reload its manifest.");
   }
   const related = [...files]
     .filter(([path, file]) => path !== "SKILL.md" && file.size <= maxTextBytes)

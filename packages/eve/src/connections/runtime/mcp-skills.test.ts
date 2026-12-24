@@ -1,5 +1,6 @@
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { SessionKey } from "#context/keys.js";
+import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
+import { AuthKey, SessionKey } from "#context/keys.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -243,6 +244,167 @@ describe("McpConnectionClient SEP-2640 skills", () => {
     await client.invalidateToolMetadata();
     await expect(client.listSkills()).resolves.toEqual(expected);
     expect(methods()).toBe("server/discover skills/list skills/list");
+  });
+
+  describe("skill manifest cache", () => {
+    const guide = [{ name: "guide", description: "Guide" }];
+    const count = (requests: readonly RecordedRequest[], method: string) =>
+      requests.filter((request) => request.method === method).length;
+
+    it("coalesces listings per credential scope and bypasses the cache for approvals", async () => {
+      const { requests } = fixture();
+      let headers: Record<string, string> = {};
+      const client = createClient(true, { forwardPrincipal: true, headers: () => headers });
+      const scopes: [string, Record<string, string>, number][] = [
+        ["alice", { Authorization: "Bearer first", "x-tenant": "one" }, 1],
+        ["alice", { authorization: "Bearer first", "X-Tenant": "one" }, 1],
+        ["bob", { authorization: "Bearer first", "X-Tenant": "one" }, 2],
+        ["bob", { authorization: "Bearer second", "X-Tenant": "one" }, 3],
+        ["bob", { authorization: "Bearer second", "X-Tenant": "two" }, 4],
+      ];
+      for (const [principalId, scopeHeaders, listings] of scopes) {
+        headers = scopeHeaders;
+        const current = {
+          attributes: {},
+          authenticator: "jwt-hmac",
+          principalId,
+          principalType: "user" as const,
+        };
+        const ctx = new ContextContainer();
+        ctx.set(AuthKey, current);
+        ctx.set(SessionKey, {
+          auth: { current, initiator: current },
+          sessionId: "shared",
+          turn: { id: "turn", sequence: 1 },
+        });
+        await contextStorage.run(ctx, async () => {
+          expect(await Promise.all([client.listSkills(), client.listSkills()])).toEqual([
+            guide,
+            guide,
+          ]);
+          await client.readSkill("guide", undefined, new AbortController().signal);
+          expect(count(requests, "skills/list")).toBe(listings);
+          if (listings !== 4) return;
+          await withConnectionApproval("knowledge", current, () => client.listSkills());
+          await client.listSkills();
+        });
+      }
+      expect(
+        ["skills/list", "resources/read", "skills/get"].map((m) => count(requests, m)),
+      ).toEqual([5, 5, 0]);
+    });
+
+    it.each([false, true])(
+      "lets a pending listing finish across a tool refresh (explicit invalidation: %s)",
+      async (invalidate) => {
+        const started = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        const server = createSkillsServer({ guide: { "SKILL.md": GUIDE } });
+        const { client, requests } = fixture(async (request) => {
+          if (
+            request.headers.get("mcp-method") === "skills/list" &&
+            count(requests, "skills/list") === 1
+          ) {
+            started.resolve();
+            await resume.promise;
+          }
+          return server(request);
+        });
+        const pending = Promise.all([client.listSkills(), client.listSkills()]);
+        await started.promise;
+        try {
+          expect(await client.getToolMetadata({ refresh: true })).toEqual([]);
+          if (invalidate) {
+            await client.invalidateToolMetadata();
+            expect(await client.listSkills()).toEqual(guide);
+          }
+        } finally {
+          resume.resolve();
+        }
+        expect(await pending).toEqual([guide, guide]);
+        await client.listSkills();
+        expect(count(requests, "skills/list")).toBe(invalidate ? 2 : 1);
+      },
+    );
+
+    it("retries coalesced 401 listings with a fresh token without caching the rejected scope", async () => {
+      const server = createSkillsServer({ guide: { "SKILL.md": GUIDE } });
+      const bearers: (string | null)[] = [];
+      fixture(async (request) => {
+        if (request.headers.get("mcp-method") === "skills/list") {
+          bearers.push(request.headers.get("authorization"));
+          if (bearers.at(-1) !== "Bearer fresh") return new Response(null, { status: 401 });
+        }
+        return server(request);
+      });
+      let token = "expired";
+      const client = createClient(true, {
+        authorization: {
+          principalType: "app",
+          getToken: async () => ({ token }),
+          evict: () => {
+            token = "fresh";
+          },
+        },
+      });
+      expect(await Promise.all([client.listSkills(), client.listSkills()])).toEqual([guide, guide]);
+      token = "expired";
+      expect(await client.listSkills()).toEqual(guide);
+      expect(bearers).toEqual(["Bearer expired", "Bearer fresh", "Bearer expired", "Bearer fresh"]);
+    });
+
+    it("keeps the catalog after bad paths, drops it on 403, and never caches contents", async () => {
+      let allowed = true;
+      const server = createSkillsServer({ guide: { "SKILL.md": GUIDE } });
+      const { client, methods, read } = fixture(async (request) =>
+        allowed ? server(request) : new Response(null, { status: 403 }),
+      );
+      await client.listSkills();
+      await expect(read("guide", "../invalid")).rejects.toThrow("Invalid MCP skill name or path.");
+      await expect(read("guide", "missing.md")).rejects.toThrow("Resource not listed");
+      expect(await client.listSkills()).toEqual(guide);
+      expect(await read("guide")).toBe(GUIDE);
+      allowed = false;
+      await expect(read("guide")).rejects.toThrow();
+      await expect(client.listSkills()).rejects.toThrow();
+      expect(methods()).toBe(
+        "server/discover skills/list skills/get resources/read resources/read skills/list",
+      );
+    });
+
+    it("reuses direct lookups until their TTL expires", async () => {
+      const { methods, read } = fixture({
+        guide: { "SKILL.md": GUIDE, reference: "Terms" },
+      });
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      try {
+        await read("guide");
+        await read("guide", "reference");
+        clock.mockReturnValue(now + 300_001);
+        expect(await read("guide", "reference")).toBe("Terms");
+      } finally {
+        clock.mockRestore();
+      }
+      expect(methods()).toBe(
+        "server/discover skills/get resources/read resources/read skills/get resources/read",
+      );
+    });
+
+    it.each(["digest", "metadata"])("refreshes a stale listed %s once", async (field) => {
+      const { client, methods, read } = fixture(undefined, {
+        "skills/list": ({ skills }) => {
+          if (field === "metadata") skills[0]!.frontmatter.description = "Stale";
+          else if (Array.isArray(skills[0]!.resources))
+            skills[0]!.resources[0]!.digest = `sha256:${"0".repeat(64)}`;
+        },
+      });
+      await client.listSkills();
+      expect(await read("guide")).toBe(GUIDE);
+      expect(methods()).toBe(
+        "server/discover skills/list resources/read skills/get resources/read",
+      );
+    });
   });
 
   it("reads listed files verbatim by literal path and denies unlisted paths without fetching them", async () => {
@@ -524,7 +686,7 @@ describe("McpConnectionClient SEP-2640 skills", () => {
       const rpc = (await request.clone().json()) as RecordedRequest & { id: number };
       const uri = String(rpc.params?.uri);
       let result;
-      if (rpc.method === "skills/list") result = { skills };
+      if (rpc.method === "skills/list") result = { skills, ttlMs: 60_000 };
       else if (rpc.method === "skills/get") result = { skill: skills.find((s) => s.uri === uri) };
       else if (rpc.method === "resources/read")
         result = { contents: [{ uri, text: contents.get(uri) }] };
@@ -540,9 +702,7 @@ describe("McpConnectionClient SEP-2640 skills", () => {
       expect(await read(name)).toContain(entry);
       expect(await read(name, "references/note")).toBe(name);
     }
-    expect(uris("skills/get")).toEqual(
-      roots.flatMap((root) => [`skill://${root}/SKILL.md`, `skill://${root}/SKILL.md`]),
-    );
+    expect(uris("skills/get")).toEqual([]);
   });
 
   it("paginates skills/list and rejects manifests referencing URIs outside the skill root", async () => {
@@ -580,6 +740,7 @@ describe("McpConnectionClient SEP-2640 skills", () => {
       { name: "alpha", description: "First skill." },
       { name: "beta", description: "Second skill." },
     ]);
+    await client.invalidateToolMetadata();
     for (const name of ["alpha", "beta"]) {
       await expect(read(name, "SKILL.md")).rejects.toThrow("Invalid MCP skill resource manifest.");
     }
