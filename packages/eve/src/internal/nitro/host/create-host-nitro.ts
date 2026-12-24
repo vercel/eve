@@ -40,7 +40,7 @@ const INSTRUMENTATION_ALIAS_PATHS = {
 const EVE_NITRO_BUILDER = "rolldown";
 const TIMEZONE_SCHEDULES_PLUGIN_ID = "#eve/timezone-schedules.mjs";
 
-const EVE_NITRO_COMPATIBILITY_DATE = "2026-11-03";
+const EVE_NITRO_COMPATIBILITY_DATE = "2026-12-23";
 
 function createNitroLoadOptions(buildDir: string): LoadConfigOptions {
   return {

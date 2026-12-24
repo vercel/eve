@@ -12,6 +12,7 @@ import { createHostRouteTable, type HostRouteTable } from "#internal/nitro/host/
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import type { HostRuntime } from "#internal/nitro/host/runtime-plugin.js";
 import { createEveVercelOptions } from "#internal/nitro/host/vercel-build-output-config.js";
+import { hasQuickJSFlowAssets } from "#internal/workflow-build/builder-support.js";
 import { isDynamicSentinel } from "#dynamic/definition.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { flattenAgentConfigExtensions } from "#hosts/runtime/lower-agent-config.js";
@@ -146,6 +147,7 @@ export function createHostSpec(
     vercel: createEveVercelOptions({
       agentName: hostMetadata.agentName,
       enabled: preset === "vercel",
+      excludeQuickJSAssets: hasQuickJSFlowAssets(hostMetadata.workflowVm),
       publicRoutePrefix: mode.publicRoutePrefix,
       routeTable: routes,
       workspaceMember: mode.workspaceMember,

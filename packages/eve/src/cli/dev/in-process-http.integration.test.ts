@@ -6,6 +6,8 @@ import { Client } from "#client/index.js";
 import { defineChannel, POST, WS } from "#definitions/authoring/channel.js";
 import { createAgent } from "#embed/create-agent.js";
 import { installedDurableHost, installedInProcessRuntime } from "#execution/hosts.js";
+import { runWithInProcessWorkflowHost } from "#hosts/local/workflow-shim.js";
+import { createWebhook } from "#hosts/workflow/runtime/index.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { sessions } from "#public/server/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -190,6 +192,55 @@ describe("in-process HTTP dev server", () => {
       } else {
         process.env.EVE_DEV = previousEveDev;
       }
+    }
+  });
+
+  it("preserves POST JSON body on in-process workflow webhooks after a 202 response completes", async () => {
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async () => textStreamResult("ok"),
+        modelId: "in-process-webhook-scripted",
+        provider: "eve-test",
+      }),
+    );
+    const agent = await createAgent({
+      model,
+      modelContextWindowTokens: 200_000,
+      name: "webhook-dev-agent",
+      sandbox: JustBashSandbox.environment(),
+    });
+
+    const server = await startInProcessHttpServer({ agent });
+    const previousBaseUrl = process.env.WORKFLOW_LOCAL_BASE_URL;
+    process.env.WORKFLOW_LOCAL_BASE_URL = server.url;
+    try {
+      const payload = await runWithInProcessWorkflowHost(
+        {
+          dispatch: async () => {
+            throw new Error("unused");
+          },
+          runId: () => "run-webhook-test",
+        } as never,
+        async () => {
+          using webhook = createWebhook({
+            respondWith: new Response("callback accepted", { status: 202 }),
+          });
+          const response = await fetch(webhook.url, {
+            body: JSON.stringify({ service: "api", status: "deployed" }),
+            headers: { "content-type": "application/json" },
+            method: "POST",
+          });
+          expect(response.status).toBe(202);
+          expect(await response.text()).toBe("callback accepted");
+          const webhookRequest = await webhook;
+          return (await webhookRequest.json()) as Record<string, unknown>;
+        },
+      );
+      expect(payload).toEqual({ service: "api", status: "deployed" });
+    } finally {
+      if (previousBaseUrl === undefined) delete process.env.WORKFLOW_LOCAL_BASE_URL;
+      else process.env.WORKFLOW_LOCAL_BASE_URL = previousBaseUrl;
+      await server.close();
     }
   });
 });
