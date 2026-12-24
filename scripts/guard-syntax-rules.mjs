@@ -1640,7 +1640,12 @@ export function checkRule90(file, state) {
     let tuiOutbound = 0;
     for (const imp of imports) {
       const target = aliasOfSpecifier(file.posix, imp.specifier);
-      if (target.startsWith("#setup/flows/") || target.startsWith("#internal/")) {
+      if (
+        target.startsWith("#setup/") ||
+        target.startsWith("#internal/") ||
+        target.startsWith("#cli/commands/") ||
+        (target.startsWith("#cli/dev/") && !target.startsWith("#cli/dev/tui/"))
+      ) {
         tuiOutbound++;
       }
     }
