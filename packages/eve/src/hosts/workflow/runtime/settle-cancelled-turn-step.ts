@@ -156,7 +156,9 @@ export async function settleCancelledTurn(
             spent.outputTokens +
             spent.cacheReadTokens +
             spent.cacheWriteTokens ===
-            0 && spent.costUsd === undefined;
+            0 &&
+          spent.costUsd === undefined &&
+          spent.marketCostUsd === undefined;
         if (!input.reportUsage || spentNothing) {
           return { session: cancelledSession };
         }

@@ -1,4 +1,3 @@
-import type { TracerProvider } from "@opentelemetry/api";
 import { OTLPHttpJsonTraceExporter, OTLPHttpProtoTraceExporter } from "@vercel/otel";
 import { PROVIDER, type InstrumentationProvider } from "#instrumentation/provider.js";
 import type { InstrumentationModelStartedInput } from "#instrumentation/public-types.js";
@@ -69,6 +68,11 @@ export interface OtelIntegrationOptions extends ManagedTraceOptions {
    * Contributes runtime context that the AI SDK merges into telemetry spans
    * for each model call. Child spans inherit the values, so a destination can
    * stamp channel or auth identity onto every span in the turn.
+   *
+   * Synchronous: the harness collects from every destination before the model
+   * call, so a return that is not a plain object is dropped (warning-only).
+   * Keys beginning with `eve.` are reserved and dropped. Return `undefined`
+   * to contribute nothing.
    */
   readonly runtimeContext?: (input: InstrumentationModelStartedInput) => JsonObject | undefined;
 }
@@ -224,7 +228,6 @@ export interface OtelHarnessSettings {
   readonly functionId?: string;
   readonly traceChannelRequests: boolean;
   readonly tracePolicy?: TraceCapturePolicy;
-  readonly tracerProvider?: TracerProvider;
 }
 
 export type RuntimeContextResolver = (
@@ -302,7 +305,6 @@ export function collectOtelPipeline(values: readonly unknown[]): CollectedOtel {
   const settings: OtelHarnessSettings = {
     functionId: options.functionId,
     traceChannelRequests: options.traceChannelRequests === true,
-    ...(options.tracerProvider !== undefined && { tracerProvider: options.tracerProvider }),
   };
   if (options.tracePolicy !== undefined) {
     Object.assign(settings, { tracePolicy: options.tracePolicy });
