@@ -2,10 +2,12 @@ import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
+import { activeAlsContext } from "#context/container.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import {
   createMaxStepsHarness,
   defaultMaxStepsHarness,
+  enforceDurableContinuationStepLimit,
 } from "#execution/core/max-steps-harness.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -54,6 +56,7 @@ describe("createMaxStepsHarness", () => {
       const settled = await readSettledTurn(session);
       expect(settled?.outcome).toBe("failed");
       expect(settled?.error?.code).toBe("TURN_STEP_LIMIT");
+      expect(settled?.error?.message).toBe("The turn ran 2 steps without settling.");
     } finally {
       await session.close();
     }
@@ -222,14 +225,29 @@ describe("createMaxStepsHarness", () => {
     }
   });
 
-  it("does not enforce a per-turn step limit by default, and enforces 200 steps when defaultMaxStepsHarness is mounted", async () => {
+  it("does not enforce a per-turn step limit by default, and configures 200 steps when defaultMaxStepsHarness is mounted", async () => {
+    let defaultLimitAt51: string | undefined = "unset";
+    let defaultLimitAt201: string | undefined = "unset";
+    const probeDefault = defineTool({
+      description: "Inspect active step limit.",
+      execute: async () => {
+        const ctx = activeAlsContext();
+        if (ctx) {
+          defaultLimitAt51 = enforceDurableContinuationStepLimit(ctx, 51);
+          defaultLimitAt201 = enforceDurableContinuationStepLimit(ctx, 201);
+        }
+        return { ok: true };
+      },
+      inputSchema: z.object({}),
+    });
+
     const uncapped = createCoreSession({
       agent: {
         defaultTools: false,
         instructions: "Tick.",
-        model: loopingModel(205),
+        model: loopingModel(5),
         modelContextWindowTokens: 128_000,
-        tools: { tick: tickTool },
+        tools: { tick: probeDefault },
       },
       sessionId: "max-steps-uncapped-default",
       storage: memory(),
@@ -239,28 +257,46 @@ describe("createMaxStepsHarness", () => {
       const settled = await readSettledTurn(uncapped);
       expect(settled?.outcome).toBe("completed");
       expect(outcome.settledTurn?.output).toBe("Wrapped up cleanly.");
+      expect(defaultLimitAt51).toBeUndefined();
+      expect(defaultLimitAt201).toBeUndefined();
     } finally {
       await uncapped.close();
     }
+
+    let mountedLimitAt200: string | undefined = "unset";
+    let mountedLimitAt201: string | undefined = "unset";
+    const probeMounted = defineTool({
+      description: "Inspect active step limit.",
+      execute: async () => {
+        const ctx = activeAlsContext();
+        if (ctx) {
+          mountedLimitAt200 = enforceDurableContinuationStepLimit(ctx, 200);
+          mountedLimitAt201 = enforceDurableContinuationStepLimit(ctx, 201);
+        }
+        return { ok: true };
+      },
+      inputSchema: z.object({}),
+    });
 
     const capped = createCoreSession({
       agent: {
         defaultTools: false,
         harness: defaultMaxStepsHarness,
         instructions: "Tick.",
-        model: loopingModel(250),
+        model: loopingModel(2),
         modelContextWindowTokens: 128_000,
-        tools: { tick: tickTool },
+        tools: { tick: probeMounted },
       },
       sessionId: "max-steps-default",
       storage: memory(),
     });
     try {
-      await capped.send("Run.");
+      const outcome = await capped.send("Run.");
       const settled = await readSettledTurn(capped);
-      expect(settled?.outcome).toBe("failed");
-      expect(settled?.error?.code).toBe("TURN_STEP_LIMIT");
-      expect(settled?.error?.message).toBe("The turn ran 200 steps without settling.");
+      expect(settled?.outcome).toBe("completed");
+      expect(outcome.settledTurn?.output).toBe("Wrapped up cleanly.");
+      expect(mountedLimitAt200).toBeUndefined();
+      expect(mountedLimitAt201).toBe("Durable tool exceeded the 200-step limit.");
     } finally {
       await capped.close();
     }
