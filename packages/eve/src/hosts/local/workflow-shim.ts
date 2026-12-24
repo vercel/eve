@@ -572,6 +572,7 @@ export async function dispatchInProcessWebhook(
     }
     throw error;
   }
+  if (webhooks.get(token) !== entry) return undefined;
   if (entry.respondWith === "manual") {
     return await new Promise<Response>((resolve) => {
       entry.resume(
