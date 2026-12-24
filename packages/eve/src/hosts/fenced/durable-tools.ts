@@ -60,10 +60,9 @@ import {
   type ToolWakeEvent,
 } from "#execution/core/tool-registration.js";
 import { raceAbort } from "#execution/tool-port/call-executor.js";
-import {
-  saveContinuations,
-  settle as settleBatchCalls,
-} from "#harness/session-machine/transitions.js";
+import { settleCall } from "#harness/session-machine/calls.js";
+import { saveContinuations } from "#harness/session-machine/transitions.js";
+import { UNKNOWN_TASK_CODE } from "#protocol/task-tools.js";
 import { detachedOwnerOfCall } from "#harness/session-machine/view.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import { SessionLimitDeclinedError } from "#harness/turn-cancellation.js";
@@ -397,7 +396,35 @@ export function createResumableToolDriver(
                 v,
                 err,
               );
-            else if (raw)
+            else if (
+              err &&
+              isObject(v) &&
+              v.code === UNKNOWN_TASK_CODE &&
+              typeof v.message === "string"
+            ) {
+              const result = {
+                callId,
+                isError: true as const,
+                kind: "tool-result" as const,
+                output: v,
+                toolName: rec.toolName,
+              };
+              await store.apply(
+                settleCall(result, {
+                  cause: { policy: "task-unavailable" },
+                  rejected: store.view().projection.view.calls[callId]?.status !== "running",
+                }),
+              );
+              await cd.settleContinuationCall(
+                stepRt,
+                store,
+                callId,
+                rec.toolName,
+                { type: "error-json", value: v },
+                u,
+                result,
+              );
+            } else if (raw)
               await cd.settleContinuationCall(
                 stepRt,
                 store,
@@ -631,38 +658,16 @@ export function createResumableToolDriver(
                 );
                 await store.apply(saveContinuations(store.view(), [packed]));
                 if (!detached) {
-                  const projectedReceipt = await cd.projectContinuationOutput(
+                  await cd.settleProjectedContinuationCall(
                     stepRt,
                     store,
                     callId,
                     rec.toolName,
-                    def,
+                    def === undefined ? undefined : { ...def, toModelOutput: undefined },
                     tr.detach.receipt,
                     false,
-                  );
-                  await store.apply(
-                    settleBatchCalls(
-                      store.view(),
-                      {
-                        results: [
-                          {
-                            part: {
-                              output: projectedReceipt,
-                              toolCallId: callId,
-                              toolName: rec.toolName,
-                              type: "tool-result",
-                            },
-                            result: {
-                              callId,
-                              kind: "tool-result",
-                              output: tr.detach.receipt,
-                              toolName: rec.toolName,
-                            },
-                          },
-                        ],
-                      },
-                      stepRt.config.continuations,
-                    ),
+                    undefined,
+                    { keepContinuation: true },
                   );
                 }
                 return cont();

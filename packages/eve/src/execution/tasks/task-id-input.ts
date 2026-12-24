@@ -44,7 +44,7 @@ export function withTaskIdInput(definition: HarnessToolDefinition): HarnessToolD
   };
 }
 
-function agentCallLabel(name: string, input: unknown): string {
+export function agentCallLabel(name: string, input: unknown): string {
   const message =
     typeof input === "object" && input !== null
       ? (input as { message?: unknown }).message

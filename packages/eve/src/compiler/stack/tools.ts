@@ -287,7 +287,6 @@ export function contributeTools(
       attachAgentToolOrigin(entry, {
         ...(source.exportName !== undefined && { exportName: source.exportName }),
         logicalPath: source.logicalPath,
-        slug: source.slug,
         slotScope,
         sourceId: source.sourceId ?? `dynamic:${source.logicalPath}`,
         toolName: name,

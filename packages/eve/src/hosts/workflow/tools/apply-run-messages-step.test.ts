@@ -6,7 +6,10 @@ import { applyRunMessagesStep } from "#hosts/workflow/tools/apply-run-messages-s
 import { createTestSessionState } from "#testing/session-state.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 
-vi.mock("#execution/child-binding.js", () => ({ recordRemoteChildBinding: vi.fn() }));
+vi.mock("#execution/child-binding.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  recordRemoteChildBinding: vi.fn(),
+}));
 vi.mock("#execution/publish-session-events.js", async (importOriginal) => ({
   ...(await importOriginal()),
   publishSessionEvents: vi.fn(

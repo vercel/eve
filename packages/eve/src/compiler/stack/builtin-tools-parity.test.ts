@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
 import packageJson from "../../../package.json" with { type: "json" };
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -9,6 +10,7 @@ import { createCoreSession, memory } from "#embed/core-session.js";
 import { resolveStep, stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
 import { startsTasks } from "#harness/execute-tool.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { ensureEveCoreHostRegistered } from "#hosts/register-eve-host.js";
 import {
   runWorkflowProgramExecute,
@@ -260,18 +262,47 @@ describe("built-in tool static vs dynamic parity", () => {
   it("settles and cancels dynamically dropped agent() and agentRouter() tasks via builtin fallbacks", async () => {
     let offerAgent = true;
     let offerRouter = true;
-    let parentTurn = 0;
-    const childGate = Promise.withResolvers<string>();
-    const routerGate = Promise.withResolvers<string>();
-    const workerModel = createScriptedModel(async () => await routerGate.promise, {
-      chunkDelayInMs: null,
+    let childParked = false;
+    let routerParked = false;
+    const pauseChildTool = defineResumableTool({
+      description: "Briefly park child.",
+      inputSchema: z.object({}),
+      onSteer: "cancel",
+      resume: () => ({ done: "child-resumed" }),
+      start: (_input, ctx) => {
+        childParked = true;
+        offerAgent = false;
+        return { state: "paused", wait: { wakeAt: ctx.now() + 80 } };
+      },
     });
-    let rootCalls = 0;
+    const pauseWorkerTool = defineResumableTool({
+      description: "Park routed worker on a timer.",
+      inputSchema: z.object({}),
+      onSteer: "cancel",
+      resume: () => ({ done: "timer-expired" }),
+      start: (_input, ctx) => {
+        routerParked = true;
+        offerRouter = false;
+        return { state: "paused", wait: { wakeAt: ctx.now() + 60_000 } };
+      },
+    });
+    const workerModel = createScriptedModel(
+      () => ({ toolCall: { id: "pause-worker", input: {}, name: "pause_worker" } }),
+      { chunkDelayInMs: null },
+    );
+    let rootStep = 0;
     const rootModel = createScriptedModel(
-      async () => {
-        rootCalls += 1;
-        if (rootCalls === 1) {
-          parentTurn = 1;
+      ({ prompt }) => {
+        const text = JSON.stringify(prompt);
+        if (
+          text.includes("Do child work") &&
+          !text.includes("Run both dynamic delegation tools.")
+        ) {
+          if (text.includes("child-resumed")) return "child-copy-done";
+          return { toolCall: { id: "pause-child", input: {}, name: "pause_child" } };
+        }
+        rootStep += 1;
+        if (rootStep === 1) {
           return {
             toolCalls: [
               { id: "dyn-agent-1", input: { message: "Do child work" }, name: "dyn_agent" },
@@ -279,9 +310,16 @@ describe("built-in tool static vs dynamic parity", () => {
             ],
           };
         }
-        if (parentTurn === 1) {
-          return await childGate.promise;
+        if (rootStep === 2) {
+          return {
+            toolCall: {
+              id: "cancel-router",
+              input: { taskId: "dyn-router-1" },
+              name: "eve__task_cancel",
+            },
+          };
         }
+        if (rootStep === 3) return "waiting-for-child";
         return "parent-finished";
       },
       { chunkDelayInMs: null },
@@ -295,35 +333,38 @@ describe("built-in tool static vs dynamic parity", () => {
             defaultTools: false,
             description: "Handle routed tasks.",
             model: workerModel.model,
+            tools: { pause_worker: pauseWorkerTool },
           },
         },
         tools: {
           dyn_agent: defineDynamic(() => (offerAgent ? agent() : null)),
           dyn_router: defineDynamic(() => (offerRouter ? agentRouter() : null)),
+          pause_child: pauseChildTool,
         },
       },
       "root",
       { bindNode: () => ({}) } as never,
     );
+    let clock = 1_000;
     const session = createCoreSession({
       agent: coreInput,
+      now: () => clock,
       sessionId: "dropped-dynamic-delegation",
       storage: memory(),
     });
 
-    const pending = session.send("Run both dynamic delegation tools.");
-    await new Promise((r) => setTimeout(r, 30));
-    offerAgent = false;
-    offerRouter = false;
-    parentTurn = 2;
-    childGate.resolve("child-copy-done");
-    routerGate.resolve("routed-worker-done");
-    const result = await pending;
-    expect(result.status).toBe("idle");
-    expect(result.settledTurn?.output).toBe("parent-finished");
+    const parked = await session.send("Run both dynamic delegation tools.");
+    expect(childParked).toBe(true);
+    expect(routerParked).toBe(true);
+    expect(parked.status).toBe("parked");
+    clock += 100;
+    await session.scanDueAlarms(clock);
+    const result = await session.wake();
+    expect(result?.status).toBe("idle");
+    expect(result?.settledTurn?.output).toBe("parent-finished");
     const finalPrompt = JSON.stringify(rootModel.calls.at(-1)?.prompt ?? []);
     expect(finalPrompt).toContain("child-copy-done");
-    expect(finalPrompt).toContain("routed-worker-done");
+    expect(finalPrompt).toContain("Stopped dyn-router-1");
   });
 
   it("rejects dynamic tools colliding with a static workflow tool on sessionAgentFromConfig", async () => {

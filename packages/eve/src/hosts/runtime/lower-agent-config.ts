@@ -135,12 +135,11 @@ import {
   type RuntimeSubagentRegistry,
 } from "#subagents/registry.js";
 import { workflowIdForHandling } from "#subagents/workflow-reference.js";
-import { restoreDynamicSlot } from "#definitions/restore-dynamic.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
 import {
   attachAgentToolStaticSource,
-  extractAgentToolModelsFromDynamicResult,
   readAgentToolModels,
+  restoreDynamicAgentToolModels,
 } from "#tools/agent-models.js";
 import { lowerPortableTool } from "#tools/core-default-tools.js";
 import { isDisabledToolSentinel, type ToolDefinition } from "#tools/definition.js";
@@ -1023,24 +1022,11 @@ function createServerLoweringHooks(
           continue;
         }
         const entryReg = isObject(entry) ? registrationOf(entry) : undefined;
-        const isSelfAgentBuiltin =
-          entryReg?.kind === "durable" && entryReg.builtinId === "eve:agent";
-        if (isSelfAgentBuiltin) {
-          if (def.tool === false || !isRootNode) continue;
-          const resolvedTool = entry as ToolDefinition<any, any>;
-          const deferredTool =
-            def.tool === "deferred" && resolvedTool.deferred === undefined
-              ? { ...coreToolDefinition(toolName, resolvedTool), deferred: true as const }
-              : undefined;
-          if (deferredTool !== undefined) {
-            if (workflowRuns) staticHarnessTools.set(toolName, deferredTool);
-            else extraStaticToolEntries.push([toolName, deferredTool]);
-            continue;
-          }
-          staticTools[toolName] = resolvedTool;
-          if (workflowRuns) {
-            staticHarnessTools.set(toolName, coreToolDefinition(toolName, resolvedTool));
-          }
+        if (
+          entryReg?.kind === "durable" &&
+          entryReg.builtinId === "eve:agent" &&
+          (def.tool === false || !isRootNode)
+        ) {
           continue;
         }
         const isPortableBuiltin =
@@ -1105,50 +1091,30 @@ function createServerLoweringHooks(
               },
             };
       const toolPolicyLayer: HarnessLayer | undefined =
-        def.tool === false
+        def.tool === false || def.tool === "deferred"
           ? {
               id: "eve.self-agent-policy",
-              label: "agent.tool: false",
+              label: `agent.tool: ${String(def.tool)}`,
               resolveTools: async (_run, below) => {
                 const lower = await below();
-                const filtered = new Map(lower.entries);
-                for (const [entryName, entry] of filtered) {
+                const entries = new Map(lower.entries);
+                for (const [entryName, entry] of entries) {
                   const reg = registrationOf(entry.definition);
-                  if (reg?.kind === "durable" && reg.builtinId === "eve:agent") {
-                    filtered.delete(entryName);
+                  if (reg?.kind !== "durable" || reg.builtinId !== "eve:agent") continue;
+                  if (def.tool === false) {
+                    entries.delete(entryName);
+                  } else if (entry.definition.deferred === undefined) {
+                    entries.set(entryName, {
+                      ...entry,
+                      definition: { ...entry.definition, deferred: true },
+                    });
                   }
                 }
-                return { ...lower, entries: filtered };
+                return { ...lower, catalog: undefined, entries };
               },
             }
-          : def.tool === "deferred"
-            ? {
-                id: "eve.self-agent-policy",
-                label: "agent.tool: deferred",
-                resolveTools: async (_run, below) => {
-                  const lower = await below();
-                  const updated = new Map(lower.entries);
-                  for (const [entryName, entry] of updated) {
-                    const reg = registrationOf(entry.definition);
-                    if (
-                      reg?.kind === "durable" &&
-                      reg.builtinId === "eve:agent" &&
-                      entry.definition.deferred === undefined
-                    ) {
-                      updated.set(entryName, {
-                        ...entry,
-                        definition: { ...entry.definition, deferred: true },
-                      });
-                    }
-                  }
-                  return { ...lower, entries: updated };
-                },
-              }
-            : undefined;
-      const postLayers: HarnessLayer[] = [
-        ...(extraToolsLayer !== undefined ? [extraToolsLayer] : []),
-        ...(toolPolicyLayer !== undefined ? [toolPolicyLayer] : []),
-      ];
+          : undefined;
+      const postLayers: HarnessLayer[] = extraToolsLayer !== undefined ? [extraToolsLayer] : [];
 
       const agentId = def.id ?? `inline:${name}:${runtimeInstanceId}`;
       const compactionModel = resolveCompactionModelReference(def.compaction);
@@ -1299,6 +1265,7 @@ function createServerLoweringHooks(
           tools: rosterTools,
         }),
         postLayers: postLayers.length > 0 ? postLayers : undefined,
+        ...(toolPolicyLayer !== undefined && { preLayers: [toolPolicyLayer] }),
         resolveModel:
           options.resolveModel ??
           (async (ref) =>
@@ -1721,41 +1688,36 @@ export function sessionAgentFromConfig(
     reference: () => reference,
     resolveModel: async (ref) => {
       if (ref.sourceModelOption !== undefined) {
-        if (ref.dynamicBinding !== undefined && ref.dynamicSlotScope !== undefined) {
-          for (const [toolName, entry] of Object.entries(def.tools ?? {})) {
-            if (!isDynamicSentinel(entry)) continue;
-            const logicalPath = `tools/${toolName}.ts`;
-            if (ref.source?.logicalPath !== undefined && ref.source.logicalPath !== logicalPath) {
-              continue;
-            }
-            const restored = await restoreDynamicSlot({
-              binding: ref.dynamicBinding,
-              evaluate: (ctx) => (dynamicEvaluate(entry) as (c: unknown) => unknown)(ctx),
-              label: logicalPath,
-              purpose: "an agent({ models }) option",
-              restoring:
-                "an agent({ models }) option is built from the memos its child was opened with, and this memo isn't one of them. Key the memo on what the child was opened with",
-              scope: ref.dynamicSlotScope,
-            });
-            const models = extractAgentToolModelsFromDynamicResult(restored, ref.dynamicToolName);
-            const option =
-              models?.kind === "static" ? models.options.get(ref.sourceModelOption) : undefined;
-            if (option === undefined) continue;
-            const model = selectionModel(option.selection);
-            const matched = matchConfiguredModel(model, { ...ref, source: ref.source ?? true });
-            if (matched !== undefined) return matched;
-          }
-        }
-        for (const entry of Object.values(def.tools ?? {})) {
-          const models = readAgentToolModels(entry);
+        const dynamicCandidates = Object.entries(def.tools ?? {}).flatMap(([toolName, entry]) =>
+          isDynamicSentinel(entry)
+            ? [
+                {
+                  evaluate: (ctx: unknown) =>
+                    (dynamicEvaluate(entry) as (c: unknown) => unknown)(ctx),
+                  logicalPath: `tools/${toolName}.ts`,
+                },
+              ]
+            : [],
+        );
+        const restoredModels = await restoreDynamicAgentToolModels({
+          dynamicTools: dynamicCandidates,
+          purpose: "an agent({ models }) option",
+          reference: ref,
+        });
+        const candidates = [
+          ...(restoredModels !== undefined ? [restoredModels] : []),
+          ...Object.values(def.tools ?? []).flatMap((entry) => {
+            const m = readAgentToolModels(entry);
+            return m === undefined ? [] : [m];
+          }),
+        ];
+        for (const models of candidates) {
           const option =
-            models?.kind === "static" ? models.options.get(ref.sourceModelOption) : undefined;
+            models.kind === "static" ? models.options.get(ref.sourceModelOption) : undefined;
           if (option === undefined) continue;
           const model = selectionModel(option.selection);
           const matched = matchConfiguredModel(model, { ...ref, source: ref.source ?? true });
-          if (matched !== undefined) {
-            return matched;
-          }
+          if (matched !== undefined) return matched;
         }
       } else {
         const raw = ref.sourceField === "compaction.model" ? def.compaction?.model : def.model;

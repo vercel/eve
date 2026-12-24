@@ -247,9 +247,11 @@ export async function settleContinuationCall(
   output: ToolResultPart["output"],
   usage?: TokenUsage,
   result?: RuntimeActionResult,
-  options?: { readonly endsTurn?: true },
+  options?: { readonly endsTurn?: true; readonly keepContinuation?: true },
 ): Promise<void> {
-  await store.apply(endContinuation(store.view(), callId));
+  if (options?.keepContinuation !== true) {
+    await store.apply(endContinuation(store.view(), callId));
+  }
   if (toolName === undefined) return;
   const part: ToolResultPart = { output, toolCallId: callId, toolName, type: "tool-result" };
   await store.apply(
@@ -303,6 +305,7 @@ export async function settleProjectedContinuationCall(
   output: JsonValue,
   isError: boolean,
   usage?: TokenUsage,
+  options?: Parameters<typeof settleContinuationCall>[7],
 ): Promise<void> {
   const out = await projectContinuationOutput(
     runtime,
@@ -322,7 +325,7 @@ export async function settleProjectedContinuationCall(
         toolName,
       }
     : undefined;
-  await settleContinuationCall(runtime, store, callId, toolName, out, usage, fact);
+  await settleContinuationCall(runtime, store, callId, toolName, out, usage, fact, options);
 }
 
 export type { SettledTaskWaitEntry };

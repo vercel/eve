@@ -64,9 +64,13 @@ export function callRequested(input: {
 
 export function callStarted(
   callId: string,
-  options: { readonly clearedBy?: ClearedBy } = {},
+  options: { readonly clearedBy?: ClearedBy; readonly taskId?: string } = {},
 ): FactOf<"call.started"> {
-  return fact("call.started", { callId, clearedBy: options.clearedBy });
+  return fact("call.started", {
+    callId,
+    clearedBy: options.clearedBy,
+    taskId: options.taskId,
+  });
 }
 
 export function callSettledFrom(

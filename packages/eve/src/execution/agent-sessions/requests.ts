@@ -5,6 +5,23 @@ import type { RemoteAgentBinding } from "#eve-channel/support.js";
 
 export type AgentSessionRequest = SubagentInteractionHookPayload;
 
+export function normalizeAgentSessionRequest(input: {
+  readonly remote?: RemoteAgentBinding & { readonly sessionId: string };
+  readonly request: AgentSessionRequest;
+  readonly sessionKey: string;
+}): AgentSessionRequest {
+  const { remote, sessionKey } = input;
+  const request = remote === undefined ? input.request : remoteRequest(input.request, sessionKey);
+  if (request.route === undefined) return request;
+  const { childSessionInbox, remote: _claimedRemote, ...baseRoute } = request.route;
+  const route = {
+    ...baseRoute,
+    ...(childSessionInbox?.sessionId === request.childSessionId && { childSessionInbox }),
+    ...(remote !== undefined && { remote }),
+  };
+  return { ...request, route };
+}
+
 export async function forwardAgentSessionRequest(input: {
   readonly from: WorkflowToolRunRef;
   readonly owner: WorkflowToolRunInbox;
@@ -13,24 +30,16 @@ export async function forwardAgentSessionRequest(input: {
   readonly remote?: RemoteAgentBinding & { readonly sessionId: string };
   readonly sessionKey: string;
 }): Promise<void> {
-  const { from, remote } = input;
-  const request =
-    remote === undefined ? input.request : remoteRequest(input.request, input.sessionKey);
-  const route =
-    request.route === undefined
-      ? undefined
-      : {
-          ...request.route,
-          ...(request.route.childSessionInbox?.sessionId !== request.childSessionId && {
-            childSessionInbox: undefined,
-          }),
-          ...(remote !== undefined && { remote }),
-        };
+  const event = normalizeAgentSessionRequest({
+    remote: input.remote,
+    request: input.request,
+    sessionKey: input.sessionKey,
+  });
   await input.owner.send({
-    from,
+    from: input.from,
     kind: "request",
     replyTo: input.replyTo,
-    request: { event: route === undefined ? request : { ...request, route }, kind: "relay" },
+    request: { event, kind: "relay" },
   });
 }
 

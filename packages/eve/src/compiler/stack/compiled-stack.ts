@@ -3,9 +3,8 @@ import type {
   ResolvedDynamicDefinition,
   ResolvedToolDefinition,
 } from "#compiler/types.js";
-import { restoreDynamicSlot } from "#definitions/restore-dynamic.js";
 import {
-  extractAgentToolModelsFromDynamicResult,
+  restoreDynamicAgentToolModels,
   type AgentToolModelResolver,
   type AgentToolResolvedModelSelection,
 } from "#tools/agent-models.js";
@@ -164,12 +163,15 @@ async function resolveParentModelResolver(
           ),
         );
       }
-      const fallbackTools = (
-        agent as { readonly tools?: readonly ResolvedToolDefinition[] } | undefined
-      )?.tools;
+      const fallbackSource = agent as
+        | {
+            readonly dynamicTools?: readonly ResolvedDynamicDefinition<"tool">[];
+            readonly tools?: readonly ResolvedToolDefinition[];
+          }
+        | undefined;
       const resolve = await loadAgentToolModelResolver(
-        closedSource?.tools ?? fallbackTools ?? [],
-        closedSource?.dynamicTools ?? [],
+        closedSource?.tools ?? fallbackSource?.tools ?? [],
+        closedSource?.dynamicTools ?? fallbackSource?.dynamicTools ?? [],
         reference,
       );
       const selection: AgentToolResolvedModelSelection = {
@@ -216,36 +218,23 @@ async function loadAgentToolModelResolver(
   reference: RuntimeModelReference,
 ): Promise<AgentToolModelResolver> {
   const source = reference.source;
-  let models = tools.find(
-    (tool) =>
-      source !== undefined &&
-      tool.sourceId === source.sourceId &&
-      tool.exportName === source.exportName &&
-      tool.logicalPath === source.logicalPath,
-  )?.agentToolModels;
-  if (
-    models === undefined &&
-    reference.dynamicBinding !== undefined &&
-    reference.dynamicSlotScope !== undefined &&
-    source !== undefined
-  ) {
-    const resolver = dynamicTools.find(
-      (candidate) =>
-        candidate.sourceId === source.sourceId || candidate.logicalPath === source.logicalPath,
-    );
-    if (resolver !== undefined) {
-      const restored = await restoreDynamicSlot({
-        binding: reference.dynamicBinding,
-        evaluate: (ctx) => (resolver.evaluate as (c: unknown) => unknown)(ctx),
-        label: resolver.logicalPath,
-        purpose: "an agent({ models }) resolver",
-        restoring:
-          "an agent({ models }) resolver is built from the memos its child was opened with, and this memo isn't one of them. Key the memo on what the child was opened with",
-        scope: reference.dynamicSlotScope,
-      });
-      models = extractAgentToolModelsFromDynamicResult(restored, reference.dynamicToolName);
-    }
-  }
+  const models =
+    tools.find(
+      (tool) =>
+        source !== undefined &&
+        tool.sourceId === source.sourceId &&
+        tool.exportName === source.exportName &&
+        tool.logicalPath === source.logicalPath,
+    )?.agentToolModels ??
+    (await restoreDynamicAgentToolModels({
+      dynamicTools: dynamicTools.map((candidate) => ({
+        evaluate: (ctx) => (candidate.evaluate as (c: unknown) => unknown)(ctx),
+        logicalPath: candidate.logicalPath,
+        sourceId: candidate.sourceId,
+      })),
+      purpose: "an agent({ models }) resolver",
+      reference,
+    }));
   if (models?.kind !== "resolver") {
     throw new Error(
       `The agent({ models }) resolver this session chose for "${reference.id}" is no longer a resolver function in "${source?.logicalPath ?? "the agent tool"}".`,

@@ -336,7 +336,17 @@ export function settle(
         ? { ...settledBatch, endsTurn: true }
         : settledBatch;
     const recorded = view.projection.view.calls[result.callId];
-    if (recorded !== undefined && recorded.taskId === undefined && recorded.status !== "settled") {
+    const ownsRunningTask =
+      recorded?.taskId !== undefined &&
+      ((view.turn.detached?.some(
+        (entry) =>
+          entry.callId === result.callId ||
+          (entry.task?.taskId ?? entry.callId) === recorded.taskId,
+      ) ??
+        false) ||
+        (view.projection.view.tasks[recorded.taskId]?.status === "running" &&
+          view.projection.view.tasks[recorded.taskId]?.startedBy.callId === result.callId));
+    if (recorded !== undefined && !ownsRunningTask && recorded.status !== "settled") {
       events.push(callSettledFrom(result));
       if (usage !== undefined) events.push(delegatedUsageFact(result.callId, usage));
     }

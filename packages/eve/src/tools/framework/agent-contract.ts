@@ -1,6 +1,18 @@
+import { TASK_ID_INPUT_DESCRIPTION } from "#execution/tasks/render.js";
 import { TASK_ID_INPUT } from "#protocol/task-tools.js";
+import { isObject } from "#shared/guards.js";
+import type { JsonObject } from "#shared/json.js";
 import type { AgentSessionOptions } from "#tools/workflow-definition.js";
 import { defineJsonSchema } from "#tools/schema.js";
+
+export function programCallOutputSchema(
+  programCall: boolean | undefined,
+  input: unknown,
+): JsonObject | undefined {
+  if (programCall !== true || !isObject(input)) return undefined;
+  const raw = Reflect.get(input, "outputSchema");
+  return isObject(raw) ? (raw as JsonObject) : undefined;
+}
 
 /** The model's input to an agent tool. */
 export interface AgentToolInput {
@@ -45,9 +57,7 @@ export const AGENT_TOOL_INPUT_SCHEMA = defineJsonSchema<AgentToolInput>({
     },
     [TASK_ID_INPUT]: {
       type: "string",
-      minLength: 1,
-      description:
-        "Task id from an earlier call's receipt to continue or steer that task instead of starting a new one.",
+      description: TASK_ID_INPUT_DESCRIPTION,
     },
   },
   required: ["message"],

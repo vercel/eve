@@ -1,6 +1,8 @@
 import type { SessionAuth } from "#context/session-context.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { AgentSessionAddress, OpenedAgentSession } from "#execution/agent-sessions/start.js";
+import { withdrawInteractions } from "#harness/session-machine/transitions.js";
+import type { SessionView } from "#harness/session-machine/view.js";
 import type { SessionStateMap } from "#harness/types.js";
 import type { ContinuationWakePayload } from "#kernel/continuation.js";
 import { SESSION_STATE_KEYS, sessionStateSlot } from "#kernel/session-state.js";
@@ -36,7 +38,8 @@ export function readChildResultPayload(
   if (typeof payload.callId !== "string" || typeof payload.subagentName !== "string") {
     return undefined;
   }
-  return JSON.parse(JSON.stringify(payload));
+  const raw: object = payload;
+  return raw as RuntimeSubagentChildResult;
 }
 
 export interface WorkflowChildSessionRecord {
@@ -48,6 +51,7 @@ export interface WorkflowChildSessionRecord {
   readonly closed?: true;
   readonly context?: AgentSessionContext;
   readonly error?: string;
+  readonly isRemote?: true;
   readonly key: string;
   readonly metadata?: JsonObject;
   readonly model?: string | RuntimeModelReference;
@@ -84,4 +88,16 @@ export function openWorkflowChildSessions(
     });
   }
   return out;
+}
+
+export function withdrawChildSessionInteractions(
+  view: SessionView,
+  childSessionId: string | undefined,
+  reason: "asker-ended" | "superseded-by-message" = "asker-ended",
+) {
+  if (childSessionId === undefined) return undefined;
+  const ids = Object.values(view.projection.view.interactions)
+    .filter((row) => row.status === "open" && row.origin?.sessionId === childSessionId)
+    .map((row) => row.interactionId);
+  return ids.length === 0 ? undefined : withdrawInteractions(view, ids, reason);
 }

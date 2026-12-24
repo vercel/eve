@@ -35,7 +35,7 @@ export async function serveAgentTool(
   return await serveAgentLoop(await receive(), receive, ctx, (call) => sendToAgent(agent, call));
 }
 
-async function serveAgentLoop<TCall extends AgentToolCall>(
+export async function serveAgentLoop<TCall extends AgentToolCall>(
   first: TCall,
   receive: () => Promise<TCall>,
   ctx: WorkflowServeContext<string>,
@@ -84,7 +84,7 @@ function turnReply(result: AgentMessageResult, toolName: string): string {
   }
 }
 
-function sendToAgent(agent: AgentSession, call: AgentToolCall): AgentTurn {
+export function sendToAgent(agent: AgentSession, call: AgentToolCall): AgentTurn {
   const result = agent
     .send(call.input.message, { signal: call.abortSignal })
     .then((response) => response.result());

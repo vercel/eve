@@ -8,6 +8,8 @@ import {
   signInsEnded,
 } from "#execution/hitl/sign-in-callbacks.js";
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
+import { readWorkflowChildSessionsState } from "#execution/agent-sessions/child-wake.js";
+import { normalizeAgentSessionRequest } from "#execution/agent-sessions/requests.js";
 import {
   commitSessionStep,
   restoreSessionStep,
@@ -26,6 +28,7 @@ import type { SessionView } from "#protocol/session-projection/tables.js";
 
 export async function runProxySubagentEventStep(
   input: SessionStepInput & {
+    readonly directChild?: true;
     readonly workflowAsk?: WorkflowAskRoute;
     readonly runId?: string;
     readonly hookPayload: SubagentInteractionHookPayload;
@@ -36,6 +39,7 @@ export async function runProxySubagentEventStep(
   return await withSessionStateDelta(input, async (target) =>
     emitProxiedSubagentEvent({
       ...(await restoreSessionStep(target)),
+      ...(target.directChild === true && { directChild: true as const }),
       workflowAsk: target.workflowAsk,
       runId: target.runId,
       hookPayload: target.hookPayload,
@@ -45,12 +49,44 @@ export async function runProxySubagentEventStep(
 
 export async function emitProxiedSubagentEvent(
   input: RestoredSessionStep & {
+    readonly directChild?: true;
     readonly workflowAsk?: WorkflowAskRoute;
     readonly runId?: string;
     readonly hookPayload: SubagentInteractionHookPayload;
   },
 ): Promise<PublishedSessionEvents> {
-  const { hookPayload, runId, workflowAsk } = input;
+  const { directChild, runId, workflowAsk } = input;
+  let hookPayload = input.hookPayload;
+  if (directChild === true) {
+    const match = Object.values(readWorkflowChildSessionsState(input.durableSession.state)).find(
+      (rec) =>
+        rec.closed !== true &&
+        rec.address?.sessionId === hookPayload.childSessionId &&
+        rec.activeCallId === hookPayload.callId,
+    );
+    if (match?.address === undefined) {
+      return await commitSessionStep(input, () => [], { origin: "relayed" });
+    }
+    const remote =
+      match.address.kind === "remote"
+        ? {
+            ...(match.address.forwardPrincipal !== undefined && {
+              forwardPrincipal: match.address.forwardPrincipal,
+            }),
+            name: match.address.name,
+            ...(match.address.resolverId !== undefined && {
+              resolverId: match.address.resolverId,
+            }),
+            sessionId: match.address.sessionId,
+            url: match.address.url,
+          }
+        : undefined;
+    hookPayload = normalizeAgentSessionRequest({
+      ...(remote !== undefined && { remote }),
+      request: hookPayload,
+      sessionKey: match.key,
+    });
+  }
   const { sessionId } = input.durableSession;
   const callbacks = sessionSignInCallbacks(sessionId);
   const own =

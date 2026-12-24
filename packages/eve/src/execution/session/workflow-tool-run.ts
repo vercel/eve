@@ -71,7 +71,7 @@ export async function proxySubagentInteraction(input: {
   readonly payload: SubagentInteractionHookPayload;
 }): Promise<void> {
   await input.cursor.advance((state) =>
-    runProxySubagentEventStep({ hookPayload: input.payload, ...state }),
+    runProxySubagentEventStep({ directChild: true, hookPayload: input.payload, ...state }),
   );
 }
 

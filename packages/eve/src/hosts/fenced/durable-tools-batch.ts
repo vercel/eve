@@ -23,11 +23,7 @@ import {
   type ToolWait,
 } from "#execution/core/tool-registration.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import {
-  endContinuation,
-  saveContinuations,
-  settle as settleBatchCalls,
-} from "#harness/session-machine/transitions.js";
+import { endContinuation, saveContinuations } from "#harness/session-machine/transitions.js";
 import { detachedOwnerOfCall } from "#harness/session-machine/view.js";
 import {
   asksAbout,
@@ -342,39 +338,17 @@ export async function detachResumableContinuation(
       started: rec.started === true,
     },
   );
-  const projectedReceipt = await cd.projectContinuationOutput(
+  await store.apply(saveContinuations(store.view(), [packed]));
+  await cd.settleProjectedContinuationCall(
     rt,
     store,
     callId,
     rec.toolName,
-    def,
+    def === undefined ? undefined : { ...def, toModelOutput: undefined },
     detached.receipt,
     false,
-  );
-  await store.apply(saveContinuations(store.view(), [packed]));
-  await store.apply(
-    settleBatchCalls(
-      store.view(),
-      {
-        results: [
-          {
-            part: {
-              output: projectedReceipt,
-              toolCallId: callId,
-              toolName: rec.toolName,
-              type: "tool-result",
-            },
-            result: {
-              callId,
-              kind: "tool-result",
-              output: detached.receipt,
-              toolName: rec.toolName,
-            },
-          },
-        ],
-      },
-      rt.config.continuations,
-    ),
+    undefined,
+    { keepContinuation: true },
   );
 }
 
@@ -435,15 +409,7 @@ export async function startInlineResumableContinuation(
   const base = readResumableContinuationState(c);
   const reg = def && registrationOf(def);
   const spec =
-    base &&
-    !(
-      reg?.kind === "durable" &&
-      (reg.batch ||
-        reg.delegation ||
-        reg.tasks ||
-        reg.builtinId === "eve:agent" ||
-        reg.builtinId === "eve:agent_router")
-    )
+    base && !(reg?.kind === "durable" && (reg.batch || reg.delegation || reg.tasks))
       ? resumableSpecOf(helper.specs, base.toolName, def)
       : undefined;
   if (!base || !spec) return { continuation: c, kind: "continuation" };

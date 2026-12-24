@@ -17,8 +17,7 @@ import { resolveBootstrapRuntimeModel } from "#models/bootstrap-model.js";
 import { type DefinedModel, isDefinedModel } from "#models/definition.js";
 import { isMockModel } from "#internal/mock-model-identity.js";
 export { formatLanguageModelGatewayId, isMockModel };
-import { restoreDynamicSlot } from "#definitions/restore-dynamic.js";
-import { extractAgentToolModelsFromDynamicResult } from "#tools/agent-models.js";
+import { restoreDynamicAgentToolModels } from "#tools/agent-models.js";
 import { selectionModel } from "#models/options.js";
 import {
   type AgentModelOptionsDefinition,
@@ -89,9 +88,13 @@ const MAX_LIVE_RUNTIME_MODELS = 256;
 const liveRuntimeModels = liveRuntimeModelStore<EveLanguageModel | DefinedModel>();
 
 const liveRuntimeModelIds = new WeakMap<object, string>();
+const ownerBoundLiveModelIds = new Set<string>();
 
 const liveModelFinalizers = new FinalizationRegistry<readonly string[]>((ids) => {
-  for (const id of ids) liveRuntimeModels.delete(id);
+  for (const id of ids) {
+    ownerBoundLiveModelIds.delete(id);
+    liveRuntimeModels.delete(id);
+  }
 });
 
 function touchLiveRuntimeModel(
@@ -100,24 +103,20 @@ function touchLiveRuntimeModel(
 ): EveLanguageModel | DefinedModel {
   liveRuntimeModels.delete(id);
   liveRuntimeModels.set(id, model);
-  while (liveRuntimeModels.size > MAX_LIVE_RUNTIME_MODELS) {
-    const oldest = liveRuntimeModels.keys().next().value;
-    if (oldest === undefined) break;
-    liveRuntimeModels.delete(oldest);
+  if (liveRuntimeModels.size > MAX_LIVE_RUNTIME_MODELS) {
+    for (const candidate of liveRuntimeModels.keys()) {
+      if (liveRuntimeModels.size <= MAX_LIVE_RUNTIME_MODELS) break;
+      if (candidate === id || ownerBoundLiveModelIds.has(candidate)) continue;
+      liveRuntimeModels.delete(candidate);
+    }
   }
   return model;
 }
 
 export function bindLiveRuntimeModelsToOwner(owner: object, ids: readonly string[]): void {
   if (ids.length === 0) return;
+  for (const id of ids) ownerBoundLiveModelIds.add(id);
   liveModelFinalizers.register(owner, ids);
-}
-
-export function readLiveRuntimeModel(
-  liveModelId: string,
-): EveLanguageModel | DefinedModel | undefined {
-  const model = liveRuntimeModels.get(liveModelId);
-  return model === undefined ? undefined : touchLiveRuntimeModel(liveModelId, model);
 }
 
 export function registerLiveRuntimeModel(model: EveLanguageModel | DefinedModel): string {
@@ -142,7 +141,9 @@ export async function resolveRuntimeModelReference(
   scope?: RuntimeModelResolutionScope,
 ): Promise<RuntimeModel> {
   if (reference.liveModelId !== undefined) {
-    const live = liveRuntimeModels.get(reference.liveModelId);
+    const rawLive = liveRuntimeModels.get(reference.liveModelId);
+    const live =
+      rawLive === undefined ? undefined : touchLiveRuntimeModel(reference.liveModelId, rawLive);
     if (live === undefined) {
       if (reference.source === undefined) {
         throw new Error(
@@ -202,32 +203,13 @@ async function loadSourceBackedRuntimeModelReference(
     );
   }
   if (reference.sourceModelOption !== undefined) {
-    let models = node.agent.tools.find(
-      (t) => t.sourceId === reference.source.sourceId,
-    )?.agentToolModels;
-    if (
-      models === undefined &&
-      reference.dynamicBinding !== undefined &&
-      reference.dynamicSlotScope !== undefined
-    ) {
-      const resolver = node.agent.dynamicTools?.find(
-        (d) =>
-          d.sourceId === reference.source.sourceId ||
-          d.logicalPath === reference.source.logicalPath,
-      );
-      if (resolver !== undefined) {
-        const restored = await restoreDynamicSlot({
-          binding: reference.dynamicBinding,
-          evaluate: (ctx) => resolver.evaluate(ctx),
-          label: resolver.logicalPath,
-          purpose: "an agent({ models }) option",
-          restoring:
-            "an agent({ models }) option is built from the memos its child was opened with, and this memo isn't one of them. Key the memo on what the child was opened with",
-          scope: reference.dynamicSlotScope,
-        });
-        models = extractAgentToolModelsFromDynamicResult(restored, reference.dynamicToolName);
-      }
-    }
+    const models =
+      node.agent.tools.find((t) => t.sourceId === reference.source.sourceId)?.agentToolModels ??
+      (await restoreDynamicAgentToolModels({
+        dynamicTools: node.agent.dynamicTools ?? [],
+        purpose: "an agent({ models }) option",
+        reference,
+      }));
     const option =
       models?.kind === "static" ? models.options.get(reference.sourceModelOption) : undefined;
     if (option === undefined) {
