@@ -3404,4 +3404,15 @@ describe("Vercel active timeout", () => {
 
     expect(handle.connection.homeDir).toBeUndefined();
   });
+
+  it("reads initial and updated live network policies via getNetworkPolicy()", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    Object.assign(sessionSandbox, { networkPolicy: "deny-all" });
+
+    await expect(handle.sandbox.getNetworkPolicy()).resolves.toBe("deny-all");
+    await handle.sandbox.setNetworkPolicy({ allow: ["github.com"] }, { persist: false });
+    await expect(handle.sandbox.getNetworkPolicy()).resolves.toEqual({ allow: ["github.com"] });
+    await handle.sandbox.setNetworkPolicy("deny-all", { persist: false });
+    await expect(handle.sandbox.getNetworkPolicy()).resolves.toBe("deny-all");
+  });
 });

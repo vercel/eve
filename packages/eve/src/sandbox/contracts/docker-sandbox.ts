@@ -13,6 +13,8 @@ export type DockerSandboxNetworkPolicy = Extract<SandboxNetworkPolicy, "allow-al
 
 /** Live sandbox capabilities exposed by a Docker environment. */
 export interface DockerSandboxSession extends SandboxSession {
+  /** Returns the coarse egress policy currently in force on the live container. */
+  getNetworkPolicy(): Promise<DockerSandboxNetworkPolicy>;
   /** Applies a coarse egress policy to the live container. */
   setNetworkPolicy(policy: DockerSandboxNetworkPolicy): Promise<void>;
 }

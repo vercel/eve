@@ -10,7 +10,7 @@ import {
   resolveGitHubInstallationToken,
   type GitHubChannelCredentials,
 } from "#channels/github/auth.js";
-import { gitHubGitBrokerNetworkPolicy, gitHubRemoteUrl, isFullGitSha } from "#shared/git.js";
+import { gitHubCheckoutNetworkPolicy, gitHubRemoteUrl, isFullGitSha } from "#shared/git.js";
 import { shellQuote } from "#shared/shell-quote.js";
 
 const DEFAULT_CHECKOUT_DEPTH = 1;
@@ -77,62 +77,80 @@ export async function checkoutGitHubRepository(
   const remote = gitHubRemoteUrl({ owner: descriptor.owner, repo: descriptor.repo });
   const fetchedRef = isFullGitSha(checkoutRef) ? checkoutRef : "FETCH_HEAD";
 
-  await sandbox.setNetworkPolicy(gitHubGitBrokerNetworkPolicy(token));
+  const priorNetworkPolicy = await sandbox.getNetworkPolicy?.();
+  const restorePolicy = priorNetworkPolicy ?? "allow-all";
 
-  await runCheckoutCommand({
-    command: `mkdir -p ${shellQuote(checkoutPath)}`,
-    label: "create checkout directory",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git init`,
-    label: "initialize git repository",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git remote remove origin >/dev/null 2>&1 || true`,
-    label: "reset git remote",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git remote add origin ${shellQuote(remote)}`,
-    label: "configure git remote",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(
-      checkoutRef,
-    )}`,
-    label: "fetch GitHub ref",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git checkout --detach ${shellQuote(fetchedRef)}`,
-    label: "checkout GitHub ref",
-    sandbox,
-  });
-  if (input.includeBase === true && descriptor.baseSha !== null) {
+  let failed = false;
+  let restoreError: unknown;
+  let checkoutResult: GitHubCheckout | undefined;
+  await sandbox.setNetworkPolicy(gitHubCheckoutNetworkPolicy(token), { persist: false });
+  try {
     await runCheckoutCommand({
-      command: `cd ${shellQuote(checkoutPath)} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(
-        descriptor.baseSha,
-      )}`,
-      label: "fetch GitHub base ref",
+      command: `mkdir -p ${shellQuote(checkoutPath)}`,
+      label: "create checkout directory",
       sandbox,
     });
-  }
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git init`,
+      label: "initialize git repository",
+      sandbox,
+    });
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git remote remove origin >/dev/null 2>&1 || true`,
+      label: "reset git remote",
+      sandbox,
+    });
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git remote add origin ${shellQuote(remote)}`,
+      label: "configure git remote",
+      sandbox,
+    });
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(
+        checkoutRef,
+      )}`,
+      label: "fetch GitHub ref",
+      sandbox,
+    });
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git checkout --detach ${shellQuote(fetchedRef)}`,
+      label: "checkout GitHub ref",
+      sandbox,
+    });
+    if (input.includeBase === true && descriptor.baseSha !== null) {
+      await runCheckoutCommand({
+        command: `cd ${shellQuote(checkoutPath)} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(
+          descriptor.baseSha,
+        )}`,
+        label: "fetch GitHub base ref",
+        sandbox,
+      });
+    }
 
-  const head = await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git rev-parse HEAD`,
-    label: "resolve checked out commit",
-    sandbox,
-  });
-  const sha = head.stdout.trim() || descriptor.headSha || checkoutRef;
-  return {
-    baseRef: descriptor.baseRef,
-    path: checkoutPath,
-    ref: checkoutRef,
-    sha,
-  };
+    const head = await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git rev-parse HEAD`,
+      label: "resolve checked out commit",
+      sandbox,
+    });
+    const sha = head.stdout.trim() || descriptor.headSha || checkoutRef;
+    checkoutResult = {
+      baseRef: descriptor.baseRef,
+      path: checkoutPath,
+      ref: checkoutRef,
+      sha,
+    };
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try {
+      await sandbox.setNetworkPolicy(restorePolicy, { persist: false });
+    } catch (error) {
+      if (!failed) restoreError = error;
+    }
+  }
+  if (restoreError !== undefined) throw restoreError;
+  return checkoutResult!;
 }
 
 interface ResolvedCheckoutDescriptor {

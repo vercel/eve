@@ -27,6 +27,7 @@ import { WORKSPACE_ROOT } from "#sandbox/workspace-types.js";
 interface MockSandboxInput {
   readonly delete?: () => Promise<void> | void;
   readonly id?: string;
+  readonly initialNetworkPolicy?: SandboxNetworkPolicy;
   readonly name?: string;
   readonly initialFiles?: Readonly<Record<string, string>>;
   readonly commands?: Readonly<Record<string, SandboxCommandResult>>;
@@ -62,6 +63,7 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
   const commandLog: string[] = [];
   const removedPaths: string[] = [];
   const networkPolicyUpdates: SandboxNetworkPolicy[] = [];
+  let currentNetworkPolicy: SandboxNetworkPolicy | undefined = input.initialNetworkPolicy;
 
   for (const [path, contents] of Object.entries(input.initialFiles ?? {})) {
     const resolved = resolveWorkspacePath(path);
@@ -155,7 +157,11 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
     resolvePath(path: string): string {
       return resolveWorkspacePath(path);
     },
+    async getNetworkPolicy(): Promise<SandboxNetworkPolicy | undefined> {
+      return currentNetworkPolicy;
+    },
     async setNetworkPolicy(policy: SandboxNetworkPolicy): Promise<void> {
+      currentNetworkPolicy = policy;
       networkPolicyUpdates.push(policy);
     },
     async run(options: SandboxRunOptions): Promise<SandboxCommandResult> {

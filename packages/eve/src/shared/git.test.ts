@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  gitHubCheckoutNetworkPolicy,
   gitHubGitBrokerNetworkPolicy,
   gitHubRemoteUrl,
   isFullGitSha,
@@ -30,6 +31,12 @@ describe("Git helpers", () => {
     expect(gitHubGitBrokerNetworkPolicy("secret")).toEqual({
       allow: {
         "*": [],
+        "codeload.github.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
+        "github.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
+      },
+    });
+    expect(gitHubCheckoutNetworkPolicy("secret")).toEqual({
+      allow: {
         "codeload.github.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
         "github.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
       },
