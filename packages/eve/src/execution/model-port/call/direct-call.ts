@@ -53,8 +53,8 @@ import { credentialedModelOf } from "./credentialed-model.js";
 import { normalizeModelStreamError } from "./errors.js";
 import { withGatewayTraceContext } from "./model.js";
 import { modelInstructions, publicToolsFromToolSet } from "./request.js";
+import { extractProviderCosts } from "#shared/provider-cost.js";
 import {
-  extractGatewayCostUsd,
   extractTokenUsageDelta,
   gatewayModelId,
   readResponseModelId,
@@ -316,7 +316,7 @@ export async function createDirectModelCaller(
           responseModelId: readResponseModelId({ providerMetadata, response }),
           text,
           usage: extractTokenUsageDelta({
-            costUsd: extractGatewayCostUsd(providerMetadata),
+            ...extractProviderCosts(providerMetadata),
             usage,
           }),
         };

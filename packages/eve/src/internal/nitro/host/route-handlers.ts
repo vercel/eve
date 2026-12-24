@@ -11,7 +11,7 @@ function importSourceModule(relativeSourcePath: string): string {
   return stringifyEsmImportSpecifier(resolvePackageSourceFilePath(relativeSourcePath));
 }
 
-function importNitroModule(specifier: "nitro" | "nitro/h3"): string {
+function importNitroModule(specifier: "nitro"): string {
   return stringifyEsmImportSpecifier(resolvePackageDependencyPath(specifier));
 }
 
@@ -41,45 +41,27 @@ export function renderRouteConfigModule(input: { readonly configPath: string }):
   ].join("\n");
 }
 
-function headGuard(allow: readonly string[] | undefined): {
-  readonly imports: readonly string[];
-  readonly statements: readonly string[];
-} {
-  if (allow === undefined) return { imports: [], statements: [] };
-  return {
-    imports: [
-      `import { rejectHeadRequest } from ${importSourceModule("src/internal/nitro/routes/method-guard.ts")};`,
-    ],
-    statements: [`  rejectHeadRequest(event, ${JSON.stringify(allow.join(", "))});`],
-  };
-}
-
 export function renderChannelHandler(input: {
-  readonly allow?: readonly string[];
   readonly builtInHealth?: boolean;
   readonly channelName?: string;
   readonly routeKey: string;
-  readonly websocketRouteKey?: string;
 }): string {
-  const guard = headGuard(input.allow);
   const dispatch = `Promise.all([ensureWorkflowWorldInstalled(), loadChannelDispatch()]).then(([, mod]) => mod.dispatchChannelRequest(event, ${JSON.stringify(input.routeKey)}, config))`;
   const dispatchLoader = renderLazyModuleLoader(
     "loadChannelDispatch",
     "channelDispatchModule",
     importSourceModule("src/internal/nitro/routes/channel-dispatch.ts"),
   );
-  if (input.builtInHealth === true && input.websocketRouteKey === undefined) {
+  if (input.builtInHealth === true) {
     const channelName = input.channelName ?? "eve";
     const channelKind = `channel:${channelName}`;
     return [
-      ...guard.imports,
       `import { readCompiledArtifactsOverride } from ${importSourceModule("src/execution/session/runtime-artifacts-source.ts")};`,
       `import { traceChannelRequest } from ${importSourceModule("src/internal/nitro/routes/channel-request-instrumentation.ts")};`,
       `import { workflowEntryReference } from ${importSourceModule("src/hosts/workflow/references.ts")};`,
       importRouteConfig,
       ...dispatchLoader,
       `export default async (event) => {`,
-      ...guard.statements,
       `  if (readCompiledArtifactsOverride() !== undefined) return ${dispatch};`,
       `  return await traceChannelRequest({ request: event.req, routeKey: ${JSON.stringify(input.routeKey)} }, async (span) => {`,
       `    span?.channel({ channelName: ${JSON.stringify(channelName)}, channelKind: ${JSON.stringify(channelKind)} });`,
@@ -88,20 +70,10 @@ export function renderChannelHandler(input: {
       `};`,
     ].join("\n");
   }
-  const handler =
-    guard.statements.length === 0
-      ? `async (event) => ${dispatch}`
-      : [`async (event) => {`, ...guard.statements, `  return ${dispatch};`, `}`].join("\n");
   return [
-    ...guard.imports,
-    ...(input.websocketRouteKey === undefined
-      ? []
-      : [`import { defineWebSocketHandler } from ${importNitroModule("nitro")};`]),
     importRouteConfig,
     ...dispatchLoader,
-    input.websocketRouteKey === undefined
-      ? `export default ${handler};`
-      : `export default defineWebSocketHandler(async (event) => Promise.all([ensureWorkflowWorldInstalled(), loadChannelDispatch()]).then(([, mod]) => mod.dispatchChannelWebSocketRequest(event, ${JSON.stringify(input.websocketRouteKey)}, config)), ${handler});`,
+    `export default async (event) => ${dispatch};`,
   ].join("\n");
 }
 
@@ -118,18 +90,9 @@ export function renderChannelPreflightHandler(input: { readonly urlPath: string 
   ].join("\n");
 }
 
-export function renderChannelWebSocketHandler(input: {
-  readonly allow?: readonly string[];
-  readonly routeKey: string;
-}): string {
-  const guard = headGuard(input.allow);
+export function renderChannelWebSocketHandler(input: { readonly routeKey: string }): string {
   const dispatch = `Promise.all([ensureWorkflowWorldInstalled(), loadChannelDispatch()]).then(([, mod]) => mod.dispatchChannelWebSocketRequest(event, ${JSON.stringify(input.routeKey)}, config))`;
-  const hooks =
-    guard.statements.length === 0
-      ? `async (event) => ${dispatch}`
-      : [`async (event) => {`, ...guard.statements, `  return ${dispatch};`, `}`].join("\n");
   return [
-    ...guard.imports,
     `import { defineWebSocketHandler } from ${importNitroModule("nitro")};`,
     importRouteConfig,
     ...renderLazyModuleLoader(
@@ -137,7 +100,7 @@ export function renderChannelWebSocketHandler(input: {
       "channelDispatchModule",
       importSourceModule("src/internal/nitro/routes/channel-dispatch.ts"),
     ),
-    `export default defineWebSocketHandler(${hooks});`,
+    `export default defineWebSocketHandler(async (event) => ${dispatch});`,
   ].join("\n");
 }
 

@@ -61,7 +61,8 @@ import {
   ModelStreamStalledError,
 } from "./errors.js";
 import { answerSkippedToolCalls, extractToolResultCallIds, withCallResults } from "./response.js";
-import { extractGatewayCostUsd, runUsageOf } from "./usage.js";
+import { extractProviderCosts } from "#shared/provider-cost.js";
+import { runUsageOf } from "./usage.js";
 
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 
@@ -201,7 +202,7 @@ export async function executeAttemptStream(
         if (notifiedInlineUsage) return;
         notifiedInlineUsage = true;
         const earlyUsage = runUsageOf({
-          costUsd: extractGatewayCostUsd(stepResult.providerMetadata),
+          ...extractProviderCosts(stepResult.providerMetadata),
           usage: stepResult.usage,
         });
         if (earlyUsage) onEarlyUsage(earlyUsage);

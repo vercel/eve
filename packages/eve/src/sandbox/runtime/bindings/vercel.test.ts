@@ -993,6 +993,7 @@ describe("createVercelSandbox", () => {
       {
         mounts: {
           "/data": new Drive(),
+          "/pinned": { drive: "pinned-drive", mode: "snapshot", snapshot: "snap-1" },
           "/shared": { drive: "shared-drive", mode: "snapshot" },
         },
       },
@@ -1006,6 +1007,7 @@ describe("createVercelSandbox", () => {
       expect.objectContaining({
         mounts: {
           "/data": { drive: "team-drive", mode: "read-write" },
+          "/pinned": { drive: "pinned-drive", mode: "snapshot", snapshot: "snap-1" },
           "/shared": { drive: "shared-drive", mode: "snapshot" },
         },
       }),

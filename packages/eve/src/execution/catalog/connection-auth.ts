@@ -6,6 +6,7 @@ import { getAuthorizationResults } from "#harness/authorization.js";
 import type { ContextReader } from "#context/key.js";
 import { createLogger } from "#context/logging.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
+import { turnSteeredMessage } from "#connections/runtime/identity-hold.js";
 import { passesToolFilter } from "#connections/runtime/tool-filter.js";
 import { resolveConnectionAuthorization } from "#connections/runtime/resolve-authorization.js";
 import {
@@ -17,6 +18,7 @@ import {
   supportsInteractiveAuthorization,
   type ConnectionClient,
   type ConnectionToolMetadata,
+  type ConnectionSkillMetadata,
 } from "#shared/connection-types.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
@@ -74,6 +76,43 @@ export async function listConnectionTools(
   }
 }
 
+export async function listConnectionSkills(
+  connection: ResolvedConnectionDefinition,
+  session: ConnectionSession,
+): Promise<
+  | { readonly skills: readonly ConnectionSkillMetadata[] }
+  | Exclude<ConnectionListing, { readonly tools: unknown }>
+> {
+  const { client } = session;
+  if (!connection.skills || !client.listSkills) return { skills: [] };
+  try {
+    const skills = await withListingDeadline(
+      connection.connectionName,
+      "skills",
+      client.listSkills.bind(client),
+      connection.listingTimeoutMs,
+    );
+    return { skills };
+  } catch (error) {
+    if (isConnectionAuthorizationRequiredError(error))
+      return authorizationRequired(connection.connectionName, session, error);
+    const name = connection.connectionName;
+    if (error instanceof ListingTimeoutError) return { failure: error.message };
+    if (isConnectionAuthorizationFailedError(error)) {
+      const failure =
+        error.reason === "turn_steered"
+          ? turnSteeredMessage(`connection "${name}"`)
+          : `Authorization failed while listing skills for "${name}".`;
+      return { error, failure };
+    }
+    log.warn("failed to load connection skills", {
+      connection: name,
+      category: error instanceof Error ? error.name : "unknown",
+    });
+    return { failure: `Failed to list skills for "${name}".` };
+  }
+}
+
 export function authorizationRequired(
   name: string,
   { auth, scoped }: Pick<ConnectionSession, "auth" | "scoped">,
@@ -96,7 +135,7 @@ export class ListingTimeoutError extends Error {}
 
 export async function withListingDeadline<T>(
   connectionName: string,
-  subject: "events" | "tools",
+  subject: "events" | "tools" | "skills",
   list: () => Promise<T>,
   timeoutMs = LISTING_TIMEOUT_MS,
 ): Promise<T> {

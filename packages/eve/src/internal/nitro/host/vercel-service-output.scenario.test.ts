@@ -24,7 +24,7 @@ describe("Vercel service build output", () => {
     const { appRoot } = await createAppRoot("eve-vercel-service-output-", {
       packageName: AGENT_NAME,
       files: {
-        "agent/agent.ts": `import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4-mini" });\n`,
+        "agent/agent.ts": `import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4-mini", experimental: { workflow: { vm: "quickjs" } } });\n`,
         "agent/instructions.md": "Keep reminders.\n",
         [`agent/schedules/${"nightly-".repeat(24)}digest.ts`]: [
           'import { defineSchedule } from "eve/schedules";',
@@ -71,6 +71,26 @@ describe("Vercel service build output", () => {
       ) as { readonly experimentalTriggers?: readonly { readonly topic?: string }[] };
       expect(functionConfig.experimentalTriggers).toEqual([expect.objectContaining({ topic })]);
       expect(config.routes).toContainEqual(expect.objectContaining({ dest: route }));
+    }
+
+    await expect(
+      readdir(
+        join(
+          outputDir,
+          "functions",
+          `${EVE_WORKFLOW_FLOW_ROUTE_PATH.slice(1)}.func`,
+          "__workflow_assets",
+        ),
+      ),
+    ).resolves.toContain("quickjs.wasm");
+    for (const nonFlowFunc of [
+      "eve/__server.func",
+      `${EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH.slice(1)}.func`,
+      "_vercel/tasks.func",
+    ]) {
+      await expect(
+        readdir(join(outputDir, "functions", nonFlowFunc, "__workflow_assets")),
+      ).rejects.toMatchObject({ code: "ENOENT" });
     }
   });
 

@@ -396,6 +396,11 @@ function shouldPrebuildQuickJSBaseline(effectiveVm: AgentWorkflowVmDefinition): 
   return effectiveVm === "quickjs";
 }
 
+export function hasQuickJSFlowAssets(workflowVm?: AgentWorkflowVmDefinition): boolean {
+  const effectiveVm = resolveEffectiveWorkflowVm(workflowVm);
+  return effectiveVm === "quickjs" || shouldPrebuildQuickJSBaseline(effectiveVm);
+}
+
 async function prepareQuickJSFlowAssets(input: {
   readonly code: string;
   readonly outfile: string;
@@ -414,7 +419,7 @@ async function prepareQuickJSFlowAssets(input: {
     rm(baselineHeaderPath, { force: true }),
   ]);
 
-  if (effectiveVm !== "quickjs" && !prebuildBaseline) {
+  if (!hasQuickJSFlowAssets(input.workflowVm)) {
     return undefined;
   }
 

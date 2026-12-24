@@ -246,7 +246,7 @@ Files written to `/data` remain on the Drive after the sandbox stops. Keep Drive
 Each `mounts` entry is one of these:
 
 - A `Drive`, which mounts read-write.
-- A `{ drive, mode }` reference to an existing Drive by name, where `mode` is `"read-write"` or `"snapshot"`. `drive.snapshot()` returns such a reference.
+- A `{ drive, mode }` reference to an existing Drive by name, where `mode` is `"read-write"` or `"snapshot"` (with an optional `snapshot` name when `mode` is `"snapshot"`). `drive.snapshot()` and `await drive.snapshot({ name })` return such references.
 
 Vercel allows up to four non-overlapping, absolute Drive mount paths per sandbox. See the Vercel documentation for [how Drives work, their limits, and pricing](https://vercel.com/docs/sandbox/concepts/drives).
 

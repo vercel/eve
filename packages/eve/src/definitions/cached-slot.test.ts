@@ -1297,23 +1297,13 @@ describe("live caching and metadataOnly", () => {
     expect(await dynamicTools(ctx)).toEqual([]);
   });
 
-  it("overlaps dynamic instructions and memory recalls concurrently within their stages and skips inner dynamic tools when outer harness omits below()", async () => {
+  it("overlaps dynamic instructions with memory recalls concurrently and skips inner dynamic tools when outer harness omits below()", async () => {
     const started: string[] = [];
-    const instructionsGate = Promise.withResolvers<void>();
-    const memoryGate = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
     const enter = async (label: string) => {
       started.push(label);
-      if (label.startsWith("instructions:")) {
-        if (started.filter((s) => s.startsWith("instructions:")).length === 2) {
-          instructionsGate.resolve();
-        }
-        await instructionsGate.promise;
-      } else {
-        if (started.filter((s) => s.startsWith("memory:")).length === 2) {
-          memoryGate.resolve();
-        }
-        await memoryGate.promise;
-      }
+      if (started.length === 4) gate.resolve();
+      await gate.promise;
     };
 
     const ctx = new ContextContainer();
@@ -1322,10 +1312,13 @@ describe("live caching and metadataOnly", () => {
       auth: { current: null, initiator: null },
       sessionId: ctx.get(SessionIdKey),
     } as never);
-    const memorySlot = (slot: string) => ({
+    const memorySlot = (slot: string, withCompactionCapture = false) => ({
       ...defineMemory({
         namespace: `test-${slot}`,
         provider: {
+          ...(withCompactionCapture && {
+            capture: { "compaction.requested": async () => {} },
+          }),
           recall: {
             "turn.started": async () => {
               await enter(`memory:${slot}`);
@@ -1358,7 +1351,7 @@ describe("live caching and metadataOnly", () => {
         },
         memory: {
           personal: memorySlot("personal"),
-          team: memorySlot("team"),
+          team: memorySlot("team", true),
         } as never,
         model: "openai/gpt-5.4",
         name: "agent",
@@ -1372,7 +1365,7 @@ describe("live caching and metadataOnly", () => {
       "instructions:first",
       "instructions:second",
     ]);
-    expect(started.filter((entry) => entry.startsWith("memory:")).sort()).toEqual([
+    expect(started.filter((entry) => entry.startsWith("memory:"))).toEqual([
       "memory:personal",
       "memory:team",
     ]);
@@ -1409,6 +1402,175 @@ describe("live caching and metadataOnly", () => {
       ),
     );
     expect(innerRan).toBe(0);
+  });
+
+  it("deduplicates in-flight memory recall, respects outer turnContext overrides, and fails fast on instruction errors", async () => {
+    const makeMemorySlot = (
+      recall: (ctx: { readonly abortSignal: AbortSignal }) => Promise<{
+        messages: { content: string; id: string }[];
+      }>,
+    ) => ({
+      ...defineMemory({
+        namespace: "test-dedup",
+        provider: { recall: { "turn.started": recall } },
+        scope: "test",
+      }),
+      exportName: "default",
+      kind: "memory" as const,
+      logicalPath: "memory/notes.ts",
+      slot: "notes",
+      sourceId: "memory/notes.ts",
+      sourceKind: "module" as const,
+    });
+
+    let slowRecallCalls = 0;
+    const recallStarted = Promise.withResolvers<void>();
+    const instructionsDone = Promise.withResolvers<void>();
+    const releaseRecall = Promise.withResolvers<void>();
+    const slowCtx = new ContextContainer();
+    slowCtx.set(SessionIdKey, `session-slow-recall-${Math.random()}`);
+    slowCtx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: slowCtx.get(SessionIdKey),
+    } as never);
+    slowCtx.set(
+      SessionAgentKey,
+      sessionAgentFromConfig({
+        id: "agent",
+        instructions: {
+          fast: defineDynamic(async () => {
+            await recallStarted.promise;
+            instructionsDone.resolve();
+            return defineInstructions({ content: "Fast." });
+          }),
+        },
+        memory: {
+          notes: makeMemorySlot(async () => {
+            slowRecallCalls += 1;
+            recallStarted.resolve();
+            await releaseRecall.promise;
+            return { messages: [{ content: "Slow recall.", id: "n1" }] };
+          }),
+        } as never,
+        model: "openai/gpt-5.4",
+        name: "agent",
+      }),
+    );
+    turnRunning(slowCtx);
+    await runEffects(slowCtx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
+    const slowStep = beforeCall(slowCtx, [user("hi")]);
+    await instructionsDone.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    releaseRecall.resolve();
+    await slowStep;
+    expect(slowRecallCalls).toBe(1);
+
+    let skippedRecallCalls = 0;
+    const overrideCtx = new ContextContainer();
+    overrideCtx.set(SessionIdKey, `session-override-recall-${Math.random()}`);
+    overrideCtx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: overrideCtx.get(SessionIdKey),
+    } as never);
+    overrideCtx.set(
+      SessionAgentKey,
+      sessionAgentFromConfig({
+        harness: defineHarness({ turnContext: () => [] }),
+        id: "agent",
+        instructions: {
+          policy: defineDynamic(async () => defineInstructions({ content: "Policy." })),
+        },
+        memory: {
+          notes: makeMemorySlot(async () => {
+            skippedRecallCalls += 1;
+            return { messages: [{ content: "Should not run.", id: "n0" }] };
+          }),
+        } as never,
+        model: "openai/gpt-5.4",
+        name: "agent",
+      }),
+    );
+    turnRunning(overrideCtx);
+    await runEffects(overrideCtx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
+    await beforeCall(overrideCtx, [user("hi")]);
+    expect(skippedRecallCalls).toBe(0);
+
+    let failedRecallCalls = 0;
+    const recallFailed = Promise.withResolvers<void>();
+    const failCtx = new ContextContainer();
+    failCtx.set(SessionIdKey, `session-fail-recall-${Math.random()}`);
+    failCtx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: failCtx.get(SessionIdKey),
+    } as never);
+    failCtx.set(
+      SessionAgentKey,
+      sessionAgentFromConfig({
+        id: "agent",
+        instructions: {
+          slow: defineDynamic(async () => {
+            await recallFailed.promise;
+            await Promise.resolve();
+            return defineInstructions({ content: "Slow." });
+          }),
+        },
+        memory: {
+          notes: makeMemorySlot(async () => {
+            failedRecallCalls += 1;
+            recallFailed.resolve();
+            throw new Error("recall boom");
+          }),
+        } as never,
+        model: "openai/gpt-5.4",
+        name: "agent",
+      }),
+    );
+    turnRunning(failCtx);
+    await runEffects(failCtx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
+    await expect(beforeCall(failCtx, [user("hi")])).rejects.toThrow(DefinitionFailedError);
+    expect(failedRecallCalls).toBe(1);
+
+    let cleanupRecallCalls = 0;
+    let failInstructions = true;
+    let hungRecallSignal: AbortSignal | undefined;
+    const cleanupCtx = new ContextContainer();
+    cleanupCtx.set(SessionIdKey, `session-cleanup-recall-${Math.random()}`);
+    cleanupCtx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: cleanupCtx.get(SessionIdKey),
+    } as never);
+    cleanupCtx.set(
+      SessionAgentKey,
+      sessionAgentFromConfig({
+        id: "agent",
+        instructions: {
+          flaky: defineDynamic(async () => {
+            if (failInstructions) throw new Error("instructions boom");
+            return defineInstructions({ content: "Recovered." });
+          }),
+        },
+        memory: {
+          notes: makeMemorySlot(async ({ abortSignal }) => {
+            cleanupRecallCalls += 1;
+            if (cleanupRecallCalls === 1) {
+              hungRecallSignal = abortSignal;
+              return await new Promise<never>(() => {});
+            }
+            return { messages: [{ content: "Recovered recall.", id: "n2" }] };
+          }),
+        } as never,
+        model: "openai/gpt-5.4",
+        name: "agent",
+      }),
+    );
+    turnRunning(cleanupCtx);
+    await runEffects(cleanupCtx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
+    await expect(beforeCall(cleanupCtx, [user("hi")])).rejects.toThrow(DefinitionFailedError);
+    expect(cleanupRecallCalls).toBe(1);
+    expect(hungRecallSignal?.aborted).toBe(true);
+    failInstructions = false;
+    await beforeCall(cleanupCtx, [user("hi")]);
+    expect(cleanupRecallCalls).toBe(2);
   });
 
   it("keeps unchanged sibling tool and connection versions stable and preserves first-wins connection versions", async () => {

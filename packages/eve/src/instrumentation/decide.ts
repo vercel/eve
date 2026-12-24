@@ -136,7 +136,11 @@ export async function decideWithTracing<
         type: "decision.settled",
         outcome: "completed",
         output,
-        usage: { ...usage, costUsd: cost?.cost },
+        usage: {
+          ...usage,
+          ...(cost?.cost !== undefined && { costUsd: cost.cost }),
+          ...(cost?.marketCost !== undefined && { marketCostUsd: cost.marketCost }),
+        },
         responseId: result.response.id,
         responseModelId: result.response.modelId,
       });

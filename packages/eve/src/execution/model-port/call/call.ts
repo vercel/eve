@@ -19,12 +19,8 @@ import type { HarnessEmitFn } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
 import type { HarnessTool } from "#shared/harness-definition.js";
 import { extractToolResultCallIds } from "./response.js";
-import {
-  extractGatewayCostUsd,
-  readGatewayGenerationId,
-  readResponseModelId,
-  runUsageOf,
-} from "./usage.js";
+import { extractProviderCosts } from "#shared/provider-cost.js";
+import { readGatewayGenerationId, readResponseModelId, runUsageOf } from "./usage.js";
 
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 const REASONING_TAIL_CHARS = 1_500;
@@ -100,7 +96,7 @@ export async function emitStepActions(
       responseModelId: readResponseModelId(step),
       runId: state.runId,
       usage: runUsageOf({
-        costUsd: extractGatewayCostUsd(step.providerMetadata),
+        ...extractProviderCosts(step.providerMetadata),
         usage: step.usage,
       }),
     }),

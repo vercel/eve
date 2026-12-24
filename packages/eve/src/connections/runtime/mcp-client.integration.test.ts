@@ -368,6 +368,21 @@ describe("MCP bearer refresh with the bundled client", () => {
     expect(evict).not.toHaveBeenCalled();
   });
 
+  it("evicts both bearers rejected during initialization before the next attempt", async () => {
+    acceptedToken = "third";
+    evict.mockImplementation(() => {
+      token = token === "first-token" ? "second" : "third";
+    });
+    await expect(call()).rejects.toThrow();
+    expect(evict).toHaveBeenCalledTimes(2);
+    await expect(call()).resolves.toMatchObject({ content: [{ text: "alice" }] });
+    expect(requests.filter((r) => r.method === "initialize").map((r) => r.bearer)).toEqual([
+      "Bearer first-token",
+      "Bearer second",
+      "Bearer third",
+    ]);
+  });
+
   it("silently reacquires a rejected bearer and retries the request once", async () => {
     await call();
     token = acceptedToken = "replacement-token";

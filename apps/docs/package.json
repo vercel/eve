@@ -82,7 +82,7 @@
     "@vercel/connect": "catalog:",
     "@vercel/otel": "catalog:",
     "braintrust": "3.44.0",
-    "chat": "4.47.0",
+    "chat": "4.49.0",
     "claude-mem": "17.1.1",
     "eve": "workspace:*",
     "mdast-util-mdx-jsx": "3.2.1",

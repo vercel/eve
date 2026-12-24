@@ -206,6 +206,19 @@ describe("ConnectionRegistryImpl", () => {
     await concurrent.dispose();
   });
 
+  it("retires a pooled client when a dynamic connection turns skills off", async () => {
+    const pool = new McpClientPool();
+    const registry = new ConnectionRegistryImpl([], { pool, scope: "turn" });
+    const connection = makeConnection("manuals");
+    await registry.replaceDynamicConnections(
+      new Map([["provider", [{ ...connection, skills: true }]]]),
+    );
+    const first = registry.getClient("manuals");
+    await registry.replaceDynamicConnections(new Map([["provider", [connection]]]));
+    expect(registry.getClient("manuals")).not.toBe(first);
+    await registry.dispose();
+  });
+
   it("keeps dynamic connections with experimental_events out of the shared pool", async () => {
     const pool = new McpClientPool();
     const registry = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });

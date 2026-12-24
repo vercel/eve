@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { disableTool } from "#tools/definition.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
@@ -119,6 +120,18 @@ describe("buildVercelAgentSummary", () => {
     expect(summary.channels).toContainEqual(
       expect.objectContaining({ method: "POST", name: "custom", urlPath: "/custom" }),
     );
+  });
+
+  it("omits disabled tools from the published catalog", async () => {
+    const { agentConfig, hostMetadata } = await compileFromMemory({
+      model: "openai/gpt-5.4",
+      tools: { agent: disableTool() },
+    });
+    const summary = buildVercelAgentSummary({
+      agentConfig,
+      hostMetadata,
+    });
+    expect(summary.tools.map(({ name }) => name)).not.toContain("agent");
   });
 
   it("surfaces the installed package version by default", async () => {

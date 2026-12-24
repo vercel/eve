@@ -351,23 +351,31 @@ async function resolveScopedTokenInternal(
   }
 }
 
-export async function evictScopedToken(input: ScopedAuthorization): Promise<void> {
+export async function evictScopedToken(
+  input: ScopedAuthorization,
+  matches?: (token: string) => boolean,
+): Promise<boolean> {
   const { authorization, connection } = input;
   const cacheScope = authorizationKey(input);
   const ctx = contextStorage.getStore();
-  if (ctx === undefined) return;
+  if (ctx === undefined) return false;
   let principal;
   try {
     principal = resolveScopedPrincipal(input, ctx);
     const key = principalKey(principal);
+    if (matches !== undefined) {
+      const cached = readCachedToken(ctx, cacheScope, key);
+      if (cached === undefined || !matches(cached.token)) return false;
+    }
     ctx.get(ConnectionAuthorizationInFlightTokensKey)?.delete(inFlightTokenKey(cacheScope, key));
     evictCachedToken(ctx, cacheScope, key);
   } catch {
-    return;
+    return false;
   }
   try {
     await authorization.evict?.({ connection, principal });
   } catch {}
+  return true;
 }
 
 export async function completeScopedAuthorization(

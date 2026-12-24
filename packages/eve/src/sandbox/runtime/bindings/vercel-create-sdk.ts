@@ -29,7 +29,7 @@ export async function createVercelEveImageSandbox(input: {
   readonly createOptions: VercelSandboxCreateParams;
   readonly sandboxModule: VercelModule;
 }): Promise<VercelSandbox> {
-  const { image, runtime: _runtime, source, ...createOptions } = input.createOptions;
+  const { architecture, image, source, ...createOptions } = input.createOptions;
   const options = {
     ...createOptions,
     ...(await resolveVercelSandboxCredentials(input.createOptions)),
@@ -41,6 +41,7 @@ export async function createVercelEveImageSandbox(input: {
   }
   return await input.sandboxModule.Sandbox.create({
     ...options,
+    ...(architecture !== undefined && { architecture }),
     source,
     image: image ?? VERCEL_EVE_SANDBOX_IMAGE,
   });
