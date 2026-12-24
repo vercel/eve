@@ -126,15 +126,37 @@ export function checkRule13(file, state) {
   if (count > 0) state.current.set(file.posix, count);
 }
 
-// ---------- Rule 19: AsyncLocalStorage instances ----------
+// ---------- Rule 19: AsyncLocalStorage / node:async_hooks usage ----------
 
 export function checkRule19(file, state) {
-  if (!file.content.includes("AsyncLocalStorage")) return;
+  if (!file.content.includes("AsyncLocalStorage") && !file.content.includes("async_hooks")) return;
   const ast = file.getAst();
+  const record = (node) => {
+    state.current.add(file.posix);
+    if (!state.lines.has(file.posix)) state.lines.set(file.posix, lineOf(ast, node));
+  };
+  for (const imp of file.getImports().imports) {
+    if (
+      !imp.isTypeOnly &&
+      (imp.specifier === "node:async_hooks" || imp.specifier === "async_hooks")
+    ) {
+      record(imp.node);
+    }
+  }
   walkAst(ast, (node) => {
     if (ts.isNewExpression(node) && calleeName(node.expression) === "AsyncLocalStorage") {
-      state.current.add(file.posix);
-      if (!state.lines.has(file.posix)) state.lines.set(file.posix, lineOf(ast, node));
+      record(node);
+      return;
+    }
+    if (
+      ts.isCallExpression(node) &&
+      calleeName(node.expression) === "nodeBuiltin" &&
+      node.arguments.length > 0
+    ) {
+      const mod = stringTextOfNode(node.arguments[0]);
+      if (mod === "node:async_hooks" || mod === "async_hooks") {
+        record(node);
+      }
     }
   });
 }
@@ -1674,6 +1696,9 @@ const RULE94_AMBIENT_CALLEES = new Set([
   "loadContext",
   "withContextScopeValue",
   "contextScopeValue",
+  "activeAlsContext",
+  "readActiveContextKey",
+  "updateActiveVirtualContext",
 ]);
 
 export function checkRule94(file, state) {
@@ -1689,7 +1714,10 @@ export function checkRule94(file, state) {
     !content.includes("loadContext") &&
     !content.includes("contextStorage") &&
     !content.includes("withContextScopeValue") &&
-    !content.includes("contextScopeValue")
+    !content.includes("contextScopeValue") &&
+    !content.includes("activeAlsContext") &&
+    !content.includes("readActiveContextKey") &&
+    !content.includes("updateActiveVirtualContext")
   )
     return;
   let count = 0;

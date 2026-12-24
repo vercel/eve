@@ -6,6 +6,7 @@ import {
   contextStorage,
   createFallbackScopeStorage,
   isContextContainer,
+  snapshotAsyncContext,
   withContextScopeValue,
   withoutActiveContextScope,
 } from "./container.js";
@@ -602,5 +603,29 @@ describe("isContextContainer", () => {
     );
     expect(activeInsideScopedAuth).toBeDefined();
     expect(isContextContainer(activeInsideScopedAuth)).toBe(false);
+  });
+});
+
+describe("snapshotAsyncContext", () => {
+  it("captures and restores the active context and scope values outside the original scope", () => {
+    const container = new ContextContainer();
+    const key = Symbol("snapshot-scope");
+    let runInSnapshot!: <R>(fn: () => R) => R;
+
+    contextStorage.run(container, () => {
+      withContextScopeValue(key, "captured", () => {
+        runInSnapshot = snapshotAsyncContext();
+      });
+    });
+
+    expect(contextStorage.getStore()).toBeUndefined();
+    expect(contextScopeValue(key)).toBeUndefined();
+
+    const observed = runInSnapshot(() => ({
+      context: contextStorage.getStore(),
+      scopeValue: contextScopeValue(key),
+    }));
+    expect(observed.context).toBe(container);
+    expect(observed.scopeValue).toBe("captured");
   });
 });
