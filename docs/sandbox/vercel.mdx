@@ -139,7 +139,29 @@ return environment.open({
 });
 ```
 
-Credential transforms add headers at the network boundary, so the secret never enters the sandbox process.
+Credential transforms add headers at the network boundary, so the secret never enters the sandbox process. Rules on an allowed domain run in order, so a trailing `response` rule answers requests that earlier rules did not claim directly from the proxy without contacting the destination:
+
+```ts
+return environment.open({
+  networkPolicy: {
+    allow: {
+      "api.example.com": [
+        {
+          match: { method: ["GET"], path: { startsWith: "/v1/public/" } },
+          transform: [{ headers: { authorization: `Bearer ${token}` } }],
+        },
+        {
+          response: {
+            statusCode: 403,
+            contentType: "application/json",
+            body: JSON.stringify({ error: "forbidden" }),
+          },
+        },
+      ],
+    },
+  },
+});
+```
 
 Sandboxes from a Vercel environment always have `setNetworkPolicy()`, so you can update the policy without checking that the method exists:
 

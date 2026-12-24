@@ -272,6 +272,51 @@ describe("slackChannel() code channels", () => {
     expect(input.auth.attributes).not.toHaveProperty("thread_ts");
   });
 
+  it("applies sessionKey when opening a code channel so initial send and follow-up messages share one session", async () => {
+    fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith("/agents.conversations.create")) {
+        return Response.json({ ok: true, channel_id: "C_CODE_KEYED" });
+      }
+      const body = decodeBody(init);
+      return Response.json({
+        ok: true,
+        channel:
+          body.channel === "C_CODE_KEYED"
+            ? {
+                is_private: false,
+                properties: { record_channel: { record_type: "agent_channel" } },
+              }
+            : { is_private: false },
+        ts: "1700000001.000001",
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const channel = slackChannel({
+      codeChannels: true,
+      credentials: { botToken: "xoxb-test", signingSecret: SIGNING_SECRET },
+      async onAppMention(ctx, message) {
+        if (message.channelId === "C_CODE_KEYED") return { auth: null };
+        const opened = await ctx.openCodeChannel({ name: "Keyed task" });
+        await opened.send(message.text);
+        return null;
+      },
+      sessionKey: ({ defaultKey }) => `app:${defaultKey}`,
+    });
+    const mention = buildMentionBody({
+      channel: "C_ORIGIN_KEYED",
+      threadTs: "1700000000.000100",
+      ts: "1700000000.000200",
+      user: "U_ALICE",
+    });
+
+    const first = await firePost(channel, buildSignedRequest({ body: mention.body }));
+    expect(first.send.mock.calls.map(([address]) => address)).toEqual(["app:code:C_CODE_KEYED"]);
+
+    const followUp = channelMessage({ channel: "C_CODE_KEYED", user: "U_ALICE" });
+    const second = await firePost(channel, buildSignedRequest({ body: followUp }));
+    expect(second.send.mock.calls.map(([address]) => address)).toEqual(["app:code:C_CODE_KEYED"]);
+  });
+
   it("serves a mention as the channel's one session and replies top-level", async () => {
     useCodeChannels(["C_CODE_MENTION"]);
     let isCodeChannel: boolean | undefined;
@@ -358,6 +403,33 @@ describe("slackChannel() code channels", () => {
     expect(topLevel.send.mock.calls[0]![1].auth.attributes).not.toHaveProperty("thread_ts");
     expect(originContext.send).not.toHaveBeenCalled();
     expect(ordinary.send).not.toHaveBeenCalled();
+  });
+
+  it("ignores code channel origin context quotes before invoking authored onMessage", async () => {
+    useCodeChannels(["C_CODE_ON_MESSAGE"]);
+    const seen: string[] = [];
+    const channel = slackChannel({
+      codeChannels: true,
+      credentials: { botToken: "xoxb-test", signingSecret: SIGNING_SECRET },
+      onMessage(_ctx, message) {
+        seen.push(message.text);
+        return { auth: null };
+      },
+    });
+
+    const originContext = await firePost(
+      channel,
+      buildSignedRequest({
+        body: channelMessage({
+          blocks: [{ block_id: "agent_channel_origin_context", type: "context" }],
+          channel: "C_CODE_ON_MESSAGE",
+          user: "U_ALICE",
+        }),
+      }),
+    );
+
+    expect(seen).toEqual([]);
+    expect(originContext.send).not.toHaveBeenCalled();
   });
 
   it("sends un-mentioned code channel messages to onAppMention without counting them as mentions", async () => {

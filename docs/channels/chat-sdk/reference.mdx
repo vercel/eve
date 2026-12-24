@@ -102,9 +102,9 @@ bot.onNewMention(async (thread, message) => {
 });
 ```
 
-`options` accepts `thread` and `adapterName`, plus the channel send options `auth`, `context`, `outputSchema`, `title`, `callback`, `turnPolicy`, and `idempotencyKey`. `auth` names who the turn runs as. Omit it for `null`, an anonymous turn.
+`options` accepts `thread`, `adapterName`, and `continuationToken`, plus the channel send options `auth`, `context`, `outputSchema`, `title`, `callback`, `turnPolicy`, and `idempotencyKey`. `auth` names who the turn runs as. Omit it for `null`, an anonymous turn. Pass `continuationToken` to override the default thread-derived session key (and pass the same token to `respond` or `receive` when overriding it).
 
-To answer open approvals and questions from controls you render yourself, call `respond(answers, { thread, auth?, context? })`. It never creates a session. This example answers a custom button whose `value` carries the request's `interactionId`:
+To answer open approvals and questions from controls you render yourself, call `respond(answers, { thread, continuationToken?, auth?, context? })`. It never creates a session. This example answers a custom button whose `value` carries the request's `interactionId`:
 
 ```ts
 export const { bot, channel, send, respond } = chatSdkChannel({/* ... */});

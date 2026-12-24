@@ -1,13 +1,25 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
 import { assembleNodeConfig } from "#compiler/assemble-agent-config.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import { createCoreSession, memory } from "#embed/core-session.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
-import { toServerCoreAgentInput } from "#hosts/runtime/lower-agent-config.js";
-import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
+import { toCoreAgentInput } from "#hosts/runtime/blueprint.js";
+import {
+  sessionAgentFromConfig,
+  toServerCoreAgentInput,
+} from "#hosts/runtime/lower-agent-config.js";
+import { call } from "#public/events/index.js";
+import { askQuestion as browserAskQuestion } from "#public/tools/ask-question-browser.js";
+import { askQuestion as serverAskQuestion } from "#public/tools/ask-question.js";
+import { defineHarness } from "#shared/harness-definition.js";
+import type { JsonValue } from "#shared/json.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
+import { agent as agentTool } from "#tools/framework/agent-entry.js";
 import { bash, type BashToolOutput } from "#tools/provided/bash.js";
+import { toolResultFrom } from "#tools/result.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 
 describe("sessionAgentFromConfig subagent inheritance and in-process delegation", () => {
@@ -260,6 +272,140 @@ describe("sessionAgentFromConfig subagent inheritance and in-process delegation"
       if (wrappedReg?.kind === "durable" && baseReg?.kind === "durable") {
         expect(wrappedReg.spec?.start).not.toBe(baseReg.spec?.start);
         expect(typeof wrappedReg.spec?.resume).toBe("function");
+      }
+    },
+  );
+});
+
+describe("static toolResultFrom registration", () => {
+  const completedCall = (name: string, output: JsonValue) => ({
+    callId: `c-${name}`,
+    kind: "tool" as const,
+    name,
+    output,
+    state: "completed" as const,
+  });
+
+  it.each(["server", "browser"] as const)(
+    "registers static defineTool, portable/resumable tools, and workflow tools across %s lowering",
+    async (runtime) => {
+      const description = `Compute ${runtime} weather forecast for regression test.`;
+      const tool = defineTool({
+        description,
+        execute: async (input) => ({ city: input.city, tempF: 71 }),
+        inputSchema: z.object({ city: z.string() }),
+      });
+      const clone = defineTool({
+        description,
+        execute: async (input) => ({ city: input.city, tempF: 0 }),
+        inputSchema: z.object({ city: z.string() }),
+      });
+      const workflowTask = defineWorkflowTool({
+        description: "Deploy workflow release for regression test.",
+        inputSchema: { properties: {}, type: "object" },
+        task: Object.assign(async () => ({ release: "v42" }), {
+          workflowId: "workflow//./agent/tools/deploy_release//task",
+        }),
+      });
+      const workflowTaskClone = defineWorkflowTool({
+        description: "Deploy workflow release for regression test.",
+        inputSchema: { properties: {}, type: "object" },
+        task: async () => ({ release: "clone" }),
+      });
+      const modelsAgent = agentTool({ models: { "openai/gpt-5.4": "General reasoning" } });
+      const askTool = runtime === "server" ? serverAskQuestion : browserAskQuestion;
+      const askToolClone = defineTool({
+        description: askTool.description,
+        execute: async () => ({ answer: "clone" }),
+        inputSchema: z.object({}),
+      });
+
+      const matches: Array<{
+        readonly clone?: { readonly city: string; readonly tempF: number };
+        readonly direct?: { readonly city: string; readonly tempF: number };
+        readonly toolName?: string;
+      }> = [];
+      const scripted = createScriptedModel([
+        { toolCall: { id: "c-weather", input: { city: "SF" }, name: `weather_${runtime}` } },
+        "Sunny.",
+      ]);
+      const baseDef = {
+        defaultTools: false,
+        harness: defineHarness({
+          on: {
+            "call.settled"(event, ctx) {
+              const observed = call(ctx.view, event.data.callId);
+              const direct = toolResultFrom(observed, tool);
+              const matchedClone = toolResultFrom(observed, clone);
+              matches.push({
+                ...(matchedClone !== undefined && { clone: matchedClone.output }),
+                ...(direct !== undefined && { direct: direct.output, toolName: direct.toolName }),
+              });
+            },
+          },
+        }),
+        instructions: "Call weather.",
+        model: scripted.model,
+      };
+      const coreInput =
+        runtime === "server"
+          ? toServerCoreAgentInput(
+              {
+                ...baseDef,
+                tools: {
+                  ask_user: serverAskQuestion,
+                  deploy_release: workflowTask,
+                  model_agent: modelsAgent,
+                  [`weather_${runtime}`]: tool,
+                },
+              },
+              "tool-result-from-server",
+              undefined,
+              undefined,
+              { workflowRuns: true },
+            )
+          : toCoreAgentInput(
+              {
+                ...baseDef,
+                tools: {
+                  ask_user: browserAskQuestion,
+                  [`weather_${runtime}`]: tool,
+                },
+              },
+              "tool-result-from-browser",
+            );
+
+      const session = createCoreSession({
+        agent: coreInput,
+        sessionId: `tool-result-from-${runtime}`,
+        storage: memory(),
+      });
+      try {
+        expect((await session.send("Check SF.")).settledTurn?.output).toBe("Sunny.");
+      } finally {
+        await session.close();
+      }
+
+      expect(matches).toEqual([
+        {
+          clone: { city: "SF", tempF: 71 },
+          direct: { city: "SF", tempF: 71 },
+          toolName: `weather_${runtime}`,
+        },
+      ]);
+
+      const askObserved = completedCall("ask_user", { answer: "yes" });
+      expect(toolResultFrom(askObserved, askTool)?.output).toEqual({ answer: "yes" });
+      expect(toolResultFrom(askObserved, askToolClone)?.output).toEqual({ answer: "yes" });
+
+      if (runtime === "server") {
+        const wfObserved = completedCall("deploy_release", { release: "v42" });
+        const directWf = toolResultFrom(wfObserved, workflowTask);
+        expect(directWf?.output.release).toBe("v42");
+        expect(toolResultFrom(wfObserved, workflowTaskClone)?.output.release).toBe("v42");
+
+        const agentObserved = completedCall("model_agent", { output: "delegated" });
+        expect(toolResultFrom(agentObserved, modelsAgent)?.output).toEqual({ output: "delegated" });
       }
     },
   );

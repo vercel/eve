@@ -33,7 +33,7 @@ export async function openCodeChannel(
   message: string,
   options: SlackOpenCodeChannelOptions = {},
 ): Promise<SlackCodeChannelOpenResult> {
-  const { channelId, codeChannel, installationTeamId, threadTs, triggeringMessageTs } =
+  const { appId, channelId, codeChannel, installationTeamId, threadTs, triggeringMessageTs } =
     ctx.channel.metadata ?? {};
   if (codeChannel === true) return unavailable("This conversation is already a code channel.");
   if (typeof channelId !== "string" || typeof threadTs !== "string") {
@@ -42,6 +42,7 @@ export async function openCodeChannel(
 
   const delivery = await ctx
     .to(slack, {
+      ...(typeof appId === "string" && { appId }),
       channelId,
       codeChannel: {
         ...(options.name !== undefined && { name: options.name }),

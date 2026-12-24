@@ -1,5 +1,50 @@
 # eve
 
+## 1.27.0
+
+Released 2026-12-23 · [Compare with 1.26.0](https://github.com/vercel/eve/compare/eve%401.26.0...eve%401.27.0)
+
+### Features
+
+- Add `createSleep({ maxSeconds })` to `eve/tools/sleep` so agents can cap per-call durable sleep durations without overriding the built-in tool's schema locally. ([#8262](https://github.com/vercel/eve/pull/8262))
+
+### Bug Fixes
+
+- Omit disabled tools (`disableTool()`) and provider-managed `webSearch()` tools from `eve info --json` `toolInputSchemas`, and exclude disabled and dynamic tools from `eve info` tool lists. ([#8267](https://github.com/vercel/eve/pull/8267))
+- Skip Slack code-channel origin context messages (`agent_channel_origin_context`) before authored `onMessage`, `onAppMention`, `onDirectMessage`, and `onMessageEdited` handlers when `codeChannels: true`. ([#8263](https://github.com/vercel/eve/pull/8263))
+
+## 1.26.0
+
+Released 2026-12-23 · [Compare with 1.25.0](https://github.com/vercel/eve/compare/eve%401.25.0...eve%401.26.0)
+
+### Features
+
+- Add read-only, server-side `ActiveTurnSnapshot` inspection via `Session.getTurnState()` and `ctx.activeTurn()` so channel hooks can check whether a turn is active, who started or steered it, and what waits or background tasks are open without waking the session. ([#8184](https://github.com/vercel/eve/pull/8184))
+- Preserve Anthropic conversation cache breakpoints on `promptCache: "turn"` compaction calls, expose `promptMessages` on `HarnessCompactContext`, and add `thresholdTokens` and `keepRecentTokens` options to `textCompaction()` and `createCompactionHarness()`. ([#8244](https://github.com/vercel/eve/pull/8244))
+- Expose `steerWork` on `defineHarness()` (`eve/experimental/harness`) and enable default non-destructive background-on-steer via `defaultSteeringHarness` so backgroundable foreground work (`bash`, `defineWorkflowTool({ execute })`, and Code Mode) moves to a background task when a steering message arrives. ([#8216](https://github.com/vercel/eve/pull/8216))
+- Add `defaultToolOutputBudgetHarness` and `createToolOutputBudgetHarness()` (`eve/experimental/harness`) to enforce a default 48,000-byte UTF-8 model-facing budget on tool outputs in `defaultCoreHarness`, with opt-in overrides or `{ maxBytes: Infinity }` to disable.
+  Thanks @zackleman for reporting this in #5924. ([#8253](https://github.com/vercel/eve/pull/8253))
+- Support returning `agent()` and `agentRouter()` from `defineDynamic()`, and reject static-only `agent({ models })` at typecheck time in addition to runtime. ([#8255](https://github.com/vercel/eve/pull/8255))
+- Add `listLazy()` on `HarnessToolsContext`, async byte-reading `RenderAttachment` with opt-in `force` inline rendering (native Gemini video/audio defaults and text-note fallback for PDFs on OpenAI-compatible transports), `HarnessCallTimeout.totalMs`, and `toolInput`/`error` on `HarnessToolResultContext` in `eve/experimental/harness`.
+  Thanks @ryanntannn for reporting the OpenAI-compatible PDF issue in #6268. ([#8242](https://github.com/vercel/eve/pull/8242))
+- Let inbound `httpBasic()` from `eve/channels/auth` take a password function that is read on each request, like outbound `httpBasic()`.
+  A function that throws, rejects, or returns an empty value refuses the request and logs the misconfiguration once. ([#8222](https://github.com/vercel/eve/pull/8222))
+- Keep dynamically returned built-in resumable tools (`askQuestion`, `sleep`, `bash`, and Code Mode `workflow()`) resuming, cancelling, and formatting output cleanly when `defineDynamic()` stops returning them or cannot rebuild across a cold wake. ([#8255](https://github.com/vercel/eve/pull/8255))
+- Preserve agent-level approval exemptions on static and dynamically returned `askQuestion`, `sleep`, and `noReply` tools, and enforce static workflow-tool name collision checks for dynamic tools. ([#8255](https://github.com/vercel/eve/pull/8255))
+
+### Bug Fixes
+
+- Update vendored `parse5` to `8.1.1` to resolve CVE-2026-133245 in the published package and its SBOM.
+  Thanks @GeorgiosDrivas for reporting this in #8199. ([#8223](https://github.com/vercel/eve/pull/8223))
+- Preserve background task promotion and steering detachment when overriding or wrapping the built-in `bash` tool with `defineTool({ ...bash, ... })`, and restore calling `bash.execute(input, ctx)` directly.
+  Thanks @Syed-Ahmed02 for reporting this in #7840. ([#8251](https://github.com/vercel/eve/pull/8251))
+- Fix built-in text compaction to preserve the current turn verbatim when it fits under the threshold, recover from oversized previous checkpoints with next-turn headroom, keep the recent tail on manual compaction and all trailing unanswered user messages on forced compaction, fix low-threshold target budgeting, reject truncated summaries, and extend dense token estimation to user messages. ([#8245](https://github.com/vercel/eve/pull/8245))
+- Fix `createMaxStepsHarness` double-counting harness tool-call steps when resuming after a tool call and ensure outer max-steps layers cleanly override inner limits and preserve underlying actions. ([#8220](https://github.com/vercel/eve/pull/8220))
+- Say a person declined the call in the tool result when someone denies or cancels an approval, so the model can tell it apart from a policy or system denial. ([#8218](https://github.com/vercel/eve/pull/8218))
+- Apply a session's resolved workflow data retention to its workflow tool runs (including subagent and background task runs) and session timeout runs.
+  Thanks @gmgngmgn for reporting this in #6992. ([#8225](https://github.com/vercel/eve/pull/8225))
+- Remove `defaultMaxStepsHarness` from `defaultCoreHarness` and remove the default durable-continuation step fallback so turns have no default per-turn step limit unless callers opt in with `createMaxStepsHarness()` or `defaultMaxStepsHarness`. ([#8220](https://github.com/vercel/eve/pull/8220))
+
 ## 1.25.0
 
 Released 2026-12-22 · [Compare with 1.24.0](https://github.com/vercel/eve/compare/eve%401.24.0...eve%401.25.0)

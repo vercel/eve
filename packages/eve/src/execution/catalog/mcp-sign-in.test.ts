@@ -277,30 +277,25 @@ describe("MCP connections sign in only when the server asks", () => {
     await expect(kennel.execute("kennel__find_pet")).resolves.toBe("find_pet ok");
   });
 
-  it("can sign in for skills even when the tool catalog returns 403", async () => {
-    const kennel = await setup("broken-tools");
-    expect(await kennel.search("kennel__")).toMatchObject({
-      results: [{ tool: "kennel" }],
-      unavailable: [{ connection: "kennel" }],
-    });
-    expect(isAuthorizationSignal(await kennel.execute("kennel"))).toBe(true);
-    kennel.finishSignIn();
-    await expect(kennel.execute("kennel")).resolves.toContain("Signed in");
-    expect(await kennel.search("kennel__")).toMatchObject({
-      results: [{ skill: "kennel__care" }],
-      searched: 1,
-      unavailable: [{ connection: "kennel" }],
-    });
-  });
-
-  it("starts sign-in when only the skill catalog needs a token", async () => {
-    const kennel = await setup("private-skills");
-    expect(await kennel.search("kennel__")).toMatchObject({ results: [{ tool: "kennel" }] });
-    expect(isAuthorizationSignal(await kennel.execute("kennel"))).toBe(true);
-    kennel.finishSignIn();
-    await kennel.execute("kennel");
-    expect(await kennel.search("kennel__")).toMatchObject({ results: [{ skill: "kennel__care" }] });
-  });
+  it.each(["private-skills", "broken-tools"] as const)(
+    "signs in for skills without a usable tool catalog: %s",
+    async (mode) => {
+      const kennel = await setup(mode);
+      const partial = mode === "broken-tools" ? { unavailable: [{ connection: "kennel" }] } : {};
+      expect(await kennel.search("kennel__")).toMatchObject({
+        results: [{ tool: "kennel" }],
+        ...partial,
+      });
+      expect(isAuthorizationSignal(await kennel.execute("kennel"))).toBe(true);
+      kennel.finishSignIn();
+      await expect(kennel.execute("kennel")).resolves.toContain("Signed in");
+      expect(await kennel.search("kennel__")).toMatchObject({
+        results: [{ skill: "kennel__care" }],
+        searched: 1,
+        ...partial,
+      });
+    },
+  );
 
   it("searches a server that lists its tools anonymously, with no prompt and no sign-in result", async () => {
     const kennel = await setup("public-list-401");

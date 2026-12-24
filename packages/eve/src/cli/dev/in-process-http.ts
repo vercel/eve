@@ -16,7 +16,10 @@ import {
   resolveDevelopmentClientAddress,
   stampDevelopmentClientAddress,
 } from "#internal/http/dev-client-address.js";
-import { createCompiledChannelRoutePlan } from "#compiler/channel-route-plan.js";
+import {
+  createCompiledChannelRoutePlan,
+  normalizeRoutePattern,
+} from "#compiler/channel-route-plan.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
 import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import {
@@ -358,13 +361,22 @@ export async function startInProcessHttpServer(
             continue;
           }
           httpApp.on(route.method, route.path, async (event: H3Event) => {
-            if (
-              route.allow !== undefined &&
-              event.req.method === "HEAD" &&
-              !route.allow.includes("HEAD")
-            ) {
+            if (route.method === "GET" && event.req.method === "HEAD") {
+              const pattern = normalizeRoutePattern(route.path);
+              const allow = [
+                ...new Set(
+                  routeTable.routes
+                    .filter(
+                      (candidate) =>
+                        candidate.method !== "WEBSOCKET" &&
+                        candidate.method !== "ALL" &&
+                        normalizeRoutePattern(candidate.path) === pattern,
+                    )
+                    .map((candidate) => candidate.method),
+                ),
+              ];
               return new Response(null, {
-                headers: { Allow: route.allow.join(", ") },
+                headers: { Allow: allow.join(", ") },
                 status: 405,
               });
             }

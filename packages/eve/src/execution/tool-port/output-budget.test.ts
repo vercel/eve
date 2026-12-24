@@ -5,12 +5,15 @@ import { z } from "zod";
 import { connectionToolModelOutput } from "#connections/runtime/tool-result.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { createToolOutputBudgetHarness } from "#execution/core/tool-output-budget-harness.js";
+import { createSkillsHarness } from "#execution/skills/harness.js";
 import {
   boundToolModelOutput,
   DEFAULT_TOOL_OUTPUT_MAX_BYTES,
   validateToolOutputMaxBytes,
 } from "#execution/tool-port/output-budget.js";
+import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { utf8ByteLength } from "#shared/bytes.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
@@ -50,9 +53,9 @@ function findToolResultPart(
 }
 
 describe("output-budget", () => {
-  it("validates maxBytes and defaults to 48,000 bytes", () => {
-    expect(DEFAULT_TOOL_OUTPUT_MAX_BYTES).toBe(48_000);
-    expect(validateToolOutputMaxBytes(undefined)).toBe(48_000);
+  it("validates maxBytes and defaults to 100,000 bytes", () => {
+    expect(DEFAULT_TOOL_OUTPUT_MAX_BYTES).toBe(100_000);
+    expect(validateToolOutputMaxBytes(undefined)).toBe(100_000);
     expect(validateToolOutputMaxBytes(1024)).toBe(1024);
     expect(validateToolOutputMaxBytes(Number.POSITIVE_INFINITY)).toBe(Number.POSITIVE_INFINITY);
 
@@ -230,13 +233,13 @@ describe("output-budget", () => {
 });
 
 describe("tool-output-budget harness (createCoreSession)", () => {
-  const bigStringPayload = `HEAD_PLAIN_${"p".repeat(60_000)}_TAIL_PLAIN`;
-  const bigJsonPayload = { start: "JSON_HEAD", body: "j".repeat(60_000), end: "JSON_TAIL" };
-  const bigAuthoredPayload = `AUTHORED_HEAD_${"a".repeat(60_000)}_AUTHORED_TAIL`;
+  const bigStringPayload = `HEAD_PLAIN_${"p".repeat(120_000)}_TAIL_PLAIN`;
+  const bigJsonPayload = { start: "JSON_HEAD", body: "j".repeat(120_000), end: "JSON_TAIL" };
+  const bigAuthoredPayload = `AUTHORED_HEAD_${"a".repeat(120_000)}_AUTHORED_TAIL`;
   const bigMcpPayload = [
-    { type: "text", text: `MCP_HEAD_${"m".repeat(35_000)}` },
+    { type: "text", text: `MCP_HEAD_${"m".repeat(65_000)}` },
     { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
-    { type: "text", text: `${"n".repeat(35_000)}_MCP_TAIL` },
+    { type: "text", text: `${"n".repeat(65_000)}_MCP_TAIL` },
   ];
 
   const tools = {
@@ -264,7 +267,7 @@ describe("tool-output-budget harness (createCoreSession)", () => {
     }),
   };
 
-  it("bounds model-facing text by default (48 KB) across plain, JSON, authored toModelOutput, and MCP outputs while preserving full raw call.settled events", async () => {
+  it("bounds model-facing text by default (100 KB) across plain, JSON, authored toModelOutput, and MCP outputs while preserving full raw call.settled events", async () => {
     const scripted = createScriptedModel([
       {
         toolCalls: [
@@ -281,10 +284,10 @@ describe("tool-output-budget harness (createCoreSession)", () => {
         defaultTools: false,
         instructions: "Call tools.",
         model: scripted.model,
-        modelContextWindowTokens: 128_000,
+        modelContextWindowTokens: 512_000,
         tools,
       },
-      sessionId: "budget-default-48k",
+      sessionId: "budget-default-100k",
       storage: memory(),
     });
     try {
@@ -388,10 +391,10 @@ describe("tool-output-budget harness (createCoreSession)", () => {
     const raisedSession = createCoreSession({
       agent: {
         defaultTools: false,
-        harness: createToolOutputBudgetHarness({ maxBytes: 80_000 }),
+        harness: createToolOutputBudgetHarness({ maxBytes: 150_000 }),
         instructions: "Call.",
         model: raisedScripted.model,
-        modelContextWindowTokens: 128_000,
+        modelContextWindowTokens: 512_000,
         tools: { plain: tools.plain },
       },
       sessionId: "budget-override-raise",
@@ -453,6 +456,76 @@ describe("tool-output-budget harness (createCoreSession)", () => {
       expect(part?.output).toEqual({ type: "text", value: bigStringPayload });
     } finally {
       await session.close();
+    }
+  });
+
+  it("exempts eve__skill from truncation under both defaultCoreHarness and tight custom budgets while still truncating regular tools", async () => {
+    const skillsHarness = createSkillsHarness({
+      skills: [
+        {
+          deferred: false,
+          description: "Large skill.",
+          markdown: bigStringPayload,
+          name: "large-skill",
+        },
+      ],
+    });
+    const cases = [
+      {
+        harness: skillsHarness,
+        id: "default",
+        maxBytes: DEFAULT_TOOL_OUTPUT_MAX_BYTES,
+        notice: "truncated",
+      },
+      {
+        harness: defineHarness({
+          use: [skillsHarness, createToolOutputBudgetHarness({ maxBytes: 1_000 })],
+        }),
+        id: "tight",
+        maxBytes: 1_000,
+        notice: "budget 1000 bytes",
+      },
+    ];
+
+    for (const { harness, id, maxBytes, notice } of cases) {
+      const scripted = createScriptedModel([
+        {
+          toolCalls: [
+            { id: `c-skill-${id}`, input: { name: "large-skill" }, name: SKILL_TOOL_NAME },
+            { id: `c-plain-${id}`, input: {}, name: "plain" },
+          ],
+        },
+        "Checked.",
+      ]);
+      const session = createCoreSession({
+        agent: {
+          defaultTools: false,
+          harness,
+          instructions: "Call both.",
+          model: scripted.model,
+          modelContextWindowTokens: 512_000,
+          tools: { plain: tools.plain },
+        },
+        sessionId: `budget-exempt-skill-${id}`,
+        storage: memory(),
+      });
+      try {
+        await session.send(`Run ${id}.`);
+        const prompt = scripted.calls[1]!.prompt;
+        expect(findToolResultPart(prompt, `c-skill-${id}`)?.output).toEqual({
+          type: "text",
+          value: bigStringPayload,
+        });
+
+        const plainPart = findToolResultPart(prompt, `c-plain-${id}`);
+        expect(plainPart?.output.type).toBe("text");
+        if (plainPart?.output.type === "text") {
+          expect(utf8ByteLength(plainPart.output.value)).toBeLessThanOrEqual(maxBytes);
+          expect(plainPart.output.value).toContain(notice);
+        }
+      } finally {
+        await session.close();
+      }
     }
   });
 });

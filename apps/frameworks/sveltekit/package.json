@@ -18,7 +18,7 @@
     "@tailwindcss/vite": "^4.3.5",
     "eve": "workspace:*",
     "svelte": "^5.57.3",
-    "vite": "^8.3.8",
+    "vite": "^8.4.6",
     "zod": "catalog:"
   },
   "devDependencies": {

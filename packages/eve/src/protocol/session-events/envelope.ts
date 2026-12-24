@@ -260,6 +260,8 @@ export interface Usage {
   readonly cacheWriteTokens: number;
   /** Absent when the provider reported no cost. */
   readonly costUsd?: number;
+  /** Provider-reported list/market cost in USD (e.g. AI Gateway BYOK `marketCost`). */
+  readonly marketCostUsd?: number;
 }
 
 /**

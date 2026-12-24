@@ -31,5 +31,6 @@ export type {
   SandboxNetworkMatcher,
   SandboxNetworkOptions,
   SandboxNetworkPolicy,
+  SandboxNetworkResponse,
   SandboxNetworkRule,
 } from "#shared/sandbox-network-policy.js";
