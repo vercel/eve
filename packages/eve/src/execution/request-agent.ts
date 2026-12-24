@@ -3,12 +3,7 @@ import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-
 
 export const SESSION_AGENT_ATTRIBUTE = "$eve.session_agent";
 
-interface BoundRequestAgent {
-  readonly agentId: string | undefined;
-  readonly allowUnstamped?: boolean;
-}
-
-const requestAgents = new WeakMap<Request, BoundRequestAgent>();
+const requestAgents = new WeakMap<Request, string | undefined>();
 
 export function deriveHostedAgentId(input: {
   readonly agentName: string;
@@ -36,15 +31,8 @@ export function servedAgentId(source: RuntimeCompiledArtifactsSource): string {
     : `ref:${source.materializationRef}`;
 }
 
-export function bindRequestToAgent(
-  request: Request,
-  servedAgent: string | undefined,
-  options?: { readonly allowUnstamped?: boolean },
-): void {
-  requestAgents.set(request, {
-    agentId: servedAgent,
-    ...(options?.allowUnstamped === true && { allowUnstamped: true }),
-  });
+export function bindRequestToAgent(request: Request, servedAgent: string | undefined): void {
+  requestAgents.set(request, servedAgent);
 }
 
 export function isRequestBoundToAgent(request: Request): boolean {
@@ -55,10 +43,7 @@ export function requestMayReachSessionAgent(
   request: Request,
   sessionAgent: string | undefined,
 ): boolean {
-  const bound = requestAgents.get(request);
-  if (bound === undefined) return true;
-  if (bound.agentId === sessionAgent) return true;
-  return bound.allowUnstamped === true && sessionAgent === undefined;
+  return !isRequestBoundToAgent(request) || requestAgents.get(request) === sessionAgent;
 }
 
 export function scopeContinuationToken(token: string, servedAgent: string): string {

@@ -105,16 +105,6 @@ describe("requestMayReachSessionAgent", () => {
     expect(requestMayReachSessionAgent(bound, undefined)).toBe(true);
     expect(requestMayReachSessionAgent(bound, "ref:served")).toBe(false);
   });
-
-  it("admits hosted route/workspace requests to unstamped pre-upgrade sessions while still blocking other stamped agents", () => {
-    const bound = request();
-    bindRequestToAgent(bound, "workspace:alpha", { allowUnstamped: true });
-
-    expect(requestMayReachSessionAgent(bound, "workspace:alpha")).toBe(true);
-    expect(requestMayReachSessionAgent(bound, undefined)).toBe(true);
-    expect(requestMayReachSessionAgent(bound, "workspace:beta")).toBe(false);
-    expect(requestMayReachSessionAgent(bound, "ref:served")).toBe(false);
-  });
 });
 
 describe("scopeRuntimeContinuations", () => {
