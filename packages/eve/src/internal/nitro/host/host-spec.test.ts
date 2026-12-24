@@ -260,7 +260,7 @@ describe("createHostSpec", () => {
     );
     const externals = spec(manifest, PRODUCTION).externals;
 
-    expect(externals.traceDeps).toEqual(["fixture-external", "sharp", "subagent-external"]);
+    expect(externals.traceDeps).toEqual(["fixture-external*", "sharp*", "subagent-external*"]);
     expect(externals.checkedExternals).toEqual(
       expect.arrayContaining(["fixture-external", "sharp", "subagent-external"]),
     );
@@ -288,7 +288,7 @@ describe("createHostSpec", () => {
       },
     };
 
-    expect(spec(withMount, PRODUCTION).externals.traceDeps).toEqual(["sharp", "zod*", "sharp*"]);
+    expect(spec(withMount, PRODUCTION).externals.traceDeps).toEqual(["sharp*", "zod*"]);
   });
 
   it("enables WebSocket support for production hosts that declare a WebSocket route", async () => {
