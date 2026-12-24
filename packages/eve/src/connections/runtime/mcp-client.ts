@@ -23,6 +23,7 @@ import {
 } from "#connections/runtime/approval-scope.js";
 import { isObject } from "#shared/guards.js";
 import { sha256Base64Url } from "#shared/sha256.js";
+import { waitWithSignal } from "#shared/wait-with-signal.js";
 import { readHttpStatus, walkErrorChain } from "#shared/error-status.js";
 import { readTurnPrincipals } from "#context/turn-principals.js";
 import {
@@ -69,6 +70,7 @@ interface McpTransport {
 }
 
 interface McpRequest {
+  readonly signal?: AbortSignal;
   allowTransportRefresh: boolean;
   headers: ResolvedConnectionHeaders;
 }
@@ -397,7 +399,7 @@ export class McpConnectionClient implements ConnectionClient {
           throw new Error("MCP connection changed during skill retrieval.");
         const cache = this.#skillCache(headers);
         try {
-          return await this.#request.run({ headers, allowTransportRefresh: false }, () =>
+          return await this.#request.run({ headers, signal, allowTransportRefresh: false }, () =>
             run(cache),
           );
         } catch (error) {
@@ -622,6 +624,7 @@ export class McpConnectionClient implements ConnectionClient {
     const request = this.#request.current();
     let retried = false;
     for (;;) {
+      request?.signal?.throwIfAborted();
       const credentials = request && this.#credentialScope(request.headers);
       const prior = this.#transport;
       const replaced =
@@ -633,7 +636,7 @@ export class McpConnectionClient implements ConnectionClient {
       if (replaced !== undefined) transport.credentials = credentials;
       transport.active += 1;
       try {
-        const client = await pending;
+        const client = await waitWithSignal(pending, request?.signal);
         if (credentials && transport.credentials && transport.credentials !== credentials) continue;
         return await operation(client, transport);
       } catch (error) {
