@@ -148,6 +148,11 @@ describe("mounted extensions", () => {
     });
     expect(generated).toContain("?eve-mount=extensions%2Fgizmo");
 
+    // Hooks read ctx.agent.name from the subagent config id; it must keep the mount namespace.
+    const helperCfg = manifest.agentConfig.subagents?.gizmo__helper as typeof manifest.agentConfig;
+    expect(helperCfg.id).toBe("gizmo__helper");
+    expect(helperCfg.name).toBe("gizmo__helper");
+
     const compiledAgent = await withRuntimeSession(createRuntimeSession("mounted-ext-reload"), () =>
       resolveSessionAgentFromSource({
         compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),

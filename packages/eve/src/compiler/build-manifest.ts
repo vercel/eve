@@ -173,6 +173,7 @@ export class BuildManifestError extends Error {
 }
 
 interface ParentScanScope {
+  readonly agentName?: string;
   readonly bindings: Readonly<Record<string, CompiledModuleBinding>>;
   readonly extensionScope?: { readonly namespace: string; readonly sourceRoot: string };
   readonly liveLoaders?: ReadonlyMap<string, () => Promise<ProgrammaticModuleNamespace>>;
@@ -790,6 +791,7 @@ async function scanAgentManifest(input: {
           sub.nodePath,
           false,
           {
+            agentName: sub.source.subagentId,
             bindings: { ...parent?.bindings, ...bindings },
             ...definedFields({
               extensionScope: sub.extensionScope,
@@ -832,7 +834,7 @@ async function scanAgentManifest(input: {
       hooks,
       instructions,
       memory,
-      name: configValue?.name ?? manifest.agentId,
+      name: configValue?.name ?? parent?.agentName ?? manifest.agentId,
       sandboxSourceId,
       schedules,
       skills,
