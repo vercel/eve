@@ -1,6 +1,6 @@
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import { EveAttachmentError } from "#attachments/errors.js";
-import { readLimitedBytes } from "#attachments/limited-read.js";
+import { overLimit, readBoundedBytes } from "#attachments/limited-read.js";
 import { createLogger, logError } from "#context/logging.js";
 import { type AuthFn, localDev, routeAuth } from "#channels/auth.js";
 import { sameEnvironmentVercelOidc } from "#channel/auth/same-environment-oidc.js";
@@ -163,7 +163,9 @@ export function createDiscordGatewayRoute(input: {
 
       let body: Buffer;
       try {
-        body = await readLimitedBytes(req, MAX_DISPATCH_BYTES, "discord");
+        body = await readBoundedBytes(req, MAX_DISPATCH_BYTES, (limit) =>
+          overLimit(limit, "discord"),
+        );
       } catch (error) {
         if (!(error instanceof EveAttachmentError)) throw error;
         return Response.json({ error: "Body exceeds 1 MB." }, { status: 413 });

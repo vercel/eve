@@ -95,6 +95,24 @@ describe("webhook-verify bounded reads", () => {
     );
   });
 
+  it("does not preallocate from declared Content-Length while reading a webhook body", async () => {
+    const declared = 10 * 1024 * 1024;
+    const alloc = vi.spyOn(Buffer, "alloc");
+    try {
+      const request = new Request("https://example.com/webhook", {
+        body: new Blob(["ok"]).stream(),
+        duplex: "half",
+        headers: { "content-length": String(declared) },
+        method: "POST",
+      } as RequestInit);
+
+      await expect(readBoundedWebhookBody(request)).resolves.toBe("ok");
+      expect(alloc).not.toHaveBeenCalledWith(declared);
+    } finally {
+      alloc.mockRestore();
+    }
+  });
+
   it("handles hostile boundary bodies (exact limit passes, +1 byte fails)", async () => {
     const exact = new Request("https://example.com/webhook", {
       body: "a".repeat(512),

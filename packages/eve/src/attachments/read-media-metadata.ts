@@ -12,8 +12,6 @@ export function readMediaMetadata(bytes: Uint8Array, mediaType: string): MediaMe
     const dimensions = readImageDimensions(bytes);
     return dimensions === undefined ? metadata : { ...metadata, ...dimensions };
   }
-  // Page counts only feed the inline token estimate, so skip scanning PDFs too
-  // large to send inline rather than decoding the whole file into a string.
   if (mediaType === "application/pdf" && bytes.byteLength <= INLINE_PDF_MAX_BYTES) {
     const pages = countPdfPages(bytes);
     return pages === undefined ? metadata : { ...metadata, pages };
