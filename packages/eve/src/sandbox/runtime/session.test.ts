@@ -133,6 +133,19 @@ describe("createConnectionSession", () => {
     expect(await streamToBuffer(stream!)).toEqual(Buffer.from([0x00, 0x01]));
   });
 
+  it("hands binary content to the connection without copying it", async () => {
+    const { connection } = memoryConnection();
+    const session = createConnectionSession(connection);
+    const bytes = Buffer.from([0x00, 0x01, 0x02, 0xff]);
+
+    await session.writeBinaryFile({ content: bytes, path: "b.bin" });
+
+    const written = connection.writeFiles.mock.calls[0]![0].files[0]!.content;
+    expect(written.buffer).toBe(bytes.buffer);
+    expect(written.byteOffset).toBe(bytes.byteOffset);
+    expect(written.byteLength).toBe(bytes.byteLength);
+  });
+
   it("writes stream, binary, and encoded text content as bytes", async () => {
     const { connection, files } = memoryConnection();
     const session = createConnectionSession(connection);
