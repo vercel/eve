@@ -1,4 +1,3 @@
-import type { TracerProvider } from "@opentelemetry/api";
 import { PROVIDER, type InstrumentationProvider } from "#instrumentation/provider.js";
 import type {
   PropagatorOrName as PropagatorSetting,
@@ -34,6 +33,21 @@ export interface OtelOptions {
    * Process-wide trace and content decision. Boolean returns preserve the
    * existing audience-aware behavior; explicit decisions can disable emission
    * or select input and output capture independently for any audience.
+   * Defaults to emitting every audience, with content only for public
+   * conversations or development. Explicit content decisions override defaults
+   * for the evaluated audience, but destination settings can only narrow them.
+   * For a trusted remote trace, eve evaluates this policy against the immutable
+   * origin audience and intersects it with the parent's effective ceiling, so every
+   * hop can only narrow capture. It never changes what lifecycle instrumentation
+   * receives. A thrown error rejects trace production without silencing
+   * lifecycle providers. The policy may be invoked more than once
+   * while a new session is being prepared, so it must be deterministic for
+   * consistent results.
+   * Unless `experimental.workflow.retention` is explicit, the session's
+   * resolved decision also selects Workflow retention: both content directions
+   * use the World's default; dropped traces or either excluded direction
+   * request deletion on completion. This also removes completed transcripts,
+   * but does not delete exported traces.
    */
   readonly tracePolicy?: TraceCapturePolicy;
   /**
@@ -53,6 +67,9 @@ export interface OtelOptions {
   /**
    * OpenTelemetry `Instrumentation` instances passed through to
    * `registerOTel` before the server entry loads. Disabled by default.
+   * Keep packages that rely on Node.js module hooks in
+   * `build.externalDependencies` and out of instrumentation modules' import
+   * graphs so they load after registration.
    */
   readonly instrumentations?: readonly unknown[];
   /**
@@ -61,11 +78,6 @@ export interface OtelOptions {
    * drop the attribute from the exported span.
    */
   readonly redactSpanAttributes?: SpanAttributeRedactor;
-  /**
-   * Optional `TracerProvider` used for eve's own internal spans instead of the
-   * process-global provider.
-   */
-  readonly tracerProvider?: TracerProvider;
 }
 
 const OTEL_DECLARATION = Symbol.for("eve.instrumentation.otel");
@@ -80,8 +92,7 @@ export interface OtelDeclaration extends InstrumentationProvider {
 }
 
 /**
- * Declares the process-wide OpenTelemetry settings without loading
- * `@vercel/otel`.
+ * Declares the process-wide OpenTelemetry settings.
  *
  * Export it from `agent/instrumentation/otel.ts`. Omitting the file is the
  * common case: eve registers the pipeline for whatever destinations are
