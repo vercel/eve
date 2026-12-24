@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  resolveEffectiveTraceContent,
   resolveTracePolicy,
   resolveTracePolicyDecision,
   shouldSuppressGatewayTranscripts,
@@ -142,5 +143,92 @@ describe("shouldSuppressGatewayTranscripts", () => {
     [{ recordInputs: true, recordOutputs: true }, false],
   ])("derives suppression %s -> %s", (decision, expected) => {
     expect(shouldSuppressGatewayTranscripts(decision)).toBe(expected);
+  });
+});
+
+describe("resolveEffectiveTraceContent", () => {
+  it("intersects persisted decisions with a forwarded trace policy ceiling", () => {
+    const effective = resolveEffectiveTraceContent({
+      trace: traceContext("public"),
+      persistedSessionDecision: { action: "record", recordInputs: true, recordOutputs: true },
+      forwardedTracePolicy: {
+        ceiling: { recordInputs: true, recordOutputs: false },
+        originAudience: "public",
+      },
+    });
+    expect(effective).toMatchObject({
+      emit: true,
+      recordInputs: true,
+      recordOutputs: false,
+      capturesPrincipalIds: false,
+      suppressGatewayTranscripts: true,
+    });
+  });
+
+  it("drops when requireSampledParent is set and the parent trace is unsampled", () => {
+    const effective = resolveEffectiveTraceContent({
+      trace: traceContext("public"),
+      parentTraceContext: { traceFlags: 0 },
+      policy: () => ({ emit: true, recordInputs: true, recordOutputs: true }),
+      requireSampledParent: true,
+    });
+    expect(effective).toMatchObject({
+      decision: { action: "drop" },
+      emit: false,
+      recordInputs: false,
+      recordOutputs: false,
+      suppressGatewayTranscripts: true,
+    });
+  });
+
+  it("keeps provider-mode resolution independent from inherited scope decisions", () => {
+    const effective = resolveEffectiveTraceContent({
+      trace: traceContext("public"),
+      traceSeed: { decision: { action: "drop" }, traceFlags: 0 },
+      policy: () => ({ emit: true, recordInputs: true, recordOutputs: true }),
+      inheritScopeDecision: false,
+      applyCallerCapture: false,
+      applyLiveAudienceCeiling: false,
+    });
+    expect(effective).toMatchObject({
+      emit: true,
+      recordInputs: true,
+      recordOutputs: true,
+      capturesPrincipalIds: true,
+      suppressGatewayTranscripts: false,
+    });
+  });
+
+  it("fails closed and invokes onPolicyError when a trace policy throws", () => {
+    const onPolicyError = vi.fn();
+    const effective = resolveEffectiveTraceContent(
+      {
+        trace: traceContext("public"),
+        policy: () => {
+          throw new Error("boom");
+        },
+        inheritScopeDecision: false,
+      },
+      { onPolicyError },
+    );
+    expect(onPolicyError).toHaveBeenCalledOnce();
+    expect(effective.emit).toBe(false);
+    expect(effective.decision).toEqual({ action: "drop" });
+  });
+
+  it("applies caller capture flags and live audience ceilings", () => {
+    const effective = resolveEffectiveTraceContent({
+      trace: traceContext("public"),
+      audience: "private",
+      policy: () => true,
+      callerCapture: { emit: true, recordInputs: true, recordOutputs: false },
+    });
+    expect(effective).toMatchObject({
+      emit: true,
+      recordInputs: false,
+      recordOutputs: false,
+      capturesPrincipalIds: false,
+      suppressGatewayTranscripts: true,
+    });
   });
 });

@@ -236,6 +236,7 @@ export function createEagerInlineCalls(input: {
             abortSignal: entryGateSignal,
             approvalMemory: input.approvalMemory,
             callId,
+            ctx: input.ctx,
             input: toolCall.input,
             toolDirectory,
           }),

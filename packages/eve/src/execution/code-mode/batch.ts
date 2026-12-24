@@ -241,7 +241,8 @@ async function startParent(
   if (!def || store.view().projection.view.calls[callId]?.status !== "requested") return;
   const c =
     approvedClearance(store.view().projection.view, callId) ??
-    (await decideApproval(def, { abortSignal: rt.config.abortSignal, callId, input })).clearance;
+    (await decideApproval(def, { abortSignal: rt.config.abortSignal, callId, ctx: rt.ctx, input }))
+      .clearance;
   if (c) await store.publish(startCall(c));
 }
 

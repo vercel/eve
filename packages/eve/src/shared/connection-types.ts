@@ -427,6 +427,7 @@ export interface ConnectionToolProgress {
 
 export interface ConnectionToolExecuteOptions {
   readonly abortSignal?: AbortSignal;
+  readonly approval?: ApprovedCall;
   readonly callId: string;
   readonly onProgress?: (progress: ConnectionToolProgress) => void;
 }

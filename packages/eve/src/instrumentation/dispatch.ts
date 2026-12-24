@@ -1,5 +1,6 @@
-import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
+import { attemptIdempotencyKey } from "#instrumentation/idempotency.js";
 import { copyScopeMarks, isTurnScope } from "#instrumentation/scope.js";
+import type { InstrumentationScopeSnapshot } from "#instrumentation/scope-snapshot.js";
 import {
   abandonInstrumentationState,
   instrumentationStateSlot,
@@ -13,11 +14,9 @@ import {
   withInstrumentationDecision,
   withoutInstrumentationContent,
 } from "#instrumentation/content-policy.js";
+import type { ContextAccessor } from "#context/key.js";
 import { createLogger, formatError } from "#context/logging.js";
-import { traceContentCeilingToDecision } from "#shared/trace-policy.js";
-import { intersectInstrumentationDecisions } from "#shared/trace-policy.js";
-import { resolveTracePolicy } from "#shared/trace-policy.js";
-import type { TraceCaptureContext } from "#shared/trace-policy.js";
+import { resolveEffectiveTraceContent, type TraceCaptureContext } from "#shared/trace-policy.js";
 
 import type {
   CreateInstrumentationHooksOptions,
@@ -46,25 +45,34 @@ export function createInstrumentationDispatcher(
 
   function forTrace(
     trace: TraceCaptureContext,
-    options?: InstrumentationTraceBindingOptions,
+    binding?: InstrumentationTraceBindingOptions,
   ): InstrumentationHooks {
+    const scopeSnapshot = binding?.snapshot;
+    const stateCtx = scopeSnapshot?.stateContext;
     const snapshots = new WeakMap<object, unknown>();
-    const ceiling =
-      options?.ceiling === undefined ? undefined : traceContentCeilingToDecision(options.ceiling);
     const decisions = new Map(
       providers.map((provider) => {
-        const decision = resolveTracePolicy(provider.tracePolicy, trace, (error) => {
-          if (warnedPolicyFailures.has(provider)) return;
-          warnedPolicyFailures.add(provider);
-          log.warn("instrumentation provider trace policy failed", {
-            error: formatError(error),
-            provider: provider.name,
-          });
-        });
-        return [
-          provider,
-          ceiling === undefined ? decision : intersectInstrumentationDecisions(decision, ceiling),
-        ] as const;
+        const effective = resolveEffectiveTraceContent(
+          {
+            trace,
+            policy: provider.tracePolicy,
+            ...(binding?.ceiling !== undefined && { bindingCeiling: binding.ceiling }),
+            inheritScopeDecision: false,
+            applyCallerCapture: false,
+            applyLiveAudienceCeiling: false,
+          },
+          {
+            onPolicyError: (error) => {
+              if (warnedPolicyFailures.has(provider)) return;
+              warnedPolicyFailures.add(provider);
+              log.warn("instrumentation provider trace policy failed", {
+                error: formatError(error),
+                provider: provider.name,
+              });
+            },
+          },
+        );
+        return [provider, effective.decision] as const;
       }),
     );
     const capturesInputs = [...decisions.values()].some(
@@ -115,22 +123,37 @@ export function createInstrumentationDispatcher(
         try {
           for (const provider of groups.serialBefore) {
             if (!admitted(provider)) continue;
-            await dispatchToProvider(provider, snapshot, handlerTimeoutMs, () =>
-              visibleEvent(provider),
+            await dispatchToProvider(
+              provider,
+              snapshot,
+              handlerTimeoutMs,
+              () => visibleEvent(provider),
+              scopeSnapshot,
+              stateCtx,
             );
           }
 
           const parallel = groups.parallel.filter(admitted);
           if (parallel.length === 1) {
             const provider = parallel[0]!;
-            await dispatchToProvider(provider, snapshot, handlerTimeoutMs, () =>
-              visibleEvent(provider),
+            await dispatchToProvider(
+              provider,
+              snapshot,
+              handlerTimeoutMs,
+              () => visibleEvent(provider),
+              scopeSnapshot,
+              stateCtx,
             );
           } else if (parallel.length > 1) {
             const results = await Promise.allSettled(
               parallel.map((provider) =>
-                dispatchToProvider(provider, snapshot, handlerTimeoutMs, () =>
-                  visibleEvent(provider),
+                dispatchToProvider(
+                  provider,
+                  snapshot,
+                  handlerTimeoutMs,
+                  () => visibleEvent(provider),
+                  scopeSnapshot,
+                  stateCtx,
                 ),
               ),
             );
@@ -142,13 +165,18 @@ export function createInstrumentationDispatcher(
         } finally {
           for (const provider of groups.serialAfter) {
             if (!admitted(provider)) continue;
-            await dispatchToProvider(provider, snapshot, handlerTimeoutMs, () =>
-              visibleEvent(provider),
+            await dispatchToProvider(
+              provider,
+              snapshot,
+              handlerTimeoutMs,
+              () => visibleEvent(provider),
+              scopeSnapshot,
+              stateCtx,
             );
           }
         }
       } finally {
-        releaseTerminalState(snapshot);
+        releaseTerminalState(snapshot, stateCtx);
       }
     };
 
@@ -258,6 +286,8 @@ async function dispatchToProvider(
   event: InstrumentationEvent,
   handlerTimeoutMs: number,
   visibleEvent: () => InstrumentationEvent,
+  scopeSnapshot: InstrumentationScopeSnapshot | undefined,
+  stateCtx: ContextAccessor | undefined,
 ): Promise<void> {
   const startedBoundary =
     event.type.endsWith(".started") ||
@@ -268,10 +298,15 @@ async function dispatchToProvider(
   const owner = stateOwner(event);
   const providerName = provider.name;
   const stateNamespace = provider.stateNamespace ?? providerName;
-  if (isInstrumentationStateAbandoned(stateNamespace, event.idempotencyKey)) return;
+  if (isInstrumentationStateAbandoned(stateNamespace, event.idempotencyKey, stateCtx)) return;
   const handler = provider.events?.[event.type];
   if (handler === undefined) return;
-  const state = instrumentationStateSlot(stateNamespace, event.idempotencyKey, owner);
+  const state = instrumentationStateSlot(stateNamespace, event.idempotencyKey, owner, stateCtx);
+  const isInternal =
+    provider.stateNamespace?.startsWith("internal:") === true ||
+    provider.receivesTurnScopes === true;
+  const handlerContext =
+    isInternal && scopeSnapshot !== undefined ? { snapshot: scopeSnapshot, state } : { state };
   try {
     const settled = await withTimeout(
       async () => {
@@ -279,15 +314,15 @@ async function dispatchToProvider(
         await (handler as InstrumentationEventHandler<InstrumentationEvent>)(
           provider.projectEvent === undefined
             ? eventForProvider
-            : await provider.projectEvent(eventForProvider),
-          { state },
+            : await provider.projectEvent(eventForProvider, scopeSnapshot),
+          handlerContext,
         );
       },
       handlerTimeoutMs,
       () => {
         state.revoke();
         if (startedBoundary) {
-          abandonInstrumentationState(stateNamespace, event.idempotencyKey, owner);
+          abandonInstrumentationState(stateNamespace, event.idempotencyKey, owner, stateCtx);
         }
       },
     );
@@ -352,14 +387,18 @@ function stateOwner(event: InstrumentationEvent): InstrumentationStateOwner {
     : {};
 }
 
-function releaseTerminalState(event: InstrumentationEvent): void {
-  if (isTerminal(event.type)) releaseAllInstrumentationState(event.idempotencyKey);
+function releaseTerminalState(
+  event: InstrumentationEvent,
+  stateCtx: ContextAccessor | undefined,
+): void {
+  if (isTerminal(event.type)) releaseAllInstrumentationState(event.idempotencyKey, stateCtx);
   if (event.type === "model.settled" || event.type === "model.retried") {
-    releaseAllInstrumentationAttemptState(attemptIdempotencyKey(event.scope));
+    releaseAllInstrumentationAttemptState(attemptIdempotencyKey(event.scope), stateCtx);
   }
-  if (event.type === "session.ended") releaseAllInstrumentationTurnState(event.sessionId);
+  if (event.type === "session.ended")
+    releaseAllInstrumentationTurnState(event.sessionId, undefined, stateCtx);
   if (event.type === "turn.settled" && event.outcome !== "completed") {
-    releaseAllInstrumentationTurnState(event.sessionId, event.turnId);
+    releaseAllInstrumentationTurnState(event.sessionId, event.turnId, stateCtx);
   }
 }
 

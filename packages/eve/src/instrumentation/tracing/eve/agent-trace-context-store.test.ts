@@ -14,7 +14,7 @@ describe("ContextAgentTraceStateStore", () => {
   it("restores serializable session and turn context", async () => {
     const context = new ContextContainer();
     await contextStorage.run(context, () => {
-      const store = new ContextAgentTraceStateStore();
+      const store = new ContextAgentTraceStateStore(context);
       store.set("session", "session-1", {
         agentName: "weather",
         channelType: "http",
@@ -46,7 +46,7 @@ describe("ContextAgentTraceStateStore", () => {
     const serialized = await serializeContext(context);
     const restored = await deserializeContext(serialized);
     await contextStorage.run(restored, () => {
-      const store = new ContextAgentTraceStateStore();
+      const store = new ContextAgentTraceStateStore(restored);
       expect(store.get("session", "session-1")).toMatchObject({
         channelType: "http",
         context: spanContext("1", "2"),
@@ -81,8 +81,9 @@ describe("ContextAgentTraceStateStore", () => {
   });
 
   it("removes terminal state", () => {
-    contextStorage.run(new ContextContainer(), () => {
-      const store = new ContextAgentTraceStateStore();
+    () => {
+      const ctx = new ContextContainer();
+      const store = new ContextAgentTraceStateStore(ctx);
       store.set("session", "session-1", {
         context: spanContext("1", "2"),
         rootSessionId: "session-1",
@@ -102,12 +103,13 @@ describe("ContextAgentTraceStateStore", () => {
 
       expect(store.get("turn", JSON.stringify(["session-1", "turn-1"]))).toBeUndefined();
       expect(store.get("session", "session-1")).toBeUndefined();
-    });
+    };
   });
 
   it("composes atomic turn updates without recreating deleted turns", () => {
-    contextStorage.run(new ContextContainer(), () => {
-      const store = new ContextAgentTraceStateStore();
+    () => {
+      const ctx = new ContextContainer();
+      const store = new ContextAgentTraceStateStore(ctx);
       store.set("turn", JSON.stringify(["session-1", "turn-1"]), {
         context: spanContext("1", "3"),
         caller: spanContext("4", "2"),
@@ -136,13 +138,13 @@ describe("ContextAgentTraceStateStore", () => {
         subagentName: "reviewer",
       }));
       expect(store.get("turn", JSON.stringify(["session-1", "turn-1"]))).toBeUndefined();
-    });
+    };
   });
 
   it("preserves only trace state from an interrupted context", async () => {
     const context = new ContextContainer();
     await contextStorage.run(context, () => {
-      new ContextAgentTraceStateStore().set("session", "session-1", {
+      new ContextAgentTraceStateStore(context).set("session", "session-1", {
         context: spanContext("1", "2"),
         rootSessionId: "session-1",
         traceSessionId: "session-1",
@@ -171,19 +173,23 @@ describe("readTurnTraceContext", () => {
         traceFlags: 1,
         traceId: "1".repeat(32),
       });
-      new ContextAgentTraceStateStore().set("session", "session-1", {
+      new ContextAgentTraceStateStore(context).set("session", "session-1", {
         context: spanContext("1", "2"),
         decision: { action: "record", recordInputs: true, recordOutputs: false },
         rootSessionId: "session-1",
         traceSessionId: "session-1",
       });
-      new ContextAgentTraceStateStore().set("turn", JSON.stringify(["session-1", "turn-1"]), {
-        context: spanContext("3", "4"),
-        rootSessionId: "session-1",
-        traceSessionId: "session-1",
-        sequence: 0,
-        startTimeMs: 1,
-      });
+      new ContextAgentTraceStateStore(context).set(
+        "turn",
+        JSON.stringify(["session-1", "turn-1"]),
+        {
+          context: spanContext("3", "4"),
+          rootSessionId: "session-1",
+          traceSessionId: "session-1",
+          sequence: 0,
+          startTimeMs: 1,
+        },
+      );
     });
     const serialized = await serializeContext(context);
 
@@ -202,7 +208,7 @@ describe("readTurnTraceContext", () => {
   it("preserves a stored decision when the context has no trace seed", async () => {
     const context = new ContextContainer();
     await contextStorage.run(context, () => {
-      const store = new ContextAgentTraceStateStore();
+      const store = new ContextAgentTraceStateStore(context);
       store.set("session", "session-1", {
         context: spanContext("1", "2"),
         decision: { action: "record", recordInputs: false, recordOutputs: true },
@@ -239,7 +245,7 @@ describe("readActionTraceContext", () => {
         traceFlags: 1,
         traceId: "1".repeat(32),
       });
-      new ContextAgentTraceStateStore().set("action", "action:session-1:turn-1:call-1", {
+      new ContextAgentTraceStateStore(context).set("action", "action:session-1:turn-1:call-1", {
         ...actionState(),
       });
     });
@@ -262,7 +268,7 @@ describe("readActionTraceContext", () => {
   it("propagates the stored session decision through an action context", async () => {
     const context = new ContextContainer();
     await contextStorage.run(context, () => {
-      const store = new ContextAgentTraceStateStore();
+      const store = new ContextAgentTraceStateStore(context);
       store.set("session", "session-1", {
         context: spanContext("1", "2"),
         decision: { action: "record", recordInputs: true, recordOutputs: false },

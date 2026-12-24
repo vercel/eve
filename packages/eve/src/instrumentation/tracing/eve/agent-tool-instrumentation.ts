@@ -1,19 +1,21 @@
+import type { ContextReader } from "#context/key.js";
 import { traceStepIndex } from "#instrumentation/scope.js";
-import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
+import { actionIdempotencyKey, attemptIdempotencyKey } from "#instrumentation/idempotency.js";
 import { ROOT_CONTEXT, type Context, type SpanContext, trace } from "@opentelemetry/api";
 
 import type {
+  InstrumentationHandlerContext,
   InstrumentationScope,
   InstrumentationExecutionOperation,
   InstrumentationCallRequestedEvent,
   InstrumentationCallSettledEvent,
 } from "#instrumentation/lifecycle.js";
-import { actionIdempotencyKey } from "#instrumentation/lifecycle.js";
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import { normalizeChannelAudience } from "#shared/channel-audience.js";
-import type {
-  AgentActionTraceState,
-  AgentTraceStateStore,
+import {
+  bindTraceStateStore,
+  type AgentActionTraceState,
+  type AgentTraceStateStore,
 } from "#instrumentation/tracing/eve/agent-trace-state.js";
 import { withChannelAudience } from "#instrumentation/tracing/eve/channel-audience-context.js";
 import { connectionAuthorizationAttributes } from "#instrumentation/tracing/eve/connection-authorization.js";
@@ -61,29 +63,31 @@ export async function resumeTool(
 
 export function createAgentToolInstrumentation(input: {
   readonly tracing: AgentRun;
-  readonly attemptFor: (scope: InstrumentationScope) => Promise<AttemptOperation | undefined>;
+  readonly attemptFor: (
+    scope: InstrumentationScope,
+    ctx?: ContextReader,
+  ) => Promise<AttemptOperation | undefined>;
   readonly stepFor: (scope: InstrumentationScope) => AttemptOperation | undefined;
   readonly recordInputs: boolean;
   readonly recordOutputs: boolean;
   readonly stateStore: AgentTraceStateStore;
 }) {
   const executions = new Map<string, Execution>();
+  const storeFor = (ctx?: ContextReader) => bindTraceStateStore(input.stateStore, ctx);
   const callKey = (scope: { sessionId: string; turnId: string }, callId: string) =>
     actionIdempotencyKey(scope.sessionId, scope.turnId, callId);
 
-  async function stateFor(sessionId: string, turnId: string, callId: string) {
-    const direct = await input.stateStore.get(
-      "action",
-      actionIdempotencyKey(sessionId, turnId, callId),
-    );
+  async function stateFor(sessionId: string, turnId: string, callId: string, ctx?: ContextReader) {
+    const store = storeFor(ctx);
+    const direct = await store.get("action", actionIdempotencyKey(sessionId, turnId, callId));
     if (direct !== undefined) return direct;
-    return (await input.stateStore.entries("action")).find(
+    return (await store.entries("action")).find(
       ([, state]) => state.sessionId === sessionId && state.callId === callId,
     )?.[1];
   }
 
-  async function ownerTool(sessionId: string, turnId: string, callId: string) {
-    const state = await stateFor(sessionId, turnId, callId);
+  async function ownerTool(sessionId: string, turnId: string, callId: string, ctx?: ContextReader) {
+    const state = await stateFor(sessionId, turnId, callId, ctx);
     return state === undefined ? undefined : await resumeTool(input.tracing, state);
   }
 
@@ -98,28 +102,37 @@ export function createAgentToolInstrumentation(input: {
     return parent === undefined ? turn.findTool(state.callId) : parent.tool(report);
   }
 
-  async function settleExecution(execution: Execution, dispatched: AgentActionTraceState) {
+  async function settleExecution(
+    execution: Execution,
+    dispatched: AgentActionTraceState,
+    ctx?: ContextReader,
+  ) {
     const terminal = execution.terminal;
     if (terminal === undefined) return;
     executions.delete(execution.idempotencyKey);
     if (terminal.failed) execution.tool.recordError(terminal.error);
     else if (terminal.durationMs !== undefined)
       execution.tool.attributes({ "gen_ai.execute_tool.duration": terminal.durationMs / 1000 });
-    await input.stateStore.set("action", execution.idempotencyKey, {
+    await storeFor(ctx).set("action", execution.idempotencyKey, {
       ...dispatched,
       toolEndTimeMs: terminal.completedAtMs,
     });
   }
 
-  async function onDispatchStarted(event: InstrumentationCallRequestedEvent): Promise<void> {
+  async function onDispatchStarted(
+    event: InstrumentationCallRequestedEvent,
+    handlerCtx?: InstrumentationHandlerContext,
+  ): Promise<void> {
     const stepIndex = traceStepIndex(event.scope);
     if (event.scope.turnId === undefined || stepIndex === undefined) return;
-    let state = await input.stateStore.get("action", event.idempotencyKey);
+    const ctx = handlerCtx?.snapshot?.stateContext ?? handlerCtx?.snapshot?.context;
+    const store = storeFor(ctx);
+    let state = await store.get("action", event.idempotencyKey);
     if (state === undefined) {
       const parent =
         event.ownerCallId === undefined
-          ? await input.attemptFor(event.scope)
-          : await ownerTool(event.scope.sessionId, event.scope.turnId, event.ownerCallId);
+          ? await input.attemptFor(event.scope, ctx)
+          : await ownerTool(event.scope.sessionId, event.scope.turnId, event.ownerCallId, ctx);
       if (parent === undefined || parent.finished) return;
       const tool = await parent.tool({
         callId: event.callId,
@@ -148,17 +161,22 @@ export function createAgentToolInstrumentation(input: {
         stepIndex,
         turnId: event.scope.turnId,
       };
-      await input.stateStore.set("action", event.idempotencyKey, state);
+      await store.set("action", event.idempotencyKey, state);
       const execution = executions.get(event.idempotencyKey);
-      if (execution !== undefined) await settleExecution(execution, state);
+      if (execution !== undefined) await settleExecution(execution, state, ctx);
     }
     if (event.capability.kind === "agent") {
-      await input.stateStore.set("anchor", event.idempotencyKey, state);
+      await store.set("anchor", event.idempotencyKey, state);
     }
   }
 
-  async function onDispatchTerminal(event: InstrumentationCallSettledEvent): Promise<void> {
-    const state = await input.stateStore.get("action", event.idempotencyKey);
+  async function onDispatchTerminal(
+    event: InstrumentationCallSettledEvent,
+    handlerCtx?: InstrumentationHandlerContext,
+  ): Promise<void> {
+    const ctx = handlerCtx?.snapshot?.stateContext ?? handlerCtx?.snapshot?.context;
+    const store = storeFor(ctx);
+    const state = await store.get("action", event.idempotencyKey);
     if (state === undefined) return;
     try {
       const tool = await resumeTool(input.tracing, state);
@@ -174,13 +192,14 @@ export function createAgentToolInstrumentation(input: {
         endTimeMs: event.acceptedAtMs ?? state.toolEndTimeMs,
       });
     } finally {
-      await input.stateStore.delete("action", event.idempotencyKey);
+      await store.delete("action", event.idempotencyKey);
     }
   }
 
   async function executionFor(
     operation: ToolExecution & { callId: string; toolName: string },
     ceiling: CaptureDecision,
+    ctx?: ContextReader,
   ) {
     if (operation.scope.turnId === undefined) return undefined;
     const key = callKey(
@@ -193,6 +212,7 @@ export function createAgentToolInstrumentation(input: {
       operation.scope.sessionId,
       operation.scope.turnId,
       operation.callId,
+      ctx,
     );
     const report: ToolInput = {
       callId: operation.callId,
@@ -214,28 +234,33 @@ export function createAgentToolInstrumentation(input: {
     return execution;
   }
 
-  async function finishExecution(execution: Execution, terminal: Execution["terminal"]) {
+  async function finishExecution(
+    execution: Execution,
+    terminal: Execution["terminal"],
+    ctx?: ContextReader,
+  ) {
     execution.terminal = terminal;
     const key = execution.idempotencyKey;
-    const dispatched = await input.stateStore.get("action", key);
-    if (dispatched !== undefined) await settleExecution(execution, dispatched);
+    const dispatched = await storeFor(ctx).get("action", key);
+    if (dispatched !== undefined) await settleExecution(execution, dispatched, ctx);
   }
 
   return {
     stateFor,
-    async contextFor(sessionId: string, turnId: string, callId: string) {
-      const state = await stateFor(sessionId, turnId, callId);
+    async contextFor(sessionId: string, turnId: string, callId: string, ctx?: ContextReader) {
+      const state = await stateFor(sessionId, turnId, callId, ctx);
       return state === undefined ? undefined : toolContext(state);
     },
-    async deleteForSession(sessionId: string) {
+    async deleteForSession(sessionId: string, ctx?: ContextReader) {
+      const store = storeFor(ctx);
       for (const kind of ["action", "anchor"] as const)
-        for (const [key, state] of await input.stateStore.entries(kind))
-          if (state.sessionId === sessionId) await input.stateStore.delete(kind, key);
+        for (const [key, state] of await store.entries(kind))
+          if (state.sessionId === sessionId) await store.delete(kind, key);
     },
-    async forgetAttempt(scope: InstrumentationScope) {
-      for (const [key, state] of await input.stateStore.entries("action"))
-        if (state.attemptId === attemptIdempotencyKey(scope))
-          await input.stateStore.delete("action", key);
+    async forgetAttempt(scope: InstrumentationScope, ctx?: ContextReader) {
+      const store = storeFor(ctx);
+      for (const [key, state] of await store.entries("action"))
+        if (state.attemptId === attemptIdempotencyKey(scope)) await store.delete("action", key);
     },
     async drain(
       attemptId: string,
@@ -244,11 +269,13 @@ export function createAgentToolInstrumentation(input: {
         readonly error: unknown;
         readonly errorType?: string;
       },
+      ctx?: ContextReader,
     ) {
+      const store = storeFor(ctx);
       for (const [key, execution] of executions) {
         if (execution.attemptId !== attemptId) continue;
         executions.delete(key);
-        if ((await input.stateStore.get("action", key)) !== undefined) continue;
+        if ((await store.get("action", key)) !== undefined) continue;
         const terminal = execution.terminal;
         if (failure !== undefined) {
           await execution.tool.complete(failure);
@@ -269,11 +296,13 @@ export function createAgentToolInstrumentation(input: {
       execute: () => PromiseLike<T>,
       ceiling: CaptureDecision,
       fallback: () => Promise<T>,
+      ctx?: ContextReader,
     ): Promise<T> {
       if (operation.callId === undefined || operation.toolName === undefined) return fallback();
       const execution = await executionFor(
         { ...operation, callId: operation.callId, toolName: operation.toolName },
         ceiling,
+        ctx,
       );
       if (execution === undefined || execution.tool.finished) return fallback();
       execution.tool.attributes({ "agent.tool.is_framework": operation.frameworkTool === true });
@@ -281,22 +310,30 @@ export function createAgentToolInstrumentation(input: {
       try {
         const result = await execution.tool.run(execute, ceiling);
         const completedAtMs = operation.completedAtMs ?? Date.now();
-        await finishExecution(execution, {
-          completedAtMs,
-          durationMs: completedAtMs - startedAtMs,
-          failed: operation.failed === true,
-          output: input.recordOutputs && ceiling.recordOutputs ? result : undefined,
-        });
+        await finishExecution(
+          execution,
+          {
+            completedAtMs,
+            durationMs: completedAtMs - startedAtMs,
+            failed: operation.failed === true,
+            output: input.recordOutputs && ceiling.recordOutputs ? result : undefined,
+          },
+          ctx,
+        );
         return result;
       } catch (error) {
         const authorization = connectionAuthorizationAttributes(error);
         if (authorization !== undefined) execution.tool.attributes(authorization);
         const failed = !isTurnCancellation(error);
-        await finishExecution(execution, {
-          completedAtMs: Date.now(),
-          failed,
-          error: failed && ceiling.recordOutputs ? error : undefined,
-        });
+        await finishExecution(
+          execution,
+          {
+            completedAtMs: Date.now(),
+            failed,
+            error: failed && ceiling.recordOutputs ? error : undefined,
+          },
+          ctx,
+        );
         throw error;
       }
     },

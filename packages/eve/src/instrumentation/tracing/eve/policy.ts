@@ -1,18 +1,25 @@
-import { contextStorage } from "#context/container.js";
-import { SessionTraceSeedKey } from "#context/keys.js";
-import { withoutInstrumentationContent } from "#instrumentation/content-policy.js";
-import { instrumentationEventForTraceDecision } from "#instrumentation/content-policy.js";
-import type { InstrumentationEvent, InstrumentationScope } from "#instrumentation/lifecycle.js";
-import type { AgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-state.js";
-import { isSampledTrace, resolveTracePolicyDecision } from "#shared/trace-policy.js";
 import {
-  applyLiveDeliveryAudienceCeiling,
+  ConversationContextKey,
+  type ConversationEnvironment,
+} from "#context/conversation-context.js";
+import type { ContextReader } from "#context/key.js";
+import { SessionTraceSeedKey } from "#context/keys.js";
+import {
+  instrumentationEventForTraceDecision,
+  withoutInstrumentationContent,
+} from "#instrumentation/content-policy.js";
+import type { InstrumentationEvent, InstrumentationScope } from "#instrumentation/lifecycle.js";
+import type { InstrumentationScopeSnapshot } from "#instrumentation/scope-snapshot.js";
+import {
+  bindTraceStateStore,
+  type AgentTraceStateStore,
+} from "#instrumentation/tracing/eve/agent-trace-state.js";
+import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
+import {
+  readForwardedTraceAssertion,
+  resolveEffectiveTraceContent,
   resolveForwardedTraceSeed,
 } from "#shared/trace-policy.js";
-import { readInstrumentationDecision } from "#shared/trace-policy.js";
-import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
-import type { ConversationEnvironment } from "#context/conversation-context.js";
-import { ConversationContextKey } from "#context/conversation-context.js";
 
 export function createEveCapturePolicy(input: {
   readonly stateStore: AgentTraceStateStore;
@@ -21,33 +28,62 @@ export function createEveCapturePolicy(input: {
   readonly recordOutputs: boolean;
 }) {
   return {
-    async projectEvent(event: InstrumentationEvent): Promise<InstrumentationEvent> {
+    async projectEvent(
+      event: InstrumentationEvent,
+      snapshot?: InstrumentationScopeSnapshot,
+    ): Promise<InstrumentationEvent> {
+      const targetContext = snapshot?.stateContext ?? snapshot?.context;
+      const store = bindTraceStateStore(input.stateStore, targetContext);
       const sessionId = "scope" in event ? event.scope.sessionId : event.sessionId;
-      const session =
-        sessionId === undefined ? undefined : await input.stateStore.get("session", sessionId);
-      const audience = audienceForEvent(event, session?.channelAudience);
+      const session = sessionId === undefined ? undefined : await store.get("session", sessionId);
+      const audience = audienceForEvent(
+        event,
+        session?.channelAudience ?? snapshot?.liveDeliveryAudience,
+      );
       const eventSeed = "traceSeed" in event ? event.traceSeed : undefined;
-      const contextSeed = contextStorage.getStore()?.get(SessionTraceSeedKey);
-      const contextTraceState = resolveForwardedTraceSeed(contextSeed);
+      const contextSeed = snapshot?.traceSeed ?? targetContext?.get(SessionTraceSeedKey);
+      const contextTraceState = resolveForwardedTraceSeed(
+        contextSeed,
+        snapshot?.forwardedTracePolicy,
+      );
       const eventTraceState = resolveForwardedTraceSeed(
         eventSeed,
-        contextTraceState?.forwardedTracePolicy,
+        contextTraceState?.forwardedTracePolicy ?? snapshot?.forwardedTracePolicy,
       );
-      const decisionForTrace = (trace: { readonly traceFlags: number } | undefined) =>
-        trace === undefined
-          ? undefined
-          : resolveTracePolicyDecision(isSampledTrace(trace), {
+      const forwardedTracePolicy =
+        eventTraceState?.forwardedTracePolicy ??
+        contextTraceState?.forwardedTracePolicy ??
+        snapshot?.forwardedTracePolicy;
+      const effective = resolveEffectiveTraceContent({
+        trace: snapshot?.conversation
+          ? { agentName: snapshot.agentName, ...snapshot.conversation }
+          : {
+              agentName: "eve",
               audience,
+              channel: { kind: "unknown" },
               environment: input.environment,
-            });
-      const decision =
-        eventTraceState?.decision ??
-        contextTraceState?.decision ??
-        readInstrumentationDecision(session?.decision) ??
-        decisionForTrace(eventSeed) ??
-        decisionForTrace(contextSeed) ??
-        decisionForTrace(session?.context);
-      if (decision === undefined) return withoutInstrumentationContent(event);
+              principalType: "unknown",
+            },
+        audience,
+        ...(contextSeed !== undefined && { traceSeed: contextSeed }),
+        ...(eventSeed !== undefined && { eventTraceSeed: eventSeed }),
+        ...(snapshot?.parentTraceContext !== undefined && {
+          parentTraceContext: snapshot.parentTraceContext,
+        }),
+        ...(session?.decision !== undefined
+          ? { persistedSessionDecision: session.decision }
+          : snapshot?.persistedSessionDecision !== undefined
+            ? { persistedSessionDecision: snapshot.persistedSessionDecision }
+            : session?.context !== undefined && eventSeed === undefined && contextSeed === undefined
+              ? { traceSeed: session.context }
+              : undefined),
+        ...(forwardedTracePolicy !== undefined && { forwardedTracePolicy }),
+        bindingCeiling: { recordInputs: input.recordInputs, recordOutputs: input.recordOutputs },
+        inheritScopeDecision: true,
+        applyCallerCapture: false,
+        fallback: "drop",
+      });
+      if (!effective.emit) return withoutInstrumentationContent(event);
       const normalizedEvent =
         eventTraceState === undefined || !("traceSeed" in event) || event.traceSeed === undefined
           ? event
@@ -61,45 +97,51 @@ export function createEveCapturePolicy(input: {
             };
       return instrumentationEventForTraceDecision(
         normalizedEvent,
-        applyLiveDeliveryAudienceCeiling(
-          decision.action === "drop"
-            ? decision
-            : {
-                ...decision,
-                recordInputs: input.recordInputs && decision.recordInputs,
-                recordOutputs: input.recordOutputs && decision.recordOutputs,
-              },
-          audience,
-          eventTraceState?.forwardedTracePolicy ?? contextTraceState?.forwardedTracePolicy,
-          input.environment,
-        ),
+        effective.decision,
         { audience, environment: input.environment },
         { applyAudienceCeiling: false },
       );
     },
-    async forOperation(scope: Pick<InstrumentationScope, "sessionId" | "channelAudience">) {
-      const session = await input.stateStore.get("session", scope.sessionId);
-      const context = contextStorage.getStore();
-      const seed = resolveForwardedTraceSeed(context?.get(SessionTraceSeedKey));
-      const decision = seed?.decision ?? session?.decision;
-      const effective =
-        decision === undefined
-          ? undefined
-          : applyLiveDeliveryAudienceCeiling(
-              decision,
-              normalizeChannelAudience(
-                scope.channelAudience ??
-                  context?.get(ConversationContextKey)?.audience ??
-                  session?.channelAudience,
-              ),
-              seed?.forwardedTracePolicy,
-              input.environment,
-            );
+    async forOperation(
+      scope: Pick<InstrumentationScope, "sessionId" | "channelAudience">,
+      context?: ContextReader,
+    ) {
+      const store = bindTraceStateStore(input.stateStore, context);
+      const session = await store.get("session", scope.sessionId);
+      const seed = context?.get(SessionTraceSeedKey);
+      const resolvedSeed = resolveForwardedTraceSeed(seed);
+      const audience = normalizeChannelAudience(
+        scope.channelAudience ??
+          context?.get(ConversationContextKey)?.audience ??
+          session?.channelAudience,
+      );
+      const hasExplicitDecision =
+        resolvedSeed?.decision !== undefined || session?.decision !== undefined;
+      if (!hasExplicitDecision) {
+        return { recordInputs: false, recordOutputs: false };
+      }
+      const effective = resolveEffectiveTraceContent({
+        trace: {
+          agentName: "eve",
+          audience,
+          channel: { kind: "unknown" },
+          environment: input.environment,
+          principalType: "unknown",
+        },
+        audience,
+        ...(seed !== undefined && resolvedSeed?.decision !== undefined && { traceSeed: seed }),
+        ...(session?.decision !== undefined && { persistedSessionDecision: session.decision }),
+        ...(resolvedSeed?.forwardedTracePolicy !== undefined && {
+          forwardedTracePolicy: readForwardedTraceAssertion(resolvedSeed.forwardedTracePolicy),
+        }),
+        bindingCeiling: { recordInputs: input.recordInputs, recordOutputs: input.recordOutputs },
+        inheritScopeDecision: true,
+        applyCallerCapture: false,
+        fallback: "drop",
+      });
       return {
-        recordInputs:
-          input.recordInputs && effective?.action === "record" && effective.recordInputs,
-        recordOutputs:
-          input.recordOutputs && effective?.action === "record" && effective.recordOutputs,
+        recordInputs: effective.recordInputs,
+        recordOutputs: effective.recordOutputs,
       };
     },
   };

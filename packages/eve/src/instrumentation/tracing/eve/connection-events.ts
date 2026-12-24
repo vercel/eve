@@ -12,7 +12,7 @@ import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import { createLogger, logError } from "#context/logging.js";
 import { SessionAgentKey } from "#execution/session/session-agent-key.js";
-import { resolveTracePolicy } from "#shared/trace-policy.js";
+import { resolveEffectiveTraceContent } from "#shared/trace-policy.js";
 import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { markAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import { withChannelAudience } from "#instrumentation/tracing/eve/channel-audience-context.js";
@@ -210,19 +210,26 @@ export function sideSpanHost(
   const settings = getInstrumentationRuntime()?.otelSettings;
   if (settings === undefined) return undefined;
   const sessionId = ctx.require(SessionIdKey);
-  const saved = new ContextAgentTraceStateStore().get("session", sessionId);
+  const saved = new ContextAgentTraceStateStore(ctx).get("session", sessionId);
   const session = readInstrumentationSessionContext(ctx);
-  const decision =
-    session.traceSeed?.decision ??
-    saved?.decision ??
-    resolveTracePolicy(settings.tracePolicy, {
-      ...session.conversation,
-      agentName: ctx.get(AgentIdentityKey)?.name ?? ctx.get(SessionAgentKey)?.name ?? "eve",
-    });
+  const agentName = ctx.get(AgentIdentityKey)?.name ?? ctx.get(SessionAgentKey)?.name ?? "eve";
+  const effective = resolveEffectiveTraceContent({
+    trace: { agentName, ...session.conversation },
+    audience: session.audience,
+    ...(session.traceSeed !== undefined && { traceSeed: session.traceSeed }),
+    ...(saved?.decision !== undefined && { persistedSessionDecision: saved.decision }),
+    ...(session.forwardedTracePolicy !== undefined && {
+      forwardedTracePolicy: session.forwardedTracePolicy,
+    }),
+    policy: settings.tracePolicy,
+    inheritScopeDecision: true,
+    applyCallerCapture: false,
+    applyLiveAudienceCeiling: true,
+  });
   const active = activeTraceOperation();
   const reference = requestTraceContext ?? active?.reference ?? saved?.context;
   if (
-    decision.action === "drop" ||
+    !effective.emit ||
     active?.capture.emit === false ||
     (session.traceSeed !== undefined && (session.traceSeed.traceFlags & 1) === 0) ||
     (saved !== undefined && (saved.context.traceFlags & 1) === 0) ||

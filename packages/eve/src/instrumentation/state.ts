@@ -1,5 +1,4 @@
-import { contextStorage, loadContext } from "#context/container.js";
-import { ContextKey } from "#context/key.js";
+import { ContextKey, type ContextAccessor, type ContextReader } from "#context/key.js";
 import { type JsonValue, parseJsonValue } from "#shared/json.js";
 import { SERIALIZED_INSTRUMENTATION_STATE_KEYS } from "#instrumentation/serialized-state.js";
 import { isDeeplyFrozenData } from "#shared/value-delta.js";
@@ -45,19 +44,19 @@ export function instrumentationStateSlot(
   provider: string,
   idempotencyKey: string,
   owner: InstrumentationStateOwner = {},
+  ctx?: ContextAccessor,
 ): InstrumentationStateLease {
   const key = stateKey(provider, idempotencyKey);
   let active = true;
   return {
-    get: () =>
-      active ? contextStorage.getStore()?.get(InstrumentationStateKey)?.[key]?.value : undefined,
+    get: () => (active ? ctx?.get(InstrumentationStateKey)?.[key]?.value : undefined),
     revoke: () => {
       active = false;
     },
     set: (value) => {
       if (!active) return;
       const staged = value === undefined ? undefined : cloneAndFreezeJson(parseJsonValue(value));
-      writeInstrumentationState((state) => {
+      writeInstrumentationState(ctx, (state) => {
         if (staged === undefined) return writeSlot(state, key, undefined);
         const current = state[key];
         const record: InstrumentationStateRecord = { value: staged };
@@ -73,9 +72,10 @@ export function abandonInstrumentationState(
   provider: string,
   idempotencyKey: string,
   owner: InstrumentationStateOwner = {},
+  ctx?: ContextAccessor,
 ): void {
   const key = stateKey(provider, idempotencyKey);
-  writeInstrumentationState((state) => {
+  writeInstrumentationState(ctx, (state) => {
     const current = state[key];
     const resolvedOwner = {
       attemptId: owner.attemptId ?? current?.attemptId,
@@ -89,40 +89,55 @@ export function abandonInstrumentationState(
   });
 }
 
-export function isInstrumentationStateAbandoned(provider: string, idempotencyKey: string): boolean {
+export function isInstrumentationStateAbandoned(
+  provider: string,
+  idempotencyKey: string,
+  ctx?: ContextReader,
+): boolean {
   return (
-    contextStorage.getStore()?.get(InstrumentationStateKey)?.[stateKey(provider, idempotencyKey)]
-      ?.abandoned === true
+    ctx?.get(InstrumentationStateKey)?.[stateKey(provider, idempotencyKey)]?.abandoned === true
   );
 }
 
-export function releaseAllInstrumentationState(idempotencyKey: string): void {
+export function releaseAllInstrumentationState(
+  idempotencyKey: string,
+  ctx?: ContextAccessor,
+): void {
   const suffix = `\0${idempotencyKey}`;
-  releaseMatchingInstrumentationState((key) => key.endsWith(suffix));
+  releaseMatchingInstrumentationState(ctx, (key) => key.endsWith(suffix));
 }
 
-export function releaseAllInstrumentationAttemptState(attemptId: string): void {
-  releaseMatchingInstrumentationState((_key, record) => record.attemptId === attemptId);
+export function releaseAllInstrumentationAttemptState(
+  attemptId: string,
+  ctx?: ContextAccessor,
+): void {
+  releaseMatchingInstrumentationState(ctx, (_key, record) => record.attemptId === attemptId);
 }
 
-export function releaseAllInstrumentationTurnState(sessionId: string, turnId?: string): void {
+export function releaseAllInstrumentationTurnState(
+  sessionId: string,
+  turnId?: string,
+  ctx?: ContextAccessor,
+): void {
   releaseMatchingInstrumentationState(
+    ctx,
     (_key, record) =>
       record.sessionId === sessionId && (turnId === undefined || record.turnId === turnId),
   );
 }
 
 function releaseMatchingInstrumentationState(
+  ctx: ContextAccessor | undefined,
   matches: (key: string, record: InstrumentationStateRecord) => boolean,
 ): void {
-  const current = contextStorage.getStore()?.get(InstrumentationStateKey);
+  const current = ctx?.get(InstrumentationStateKey);
   if (
     current === undefined ||
     !Object.entries(current).some(([key, record]) => matches(key, record))
   ) {
     return;
   }
-  writeInstrumentationState((state) => {
+  writeInstrumentationState(ctx, (state) => {
     const next = { ...state };
     for (const [key, record] of Object.entries(state)) {
       if (matches(key, record)) delete next[key];
@@ -145,9 +160,10 @@ function writeSlot(
 }
 
 function writeInstrumentationState(
+  ctx: ContextAccessor | undefined,
   update: (state: InstrumentationStateMap) => InstrumentationStateMap,
 ): void {
-  writeContextKey(InstrumentationStateKey, update);
+  writeContextKey(ctx, InstrumentationStateKey, update);
 }
 
 function assignOwner(record: InstrumentationStateRecord, owner: InstrumentationStateOwner): void {
@@ -157,11 +173,12 @@ function assignOwner(record: InstrumentationStateRecord, owner: InstrumentationS
 }
 
 function writeContextKey<T extends Readonly<Record<string, unknown>>>(
+  ctx: ContextAccessor | undefined,
   key: ContextKey<T>,
   update: (state: T) => T,
 ): void {
-  if (contextStorage.getStore() === undefined) return;
-  loadContext().set(key, (state) => update(state ?? ({} as T)));
+  if (ctx === undefined) return;
+  ctx.set(key, (state) => update(state ?? ({} as T)));
 }
 
 function stateKey(provider: string, idempotencyKey: string): string {

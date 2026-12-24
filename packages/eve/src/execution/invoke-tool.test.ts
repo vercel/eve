@@ -1,7 +1,5 @@
-import {
-  createInstrumentationHooks,
-  type InstrumentationEvent,
-} from "#instrumentation/lifecycle.js";
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
+import { type InstrumentationEvent } from "#instrumentation/lifecycle.js";
 import { requestAuthorization } from "#harness/authorization.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
