@@ -302,7 +302,7 @@ describe("ensureDockerBaseImage", () => {
 });
 
 describe("createDockerConnection", () => {
-  it("batches writeFiles into a single tar exec call with exact bytes for UTF-8, binary, 0-byte, and overwrite entries", async () => {
+  it("batches writeFiles into a single base64 exec call preserving order, empty files, binary bytes, and single-file cat fallback", async () => {
     const fake = createFakeDockerCli();
     const connection = createDockerConnection({
       cli: fake.cli,
@@ -321,24 +321,30 @@ describe("createDockerConnection", () => {
 
     expect(fake.calls).toHaveLength(1);
     const call = fake.calls[0]!;
-    expect(call.args).toEqual([
-      "exec",
-      "-i",
-      "sha256:test-container",
-      "tar",
-      "-xf",
-      "-",
-      "-C",
-      "/",
-    ]);
-    const tar = call.stdin!;
-    expect(tar.byteLength % 512).toBe(0);
-    expect(tar.includes(Buffer.from("workspace/a/file.txt"))).toBe(true);
-    expect(tar.includes(Buffer.from("workspace/a/empty.txt"))).toBe(true);
-    expect(tar.includes(Buffer.from("workspace/b/raw.bin"))).toBe(true);
-    expect(tar.includes(Buffer.from("first"))).toBe(true);
-    expect(tar.includes(Buffer.from(binary))).toBe(true);
-    expect(tar.includes(Buffer.from("second"))).toBe(true);
+    expect(call.args.slice(0, 5)).toEqual(["exec", "-i", "sha256:test-container", "sh", "-c"]);
+    const script = call.args[5]!;
+    expect(script).toContain("mkdir -p '/workspace/a'");
+    expect(script).toContain("mkdir -p '/workspace/b'");
+    expect(script).toContain(": > '/workspace/a/empty.txt'");
+    expect(script).toContain("base64 -d > '/workspace/a/file.txt'");
+    expect(script).toContain("base64 -d > '/workspace/b/raw.bin'");
+    expect(call.stdin?.toString("utf8")).toBe(
+      `${Buffer.from("first").toString("base64")}\n${Buffer.from(binary).toString("base64")}\n${Buffer.from("second").toString("base64")}\n`,
+    );
+
+    const singleFake = createFakeDockerCli();
+    const singleConnection = createDockerConnection({
+      cli: singleFake.cli,
+      containerIdentity: "sha256:test-container",
+    });
+    await singleConnection.writeFiles({
+      files: [{ content: Buffer.from("one"), path: "/workspace/only.txt" }],
+    });
+    expect(singleFake.calls).toHaveLength(1);
+    expect(singleFake.calls[0]?.args[5]).toBe(
+      "mkdir -p '/workspace' && cat > '/workspace/only.txt'",
+    );
+    expect(singleFake.calls[0]?.stdin?.toString("utf8")).toBe("one");
   });
 
   it("protects spawn login-shell exit codes from ~/.bash_logout via exec wrapper", async () => {

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
@@ -113,6 +114,9 @@ export async function createBashSandbox(input: {
   }
 
   await filesystem.mkdir(WORKSPACE_ROOT, { recursive: true });
+  if (usesCustomFilesystem && typeof Reflect.get(filesystem, "writeFileSync") === "function") {
+    new justBash.Bash({ cwd: WORKSPACE_ROOT, fs: filesystem });
+  }
 
   const initialEnv =
     metadata === null ? { ...JUST_BASH_BASE_ENV } : { ...JUST_BASH_BASE_ENV, ...metadata.env };
@@ -201,8 +205,15 @@ async function resolveJustBashEntrypoint(appRoot: string): Promise<string> {
       packageName: "just-bash",
     });
   } catch {
+    if (typeof import.meta.resolve === "function") {
+      try {
+        return import.meta.resolve("just-bash");
+      } catch {}
+    }
     const require = createRequire(import.meta.url);
-    return pathToFileURL(require.resolve("just-bash")).href;
+    const resolved = require.resolve("just-bash");
+    const esmCandidate = resolved.replace(/\.cjs$/u, ".js");
+    return pathToFileURL(existsSync(esmCandidate) ? esmCandidate : resolved).href;
   }
 }
 

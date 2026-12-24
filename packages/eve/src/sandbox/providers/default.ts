@@ -2,10 +2,8 @@ import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import type { DockerSandboxEnvironmentOptions } from "#sandbox/contracts/docker-sandbox.js";
 import type { SandboxSession } from "#public/sandbox/index.js";
-import type {
-  JustBashNetworkOptions,
-  JustBashSandboxCreateOptions,
-} from "#sandbox/contracts/just-bash-sandbox.js";
+import type { JustBashNetworkOptions } from "#sandbox/contracts/just-bash-network.js";
+import type { JustBashSandboxCreateOptions } from "#sandbox/contracts/just-bash-sandbox.js";
 import {
   defineSandboxProvider,
   SandboxSessionGoneError,

@@ -4,4 +4,4 @@ export type {
   JustBashHttpMethod,
   JustBashNetworkOptions,
   JustBashRequestTransform,
-} from "#sandbox/contracts/just-bash-sandbox.js";
+} from "#sandbox/contracts/just-bash-network.js";
