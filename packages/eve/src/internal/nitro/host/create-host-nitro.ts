@@ -70,7 +70,9 @@ export async function createHostNitro(spec: HostSpec): Promise<Nitro> {
   });
   const routes = await renderHostRoutes(spec.routes, {
     appRoot: locations.appRoot,
-    artifactsConfig: createProductionNitroArtifactsConfig(locations.appRoot),
+    artifactsConfig: createProductionNitroArtifactsConfig(locations.appRoot, {
+      agentId: spec.agentId,
+    }),
     artifactsConfigPath: join(locations.buildDir, "eve-route-config.json"),
     workflowArtifacts,
     workflowWorldPluginPath: locations.compiledArtifacts.workflowWorldPluginPath,
