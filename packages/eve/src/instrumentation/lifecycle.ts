@@ -453,9 +453,10 @@ export interface InstrumentationModelCallCompletedEvent {
   readonly outcome: "completed";
   /**
    * Provider metadata, as reported by the AI SDK. Carries Vercel AI Gateway cost and session
-   * affinity routing data when the request went through the gateway; absent for other providers.
-   * When the trace policy omits outputs, only the gateway's `cost`, `marketCost`, `generationId`,
-   * and `routing` fields remain.
+   * affinity routing data, or OpenRouter usage cost, when reported by the provider.
+   * When the trace policy omits outputs, only non-negative finite USD values for the gateway's
+   * `cost` and `marketCost` and OpenRouter's `openrouter.usage.cost`, plus the gateway's
+   * `generationId` and `routing` fields, remain.
    */
   readonly providerMetadata?: Readonly<Record<string, unknown>>;
   /**
