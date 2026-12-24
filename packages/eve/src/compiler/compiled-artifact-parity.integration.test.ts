@@ -225,7 +225,7 @@ describe("direct vs durable compiled-artifact round-trip parity", () => {
           nodeId: "subagents/reviewer::subagents/security",
         },
         {
-          expectedName: "deployer",
+          expectedName: "ops__deployer",
           expectedTools: ["rollout"],
           nodeId: "subagents/ops__deployer",
         },
