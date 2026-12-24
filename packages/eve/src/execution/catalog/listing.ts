@@ -22,6 +22,7 @@ export interface CatalogListingInput {
   readonly deferredTools: readonly string[];
   readonly reachableNames: ReadonlySet<string>;
   readonly searchToolName?: string;
+  readonly skills?: boolean;
 }
 
 interface Capped<T> {
@@ -58,7 +59,7 @@ function listCatalogInput(input: CatalogListingInput): CatalogListing {
   const kinds: Kind[] = [];
   if (input.deferredTools.length > 0) kinds.push("tools");
   if (input.deferredAgents.length > 0) kinds.push("agents");
-  if (input.deferredSkills.length > 0) kinds.push("skills");
+  if (input.deferredSkills.length > 0 || input.skills === true) kinds.push("skills");
   const allDeferred = [...input.deferredTools, ...input.deferredAgents, ...input.deferredSkills];
   const connectionNames = new Set(input.connections.map(({ name }) => name));
   const counts = new Map<string, number>();

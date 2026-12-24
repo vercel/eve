@@ -156,6 +156,7 @@ export function announcementsFromDirectory(
       deferredTools,
       reachableNames,
       searchToolName,
+      skills: activeSources.some((s) => s.kind === "skill" && s.hasEntries?.({ directory })),
     }),
   ).map(([key, entry]) => {
     const announcement = toHarnessAnnouncement(key, entry);

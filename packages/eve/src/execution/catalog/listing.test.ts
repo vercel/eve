@@ -154,6 +154,31 @@ describe("announcementsFromDirectory / catalogAnnouncementsFromInput", () => {
     expect((await baseline(state))?.split("\n")[0]).toBe(header);
   });
 
+  it("names skills when only a connection publishes them", async () => {
+    const manuals = fakeConnection({ name: "manuals", tools: [] });
+    const { catalog, run } = await catalogContext({
+      connections: [{ ...manuals, definition: { ...manuals.definition, skills: true } }],
+    });
+    const [listing] = run(() =>
+      announcementsFromDirectory(catalog.directory, {
+        sources: [createSkillsSearchSource()],
+        trackDynamicTools: false,
+      }),
+    );
+    const entry =
+      typeof listing === "function"
+        ? listing({
+            instructions: [],
+            messages: [],
+            tools: { eve__search: { description: "", name: "eve__search", visibility: "direct" } },
+          })
+        : listing;
+
+    expect(entry?.render(undefined)?.split("\n")[0]).toBe(
+      `You have more skills ${HEADER_GUIDANCE} Call tools with eve__tool({ name, input }) and load skills with eve__skill({ name }).`,
+    );
+  });
+
   it("hints at unnamespaced deferred entries only", async () => {
     const hint =
       "Some entries have no namespace; search with words describing the capability you need.";
