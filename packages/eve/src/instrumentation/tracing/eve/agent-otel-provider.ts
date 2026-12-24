@@ -1,3 +1,4 @@
+import { SAFE_MODEL_ERROR_TYPES } from "#instrumentation/content-policy.js";
 import { traceStepIndex } from "#instrumentation/scope.js";
 import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
 import { ROOT_CONTEXT, context, trace } from "@opentelemetry/api";
@@ -278,9 +279,10 @@ export function createAgentOtelInstrumentation(
 
   const onStepTerminal = async (event: InstrumentationModelTerminalEvent): Promise<void> => {
     const key = attemptIdempotencyKey(event.scope);
+    const rawErrorName = event.error instanceof Error ? event.error.name : undefined;
     const errorName =
-      event.error instanceof Error && event.error.name.length > 0 && event.error.name !== "Error"
-        ? event.error.name
+      rawErrorName !== undefined && SAFE_MODEL_ERROR_TYPES.has(rawErrorName)
+        ? rawErrorName
         : undefined;
     const failure = attemptFailed(event)
       ? {

@@ -21,7 +21,7 @@ import {
 } from "#shared/trace-policy.js";
 import type { OtelHarnessSettings } from "#instrumentation/tracing/eve/otel-declaration.js";
 
-const SAFE_MODEL_ERROR_TYPES: ReadonlySet<string> = new Set([
+export const SAFE_MODEL_ERROR_TYPES: ReadonlySet<string> = new Set([
   "AI_APICallError",
   "AI_LoadAPIKeyError",
   "AI_RetryError",

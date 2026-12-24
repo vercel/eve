@@ -230,6 +230,7 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
         ...metadata.attributes,
         ...(steps !== undefined && { "eve.turn.steps": steps }),
         ...(toolCalls !== undefined && { "eve.turn.tool_calls": toolCalls }),
+        ...(usage?.costUsd !== undefined && { "gen_ai.usage.cost": usage.costUsd }),
         ...(usage?.marketCostUsd !== undefined && {
           "gen_ai.usage.market_cost": usage.marketCostUsd,
         }),
