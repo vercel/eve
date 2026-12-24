@@ -12,6 +12,7 @@ import type { KernelConfig } from "#harness/types.js";
 import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
+import { extractProviderCosts, parseNonNegativeUsd } from "#shared/provider-cost.js";
 import { addTokenUsage, sameTokenUsage } from "#shared/token-usage-math.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
@@ -53,37 +54,22 @@ export function runUsageOf(input: {
   return delta === undefined ? undefined : usageOf(delta);
 }
 
-function parseFiniteCost(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
-  if (typeof value === "string" && value.trim().length > 0) {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
-  }
-  return undefined;
-}
-
 export function extractGatewayCostUsd(
   providerMetadata: ProviderMetadata | undefined,
 ): number | undefined {
-  return parseFiniteCost(readGatewayMetadata(providerMetadata)?.cost);
+  return parseNonNegativeUsd(readGatewayMetadata(providerMetadata)?.cost);
 }
 
 export function extractGatewayMarketCostUsd(
   providerMetadata: ProviderMetadata | undefined,
 ): number | undefined {
-  return parseFiniteCost(readGatewayMetadata(providerMetadata)?.marketCost);
+  return parseNonNegativeUsd(readGatewayMetadata(providerMetadata)?.marketCost);
 }
 
 export function extractProviderCostUsd(
   providerMetadata: ProviderMetadata | undefined,
 ): number | undefined {
-  const gatewayCost = extractGatewayCostUsd(providerMetadata);
-  if (gatewayCost !== undefined) return gatewayCost;
-  const openrouter = providerMetadata?.openrouter;
-  if (isObject(openrouter) && isObject(openrouter.usage)) {
-    return parseFiniteCost(openrouter.usage.cost);
-  }
-  return undefined;
+  return extractProviderCosts(providerMetadata).costUsd;
 }
 
 export function readGatewayGenerationId(

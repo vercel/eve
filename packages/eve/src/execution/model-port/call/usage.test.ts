@@ -7,6 +7,10 @@ import {
   readResponseModelId,
   runUsageOf,
 } from "./usage.js";
+import { toJsonUsage } from "#harness/hitl/budget-request.js";
+import { structuralProviderMetadata } from "#instrumentation/content-policy.js";
+import { gatewayCostAttributes, readGatewayCostData } from "#instrumentation/tracing/eve/gateway.js";
+import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import { addTokenUsage, sameTokenUsage, usageSince } from "#shared/token-usage-math.js";
 
 const response = (modelId: string) => ({
@@ -84,5 +88,60 @@ describe("provider cost and BYOK marketCostUsd extraction", () => {
     expect(sum.marketCostUsd).toBe(0.05);
     expect(sameTokenUsage(a, { ...a, marketCostUsd: 0.09 })).toBe(false);
     expect(usageSince(sum, a).marketCostUsd).toBeCloseTo(0.03);
+  });
+
+  it("accumulates marketCostUsd across multiple usage.recorded facts in session fold", () => {
+    const view = emptySessionView();
+    const record = (index: number, usage: { costUsd?: number; marketCostUsd?: number }) =>
+      foldReceivedEvent(view, {
+        at: 1000 + index,
+        data: {
+          kind: "model",
+          owner: { runId: "run_1" },
+          usage: {
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            inputTokens: 10,
+            outputTokens: 5,
+            ...usage,
+          },
+        },
+        index,
+        type: "usage.recorded",
+      } as never);
+
+    record(0, { costUsd: 0, marketCostUsd: 0.02 });
+    expect(view.usage.total.marketCostUsd).toBeCloseTo(0.02);
+    expect(view.usage.byKind.model?.marketCostUsd).toBeCloseTo(0.02);
+
+    record(1, { marketCostUsd: 0.03 });
+    expect(view.usage.total.costUsd).toBe(0);
+    expect(view.usage.total.marketCostUsd).toBeCloseTo(0.05);
+    expect(view.usage.byKind.model?.marketCostUsd).toBeCloseTo(0.05);
+    expect(toJsonUsage(view.usage.total)).toMatchObject({ costUsd: 0, marketCostUsd: 0.05 });
+    expect("marketCostUsd" in toJsonUsage({ cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 1, outputTokens: 1 })).toBe(false);
+  });
+
+  it("keeps telemetry cost parsing and structuralProviderMetadata consistent for Gateway and OpenRouter", () => {
+    const openrouterMeta = { openrouter: { usage: { cost: 0.07, secret: "drop-me" } } };
+    expect(structuralProviderMetadata(openrouterMeta)).toEqual({
+      openrouter: { usage: { cost: 0.07 } },
+    });
+    const orData = readGatewayCostData(structuralProviderMetadata(openrouterMeta));
+    expect(orData?.cost).toBe(0.07);
+    expect(gatewayCostAttributes(orData!)).toMatchObject({ "gen_ai.usage.cost": 0.07 });
+
+    const byokMeta = { gateway: { cost: "0", marketCost: "0.025", negative: "-5" } };
+    const byokData = readGatewayCostData(structuralProviderMetadata(byokMeta));
+    expect(byokData?.cost).toBe(0);
+    expect(byokData?.marketCost).toBe(0.025);
+    expect(gatewayCostAttributes(byokData!)).toMatchObject({
+      "gen_ai.usage.cost": 0,
+      "gen_ai.usage.market_cost": 0.025,
+    });
+    expect(readGatewayCostData({ gateway: { cost: -1, marketCost: -2 } })).toMatchObject({
+      cost: undefined,
+      marketCost: undefined,
+    });
   });
 });
