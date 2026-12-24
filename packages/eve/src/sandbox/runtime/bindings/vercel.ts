@@ -367,25 +367,17 @@ function requirePreparedVercelTemplate(artifact: SandboxJson): VercelSandboxPrep
   return artifact.snapshotId === undefined ? {} : { snapshotId: artifact.snapshotId };
 }
 
-function toVercelMounts(
-  mounts: VercelSandboxMounts,
-): Record<
-  string,
-  | { readonly drive: string; readonly mode: "read-write" }
-  | { readonly drive: string; readonly mode: "snapshot"; readonly snapshot?: string }
-> {
+function toVercelMounts(mounts: VercelSandboxMounts): NonNullable<VercelCreateOptions["mounts"]> {
   return Object.fromEntries(
     Object.entries(mounts).map(([path, mount]) => [
       path,
-      "mode" in mount
-        ? mount.mode === "snapshot"
-          ? {
-              drive: mount.drive,
-              mode: "snapshot" as const,
-              ...(mount.snapshot !== undefined && { snapshot: mount.snapshot }),
-            }
-          : { drive: mount.drive, mode: "read-write" as const }
-        : { drive: mount.name, mode: "read-write" as const },
+      "mode" in mount && mount.mode === "snapshot"
+        ? {
+            drive: mount.drive,
+            mode: "snapshot" as const,
+            ...(mount.snapshot !== undefined && { snapshot: mount.snapshot }),
+          }
+        : { drive: "mode" in mount ? mount.drive : mount.name, mode: "read-write" as const },
     ]),
   );
 }

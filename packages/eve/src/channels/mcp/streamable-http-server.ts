@@ -422,9 +422,13 @@ async function probeEarlierValidationFailure(
     headers,
     method: request.method,
   });
-  const probe = createMcpHandler(() => new McpServer({ name: "eve-mcp-preflight", version: "0" }), {
-    legacy: "reject",
-  });
+  const probe = createMcpHandler(
+    () => new McpServer({ name: "eve-mcp-preflight", version: "0" }, { logger: mcpSdkLogger }),
+    {
+      legacy: "reject",
+      logger: mcpSdkLogger,
+    },
+  );
   try {
     const response = await probe.fetch(probeRequest, { parsedBody });
     if (response.status === 406 || response.status === 415) {
@@ -514,6 +518,7 @@ function createServer(
     ),
     capabilities,
     ...(extensions.length > 0 && { extensions }),
+    logger: mcpSdkLogger,
     maxToolInputElements: 10_000,
   };
   if (instructions !== undefined) serverOptions.instructions = instructions;

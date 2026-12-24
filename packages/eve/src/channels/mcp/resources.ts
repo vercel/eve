@@ -170,14 +170,14 @@ export function createMcpResourcesFeature(input: {
             ...(resource.mimeType !== undefined && { mimeType: resource.mimeType }),
             ...(resource.meta !== undefined && { _meta: { ...resource.meta } }),
           },
-          async (uri, context) => {
+          async (_uri, context) => {
             try {
               const result = await resource.read({
                 auth: input.auth,
                 signal: context.mcpReq.signal,
-                uri: uri.href,
+                uri: resource.uri,
               });
-              if (result === undefined) throw new ResourceNotFoundError(uri.href);
+              if (result === undefined) throw new ResourceNotFoundError(resource.uri);
               return { contents: [toReadResourceContent(resource, result)] };
             } catch (error) {
               if (error instanceof ProtocolError || error instanceof ResourceNotFoundError) {
@@ -209,19 +209,20 @@ function collectUiMimeTypes(resources: readonly NormalizedMcpResource[]): readon
   return mimeTypes;
 }
 
-type ReadResourceContent =
-  | { _meta?: Record<string, unknown>; mimeType?: string; text: string; uri: string }
-  | { _meta?: Record<string, unknown>; blob: string; mimeType?: string; uri: string };
-
 function toReadResourceContent(
   resource: NormalizedMcpResource,
   value: string | Uint8Array | McpResourceContent,
-): ReadResourceContent {
+) {
   if (typeof value === "string") {
-    return buildTextResourceContent(resource.uri, value, resource.mimeType, resource.meta);
+    return buildResourceContent(resource.uri, { text: value }, resource.mimeType, resource.meta);
   }
   if (value instanceof Uint8Array) {
-    return buildBlobResourceContent(resource.uri, value, resource.mimeType, resource.meta);
+    return buildResourceContent(
+      resource.uri,
+      { blob: Buffer.from(value).toString("base64") },
+      resource.mimeType,
+      resource.meta,
+    );
   }
   if (typeof value !== "object" || value === null) {
     throw new TypeError(`Resource "${resource.uri}" returned an invalid content value.`);
@@ -229,44 +230,29 @@ function toReadResourceContent(
   const mimeType = value.mimeType ?? resource.mimeType;
   const meta = value.meta !== undefined ? parseJsonObject(value.meta) : resource.meta;
   if ("text" in value && typeof value.text === "string") {
-    return buildTextResourceContent(resource.uri, value.text, mimeType, meta);
+    return buildResourceContent(resource.uri, { text: value.text }, mimeType, meta);
   }
   if ("bytes" in value && value.bytes instanceof Uint8Array) {
-    return buildBlobResourceContent(resource.uri, value.bytes, mimeType, meta);
+    return buildResourceContent(
+      resource.uri,
+      { blob: Buffer.from(value.bytes).toString("base64") },
+      mimeType,
+      meta,
+    );
   }
   throw new TypeError(`Resource "${resource.uri}" must return text or bytes.`);
 }
 
-function buildTextResourceContent(
+function buildResourceContent(
   uri: string,
-  text: string,
+  body: { readonly text: string } | { readonly blob: string },
   mimeType: string | undefined,
   meta: JsonObject | undefined,
-): ReadResourceContent {
-  const content: {
-    _meta?: Record<string, unknown>;
-    mimeType?: string;
-    text: string;
-    uri: string;
-  } = { text, uri };
-  if (mimeType !== undefined) content.mimeType = mimeType;
-  if (meta !== undefined) content._meta = { ...meta };
-  return content;
-}
-
-function buildBlobResourceContent(
-  uri: string,
-  bytes: Uint8Array,
-  mimeType: string | undefined,
-  meta: JsonObject | undefined,
-): ReadResourceContent {
-  const content: {
-    _meta?: Record<string, unknown>;
-    blob: string;
-    mimeType?: string;
-    uri: string;
-  } = { blob: Buffer.from(bytes).toString("base64"), uri };
-  if (mimeType !== undefined) content.mimeType = mimeType;
-  if (meta !== undefined) content._meta = { ...meta };
-  return content;
+) {
+  return {
+    ...body,
+    uri,
+    ...(mimeType !== undefined && { mimeType }),
+    ...(meta !== undefined && { _meta: { ...meta } }),
+  };
 }
