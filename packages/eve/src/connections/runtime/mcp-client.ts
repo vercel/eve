@@ -65,6 +65,7 @@ interface McpTransport {
   client?: MCPClient;
   kind?: "http" | "sse";
   sessionScope?: string;
+  bearerDigest?: string;
   retired: boolean;
 }
 
@@ -195,8 +196,7 @@ export class McpConnectionClient implements ConnectionClient {
     this.#transports.add(transport);
     const pending: Promise<MCPClient> = this.#createClient(transport).then(
       async (client) => {
-        if (this.#clientPromise !== pending) {
-          this.#transports.delete(transport);
+        if (!this.#transports.has(transport)) {
           await client.close().catch(() => {});
           throw new Error(
             `Connection "${this.#connection.connectionName}" was closed while connecting.`,
@@ -290,6 +290,7 @@ export class McpConnectionClient implements ConnectionClient {
             init?.method === "GET")
         ) {
           transport.sessionScope ??= this.#credentialScope(resolved);
+          if (resolved.token) transport.bearerDigest ??= sha256Base64Url(resolved.token);
         }
         if (response.status === 404 && headers.has("mcp-session-id")) {
           await response.body?.cancel();
@@ -587,33 +588,31 @@ export class McpConnectionClient implements ConnectionClient {
     operation: (client: MCPClient, transport: McpTransport) => Promise<T>,
   ): Promise<T> {
     const scope = this.#request.current();
-    for (let attempt = 0; ; attempt++) {
+    let retried = false;
+    for (;;) {
+      const key = scope && this.#credentialScope(scope.headers);
+      const prior = this.#transport;
+      const replace = prior?.sessionScope && key && prior.sessionScope !== key;
+      if (replace) this.#retireTransport(prior);
       const pending = this.connect();
-      let transport = this.#transport;
-      let client = await pending;
+      const transport = this.#transport;
       if (!transport) throw new Error("MCP transport is unavailable.");
-      if (
-        transport.retired ||
-        (scope &&
-          transport.sessionScope &&
-          transport.sessionScope !== this.#credentialScope(scope.headers))
-      ) {
-        transport = { active: 0, retired: true };
-        client = await this.#createClient(transport);
-        transport.client = client;
-        this.#transports.add(transport);
-      }
+      if (replace) transport.sessionScope = key;
       transport.active += 1;
       try {
+        const client = await pending;
+        if (key && transport.sessionScope && transport.sessionScope !== key) continue;
         return await operation(client, transport);
       } catch (error) {
         const expired = [...walkErrorChain(error)].find(
           (candidate) => candidate instanceof McpSessionExpiredError,
         );
-        if (attempt !== 0 || expired === undefined) throw error;
+        if (retried || expired === undefined) throw error;
+        retried = true;
         this.#retireTransport(expired.transport);
       } finally {
         transport.active -= 1;
+        if (replace) await this.#closeRetiredTransport(prior);
         await this.#closeRetiredTransport(transport);
       }
     }
@@ -840,21 +839,31 @@ export class McpConnectionClient implements ConnectionClient {
       await this.invalidateToolMetadata();
       if (!anonymous) await this.#evictCachedToken();
       if (transport) await this.#closeRetiredTransport(transport);
+    } else if (
+      !anonymous &&
+      transport?.bearerDigest &&
+      (await this.#evictCachedToken(transport.bearerDigest))
+    ) {
+      this.#toolsPromise = undefined;
+      await this.invalidateToolMetadata();
     }
     throw new ConnectionAuthorizationRequiredError(this.#connection.connectionName, {
       message: `Connection "${this.#connection.connectionName}" requires authorization (${reason}).`,
     });
   }
 
-  async #evictCachedToken(): Promise<void> {
+  async #evictCachedToken(digest?: string): Promise<boolean> {
     const authorization = await resolveConnectionAuthorization(this.#connection);
-    if (authorization === undefined) return;
-    await evictScopedToken({
-      authorization,
-      connection: { url: this.#connection.url },
-      instanceId: this.#connection.instanceId,
-      scope: this.#connection.connectionName,
-    });
+    if (authorization === undefined) return false;
+    return await evictScopedToken(
+      {
+        authorization,
+        connection: { url: this.#connection.url },
+        instanceId: this.#connection.instanceId,
+        scope: this.#connection.connectionName,
+      },
+      digest ? (token) => sha256Base64Url(token) === digest : undefined,
+    );
   }
 }
 
