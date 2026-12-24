@@ -4,14 +4,16 @@ import { installTimezoneSchedules } from "#internal/nitro/host/timezone-schedule
 const { runTask } = vi.hoisted(() => ({ runTask: vi.fn(async () => ({})) }));
 vi.mock("nitro/task", () => ({ runTask }));
 
+const shutdowns: (() => void)[] = [];
 const closers: (() => void)[] = [];
 function install(cron: string, timezone = "America/Los_Angeles", ready = Promise.resolve()) {
   installTimezoneSchedules(
     {
       ready,
       hooks: {
-        hook: (_name, close) => {
-          closers.push(close);
+        hook: (name, handler) => {
+          if (name === "shutdown") shutdowns.push(handler);
+          else closers.push(handler);
         },
       },
     },
@@ -24,6 +26,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const shutdown of shutdowns.splice(0)) shutdown();
   for (const close of closers.splice(0)) close();
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -75,7 +78,7 @@ describe("self-hosted timezone schedules", () => {
     },
   );
 
-  it("waits for the host to be ready and cancels pending dispatch when it closes", async () => {
+  it("waits for the host to be ready and cancels pending dispatch on shutdown or close", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-15T20:59:59Z"));
     let resolveReady!: () => void;
@@ -88,6 +91,7 @@ describe("self-hosted timezone schedules", () => {
     );
     await vi.advanceTimersByTimeAsync(1000);
     expect(runTask).not.toHaveBeenCalled();
+    shutdowns[0]!();
     closers[0]!();
     resolveReady();
     await vi.advanceTimersByTimeAsync(0);

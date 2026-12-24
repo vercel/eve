@@ -5,6 +5,7 @@ import { createEveWorkflowQueueTrigger } from "#hosts/workflow/queue.js";
 import type { HostRouteTable, HostRouteVercelFunction } from "#internal/nitro/host/host-routes.js";
 import { createEveScheduleQueueTrigger } from "#schedules/internal/consumer-route.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
+import { WORKFLOW_FLOW_ASSETS_DIR } from "#internal/workflow-build/builder-support.js";
 import {
   EVE_PUBLIC_ROUTE_PREFIX_ENV,
   normalizePublicRoutePrefix,
@@ -14,6 +15,7 @@ export { EVE_WORKFLOW_FLOW_ROUTE_PATH };
 
 type FunctionRule = {
   environment: Record<string, string>;
+  excludeFiles?: string[];
   experimentalTriggers?: ReturnType<(typeof QUEUE_TRIGGERS)[HostRouteVercelFunction]>[];
   maxDuration?: "max";
 };
@@ -90,5 +92,34 @@ export function createEveVercelOptions(input: {
     },
     schedules: "private" as const,
     functionRules,
+  };
+}
+
+export type EveVercelOptions = NonNullable<ReturnType<typeof createEveVercelOptions>> & {
+  readonly functions?: { readonly excludeFiles?: string[] };
+};
+
+export function withVercelQuickJSAssetExclusions(
+  vercel: EveVercelOptions | undefined,
+  hasQuickJSAssets: boolean,
+): EveVercelOptions | undefined {
+  if (vercel === undefined || !hasQuickJSAssets) {
+    return vercel;
+  }
+  const flowRule = vercel.functionRules[EVE_WORKFLOW_FLOW_ROUTE_PATH];
+  return {
+    ...vercel,
+    functions: {
+      excludeFiles: [WORKFLOW_FLOW_ASSETS_DIR],
+    },
+    functionRules: {
+      ...vercel.functionRules,
+      ...(flowRule !== undefined && {
+        [EVE_WORKFLOW_FLOW_ROUTE_PATH]: {
+          ...flowRule,
+          excludeFiles: [],
+        },
+      }),
+    },
   };
 }

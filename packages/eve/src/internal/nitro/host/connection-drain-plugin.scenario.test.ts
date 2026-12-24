@@ -10,7 +10,10 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const PLUGIN_PATH = fileURLToPath(new URL("./connection-drain-plugin.ts", import.meta.url));
 
-const SRVX_LISTENER = 'process.on("SIGTERM", () => server.close());';
+const SRVX_LISTENER = `process.on("SIGTERM", () => {
+  server.close(() => { for (const fn of closeHooks) fn(); });
+  for (const fn of shutdownHooks) fn();
+});`;
 
 const SIGNAL_EXIT_LISTENER = `process.on("SIGTERM", function reraise(signal) {
   if (process.listenerCount(signal) > 1) return;
@@ -52,7 +55,16 @@ const server = createServer(${options}, (_request, response) => {
 server.on("upgrade", (_request, socket) => {
   socket.write("HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n");
 });
-connectionDrainPlugin();
+const shutdownHooks = [];
+const closeHooks = [];
+connectionDrainPlugin({
+  hooks: {
+    hook(name, handler) {
+      if (name === "shutdown") shutdownHooks.push(handler);
+      if (name === "close") closeHooks.push(handler);
+    },
+  },
+});
 ${signalListener}
 server.listen(0, "127.0.0.1", () => console.log(server.address().port));
 `;

@@ -30,6 +30,7 @@ import {
   SKILL_FILES_PLUGIN_ID,
   writeSkillFilesPlugin,
 } from "#internal/nitro/host/skill-files-plugin.js";
+import { withVercelQuickJSAssetExclusions } from "#internal/nitro/host/vercel-build-output-config.js";
 import { type WorkflowArtifacts, WorkflowBundleBuilder } from "#internal/workflow-build/builder.js";
 
 const INSTRUMENTATION_ALIAS_PATHS = {
@@ -40,7 +41,7 @@ const INSTRUMENTATION_ALIAS_PATHS = {
 const EVE_NITRO_BUILDER = "rolldown";
 const TIMEZONE_SCHEDULES_PLUGIN_ID = "#eve/timezone-schedules.mjs";
 
-const EVE_NITRO_COMPATIBILITY_DATE = "2026-11-03";
+const EVE_NITRO_COMPATIBILITY_DATE = "2026-12-23";
 
 function createNitroLoadOptions(buildDir: string): LoadConfigOptions {
   return {
@@ -193,7 +194,10 @@ function toNitroConfig(
     serverEntry: false,
     traceDeps: [...spec.externals.traceDeps],
     typescript: { tsconfigPaths: false },
-    vercel: spec.vercel,
+    vercel: withVercelQuickJSAssetExclusions(
+      spec.vercel,
+      built.workflowArtifacts.quickjsAssetsDir !== undefined,
+    ),
     virtual: {
       ...built.routes.virtual,
       [EVE_RUNTIME_PLUGIN_ID]: createRuntimePluginSource(spec.runtime, compiledArtifacts),

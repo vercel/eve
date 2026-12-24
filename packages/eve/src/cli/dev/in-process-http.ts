@@ -16,7 +16,10 @@ import {
   resolveDevelopmentClientAddress,
   stampDevelopmentClientAddress,
 } from "#internal/http/dev-client-address.js";
-import { createCompiledChannelRoutePlan } from "#compiler/channel-route-plan.js";
+import {
+  createCompiledChannelRoutePlan,
+  normalizeRoutePattern,
+} from "#compiler/channel-route-plan.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
 import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import {
@@ -342,6 +345,15 @@ export async function startInProcessHttpServer(
         return Response.json({ ok: true, revision: await getAgent().revision() });
       });
 
+      const httpMethodsByPattern = new Map<string, Set<string>>();
+      for (const route of routeTable.routes) {
+        if (route.method === "WEBSOCKET" || route.method === "ALL") continue;
+        const pattern = normalizeRoutePattern(route.path);
+        const methods = httpMethodsByPattern.get(pattern) ?? new Set<string>();
+        methods.add(route.method);
+        httpMethodsByPattern.set(pattern, methods);
+      }
+
       for (const route of routeTable.routes) {
         if (route.kind === "channel") {
           const routeKey = `${route.method.toUpperCase()} ${route.path}`;
@@ -357,14 +369,15 @@ export async function startInProcessHttpServer(
             });
             continue;
           }
+          const allowedMethods =
+            route.method === "GET"
+              ? [...(httpMethodsByPattern.get(normalizeRoutePattern(route.path)) ?? [])]
+              : undefined;
+          const rejectHead = allowedMethods !== undefined && !allowedMethods.includes("HEAD");
           httpApp.on(route.method, route.path, async (event: H3Event) => {
-            if (
-              route.allow !== undefined &&
-              event.req.method === "HEAD" &&
-              !route.allow.includes("HEAD")
-            ) {
+            if (rejectHead && event.req.method === "HEAD") {
               return new Response(null, {
-                headers: { Allow: route.allow.join(", ") },
+                headers: { Allow: allowedMethods.join(", ") },
                 status: 405,
               });
             }
