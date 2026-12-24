@@ -944,21 +944,21 @@ describe("image rejection recovery", () => {
     expect(seenPartTypes.some((t) => t === "abort" || t === "error")).toBe(true);
   });
 
-  it("defaults firstChunkMs to 240,000 ms so a silent first chunk aborts before an 800 s function limit", async () => {
+  it("defaults firstChunkMs to 240,000 ms and chunkMs to 360,000 ms so two stalled attempts fit within 800 s", async () => {
     vi.useFakeTimers();
     try {
       const { streamModelAttempt } = await import("#execution/model-port/call/attempt-helpers.js");
-      let abortReason: unknown;
-      const entered = Promise.withResolvers<void>();
+      let firstAbortReason: unknown;
+      const firstEntered = Promise.withResolvers<void>();
       const silentModel = new MockLanguageModelV4({
         doStream: async ({ abortSignal }) => ({
           stream: new ReadableStream<LanguageModelV4StreamPart>({
             start(controller) {
-              entered.resolve();
+              firstEntered.resolve();
               abortSignal?.addEventListener(
                 "abort",
                 () => {
-                  abortReason = abortSignal.reason;
+                  firstAbortReason = abortSignal.reason;
                   controller.error(abortSignal.reason);
                 },
                 { once: true },
@@ -967,20 +967,57 @@ describe("image rejection recovery", () => {
           }),
         }),
       });
-      const attempt = streamModelAttempt(
+      const firstAttempt = streamModelAttempt(
         {},
         { messages: [{ content: "hi", role: "user" }], model: silentModel },
       );
-      const consumed = (async () => {
-        for await (const _part of attempt.fullStream) {
+      const firstConsumed = (async () => {
+        for await (const _part of firstAttempt.fullStream) {
         }
       })();
-      await entered.promise;
+      await firstEntered.promise;
       await vi.advanceTimersByTimeAsync(239_999);
-      expect(abortReason).toBeUndefined();
+      expect(firstAbortReason).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1);
-      await consumed;
-      expect((abortReason as { readonly name?: string }).name).toBe("TimeoutError");
+      await firstConsumed;
+      expect((firstAbortReason as { readonly name?: string }).name).toBe("TimeoutError");
+
+      let chunkAbortReason: unknown;
+      const chunkEntered = Promise.withResolvers<void>();
+      const midStreamStallModel = new MockLanguageModelV4({
+        doStream: async ({ abortSignal }) => ({
+          stream: new ReadableStream<LanguageModelV4StreamPart>({
+            start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              controller.enqueue({ id: "t_1", type: "text-start" });
+              controller.enqueue({ delta: "Hi", id: "t_1", type: "text-delta" });
+              chunkEntered.resolve();
+              abortSignal?.addEventListener(
+                "abort",
+                () => {
+                  chunkAbortReason = abortSignal.reason;
+                  controller.error(abortSignal.reason);
+                },
+                { once: true },
+              );
+            },
+          }),
+        }),
+      });
+      const chunkAttempt = streamModelAttempt(
+        {},
+        { messages: [{ content: "hi", role: "user" }], model: midStreamStallModel },
+      );
+      const chunkConsumed = (async () => {
+        for await (const _part of chunkAttempt.fullStream) {
+        }
+      })();
+      await chunkEntered.promise;
+      await vi.advanceTimersByTimeAsync(359_999);
+      expect(chunkAbortReason).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await chunkConsumed;
+      expect((chunkAbortReason as { readonly name?: string }).name).toBe("TimeoutError");
     } finally {
       vi.useRealTimers();
     }

@@ -138,7 +138,7 @@ export type HarnessToolChoice = "auto" | "none" | "required" | { readonly tool: 
 
 /**
  * Timeout overrides (in milliseconds) passed to a model call.
- * `firstChunkMs` defaults to 240,000 ms (4 minutes) and `chunkMs` defaults to 600,000 ms (10 minutes); `totalMs` has no default cap.
+ * `firstChunkMs` defaults to 240,000 ms (4 minutes) and `chunkMs` defaults to 360,000 ms (6 minutes); `totalMs` has no default cap.
  * All values must be positive finite numbers at most `2_147_483_647` ms.
  */
 export interface HarnessCallTimeout {

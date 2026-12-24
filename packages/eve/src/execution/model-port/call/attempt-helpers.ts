@@ -63,7 +63,7 @@ import { buildGatewayAttributionHeaders, gatewayAgentTag } from "./model.js";
 import { modelInstructions, withTrailingUserNote } from "./request.js";
 
 const MODEL_FIRST_CHUNK_TIMEOUT_MS = 4 * 60_000;
-const MODEL_OUTPUT_TIMEOUT_MS = 10 * 60_000;
+const MODEL_OUTPUT_TIMEOUT_MS = 6 * 60_000;
 const EMPTY_META: CallAttemptMeta = { explicit: new Set() };
 
 class WrappedStageError {
