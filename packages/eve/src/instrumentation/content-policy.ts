@@ -185,7 +185,15 @@ export function withInstrumentationDecision(
         return decision.recordOutputs ? event : Object.freeze({ ...event, error: undefined });
       return decision.recordInputs ? event : Object.freeze({ ...event, outputRecords: undefined });
     case "model.retried":
-    case "model.settled":
+    case "model.settled": {
+      if (decision.recordOutputs) return event;
+      if (event.error instanceof Error && event.error.name.length > 0) {
+        const redacted = new Error("");
+        redacted.name = event.error.name;
+        return Object.freeze({ ...event, error: redacted });
+      }
+      return Object.freeze({ ...event, error: undefined });
+    }
     case "session.ended":
     case "turn.settled":
       return decision.recordOutputs ? event : Object.freeze({ ...event, error: undefined });

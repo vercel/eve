@@ -253,9 +253,13 @@ function instrumentationEventsOf(
     case "model.retried": {
       const scope = runAttempt(line, event.data.runId);
       if (scope === undefined) return [];
+      const retriedError = new Error(event.data.error.message);
+      if (event.data.error.name !== undefined && event.data.error.name.length > 0) {
+        retriedError.name = event.data.error.name;
+      }
       return [
         {
-          error: new Error(event.data.error.message),
+          error: retriedError,
           errorCode: event.data.error.code,
           idempotencyKey: attemptIdempotencyKey(scope),
           scope,
@@ -272,9 +276,13 @@ function instrumentationEventsOf(
         outcome === "interrupted" &&
         scope.turnId !== undefined &&
         line.view?.turns[scope.turnId]?.outcome === "cancelled";
+      const settledError = error === undefined ? undefined : new Error(error.message);
+      if (settledError !== undefined && error?.name !== undefined && error.name.length > 0) {
+        settledError.name = error.name;
+      }
       return [
         {
-          error: error === undefined ? undefined : new Error(error.message),
+          error: settledError,
           errorCode: error?.code ?? interruptedTurnErrorCode(line, scope.turnId, outcome),
           idempotencyKey,
           scope,

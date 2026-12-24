@@ -639,4 +639,33 @@ describe("interactions", () => {
       turnId: "turn_0",
     });
   });
+
+  it("restores error.name on model.retried and model.settled from ErrorInfo", async () => {
+    const { commit, heard } = session({ capturesContent: true });
+    await commit(...opening);
+    await commit(started("run_0", 0));
+    await commit({
+      data: {
+        attempt: 0,
+        error: { code: "MODEL_CALL_FAILED", message: "boom", name: "APICallError" },
+        runId: "run_0",
+      },
+      scope: { runId: "run_0", turnId: "turn_0" },
+      type: "model.retried",
+    } as SessionEvent);
+    await commit({
+      data: {
+        error: { code: "MODEL_CALL_FAILED", message: "boom", name: "APICallError" },
+        outcome: "failed",
+        runId: "run_0",
+      },
+      scope: { runId: "run_0", turnId: "turn_0" },
+      type: "model.settled",
+    } as SessionEvent);
+
+    const retried = of(heard, "model.retried")[0] as { error?: unknown } | undefined;
+    const settled = of(heard, "model.settled")[0] as { error?: unknown } | undefined;
+    expect((retried?.error as Error | undefined)?.name).toBe("APICallError");
+    expect((settled?.error as Error | undefined)?.name).toBe("APICallError");
+  });
 });

@@ -87,6 +87,7 @@ export interface TurnRow extends Introduced, Ended {
   readonly cause: Cause;
   readonly follows: string | null;
   readonly metadata?: JsonObject;
+  readonly runtime?: RuntimeIdentity;
   readonly status: "running" | "settled";
   readonly runs?: number;
   readonly reply?: readonly string[];

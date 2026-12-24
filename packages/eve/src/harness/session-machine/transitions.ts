@@ -182,6 +182,7 @@ export function receive(
         cause,
         follows: followedTurn(projection),
         ...(safeMetadata !== undefined && { metadata: safeMetadata }),
+        ...(runtime !== undefined && { runtime }),
         trace,
         turnId,
       }),

@@ -1,5 +1,6 @@
 import type { Context, SpanContext } from "@opentelemetry/api";
 import { enteredView } from "#harness/session-machine/current.js";
+import { turnUsage } from "#harness/session-usage.js";
 import { contextStorage } from "#context/container.js";
 import { callTurn } from "#protocol/session-projection/selectors.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
@@ -204,10 +205,30 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
       const metadata = eveActivationMetadata({ session, turn, sessionId });
       const steps = ending?.steps ?? turn.steps ?? fallbackCounts?.steps;
       const toolCalls = ending?.toolCalls ?? turn.toolCalls ?? fallbackCounts?.toolCalls;
+      const view = currentEnteredView();
+      const usage = view === undefined ? undefined : turnUsage(view, turnId);
+      const hasUsage =
+        usage !== undefined &&
+        (usage.inputTokens > 0 ||
+          usage.outputTokens > 0 ||
+          usage.cacheReadTokens > 0 ||
+          usage.cacheWriteTokens > 0 ||
+          usage.costUsd !== undefined ||
+          usage.marketCostUsd !== undefined);
       operation.attributes({
         ...metadata.attributes,
         ...(steps !== undefined && { "eve.turn.steps": steps }),
         ...(toolCalls !== undefined && { "eve.turn.tool_calls": toolCalls }),
+        ...(hasUsage && {
+          "gen_ai.usage.cache_read.input_tokens": usage.cacheReadTokens,
+          "gen_ai.usage.cache_write.input_tokens": usage.cacheWriteTokens,
+          "gen_ai.usage.input_tokens": usage.inputTokens,
+          "gen_ai.usage.output_tokens": usage.outputTokens,
+          ...(usage.costUsd !== undefined && { "gen_ai.usage.cost": usage.costUsd }),
+          ...(usage.marketCostUsd !== undefined && {
+            "gen_ai.usage.market_cost": usage.marketCostUsd,
+          }),
+        }),
       });
       operation.links(activationLinks(turn) ?? []);
       if (ending === undefined) await operation.complete({ outcomeUnknown: true });

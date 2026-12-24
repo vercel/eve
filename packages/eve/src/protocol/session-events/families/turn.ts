@@ -1,5 +1,5 @@
 import type { Cause, Envelope, ErrorInfo, JsonObject } from "../envelope.js";
-import type { TraceContext } from "./session.js";
+import type { RuntimeIdentity, TraceContext } from "./session.js";
 
 /** The payload of `turn.started`: a turn begins, with what caused it and the turn it follows. */
 export interface TurnStartedData {
@@ -9,6 +9,8 @@ export interface TurnStartedData {
   readonly follows: string | null;
   /** Optional durable per-turn metadata supplied when the turn started. */
   readonly metadata?: JsonObject;
+  /** The runtime/deployment that started this turn, marking deployment handoffs. */
+  readonly runtime?: RuntimeIdentity;
   readonly trace?: TraceContext;
 }
 
