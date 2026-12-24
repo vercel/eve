@@ -363,9 +363,9 @@ export async function evictScopedToken(
   try {
     principal = resolveScopedPrincipal(input, ctx);
     const key = principalKey(principal);
-    if (matches) {
+    if (matches !== undefined) {
       const cached = readCachedToken(ctx, cacheScope, key);
-      if (!cached || !matches(cached.token)) return false;
+      if (cached === undefined || !matches(cached.token)) return false;
     }
     ctx.get(ConnectionAuthorizationInFlightTokensKey)?.delete(inFlightTokenKey(cacheScope, key));
     evictCachedToken(ctx, cacheScope, key);

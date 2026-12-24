@@ -1,42 +1,36 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import { McpConnectionClient } from "#connections/runtime/mcp-client.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
 
-type RpcRequest = {
+type Incoming = {
   readonly id?: number;
   readonly method: string;
   readonly params?: { readonly name?: string };
+  readonly session: string | null;
+  readonly headers: Headers;
 };
-type Incoming = RpcRequest & { readonly session: string | null; readonly headers: Headers };
+type Respond = (request: Incoming) => Promise<Response | undefined> | Response | undefined;
 
-const tools = ["public", "private"].map((name) => ({
-  name,
-  inputSchema: { type: "object" },
-}));
+const tools = ["public", "private"].map((name) => ({ name, inputSchema: { type: "object" } }));
 const content = { content: [{ type: "text", text: "completed" }], isError: false };
 const clients: McpConnectionClient[] = [];
 
 function server(
-  respond: (request: Incoming) => Promise<Response | undefined>,
-  options: {
-    readonly sessionful?: boolean;
-    readonly authorization?: {
-      principalType: "app";
-      getToken(): Promise<{ token: string; expiresAt?: number }>;
-      evict(): void;
-    };
-    readonly headers?: Record<string, () => string>;
-  } = {},
+  respond: Respond = () => undefined,
+  {
+    sessionful = true,
+    ...connection
+  }: Partial<ResolvedConnectionDefinition> & { readonly sessionful?: boolean } = {},
 ) {
   const requests: Incoming[] = [];
-  let initializes = 0;
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const request = new Request(input, init);
     if (request.method !== "POST") return new Response(null, { status: 405 });
-    const rpc = (await request.json()) as RpcRequest;
+    const rpc = (await request.json()) as Omit<Incoming, "session" | "headers">;
     const incoming = {
       ...rpc,
       session: request.headers.get("mcp-session-id"),
@@ -44,7 +38,7 @@ function server(
     };
     requests.push(incoming);
     if (rpc.method === "initialize") {
-      initializes += 1;
+      const session = String(requests.filter((r) => r.method === "initialize").length);
       return Response.json(
         {
           jsonrpc: "2.0",
@@ -52,65 +46,76 @@ function server(
           result: {
             capabilities: {
               tools: {},
-              resources: {},
-              extensions: { "io.modelcontextprotocol/skills": {} },
+              ...(connection.skills && {
+                resources: {},
+                extensions: { "io.modelcontextprotocol/skills": {} },
+              }),
             },
             protocolVersion: "2025-06-18",
             serverInfo: { name: "concurrency", version: "1" },
           },
         },
-        { headers: options.sessionful ? { "mcp-session-id": String(initializes) } : {} },
+        { headers: sessionful ? { "mcp-session-id": session } : {} },
       );
     }
     if (rpc.id === undefined) return new Response(null, { status: 202 });
     const custom = await respond(incoming);
     if (custom !== undefined) return custom;
-    if (rpc.method === "tools/list") return reply(rpc, { tools });
-    if (rpc.method === "skills/list") return reply(rpc, { skills: [] });
-    if (rpc.method === "tools/call") return reply(rpc, content);
+    if (rpc.method === "tools/list") return reply(incoming, { tools });
+    if (rpc.method === "skills/list") return reply(incoming, { skills: [] });
+    if (rpc.method === "tools/call") return reply(incoming, content);
     throw new Error(`Unexpected MCP request: ${rpc.method}`);
   });
   const client = new McpConnectionClient({
     connectionName: "knowledge",
     description: "MCP concurrency fixture",
     logicalPath: "connections/knowledge.ts",
-    sourceId: "connections/knowledge",
-    sourceKind: "module",
-    headers: options.headers,
-    authorization: options.authorization,
     protocol: "mcp",
     protocolVersionDiscovery: false,
-    skills: true,
+    sourceId: "connections/knowledge",
+    sourceKind: "module",
     url: "https://mcp.example.test",
+    ...connection,
   });
   clients.push(client);
-  const call = (name = "public", callId = name) => client.executeTool(name, {}, { callId });
-  const read = () => client.readSkill("guide", undefined, new AbortController().signal);
-  const list = (method: string) =>
-    method === "tools/list" ? client.getToolMetadata() : client.listSkills();
-  return { client, requests, initializes: () => initializes, call, read, list };
+  return {
+    client,
+    call: (name = "public", callId = name) => client.executeTool(name, {}, { callId }),
+    sent: (method: string) => requests.filter((request) => request.method === method),
+  };
 }
 
-function reply(request: RpcRequest, result: unknown): Response {
+function reply(request: Incoming, result: unknown): Response {
   return Response.json({ jsonrpc: "2.0", id: request.id, result });
 }
 
-function sessionContext() {
+function challenge(request: Incoming): Response {
+  return reply(request, {
+    _meta: { "mcp/www_authenticate": "Bearer" },
+    content: [],
+    isError: true,
+  });
+}
+
+function status(code: number): Response {
+  return new Response(null, { status: code });
+}
+
+function app(
+  getToken: () => Promise<{ token: string; expiresAt?: number }>,
+  evict: () => void = vi.fn(),
+) {
+  return { principalType: "app" as const, getToken, evict };
+}
+
+function inSession<T>(run: () => Promise<T>): Promise<T> {
   const ctx = new ContextContainer();
   ctx.set(SessionKey, {
     auth: { current: null, initiator: null },
     sessionId: "shared",
     turn: { id: "one", sequence: 1 },
   });
-  return ctx;
-}
-
-function challenge(request: Incoming) {
-  return reply(request, {
-    _meta: { "mcp/www_authenticate": "Bearer" },
-    content: [],
-    isError: true,
-  });
+  return contextStorage.run(ctx, run);
 }
 
 function gate() {
@@ -133,401 +138,382 @@ function settle(promise: Promise<unknown>) {
   );
 }
 
+const signInRequired = { error: expect.any(ConnectionAuthorizationRequiredError) };
+
 afterEach(async () => {
   await Promise.all(clients.splice(0).map(async (client) => await client.close()));
   vi.unstubAllGlobals();
 });
 
-describe("MCP concurrent requests", () => {
-  it("reuses session state after a bearer expires, including parallel calls with the new token", async () => {
-    let token = "expired";
-    const { client, call, requests, initializes } = server(async () => undefined, {
-      sessionful: true,
-      authorization: {
-        principalType: "app",
-        getToken: async () => ({ token, expiresAt: token === "expired" ? 0 : Date.now() + 60000 }),
-        evict: vi.fn(),
-      },
+describe("MCP session lifecycle under concurrency", () => {
+  it.each(["tools/list", "skills/list"])(
+    "preserves a public %s when the other catalog needs sign-in",
+    async (publicMethod) => {
+      const pending = gate();
+      const { client } = server(
+        async (request) => {
+          if (request.method !== publicMethod) return status(401);
+          await pending.wait();
+        },
+        { skills: true, credentialBoundSessions: true },
+      );
+      const list = (method: string) =>
+        method === "tools/list" ? client.getToolMetadata() : client.listSkills();
+      const visible = settle(list(publicMethod));
+      await pending.entered;
+      await expect(
+        settle(list(publicMethod === "tools/list" ? "skills/list" : "tools/list")),
+      ).resolves.toEqual(signInRequired);
+      pending.release();
+      await expect(visible).resolves.toHaveProperty("value");
+      expect(client.reusable).toBe(true);
+    },
+  );
+
+  it.each(["tools/list", "skills/list"])(
+    "shares a reconnect when %s expires before the other listing",
+    async (first) => {
+      const late = gate();
+      const { client, sent } = server(
+        async (request) => {
+          if (request.session !== "1") return;
+          if (request.method !== first) await late.wait();
+          else await late.entered;
+          return status(404);
+        },
+        { skills: true, credentialBoundSessions: true },
+      );
+      const tools = client.getToolMetadata();
+      const skills = client.listSkills();
+      await (first === "tools/list" ? tools : skills);
+      late.release();
+      await Promise.all([tools, skills]);
+      expect(sent("initialize")).toHaveLength(2);
+      expect(sent("skills/list").map((r) => r.session)).toEqual(["1", "2"]);
+      expect(sent("tools/list").map((r) => r.session)).toEqual(["1", "2"]);
+    },
+  );
+
+  it("keeps listings and parallel tool calls on the session their per-request headers opened", async () => {
+    let next = 0;
+    const { client, call, sent } = server(undefined, {
+      credentialBoundSessions: true,
+      headers: { "X-Request-Id": () => String(++next) },
     });
-    await contextStorage.run(new ContextContainer(), async () => {
+    await inSession(async () => {
+      const [listed] = await Promise.all([
+        client.getToolMetadata(),
+        ...Array.from({ length: 6 }, (_, index) =>
+          call(index % 2 ? "private" : "public", String(index)),
+        ),
+      ]);
+      expect(listed.map((tool) => tool.name)).toEqual(["public", "private"]);
+    });
+    expect(sent("tools/call")).toHaveLength(6);
+    const initializes = sent("initialize");
+    for (const request of [...sent("tools/list"), ...sent("tools/call")]) {
+      expect(request.session).not.toBeNull();
+      expect(request.headers.get("x-request-id")).toBe(
+        initializes[Number(request.session) - 1]?.headers.get("x-request-id"),
+      );
+    }
+  });
+
+  it.each(["HTTP 401", "auth challenge", "skill 401"])(
+    "does not cancel an in-flight public call when another request gets a %s",
+    async (kind) => {
+      const publicCall = gate();
+      const { client, call, sent } = server(
+        async (request) => {
+          if (request.params?.name === "public") await publicCall.wait();
+          if (request.method === "skills/get") return status(401);
+          if (request.params?.name !== "private") return undefined;
+          return kind === "HTTP 401" ? status(401) : challenge(request);
+        },
+        {
+          sessionful: false,
+          skills: kind === "skill 401",
+          credentialBoundSessions: kind === "skill 401",
+        },
+      );
+      await client.getToolMetadata();
+      const pending = settle(call());
+      await publicCall.entered;
+      const denied =
+        kind === "skill 401"
+          ? client.readSkill("guide", undefined, new AbortController().signal)
+          : call("private");
+      await expect(settle(denied)).resolves.toEqual(signInRequired);
+      publicCall.release();
+      await expect(pending).resolves.toEqual({ value: content });
+      expect(sent("tools/call").filter((r) => r.params?.name === "public")).toHaveLength(1);
+      expect(client.reusable).toBe(true);
+    },
+  );
+
+  it("does not let a late challenge invalidate a replacement catalog", async () => {
+    const late = gate();
+    const { client, call, sent } = server(
+      async (request) => {
+        if (request.method === "skills/get") {
+          await late.wait();
+          return status(401);
+        }
+        if (request.params?.name === "private") return status(401);
+      },
+      { skills: true, credentialBoundSessions: true },
+    );
+    await client.getToolMetadata();
+    const pending = settle(client.readSkill("guide", undefined, new AbortController().signal));
+    await late.entered;
+    await expect(settle(call("private"))).resolves.toEqual(signInRequired);
+    await client.getToolMetadata();
+    late.release();
+    await expect(pending).resolves.toEqual(signInRequired);
+    await call();
+    expect(sent("initialize")).toHaveLength(2);
+    expect(sent("tools/list")).toHaveLength(2);
+  });
+
+  it("keeps a stale anonymous listing out of the signed-in catalog", async () => {
+    const anonymous = gate();
+    let auth = "anonymous";
+    const { client, sent } = server(
+      async (request) => {
+        if (request.method === "skills/list") return status(401);
+        const name = request.headers.get("authorization");
+        if (name === "anonymous") await anonymous.wait();
+        return reply(request, { tools: [{ name, inputSchema: { type: "object" } }] });
+      },
+      {
+        sessionful: false,
+        skills: true,
+        credentialBoundSessions: true,
+        headers: { Authorization: () => auth },
+      },
+    );
+    await inSession(async () => {
+      const pending = client.getToolMetadata();
+      await anonymous.entered;
+      await expect(settle(client.listSkills())).resolves.toEqual(signInRequired);
+      auth = "signed-in";
+      const signedIn = await client.getToolMetadata();
+      anonymous.release();
+      expect((await pending)[0]?.name).toBe("anonymous");
+      expect(signedIn[0]?.name).toBe(auth);
+      expect(await client.getToolMetadata()).toEqual(signedIn);
+      expect(sent("tools/list")).toHaveLength(2);
+    });
+  });
+
+  it("evicts a bearer challenged on a cold call and lists again on a fresh session", async () => {
+    const evict = vi.fn();
+    let next = 0;
+    const { client, call, sent } = server(
+      (request) => (request.method === "tools/call" ? challenge(request) : undefined),
+      {
+        credentialBoundSessions: true,
+        headers: { "x-request-id": () => String(++next) },
+        authorization: app(async () => ({ token: "rejected" }), evict),
+      },
+    );
+    await inSession(async () => {
+      await expect(settle(call())).resolves.toEqual(signInRequired);
+      expect(evict).toHaveBeenCalledOnce();
+      await client.getToolMetadata();
+    });
+    expect(sent("tools/list").map((request) => request.session)).toEqual(["1", "3"]);
+    expect(sent("tools/call").map((request) => request.session)).toEqual(["2"]);
+  });
+
+  it("reuses one replacement session for parallel calls after a bearer expires", async () => {
+    let token = "expired";
+    const { client, call, sent } = server(undefined, {
+      credentialBoundSessions: true,
+      authorization: app(async () => ({
+        token,
+        expiresAt: token === "expired" ? 0 : Date.now() + 60_000,
+      })),
+    });
+    await inSession(async () => {
       await client.getToolMetadata();
       token = "fresh";
-      await Promise.all([call("public", "one"), call("public", "two")]);
+      await Promise.all([call("public", "one"), call("private", "two")]);
       await call("public", "three");
     });
-    const calls = requests.filter((request) => request.method === "tools/call");
+    const calls = sent("tools/call");
     expect(calls.map((request) => request.headers.get("authorization"))).toEqual(
       Array(3).fill("Bearer fresh"),
     );
     expect(calls.map((request) => request.session)).toEqual(["2", "2", "2"]);
-    expect(initializes()).toBe(2);
+    expect(sent("initialize")).toHaveLength(2);
   });
 
-  it("reuses the replacement session after refreshing a 401 during a tool call", async () => {
+  it("reuses the replacement session after refreshing a bearer rejected during a call", async () => {
     let token = "old";
-    const { client, call, requests } = server(
-      async (request) => {
-        if (
-          request.method === "tools/call" &&
-          request.headers.get("authorization") === "Bearer old"
-        )
-          return new Response(null, { status: 401 });
-        return undefined;
-      },
+    const { client, call, sent } = server(
+      (request) =>
+        request.method === "tools/call" && request.headers.get("authorization") === "Bearer old"
+          ? status(401)
+          : undefined,
       {
-        sessionful: true,
-        authorization: {
-          principalType: "app",
-          getToken: async () => ({ token }),
-          evict: () => {
+        credentialBoundSessions: true,
+        authorization: app(
+          async () => ({ token }),
+          () => {
             token = "new";
           },
-        },
+        ),
       },
     );
-    await contextStorage.run(new ContextContainer(), async () => {
+    await inSession(async () => {
       await client.getToolMetadata();
       await call("private");
       await call("public");
     });
-    expect(requests.filter((r) => r.method === "tools/call").map((r) => r.session)).toEqual([
-      "1",
-      "2",
-      "2",
-    ]);
+    expect(sent("tools/call").map((request) => request.session)).toEqual(["1", "2", "2"]);
   });
 
   it("requests sign-in when the server rejects both the initial and refreshed bearer", async () => {
-    const tokens: (string | null)[] = [];
     let next = 0;
-    const { call, initializes } = server(
-      async (request) => {
-        if (request.method !== "tools/call") return undefined;
-        tokens.push(request.headers.get("authorization"));
-        return new Response(null, { status: 401 });
-      },
+    const { call, sent } = server(
+      (request) => (request.method === "tools/call" ? status(401) : undefined),
       {
-        sessionful: true,
-        authorization: {
-          principalType: "app",
-          getToken: async () => ({ token: String(++next) }),
-          evict: vi.fn(),
-        },
+        credentialBoundSessions: true,
+        authorization: app(async () => ({ token: String(++next) })),
       },
     );
-    await contextStorage.run(new ContextContainer(), async () => {
-      await expect(call("private")).rejects.toBeInstanceOf(ConnectionAuthorizationRequiredError);
+    await inSession(async () => {
+      await expect(settle(call("private"))).resolves.toEqual(signInRequired);
     });
-    expect(tokens).toEqual(["Bearer 1", "Bearer 2"]);
-    expect(initializes()).toBe(2);
+    expect(sent("tools/call").map((request) => request.headers.get("authorization"))).toEqual([
+      "Bearer 1",
+      "Bearer 2",
+    ]);
+    expect(sent("initialize")).toHaveLength(2);
   });
 
-  it("evicts a challenged bearer after a per-request header changes the session", async () => {
+  it.each([
+    { token: "the same", evictions: 1 },
+    { token: "a rotated", evictions: 0 },
+  ])("evicts a late-challenged bearer only when $token token is still cached", async (row) => {
+    const late = gate();
     const evict = vi.fn();
-    const ctx = sessionContext();
-    let next = 0;
-    const { client, call, requests } = server(
-      async (request) => (request.method === "tools/call" ? challenge(request) : undefined),
+    let id = "a";
+    const same = row.evictions === 1;
+    const { client, call } = server(
+      async (request) => {
+        if (request.params?.name !== "private") return undefined;
+        await late.wait();
+        return challenge(request);
+      },
       {
-        sessionful: true,
-        headers: { "x-request-id": () => String(++next) },
-        authorization: {
-          principalType: "app",
-          getToken: async () => ({ token: "rejected" }),
+        credentialBoundSessions: true,
+        headers: { "x-request-id": () => id },
+        authorization: app(
+          async () => ({
+            token: same ? "stable" : id,
+            expiresAt: !same && id === "a" ? 0 : Date.now() + 60_000,
+          }),
           evict,
-        },
+        ),
       },
     );
-    await contextStorage.run(ctx, async () => {
-      await expect(call()).rejects.toBeInstanceOf(ConnectionAuthorizationRequiredError);
-      expect(evict).toHaveBeenCalledOnce();
+    await inSession(async () => {
       await client.getToolMetadata();
+      const challenged = settle(call("private"));
+      await late.entered;
+      id = "b";
+      await call("public");
+      late.release();
+      await expect(challenged).resolves.toEqual(signInRequired);
     });
-    expect(requests.filter((r) => r.method === "tools/list")).toHaveLength(2);
+    expect(evict).toHaveBeenCalledTimes(row.evictions);
   });
 
-  it.each([true, false])(
-    "only evicts a late challenged bearer if still cached (same: %s)",
-    async (same) => {
-      const ctx = sessionContext();
-      const blocked = gate();
-      const evict = vi.fn();
-      let id = "a";
-      const { client, call } = server(
-        async (request) => {
-          if (request.params?.name !== "private") return undefined;
-          await blocked.wait();
-          return challenge(request);
-        },
-        {
-          sessionful: true,
-          headers: { "x-request-id": () => id },
-          authorization: {
-            principalType: "app",
-            getToken: async () => ({
-              token: same ? "stable" : id,
-              expiresAt: !same && id === "a" ? 0 : Date.now() + 60_000,
-            }),
-            evict,
-          },
-        },
-      );
-      await contextStorage.run(ctx, async () => {
-        await client.getToolMetadata();
-        const late = settle(call("private"));
-        await blocked.entered;
-        id = "b";
-        await call("public");
-        blocked.release();
-        await expect(late).resolves.toHaveProperty(
-          "error",
-          expect.any(ConnectionAuthorizationRequiredError),
-        );
-        expect(evict).toHaveBeenCalledTimes(same ? 1 : 0);
-      });
-    },
-  );
-
-  it("keeps sessionful listings and tool calls usable with per-request headers", async () => {
-    const ctx = sessionContext();
-    let next = 0;
-    const { client, call, requests } = server(async () => undefined, {
-      sessionful: true,
-      headers: { "X-Request-Id": () => String(++next) },
-    });
-    await contextStorage.run(ctx, async () => {
-      await client.connect();
-      const [listed, skills] = await Promise.all([client.getToolMetadata(), client.listSkills()]);
-      expect(listed.map((t) => t.name)).toEqual(["public", "private"]);
-      expect(skills).toEqual([]);
-      await Promise.all(Array.from({ length: 6 }, (_, index) => call("public", String(index))));
-    });
-    expect(requests.filter((r) => r.method === "tools/call")).toHaveLength(6);
-    const sessions = requests.filter((r) => r.method === "initialize");
-    for (const request of requests) {
-      if (!request.session) continue;
-      expect(request.headers.get("x-request-id")).toBe(
-        sessions[Number(request.session) - 1]?.headers.get("x-request-id"),
-      );
-    }
-  });
-  it.each(["tools/list", "skills/list"])(
-    "preserves a public %s while the other listing requires sign-in",
-    async (publicMethod) => {
-      const publicRequest = gate();
-      const { client, initializes, list } = server(async (request) => {
-        if (request.method !== publicMethod) return new Response(null, { status: 401 });
-        await publicRequest.wait();
-        return undefined;
-      });
-      const publicResult = settle(list(publicMethod));
-      await publicRequest.entered;
-      const privateMethod = publicMethod === "tools/list" ? "skills/list" : "tools/list";
-      await expect(list(privateMethod)).rejects.toBeInstanceOf(
-        ConnectionAuthorizationRequiredError,
-      );
-      publicRequest.release();
-      await expect(publicResult).resolves.toEqual({
-        value:
-          publicMethod === "tools/list" ? tools.map((tool) => ({ ...tool, description: "" })) : [],
-      });
-      expect(client.reusable).toBe(true);
-      await client.connect();
-      expect(initializes()).toBe(2);
-    },
-  );
-
-  it("does not reuse a pending anonymous catalog after a challenge and sign-in", async () => {
-    const ctx = sessionContext();
-    await contextStorage.run(ctx, async () => {
-      const anonymousRequest = gate();
-      let token = "anonymous";
-      const { client, initializes } = server(
-        async (request) => {
-          if (request.method === "skills/list") return new Response(null, { status: 401 });
-          if (request.method === "tools/list") {
-            const name =
-              request.headers.get("authorization") === "anonymous" ? "public" : "signed-in";
-            if (name === "public") await anonymousRequest.wait();
-            return reply(request, { tools: [{ name, inputSchema: { type: "object" } }] });
-          }
-          return undefined;
-        },
-        { headers: { Authorization: () => token } },
-      );
-      const anonymous = settle(client.getToolMetadata());
-      await anonymousRequest.entered;
-      await expect(client.listSkills()).rejects.toBeInstanceOf(
-        ConnectionAuthorizationRequiredError,
-      );
-      token = "signed-in";
-      const signedIn = await client.getToolMetadata();
-      expect(signedIn.map((tool) => tool.name)).toEqual(["signed-in"]);
-      anonymousRequest.release();
-      await expect(anonymous).resolves.toHaveProperty("value");
-      await expect(client.getToolMetadata()).resolves.toEqual(signedIn);
-      expect(initializes()).toBe(2);
-    });
-  });
-
-  it.each(["skill 401", "tool 401", "tool challenge"])(
-    "does not cancel an in-flight tool call on a %s",
-    async (kind) => {
-      const publicRequest = gate();
-      const { client, requests, call, read } = server(async (request) => {
-        if (request.method === "tools/call" && request.params?.name === "public") {
-          await publicRequest.wait();
-          return undefined;
-        }
-        if (request.method === "skills/get" || request.params?.name === "private") {
-          if (kind === "tool challenge") return challenge(request);
-          return new Response(null, { status: 401 });
-        }
-        return undefined;
-      });
-      await client.getToolMetadata();
-      const publicResult = settle(call());
-      await publicRequest.entered;
-      const denied = kind === "skill 401" ? read() : call("private");
-      await expect(denied).rejects.toBeInstanceOf(ConnectionAuthorizationRequiredError);
-      publicRequest.release();
-      await expect(publicResult).resolves.toEqual({ value: content });
-      expect(requests.filter((request) => request.params?.name === "public")).toHaveLength(1);
-      expect(client.reusable).toBe(true);
-    },
-  );
-
-  it("does not retire a replacement transport when an old request returns a late 401", async () => {
-    const skillRequest = gate();
-    const toolRequest = gate();
-    const { client, initializes, call, read } = server(async (request) => {
-      if (request.method === "skills/get") {
-        await skillRequest.wait();
-        return new Response(null, { status: 401 });
+  it("retries a late 404 from an expired session on the replacement session", async () => {
+    const bothEntered = Promise.withResolvers<void>();
+    const expire = {
+      public: Promise.withResolvers<void>(),
+      private: Promise.withResolvers<void>(),
+    };
+    const replacement = gate();
+    const { client, call, sent } = server(async (request) => {
+      if (request.method !== "tools/call") return undefined;
+      const name = request.params?.name === "private" ? "private" : "public";
+      if (request.session === "1") {
+        if (sent("tools/call").length === 2) bothEntered.resolve();
+        await expire[name].promise;
+        return status(404);
       }
-      if (request.params?.name === "private") return new Response(null, { status: 401 });
-      if (request.method === "tools/call") await toolRequest.wait();
+      if (name === "public") await replacement.wait();
       return undefined;
     });
     await client.getToolMetadata();
-    const deniedSkill = settle(read());
-    await skillRequest.entered;
-    await expect(call("private")).rejects.toBeInstanceOf(ConnectionAuthorizationRequiredError);
-    const publicCall = settle(call());
-    await toolRequest.entered;
-    skillRequest.release();
-    await expect(deniedSkill).resolves.toHaveProperty(
-      "error",
-      expect.any(ConnectionAuthorizationRequiredError),
-    );
-    toolRequest.release();
-    await expect(publicCall).resolves.toEqual({ value: content });
-    expect(initializes()).toBe(2);
+    const first = settle(call("public"));
+    const late = settle(call("private"));
+    await bothEntered.promise;
+    expire.public.resolve();
+    await replacement.entered;
+    expire.private.resolve();
+    await expect(late).resolves.toEqual({ value: content });
+    replacement.release();
+    await expect(first).resolves.toEqual({ value: content });
+    expect(sent("tools/call").map((request) => request.session)).toEqual(["1", "1", "2", "2"]);
+    expect(sent("initialize")).toHaveLength(2);
     expect(client.reusable).toBe(true);
   });
 
-  it.each(["tools/list", "skills/list"])(
-    "shares one reconnect when %s expires before a late 404 from the other listing",
-    async (firstMethod) => {
-      const entered = Promise.withResolvers<void>();
-      const expireFirst = Promise.withResolvers<void>();
-      const expireLate = Promise.withResolvers<void>();
-      const replacement = gate();
-      let oldRequests = 0;
-      const { client, initializes, requests } = server(
-        async (request) => {
-          if (request.session === "1") {
-            oldRequests += 1;
-            if (oldRequests === 2) entered.resolve();
-            await (request.method === firstMethod ? expireFirst.promise : expireLate.promise);
-            return new Response(null, { status: 404 });
-          }
-          if (request.session === "2" && request.method === firstMethod) await replacement.wait();
-          return undefined;
-        },
-        { sessionful: true },
-      );
-      await client.connect();
-      const toolResult = settle(client.getToolMetadata());
-      const skillResult = settle(client.listSkills());
-      await entered.promise;
-      expireFirst.resolve();
-      await replacement.entered;
-      expireLate.resolve();
-      await expect(
-        firstMethod === "tools/list" ? skillResult : toolResult,
-      ).resolves.not.toHaveProperty("error");
-      replacement.release();
-      await expect(toolResult).resolves.toHaveProperty("value");
-      await expect(skillResult).resolves.toEqual({ value: [] });
-      expect(initializes()).toBe(2);
-      expect(requests.filter((request) => request.method === "tools/list")).toHaveLength(2);
-      expect(requests.filter((request) => request.method === "skills/list")).toHaveLength(2);
-      expect(client.reusable).toBe(true);
-    },
-  );
-
   it.each([200, 500])(
     "does not cancel or replay a concurrent mutation returning HTTP %s when a listing expires",
-    async (status) => {
-      const mutationRequest = gate();
-      const { client, initializes, requests, call } = server(
-        async (request) => {
-          if (request.method === "tools/call") {
-            await mutationRequest.wait();
-            return status === 200 ? reply(request, content) : new Response(null, { status });
-          }
-          if (request.method === "skills/list" && request.session === "1") {
-            return new Response(null, { status: 404 });
-          }
-          return undefined;
-        },
-        { sessionful: true },
-      );
+    async (code) => {
+      const mutation = gate();
+      const { client, call, sent } = server(async (request) => {
+        if (request.method === "tools/call") {
+          await mutation.wait();
+          return code === 200 ? reply(request, content) : status(code);
+        }
+        if (
+          request.method === "tools/list" &&
+          request.session === "1" &&
+          sent("tools/list").length > 1
+        ) {
+          return status(404);
+        }
+        return undefined;
+      });
       await client.getToolMetadata();
-      const mutation = settle(call("public", "mutation"));
-      await mutationRequest.entered;
-      await expect(client.listSkills()).resolves.toEqual([]);
-      mutationRequest.release();
-      if (status === 200) await expect(mutation).resolves.toEqual({ value: content });
-      else await expect(mutation).resolves.toHaveProperty("error.statusCode", 500);
-      expect(requests.filter((request) => request.method === "tools/call")).toHaveLength(1);
-      expect(initializes()).toBe(2);
+      const pending = settle(call("public", "mutation"));
+      await mutation.entered;
+      await expect(client.getToolMetadata({ refresh: true })).resolves.toHaveLength(2);
+      mutation.release();
+      if (code === 200) await expect(pending).resolves.toEqual({ value: content });
+      else await expect(pending).resolves.toHaveProperty("error.statusCode", 500);
+      expect(sent("tools/call")).toHaveLength(1);
+      expect(sent("initialize")).toHaveLength(2);
     },
   );
 
-  it("does not multiply tool-call expiry retries through catalog reloads", async () => {
-    const { initializes, requests, call } = server(
-      async (request) => {
-        if (
-          request.method === "tools/call" ||
-          (request.method === "tools/list" && request.session !== "1")
-        ) {
-          return new Response(null, { status: 404 });
-        }
-        return undefined;
-      },
-      { sessionful: true },
+  it("retries an expired tool call once without multiplying through catalog reloads", async () => {
+    const { call, sent } = server((request) =>
+      request.method === "tools/call" ||
+      (request.method === "tools/list" && request.session !== "1")
+        ? status(404)
+        : undefined,
     );
     await expect(call("public", "mutation")).rejects.toThrow(/404/u);
-    expect(initializes()).toBe(2);
-    expect(requests.filter((request) => request.method === "tools/call")).toHaveLength(2);
+    expect(sent("initialize")).toHaveLength(2);
+    expect(sent("tools/call")).toHaveLength(2);
   });
 
-  it("bounds expiry retries to one and does not retry a sessionless 404", async () => {
-    const { client, initializes, requests } = server(
-      async () => new Response(null, { status: 404 }),
-      {
-        sessionful: true,
-      },
-    );
-    await expect(client.listSkills()).rejects.toThrow(/404/u);
-    expect(initializes()).toBe(2);
-    expect(requests.filter((request) => request.method === "skills/list")).toHaveLength(2);
-    expect(client.reusable).toBe(false);
-
-    const sessionless = server(async () => new Response(null, { status: 404 }));
-    await expect(sessionless.client.listSkills()).rejects.toThrow(/404/u);
-    expect(sessionless.initializes()).toBe(1);
+  it.each([
+    { sessionful: true, attempts: 2 },
+    { sessionful: false, attempts: 1 },
+  ])("retries a 404 listing $attempts time(s) when sessionful is $sessionful", async (row) => {
+    const { client, sent } = server(() => status(404), { sessionful: row.sessionful });
+    await expect(client.getToolMetadata()).rejects.toThrow(/404/u);
+    expect(sent("initialize")).toHaveLength(row.attempts);
+    expect(sent("tools/list")).toHaveLength(row.attempts);
+    if (row.sessionful) expect(client.reusable).toBe(false);
   });
 });
