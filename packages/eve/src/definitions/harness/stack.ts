@@ -216,7 +216,7 @@ export type HarnessLayer = {
   readonly prepareAnnouncements?: (run: InternalLayerRun) => Promise<unknown>;
   readonly prepareSystem?: (run: InternalLayerRun) => Promise<unknown>;
   readonly prepareTools?: (run: InternalLayerRun) => Promise<unknown>;
-  readonly prepareTurnContext?: (run: InternalLayerRun) => Promise<(() => void) | void>;
+  readonly prepareTurnContext?: (run: InternalLayerRun) => (() => void) | undefined;
   readonly resolveAnnouncements?: Resolver<Readonly<Record<string, Announcement>>>;
   readonly resolveHarnessModel?: ResolveHarnessModel;
   readonly resolveMessages?: Resolver<readonly AnchoredEntry[]>;
@@ -732,13 +732,17 @@ export function harnessStepDraft(
   const runTurnContext = runStage<readonly EveModelMessage[]>([], "TurnContext", async () =>
     baseRun(await loadTools(), await loadSystem()),
   );
-  const prepareTurnContextLayers = hasNativeAsyncContext
-    ? stack.layers
-        .flatMap((layer) =>
-          layer.prepareTurnContext !== undefined ? [layer.prepareTurnContext] : [],
-        )
-        .reverse()
-    : [];
+  const prepareTurnContextLayers: NonNullable<HarnessLayer["prepareTurnContext"]>[] = [];
+  if (hasNativeAsyncContext) {
+    for (const layer of stack.layers) {
+      if (layer.prepareTurnContext !== undefined) {
+        prepareTurnContextLayers.push(layer.prepareTurnContext);
+      } else if (typeof layer.definition?.turnContext === "function") {
+        break;
+      }
+    }
+    prepareTurnContextLayers.reverse();
+  }
   return {
     announcements: runStage<Readonly<Record<string, Announcement>>>({}, "Announcements", async () =>
       baseRun(await loadTools(), []),
@@ -750,16 +754,33 @@ export function harnessStepDraft(
         ? runTurnContext
         : once(() =>
             withCtx(async () => {
-              const earlyRun = baseRun(await loadTools(), []);
-              const pending = prepareTurnContextLayers.map((prepare) =>
-                Promise.resolve()
-                  .then(() => prepare(earlyRun))
-                  .catch(() => undefined),
-              );
+              const tools = await loadTools();
+              const controller = new AbortController();
+              const outerSignal = input.where.signal;
+              const onOuterAbort = () => controller.abort(outerSignal?.reason);
+              if (outerSignal !== undefined) {
+                if (outerSignal.aborted) controller.abort(outerSignal.reason);
+                else outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+              }
+              const earlyRun: InternalLayerRun = {
+                ...baseRun(tools, []),
+                where: { ...input.where, signal: controller.signal },
+              };
+              const cleanups: (() => void)[] = [];
+              for (const prepare of prepareTurnContextLayers) {
+                try {
+                  const cleanup = prepare(earlyRun);
+                  if (cleanup !== undefined) cleanups.push(cleanup);
+                } catch {}
+              }
               try {
                 return await runTurnContext();
+              } catch (error) {
+                controller.abort(error);
+                throw error;
               } finally {
-                for (const cleanup of await Promise.all(pending)) cleanup?.();
+                outerSignal?.removeEventListener("abort", onOuterAbort);
+                for (const cleanup of cleanups) cleanup();
               }
             }),
           ),

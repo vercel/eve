@@ -132,7 +132,7 @@ function buildMemoryHarness(
   options?: MemoryLayerOptions,
 ): {
   readonly harness: Harness;
-  readonly prepareTurnContext: (run: InternalLayerRun) => Promise<(() => void) | void>;
+  readonly prepareTurnContext: (run: InternalLayerRun) => (() => void) | undefined;
 } {
   const id = `memory:${memory.slot}:recall`;
   const append = memory.supersede === "append";
@@ -221,7 +221,7 @@ function buildMemoryHarness(
                 turn,
               };
         const normalized: MemoryRecallState = JSON.parse(JSON.stringify(next));
-        cache.set(cacheKey, normalized);
+        if (!scopeCtx.abortSignal.aborted) cache.set(cacheKey, normalized);
         return { ok: true, value: normalized };
       } catch (error) {
         return { error, ok: false };
@@ -256,9 +256,9 @@ function buildMemoryHarness(
     return outcome.value;
   };
 
-  const prepareTurnContext = async (run: InternalLayerRun): Promise<(() => void) | void> => {
+  const prepareTurnContext = (run: InternalLayerRun): (() => void) | undefined => {
     const container = run.container instanceof ContextContainer ? run.container : activeContainer();
-    if (container === undefined) return;
+    if (container === undefined) return undefined;
     const obs = observerCtxFor(run);
     const scopeCtx: ScopeContext = {
       abortSignal: obs.abortSignal ?? neverAborted,
@@ -273,8 +273,7 @@ function buildMemoryHarness(
       toAiSdkMessages(obs.history),
       recallState.get(),
     );
-    await promise;
-    if (cacheKey === undefined || inflight === undefined) return;
+    if (cacheKey === undefined || inflight === undefined) return undefined;
     return () => {
       if (inflight.get(cacheKey) === promise) inflight.delete(cacheKey);
     };
