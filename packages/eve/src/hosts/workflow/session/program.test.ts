@@ -1,13 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createInitialSessionValues } from "#execution/initial-session-values.js";
-import { finalizeSession } from "#execution/session/finalization.js";
+import { finalizeSession } from "#hosts/workflow/session/finalization.js";
 import { prewarmSessionStep } from "#hosts/workflow/session/prewarm-step.js";
 import {
   runPreparedSession,
   type SessionBoot,
   type SessionHost,
-} from "#execution/session/program.js";
+} from "#hosts/workflow/session/program.js";
 import {
   createSessionInbox,
   type InboxHook,

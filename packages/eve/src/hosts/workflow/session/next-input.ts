@@ -1,12 +1,12 @@
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
 import { pendingContinuation, pendingSessionEnd } from "#definitions/continuation.js";
-import { controlDeliveryOf } from "#execution/session/control-delivery.js";
+import { controlDeliveryOf } from "#hosts/workflow/session/control-delivery.js";
 import type { ControlSettlement } from "#harness/facts.js";
 import type { DataEmittedData } from "#protocol/session-events/families/data.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
-import { ingestDelivery } from "#execution/session/ingest-delivery.js";
+import { ingestDelivery } from "#hosts/workflow/session/ingest-delivery.js";
 import type {
   ControlOrigin,
   SessionControl,
@@ -14,7 +14,7 @@ import type {
   TurnSelection,
 } from "#execution/session/input-queue.js";
 import type { SessionInboxHandle, SessionInboxReader } from "#execution/session-inbox/inbox.js";
-import { admitSessionInboxPayload } from "#execution/session/admission.js";
+import { admitSessionInboxPayload } from "#hosts/workflow/session/admission.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
 

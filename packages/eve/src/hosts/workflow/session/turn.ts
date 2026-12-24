@@ -2,7 +2,7 @@ import { pendingSessionEnd } from "#definitions/continuation.js";
 import { EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import { readSerializedSessionSchedule, turnCapabilities } from "#context/session-schedule.js";
 import { formatEarlierRemoteCallerInputError } from "#protocol/remote-agent-protocol.js";
-import { controlDeliveryOf } from "#execution/session/control-delivery.js";
+import { controlDeliveryOf } from "#hosts/workflow/session/control-delivery.js";
 
 import type { SessionCapabilities, TurnCaller } from "#channel/types.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
@@ -21,7 +21,7 @@ import {
   isAppliedRunMessage,
   takeLeadingAppliedRunMessages,
   withdrawOutcomeRunQuestions,
-} from "#execution/session/workflow-tool-run.js";
+} from "#hosts/workflow/session/workflow-tool-run.js";
 import type {
   AppliedRunMessage,
   ApplyRunMessagesInput,
@@ -55,7 +55,7 @@ import type {
 } from "#execution/session/turn-step-types.js";
 import { exhaustedStepError } from "#execution/workflow-errors.js";
 import { isObject, readNonEmptyString } from "#shared/guards.js";
-import { ActiveTurn } from "#execution/session/active-turn.js";
+import { ActiveTurn } from "#hosts/workflow/session/active-turn.js";
 import type { TurnControl } from "#execution/session/turn-control.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 

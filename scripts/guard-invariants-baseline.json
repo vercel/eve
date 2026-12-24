@@ -22,13 +22,7 @@
   ],
   "rule51_factBuildersByFile": {},
   "rule59_nitroVirtualIdAllowlist": [],
-  "rule66_workflowStepImportsByFile": {
-    "packages/eve/src/execution/session/active-turn.ts": 3,
-    "packages/eve/src/execution/session/owner-boot.ts": 3,
-    "packages/eve/src/execution/session/program.ts": 7,
-    "packages/eve/src/execution/session/turn-step.ts": 2,
-    "packages/eve/src/execution/session/turn.ts": 4
-  },
+  "rule66_workflowStepImportsByFile": {},
   "rule90_internalInboundByDomain": {
     "packages/eve/src/channel": 6,
     "packages/eve/src/channels": 5,
@@ -41,7 +35,7 @@
     "packages/eve/src/dynamic": 1,
     "packages/eve/src/embed": 1,
     "packages/eve/src/evals": 3,
-    "packages/eve/src/execution": 12,
+    "packages/eve/src/execution": 11,
     "packages/eve/src/framework": 10,
     "packages/eve/src/hosts": 10,
     "packages/eve/src/instrumentation": 9,

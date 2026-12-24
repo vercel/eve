@@ -3,7 +3,7 @@ import { settleControlDeliveryStep } from "#hosts/workflow/session/settle-contro
 import type { ControlSettlement } from "#harness/facts.js";
 import { emitDataStep } from "#hosts/workflow/session/emit-data-step.js";
 import type { DataEmittedData } from "#protocol/session-events/families/data.js";
-import { controlDeliveryOf } from "#execution/session/control-delivery.js";
+import { controlDeliveryOf } from "#hosts/workflow/session/control-delivery.js";
 import type { ControlDelivery } from "#harness/types.js";
 import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
 import { runServingToolStubs, type ToolStubHost } from "#execution/tool-stub-host.js";
@@ -21,9 +21,9 @@ import type { DurableSessionState } from "#execution/durable-session-store.js";
 import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
 import { turnCoordinates } from "#protocol/session-projection.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import { nextTurnDelivery, type NextTurnInstruction } from "#execution/session/next-input.js";
+import { nextTurnDelivery, type NextTurnInstruction } from "#hosts/workflow/session/next-input.js";
 import { SessionInputQueue, type ControlOrigin } from "#execution/session/input-queue.js";
-import { SessionExecution, type SessionTurnHost } from "#execution/session/turn.js";
+import { SessionExecution, type SessionTurnHost } from "#hosts/workflow/session/turn.js";
 import {
   createTurnControl,
   nextTurnControl,
@@ -33,7 +33,7 @@ import { SessionStateCursor } from "#execution/session/state-cursor.js";
 import {
   takeLeadingContinuationWakeMessages,
   withdrawOutcomeRunQuestions,
-} from "#execution/session/workflow-tool-run.js";
+} from "#hosts/workflow/session/workflow-tool-run.js";
 import {
   hasWorkingDetachedTasks,
   idleResumableWorkflowTasks,
@@ -43,7 +43,10 @@ import {
 import { runMessageBatchBudget } from "#execution/tools/workflow/messages.js";
 import type { TurnOutcome, TurnStepPayload } from "#execution/session/turn-step-types.js";
 import { settleCancelledTurnStep } from "#hosts/workflow/runtime/settle-cancelled-turn-step.js";
-import { finalizeSession, type SessionTerminalOutcome } from "#execution/session/finalization.js";
+import {
+  finalizeSession,
+  type SessionTerminalOutcome,
+} from "#hosts/workflow/session/finalization.js";
 import { type SessionInboxHandle } from "#execution/session-inbox/inbox.js";
 import type { SessionTimeoutControl } from "#execution/session/timeout.js";
 import type { SessionHandoff } from "#hosts/workflow/session/handoff.js";

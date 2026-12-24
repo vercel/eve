@@ -1,6 +1,6 @@
 import { getWorkflowMetadata } from "@workflow/core";
 import { traceSessionHandover } from "#hosts/workflow/session/handover-tracing.js";
-import { turnStepOn, type SessionStepHost } from "#execution/session/turn-step.js";
+import { turnStepOn, type SessionStepHost } from "#hosts/workflow/session/turn-step.js";
 import type { TurnStepInput, TurnStepResult } from "#execution/session/turn-step-types.js";
 import { workflowHost } from "#hosts/workflow/host/host.js";
 import { startWorkflowToolRun } from "#hosts/workflow/host/start-run.js";
