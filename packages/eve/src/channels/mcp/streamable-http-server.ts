@@ -124,7 +124,6 @@ export interface McpServerTool {
 
 export interface McpServerFeature {
   readonly capabilities: McpJsonObject;
-  readonly extensions?: McpServerOptions["extensions"];
   register?(server: McpServer): void;
 }
 
@@ -500,12 +499,10 @@ function createServer(
     options.tools === undefined && options.publishedTools === undefined
       ? {}
       : { tools: { listChanged: false } };
-  const extensions: NonNullable<McpServerOptions["extensions"]>[number][] = [];
   for (const feature of options.features ?? []) {
     for (const [key, value] of Object.entries(feature.capabilities)) {
       capabilities[key] = { ...capabilities[key], ...(value as McpJsonObject) };
     }
-    if (feature.extensions !== undefined) extensions.push(...feature.extensions);
   }
   const serverOptions: { -readonly [K in keyof McpServerOptions]: McpServerOptions[K] } = {
     cacheHints: Object.fromEntries(
@@ -517,7 +514,6 @@ function createServer(
       ]),
     ),
     capabilities,
-    ...(extensions.length > 0 && { extensions }),
     logger: mcpSdkLogger,
     maxToolInputElements: 10_000,
   };

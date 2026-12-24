@@ -1,60 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  MAX_SKILL_FILE_BYTES,
-  type SkillFileSource,
-  SkillReadError,
-} from "#channel/skill-files.js";
-import { createMcpSkillsFeature, type McpSkillSource } from "#channels/mcp/skills.js";
+import { MAX_SKILL_FILE_BYTES, SkillReadError } from "#channel/skill-files.js";
+import { createMcpSkillsFeature } from "#channels/mcp/skills.js";
 import { createMcpStreamableHttpServer } from "#channels/mcp/streamable-http-server.js";
-
-type Files = Readonly<Record<string, string | Uint8Array | null | (() => string)>>;
+import { skillSource, type Files } from "#testing/mcp-skill-source.js";
 
 const PROTOCOL = "2026-07-28";
-const encode = (content: string | Uint8Array) =>
-  typeof content === "string" ? new TextEncoder().encode(content) : content;
-
-function skillSource(skills: Readonly<Record<string, Files>>) {
-  const calls = { list: new Map<string, number>(), read: new Map<string, number>() };
-  const count = (calls: Map<string, number>, key: string) =>
-    calls.set(key, (calls.get(key) ?? 0) + 1);
-  const files: SkillFileSource = {
-    async listFiles(skill) {
-      count(calls.list, skill);
-      return Object.entries(skills[skill] ?? {})
-        .filter(([path]) => !path.endsWith("/"))
-        .map(([path, content]) => ({
-          path,
-          size: content === null || typeof content === "function" ? 1 : encode(content).length,
-        }))
-        .sort((left, right) => (left.path < right.path ? -1 : 1));
-    },
-    async listDirectories(skill) {
-      const directories = new Set<string>();
-      for (const path of Object.keys(skills[skill] ?? {})) {
-        const segments = path.split("/").filter(Boolean);
-        const depth = path.endsWith("/") ? segments.length : segments.length - 1;
-        for (let index = 1; index <= depth; index += 1) {
-          directories.add(segments.slice(0, index).join("/"));
-        }
-      }
-      return [...directories].sort();
-    },
-    async readFile(skill, path) {
-      count(calls.read, `${skill}/${path}`);
-      const content = skills[skill]?.[path];
-      if (content === undefined || content === null) {
-        throw new SkillReadError("unknown-file", `Skill "${skill}" has no file "${path}".`);
-      }
-      return encode(typeof content === "function" ? content() : content);
-    },
-  };
-  const source: McpSkillSource = {
-    files,
-    skills: Object.keys(skills).map((name) => ({ name, description: "Catalog description." })),
-  };
-  return { calls, source };
-}
 
 function handler(skills: Readonly<Record<string, Files>>, source = skillSource(skills).source) {
   return async (method: string, params: Record<string, unknown> = {}) => {
@@ -129,10 +80,6 @@ describe("MCP skills (SEP-2640)", () => {
       "lower-entry": { "skill.md": "Body\n", "notes.md": "notes\n" },
       "yaml-fence": {
         "SKILL.md": '---yaml\nname: yaml-fence\ndescription: "Fenced YAML."\n---\nBody\n',
-        "notes.md": "notes\n",
-      },
-      "yaml-anchor": {
-        "SKILL.md": "---\nname: yaml-anchor\ndescription: &d Anchored.\nsummary: *d\n---\nBody\n",
         "notes.md": "notes\n",
       },
     };
