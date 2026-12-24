@@ -54,6 +54,7 @@ export function createActorPublisher({
     opening = setTimeout(() => {
       opening = undefined;
       if (buffered.length === 0) return;
+      if (!buffered.at(-1)?.progress && progress?.kind !== "ephemeral") return;
       open().catch((error) => log.warn("an opening checkpoint failed", { error, sessionId }));
     }, 0);
   };
@@ -67,7 +68,10 @@ export function createActorPublisher({
       if (!("type" in publication)) {
         hasFacts = true;
         buffered.push({ publication, messages, at: now(), progress: false });
-        if (progress && publication.some((fact) => fact.type === "model.started")) {
+        if (
+          progress?.kind === "ephemeral" &&
+          publication.some((fact) => fact.type === "model.started")
+        ) {
           openSoon();
         }
         return;

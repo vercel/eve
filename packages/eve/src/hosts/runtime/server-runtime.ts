@@ -1,12 +1,18 @@
+import type { RelayedInteractionEvent } from "#channel/types.js";
 import { mergeCoreHost, type WorkflowRunsPort } from "#context/core-host.js";
+import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
 import { registerHost } from "#execution/hosts.js";
 import { workflowToolContinuationDriver } from "#execution/tools/workflow/continuation-driver.js";
 import type { AuthorizationCallbackInput } from "#harness/types.js";
 import { createEveCoreHost } from "#hosts/register-eve-host.js";
+import { resolveRuntimeModelReference } from "#models/resolve-model.js";
+import type { RuntimeAgentDefinition } from "./blueprint.js";
 import { createActorChannelHost, createRuntimeChannelRegistry } from "./channel-dispatch.js";
 import { createRuntimeWithInit } from "./create-runtime.js";
+import { memory } from "./fenced-strategy.js";
 import {
   getRuntimeBackend,
+  registerLoadedAgent,
   registerRuntimeBackend,
   unwrapAgent,
   type RuntimeBackend,
@@ -16,6 +22,10 @@ import { extractSessionIdFromAuthHookToken, handleRuntimeOAuthCallback } from ".
 import { createRuntimeStepLifecycle } from "./step-lifecycle.js";
 import type { AgentOptions, AgentResolver, EveRuntime, RuntimeAgentInput } from "./types.js";
 import { createInProcessWorkflowRunsPort } from "./workflow-host.js";
+
+export interface InternalServerAgentOptions {
+  readonly workflowRuns?: boolean;
+}
 
 /**
  * Creates an embedded eve agent backed by the chosen persistence strategy (`memory()`,
@@ -28,9 +38,20 @@ export function createAgent(
   input: RuntimeAgentInput | AgentResolver,
   options: AgentOptions = {},
 ): EveRuntime {
+  return createServerAgent(input, options);
+}
+
+export function createServerAgent(
+  input: RuntimeAgentInput | AgentResolver,
+  options: AgentOptions = {},
+  internalOptions: InternalServerAgentOptions = {},
+): EveRuntime {
+  const workflowRuns = internalOptions.workflowRuns === true;
+  const sharedStorage = options.storage ?? memory();
+  const effectiveOptions: AgentOptions = { ...options, storage: sharedStorage };
   let backend!: RuntimeBackend;
   const lifecycle = createRuntimeStepLifecycle({
-    callbackBaseUrl: options.callbackBaseUrl,
+    callbackBaseUrl: effectiveOptions.callbackBaseUrl,
     deliverAuthorizationCallback: async (sessionId, callback) => {
       await backend.deliverAuthorizationCallback?.(sessionId, callback);
     },
@@ -39,46 +60,206 @@ export function createAgent(
   let workflowRunsHandle:
     | Promise<{ readonly port: WorkflowRunsPort; close(): Promise<void> }>
     | undefined;
+  const childRuntimes = new Map<string, EveRuntime>();
+  const childSessionRuntime = new Map<string, EveRuntime>();
+
+  const resolveRootSource = () => {
+    if (typeof input === "function") return undefined;
+    const resolved = unwrapAgent(input);
+    return "model" in resolved
+      ? { appRoot: undefined, config: resolved, resolveModel: undefined }
+      : { appRoot: resolved.appRoot, config: resolved.config, resolveModel: resolved.resolveModel };
+  };
+
   const resolveStaticAgents = (): Readonly<Record<string, { readonly description: string }>> => {
-    const out: Record<string, { readonly description: string }> = {
-      agent: { description: "Delegate a task to a copy of this agent." },
-    };
-    if (typeof input !== "function") {
-      const resolved = unwrapAgent(input);
-      const def = "model" in resolved ? resolved : resolved.config;
-      if (def.subagents !== undefined) {
-        for (const [subName, subDef] of Object.entries(def.subagents)) {
-          const desc =
-            typeof subDef === "object" &&
-            subDef !== null &&
-            "description" in subDef &&
-            typeof subDef.description === "string"
-              ? subDef.description
-              : `Delegate to ${subName}.`;
-          out[subName] = { description: desc };
-        }
+    const out: Record<string, { readonly description: string }> = {};
+    const root = resolveRootSource();
+    if (root === undefined) {
+      out.agent = { description: "Delegate a task to a copy of this agent." };
+      return out;
+    }
+    const def = root.config;
+    if (def.tool !== false) {
+      out.agent = {
+        description:
+          typeof def.description === "string" && def.description.trim().length > 0
+            ? def.description
+            : "Delegate a task to a copy of this agent.",
+      };
+    }
+    if (def.subagents !== undefined) {
+      for (const [subName, subDef] of Object.entries(def.subagents)) {
+        const desc =
+          typeof subDef === "object" &&
+          subDef !== null &&
+          "description" in subDef &&
+          typeof subDef.description === "string"
+            ? subDef.description
+            : `Delegate to ${subName}.`;
+        out[subName] = { description: desc };
       }
     }
     return out;
   };
+
+  const runtimeForAgentTarget = (
+    name: string | undefined,
+    modelOverride?: AgentSessionModelSelection,
+  ): EveRuntime => {
+    const hasOverrides = modelOverride !== undefined;
+    if ((name === undefined || name === "agent") && !hasOverrides) {
+      return baseRuntime;
+    }
+    const root = resolveRootSource();
+    if (root === undefined) {
+      if (name === undefined || name === "agent") return baseRuntime;
+      throw new Error(`Unknown subagent "${name}".`);
+    }
+    const targetName = name ?? "agent";
+    const key = `${targetName}:${JSON.stringify(modelOverride ?? null)}`;
+    const cached = childRuntimes.get(key);
+    if (cached !== undefined) return cached;
+
+    let targetDef: RuntimeAgentDefinition;
+    if (targetName === "agent") {
+      targetDef = root.config;
+    } else {
+      const subEntry = root.config.subagents?.[targetName];
+      if (subEntry === undefined || typeof subEntry !== "object" || subEntry === null) {
+        throw new Error(`Unknown subagent "${targetName}".`);
+      }
+      const rawSub = subEntry as Partial<RuntimeAgentDefinition>;
+      targetDef = {
+        ...rawSub,
+        model: rawSub.model ?? root.config.model,
+        ...(rawSub.modelContextWindowTokens === undefined &&
+          root.config.modelContextWindowTokens !== undefined && {
+            modelContextWindowTokens: root.config.modelContextWindowTokens,
+          }),
+        ...(rawSub.sandbox === undefined &&
+          root.config.sandbox !== undefined && { sandbox: root.config.sandbox }),
+      } as RuntimeAgentDefinition;
+    }
+    const configured = {
+      ...targetDef,
+      ...(modelOverride !== undefined &&
+        (typeof modelOverride === "string"
+          ? { model: modelOverride }
+          : {
+              model: modelOverride.model,
+              ...(modelOverride.modelContextWindowTokens !== undefined && {
+                modelContextWindowTokens: modelOverride.modelContextWindowTokens,
+              }),
+              ...(modelOverride.modelOptions !== undefined && {
+                modelOptions: modelOverride.modelOptions,
+              }),
+              ...(modelOverride.reasoning !== undefined && {
+                reasoning: modelOverride.reasoning,
+              }),
+            })),
+    } as RuntimeAgentDefinition;
+    const childInput: RuntimeAgentInput =
+      root.appRoot !== undefined || root.resolveModel !== undefined
+        ? registerLoadedAgent({
+            ...(root.appRoot !== undefined && { appRoot: root.appRoot }),
+            config: configured,
+            id: targetName,
+            name: targetName,
+            resolveModel: root.resolveModel ?? resolveRuntimeModelReference,
+          })
+        : configured;
+    const childRuntime = createServerAgent(
+      childInput,
+      {
+        ...(effectiveOptions.callbackBaseUrl !== undefined && {
+          callbackBaseUrl: effectiveOptions.callbackBaseUrl,
+        }),
+        ...(effectiveOptions.resolveModel !== undefined && {
+          resolveModel: effectiveOptions.resolveModel,
+        }),
+        storage: sharedStorage,
+      },
+      { workflowRuns },
+    );
+    childRuntimes.set(key, childRuntime);
+    return childRuntime;
+  };
+
+  const collectChildTurnResult = async (
+    rt: EveRuntime,
+    sessionId: string,
+    delivery: Awaited<ReturnType<ReturnType<EveRuntime["session"]>["send"]>>,
+  ) => {
+    const result = await delivery.result();
+    if (result.status !== "awaiting-input") {
+      return {
+        data: result.data,
+        error: result.error,
+        reply: result.reply,
+        status: result.status,
+      };
+    }
+    const byId = new Map(result.interactions.map((item) => [item.interactionId, item]));
+    const events: RelayedInteractionEvent[] = [];
+    for await (const event of rt.session(sessionId).stream({ follow: false })) {
+      if (event.type === "interaction.opened") {
+        const item = byId.get(event.data.interactionId);
+        if (item !== undefined) {
+          events.push({
+            ...event,
+            data: {
+              ...event.data,
+              origin: event.data.origin ?? {
+                ...(item.call !== undefined && { call: item.call }),
+                interactionId: event.data.interactionId,
+                sessionId,
+              },
+            },
+          });
+        }
+      }
+    }
+    return {
+      data: result.data,
+      error: result.error,
+      interactions: events,
+      reply: result.reply,
+      status: result.status,
+    };
+  };
+
   const ensureWorkflowRuns = () => {
     workflowRunsHandle ??= createInProcessWorkflowRunsPort({
       agentRuntime: {
         agents: resolveStaticAgents(),
         cancel: async (id) => {
-          await baseRuntime.session(id).cancel();
+          const rt = childSessionRuntime.get(id) ?? baseRuntime;
+          await rt.session(id).cancel();
         },
         end: async (id) => {
-          await baseRuntime.session(id).end();
+          const rt = childSessionRuntime.get(id) ?? baseRuntime;
+          childSessionRuntime.delete(id);
+          await rt.session(id).end();
+        },
+        respond: async (id, answers, respondOptions) => {
+          const rt = childSessionRuntime.get(id) ?? baseRuntime;
+          const delivery = await rt.session(id).respond(answers, {
+            ...(respondOptions?.auth !== undefined && { auth: respondOptions.auth }),
+          });
+          return await collectChildTurnResult(rt, id, delivery);
         },
         send: async (id, message, sendOptions) => {
-          const delivery = await baseRuntime.session(id).send(message, {
+          const rt =
+            childSessionRuntime.get(id) ??
+            runtimeForAgentTarget(sendOptions?.name, sendOptions?.model);
+          childSessionRuntime.set(id, rt);
+          const delivery = await rt.session(id).send(message, {
             ...(sendOptions?.auth !== undefined && { auth: sendOptions.auth }),
             ...(sendOptions?.outputSchema !== undefined && {
               outputSchema: sendOptions.outputSchema,
             }),
           });
-          return await delivery.result();
+          return await collectChildTurnResult(rt, id, delivery);
         },
       },
       onWake: async (sessionId, wake) => {
@@ -97,9 +278,11 @@ export function createAgent(
         : (await workflowRunsHandle).port.stop(targets, stop, opts),
   };
   const channels =
-    options.channels !== undefined ? createRuntimeChannelRegistry(options.channels) : undefined;
+    effectiveOptions.channels !== undefined
+      ? createRuntimeChannelRegistry(effectiveOptions.channels)
+      : undefined;
   const channelHost = channels !== undefined ? createActorChannelHost(channels) : undefined;
-  const base = createRuntimeWithInit(input, options, {
+  const base = createRuntimeWithInit(input, effectiveOptions, {
     ...(channelHost !== undefined && { channelHost }),
     ...(channels !== undefined && { channels }),
     continuations: [workflowToolContinuationDriver],
@@ -116,14 +299,18 @@ export function createAgent(
           undefined,
           {
             appRoot: resolved.appRoot,
-            inProcessWorkflowRuns: true,
             resolveModel: resolved.resolveModel,
+            ...(workflowRuns && { workflowRuns: true }),
           },
         );
       }
-      return toServerCoreAgentInput(resolved, name, lifecycle, undefined, {
-        inProcessWorkflowRuns: true,
-      });
+      return toServerCoreAgentInput(
+        resolved,
+        name,
+        lifecycle,
+        undefined,
+        workflowRuns ? { workflowRuns: true } : undefined,
+      );
     },
   });
   const innerBackend = getRuntimeBackend(base);
@@ -177,6 +364,9 @@ export function createAgent(
         if (workflowRunsHandle !== undefined) {
           await (await workflowRunsHandle).close();
         }
+        await Promise.allSettled([...childRuntimes.values()].map((child) => child.close()));
+        childRuntimes.clear();
+        childSessionRuntime.clear();
         await base.close();
       } finally {
         await lifecycle.close();

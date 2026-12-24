@@ -306,7 +306,7 @@ export function createEmbeddedChannelRuntime(
           return { status: "session_not_active" } as SessionCommandResult<TCommand>;
         }
       }
-      const deliveryId = command.delivery?.deliveryId ?? command.idempotencyKey;
+      const deliveryId = command.idempotencyKey ?? command.delivery?.deliveryId;
       const delivery = await channel.send(sessionId, command.payload, adapterOverride, {
         auth: command.auth,
         continuationToken,

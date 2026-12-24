@@ -11,7 +11,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { registerCodeWorkflow } from "#execution/tools/workflow/code-workflows.js";
 import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
-import { createAgent } from "#hosts/runtime/server-runtime.js";
+import { createServerAgent } from "#hosts/runtime/server-runtime.js";
 import { createStatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { deployServiceBody, deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
 import { stampedWorkflowBody } from "#testing/workflow-fixtures/stamped-workflow-body.js";
@@ -150,7 +150,7 @@ async function withProgramSession<T>(
     const agent = await resolveSessionAgentFromSource({
       compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
     });
-    const embedded = createAgent(agent.config!);
+    const embedded = createServerAgent(agent.config!, {}, { workflowRuns: true });
     const runtime = createEmbeddedRuntime(embedded);
     try {
       return await run({ alice: address(runtime, "alice-program"), results, runtime });
@@ -399,7 +399,7 @@ describe("workflow({ mode: 'execute', tools: true }) connection and workflow-too
       const agent = await resolveSessionAgentFromSource({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
-      const embedded = createAgent(agent.config!);
+      const embedded = createServerAgent(agent.config!, {}, { workflowRuns: true });
       const runtime = createEmbeddedRuntime(embedded);
       try {
         const alice = address(runtime, "alice-dynamic-program");
@@ -498,7 +498,7 @@ describe("workflow({ mode: 'execute', tools: true }) connection and workflow-too
       const agent = await resolveSessionAgentFromSource({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
-      const embedded = createAgent(agent.config!);
+      const embedded = createServerAgent(agent.config!, {}, { workflowRuns: true });
       const runtime = createEmbeddedRuntime(embedded);
       try {
         const alice = address(runtime, "alice-dynamic-execute");
@@ -592,7 +592,7 @@ describe("workflow({ mode: 'execute', tools: true }) connection and workflow-too
       const agent = await resolveSessionAgentFromSource({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
-      const embedded = createAgent(agent.config!);
+      const embedded = createServerAgent(agent.config!, {}, { workflowRuns: true });
       const runtime = createEmbeddedRuntime(embedded);
       try {
         const alice = address(runtime, "alice-dynamic-task");

@@ -1,7 +1,12 @@
-import type { RuntimeActionResultHookPayload } from "#channel/types.js";
+import type {
+  RelayedInteractionEvent,
+  RuntimeActionResultHookPayload,
+  SubagentInteractionHookPayload,
+} from "#channel/types.js";
 import { withoutActiveContextScope } from "#context/container.js";
 import type { WorkflowRunAddress, WorkflowRunsPort } from "#context/core-host.js";
 import { createLogger, logError } from "#context/logging.js";
+import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
 import type { RunHost, RunHook } from "#execution/run-host.js";
 import { lookupCodeWorkflow } from "#execution/tools/workflow/code-workflows.js";
 import { toContinuationWake } from "#execution/tools/workflow/continuation-state.js";
@@ -24,6 +29,14 @@ const ZERO_USAGE: TokenUsage = {
   outputTokens: 0,
 };
 
+export interface InProcessWorkflowAgentTurnResult {
+  readonly data?: unknown;
+  readonly error?: unknown;
+  readonly interactions?: readonly RelayedInteractionEvent[];
+  readonly reply?: string;
+  readonly status: string;
+}
+
 export interface InProcessWorkflowAgentRuntime {
   readonly agents?: Readonly<Record<string, { readonly description: string }>>;
   send(
@@ -31,16 +44,22 @@ export interface InProcessWorkflowAgentRuntime {
     message: MessageContent,
     options?: {
       readonly auth?: SessionAuthContext | null;
+      readonly model?: AgentSessionModelSelection;
+      readonly name?: string;
       readonly outputSchema?: JsonObject;
     },
-  ): Promise<{
-    readonly data?: unknown;
-    readonly error?: unknown;
-    readonly reply?: string;
-    readonly status: string;
-  }>;
-  cancel(sessionId: string): Promise<void>;
-  end(sessionId: string): Promise<void>;
+  ): Promise<InProcessWorkflowAgentTurnResult>;
+  respond?(
+    sessionId: string,
+    answers: readonly {
+      readonly interactionId: string;
+      readonly optionId?: string;
+      readonly text?: string;
+    }[],
+    options?: { readonly auth?: SessionAuthContext | null },
+  ): Promise<InProcessWorkflowAgentTurnResult>;
+  cancel(sessionId: string, name?: string): Promise<void>;
+  end(sessionId: string, name?: string): Promise<void>;
 }
 
 const log = createLogger("hosts.workflow.in-process-runs");
@@ -121,6 +140,8 @@ function createHookBroker() {
   };
 }
 
+const MAX_COMPLETED_HOOK_TOKENS = 1024;
+
 export function createInProcessWorkflowRunsPort(options: {
   readonly agentRuntime?: InProcessWorkflowAgentRuntime;
   readonly onWake: (sessionId: string, wake: ContinuationWakePayload) => Promise<void> | void;
@@ -128,8 +149,15 @@ export function createInProcessWorkflowRunsPort(options: {
   const hooks = createHookBroker();
   const runs = new Map<
     string,
-    { readonly hookToken: string; ended: boolean; finished?: Promise<void> }
+    {
+      readonly hookToken: string;
+      readonly sessionId: string;
+      ended: boolean;
+      finished?: Promise<void>;
+    }
   >();
+  const activeByHookToken = new Map<string, string>();
+  const completedByHookToken = new Map<string, string>();
 
   const runHostFor = (runId: string): RunHost => {
     let seq = 0;
@@ -141,6 +169,7 @@ export function createInProcessWorkflowRunsPort(options: {
         readonly callId?: string;
         readonly key: string;
         readonly message: MessageContent<string | URL>;
+        readonly model?: AgentSessionModelSelection;
         readonly name: string;
         readonly outputSchema?: JsonObject;
         readonly replyId?: string;
@@ -149,12 +178,78 @@ export function createInProcessWorkflowRunsPort(options: {
     ): string => {
       const deliveryId = `wf_del_${createUlid()}`;
       if (agentRt === undefined) return deliveryId;
-      void withoutActiveContextScope(() =>
-        agentRt.send(childSessionId, input.message as MessageContent, {
+      void withoutActiveContextScope(async () => {
+        let turn = await agentRt.send(childSessionId, input.message as MessageContent, {
           auth: input.auth.current,
+          name: input.name,
+          ...(input.model !== undefined && { model: input.model }),
           ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
-        }),
-      )
+        });
+        while (
+          turn.status === "awaiting-input" &&
+          turn.interactions !== undefined &&
+          turn.interactions.length > 0 &&
+          agentRt.respond !== undefined
+        ) {
+          const answerToken = `eve:in-process-child-ask:${runId}:${String(seq++)}`;
+          const answerHook = hooks.open<{
+            readonly kind?: string;
+            readonly requestId?: string;
+            readonly responderAuth?: SessionAuthContext | null;
+            readonly response?: {
+              readonly optionId?: string;
+              readonly status?: string;
+              readonly text?: string;
+            };
+          }>(answerToken);
+          const relayPayload: SubagentInteractionHookPayload = {
+            callId: input.callId ?? input.key,
+            childSessionId,
+            events: turn.interactions,
+            kind: "subagent-interaction",
+            route: {
+              childContinuationToken: `subagent:${childSessionId}`,
+              childSessionInbox: { inbox: answerToken, sessionId: childSessionId },
+            },
+            subagentName: input.name,
+          };
+          hooks.deliver(input.replyTo, relayPayload);
+          const answers: Array<{
+            readonly interactionId: string;
+            readonly optionId?: string;
+            readonly text?: string;
+          }> = [];
+          let responderAuth: SessionAuthContext | null | undefined;
+          const expectedIds = new Set(turn.interactions.map((event) => event.data.interactionId));
+          try {
+            for await (const decision of answerHook) {
+              if (decision?.kind === "answer" && typeof decision.requestId === "string") {
+                if (decision.responderAuth !== undefined) responderAuth = decision.responderAuth;
+                answers.push({
+                  interactionId: decision.requestId,
+                  ...(decision.response?.optionId !== undefined && {
+                    optionId: decision.response.optionId,
+                  }),
+                  ...(decision.response?.text !== undefined && { text: decision.response.text }),
+                });
+                expectedIds.delete(decision.requestId);
+                if (expectedIds.size === 0) break;
+              } else {
+                break;
+              }
+            }
+          } finally {
+            await answerHook.dispose();
+          }
+          if (answers.length === 0) break;
+          turn = await agentRt.respond(
+            childSessionId,
+            answers,
+            responderAuth !== undefined ? { auth: responderAuth } : { auth: input.auth.current },
+          );
+        }
+        return turn;
+      })
         .then((turn) => {
           const succeededOutput = (
             input.outputSchema !== undefined ? (turn.data ?? null) : (turn.reply ?? null)
@@ -259,15 +354,17 @@ export function createInProcessWorkflowRunsPort(options: {
               return { deliveryId, sessionId: childSessionId };
             },
             async cancelTurn(opened) {
-              await agentRt.cancel(opened.address.sessionId);
+              await agentRt.cancel(opened.address.sessionId, opened.address.name);
             },
             async end({ sessions }) {
               await Promise.all(
-                sessions.map((s) => agentRt.end(s.address.sessionId).catch(() => {})),
+                sessions.map((s) =>
+                  agentRt.end(s.address.sessionId, s.address.name).catch(() => {}),
+                ),
               );
             },
             async stopLate(opened) {
-              await agentRt.end(opened.address.sessionId).catch(() => {});
+              await agentRt.end(opened.address.sessionId, opened.address.name).catch(() => {});
             },
           };
     return {
@@ -301,7 +398,8 @@ export function createInProcessWorkflowRunsPort(options: {
                 msg.kind === "outcome" ||
                 msg.kind === "agent-started" ||
                 msg.kind === "agent-sent" ||
-                (msg.kind === "request" && msg.request.kind === "ask") ||
+                (msg.kind === "request" &&
+                  (msg.request.kind === "ask" || msg.request.kind === "relay")) ||
                 msg.kind === "withdraw")
             ) {
               await options.onWake(sessionId, toContinuationWake(msg));
@@ -319,11 +417,10 @@ export function createInProcessWorkflowRunsPort(options: {
       if (sessionId === undefined) {
         throw new Error("defineWorkflowTool requires an active sessionId.");
       }
-      const existing = [...runs.entries()].find(
-        ([, entry]) => entry.hookToken === request.hookToken,
-      );
-      if (existing !== undefined) {
-        return { hookToken: request.hookToken, runId: existing[0] };
+      const existingRunId =
+        activeByHookToken.get(request.hookToken) ?? completedByHookToken.get(request.hookToken);
+      if (existingRunId !== undefined) {
+        return { hookToken: request.hookToken, runId: existingRunId };
       }
       const runId = `wrun_in_process_${createUlid()}`;
       const currentAuth = request.auth.current as SessionAuthContext | null;
@@ -354,11 +451,18 @@ export function createInProcessWorkflowRunsPort(options: {
         toolName: request.toolName,
         workflowId: request.workflowId,
       };
-      const entry: { readonly hookToken: string; ended: boolean; finished?: Promise<void> } = {
+      const entry: {
+        readonly hookToken: string;
+        readonly sessionId: string;
+        ended: boolean;
+        finished?: Promise<void>;
+      } = {
         ended: false,
         hookToken: request.hookToken,
+        sessionId,
       };
       runs.set(runId, entry);
+      activeByHookToken.set(request.hookToken, runId);
       const host = runHostFor(runId);
       entry.finished = withoutActiveContextScope(() =>
         runWithInProcessWorkflowHost(host, () => runWorkflowToolRun(workflowInput, host)),
@@ -371,11 +475,60 @@ export function createInProcessWorkflowRunsPort(options: {
         })
         .finally(() => {
           entry.ended = true;
+          runs.delete(runId);
+          activeByHookToken.delete(request.hookToken);
+          completedByHookToken.set(request.hookToken, runId);
+          if (completedByHookToken.size > MAX_COMPLETED_HOOK_TOKENS) {
+            const oldest = completedByHookToken.keys().next().value;
+            if (oldest !== undefined) completedByHookToken.delete(oldest);
+          }
         });
       return { hookToken: request.hookToken, runId };
     },
     async send(address: WorkflowRunAddress, command) {
-      return hooks.deliver(address.hookToken, command);
+      let delivered: unknown = command;
+      if (command.kind === "call") {
+        const run = runs.get(address.runId);
+        const sessionId = run?.sessionId ?? address.runId;
+        const raw = command as {
+          readonly auth?: unknown;
+          readonly call?: unknown;
+          readonly callId?: string;
+          readonly executeInput?: unknown;
+          readonly input?: unknown;
+          readonly sequence?: number;
+          readonly stepIndex?: number;
+          readonly turnId?: string;
+        };
+        if (raw.call === undefined && typeof raw.callId === "string") {
+          delivered = {
+            call: {
+              agentContext: {
+                agent: { id: sessionId, kind: "runtime" },
+                agents: options.agentRuntime?.agents ?? {},
+                dynamicSelections: {},
+                parent: {
+                  callId: raw.callId,
+                  rootSessionId: sessionId,
+                  sessionId,
+                  turn: { id: raw.turnId ?? "turn_0", sequence: raw.sequence ?? 0 },
+                },
+                sandbox: { sessionId },
+                trace: { originAudience: "private" },
+              },
+              auth: raw.auth ?? { current: null, initiator: null },
+              callId: raw.callId,
+              ...(raw.executeInput !== undefined && { executeInput: raw.executeInput }),
+              input: raw.input ?? {},
+              sequence: raw.sequence ?? 0,
+              stepIndex: raw.stepIndex ?? 0,
+              turnId: raw.turnId ?? "turn_0",
+            },
+            kind: "call",
+          };
+        }
+      }
+      return hooks.deliver(address.hookToken, delivered);
     },
     async interrupt(address: WorkflowRunAddress) {
       hooks.deliver(address.hookToken, { kind: "interrupt" });
@@ -403,9 +556,15 @@ export function createInProcessWorkflowRunsPort(options: {
           if (entry.finished !== undefined) pending.push(entry.finished);
         }
       }
-      if (pending.length > 0) await Promise.all(pending);
-      hooks.closeAll();
+      if (pending.length > 0) {
+        hooks.closeAll();
+        await Promise.all(pending);
+      } else {
+        hooks.closeAll();
+      }
       runs.clear();
+      activeByHookToken.clear();
+      completedByHookToken.clear();
     },
   };
 }

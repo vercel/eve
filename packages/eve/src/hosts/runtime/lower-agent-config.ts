@@ -919,7 +919,6 @@ function createServerLoweringHooks(
   lifecycle: RuntimeStepLifecycle | undefined,
   options: {
     readonly appRoot?: string;
-    readonly inProcessWorkflowRuns?: boolean;
     readonly modelMetadata?: () => Promise<ModelMetadata>;
     readonly resolveModel?: CoreAgentInput["resolveModel"];
     readonly sandboxAppRoot?: string;
@@ -927,7 +926,6 @@ function createServerLoweringHooks(
   } = {},
 ): LowerAgentNodeHooks {
   const workflowRuns = options.workflowRuns === true;
-  const inProcessWorkflowRuns = options.inProcessWorkflowRuns === true;
   const durableWorkflow = lifecycle === undefined;
   const modelMetadata = options.modelMetadata ?? loadInlineModelMetadata;
   const sandboxByNode = new Map<string, ParentSandboxRef>();
@@ -1037,12 +1035,8 @@ function createServerLoweringHooks(
               if (workflowRuns) staticHarnessTools.set(toolName, lowered);
               else extraStaticToolEntries.push([toolName, lowered]);
             }
-          } else if (inProcessWorkflowRuns) {
-            if (agentToolModels === undefined && selfAgentTool !== undefined) {
-              extraStaticToolEntries.push([toolName, selfAgentTool]);
-            } else {
-              selfCopyToolNames.push(toolName);
-            }
+          } else if (agentToolModels !== undefined) {
+            selfCopyToolNames.push(toolName);
           }
           continue;
         }
@@ -1088,8 +1082,7 @@ function createServerLoweringHooks(
         ...base.subagents.registry.dynamicResolvers.map((dynamic) => dynamic.name),
       ]);
       const dynamicToolNode: DynamicToolNodeInfo = {
-        allowSelfAgent:
-          def.tool !== false && (workflowRuns || durableWorkflow || inProcessWorkflowRuns),
+        allowSelfAgent: def.tool !== false && (workflowRuns || durableWorkflow),
         nodeId: resolvedNodeId,
         reservedWorkflowNames,
         staticToolNames,
@@ -1304,7 +1297,6 @@ export const toServerCoreAgentInput = (
   nodeId?: string,
   options?: {
     readonly appRoot?: string;
-    readonly inProcessWorkflowRuns?: boolean;
     readonly modelMetadata?: () => Promise<ModelMetadata>;
     readonly resolveModel?: CoreAgentInput["resolveModel"];
     readonly sandboxAppRoot?: string;

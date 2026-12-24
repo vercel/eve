@@ -69,6 +69,14 @@ export async function runWithInProcessWorkflowHost<T>(
   return run(host, fn);
 }
 
+export interface InProcessWorkflowAgentTurnResult {
+  readonly data?: unknown;
+  readonly error?: unknown;
+  readonly interactions?: readonly import("#channel/types.js").RelayedInteractionEvent[];
+  readonly reply?: string;
+  readonly status: string;
+}
+
 export interface InProcessWorkflowAgentRuntime {
   readonly agents?: Readonly<Record<string, { readonly description: string }>>;
   send(
@@ -76,16 +84,22 @@ export interface InProcessWorkflowAgentRuntime {
     message: MessageContent,
     options?: {
       readonly auth?: SessionAuthContext | null;
+      readonly model?: import("#tools/workflow-definition.js").AgentSessionModelSelection;
+      readonly name?: string;
       readonly outputSchema?: import("#shared/json.js").JsonObject;
     },
-  ): Promise<{
-    readonly data?: unknown;
-    readonly error?: unknown;
-    readonly reply?: string;
-    readonly status: string;
-  }>;
-  cancel(sessionId: string): Promise<void>;
-  end(sessionId: string): Promise<void>;
+  ): Promise<InProcessWorkflowAgentTurnResult>;
+  respond?(
+    sessionId: string,
+    answers: readonly {
+      readonly interactionId: string;
+      readonly optionId?: string;
+      readonly text?: string;
+    }[],
+    options?: { readonly auth?: SessionAuthContext | null },
+  ): Promise<InProcessWorkflowAgentTurnResult>;
+  cancel(sessionId: string, name?: string): Promise<void>;
+  end(sessionId: string, name?: string): Promise<void>;
 }
 
 export async function createInProcessWorkflowRunsPort(options: {

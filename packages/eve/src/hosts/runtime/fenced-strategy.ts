@@ -27,6 +27,7 @@ import { createChunkedKvBlobStore, type PlatformBlobStore } from "#hosts/storage
 import { encryptedBlobStore, encryptedStorage } from "#hosts/storage/encryption.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { DataEmittedData } from "#protocol/session-events/families/data.js";
+import { STUB_CONTEXT_KEY } from "#context/key-names.js";
 import { bytesToBase64 } from "#shared/bytes.js";
 import type { SessionStreamOptions } from "#shared/session.js";
 import { createKvRuntimeBlobBackend } from "./attachments.js";
@@ -352,7 +353,47 @@ export function createStorageStrategy(
           });
         },
         readRecord,
-        async seedHistory(sessionId, history, channel) {
+        async patchChannelState(sessionId, patch) {
+          await casSessionRecord(storage, sessionId, (existing) => {
+            if (existing === undefined || existing.linesClosed === true) {
+              return { kind: "done", result: undefined };
+            }
+            const currentChannel = existing.channel;
+            if (currentChannel !== undefined && currentChannel.channelKey !== patch.channelKey) {
+              return { kind: "done", result: undefined };
+            }
+            const nextChannel =
+              patch.statePatch !== undefined
+                ? {
+                    auth: currentChannel?.auth ?? null,
+                    channelKey: patch.channelKey,
+                    ...(patch.continuationToken !== undefined
+                      ? { continuationToken: patch.continuationToken }
+                      : currentChannel?.continuationToken !== undefined
+                        ? { continuationToken: currentChannel.continuationToken }
+                        : {}),
+                    dispatchedSeq: currentChannel?.dispatchedSeq ?? (existing.nextLineSeq ?? 0) - 1,
+                    state: { ...currentChannel?.state, ...patch.statePatch },
+                    ...(currentChannel?.turnId !== undefined && { turnId: currentChannel.turnId }),
+                  }
+                : currentChannel;
+            const nextUserState =
+              patch.userStatePatch !== undefined
+                ? { ...existing.userState, ...patch.userStatePatch }
+                : existing.userState;
+            return {
+              kind: "write",
+              record: {
+                ...existing,
+                ...(nextChannel !== undefined && { channel: nextChannel }),
+                ...(nextUserState !== undefined && { userState: nextUserState }),
+                updatedAt: init.now(),
+              },
+              result: undefined,
+            };
+          });
+        },
+        async seedHistory(sessionId, history, channel, toolStubs) {
           if ((await storage.get(sessionStorageKey(sessionId))) !== undefined) {
             return false;
           }
@@ -367,6 +408,9 @@ export function createStorageStrategy(
                   record: {
                     ...createInitialSessionRecord(sessionId, init.now()),
                     ...(channel !== undefined && { channel }),
+                    ...(toolStubs !== undefined && {
+                      harnessState: { [STUB_CONTEXT_KEY]: toolStubs },
+                    }),
                     historyChunkIds,
                   },
                   result: true,

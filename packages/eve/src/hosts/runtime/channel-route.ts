@@ -424,25 +424,41 @@ export function createEmbeddedRuntime(
           ? effectiveAdapter.deliver(payload, adapterCtxPair!.ctx)
           : defaultDeliverResult(payload),
       );
-      if (stepInput !== undefined) {
-        deliverStatePatch = diffStatePatch(before, adapterCtxPair.ctx.state, mergedPatch);
-        const afterUserEntries = serializeCoreEntries(adapterCtxPair.container);
-        const changedUser: Record<string, unknown> = {};
-        for (const [key, value] of Object.entries(afterUserEntries)) {
-          if (key.startsWith("eve.") || key.startsWith("eve:")) continue;
-          if (beforeUserEntries.get(key) !== JSON.stringify(value)) {
-            changedUser[key] = value;
-          }
+      deliverStatePatch = diffStatePatch(before, adapterCtxPair.ctx.state, mergedPatch);
+      const afterUserEntries = serializeCoreEntries(adapterCtxPair.container);
+      const changedUser: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(afterUserEntries)) {
+        if (key.startsWith("eve.") || key.startsWith("eve:")) continue;
+        if (beforeUserEntries.get(key) !== JSON.stringify(value)) {
+          changedUser[key] = value;
         }
-        if (Object.keys(changedUser).length > 0) {
-          userStatePatch = JSON.parse(JSON.stringify(changedUser)) as JsonObject;
-        }
+      }
+      if (Object.keys(changedUser).length > 0) {
+        userStatePatch = JSON.parse(JSON.stringify(changedUser)) as JsonObject;
       }
     } else {
       stepInput = defaultDeliverResult(payload);
     }
 
     if (stepInput === undefined) {
+      if (
+        registered !== undefined &&
+        resolvedKey !== undefined &&
+        (deliverStatePatch !== undefined || userStatePatch !== undefined)
+      ) {
+        const serializedPatch =
+          deliverStatePatch !== undefined
+            ? (JSON.parse(JSON.stringify(deliverStatePatch)) as JsonObject)
+            : undefined;
+        await backend.patchChannelState?.(sessionId, {
+          channelKey: resolvedKey,
+          ...(opts.continuationToken !== undefined && {
+            continuationToken: opts.continuationToken,
+          }),
+          ...(serializedPatch !== undefined && { statePatch: serializedPatch }),
+          ...(userStatePatch !== undefined && { userStatePatch }),
+        });
+      }
       return { delivery: createIgnoredDelivery(sessionId, effectiveDeliveryId), ignored: true };
     }
 
@@ -555,7 +571,19 @@ export function createEmbeddedRuntime(
         if (initialChannel !== undefined) {
           assertChannelMetaBounds(initialChannel, "initial channel state");
         }
-        const claimed = await backend.seedHistory(sessionId, sanitized, initialChannel);
+        const initialToolStubs =
+          input.toolStubs !== undefined
+            ? {
+                ...input.toolStubs,
+                rootSessionId: input.toolStubs.rootSessionId ?? sessionId,
+              }
+            : undefined;
+        const claimed = await backend.seedHistory(
+          sessionId,
+          sanitized,
+          initialChannel,
+          initialToolStubs,
+        );
         if (claimed) await backend.prewarm(sessionId);
         return {
           claimedContinuation: claimed,
@@ -583,7 +611,7 @@ export function createEmbeddedRuntime(
           auth: input.auth,
           channelKey: key,
           continuationToken: input.continuationToken,
-          deliveryId: input.delivery?.deliveryId ?? input.idempotencyKey,
+          deliveryId: input.idempotencyKey ?? input.delivery?.deliveryId,
           principalPolicy: conflictSend?.principalPolicy,
           ...(input.toolStubs !== undefined && {
             toolStubs: {
@@ -599,9 +627,8 @@ export function createEmbeddedRuntime(
         {
           claimedContinuation: !ignored,
           deliveryId: delivery.deliveryId,
-          events: toReadable(
-            runtime.session(sessionId).stream({ follow: true, signal: streamCancel.signal }),
-            () => streamCancel.abort(),
+          events: toReadable(delivery.stream({ signal: streamCancel.signal }), () =>
+            streamCancel.abort(),
           ),
           sessionId,
         },

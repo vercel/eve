@@ -55,7 +55,9 @@ export function createActorSliceDriver(
         userStatePatch !== undefined
           ? { ...baseSerializedContext, ...userStatePatch }
           : baseSerializedContext;
+      const startsNewTurn = plan.turnId === undefined;
       const stepChannel: ChannelBindingRecord | undefined =
+        startsNewTurn &&
         channelMeta !== undefined &&
         (currentChannel === undefined || currentChannel.channelKey === channelMeta.channelKey)
           ? {

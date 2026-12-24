@@ -604,6 +604,26 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
               workflowAsk: { control: message.request.control },
             }),
           );
+        } else if (message.request.kind === "relay") {
+          const control = message.request.event.route?.childSessionInbox?.inbox;
+          const payload =
+            control !== undefined
+              ? {
+                  ...message.request.event,
+                  route: {
+                    childContinuationToken:
+                      message.request.event.route?.childContinuationToken ??
+                      `wf:${message.from.runId}`,
+                  },
+                }
+              : message.request.event;
+          await store.apply(
+            relay(store.view(), {
+              payload,
+              runId: message.from.runId,
+              ...(control !== undefined && { workflowAsk: { control } }),
+            }),
+          );
         }
         continue;
       }

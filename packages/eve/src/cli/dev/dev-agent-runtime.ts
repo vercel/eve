@@ -1,12 +1,17 @@
 import { randomUUID } from "node:crypto";
 
-import type { Runtime, SessionAuthContext } from "#channel/types.js";
+import type { RunInput, Runtime, SessionAuthContext } from "#channel/types.js";
 import { registerInProcessRun, registerSessionLineStore } from "#execution/hosts.js";
 import {
   INVOCATION_OWNER_ATTRIBUTE,
   INVOCATION_TOKEN_ATTRIBUTE,
 } from "#execution/invocation/metadata.js";
 import { SESSION_AGENT_ATTRIBUTE } from "#execution/request-agent.js";
+import {
+  SESSION_MEMBERS_ATTRIBUTE,
+  sessionAddressAttributes,
+  sessionMembersAttribute,
+} from "#execution/session-members.js";
 import type { SessionAgent } from "#execution/session/session-agent.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { createActorLineStore } from "#hosts/fenced/session-lines.js";
@@ -15,7 +20,8 @@ import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { isDefinedModel } from "#models/definition.js";
 import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
 import { storage as storageStrategy, type PlatformPubSub } from "#hosts/runtime/fenced-strategy.js";
-import { createAgent } from "#hosts/runtime/server-runtime.js";
+import { registerLoadedAgent } from "#hosts/runtime/internal.js";
+import { createServerAgent } from "#hosts/runtime/server-runtime.js";
 import type { EveRuntime } from "#hosts/runtime/types.js";
 import { resolveRuntimeModelReference } from "#models/resolve-model.js";
 import type { SessionHandle, SubagentReadable } from "#shared/session.js";
@@ -67,25 +73,26 @@ export function createDevAgentRuntime(
   let currentChannelRuntime: Runtime | undefined;
   let closed = false;
 
-  const trackSession = async (
-    sessionId: string,
-    externalInvocation?: { readonly continuationToken: string; readonly ownerKey: string },
-  ): Promise<void> => {
+  const trackSession = async (sessionId: string, input?: RunInput): Promise<void> => {
     if (registeredSessions.has(sessionId)) return;
     registeredSessions.add(sessionId);
     const createdAt = new Date();
     const agentId =
       currentSource?.reference.kind === "runtime" ? currentSource.reference.id : undefined;
-    const attributes: Record<string, string> =
-      externalInvocation === undefined
-        ? {}
-        : {
-            [INVOCATION_OWNER_ATTRIBUTE]: externalInvocation.ownerKey,
-            [INVOCATION_TOKEN_ATTRIBUTE]: externalInvocation.continuationToken,
-            ...(agentId !== undefined && {
-              [SESSION_AGENT_ATTRIBUTE]: agentId,
-            }),
-          };
+    const externalInvocation = input?.externalInvocation;
+    const attributes: Record<string, string> = {
+      ...(input !== undefined && {
+        [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
+        ...(input.parent === undefined ? sessionAddressAttributes(input.continuationToken) : {}),
+      }),
+      ...(externalInvocation !== undefined && {
+        [INVOCATION_OWNER_ATTRIBUTE]: externalInvocation.ownerKey,
+        [INVOCATION_TOKEN_ATTRIBUTE]: externalInvocation.continuationToken,
+      }),
+      ...(agentId !== undefined && {
+        [SESSION_AGENT_ATTRIBUTE]: agentId,
+      }),
+    };
     await sharedLines.prepare(sessionId);
     cleanups.push(registerSessionLineStore(sessionId, sharedLines));
     cleanups.push(
@@ -123,16 +130,27 @@ export function createDevAgentRuntime(
       void previous.close().catch(() => {});
     }
     const channels = source.config.channels;
-    const eve = createAgent(source.config, {
-      ...(options.callbackBaseUrl !== undefined && { callbackBaseUrl: options.callbackBaseUrl }),
-      ...(channels !== undefined &&
-        Object.keys(channels).length > 0 && { channels: channels as never }),
-      resolveModel: async (id) => {
-        const resolved = await (source.resolveModel ?? resolveRuntimeModelReference)({ id });
-        return isDefinedModel(resolved) ? resolved.id : resolved;
-      },
-      storage: store,
+    const agentInput = registerLoadedAgent({
+      ...(source.appRoot !== undefined && { appRoot: source.appRoot }),
+      config: source.config,
+      id: source.id,
+      ...(source.name !== undefined && { name: source.name }),
+      resolveModel: source.resolveModel ?? resolveRuntimeModelReference,
     });
+    const eve = createServerAgent(
+      agentInput,
+      {
+        ...(options.callbackBaseUrl !== undefined && { callbackBaseUrl: options.callbackBaseUrl }),
+        ...(channels !== undefined &&
+          Object.keys(channels).length > 0 && { channels: channels as never }),
+        resolveModel: async (id) => {
+          const resolved = await (source.resolveModel ?? resolveRuntimeModelReference)({ id });
+          return isDefinedModel(resolved) ? resolved.id : resolved;
+        },
+        storage: store,
+      },
+      { workflowRuns: true },
+    );
     const channel = createEmbeddedRuntime(eve, { continuationGenerations });
     currentSource = source;
     currentEve = eve;
@@ -143,7 +161,7 @@ export function createDevAgentRuntime(
   const runtime: Runtime = {
     createSession: async (input) => {
       const result = await ensureCurrent().channel.createSession(input);
-      await trackSession(result.sessionId, input.externalInvocation);
+      await trackSession(result.sessionId, input);
       return result;
     },
     dispatchContinuation: (input) => ensureCurrent().channel.dispatchContinuation(input),

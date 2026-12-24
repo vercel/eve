@@ -148,7 +148,17 @@ export interface RuntimeBackend {
     sessionId: string,
     history: readonly SessionHistoryMessage[],
     channel?: ChannelBindingRecord,
+    toolStubs?: import("#tool-stubs/types.js").StubScope,
   ): Promise<boolean>;
+  patchChannelState?(
+    sessionId: string,
+    patch: {
+      readonly channelKey: string;
+      readonly continuationToken?: string;
+      readonly statePatch?: import("#shared/json.js").JsonObject;
+      readonly userStatePatch?: import("#shared/json.js").JsonObject;
+    },
+  ): Promise<void>;
   hasPendingSignIn?(sessionId: string, connectionName: string, attemptId: string): Promise<boolean>;
   setCallbackBaseUrl?(baseUrl: string, sessionId?: string): void;
   info(): Promise<{ readonly agentId: string; readonly agentName?: string }>;
