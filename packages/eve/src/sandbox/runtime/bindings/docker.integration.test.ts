@@ -173,10 +173,8 @@ describe("Docker provider prewarm", () => {
     expect(baseSetup?.args[6]).not.toContain("ripgrep");
 
     const seedWrite = findCall(calls, (args) => args[0] === "exec" && args[1] === "-i");
-    expect(seedWrite?.args.slice(3)).toEqual(["tar", "-xf", "-", "-C", "/"]);
-    expect(
-      readTarFileBytes(seedWrite?.stdin, "/workspace/skills/weather.md")?.toString("utf8"),
-    ).toBe("# Weather skill\n");
+    expect(seedWrite?.args.at(-1)).toContain("/workspace/skills/weather.md");
+    expect(seedWrite?.stdin?.toString("utf8")).toBe("# Weather skill\n");
 
     const stop = findCall(calls, (args) => args[0] === "stop");
     expect(stop?.args).toEqual([
@@ -694,8 +692,8 @@ describe("Docker provider create", () => {
 
     await handle.sandbox.writeBinaryFile({ content: bytes, path: "assets/fixture.bin" });
     const write = findCall(calls, (args) => args[0] === "exec" && args[1] === "-i");
-    expect(write?.args.slice(3)).toEqual(["tar", "-xf", "-", "-C", "/"]);
-    written = readTarFileBytes(write?.stdin, "/workspace/assets/fixture.bin");
+    written = write?.stdin;
+    expect(write?.args.at(-1)).toContain("mkdir -p '/workspace/assets'");
     expect(written?.equals(bytes)).toBe(true);
 
     const readBack = await handle.sandbox.readBinaryFile({ path: "assets/fixture.bin" });
@@ -889,19 +887,23 @@ describe("Docker template prune", () => {
     expect([...images].filter((image) => image.startsWith("eve-sandbox-dockerfile:"))).toEqual([]);
   });
 
-  it("extracts batched tar writes byte-for-byte with real tar including overwrites, binary data, and long paths", async () => {
-    const { readFile } = await import("node:fs/promises");
+  it("preserves mode, symlinks, overwrites, 0-byte files, and binary bytes with batched base64 writes", async () => {
+    const { chmod, lstat, readFile, symlink } = await import("node:fs/promises");
     const { spawnSync } = await import("node:child_process");
     const { createDockerConnection } =
       await import("#sandbox/runtime/bindings/docker-connection.js");
-    const dir = await createScratchDirectory("eve-docker-tar-");
+    const dir = await createScratchDirectory("eve-docker-b64-");
+    const scriptPath = join(dir, "run.sh");
+    const targetPath = join(dir, "target.txt");
+    const linkPath = join(dir, "link.txt");
+    await writeFile(scriptPath, "#!/bin/sh\necho old\n");
+    await chmod(scriptPath, 0o755);
+    await writeFile(targetPath, "old-target");
+    await symlink(targetPath, linkPath);
     const cli: DockerCli = {
       async run(args, opts) {
-        const idx = args.indexOf("tar");
-        const tarArgs = idx === -1 ? [] : [...args.slice(idx + 1)];
-        const cIdx = tarArgs.indexOf("-C");
-        if (cIdx !== -1) tarArgs[cIdx + 1] = dir;
-        const r = spawnSync("tar", tarArgs, { input: opts?.stdin });
+        const script = String(args.at(-1));
+        const r = spawnSync("sh", ["-c", script], { input: opts?.stdin });
         return {
           exitCode: r.status ?? 1,
           stderr: r.stderr?.toString("utf8") ?? "",
@@ -914,49 +916,25 @@ describe("Docker template prune", () => {
       },
     };
     const connection = createDockerConnection({ cli, containerIdentity: "sha256:test" });
-    const binary = new Uint8Array([0, 1, 2, 255, 10, 0]);
-    const longPath = `/workspace/${"deep-dir/".repeat(16)}leaf.txt`;
+    const binary = new Uint8Array([0, 1, 2, 255, 10, 13, 0]);
     await connection.writeFiles({
       files: [
-        { content: Buffer.from("first"), path: "/workspace/a/file.txt" },
-        { content: new Uint8Array(0), path: "/workspace/a/empty.txt" },
-        { content: binary, path: "/workspace/b/raw.bin" },
-        { content: Buffer.from("second"), path: "/workspace/a/file.txt" },
-        { content: Buffer.from("long-ok"), path: longPath },
+        { content: Buffer.from("#!/bin/sh\necho new\n"), path: scriptPath },
+        { content: new Uint8Array(0), path: join(dir, "empty.txt") },
+        { content: binary, path: join(dir, "sub/raw.bin") },
+        { content: Buffer.from("via-link"), path: linkPath },
+        { content: Buffer.from("first"), path: join(dir, "dup.txt") },
+        { content: Buffer.from("second"), path: join(dir, "dup.txt") },
       ],
     });
 
-    expect(await readFile(join(dir, "workspace/a/file.txt"), "utf8")).toBe("second");
-    expect(await readFile(join(dir, "workspace/a/empty.txt"))).toEqual(Buffer.alloc(0));
-    expect(await readFile(join(dir, "workspace/b/raw.bin"))).toEqual(Buffer.from(binary));
-    expect(await readFile(join(dir, longPath.slice(1)), "utf8")).toBe("long-ok");
+    const stats = await lstat(scriptPath);
+    expect(stats.mode & 0o111).toBe(0o111);
+    expect(await readFile(scriptPath, "utf8")).toBe("#!/bin/sh\necho new\n");
+    expect(await readFile(join(dir, "empty.txt"))).toEqual(Buffer.alloc(0));
+    expect(await readFile(join(dir, "sub/raw.bin"))).toEqual(Buffer.from(binary));
+    expect((await lstat(linkPath)).isSymbolicLink()).toBe(true);
+    expect(await readFile(targetPath, "utf8")).toBe("via-link");
+    expect(await readFile(join(dir, "dup.txt"), "utf8")).toBe("second");
   });
 });
-
-function readTarFileBytes(buf: Buffer | undefined, targetPath: string): Buffer | undefined {
-  if (!buf) return undefined;
-  const want = targetPath.replace(/^\/+/u, "");
-  let offset = 0;
-  let found: Buffer | undefined;
-  while (offset + 512 <= buf.byteLength) {
-    const header = buf.subarray(offset, offset + 512);
-    offset += 512;
-    if (header.every((byte) => byte === 0)) break;
-    const name = header.subarray(0, 100).toString("utf8").replace(/\0.*$/u, "");
-    const prefix = header.subarray(345, 500).toString("utf8").replace(/\0.*$/u, "");
-    const sizeOctal = header
-      .subarray(124, 136)
-      .toString("ascii")
-      .replace(/[\0 ]+$/u, "")
-      .trim();
-    const size = sizeOctal.length === 0 ? 0 : Number.parseInt(sizeOctal, 8);
-    const typeflag = String.fromCharCode(header[156]!);
-    const data = buf.subarray(offset, offset + size);
-    offset += Math.ceil(size / 512) * 512;
-    const full = prefix.length > 0 ? `${prefix}/${name}` : name;
-    if ((typeflag === "0" || typeflag === "\0") && full === want) {
-      found = Buffer.from(data);
-    }
-  }
-  return found;
-}
