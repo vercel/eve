@@ -4,7 +4,12 @@ import { coalesceTurnInputs } from "#harness/messages.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput, SettledTurn, StepOutcome } from "#harness/types.js";
-import { ANONYMOUS_PRINCIPAL, principalOf, type PrincipalAuth } from "#kernel/principal.js";
+import {
+  ANONYMOUS_PRINCIPAL,
+  continueTurnAuth,
+  principalOf,
+  type PrincipalAuth,
+} from "#kernel/principal.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
@@ -409,14 +414,42 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
             entry.continuationWakes === undefined &&
             entry.outputSchema === undefined &&
             entry.channelMeta === undefined;
+          const sameBatchAuth = (
+            a: PrincipalAuth | null | undefined,
+            b: PrincipalAuth | null | undefined,
+          ): boolean =>
+            a !== undefined &&
+            a !== null &&
+            b !== undefined &&
+            b !== null &&
+            principalOf(a) === principalOf(b) &&
+            a.subject === b.subject;
           if (canBatchStart(first)) {
             const firstPrincipal = principalOf(first.auth);
             if (firstPrincipal !== ANONYMOUS_PRINCIPAL) {
               for (let i = 1; i < record.pendingInputs.length; i++) {
                 const next = record.pendingInputs[i]!;
-                if (!canBatchStart(next) || principalOf(next.auth) !== firstPrincipal) break;
+                if (!canBatchStart(next) || !sameBatchAuth(current.auth, next.auth)) {
+                  break;
+                }
+                const preserve =
+                  current.preserveAuthAttributes !== undefined &&
+                  next.preserveAuthAttributes !== undefined
+                    ? [
+                        ...new Set([
+                          ...current.preserveAuthAttributes,
+                          ...next.preserveAuthAttributes,
+                        ]),
+                      ]
+                    : (next.preserveAuthAttributes ?? current.preserveAuthAttributes);
+                const nextAuth = continueTurnAuth(current.auth, next.auth, undefined, preserve);
                 const merged = coalesceTurnInputs(current, next);
-                current = { ...current, ...merged };
+                current = {
+                  ...current,
+                  ...merged,
+                  ...(nextAuth !== undefined && { auth: nextAuth }),
+                  ...(preserve !== undefined && { preserveAuthAttributes: preserve }),
+                };
                 const nextId = deliveryIdOf(next);
                 if (nextId !== undefined) takenIds.push(nextId);
               }

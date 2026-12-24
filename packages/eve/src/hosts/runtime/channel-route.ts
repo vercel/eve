@@ -27,9 +27,14 @@ import { deserializeValidatedCoreEntries, serializeCoreEntries } from "#context/
 import { createLogger, logError } from "#context/logging.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import type { ChannelBindingRecord, ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
+import {
+  canAdmitDuringActiveTurn,
+  type ChannelBindingRecord,
+  type ChannelDeliveryMeta,
+} from "#hosts/fenced/session-record.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
-import { principalOf } from "#kernel/principal.js";
+import { openInteractions } from "#protocol/session-projection/selectors.js";
+import { resolvePreDeliverPrincipal } from "#kernel/principal.js";
 import { verifyMediaType } from "#shared/attachments/media-metadata.js";
 import { deepEqual } from "#shared/deep-equal.js";
 import type { Delivery } from "#shared/delivery.js";
@@ -418,38 +423,62 @@ export function createEmbeddedRuntime(
             : { ...existingBinding.state, ...mergedPatch },
       );
       const before = snapshotValue(deliverState);
-      const activeTurn =
-        existingRecord?.state !== undefined &&
-        activeTurnIdOf(storedProjection(existingRecord.state)) !== undefined;
-      const existingTurnAuth =
-        existingRecord?.auth?.current ?? existingRecord?.pendingInputs[0]?.auth;
-      const retainedTurn =
+      const projection = record?.state !== undefined ? storedProjection(record.state) : undefined;
+      const activeTurn = projection !== undefined && activeTurnIdOf(projection) !== undefined;
+      const hasMessagePayload =
+        payload.message !== undefined &&
+        (typeof payload.message !== "string" || payload.message.length > 0);
+      const joinsActiveTurn =
         activeTurn &&
-        opts.principalPolicy === "retain" &&
-        existingTurnAuth !== undefined &&
-        opts.auth !== undefined;
-      const deliverAuth = retainedTurn
-        ? existingTurnAuth
-        : opts.auth === undefined
-          ? (existingBinding?.auth ?? null)
-          : opts.auth;
-      const existingSteeredBy = existingRecord?.auth?.steeredBy ?? [];
-      const deliverSteeredBy = retainedTurn
-        ? [
-            ...existingSteeredBy,
-            ...(opts.auth !== null &&
-            (existingTurnAuth === null ||
-              principalOf(existingTurnAuth) !== principalOf(opts.auth)) &&
-            !existingSteeredBy.some((p) => principalOf(p) === principalOf(opts.auth!))
-              ? [opts.auth]
-              : []),
-          ]
-        : existingRecord?.auth?.steeredBy;
+        record !== undefined &&
+        canAdmitDuringActiveTurn(
+          record.state,
+          {
+            auth: opts.auth,
+            message: payload.message,
+            principalPolicy: opts.principalPolicy,
+            turnPolicy: opts.turnPolicy,
+          },
+          record.auth?.current,
+          record.auth,
+        );
+      const previousAuth =
+        record?.auth !== undefined
+          ? record.auth.current
+          : record?.channel?.auth !== undefined
+            ? record.channel.auth
+            : null;
+      const hasOpenApproval =
+        projection !== undefined &&
+        openInteractions(projection.view).some((item) => item.request.kind === "approval");
+      const preDeliver = joinsActiveTurn
+        ? resolvePreDeliverPrincipal({
+            deliveryAuth: opts.auth,
+            deliverySteeredBy: undefined,
+            hasDelivery: true,
+            hasMessagePayload,
+            hasOpenApproval,
+            preserveAuthAttributes: effectiveAdapter.preserveAuthAttributes,
+            previousAuth,
+            previousSteeredBy: record?.auth?.steeredBy,
+            principalPolicy: opts.principalPolicy,
+            sessionStarted: true,
+            startedBetweenTurns: false,
+          })
+        : undefined;
+      const deliverAuth =
+        preDeliver !== undefined
+          ? (preDeliver.turnAuth ?? null)
+          : opts.auth === undefined
+            ? (existingBinding?.auth ?? null)
+            : opts.auth;
+      const deliverSteeredBy =
+        preDeliver !== undefined ? preDeliver.steeredBy : record?.auth?.steeredBy;
       adapterCtxPair = buildChannelAdapterCtx({
         adapter: effectiveAdapter,
         auth: deliverAuth,
         continuationToken: opts.continuationToken ?? existingBinding?.continuationToken,
-        initiator: existingRecord?.auth?.initiator ?? deliverAuth,
+        initiator: record?.auth?.initiator ?? deliverAuth,
         sessionId,
         state: deliverState,
         ...(deliverSteeredBy !== undefined &&

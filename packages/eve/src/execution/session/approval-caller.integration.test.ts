@@ -95,7 +95,15 @@ async function runWorkflowApprovalScenario(options: {
       auth: { ...ALICE },
       capabilities: { requestInput: true },
       continuationToken,
-      input: { message: options.message },
+      input: {
+        message: options.message,
+        ...(options.scheduleInstance !== undefined && {
+          metadata: {
+            "eve.scheduleId": "daily-summary",
+            "eve.scheduleInstance": options.scheduleInstance,
+          },
+        }),
+      },
       ...(options.stubs !== undefined && {
         toolStubs: { rules: options.stubs, token: `${options.name}-stubs` },
       }),

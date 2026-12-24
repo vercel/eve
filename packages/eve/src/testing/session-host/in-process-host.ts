@@ -8,7 +8,7 @@ import { registerCodeWorkflow } from "#execution/tools/workflow/code-workflows.j
 import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
 import { storage as storageStrategy } from "#hosts/runtime/fenced-strategy.js";
 import { getRuntimeBackend } from "#hosts/runtime/internal.js";
-import { createAgent } from "#hosts/runtime/server-runtime.js";
+import { createServerAgent } from "#hosts/runtime/server-runtime.js";
 import { isDefinedModel } from "#models/definition.js";
 import { resolveRuntimeModelReference } from "#models/resolve-model.js";
 import type { StoredWait } from "#testing/local-world-database.js";
@@ -99,14 +99,18 @@ async function makeInProcessHost(setup: HostSetup = {}): Promise<HostUnderTest> 
   const agent = await resolveSessionAgentFromSource({
     compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
   });
-  const embedded = createAgent(agent.config!, {
-    callbackBaseUrl: "http://session-host.in-process",
-    resolveModel: async (id) => {
-      const resolved = await (agent.resolveModel ?? resolveRuntimeModelReference)({ id });
-      return isDefinedModel(resolved) ? resolved.id : resolved;
+  const embedded = createServerAgent(
+    agent.config!,
+    {
+      callbackBaseUrl: "http://session-host.in-process",
+      resolveModel: async (id) => {
+        const resolved = await (agent.resolveModel ?? resolveRuntimeModelReference)({ id });
+        return isDefinedModel(resolved) ? resolved.id : resolved;
+      },
+      storage: storageStrategy(storage),
     },
-    storage: storageStrategy(storage),
-  });
+    { workflowRuns: true },
+  );
   const backend = getRuntimeBackend(embedded);
   const runtime = createEmbeddedRuntime(embedded);
   return {
