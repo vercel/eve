@@ -7,7 +7,7 @@ import type {
   SessionCommandResult,
 } from "#channel/types.js";
 import { withoutActiveContextScope } from "#context/container.js";
-import { readRemoteChildBinding } from "#execution/child-binding.js";
+import { readRemoteChildBinding } from "#hosts/workflow/runtime/child-binding.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import {
   cancelWorkflowWork,

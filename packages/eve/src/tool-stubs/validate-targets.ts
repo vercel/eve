@@ -1,6 +1,6 @@
 import { isDynamicSentinel } from "#dynamic/definition.js";
-import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
-import { flattenAgentConfigExtensions } from "#hosts/runtime/lower-agent-config.js";
+import { flattenAgentConfigExtensions } from "#agent-config/config.js";
+import type { RuntimeAgentDefinition } from "#agent-config/types.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
 import { CONNECTION_SLUG_PATTERN, TOOL_SLUG_PATTERN } from "#shared/grammar.js";

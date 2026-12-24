@@ -1,4 +1,3 @@
-import "#hosts/register-eve-host.js";
 import { formatTraceparent } from "#protocol/traceparent.js";
 import { context, ROOT_CONTEXT, trace, type Context, type SpanContext } from "@opentelemetry/api";
 import { otelTelemetry } from "@vercel/agent-runs";

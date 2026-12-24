@@ -329,10 +329,13 @@
  *             `public/internal/workflow-step-execution.ts`) may import
  *             `#hosts/workflow/*` or `#hosts/world/*`. Channels, subscriptions,
  *             `eve-channel/`, `tools/`, `execution/connections/`, and other
- *             runtime callers reach Workflow through the single narrow host
- *             boundary `#hosts/runtime/workflow-host.js` (backed by
- *             `hosts/workflow/host-facade.ts`), which itself may import only
- *             `#hosts/workflow/host-facade.js`.
+ *             runtime callers reach Workflow through the narrow lazy host
+ *             bridges (`hosts/runtime/workflow-host.ts`,
+ *             `hosts/runtime/subagent-adapter.ts`,
+ *             `hosts/runtime/workflow-callbacks.ts`,
+ *             `hosts/runtime/workflow-run-reader.ts`,
+ *             `hosts/runtime/workflow-tool-stubs.ts`), which may only use
+ *             dynamic `import()` for allowlisted `#hosts/workflow/*` modules.
  *   rule 98 — No private `prepare*` pre-start hooks on `HarnessLayer` (zero
  *             baseline): keep built-in layers composable through `defineHarness()`
  *             and demand-driven async context getters rather than private
@@ -344,6 +347,20 @@
  *              stack barrel: files under `definitions/harness/` cannot import
  *              `#definitions/harness/stack.js` (import leaf primitives/types
  *              from `#definitions/harness/stack-model.js`).
+ *   rule 101 — Shrink-only Tarjan runtime value-import SCC guard: no new
+ *              runtime value-import strongly connected component (excluding
+ *              type-only imports and inline `import("...").Type` queries) may
+ *              appear or grow in `packages/eve/src/`. Remaining small legacy
+ *              SCCs live in `rule101_runtimeValueSccs` and may only shrink.
+ *   rule 102 — Compilation/lowering Phase DAG (zero baseline): enforces
+ *              strict downward phase layering (`agent-config/` pure leaf with
+ *              zero `#internal/*`, `#compiler/*`, `#hosts/*`, `#execution/*`,
+ *              `#lowering/*`, `#runtime-stack/*`, `#sandbox/*`, `#services/*`;
+ *              `compiler/` cannot reach `#lowering/*`, `#runtime-stack/*`,
+ *              `#hosts/*`, `#execution/*`, `#embed/*`, `#sandbox/*`,
+ *              `#internal/nitro/*`; `lowering/` cannot reach `#compiler/*`,
+ *              `#internal/*`, `#cli/*`, or `#hosts/*` except
+ *              `#hosts/register-eve-host.js`).
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
@@ -362,7 +379,7 @@ import { publishablePackages } from "../apps/package-artifacts/lib/package.mjs";
 import { parseSummary } from "./changeset-format.mjs";
 import { builtInExtensions, syncExtensions } from "../packages/eve/scripts/sync-extensions.mjs";
 import { createSourceFileCache } from "./guard-ast.mjs";
-import { runSyntaxRules } from "./guard-syntax-rules.mjs";
+import { checkRule101RuntimeValueSccs, runSyntaxRules } from "./guard-syntax-rules.mjs";
 
 const WORKER_URL = new URL("./guard-worker.mjs", import.meta.url);
 
@@ -1482,6 +1499,10 @@ async function main() {
       baseline: baseline.rule94_ambientContextByFile ?? {},
       ambientContextByFile: /** @type {Map<string, number>} */ (new Map()),
     },
+    rule101: {
+      baseline: baseline.rule101_runtimeValueSccs ?? [],
+      edgesByFile: /** @type {Map<string, Set<string>>} */ (new Map()),
+    },
     symlinks: /** @type {string[]} */ ([]),
   };
 
@@ -1580,6 +1601,9 @@ async function main() {
       message: `TUI module has ${now} \`#setup/flows/*\` / \`#internal/*\` import${now === 1 ? "" : "s"} (baseline: ${was}). Keep \`cli/dev/tui/\` isolated behind CLI/controller seams.`,
     });
   }
+
+  // Rule 101 shrink-only Tarjan runtime value-import SCCs
+  checkRule101RuntimeValueSccs(state.rule101.edgesByFile, state.rule101.baseline, violations);
 
   // Rule 94 shrink-only ratchet (ambient ALS context reads/scopes)
   for (const { file, was, now } of diffCounts(

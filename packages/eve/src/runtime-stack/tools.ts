@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { assertNotConnectionOwned } from "#shared/connection-ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
-import { registerCodeWorkflow } from "#hosts/local/code-workflows.js";
-import { normalizeLegacyZodInputSchema } from "#internal/authored-definition/schema-backed.js";
+import { registerCodeWorkflow } from "#execution/tools/workflow/code-workflows.js";
+import { assertNoOwnTaskIdInput, normalizeLegacyZodInputSchema } from "#tools/schema-validation.js";
 import {
   createToolExecuteWithAuth,
   createToolPrewarmWithAuth,
@@ -19,10 +19,9 @@ import {
   createWorkflowToolHarnessDefinition,
 } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { registerDynamicDefinitionSource } from "#internal/authored-definition/source-identity.js";
+import { registerDynamicDefinitionSource } from "#definitions/authoring/source-identity.js";
 import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import type { ResolvedDynamicDefinition } from "#compiler/types.js";
-import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#shared/grammar.js";
 import { STATIC_ONLY_TOOL } from "#shared/dynamic-sentinel.js";
 import { isObject } from "#shared/guards.js";

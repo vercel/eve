@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
+import { resolveConnectionValue } from "#agent-config/connections.js";
 import { isDynamicSentinel } from "#dynamic/definition.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import {

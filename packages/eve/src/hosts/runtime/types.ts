@@ -3,7 +3,6 @@ import type { ClientSessionState } from "#client/types.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { SessionView } from "#protocol/session-projection/session-view.js";
 import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
-import type { Channel, ChannelDefinition } from "#definitions/authoring/channel.js";
 import type { EveLanguageModel } from "#shared/agent-definition.js";
 import type { Delivery, DeliveryResult } from "#shared/delivery.js";
 import type { Answer } from "#shared/input.js";
@@ -19,21 +18,15 @@ import type {
   SubagentReadable,
 } from "#shared/session.js";
 import type { SessionAuthContext, SessionCapabilities } from "#shared/session-types.js";
-import type { RuntimeAgentDefinition } from "./blueprint.js";
-import type { LOADED_AGENT, SESSION_STRATEGY } from "./internal.js";
+import type {
+  AgentResolver,
+  LoadedAgent,
+  RuntimeAgentInput,
+  RuntimeChannelInput,
+} from "#agent-config/types.js";
+import type { SESSION_STRATEGY } from "./internal.js";
 
-/** Opaque handle returned by `loadAgent()` for passing a filesystem agent into `createAgent()`. */
-export interface LoadedAgent {
-  readonly [LOADED_AGENT]: true;
-  /** Stable identifier derived from the loaded agent directory. */
-  readonly id: string;
-}
-
-/** An inline agent configuration or a filesystem agent loaded with `loadAgent()`. */
-export type RuntimeAgentInput = RuntimeAgentDefinition | LoadedAgent;
-
-/** Resolves a configuration or loaded agent by root session ID. Workers may cache the result or resolve it again after a restart. */
-export type AgentResolver = (sessionId: string) => RuntimeAgentInput | Promise<RuntimeAgentInput>;
+export type { AgentResolver, LoadedAgent, RuntimeAgentInput, RuntimeChannelInput };
 
 /** Options accepted by {@link RuntimeSessionHandle.send}. */
 export interface RuntimeSendOptions extends SessionSendTurnOptions {
@@ -176,9 +169,6 @@ export interface IndexedDbStrategyOptions {
   /** Lease duration in milliseconds for cross-tab execution fences. Defaults to `30_000` when Web Locks (`navigator.locks`) are available, or `5_000` otherwise. */
   readonly leaseMs?: number;
 }
-
-/** A channel definition or a channel created with `defineChannel()` or a built-in factory. */
-export type RuntimeChannelInput = Channel<any, any, any> | ChannelDefinition<any, any, any, any>;
 
 /** Options accepted by `createAgent()`. */
 export interface AgentOptions {

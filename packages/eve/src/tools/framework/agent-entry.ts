@@ -1,5 +1,5 @@
 import type { ModelOption } from "#models/options.js";
-import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
+import { providedWorkflowTools } from "#services/provided-workflow-tools.js";
 import type { AgentModelsToolInput } from "#tools/framework/agent-contract.js";
 import { EXPLICIT_REASONING_LEVELS } from "#shared/agent-definition.js";
 import { STATIC_ONLY_TOOL } from "#shared/dynamic-sentinel.js";

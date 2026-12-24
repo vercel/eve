@@ -13,23 +13,32 @@ import {
 } from "node:path";
 
 import {
-  assembleNodeConfig,
-  encodeStaticSkillPackage,
-  extractSandboxProviderName,
-  staticResourceKey,
-  type SlotEntryRef,
-  type StaticNodeSlotMap,
-} from "#compiler/assemble-agent-config.js";
-import { createCompiledChannelRoutePlan } from "#compiler/channel-route-plan.js";
-import {
-  prepareDevelopmentExtensions,
-  type DevelopmentExtensionSelection,
-} from "#compiler/development-extensions.js";
+  EMPTY_MODEL_METADATA,
+  resolveRuntimeCompilerArtifactPaths,
+  type RuntimeCompilerArtifactPaths,
+} from "#agent-config/artifact-paths.js";
+import { resolveChannelsFromConfig, toChannelRouteDescriptors } from "#agent-config/channels.js";
+import { createCompiledChannelRoutePlan } from "#agent-config/channel-route-plan.js";
 import {
   projectDiscoverDiagnostic,
   summarizeCompilerDiagnostics,
   type CompilerDiagnostic,
-} from "#compiler/diagnostics.js";
+} from "#agent-config/diagnostics.js";
+import { extractSandboxProviderName, isParentSandboxConfig } from "#agent-config/sandbox.js";
+import { resolveInlineScheduleCollections } from "#agent-config/schedules.js";
+import { resolveSchedulesFromConfig } from "#agent-config/schedules-config.js";
+import type { InlineExtensionSpec, RuntimeAgentDefinition } from "#agent-config/types.js";
+import {
+  assembleNodeConfig,
+  encodeStaticSkillPackage,
+  staticResourceKey,
+  type SlotEntryRef,
+  type StaticNodeSlotMap,
+} from "#compiler/assemble-agent-config.js";
+import {
+  prepareDevelopmentExtensions,
+  type DevelopmentExtensionSelection,
+} from "#compiler/development-extensions.js";
 import {
   compileExtensionMounts,
   createExtensionCompileMounts,
@@ -39,7 +48,6 @@ import {
   resolveExtensionBindingMountId,
   type ExtensionCompileMount,
 } from "#compiler/load-binding-namespace.js";
-import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
 import {
   listApplicationModulePaths,
   projectAgentSources,
@@ -72,26 +80,16 @@ import type { AgentSourceManifest } from "#discover/manifest.js";
 import { resolveDiscoveryProject, type ResolvedDiscoveryProject } from "#discover/project.js";
 import { createDiskProjectSource, type ProjectSource } from "#discover/project-source.js";
 import { isDynamicSentinel } from "#dynamic/definition.js";
-import {
-  EMPTY_MODEL_METADATA,
-  resolveRuntimeCompilerArtifactPaths,
-  type RuntimeCompilerArtifactPaths,
-} from "#execution/session/runtime-artifacts-source.js";
 import { createFrameworkModuleCandidates } from "#framework/sources/registry.js";
-import type { InlineExtensionSpec, RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
-import { isParentSandboxConfig } from "#hosts/runtime/inline-sandbox.js";
-import {
-  resolveChannelsFromConfig,
-  toChannelRouteDescriptors,
-} from "#hosts/runtime/lower-agent-config.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   createAuthoredModuleGraph,
   type AuthoredModuleGraph,
 } from "#internal/authored-module-graph.js";
 import { runWithInProcessCompile } from "#internal/in-process-compile-scope.js";
-import type { ModelMetadata } from "#internal/model-catalog.js";
 import { findEveProjectContext } from "#internal/project-context.js";
+import type { ModelMetadata } from "#models/catalog.js";
+import { createCompiledRuntimeModelCatalogLoader } from "#services/model-catalog-loader.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { BUNDLE_FORMAT_VERSION } from "#shared/bundle-format.js";
 import {
@@ -115,8 +113,6 @@ import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
-import { resolveSchedulesFromConfig } from "#schedules/runtime/resolve-schedule.js";
-import { resolveInlineScheduleCollections } from "#schedules/tools/layers.js";
 import type { NamedSkillDefinition } from "#shared/skill-definition.js";
 import { isDisabledToolSentinel } from "#tools/definition.js";
 

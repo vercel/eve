@@ -1,8 +1,6 @@
-import type { ChannelAdapter } from "#channel/adapter.js";
 import type { ChannelFrom } from "#channel/channel-operations.js";
 import type { RouteSessionCreator } from "#channel/route-context.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import type { RouteContext } from "#definitions/authoring/channel.js";
 import type {
   AgentInvocation,
   AgentInvocationMutationResult,
@@ -11,15 +9,11 @@ import { INVOCATION_TOKEN_ATTRIBUTE } from "#execution/invocation/metadata.js";
 import type { CreateRuntime } from "#execution/node-step.js";
 import type { Answer } from "#shared/input.js";
 import type { MessageContent } from "#shared/message-content.js";
-import { SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
+import type { WorkflowRunRecord } from "#hosts/runtime/workflow-run-reader.js";
 
-export interface WorkflowRunRecord {
-  readonly attributes?: Readonly<Record<string, string | undefined>>;
-  readonly createdAt: Date;
-  readonly expiredAt?: Date;
-  readonly runId: string;
-  readonly status: string;
-}
+export { subagentAdapter } from "#hosts/runtime/subagent-adapter.js";
+export { workflowCallbacks } from "#hosts/runtime/workflow-callbacks.js";
+export type { WorkflowRunRecord } from "#hosts/runtime/workflow-run-reader.js";
 
 export interface OwnedWorkflowRunRecord extends WorkflowRunRecord {
   readonly attributes: Readonly<Record<string, string | undefined>>;
@@ -53,8 +47,6 @@ export interface AgentInvocationExecution {
 
 const loadOwnedRun = () => import("#hosts/workflow/invocation/owned-run.js");
 const loadRunStorage = () => import("#hosts/workflow/run-storage.js");
-const loadSubagentAdapter = async () =>
-  (await import("#hosts/workflow/subagents/adapter.js")).SUBAGENT_ADAPTER;
 
 export const workflowRuns = {
   async createAgentInvocationExecution(
@@ -89,21 +81,6 @@ export const workflowRuns = {
   },
 };
 
-export const workflowCallbacks = {
-  async handleSessionCallbackRequest(request: Request, ctx: RouteContext): Promise<Response> {
-    const { handleSessionCallbackRequest } = await import("#hosts/workflow/subagent-callback.js");
-    return await handleSessionCallbackRequest(request, ctx);
-  },
-  async handleWorkflowWebhookRequest(request: Request, ctx: RouteContext): Promise<Response> {
-    const { handleWorkflowWebhookRequest } = await import("#hosts/workflow/webhook-route.js");
-    return await handleWorkflowWebhookRequest(request, ctx);
-  },
-  async resumeRunnableHook(token: string, payload: unknown): Promise<void> {
-    const { resumeRunnableHook } = await import("#hosts/workflow/session-inbox/owner.js");
-    await resumeRunnableHook(token, payload);
-  },
-};
-
 export const workflowStorage = {
   async assertSessionAnchorKeyAvailable(sessionId: string): Promise<void> {
     await (await loadRunStorage()).assertSessionAnchorKeyAvailable(sessionId);
@@ -113,22 +90,6 @@ export const workflowStorage = {
   },
   async writeRunNamespaceValue(runId: string, namespace: string, value: unknown): Promise<void> {
     await (await loadRunStorage()).writeRunNamespaceValue(runId, namespace, value);
-  },
-};
-
-export const subagentAdapter: ChannelAdapter = {
-  kind: SUBAGENT_ADAPTER_KIND,
-  async "interaction.opened"(event, ctx) {
-    await (await loadSubagentAdapter())["interaction.opened"]?.(event, ctx);
-  },
-  async "interaction.settled"(event, ctx) {
-    await (await loadSubagentAdapter())["interaction.settled"]?.(event, ctx);
-  },
-  async "response.admitted"(event, ctx) {
-    await (await loadSubagentAdapter())["response.admitted"]?.(event, ctx);
-  },
-  async "response.settled"(event, ctx) {
-    await (await loadSubagentAdapter())["response.settled"]?.(event, ctx);
   },
 };
 

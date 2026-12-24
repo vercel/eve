@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { buildAgentStack } from "#compiler/stack/agent-plan.js";
+import { buildAgentStack } from "#runtime-stack/agent-plan.js";
 import { createStructuredOutputHarness } from "#execution/core/structured-output-harness.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import { TASKS_NOTE_LABEL } from "#execution/tasks/render.js";

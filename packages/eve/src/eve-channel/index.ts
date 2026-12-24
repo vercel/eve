@@ -1,5 +1,5 @@
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";
-import { workflowCallbacks } from "#hosts/runtime/workflow-host.js";
+import { workflowCallbacks } from "#hosts/runtime/workflow-callbacks.js";
 import { readToolStubVerification } from "#hosts/runtime/workflow-tool-stubs.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
 import { admitToSession } from "#eve-channel/session-access.js";

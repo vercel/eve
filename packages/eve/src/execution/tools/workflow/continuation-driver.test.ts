@@ -1,7 +1,7 @@
 import { jsonSchema, type ModelMessage, type ToolResultPart } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
-import { staticToolsLayerFor } from "#compiler/stack/tools.js";
+import { staticToolsLayerFor } from "#runtime-stack/tools.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import type {
   WorkflowRunAddress,
