@@ -248,12 +248,15 @@ export async function shapeAttemptRequest(
                 if (t !== undefined) persistedInstructions.add(t);
               }
             }
-            while (
-              at > minAt &&
-              out[at - 1]!.role === "user" &&
-              "kind" in out[at - 1]! &&
-              (out[at - 1] as { readonly kind?: string }).kind === "context.instruction"
-            ) {
+            // Step back over this turn's recalled memory and client context so the
+            // announcement lands where the stored history keeps it: before them.
+            while (at > minAt && out[at - 1]!.role === "user" && "kind" in out[at - 1]!) {
+              const kind = (out[at - 1] as { readonly kind?: string }).kind;
+              if (kind === "memory.load") {
+                at -= 1;
+                continue;
+              }
+              if (kind !== "context.instruction") break;
               const t = messageTextOf(out[at - 1]!.content);
               if (
                 t === undefined ||
