@@ -20,7 +20,7 @@ export function loginShellExecArgs(command: string, shell = "bash"): string[] {
   const execExit = `exec "${shell === "bash" ? "bash" : "$0"}" --noprofile --norc -c "exit \\$1" bash`;
   return [
     "-lc",
-    `_eve_exec_exit() { ${execExit} "$1"; }; exit() { _eve_rc=\${1-$?}; _eve_t=$(trap -p EXIT); trap - EXIT; if [ -n "$_eve_t" ]; then eval "set -- \${_eve_t#trap -- }"; _eve_ret() { return "$1"; }; _eve_ret "$_eve_rc"; eval "$1"; fi; _eve_exec_exit "$_eve_rc"; }; _eve_cmd=$1; shift; eval "$_eve_cmd"`,
+    `_eve_exec_exit() { ${execExit} "$1"; }; exit() { _eve_rc=\${1-$?}; [ "\${BASHPID:-$$}" = "$$" ] || builtin exit "$_eve_rc"; _eve_t=$(trap -p EXIT); trap - EXIT; if [ -n "$_eve_t" ]; then eval "set -- \${_eve_t#trap -- }"; _eve_ret() { return "$1"; }; _eve_ret "$_eve_rc"; eval "$1"; fi; _eve_exec_exit "$_eve_rc"; }; _eve_cmd=$1; shift; eval "$_eve_cmd"`,
     shell,
     command,
   ];
