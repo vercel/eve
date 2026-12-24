@@ -54,7 +54,6 @@ export type { DefaultRuntimeHarnessOptions } from "./default-runtime-harness.js"
 
 export function withServerPlanDefaults(plan: AgentPlan): AgentPlan {
   const subscriptionConfig = {
-    ...(plan.agentApproval !== undefined && { agentApproval: plan.agentApproval }),
     ...(plan.channels !== undefined && {
       channels: plan.channels as readonly ResolvedChannelDefinition[],
     }),

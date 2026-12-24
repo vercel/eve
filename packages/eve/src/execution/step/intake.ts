@@ -4,8 +4,8 @@ import { UploadPolicyKey } from "#context/keys.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import { runtimeResultCalls } from "#execution/tool-port/coordination.js";
 import { toolOutputScope } from "#execution/tool-port/project-tool-output.js";
+import { callsEndTurn } from "#execution/model-port/call/ends-turn.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
-import { callsEndTurn } from "#execution/step/after-model.js";
 import {
   anchorToTurn,
   createFrameworkUserMessage,

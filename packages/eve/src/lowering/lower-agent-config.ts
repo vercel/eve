@@ -833,7 +833,6 @@ function createServerLoweringHooks(
   return {
     prepareNode({
       def: rawDef,
-      effectiveApproval,
       hasStableIdentity,
       name,
       nodeId: resolvedNodeId,
@@ -1065,7 +1064,6 @@ function createServerLoweringHooks(
       });
 
       const subscriptionConfig = definedFields({
-        agentApproval: effectiveApproval,
         channels: base.channels.length > 0 ? base.channels : undefined,
       });
       const readSubscriptions = (

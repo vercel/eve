@@ -7,9 +7,9 @@ import { enforceBudget } from "#execution/core/budget.js";
 import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { parkOrDispatchBatch, resolveHitlHandlers } from "#execution/core/hitl-handlers.js";
 import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
+import { callsEndTurn } from "#execution/model-port/call/ends-turn.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
-import { callsEndTurn } from "#execution/step/after-model.js";
 import {
   failTurn,
   prepareModelCall,

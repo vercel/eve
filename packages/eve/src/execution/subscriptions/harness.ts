@@ -51,7 +51,6 @@ const DEFAULT_STICKY_STATE_KEY = "eve/subscriptions-offered";
 const MAX_LISTED_SUBSCRIPTIONS = 20;
 
 export interface SubscriptionAccessSnapshot {
-  readonly agentApproval?: Approval;
   readonly channels: readonly ResolvedChannelDefinition[];
   readonly connections: readonly ResolvedConnectionDefinition[];
   readonly registry?: ConnectionRegistry;
@@ -64,7 +63,6 @@ export interface SubscriptionAccessOverrides {
 }
 
 export interface SubscriptionAccessConfig {
-  readonly agentApproval?: Approval;
   readonly channels?: readonly ResolvedChannelDefinition[];
 }
 
@@ -85,7 +83,6 @@ export function readSubscriptionAccessFromContext(
       (appliedSession<HarnessSession>(ctx)?.rootSessionId !== undefined ||
         ctx.get(ParentSessionKey) !== undefined));
   return {
-    ...(config?.agentApproval !== undefined && { agentApproval: config.agentApproval }),
     channels: config?.channels ?? [],
     connections,
     ...(registry !== undefined && { registry }),
@@ -186,10 +183,20 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
   };
   const spec = subscribeToolSpec(() => scopedAccess());
   const stopEntry = stopSubscriptionEntry(spec.gate);
-  const scopedSpec = (directory: ToolDirectory | undefined) =>
+  const scopedSpec = (directory: ToolDirectory | undefined, agentApproval?: Approval) => {
+    if (directory === undefined || directory === EMPTY_TOOL_DIRECTORY) {
+      return agentApproval === undefined
+        ? spec
+        : subscribeToolSpec(() => scopedAccess(), agentApproval);
+    }
+    return subscribeToolSpec(() => scopedAccess(directory), agentApproval);
+  };
+  const scopedStop = (directory: ToolDirectory | undefined, agentApproval?: Approval) =>
     directory === undefined || directory === EMPTY_TOOL_DIRECTORY
-      ? spec
-      : subscribeToolSpec(() => scopedAccess(directory));
+      ? agentApproval === undefined
+        ? stopEntry
+        : stopSubscriptionEntry(scopedSpec(undefined, agentApproval).gate)
+      : stopSubscriptionEntry(scopedSpec(directory, agentApproval).gate);
   const scopedApproval = <TInput>(
     approvalFor: (directory: ToolDirectory | undefined) => Approval<TInput>,
   ): Approval<TInput> => ({
@@ -212,7 +219,6 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
     },
   });
   const flags = {
-    ...(options.access === undefined && { agentApprovalIncluded: true }),
     [FRAMEWORK_TOOL]: true,
     rootOnly: true,
     [TOOL_BRAND]: true,
@@ -239,30 +245,44 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
           label: { start: () => "Subscribe" },
         }),
         flags,
+        {
+          composeAgentApproval: (agentApproval: Approval) => ({
+            approval: scopedApproval<SubscribeInput>(
+              (dir) => scopedSpec(dir, agentApproval).approval as Approval<SubscribeInput>,
+            ),
+            execute: (input: SubscribeInput, options: ToolExecuteOptions) =>
+              scopedSpec(options.toolDirectory, agentApproval).execute(input, {
+                ...options,
+                ctx: options.ctx ?? activeAlsContext(),
+              }),
+          }),
+        },
       ),
       [STOP_SUBSCRIPTION_TOOL]: Object.assign(
         defineTool({
-          approval: scopedApproval<{ readonly id: string }>((dir) =>
-            dir === undefined || dir === EMPTY_TOOL_DIRECTORY
-              ? (stopEntry.approval as Approval<{ readonly id: string }>)
-              : (stopSubscriptionEntry(scopedSpec(dir).gate).approval as Approval<{
-                  readonly id: string;
-                }>),
+          approval: scopedApproval<{ readonly id: string }>(
+            (dir) => scopedStop(dir).approval as Approval<{ readonly id: string }>,
           ),
           availableInSubagents: false,
           description: stopEntry.description,
-          execute: (input: { readonly id: string }, toolCtx: ToolContext) => {
-            const directory = toolCtx.toolDirectory;
-            const executeStop =
-              directory === undefined || directory === EMPTY_TOOL_DIRECTORY
-                ? stopEntry
-                : stopSubscriptionEntry(scopedSpec(directory).gate);
-            return executeStop.execute!(input, toExecuteOptions(toolCtx));
-          },
+          execute: (input: { readonly id: string }, toolCtx: ToolContext) =>
+            scopedStop(toolCtx.toolDirectory).execute!(input, toExecuteOptions(toolCtx)),
           inputSchema: STOP_INPUT_SCHEMA,
           label: { start: () => "Stop subscription" },
         }),
         flags,
+        {
+          composeAgentApproval: (agentApproval: Approval) => ({
+            approval: scopedApproval<{ readonly id: string }>(
+              (dir) => scopedStop(dir, agentApproval).approval as Approval<{ readonly id: string }>,
+            ),
+            execute: (input: { readonly id: string }, options: ToolExecuteOptions) =>
+              scopedStop(options.toolDirectory, agentApproval).execute!(input, {
+                ...options,
+                ctx: options.ctx ?? activeAlsContext(),
+              }),
+          }),
+        },
       ),
     },
     async request(ctx, below) {

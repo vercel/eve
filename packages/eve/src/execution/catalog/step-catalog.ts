@@ -1,7 +1,5 @@
 import type { StandardSchemaV1 } from "#shared/standard-schema.js";
-import { resolveApprovalPolicy, type Approval, type ApprovalPolicy } from "#approval/definition.js";
-import { withAgentApproval, withAgentApprovalOnEntries } from "#approval/agent.js";
-import { normalizeApprovalStatus } from "#approval/status.js";
+import { composeCatalogEntry } from "#approval/agent.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
 import { dynamicConnectionVersions } from "#definitions/cached-slot.js";
 import {
@@ -61,7 +59,6 @@ export function createConnectionLazySource(
   connections: readonly ResolvedConnectionDefinition[],
   registry: ConnectionRegistry | undefined,
   ctx: ContextReader,
-  agentApproval?: Approval,
   excludedTools?: ReadonlySet<string>,
 ): LazyToolSource {
   const namespaces = Object.freeze(
@@ -116,7 +113,7 @@ export function createConnectionLazySource(
     get: (name) =>
       registry === undefined || excludedTools?.has(name)
         ? undefined
-        : connectionEntryNamed(name, registry, connections, versions, agentApproval),
+        : connectionEntryNamed(name, registry, connections, versions),
     list: async (filter) => {
       if (registry === undefined || connections.length === 0) return [];
       const ns = filter?.namespace;
@@ -148,7 +145,6 @@ export function createConnectionLazySource(
         connections.filter((c) => !excluded.has(c.connectionName)),
         registry,
         ctx,
-        agentApproval,
         excludedTools ? new Set([...excludedTools, ...excluded]) : excluded,
       ),
     resolve: async (name): Promise<ToolEntry | undefined> => {
@@ -161,7 +157,7 @@ export function createConnectionLazySource(
         const meta = (await listToolMetadata(conn, client)).find((t) => t.name === bare);
         if (meta === undefined) return undefined;
         const version = versions.get(conn.connectionName);
-        const entry = connectionEntry(registry, conn, bare, agentApproval);
+        const entry = connectionEntry(registry, conn, bare);
         const source = `connection:${conn.connectionName}`;
         return {
           definition: {
@@ -188,58 +184,14 @@ export function buildStepCatalog(input: CatalogInput): StepCatalog {
   const versions = dynamicConnectionVersions(input.ctx);
   const wrapIfStubbed = (definition: HarnessToolDefinition): HarnessToolDefinition =>
     withToolStub(definition, input.ctx.get(ToolStubsKey));
-  const denyOnly = agentApproval === undefined ? undefined : denyOnlyApproval(agentApproval);
   const entries = new Map(
-    (() => {
-      const nonRoute = new Map(
-        [...input.table.entries].flatMap(([name, entry]) =>
-          entry.route === undefined ? [[name, wrapIfStubbed(entry.definition)] as const] : [],
-        ),
-      );
-      const approved = withAgentApprovalOnEntries(nonRoute, agentApproval);
-      return [...input.table.entries].map(([name, entry]): [string, ToolEntry] => {
-        if (entry.route !== undefined) {
-          return [
-            name,
-            entry.route.build === undefined
-              ? { ...entry, route: { ...entry.route, build: buildRouteTool } }
-              : entry,
-          ];
-        }
-        const raw = nonRoute.get(name)!;
-        const definition =
-          agentApproval !== undefined && isProgramTool(raw)
-            ? { ...raw, approval: withAgentApproval(denyOnly, raw.approval) }
-            : (approved.get(name) ?? raw);
-        return [name, { ...entry, definition }];
-      });
-    })(),
+    [...input.table.entries].map(([name, entry]): [string, ToolEntry] => [
+      name,
+      entry.route !== undefined && entry.route.build === undefined
+        ? { ...entry, route: { ...entry.route, build: buildRouteTool } }
+        : entry,
+    ]),
   );
-  const applyLazyApproval = (
-    name: string,
-    found: HarnessToolDefinition,
-    activeConnections: readonly ResolvedConnectionDefinition[],
-  ): HarnessToolDefinition => {
-    if (agentApproval === undefined) return found;
-    if (registry !== undefined) {
-      const connDef = connectionEntryNamed(
-        name,
-        registry,
-        activeConnections,
-        versions,
-        agentApproval,
-      );
-      if (connDef !== undefined) {
-        return {
-          ...found,
-          approval: connDef.approval,
-          execute: connDef.execute,
-          ...(connDef.version !== undefined && { version: connDef.version }),
-        };
-      }
-    }
-    return withAgentApprovalOnEntries(new Map([[name, found]]), agentApproval).get(name) ?? found;
-  };
   const wrapLazy = (
     source: LazyToolSource,
     activeConnections: readonly ResolvedConnectionDefinition[],
@@ -250,8 +202,7 @@ export function buildStepCatalog(input: CatalogInput): StepCatalog {
       source.get ??
       (registry === undefined
         ? undefined
-        : (name: string) =>
-            connectionEntryNamed(name, registry, activeConnections, versions, agentApproval));
+        : (name: string) => connectionEntryNamed(name, registry, activeConnections, versions));
     return {
       ...source,
       ...(hasExcluded && {
@@ -261,13 +212,7 @@ export function buildStepCatalog(input: CatalogInput): StepCatalog {
           (await source.list(filter)).filter((entry) => !activeExcluded.has(entry.name)),
       }),
       ...(baseGet !== undefined && {
-        get: (name) => {
-          if (activeExcluded?.has(name)) return undefined;
-          const found = baseGet(name);
-          return found === undefined
-            ? undefined
-            : wrapIfStubbed(applyLazyApproval(name, found, activeConnections));
-        },
+        get: (name) => (activeExcluded?.has(name) ? undefined : baseGet(name)),
       }),
       ...(source.narrow !== undefined && {
         narrow: (excluded) =>
@@ -283,9 +228,7 @@ export function buildStepCatalog(input: CatalogInput): StepCatalog {
         if (resolved === undefined) return undefined;
         return {
           ...resolved,
-          definition: wrapIfStubbed(
-            applyLazyApproval(name, resolved.definition, activeConnections),
-          ),
+          definition: wrapIfStubbed(composeCatalogEntry(resolved.definition, agentApproval)),
         };
       },
     };
@@ -293,13 +236,7 @@ export function buildStepCatalog(input: CatalogInput): StepCatalog {
   const rawLazy =
     input.table.lazySource ??
     (connections.length > 0
-      ? createConnectionLazySource(
-          connections,
-          registry,
-          input.ctx,
-          agentApproval,
-          input.table.excludedTools,
-        )
+      ? createConnectionLazySource(connections, registry, input.ctx, input.table.excludedTools)
       : undefined);
   const lazySource =
     rawLazy === undefined ? undefined : wrapLazy(rawLazy, connections, input.table.excludedTools);
@@ -371,7 +308,6 @@ function connectionEntryNamed(
   registry: ConnectionRegistry,
   connections: readonly ResolvedConnectionDefinition[],
   versions: ReadonlyMap<string, string>,
-  agentApproval: Approval | undefined,
 ): HarnessToolDefinition | undefined {
   for (const connection of connections) {
     const version = versions.get(connection.connectionName);
@@ -382,20 +318,10 @@ function connectionEntryNamed(
     }
     const prefix = connectionToolName(connection.connectionName, "");
     if (name.length > prefix.length && name.startsWith(prefix)) {
-      return versioned(
-        connectionEntry(registry, connection, name.slice(prefix.length), agentApproval),
-      );
+      return versioned(connectionEntry(registry, connection, name.slice(prefix.length)));
     }
   }
   return undefined;
-}
-
-function denyOnlyApproval(policy: Approval): ApprovalPolicy {
-  return async (ctx) => {
-    const status = normalizeApprovalStatus(await resolveApprovalPolicy(policy)(ctx));
-    const type = typeof status === "object" ? status.type : status;
-    return type === "denied" ? status : "approved";
-  };
 }
 
 function failure(path: readonly string[], message: string): StandardSchemaV1.FailureResult {

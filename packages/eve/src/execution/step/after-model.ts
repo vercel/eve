@@ -7,6 +7,7 @@ import { resolveAssistantStepText } from "#harness/messages.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { appendMissingToolResultMessages } from "#execution/model-port/call/response.js";
 import type { ModelResponse } from "#execution/model-port/call/run.js";
+import { callsEndTurn, type EndingCall } from "#execution/model-port/call/ends-turn.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import { definedFields } from "#shared/objects.js";
 import type { JsonValue } from "#shared/json.js";
@@ -36,12 +37,11 @@ import {
 import { runNextStage } from "#execution/core/harness-next.js";
 import { OUTPUT_SCHEMA_NOT_FULFILLED } from "#execution/core/structured-output-harness.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
-import { createLogger } from "#context/logging.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { HarnessLastStep } from "#shared/harness-definition.js";
 
-const log = /*#__PURE__*/ createLogger("harness.tool-loop");
+export { callsEndTurn, type EndingCall };
 
 export async function handleStepResult(
   runtime: StepRuntime,
@@ -292,45 +292,6 @@ async function stepEndsTurn(
     }),
     endsTurnTools,
   );
-}
-
-export interface EndingCall {
-  readonly toolCallId: string;
-  readonly toolName: string;
-  readonly failed: boolean;
-  readonly output: unknown;
-}
-
-export async function callsEndTurn(
-  calls: readonly EndingCall[],
-  endsTurnTools: EndsTurnTools,
-): Promise<boolean> {
-  let ends = false;
-  for (const call of calls) {
-    const endsTurn = endsTurnTools.get(call.toolName);
-    if (endsTurn === undefined || call.failed) continue;
-    if (typeof endsTurn !== "function" || (await callEndsTurn(endsTurn, call.output, call))) {
-      ends = true;
-    }
-  }
-  return ends;
-}
-
-async function callEndsTurn(
-  endsTurn: (output: unknown) => boolean | Promise<boolean>,
-  output: unknown,
-  toolCall: { readonly toolCallId: string; readonly toolName: string },
-): Promise<boolean> {
-  try {
-    return (await endsTurn(output)) === true;
-  } catch (error) {
-    log.warn("endsTurn threw; continuing the turn", {
-      callId: toolCall.toolCallId,
-      error,
-      toolName: toolCall.toolName,
-    });
-    return false;
-  }
 }
 
 export async function settleTurn(

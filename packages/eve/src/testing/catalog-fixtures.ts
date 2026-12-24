@@ -154,7 +154,6 @@ export function catalogAgent(
     }),
   );
   const subscriptionConfig = {
-    ...(input.approval !== undefined && { agentApproval: input.approval }),
     ...(hasChannels && { channels: input.channels as never }),
   };
   const readSubscriptions = (overrides?: Parameters<typeof readSubscriptionAccessFromContext>[2]) =>

@@ -99,7 +99,6 @@ export function structuredReplyTool(
   };
   if (options?.framework === true) {
     Object.defineProperty(tool, FRAMEWORK_TOOL, { enumerable: true, value: true });
-    Object.assign(tool, { agentApprovalIncluded: true });
   }
   return tool as ToolDefinition<any, any>;
 }
@@ -531,10 +530,10 @@ export function coreToolDefinition(
     version: declarationVersionFor({ description: def.description, inputSchema, name }),
   };
   for (const k of [
-    "agentApprovalIncluded",
     "approval",
     "availableInSubagents",
     "behavior",
+    "composeAgentApproval",
     "deferred",
     "endsTurn",
     "frameworkAction",
