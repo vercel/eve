@@ -29,6 +29,7 @@ import {
   turnOutcomes,
   type CoreTestSession,
 } from "#testing/core-session.js";
+import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -53,6 +54,7 @@ function openEdgeSession(
   sessionId: string,
   options: {
     readonly eagerToolExecution?: boolean;
+    readonly harness?: Harness;
     readonly hostPorts?: HostPorts;
     readonly model: LanguageModel;
     readonly onEvent?: (event: SessionEvent) => void;
@@ -78,6 +80,7 @@ function openEdgeSession(
     agent: {
       defaultTools: false,
       ...(options.eagerToolExecution === true && { eagerToolExecution: true }),
+      ...(options.harness !== undefined && { harness: options.harness }),
       model: options.model,
       modelContextWindowTokens: 200_000,
       tools,
@@ -636,6 +639,63 @@ describe("core edge cases: models that fail and controls", () => {
     },
   );
 
+  it("reissues an empty stop in a root session when allowEmptyStop is false without committing empty history", async () => {
+    let calls = 0;
+    const prompts: string[] = [];
+    const { session } = openEdgeSession("empty-stop-root-opt-in-recover", {
+      harness: defineHarness({
+        request: async (_ctx, below) => ({ ...(await below()), allowEmptyStop: false }),
+      }),
+      model: scriptedModel((_turn, raw) => {
+        calls += 1;
+        prompts.push(JSON.stringify(raw));
+        if (calls === 1) {
+          return streamChunks([
+            { type: "stream-start", warnings: [] },
+            { id: "r_1", type: "reasoning-start" },
+            { delta: "Check the Q3 metrics first.", id: "r_1", type: "reasoning-delta" },
+            { id: "r_1", type: "reasoning-end" },
+            finish("stop"),
+          ]);
+        }
+        return "Here is the Q3 summary.";
+      }),
+    });
+
+    const result = await session.send("Summarize Q3.");
+    expect(result.settledTurn?.output).toBe("Here is the Q3 summary.");
+    expect(calls).toBe(2);
+    expect(prompts[1]).toContain("Check the Q3 metrics first.");
+    const events = await readAllEvents(session);
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+    expect(ofType(events, "model.settled").map((e) => e.data.outcome)).toEqual([
+      "abandoned",
+      "completed",
+    ]);
+    const assistantReplies = conversationOf(events).messages.filter((m) => m.role === "assistant");
+    expect(assistantReplies).toHaveLength(1);
+    expect(assistantReplies[0]?.parts).toMatchObject([
+      { state: "done", text: "Here is the Q3 summary.", type: "text" },
+    ]);
+  });
+
+  it("fails the turn after exhausting retries when a root session sets allowEmptyStop to false via request or call", async () => {
+    let calls = 0;
+    const { session } = openEdgeSession("empty-stop-root-opt-in-exhausted", {
+      harness: defineHarness({
+        call: (_ctx, below) => below({ allowEmptyStop: false }),
+      }),
+      model: scriptedModel(() => ((calls += 1), "")),
+    });
+
+    const result = await session.send("Summarize Q3.");
+    expect(result.settledTurn?.isError).toBe(true);
+    expect(calls).toBe(4);
+    const events = await readAllEvents(session);
+    expect(turnOutcomes(events)).toEqual(["turn_0:failed"]);
+    expect(ofType(events, "session.ended")).toEqual([]);
+  });
+
   it("abandons the calls a dropped response streamed, and the retry's calls run once", async () => {
     let attempts = 0;
     const { ran, session } = openEdgeSession("edge-dropped-response", {
@@ -857,31 +917,69 @@ describe("core edge cases: models that fail and controls", () => {
     },
   );
 
-  it("ends the session when the provider rejects the key, naming the turn it failed in", async () => {
-    const { session } = openEdgeSession("edge-model-unauthorized", {
+  it("keeps the session open on a first 401 and recovers once credentials work", async () => {
+    let calls = 0;
+    const { session } = openEdgeSession("edge-model-unauthorized-recovers", {
       model: scriptedModel(() => {
-        throw Object.assign(new Error("Invalid API key"), { statusCode: 401 });
+        calls += 1;
+        if (calls === 1) throw Object.assign(new Error("Invalid API key"), { statusCode: 401 });
+        return "Credentials restored.";
       }),
     });
-    expect((await session.send("Hello?")).exit?.kind).toBe("ended");
+
+    const first = await session.send("Hello?");
+    expect(first.exit?.kind).toBe("settled");
+    expect(first.settledTurn?.isError).toBe(true);
+
+    const second = await session.send("Try again.");
+    expect(second.settledTurn?.output).toBe("Credentials restored.");
+
     const events = await readAllEvents(session);
-    expect(turnOutcomes(events)).toEqual(["turn_0:failed"]);
-    const turnSettledEvent = ofType(events, "turn.settled")[0];
-    expect(turnSettledEvent?.data).toMatchObject({
-      error: { message: expect.stringContaining("Invalid API key") },
-      outcome: "failed",
-      turnId: "turn_0",
-    });
-    expect(ofType(events, "session.ended")[0]?.data).toMatchObject({
-      cause: { turnId: "turn_0" },
-      error: { message: expect.stringContaining("Invalid API key") },
-      outcome: "failed",
-    });
-    expect(events.findIndex((e) => e.type === "turn.settled")).toBeLessThan(
-      events.findIndex((e) => e.type === "session.ended"),
-    );
-    expect(events.at(-1)?.type).toBe("session.ended");
+    expect(turnOutcomes(events)).toEqual(["turn_0:failed", "turn_1:completed"]);
+    expect(ofType(events, "session.ended")).toEqual([]);
     expect(failure(viewOfEvents(events).view, "turn_0")?.message).toContain("Invalid API key");
+  });
+
+  it("keeps the session open across repeated 401/403/400 provider errors and recovers once the provider succeeds", async () => {
+    const errors = [
+      Object.assign(new Error("Invalid API key"), { statusCode: 401 }),
+      Object.assign(new Error("Forbidden model"), { statusCode: 403 }),
+      Object.assign(new Error("Bad request"), { statusCode: 400 }),
+      Object.assign(new Error("Invalid API key"), { statusCode: 401 }),
+      Object.assign(new Error("Invalid API key"), { statusCode: 401 }),
+    ];
+    let call = 0;
+    const { session } = openEdgeSession("edge-model-repeated-terminal-errors-stay-open", {
+      model: scriptedModel(() => {
+        const err = errors[call];
+        call += 1;
+        if (err !== undefined) throw err;
+        return "Recovered after five failures.";
+      }),
+    });
+
+    for (let i = 0; i < errors.length; i += 1) {
+      const turn = await session.send(`Attempt ${i + 1}`);
+      expect(turn.exit?.kind).toBe("settled");
+      expect(turn.settledTurn?.isError).toBe(true);
+    }
+
+    const recovered = await session.send("Back online");
+    expect(recovered.exit?.kind).toBe("settled");
+    expect(recovered.settledTurn?.isError).toBeUndefined();
+    expect(recovered.settledTurn?.output).toBe("Recovered after five failures.");
+
+    const events = await readAllEvents(session);
+    expect(turnOutcomes(events)).toEqual([
+      "turn_0:failed",
+      "turn_1:failed",
+      "turn_2:failed",
+      "turn_3:failed",
+      "turn_4:failed",
+      "turn_5:completed",
+    ]);
+    expect(ofType(events, "session.ended")).toEqual([]);
+    expect(failure(viewOfEvents(events).view, "turn_4")?.message).toContain("Invalid API key");
   });
 
   it("cancels a turn still generating when the conversation is cleared", async () => {

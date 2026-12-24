@@ -33,6 +33,8 @@ export type SlackUsersOption =
        */
       readonly resolve?: (
         user: {
+          /** Receiving Slack app id (`api_app_id`), when known. */
+          readonly appId?: string;
           readonly userId: string;
           /**
            * Workspace whose app installation received the message, falling
@@ -47,6 +49,7 @@ export type SlackUsersOption =
     };
 
 export type SlackUserResolver = (input: {
+  readonly appId?: string;
   readonly userId: string;
   readonly teamId: string | undefined;
   readonly request: SlackRequest;
@@ -72,8 +75,8 @@ export function createSlackUserResolver(
     ttlMs: PROFILE_TTL_MS,
   });
 
-  const cached: SlackUserResolver = ({ userId, teamId, request }) => {
-    const key = `${teamId ?? ""}:${userId}`;
+  const cached: SlackUserResolver = ({ appId, userId, teamId, request }) => {
+    const key = `${appId ?? ""}:${teamId ?? ""}:${userId}`;
     return cache.getOrLoad(key, async () => {
       try {
         return { value: await fetchSlackUserInfo(userId, request) };
@@ -87,8 +90,10 @@ export function createSlackUserResolver(
   const lookup: SlackUserResolver =
     authored === undefined
       ? cached
-      : ({ userId, teamId, request }) =>
-          authored({ userId, teamId }, () => fetchSlackUserInfo(userId, request));
+      : ({ appId, userId, teamId, request }) =>
+          authored({ ...(appId !== undefined && { appId }), userId, teamId }, () =>
+            fetchSlackUserInfo(userId, request),
+          );
 
   return async (input) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -121,6 +126,7 @@ export function createSlackUserResolver(
 export async function resolveSlackUsers(
   resolver: SlackUserResolver,
   input: {
+    readonly appId?: string;
     readonly userIds: readonly string[];
     readonly teamId: string | undefined;
     readonly request: SlackRequest;
@@ -129,7 +135,12 @@ export async function resolveSlackUsers(
   const userIds = [...new Set(input.userIds)].slice(0, MAX_LOOKUPS_PER_MESSAGE);
   const entries = await Promise.all(
     userIds.map(async (userId) => {
-      const profile = await resolver({ userId, teamId: input.teamId, request: input.request });
+      const profile = await resolver({
+        ...(input.appId !== undefined && { appId: input.appId }),
+        userId,
+        teamId: input.teamId,
+        request: input.request,
+      });
       return profile === undefined ? [] : [[userId, profile] as const];
     }),
   );
@@ -139,7 +150,11 @@ export async function resolveSlackUsers(
 export async function withSlackUserInfo(
   message: SlackMessage,
   resolver: SlackUserResolver,
-  input: { readonly teamId: string | undefined; readonly request: SlackRequest },
+  input: {
+    readonly appId?: string;
+    readonly teamId: string | undefined;
+    readonly request: SlackRequest;
+  },
 ): Promise<SlackMessage> {
   const author = message.author;
   if (author === undefined || author.isBot) return message;

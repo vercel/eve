@@ -72,6 +72,7 @@ import {
   telegramPostedMessageToken,
   telegramUserName,
 } from "#channels/telegram/state.js";
+import { applyResolvedSessionKey } from "#channel/continuation-token.js";
 import { verifyTelegramRequest } from "#channels/telegram/verify.js";
 import { defineChannel, POST, type Channel } from "#definitions/authoring/channel.js";
 import { telegramInstrumentation } from "#channels/telegram/audience.js";
@@ -156,6 +157,22 @@ export interface TelegramChannelEvents {
   readonly "delivery.settled"?: TelegramEventHandler<"delivery.settled">;
 }
 
+/** Context handed to {@link TelegramSessionKeyResolver}. */
+export interface TelegramSessionKeyContext {
+  /** Default channel-local continuation token eve would otherwise use. */
+  readonly defaultKey: string;
+  /** Parsed inbound Telegram message. */
+  readonly message: TelegramMessage;
+}
+
+/**
+ * Resolves a custom channel-local continuation key for an inbound Telegram
+ * message. Return `null` or `undefined` to fall back to `context.defaultKey`.
+ */
+export type TelegramSessionKeyResolver = (
+  context: TelegramSessionKeyContext,
+) => string | null | undefined | Promise<string | null | undefined>;
+
 /** Configuration for {@link telegramChannel}. */
 export interface TelegramChannelConfig {
   /** API transport overrides (base URLs, custom fetch). Credentials are supplied separately via `credentials`. */
@@ -166,6 +183,12 @@ export interface TelegramChannelConfig {
   readonly credentials?: TelegramChannelCredentials;
   /** Per-event handler overrides. See {@link TelegramChannelEvents}. */
   readonly events?: TelegramChannelEvents;
+  /**
+   * Optional resolver that picks the channel-local session key for each
+   * inbound message. Return `null` or `undefined` to use the default chat/thread
+   * key.
+   */
+  readonly sessionKey?: TelegramSessionKeyResolver;
   /** Handler for non-HITL callback queries. */
   readonly onCallbackQuery?: (
     ctx: TelegramContext,
@@ -360,7 +383,10 @@ function buildTelegramHandle(input: {
   async function sendOne(body: TelegramMessageBody): Promise<TelegramMessageResult> {
     const posted = await sendMessage(body);
     state.chatType ??= posted.chatType ?? null;
-    if (state.conversationId && state.chatId && posted.id) {
+    const activeToken = input.continuation?.token;
+    const hasCustomToken =
+      activeToken !== undefined && activeToken !== telegramContinuationTokenFromState(state);
+    if (state.chatId && posted.id && (state.conversationId || hasCustomToken)) {
       input.continuation?.alias(telegramPostedMessageToken(state.chatId, posted.id));
     }
     return posted;
@@ -551,11 +577,19 @@ async function dispatchMessage(input: {
   const channelContext = result.context ?? [];
 
   try {
-    const token = await resolveTelegramContinuationToken(
-      state,
-      state.replyToBotMessageId,
-      input.resolveSession,
-    );
+    const baseDefaultKey = telegramContinuationTokenFromState(state);
+    const customKey =
+      input.config.sessionKey === undefined
+        ? undefined
+        : await input.config.sessionKey({ defaultKey: baseDefaultKey, message: input.message });
+    const token =
+      customKey !== null && customKey !== undefined && customKey.trim().length > 0
+        ? applyResolvedSessionKey(customKey, baseDefaultKey)
+        : await resolveTelegramContinuationToken(
+            state,
+            state.replyToBotMessageId,
+            input.resolveSession,
+          );
     await input.from(token).send(turnMessage, {
       auth: result.auth,
       context: [contextBlock, ...channelContext],

@@ -7,6 +7,7 @@ import { createSlackFetchFile } from "#channels/slack/attachments.js";
 import {
   buildSlackBinding,
   createSlackThreadCache,
+  isSlackThreadlessPlaceholderToken,
   slackContinuationToken,
 } from "#channels/slack/api.js";
 import {
@@ -76,9 +77,11 @@ function rebuildSlackContext(
   api: SlackTransportOptions | undefined,
   credentials: SlackChannelCredentials | undefined,
   unfurls: SlackChannelConfig["unfurls"],
+  sessionKey: SlackChannelConfig["sessionKey"],
 ): SlackChannelContext {
   const { thread, slack } = buildSlackBinding({
     api,
+    ...(state.appId && { appId: state.appId }),
     ...(unfurls !== undefined && { unfurls }),
     botToken: credentials?.botToken,
     channelId: state.channelId ?? "",
@@ -88,12 +91,26 @@ function rebuildSlackContext(
     installationTeamId: state.installationTeamId ?? undefined,
     teamId: state.teamId ?? undefined,
     onThreadTsChanged(ts) {
+      const previousThreadTs = state.threadTs ?? "";
       state.threadTs = ts;
       markTypingCleared(state);
       if (state.channelId) {
-        session.continuation?.alias(
-          slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
-        );
+        const currentToken = session.continuation?.token;
+        const defaultPrevious = slackContinuationToken({
+          channelId: state.channelId,
+          threadTs: previousThreadTs,
+        });
+        const isDefaultOrThreadless =
+          sessionKey === undefined ||
+          currentToken === undefined ||
+          currentToken === defaultPrevious ||
+          (previousThreadTs === "" &&
+            isSlackThreadlessPlaceholderToken(currentToken, state.channelId));
+        if (isDefaultOrThreadless) {
+          session.continuation?.alias(
+            slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
+          );
+        }
       }
     },
     threadRootGone: () => checkThreadRootGone({ slack, state }),
@@ -195,6 +212,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       channelId: null as string | null,
       threadTs: null as string | null,
       teamId: null as string | null,
+      appId: null as string | null,
       installationTeamId: null as string | null,
       triggeringUserId: null,
       triggeringMessageTs: null,
@@ -206,6 +224,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     fetchFile: slackFetchFile,
     metadata(state): SlackInstrumentationMetadata {
       return {
+        ...(state.appId && { appId: state.appId }),
         channelId: state.channelId,
         teamId: state.teamId,
         threadTs: state.threadTs,
@@ -223,7 +242,14 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     space: ({ state }) => slackConversationSpace(state),
 
     context(state, session) {
-      return rebuildSlackContext(state, session, api, config.credentials, config.unfurls);
+      return rebuildSlackContext(
+        state,
+        session,
+        api,
+        config.credentials,
+        config.unfurls,
+        config.sessionKey,
+      );
     },
 
     deliver(
@@ -287,6 +313,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
         api,
         codeChannels: config.codeChannels === true,
         credentials: config.credentials,
+        sessionKey: config.sessionKey,
       });
     },
 

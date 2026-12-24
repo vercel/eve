@@ -5,6 +5,7 @@ import { applyPrincipalTraceDecision } from "#instrumentation/principal-summary.
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { ConversationContext } from "#context/conversation-context.js";
 import { readGatewayRouting } from "#shared/gateway-routing.js";
+import { parseNonNegativeUsd } from "#shared/provider-cost.js";
 import {
   applyAudienceCeiling,
   applyLiveDeliveryAudienceCeiling,
@@ -197,18 +198,31 @@ export function withInstrumentationDecision(
 export function structuralProviderMetadata(
   metadata: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
+  const result: Record<string, unknown> = {};
   const gateway = metadata["gateway"];
-  if (typeof gateway !== "object" || gateway === null || Array.isArray(gateway))
-    return Object.freeze({});
-  const source = gateway as Readonly<Record<string, unknown>>;
-  const structural: Record<string, unknown> = {};
-  for (const key of ["cost", "generationId", "marketCost"] as const) {
-    const value = source[key];
-    if (typeof value === "string" || typeof value === "number") structural[key] = value;
+  if (typeof gateway === "object" && gateway !== null && !Array.isArray(gateway)) {
+    const source = gateway as Readonly<Record<string, unknown>>;
+    const structural: Record<string, unknown> = {};
+    for (const key of ["cost", "marketCost"] as const) {
+      const parsed = parseNonNegativeUsd(source[key]);
+      if (parsed !== undefined) structural[key] = source[key];
+    }
+    if (typeof source["generationId"] === "string" || typeof source["generationId"] === "number") {
+      structural["generationId"] = source["generationId"];
+    }
+    const routing = readGatewayRouting(source["routing"]);
+    if (routing !== undefined) structural["routing"] = routing;
+    if (Object.keys(structural).length > 0) result["gateway"] = Object.freeze(structural);
   }
-  const routing = readGatewayRouting(source["routing"]);
-  if (routing !== undefined) structural["routing"] = routing;
-  return Object.freeze(
-    Object.keys(structural).length === 0 ? {} : { gateway: Object.freeze(structural) },
-  );
+  const openrouter = metadata["openrouter"];
+  if (typeof openrouter === "object" && openrouter !== null && !Array.isArray(openrouter)) {
+    const usage = (openrouter as Readonly<Record<string, unknown>>)["usage"];
+    if (typeof usage === "object" && usage !== null && !Array.isArray(usage)) {
+      const cost = (usage as Readonly<Record<string, unknown>>)["cost"];
+      if (parseNonNegativeUsd(cost) !== undefined) {
+        result["openrouter"] = Object.freeze({ usage: Object.freeze({ cost }) });
+      }
+    }
+  }
+  return Object.freeze(result);
 }

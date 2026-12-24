@@ -29,7 +29,11 @@ import { projectActiveTurnFromRecord } from "#hosts/fenced/active-turn.js";
 import type { ChannelBindingRecord, ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { createEventReader } from "#protocol/session-lines.js";
-import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
+import {
+  copyView,
+  emptySessionView,
+  foldReceivedEvent,
+} from "#protocol/session-projection/fold.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { Delivery } from "#shared/delivery.js";
 import { checkJsonBounds } from "#shared/json-bounds.js";
@@ -467,7 +471,7 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
         };
       }
       const live = ensureLiveSlice(drive, adapter, binding, sessionId);
-      const view = structuredClone(beforeView);
+      const view = copyView(beforeView);
       const reader = createEventReader();
       let sawEnded = ended;
 

@@ -15,8 +15,11 @@ import {
   withRegistration,
   wrapResumableSpecStart,
 } from "#execution/core/tool-registration.js";
-import { stampDefinitionKey } from "#internal/authored-definition/source-identity.js";
-import { isPlainRecord } from "#shared/guards.js";
+import {
+  registerDefinitionSource,
+  stampDefinitionKey,
+} from "#internal/authored-definition/source-identity.js";
+import { isObject, isPlainRecord } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { TokenResult } from "#shared/connection-types.js";
@@ -580,6 +583,16 @@ export function stampToolDefinition<
   }
   stampDefinitionKey(definition, `tool:${definition.description}`);
   return definition;
+}
+
+export function registerStaticToolSource(toolName: string, entry: unknown): void {
+  if (!isObject(entry)) return;
+  const description = Reflect.get(entry, "description");
+  registerDefinitionSource(
+    entry,
+    { kind: "tool", logicalPath: `tools/${toolName}.ts`, name: toolName },
+    typeof description === "string" ? `tool:${description}` : undefined,
+  );
 }
 
 /**

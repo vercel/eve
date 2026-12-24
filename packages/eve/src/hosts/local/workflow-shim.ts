@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { readBoundedBytes } from "#attachments/limited-read.js";
 import {
   contextScopeValue,
   withContextScopeValue,
@@ -535,22 +536,53 @@ export async function runWithInProcessWorkflowHost<T>(
   }
 }
 
+const MAX_IN_PROCESS_WEBHOOK_BODY_BYTES = 10 * 1024 * 1024;
+
+class WebhookBodyLimitError extends Error {}
+
+async function snapshotWebhookRequest(request: Request): Promise<Request> {
+  const headers = new Headers(request.headers);
+  if (request.method === "GET" || request.method === "HEAD" || request.body === null) {
+    return new Request(request.url, { headers, method: request.method });
+  }
+  const bytes = await readBoundedBytes(
+    request,
+    MAX_IN_PROCESS_WEBHOOK_BODY_BYTES,
+    () => new WebhookBodyLimitError("Webhook body exceeds limit."),
+  );
+  return new Request(request.url, {
+    body: new Uint8Array(bytes),
+    headers,
+    method: request.method,
+  });
+}
+
 export async function dispatchInProcessWebhook(
   token: string,
   request: Request,
 ): Promise<Response | undefined> {
   const entry = webhooks.get(token);
   if (entry === undefined) return undefined;
+  let detachedRequest: Request;
+  try {
+    detachedRequest = await snapshotWebhookRequest(request);
+  } catch (error) {
+    if (error instanceof WebhookBodyLimitError) {
+      return Response.json({ error: error.message, ok: false }, { status: 413 });
+    }
+    throw error;
+  }
+  if (webhooks.get(token) !== entry) return undefined;
   if (entry.respondWith === "manual") {
     return await new Promise<Response>((resolve) => {
       entry.resume(
-        Object.assign(request, {
+        Object.assign(detachedRequest, {
           respondWith: async (response: Response) => resolve(response),
         }),
       );
     });
   }
-  entry.resume(Object.assign(request, { respondWith: async () => {} }));
+  entry.resume(Object.assign(detachedRequest, { respondWith: async () => {} }));
   return entry.respondWith instanceof Response
     ? entry.respondWith.clone()
     : new Response(null, { status: 202 });

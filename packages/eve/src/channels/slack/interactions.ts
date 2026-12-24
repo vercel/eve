@@ -4,6 +4,7 @@ import {
   type SlackViewSubmissionPayload,
 } from "@chat-adapter/slack/webhook";
 
+import { applyResolvedSessionKey } from "#channel/continuation-token.js";
 import { createLogger } from "#context/logging.js";
 import { isSlackResponseError, type SlackTransportOptions } from "#channels/slack/transport.js";
 import {
@@ -61,6 +62,7 @@ const log = createLogger("slack.interactions");
 
 interface ParsedBlockActionsPayload {
   readonly actions: SlackInteractionAction[];
+  readonly appId: string | undefined;
   readonly channelId: string;
   readonly installationTeamId: string | undefined;
   readonly threadTs: string;
@@ -115,6 +117,7 @@ export function parseBlockActionsPayload(
       responseUrl: typeof rawBody.response_url === "string" ? rawBody.response_url : undefined,
       user,
     })),
+    appId: readOptionalString(rawBody.api_app_id),
     channelId: channel,
     ephemeral: isEphemeralClick(rawBody),
     installationTeamId: readInstallationTeamId(rawBody),
@@ -155,6 +158,7 @@ function parseSharedBlockActionsPayload(
         name: action.user?.name,
       },
     })),
+    appId: readOptionalString(body.raw.api_app_id),
     channelId: body.channelId,
     ephemeral: isEphemeralClick(body.raw),
     installationTeamId: readInstallationTeamId(body.raw),
@@ -249,10 +253,14 @@ export async function handleInteractionPost(
     return ack;
   }
 
+  const rawRecord = isObjectRecord(payload.raw) ? payload.raw : undefined;
+  const appId = readOptionalString(rawRecord?.api_app_id);
+
   if (payload.kind === "view_submission") {
     return payload.callbackId === HITL_FREEFORM_MODAL_CALLBACK_ID
       ? handleViewSubmission(payload, ctx, deps)
       : dispatchViewSubmit(payload, {
+          ...(appId !== undefined && { appId }),
           deps,
           installationTeamId: readInstallationTeamId(payload.raw),
           waitUntil: ctx.waitUntil,
@@ -262,6 +270,7 @@ export async function handleInteractionPost(
   if (payload.kind === "view_closed") {
     if (payload.view.callback_id !== HITL_FREEFORM_MODAL_CALLBACK_ID) {
       dispatchViewClose(payload, {
+        ...(appId !== undefined && { appId }),
         deps,
         installationTeamId: readInstallationTeamId(payload.raw),
         waitUntil: ctx.waitUntil,
@@ -271,14 +280,14 @@ export async function handleInteractionPost(
   }
 
   if (payload.kind === "slash_command") {
-    dispatchSlashCommand(payload, ctx, deps);
+    dispatchSlashCommand(payload, ctx, deps, appId);
     return new Response(null, { status: 200 });
   }
 
   if (payload.kind === "unsupported") {
     const shortcut = parseShortcutPayload(payload.raw);
     if (shortcut !== null) {
-      dispatchShortcut(shortcut, readInstallationTeamId(payload.raw), ctx, deps);
+      dispatchShortcut(shortcut, readInstallationTeamId(payload.raw), ctx, deps, appId);
       return new Response(null, { status: 200 });
     }
     log.warn("unsupported Slack interaction payload ignored", { type: payload.type });
@@ -358,10 +367,15 @@ async function dispatchCustomInteractions(input: {
       interaction.channelId,
       buildSlackWorkspaceHandle({
         api: deps.api,
+        ...(interaction.appId !== undefined && { appId: interaction.appId }),
         botToken: deps.config.credentials?.botToken,
         installationTeamId: interaction.installationTeamId,
         teamId: interaction.teamId,
       }).request,
+      {
+        appId: interaction.appId,
+        teamId: interaction.installationTeamId ?? interaction.teamId,
+      },
     ));
   const threadTs = codeChannel ? "" : interaction.threadTs;
   const replyThreadTs =
@@ -370,6 +384,7 @@ async function dispatchCustomInteractions(input: {
       : undefined;
   const { thread, slack } = buildSlackBinding({
     api: deps.api,
+    ...(interaction.appId !== undefined && { appId: interaction.appId }),
     botToken: deps.config.credentials?.botToken,
     channelId: interaction.channelId,
     threadTs,
@@ -378,11 +393,28 @@ async function dispatchCustomInteractions(input: {
     installationTeamId: interaction.installationTeamId,
     teamId: interaction.teamId,
   });
+  const defaultKey = codeChannel
+    ? slackCodeChannelContinuationToken(interaction.channelId)
+    : slackContinuationToken({ channelId: interaction.channelId, threadTs });
+  const address = applyResolvedSessionKey(
+    deps.config.sessionKey === undefined
+      ? undefined
+      : await deps.config.sessionKey({
+          appId: interaction.appId,
+          channelId: interaction.channelId,
+          codeChannel,
+          defaultKey,
+          installationTeamId: interaction.installationTeamId,
+          source: "interaction",
+          teamId: interaction.teamId,
+          threadTs,
+          userId: actionUser.id,
+        }),
+    defaultKey,
+  );
   const slackCtx: SlackInteractionContext = {
     ...bindSlackSessionOperations({
-      address: codeChannel
-        ? slackCodeChannelContinuationToken(interaction.channelId)
-        : slackContinuationToken({ channelId: interaction.channelId, threadTs }),
+      address,
       defaultAuth: buildSlackAuthContext({
         channelId: interaction.channelId,
         installationTeamId: interaction.installationTeamId,
@@ -394,6 +426,7 @@ async function dispatchCustomInteractions(input: {
       from: ctx.from,
       resolveSession: ctx.resolveSession,
       state: {
+        appId: interaction.appId ?? null,
         channelId: interaction.channelId,
         installationTeamId: interaction.installationTeamId ?? null,
         teamId: interaction.teamId ?? null,
@@ -475,6 +508,7 @@ function dispatchShortcut(
   installationTeamId: string | undefined,
   ctx: { readonly waitUntil: (task: Promise<unknown>) => void },
   deps: InteractionHandlerDeps,
+  appId?: string,
 ): void {
   const onShortcut = deps.config.onShortcut;
   if (onShortcut === undefined) {
@@ -487,6 +521,7 @@ function dispatchShortcut(
   const shortcutCtx: SlackShortcutContext = {
     slack: buildSlackWorkspaceHandle({
       api: deps.api,
+      ...(appId !== undefined && { appId }),
       botToken: deps.config.credentials?.botToken,
       installationTeamId,
       teamId: shortcut.teamId,
@@ -523,6 +558,7 @@ async function dispatchBlockAnswers(input: {
     threadTs: input.interaction.threadTs,
   };
   const result = await authorizeAnswer({
+    ...(input.interaction.appId !== undefined && { appId: input.interaction.appId }),
     deps: input.deps,
     installationTeamId: input.interaction.installationTeamId,
     submission: input.submission,
@@ -554,6 +590,7 @@ async function dispatchBlockAnswers(input: {
     await Promise.all([
       response.retirement,
       postEphemeralNotice({
+        ...(input.interaction.appId !== undefined && { appId: input.interaction.appId }),
         channelId: input.interaction.channelId,
         deps: input.deps,
         installationTeamId: input.interaction.installationTeamId,
@@ -566,6 +603,7 @@ async function dispatchBlockAnswers(input: {
 }
 
 async function postEphemeralNotice(input: {
+  readonly appId?: string;
   readonly channelId: string;
   readonly deps: InteractionHandlerDeps;
   readonly installationTeamId: string | undefined;
@@ -575,6 +613,7 @@ async function postEphemeralNotice(input: {
 }): Promise<void> {
   const { thread } = buildSlackBinding({
     api: input.deps.api,
+    ...(input.appId !== undefined && { appId: input.appId }),
     botToken: input.deps.config.credentials?.botToken,
     channelId: input.channelId,
     installationTeamId: input.installationTeamId,
@@ -623,6 +662,7 @@ async function openFreeformModal(input: {
   };
   const metadata: HitlFreeformModalMetadata = {
     ...target,
+    ...(input.interaction.appId !== undefined && { appId: input.interaction.appId }),
     continuationToken: slackSessionToken(target),
     installationTeamId: input.interaction.installationTeamId,
     messageChannelId: input.interaction.channelId,
@@ -638,6 +678,7 @@ async function openFreeformModal(input: {
   const promptText = readPromptTextFromBlocks(input.interaction.messageBlocks);
   const view = buildFreeformModalView({ metadata, prompt: promptText });
   const token = await resolveSlackBotToken(input.deps.config.credentials?.botToken, {
+    ...(input.interaction.appId !== undefined && { appId: input.interaction.appId }),
     teamId: input.interaction.installationTeamId,
   });
 
@@ -705,8 +746,10 @@ async function handleViewSubmission(
     },
   };
 
+  const appId = readOptionalString(payload.raw.api_app_id) ?? metadata.appId;
   ctx.waitUntil(
     dispatchViewAnswer({
+      ...(appId !== undefined && { appId }),
       ctx,
       deps,
       installationTeamId,
@@ -720,6 +763,7 @@ async function handleViewSubmission(
 }
 
 async function dispatchViewAnswer(input: {
+  readonly appId?: string;
   readonly ctx: {
     from: ChannelFrom<SlackChannelState>;
   };
@@ -731,6 +775,7 @@ async function dispatchViewAnswer(input: {
 }): Promise<void> {
   const { channelId, threadTs } = input.metadata;
   const result = await authorizeAnswer({
+    ...(input.appId !== undefined && { appId: input.appId }),
     deps: input.deps,
     installationTeamId: input.installationTeamId,
     submission: input.submission,
@@ -742,6 +787,7 @@ async function dispatchViewAnswer(input: {
   const cardChannelId = input.metadata.messageChannelId ?? channelId;
   const settleCard = (label: string) =>
     settleFreeformCard({
+      ...(input.appId !== undefined && { appId: input.appId }),
       card: { label, text: label },
       channelId: cardChannelId,
       deps: input.deps,
@@ -769,6 +815,7 @@ async function dispatchViewAnswer(input: {
     await Promise.all([
       response.retirement,
       postEphemeralNotice({
+        ...(input.appId !== undefined && { appId: input.appId }),
         channelId: cardChannelId,
         deps: input.deps,
         installationTeamId: input.installationTeamId,

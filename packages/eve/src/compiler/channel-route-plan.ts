@@ -89,7 +89,6 @@ export function createCompiledChannelRoutePlan(input: {
     );
   }
 
-  rejectWebSocketParameterMismatches(effective);
   const preflight = derivePreflights(effective);
   return {
     effective: Object.freeze(effective),
@@ -150,28 +149,6 @@ function derivePreflights(effective: readonly ChannelRouteDescriptor[]): Channel
     });
   }
   return preflights;
-}
-
-function rejectWebSocketParameterMismatches(effective: readonly ChannelRouteDescriptor[]): void {
-  for (const websocket of effective.filter((route) => route.method === "WEBSOCKET")) {
-    const pattern = normalizeRoutePattern(websocket.urlPath);
-    const get = effective.find(
-      (route) => route.method === "GET" && normalizeRoutePattern(route.urlPath) === pattern,
-    );
-    if (get === undefined) continue;
-    const getNames = parameterNames(get.urlPath);
-    const websocketNames = parameterNames(websocket.urlPath);
-    if (getNames.join("/") === websocketNames.join("/")) continue;
-    throw new Error(
-      `compile/channel-websocket-params-mismatch: GET ${get.urlPath} and WS ${websocket.urlPath} match the same requests but name their parameters differently (${getNames.join(", ")} vs ${websocketNames.join(", ")}). One handler serves both, so rename the parameters in one route to match the other.`,
-    );
-  }
-}
-
-function parameterNames(path: string): string[] {
-  return splitRoute(path)
-    .filter(isParameter)
-    .map((segment) => segment.replace(/^:|^\[|\]$/g, ""));
 }
 
 export function routesOverlap(
