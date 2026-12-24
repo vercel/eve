@@ -17,9 +17,10 @@ export type SessionTextRangeReader = (
 ) => Promise<SandboxReadTextRangeResult | null | undefined>;
 
 export function loginShellExecArgs(command: string, shell = "bash"): string[] {
+  const execExit = `exec "${shell === "bash" ? "bash" : "$0"}" --noprofile --norc -c "exit \\$1" bash`;
   return [
     "-lc",
-    `exec "${shell === "bash" ? "bash" : "$0"}" --noprofile --norc -c "$1" bash`,
+    `_eve_exec_exit() { ${execExit} "$1"; }; exit() { _eve_rc=\${1-$?}; _eve_exec_exit "$_eve_rc"; }; eval "$1"; _eve_rc=$?; _eve_exec_exit "$_eve_rc"`,
     shell,
     command,
   ];
