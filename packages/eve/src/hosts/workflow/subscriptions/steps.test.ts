@@ -421,6 +421,28 @@ it("retires every owner of a session through the session's key run, and nothing 
   expect(mocks.resumeHook).toHaveBeenCalledExactlyOnceWith(sessionToken, { kind: "retire" });
 });
 
+it("retires session subscriptions through registered in-process subscription owners when present", async () => {
+  const { registerInProcessSubscriptions } = await import("#execution/hosts.js");
+  const retired: string[] = [];
+  const restore = registerInProcessSubscriptions({
+    deliver: async () => false,
+    emit: async () => false,
+    find: async () => undefined,
+    retire: async () => false,
+    retireSession: async (sessionId) => {
+      retired.push(sessionId);
+    },
+    start: async () => undefined,
+  });
+  try {
+    await retireSessionSubscriptionsStep({ sessionId: "session-in-process" });
+  } finally {
+    restore();
+  }
+  expect(retired).toEqual(["session-in-process"]);
+  expect(mocks.resumeHook).not.toHaveBeenCalled();
+});
+
 it("tells each member's owner hook to retire and ignores owners that already ended", async () => {
   mocks.hooks.add(subscriptionHookToken("a"));
 

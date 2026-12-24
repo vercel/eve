@@ -5,6 +5,7 @@ import type { LanguageModel, ModelMessage, ToolSet, UserContent } from "ai";
 
 import type { ApprovalResponse, ApprovalResponseAuth } from "#approval/definition.js";
 import {
+  activeAlsContext,
   type ContextContainer,
   contextScopeValue,
   withContextScopeValue,
@@ -443,20 +444,26 @@ export function withCoreHost<T>(host: HostPorts, run: () => T): T {
   return withContextScopeValue(CORE_HOST_SCOPE, scopedHostStateOf(host), run);
 }
 
-export function coreHost(): CoreHost {
-  return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.raw ?? hostState.active;
+function selectCoreHostState(ctx?: Pick<ContextReader, "get">): ScopedHostState {
+  const explicit = ctx?.get(CoreHostKey);
+  if (explicit !== undefined) return { raw: explicit, resolved: explicit };
+  const scoped = contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE);
+  if (scoped !== undefined) return scoped;
+  const active = ctx === undefined ? activeAlsContext()?.get(CoreHostKey) : undefined;
+  if (active !== undefined) return { raw: active, resolved: active };
+  return { raw: hostState.active, resolved: hostState.resolved };
+}
+
+export function coreHost(ctx?: Pick<ContextReader, "get">): CoreHost {
+  return selectCoreHostState(ctx).raw;
 }
 
 export const CoreHostKey = /*#__PURE__*/ new ContextKey<ResolvedCoreHost>("eve.coreHost");
 
 export function hostOf(ctx?: Pick<ContextReader, "get">): CoreHost {
-  return ctx?.get(CoreHostKey) ?? coreHost();
+  return selectCoreHostState(ctx).raw;
 }
 
 export function resolvedCoreHost(ctx?: Pick<ContextReader, "get">): ResolvedCoreHost {
-  return (
-    ctx?.get(CoreHostKey) ??
-    contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.resolved ??
-    hostState.resolved
-  );
+  return selectCoreHostState(ctx).resolved;
 }

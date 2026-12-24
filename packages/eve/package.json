@@ -739,7 +739,7 @@
       "default": "./dist/src/execution/session/runtime-artifacts-source.js"
     },
     "./internal/git": {
-      "eve-source": "./dist/src/public/internal/git.js",
+      "eve-source": "./src/public/internal/git.ts",
       "types": "./dist/src/public/internal/git.d.ts",
       "import": "./dist/src/public/internal/git.js",
       "default": "./dist/src/public/internal/git.js"
