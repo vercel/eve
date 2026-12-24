@@ -17,6 +17,8 @@ import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { flattenAgentConfigExtensions } from "#hosts/runtime/lower-agent-config.js";
 import type { AgentWorkflowVmDefinition } from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
+import { deriveHostedAgentId } from "#execution/request-agent.js";
+import { normalizePublicRoutePrefix } from "#shared/public-route-prefix.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 
@@ -40,6 +42,7 @@ export type HostRuntimePlugin =
   | "skill-files";
 
 export interface HostSpec {
+  readonly agentId?: string;
   readonly agentName: string;
   readonly authored: HostAuthoredSources;
   readonly extensionMounts: readonly ExtensionMountMetadata[];
@@ -106,7 +109,15 @@ export function createHostSpec(
     return [typeof name === "string" ? name : key];
   });
 
+  const publicRoutePrefix = normalizePublicRoutePrefix(mode.publicRoutePrefix);
+  const agentId = deriveHostedAgentId({
+    agentName: hostMetadata.agentName,
+    publicRoutePrefix,
+    workspaceMember: mode.workspaceMember,
+  });
+
   return {
+    ...(agentId !== undefined && { agentId }),
     agentName: hostMetadata.agentName,
     authored: { packageRoot, tsconfig: resolveAuthoredTsConfigPath(packageRoot) },
     extensionMounts: hostMetadata.extensionMounts,

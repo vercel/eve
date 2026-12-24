@@ -1,9 +1,7 @@
 import type { JsonObject } from "#shared/json.js";
 import {
-  classifyModelCallError,
   describeModelCallError,
   extractModelCallErrorDetails,
-  refusesOnlyTheCaller,
 } from "#execution/model-port/call/errors.js";
 import type { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import type { CompactionOverflowError } from "#shared/compaction.js";
@@ -28,10 +26,10 @@ export function modelCallErrorInfo(error: unknown, modelErrors?: ModelErrorsPort
 }
 
 export async function reportModelCallFailure(
-  runtime: Pick<StepRuntime, "emit" | "hasDelegatedCaller" | "hostPorts" | "instrumentation">,
+  runtime: Pick<StepRuntime, "emit" | "hostPorts" | "instrumentation">,
   store: SessionStore,
   error: unknown,
-  options: { readonly perUserModel: boolean; readonly usage?: Usage },
+  options: { readonly usage?: Usage } = {},
 ): Promise<StepResult> {
   const { usage } = options;
   runtime.instrumentation?.recordError(error);
@@ -75,36 +73,20 @@ export async function reportModelCallFailure(
       : rejection !== null
         ? { errorId, message: toErrorMessage(error), name: rejection.name, ...diagnostics }
         : { ...formatError(error, errorId), ...diagnostics };
-  const terminal = endsSession(error, options.perUserModel, modelErrors);
-  if (terminal && summary !== null) {
-    log.error(`${summary.name}: ${summary.message}`, { ...coordinates, hint: summary.hint });
-  } else {
-    log.error(
-      rejection?.message ??
-        (terminal
-          ? "model call failed terminally"
-          : "model call failed — parking session for retry by the user"),
-      summary !== null || rejection !== null
-        ? { ...coordinates, details: diagnostics }
-        : { ...coordinates, error },
-    );
-  }
+  log.error(
+    rejection?.message ?? "model call failed — parking session for retry by the user",
+    summary !== null || rejection !== null
+      ? { ...coordinates, details: diagnostics }
+      : { ...coordinates, error },
+  );
   await store.apply(
     fail(store.view(), {
       code: "MODEL_CALL_FAILED",
       details,
       message,
-      ...(terminal && { terminal: true }),
       usage,
     }),
   );
-  if (terminal)
-    return {
-      outcome: runtime.hasDelegatedCaller
-        ? { kind: "ended", isError: true, output }
-        : { kind: "ended", output: "" },
-      session: store.session(),
-    };
   if (refused && turnId !== undefined) {
     const rewrite = withoutTurnInput(store.session().history, turnId);
     if (rewrite !== undefined) store.setSession(changeHistory(store.session(), { rewrite }));
@@ -114,15 +96,6 @@ export async function reportModelCallFailure(
     outcome: { kind: "settled", turn: { isError: true, output } },
     session: store.session(),
   };
-}
-
-function endsSession(
-  error: unknown,
-  perUserModel: boolean,
-  modelErrors?: ModelErrorsPort,
-): boolean {
-  if (refusesOnlyTheCaller(error, perUserModel)) return false;
-  return classifyModelCallError(error, modelErrors) === "terminal";
 }
 
 const REFUSED_TURN_NOTE = createFrameworkUserMessage(

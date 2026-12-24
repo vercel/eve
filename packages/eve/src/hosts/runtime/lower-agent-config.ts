@@ -142,7 +142,11 @@ import {
   restoreDynamicAgentToolModels,
 } from "#tools/agent-models.js";
 import { lowerPortableTool } from "#tools/core-default-tools.js";
-import { isDisabledToolSentinel, type ToolDefinition } from "#tools/definition.js";
+import {
+  isDisabledToolSentinel,
+  registerStaticToolSource,
+  type ToolDefinition,
+} from "#tools/definition.js";
 import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
 import { agent as defaultAgentTool } from "#tools/framework/agent-entry.js";
 import { isFrameworkTool } from "#tools/provided/framework-tool.js";
@@ -1043,6 +1047,7 @@ function createServerLoweringHooks(
           }
           const workflowLowered = lowerServerWorkflowTool(toolName, entry, name);
           if (workflowLowered !== undefined) {
+            registerStaticToolSource(toolName, entry);
             if (workflowRuns) staticHarnessTools.set(toolName, workflowLowered);
             else extraStaticToolEntries.push([toolName, workflowLowered]);
             continue;
@@ -1050,6 +1055,7 @@ function createServerLoweringHooks(
         }
         const resolvedTool =
           lowerPortableTool(toolName, entry, true) ?? (entry as ToolDefinition<any, any>);
+        registerStaticToolSource(toolName, entry);
         staticTools[toolName] = resolvedTool;
         if (workflowRuns)
           staticHarnessTools.set(toolName, coreToolDefinition(toolName, resolvedTool));

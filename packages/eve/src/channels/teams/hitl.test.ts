@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   deriveTeamsAnswers,
   isTeamsToolApprovalResponseActivity,
+  readTeamsInputContinuationToken,
   readTeamsInputReplyToActivityId,
   renderInteractionMessage,
   TEAMS_HITL_CHOICE_INPUT_ID,
@@ -47,6 +48,21 @@ describe("Teams HITL helpers", () => {
       },
     ]);
     expect(body.textFormat).toBe("plain");
+  });
+
+  it("carries an explicit custom continuationToken in submit actions", () => {
+    const message = renderInteractionMessage(request(), {
+      continuationToken: "tenant:conv:msg:M1",
+      replyToActivityId: "ROOT_1",
+    });
+    const content = message.attachments?.[0]?.content as {
+      actions: { data: { eve_input: Record<string, unknown> } }[];
+    };
+    const submitData = content.actions[0]!.data;
+    expect(submitData.eve_input.continuationToken).toBe("tenant:conv:msg:M1");
+    expect(
+      readTeamsInputContinuationToken(parseTeamsActivity(activityWithValue(submitData))!),
+    ).toBe("tenant:conv:msg:M1");
   });
 
   it("carries the continuation token in submit actions", () => {

@@ -3,12 +3,13 @@ import type { McpClientConnectionDefinition } from "#definitions/authoring/conne
 import type { OpenAPIConnectionDefinition } from "#definitions/authoring/connections/openapi.js";
 import { matchDefinitionSource } from "#internal/authored-definition/source-identity.js";
 import type { ToolDefinition } from "#tools/definition.js";
+import type { WorkflowToolDefinition } from "#tools/workflow-definition.js";
 
 /**
  * Narrowed tool result returned by {@link toolResultFrom} when the
- * settled call matches an authored {@link ToolDefinition}.
+ * settled call matches an authored {@link ToolDefinition} or {@link WorkflowToolDefinition}.
  *
- * `TOutput` is inferred from the tool definition's `execute` return type.
+ * `TOutput` is inferred from the tool definition's return type.
  */
 export interface MatchedToolResult<TOutput> {
   readonly callId: string;
@@ -45,7 +46,7 @@ export type ToolResultSource =
 export interface ToolResultFromFn {
   <TInput, TOutput>(
     result: ToolResultSource,
-    tool: ToolDefinition<TInput, TOutput>,
+    tool: ToolDefinition<TInput, TOutput> | WorkflowToolDefinition<TInput, TOutput>,
   ): MatchedToolResult<TOutput> | undefined;
 
   (result: ToolResultSource, connection: ConnectionDefinition): MatchedConnectionResult | undefined;
@@ -55,9 +56,9 @@ export interface ToolResultFromFn {
  * Narrows a completed call observation to a typed tool or connection result by
  * matching against an authored definition object.
  *
- * Pass a `ToolDefinition` to get a typed `output`; pass an MCP or OpenAPI
- * connection definition to match any tool from that connection (`output`
- * stays `unknown`).
+ * Pass a `ToolDefinition` or `WorkflowToolDefinition` for typed `output`; pass
+ * an MCP or OpenAPI connection definition to match any tool from that
+ * connection (`output` stays `unknown`).
  *
  * Returns `undefined` when the call doesn't match, isn't a tool's, or
  * didn't complete.
@@ -68,7 +69,7 @@ export interface ToolResultFromFn {
  * }
  * ```
  */
-export const toolResultFrom: ToolResultFromFn = toolResultFromImpl;
+export const toolResultFrom: ToolResultFromFn = toolResultFromImpl as ToolResultFromFn;
 
 function completedToolCall(
   source: ToolResultSource,
@@ -77,17 +78,12 @@ function completedToolCall(
   return { callId: source.callId, output: source.output, toolName: source.name };
 }
 
-function toolResultFromImpl<TInput, TOutput>(
-  result: ToolResultSource,
-  tool: ToolDefinition<TInput, TOutput>,
-): MatchedToolResult<TOutput> | undefined;
-function toolResultFromImpl(
-  result: ToolResultSource,
-  connection: ConnectionDefinition,
-): MatchedConnectionResult | undefined;
 function toolResultFromImpl(
   source: ToolResultSource,
-  definition: ToolDefinition<unknown, unknown> | ConnectionDefinition,
+  definition:
+    | ToolDefinition<unknown, unknown>
+    | WorkflowToolDefinition<unknown, unknown>
+    | ConnectionDefinition,
 ): MatchedToolResult<unknown> | MatchedConnectionResult | undefined {
   const result = completedToolCall(source);
   if (result === undefined) return undefined;

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   interaction as interactionOf,
   type Interaction,
@@ -6,7 +7,11 @@ import {
 } from "#channel/interaction-prompts.js";
 import { responderOf } from "#protocol/session-projection/ui-selectors.js";
 import { createLogger, logError } from "#context/logging.js";
-import { slackSessionTargetOf } from "#channels/slack/api.js";
+import {
+  isSlackThreadlessPlaceholderToken,
+  slackSessionTargetOf,
+  slackSessionToken,
+} from "#channels/slack/api.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
@@ -84,6 +89,76 @@ interface CardPart {
   readonly message: SlackCardMessage;
 }
 
+const SLACK_MAX_ACTION_ID_LENGTH = 255;
+const HITL_TOKEN_ACTION_PREFIX_LENGTH = "eve_input:tok:".length;
+const MAX_HITL_ACTION_SUFFIX_LENGTH = ":button:99".length;
+
+function worstCaseSlackActionIdLength(
+  base: ReturnType<typeof slackSessionTargetOf>,
+  token: string,
+  requests: readonly Interaction[],
+): number {
+  const threadPart =
+    base.codeChannel === true ? "-" : base.threadTs.length > 0 ? base.threadTs : "_";
+  let maxRequestIdentityLength = 0;
+  for (const request of requests) {
+    const len =
+      (request.request.kind === "approval" ? "tool-approval:".length : 0) +
+      request.interactionId.length;
+    if (len > maxRequestIdentityLength) maxRequestIdentityLength = len;
+  }
+  return (
+    HITL_TOKEN_ACTION_PREFIX_LENGTH +
+    base.channelId.length +
+    1 +
+    threadPart.length +
+    1 +
+    encodeURIComponent(token).length +
+    1 +
+    maxRequestIdentityLength +
+    MAX_HITL_ACTION_SUFFIX_LENGTH
+  );
+}
+
+function compactSlackRouteToken(
+  channel: RequestCardContext["channel"],
+  base: ReturnType<typeof slackSessionTargetOf>,
+  activeToken: string,
+  requests: readonly Interaction[],
+): string {
+  if (worstCaseSlackActionIdLength(base, activeToken, requests) <= SLACK_MAX_ACTION_ID_LENGTH) {
+    return activeToken;
+  }
+  const compact = `k:${createHash("sha256").update(activeToken).digest("hex").slice(0, 24)}`;
+  channel.continuation?.alias(compact);
+  return compact;
+}
+
+function routeForChannel(
+  channel: RequestCardContext["channel"],
+  requests: readonly Interaction[],
+  forceRoute: boolean,
+) {
+  const base = slackSessionTargetOf(channel.slack);
+  const activeToken = channel.continuation?.token;
+  const isDefaultThreadlessPlaceholder =
+    base.codeChannel !== true &&
+    base.threadTs === "" &&
+    activeToken !== undefined &&
+    isSlackThreadlessPlaceholderToken(activeToken, base.channelId);
+  if (
+    activeToken !== undefined &&
+    activeToken !== slackSessionToken(base) &&
+    !isDefaultThreadlessPlaceholder
+  ) {
+    return {
+      ...base,
+      continuationToken: compactSlackRouteToken(channel, base, activeToken, requests),
+    };
+  }
+  return forceRoute || channel.slack.codeChannel ? base : undefined;
+}
+
 async function postThreadCards(
   requests: readonly Interaction[],
   ctx: RequestCardContext,
@@ -99,7 +174,7 @@ async function postThreadCards(
     });
     return;
   }
-  const route = channel.slack.codeChannel ? slackSessionTargetOf(channel.slack) : undefined;
+  const route = routeForChannel(channel, requests, false);
   const entries = requests.map((request): CardEntry => ({
     interactionId: request.interactionId,
     ...renderRequestCard(chain, cardOf(request, "thread", ctx), route),
@@ -205,7 +280,7 @@ async function postPrivateCard(
     });
     return;
   }
-  const route = slackSessionTargetOf(channel.slack);
+  const route = routeForChannel(channel, [request], true)!;
   const card = renderRequestCard(chain, cardOf(request, destination, ctx), route);
   let announcementTs: string | undefined;
   let delivery: PrivateInteractionDelivery;

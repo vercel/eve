@@ -22,10 +22,17 @@ export function parseSignInCancelTarget(value: unknown): SignInCancelTarget | un
     return undefined;
   }
   if (typeof parsed !== "object" || parsed === null) return undefined;
-  const { channelId, codeChannel, threadTs, turnId } = parsed as Record<string, unknown>;
+  const { channelId, codeChannel, continuationToken, threadTs, turnId } = parsed as Record<
+    string,
+    unknown
+  >;
   if (typeof channelId !== "string" || typeof turnId !== "string") return undefined;
-  if (codeChannel === true) return { channelId, codeChannel, turnId };
-  return typeof threadTs === "string" ? { channelId, threadTs, turnId } : undefined;
+  const tokenPart =
+    typeof continuationToken === "string" && continuationToken.length > 0
+      ? { continuationToken }
+      : undefined;
+  if (codeChannel === true) return { channelId, codeChannel, ...tokenPart, turnId };
+  return typeof threadTs === "string" ? { channelId, ...tokenPart, threadTs, turnId } : undefined;
 }
 
 export function dispatchSignInCancel(

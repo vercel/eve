@@ -17,6 +17,7 @@ const NOT_YOURS = "Only the person who needs to sign in can open this sign-in.";
 const TEAMS_AUTHORIZATION_DATA_KEY = "eve_authorization";
 
 export interface TeamsAuthorizationReveal {
+  readonly continuationToken?: string;
   readonly interactionId: string;
   readonly name: string;
   readonly replyToActivityId?: string;
@@ -74,6 +75,7 @@ export function renderTeamsAuthorizationStatus(
   event: SignIn,
   options: {
     readonly adaptiveCardVersion: string;
+    readonly continuationToken?: string;
     readonly replyToActivityId: string | undefined;
     readonly requester: string | undefined;
   },
@@ -83,6 +85,8 @@ export function renderTeamsAuthorizationStatus(
     ? `${options.requester} must sign in to continue. Only they can open the sign-in.`
     : "Only the person who needs to sign in can open it.";
   const reveal: TeamsAuthorizationReveal = {
+    ...(options.continuationToken !== undefined &&
+      options.continuationToken.length > 0 && { continuationToken: options.continuationToken }),
     interactionId: event.interactionId,
     name: event.name,
     replyToActivityId: options.replyToActivityId,
@@ -119,6 +123,8 @@ export function readTeamsAuthorizationReveal(
   )
     return null;
   return {
+    ...(typeof reveal.continuationToken === "string" &&
+      reveal.continuationToken.length > 0 && { continuationToken: reveal.continuationToken }),
     interactionId: reveal.interactionId,
     name: reveal.name,
     replyToActivityId:
