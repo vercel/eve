@@ -60,20 +60,20 @@ Operational defaults live in the harness stack, while config-declared safety con
 
 Stages compose like an onion: the outermost layer runs first, receives `(ctx, below)`, and calls `await below()` to delegate to the next inner layer. Return a modified value to wrap inner behavior, or return without calling `below()` to override it.
 
-| Stage          | What it shapes or observes                                                                                                                                                      |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tools`        | Static `defineTool()` or `webSearch()` definitions contributed by this layer.                                                                                                   |
-| `model`        | Resolves the model for `"turn"` or `"compaction"` calls (`ctx.purpose`).                                                                                                        |
-| `selectTools`  | Filters or transforms the tools exposed on a step, with `ctx.resolveLazy(name)` for deferred tools.                                                                             |
-| `instructions` | Adds or transforms system instruction blocks (`InstructionsInput` or `(ctx, below) => InstructionsInput`).                                                                      |
-| `turnContext`  | Adds or transforms per-turn context messages inserted before the model call.                                                                                                    |
-| `compact`      | Compacts conversation history when automatic, reactive (`ctx.overflow`), or manual (`ctx.requested`) compaction runs.                                                           |
-| `request`      | Shapes the `HarnessRequest` before dispatch (`instructions`, `messages`, `tools`, `promptCache`, `headers`, model options) and registers stateful `ctx.announce(...)` messages. |
-| `call`         | Wraps each model call attempt; call `below(override?)` to retry, adjust options, rewrite history (`ctx.rewriteHistory`), or trigger `ctx.compact({ overflow: true })`.          |
-| `toolResult`   | Transforms settled tool outputs (`ctx.outcome`: `"ok" \| "error" \| "denied"`) before they commit to history.                                                                   |
-| `steerWork`    | Decides how in-flight foreground work handles a steering message (`"background"`, `"keep"`, `"cancel"`, or `{ action: "background", fallback }`).                               |
-| `next`         | Directs the turn loop after `"input"`, `"model"`, `"call"`, or `"tasks"` by returning a `HarnessAction` (`model`, `call`, `settle`, `fail`, `cancel`, or `wait: "tasks"`).      |
-| `on`           | Post-commit observer handlers keyed by `HookEventType`.                                                                                                                         |
+| Stage          | What it shapes or observes                                                                                                                                                                                                 |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tools`        | Static `defineTool()` or `webSearch()` definitions contributed by this layer.                                                                                                                                              |
+| `model`        | Resolves the model for `"turn"` or `"compaction"` calls (`ctx.purpose`).                                                                                                                                                   |
+| `selectTools`  | Filters or transforms the tools exposed on a step, with `ctx.resolveLazy(name)` for deferred tools.                                                                                                                        |
+| `instructions` | Adds or transforms system instruction blocks (`InstructionsInput` or `(ctx, below) => InstructionsInput`).                                                                                                                 |
+| `turnContext`  | Adds or transforms per-turn context messages inserted before the model call.                                                                                                                                               |
+| `compact`      | Compacts conversation history when automatic, reactive (`ctx.overflow`), or manual (`ctx.requested`) compaction runs.                                                                                                      |
+| `request`      | Shapes the `HarnessRequest` before dispatch (`instructions`, `messages`, `tools`, `promptCache`, `headers`, `allowEmptyStop`, `timeout`, `toolChoice`, model options) and registers stateful `ctx.announce(...)` messages. |
+| `call`         | Wraps each model call attempt; call `below(override?)` to retry, adjust options, rewrite history (`ctx.rewriteHistory`), or trigger `ctx.compact({ overflow: true })`.                                                     |
+| `toolResult`   | Transforms settled tool outputs (`ctx.outcome`: `"ok" \| "error" \| "denied"`) before they commit to history.                                                                                                              |
+| `steerWork`    | Decides how in-flight foreground work handles a steering message (`"background"`, `"keep"`, `"cancel"`, or `{ action: "background", fallback }`).                                                                          |
+| `next`         | Directs the turn loop after `"input"`, `"model"`, `"call"`, or `"tasks"` by returning a `HarnessAction` (`model`, `call`, `settle`, `fail`, `cancel`, or `wait: "tasks"`).                                                 |
+| `on`           | Post-commit observer handlers keyed by `HookEventType`.                                                                                                                                                                    |
 
 `eve/experimental/harness` also re-exports `defineState` (see [State](/docs/concepts/state)) for durable per-session state inside a harness layer, plus `isHarness` and `isModelCallError` type guards.
 
@@ -161,6 +161,29 @@ export default defineAgent({
   model: "openai/gpt-5.5",
   experimental: {
     harness: { replace: leanHarness },
+  },
+});
+```
+
+### Opting root sessions into empty-`stop` recovery
+
+By default, root sessions accept an empty assistant response with `finishReason: "stop"` so agents can stay quiet, while delegated sessions treat it as an empty response and retry through `defaultRecoveryHarness`. Set `allowEmptyStop: false` in a `request` or `call` stage to retry empty `stop` responses in a root session instead of settling with no reply:
+
+```ts title="agent/agent.ts"
+import { defineAgent } from "eve";
+import { defineHarness } from "eve/experimental/harness";
+
+const retryEmptyStops = defineHarness({
+  request: async (_ctx, below) => ({
+    ...(await below()),
+    allowEmptyStop: false,
+  }),
+});
+
+export default defineAgent({
+  model: "anthropic/claude-opus-5.5",
+  experimental: {
+    harness: retryEmptyStops,
   },
 });
 ```

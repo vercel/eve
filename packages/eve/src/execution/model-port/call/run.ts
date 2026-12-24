@@ -672,6 +672,7 @@ export async function runModelStep(
       toolMessages,
       effectiveToolChoice,
       effectiveTimeout,
+      effectiveAllowEmptyStop,
     ] = await shapeAttemptRequest(
       runtime,
       store,
@@ -822,6 +823,7 @@ export async function runModelStep(
       },
       target.snapshot,
       toolMessages,
+      effectiveAllowEmptyStop,
     );
     succeededModel = active;
     if (pendingRequest !== undefined) request = pendingRequest;

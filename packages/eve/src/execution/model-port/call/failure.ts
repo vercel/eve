@@ -22,6 +22,7 @@ import {
 } from "#harness/messages.js";
 
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
+const MAX_CONSECUTIVE_FAILED_TURNS = 4;
 
 export function modelCallErrorInfo(error: unknown, modelErrors?: ModelErrorsPort): ErrorInfo {
   return { code: "MODEL_CALL_FAILED", message: describeModelCallError(error, modelErrors).message };
@@ -75,7 +76,12 @@ export async function reportModelCallFailure(
       : rejection !== null
         ? { errorId, message: toErrorMessage(error), name: rejection.name, ...diagnostics }
         : { ...formatError(error, errorId), ...diagnostics };
-  const terminal = endsSession(error, options.perUserModel, modelErrors);
+  const terminal = endsSession(
+    error,
+    options.perUserModel,
+    store.view().projection.view.session.consecutiveFailedTurns ?? 0,
+    modelErrors,
+  );
   if (terminal && summary !== null) {
     log.error(`${summary.name}: ${summary.message}`, { ...coordinates, hint: summary.hint });
   } else {
@@ -119,10 +125,12 @@ export async function reportModelCallFailure(
 function endsSession(
   error: unknown,
   perUserModel: boolean,
+  priorConsecutiveFailedTurns: number,
   modelErrors?: ModelErrorsPort,
 ): boolean {
   if (refusesOnlyTheCaller(error, perUserModel)) return false;
-  return classifyModelCallError(error, modelErrors) === "terminal";
+  if (classifyModelCallError(error, modelErrors) !== "terminal") return false;
+  return priorConsecutiveFailedTurns + 1 >= MAX_CONSECUTIVE_FAILED_TURNS;
 }
 
 const REFUSED_TURN_NOTE = createFrameworkUserMessage(

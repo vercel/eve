@@ -876,16 +876,25 @@ describe("image rejection recovery", () => {
       ).toThrow(/timeout\.totalMs/);
     }
 
+    expect(() =>
+      validateHarnessRequest(
+        { allowEmptyStop: "false", instructions: [], messages: [], tools: {} },
+        "test",
+      ),
+    ).toThrow(/allowEmptyStop/);
+
     const switched = refreshSwitchedRequest(
       {
+        allowEmptyStop: false,
         instructions: [],
         messages: [],
         timeout: { chunkMs: 4_000, firstChunkMs: 5_000, totalMs: 30_000 },
         toolChoice: "none",
         tools: {},
       },
-      new Set(["timeout", "toolChoice"]),
+      new Set(["allowEmptyStop", "timeout", "toolChoice"]),
     );
+    expect(switched.allowEmptyStop).toBe(false);
     expect(switched.toolChoice).toBe("none");
     expect(switched.timeout).toEqual({ chunkMs: 4_000, firstChunkMs: 5_000, totalMs: 30_000 });
 
@@ -933,5 +942,47 @@ describe("image rejection recovery", () => {
     expect(abortReason).toBeDefined();
     expect((abortReason as { readonly name?: string }).name).toBe("TimeoutError");
     expect(seenPartTypes.some((t) => t === "abort" || t === "error")).toBe(true);
+  });
+
+  it("defaults firstChunkMs to 240,000 ms so a silent first chunk aborts before an 800 s function limit", async () => {
+    vi.useFakeTimers();
+    try {
+      const { streamModelAttempt } = await import("#execution/model-port/call/attempt-helpers.js");
+      let abortReason: unknown;
+      const entered = Promise.withResolvers<void>();
+      const silentModel = new MockLanguageModelV4({
+        doStream: async ({ abortSignal }) => ({
+          stream: new ReadableStream<LanguageModelV4StreamPart>({
+            start(controller) {
+              entered.resolve();
+              abortSignal?.addEventListener(
+                "abort",
+                () => {
+                  abortReason = abortSignal.reason;
+                  controller.error(abortSignal.reason);
+                },
+                { once: true },
+              );
+            },
+          }),
+        }),
+      });
+      const attempt = streamModelAttempt(
+        {},
+        { messages: [{ content: "hi", role: "user" }], model: silentModel },
+      );
+      const consumed = (async () => {
+        for await (const _part of attempt.fullStream) {
+        }
+      })();
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(239_999);
+      expect(abortReason).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await consumed;
+      expect((abortReason as { readonly name?: string }).name).toBe("TimeoutError");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
