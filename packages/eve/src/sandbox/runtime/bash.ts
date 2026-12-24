@@ -74,7 +74,7 @@ ${buildMeasureStream(budget)}
 for _eve_s in stdout stderr; do
   if _eve_measure_stream "$_eve_d/$_eve_s"; then
     if [ "$_eve_bytes" -gt ${budget.maxBytes} ]; then
-      if [ "$_eve_s" = stdout ]; then tail -c ${budget.maxBytes} "$_eve_d/$_eve_s"; else tail -c ${budget.maxBytes} "$_eve_d/$_eve_s" >&2; fi
+      if [ "$_eve_s" = stdout ]; then tail -c ${budget.maxBytes * 2} "$_eve_d/$_eve_s"; else tail -c ${budget.maxBytes * 2} "$_eve_d/$_eve_s" >&2; fi
     else
       if [ "$_eve_s" = stdout ]; then cat "$_eve_d/$_eve_s"; else cat "$_eve_d/$_eve_s" >&2; fi
     fi

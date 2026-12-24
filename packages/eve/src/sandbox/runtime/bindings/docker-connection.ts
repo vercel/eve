@@ -46,13 +46,88 @@ const DOCKER_KILL_TREE_SCRIPT = [
 
 const DOCKER_READ_MISSING_EXIT_CODE = 43;
 const DOCKER_READ_STDERR_MAX_BYTES = 4096;
-const DOCKER_WRITE_BATCH_MAX_SCRIPT_BYTES = 96 * 1024;
 const DOCKER_WRITE_BATCH_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
+const TAR_BLOCK_SIZE = 512;
 
 interface DockerWriteBatch {
   readonly files: readonly { readonly content: Uint8Array; readonly path: string }[];
   readonly payload: Buffer;
-  readonly script: string;
+}
+
+function writeOctalField(header: Buffer, offset: number, length: number, value: number): void {
+  const octal = value.toString(8).padStart(length - 1, "0");
+  header.write(octal.slice(-(length - 1)), offset, length - 1, "ascii");
+  header[offset + length - 1] = 0;
+}
+
+function writeTarHeader(
+  name: string,
+  size: number,
+  typeflag: string,
+  mode: number,
+  prefix = "",
+): Buffer {
+  const header = Buffer.alloc(TAR_BLOCK_SIZE);
+  header.write(name, 0, Math.min(Buffer.byteLength(name), 100), "utf8");
+  writeOctalField(header, 100, 8, mode);
+  writeOctalField(header, 108, 8, 0);
+  writeOctalField(header, 116, 8, 0);
+  writeOctalField(header, 124, 12, size);
+  writeOctalField(header, 136, 12, 0);
+  header.fill(0x20, 148, 156);
+  header[156] = typeflag.charCodeAt(0);
+  header.write("ustar", 257, 5, "ascii");
+  header[262] = 0;
+  header.write("00", 263, 2, "ascii");
+  if (prefix.length > 0) {
+    header.write(prefix, 345, Math.min(Buffer.byteLength(prefix), 155), "utf8");
+  }
+  let checksum = 0;
+  for (let i = 0; i < TAR_BLOCK_SIZE; i += 1) checksum += header[i]!;
+  const checksumStr = checksum.toString(8).padStart(6, "0");
+  header.write(checksumStr, 148, 6, "ascii");
+  header[154] = 0;
+  header[155] = 0x20;
+  return header;
+}
+
+function padTarBlock(content: Buffer): Buffer {
+  const remainder = content.byteLength % TAR_BLOCK_SIZE;
+  return remainder === 0 ? Buffer.alloc(0) : Buffer.alloc(TAR_BLOCK_SIZE - remainder);
+}
+
+function encodeTarEntry(
+  tarPath: string,
+  content: Uint8Array,
+  typeflag: string,
+  mode: number,
+): Buffer[] {
+  const body = Buffer.from(content.buffer, content.byteOffset, content.byteLength);
+  const nameBytes = Buffer.byteLength(tarPath, "utf8");
+  if (nameBytes <= 100) {
+    return [writeTarHeader(tarPath, body.byteLength, typeflag, mode), body, padTarBlock(body)];
+  }
+  const slash = tarPath.lastIndexOf("/");
+  if (slash > 0) {
+    const prefix = tarPath.slice(0, slash);
+    const name = tarPath.slice(slash + 1);
+    if (Buffer.byteLength(prefix, "utf8") <= 155 && Buffer.byteLength(name, "utf8") <= 100) {
+      return [
+        writeTarHeader(name, body.byteLength, typeflag, mode, prefix),
+        body,
+        padTarBlock(body),
+      ];
+    }
+  }
+  const longNameBody = Buffer.concat([Buffer.from(tarPath, "utf8"), Buffer.from([0])]);
+  return [
+    writeTarHeader("././@LongLink", longNameBody.byteLength, "L", 0o644),
+    longNameBody,
+    padTarBlock(longNameBody),
+    writeTarHeader(tarPath.slice(0, 100), body.byteLength, typeflag, mode),
+    body,
+    padTarBlock(body),
+  ];
 }
 
 function buildDockerWriteBatches(
@@ -60,58 +135,39 @@ function buildDockerWriteBatches(
 ): DockerWriteBatch[] {
   const batches: DockerWriteBatch[] = [];
   let batchFiles: { readonly content: Uint8Array; readonly path: string }[] = [];
-  let lines: string[] = ["set -e"];
+  let chunks: Buffer[] = [];
   let createdDirs = new Set<string>();
-  let scriptBytes = Buffer.byteLength("set -e\n");
   let payloadBytes = 0;
 
   const flush = () => {
     if (batchFiles.length === 0) return;
-    batches.push({
-      files: batchFiles,
-      payload: Buffer.concat(
-        batchFiles.filter((file) => file.content.byteLength > 0).map((file) => file.content),
-      ),
-      script: lines.join("\n"),
-    });
+    chunks.push(Buffer.alloc(TAR_BLOCK_SIZE * 2));
+    batches.push({ files: batchFiles, payload: Buffer.concat(chunks) });
     batchFiles = [];
-    lines = ["set -e"];
+    chunks = [];
     createdDirs = new Set<string>();
-    scriptBytes = Buffer.byteLength("set -e\n");
     payloadBytes = 0;
   };
 
   for (const file of files) {
-    const dir = posixDirname(file.path);
-    const quotedPath = shellQuote(file.path);
-    const writeLine =
-      file.content.byteLength === 0
-        ? `: > ${quotedPath}`
-        : `head -c ${file.content.byteLength} > ${quotedPath}`;
-    const mkdirLine = createdDirs.has(dir) ? undefined : `mkdir -p ${shellQuote(dir)}`;
-    const addedScriptBytes =
-      (mkdirLine === undefined ? 0 : Buffer.byteLength(mkdirLine) + 1) +
-      Buffer.byteLength(writeLine) +
-      1;
-    const addedPayloadBytes = file.content.byteLength;
-
-    if (
-      batchFiles.length > 0 &&
-      (scriptBytes + addedScriptBytes > DOCKER_WRITE_BATCH_MAX_SCRIPT_BYTES ||
-        payloadBytes + addedPayloadBytes > DOCKER_WRITE_BATCH_MAX_PAYLOAD_BYTES)
-    ) {
+    const relativePath = file.path.replace(/^\/+/u, "");
+    const addedBytes = file.content.byteLength + TAR_BLOCK_SIZE * 4;
+    if (batchFiles.length > 0 && payloadBytes + addedBytes > DOCKER_WRITE_BATCH_MAX_PAYLOAD_BYTES) {
       flush();
     }
-
-    if (!createdDirs.has(dir)) {
-      const dirLine = `mkdir -p ${shellQuote(dir)}`;
-      createdDirs.add(dir);
-      lines.push(dirLine);
-      scriptBytes += Buffer.byteLength(dirLine) + 1;
+    const dir = posixDirname(relativePath);
+    if (dir !== "." && dir !== "") {
+      const parts = dir.split("/");
+      let current = "";
+      for (const part of parts) {
+        current = current.length === 0 ? part : `${current}/${part}`;
+        if (createdDirs.has(current)) continue;
+        createdDirs.add(current);
+        chunks.push(...encodeTarEntry(`${current}/`, new Uint8Array(0), "5", 0o755));
+      }
     }
-    lines.push(writeLine);
-    scriptBytes += Buffer.byteLength(writeLine) + 1;
-    payloadBytes += addedPayloadBytes;
+    chunks.push(...encodeTarEntry(relativePath, file.content, "0", 0o644));
+    payloadBytes += addedBytes;
     batchFiles.push(file);
   }
 
@@ -266,10 +322,13 @@ export function createDockerConnection(input: {
     stop: () => stopDockerContainerIfRunning(cli, containerIdentity),
     async writeFiles(options) {
       for (const batch of buildDockerWriteBatches(options.files)) {
-        const result = await cli.run(["exec", "-i", containerIdentity, "sh", "-c", batch.script], {
-          signal: options.signal,
-          stdin: batch.payload,
-        });
+        const result = await cli.run(
+          ["exec", "-i", containerIdentity, "tar", "-xf", "-", "-C", "/"],
+          {
+            signal: options.signal,
+            stdin: batch.payload,
+          },
+        );
         const label =
           batch.files.length === 1
             ? `write "${batch.files[0]!.path}" into sandbox container`

@@ -209,10 +209,13 @@ export interface JustBashSandboxCreateOptions {
      * just-bash interpreter. Custom commands can participate in normal shell
      * composition, including pipelines and redirections.
      *
-     * Custom commands are not available during environment preparation. They run in
-     * eve's host process, outside the virtual filesystem security boundary, and
-     * are responsible for validating their own inputs and cleaning up host
-     * resources.
+     * Custom commands run on the host process via RPC from the isolated
+     * command worker and receive `cwd`, `env`, `fs`, `signal`, and `stdin`.
+     * The `signal` is aborted on command timeout, `kill()`, external abort,
+     * and sandbox disposal. Custom commands are not available during
+     * environment preparation. They run outside the virtual filesystem
+     * security boundary and are responsible for validating their own inputs
+     * and cleaning up host resources.
      */
     readonly customCommands?: ReadonlyArray<JustBashCustomCommand>;
     /**

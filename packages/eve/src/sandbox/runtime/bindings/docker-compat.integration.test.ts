@@ -250,10 +250,7 @@ describe("Docker provider compatibility with the previous release", () => {
       fakeDockerContainerIdentity(buildContainer),
       golden.artifact,
     ]);
-    const seeded = calls
-      .filter(({ args }) => args[0] === "exec" && args[1] === "-i")
-      .map(({ args, stdin }) => [/cat > '(.+)'$/u.exec(String(args.at(-1)))?.[1], String(stdin)])
-      .sort();
+    const seeded = extractSeededTarEntries(calls).sort();
     expect(seeded).toEqual(golden.seeded ?? []);
     if (golden.dockerfile !== undefined) {
       expect(findCall(calls, (args) => args[0] === "build")?.args[4]).toBe(golden.baseImage);
@@ -261,3 +258,37 @@ describe("Docker provider compatibility with the previous release", () => {
     }
   });
 });
+
+function extractSeededTarEntries(
+  calls: readonly { readonly args: readonly string[]; readonly stdin?: Buffer }[],
+): [string, string][] {
+  const entries: [string, string][] = [];
+  for (const call of calls) {
+    if (call.args[0] !== "exec" || call.args[1] !== "-i" || call.args[3] !== "tar" || !call.stdin) {
+      continue;
+    }
+    const buf = call.stdin;
+    let offset = 0;
+    while (offset + 512 <= buf.byteLength) {
+      const header = buf.subarray(offset, offset + 512);
+      offset += 512;
+      if (header.every((byte) => byte === 0)) break;
+      const name = header.subarray(0, 100).toString("utf8").replace(/\0.*$/u, "");
+      const prefix = header.subarray(345, 500).toString("utf8").replace(/\0.*$/u, "");
+      const sizeOctal = header
+        .subarray(124, 136)
+        .toString("ascii")
+        .replace(/[\0 ]+$/u, "")
+        .trim();
+      const size = sizeOctal.length === 0 ? 0 : Number.parseInt(sizeOctal, 8);
+      const typeflag = String.fromCharCode(header[156]!);
+      const data = buf.subarray(offset, offset + size);
+      offset += Math.ceil(size / 512) * 512;
+      if (typeflag === "0" || typeflag === "\0") {
+        const full = prefix.length > 0 ? `${prefix}/${name}` : name;
+        entries.push([`/${full}`, data.toString("utf8")]);
+      }
+    }
+  }
+  return entries;
+}
