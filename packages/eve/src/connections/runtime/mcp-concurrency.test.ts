@@ -197,6 +197,31 @@ describe("MCP concurrent requests", () => {
     ]);
   });
 
+  it("requests sign-in when the server rejects both the initial and refreshed bearer", async () => {
+    const tokens: (string | null)[] = [];
+    let next = 0;
+    const { call, initializes } = server(
+      async (request) => {
+        if (request.method !== "tools/call") return undefined;
+        tokens.push(request.headers.get("authorization"));
+        return new Response(null, { status: 401 });
+      },
+      {
+        sessionful: true,
+        authorization: {
+          principalType: "app",
+          getToken: async () => ({ token: String(++next) }),
+          evict: vi.fn(),
+        },
+      },
+    );
+    await contextStorage.run(new ContextContainer(), async () => {
+      await expect(call("private")).rejects.toBeInstanceOf(ConnectionAuthorizationRequiredError);
+    });
+    expect(tokens).toEqual(["Bearer 1", "Bearer 2"]);
+    expect(initializes()).toBe(2);
+  });
+
   it("evicts a challenged bearer after a per-request header changes the session", async () => {
     const evict = vi.fn();
     const ctx = sessionContext();
