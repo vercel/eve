@@ -1,6 +1,6 @@
 import { readDurableSession } from "#execution/durable-session-store.js";
 import type { OpenedAgentSession } from "#execution/agent-sessions/start.js";
-import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { RemoteChildBinding } from "#channel/types.js";
 import {
   publishSessionEvents,
   type SessionStepInput,

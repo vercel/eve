@@ -39,7 +39,6 @@
     "packages/eve/src/compiler": 18,
     "packages/eve/src/connections": 1,
     "packages/eve/src/context": 1,
-    "packages/eve/src/definitions": 2,
     "packages/eve/src/discover": 6,
     "packages/eve/src/dynamic": 1,
     "packages/eve/src/embed": 1,
@@ -123,5 +122,28 @@
     "packages/eve/src/schedules/tools/collection.ts": 3,
     "packages/eve/src/services/dev-client/local-dev-capability.ts": 1,
     "packages/eve/src/tool-stubs/execute.ts": 1
-  }
+  },
+  "rule100_runtimeValueSccs": [
+    [
+      "extensions/custom-skills/extension/extension.ts",
+      "extensions/custom-skills/extension/lib/runtime.ts",
+      "extensions/custom-skills/extension/lib/tool-support.ts",
+      "extensions/custom-skills/extension/tools/create.ts",
+      "extensions/custom-skills/extension/tools/list.ts",
+      "extensions/custom-skills/extension/tools/publish.ts",
+      "extensions/custom-skills/extension/tools/read.ts",
+      "extensions/custom-skills/extension/tools/remove.ts",
+      "extensions/custom-skills/extension/tools/set_mode.ts"
+    ],
+    [
+      "instrumentation/content-policy.ts",
+      "instrumentation/dispatch.ts",
+      "instrumentation/lifecycle.ts",
+      "instrumentation/principal-summary.ts"
+    ],
+    ["discover/discover-agent.ts", "discover/discover-subagent.ts"],
+    ["discover/grammar.ts", "discover/named-source-directory.ts"],
+    ["execution/core/harness-next.ts", "execution/step/after-model.ts"],
+    ["execution/session/ingest-delivery.ts", "hosts/workflow/session/ingest-delivery-step.ts"]
+  ]
 }

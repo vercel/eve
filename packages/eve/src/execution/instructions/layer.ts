@@ -5,7 +5,7 @@ import {
   agentInstructionsOf,
   renderInstructionsBlock,
   type StaticInstructionEntry,
-} from "#compiler/stack/compose-prompt.js";
+} from "#runtime-stack/compose-prompt.js";
 import type { ResolvedDynamicDefinition } from "#compiler/types.js";
 import type { RuntimeTurnAgent } from "#models/bootstrap.js";
 import { createWorkspacePromptSection } from "#execution/workspace/spec.js";
@@ -26,7 +26,7 @@ import {
   type HarnessStack,
 } from "#definitions/harness/stack.js";
 
-export type { StaticInstructionEntry } from "#compiler/stack/compose-prompt.js";
+export type { StaticInstructionEntry } from "#runtime-stack/compose-prompt.js";
 
 type Instruction = { readonly role: "system" | "user"; readonly content: string };
 type StaticUserInstruction = { readonly key: string; readonly content: string };

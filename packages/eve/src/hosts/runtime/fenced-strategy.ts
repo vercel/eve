@@ -25,7 +25,7 @@ import { encryptedBlobStore, encryptedStorage } from "#hosts/storage/encryption.
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { SessionStreamOptions } from "#shared/session.js";
 import { createKvRuntimeBlobBackend } from "./attachments.js";
-import { toCoreAgentInput } from "./blueprint.js";
+import { toCoreAgentInput } from "#lowering/blueprint.js";
 import { createIndexedDbStorage } from "./indexeddb-storage.js";
 import { registerSessionStrategy, type RuntimeBackend, type StrategyInit } from "./internal.js";
 

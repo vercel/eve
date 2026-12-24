@@ -5,7 +5,7 @@ import { subscriptionWorkflowReference } from "#hosts/workflow/runtime/workflow-
 import {
   resolveCurrentWorkflowDeploymentId,
   startWorkflowOnCurrentDeployment,
-} from "#hosts/workflow/runtime/workflow-runtime.js";
+} from "#hosts/workflow/runtime/workflow-start.js";
 import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import type { SubscriptionRuntimeTarget } from "#execution/subscriptions/runtime-target.js";

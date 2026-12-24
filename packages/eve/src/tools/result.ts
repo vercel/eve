@@ -1,7 +1,7 @@
 import type { CallObservation } from "#protocol/session-projection/observations.js";
 import type { McpClientConnectionDefinition } from "#definitions/authoring/connections/mcp.js";
 import type { OpenAPIConnectionDefinition } from "#definitions/authoring/connections/openapi.js";
-import { matchDefinitionSource } from "#internal/authored-definition/source-identity.js";
+import { matchDefinitionSource } from "#definitions/authoring/source-identity.js";
 import type { ToolDefinition } from "#tools/definition.js";
 
 /**

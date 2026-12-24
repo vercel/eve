@@ -7,7 +7,7 @@ import type { NitroEventHandler } from "nitro/types";
 
 import { isBuiltInHealthHandler } from "#eve-channel/support.js";
 import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
-import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
+import { resolveConnectionValue } from "#agent-config/connections.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import {
   flattenAgentConfigExtensions,

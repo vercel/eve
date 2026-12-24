@@ -3,7 +3,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
-import { withCompiledStaticTools } from "#compiler/stack/tools.js";
+import { withCompiledStaticTools } from "#runtime-stack/tools.js";
 import { sessionHarness } from "#definitions/agent.js";
 import { harnessContext } from "#definitions/harness/context.js";
 import {
@@ -22,8 +22,8 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import { activeAlsContext } from "#context/container.js";
-import { assembleAgentPlanLayers } from "#compiler/stack/agent-plan.js";
-import { connectionsLayer } from "#compiler/stack/connections.js";
+import { assembleAgentPlanLayers } from "#runtime-stack/agent-plan.js";
+import { connectionsLayer } from "#runtime-stack/connections.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { subagentLayerFor } from "#execution/subagents/layer.js";
 import {

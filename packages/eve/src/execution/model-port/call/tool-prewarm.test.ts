@@ -30,8 +30,8 @@ import type {
 } from "#shared/connection-types.js";
 import { ALICE, BOB, gate } from "#testing/core-session.js";
 import { catalogFloorLayerFor } from "#execution/catalog/floor-layer.js";
-import { connectionsLayer } from "#compiler/stack/connections.js";
-import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
+import { connectionsLayer } from "#runtime-stack/connections.js";
+import { createRuntimeDirectoryHarness } from "#runtime-stack/default-runtime-harness.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";

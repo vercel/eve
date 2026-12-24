@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
-import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
+import { buildAgentStack } from "#runtime-stack/compiled-stack.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
@@ -16,7 +16,7 @@ import {
   sectionsOf,
   toPublicTools,
 } from "#definitions/harness/context.js";
-import { staticToolsLayer, withCompiledStaticTools } from "#compiler/stack/tools.js";
+import { staticToolsLayer, withCompiledStaticTools } from "#runtime-stack/tools.js";
 import {
   buildCoreStepCatalog,
   DefinitionFailedError,

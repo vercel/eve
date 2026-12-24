@@ -714,7 +714,7 @@ describe("unified model stage with purpose: compaction", () => {
   });
 
   it("propagates dynamicModelSlotLayer providerOptions and merges compaction model middleware providerOptions in session.compact()", async () => {
-    const { dynamicModelSlotLayer } = await import("#compiler/stack/compiled-stack.js");
+    const { dynamicModelSlotLayer } = await import("#runtime-stack/compiled-stack.js");
     const { defaultCompactionHarness } =
       await import("#execution/compaction/strategies/default.js");
 

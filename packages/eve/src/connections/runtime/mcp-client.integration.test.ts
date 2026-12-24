@@ -5,7 +5,7 @@ import { defineMcpClientConnection } from "#definitions/authoring/connections/mc
 import {
   resolveConnectionValue,
   resolveDynamicConnectionValue,
-} from "#compiler/stack/connection-definition.js";
+} from "#agent-config/connections.js";
 import { McpConnectionClient } from "#connections/runtime/mcp-client.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey } from "#context/keys.js";

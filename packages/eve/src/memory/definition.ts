@@ -38,7 +38,7 @@ import { placeAnchored } from "#definitions/messages.js";
 import { effectiveModelId, type HarnessLayer } from "#definitions/harness/stack.js";
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import type { JsonValue } from "#shared/json.js";
-import { toolsLayer } from "#compiler/stack/tools.js";
+import { toolsLayer } from "#runtime-stack/tools.js";
 import type { MemoryToolsContext } from "#memory/index.js";
 import { isBrandedToolEntry } from "#tools/dynamic.js";
 import { recordMemoryToolStore } from "#instrumentation/tracing/eve/agent-memory-instrumentation.js";

@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
-import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
+import { resolveConnectionValue } from "#agent-config/connections.js";
 import { isDynamicSentinel } from "#dynamic/definition.js";
 import { connectionEventRoute } from "#execution/subscriptions/path.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";

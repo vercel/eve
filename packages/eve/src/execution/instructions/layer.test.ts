@@ -6,12 +6,12 @@ import {
   definitionHarnessOf,
   evaluationError,
   definitionSession,
-} from "#compiler/stack/stack.fixtures.js";
+} from "#runtime-stack/stack.fixtures.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
-import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
-import { staticToolsLayer, withCompiledStaticTools } from "#compiler/stack/tools.js";
+import { buildAgentStack } from "#runtime-stack/compiled-stack.js";
+import { staticToolsLayer, withCompiledStaticTools } from "#runtime-stack/tools.js";
 import { resolveStep, stepSystem } from "#definitions/harness/stack.js";
-import { restoreStack as restoreDefinitions } from "#definitions/cached-slot.js";
+import { restoreStack as restoreDefinitions } from "#runtime-stack/runtime-effects.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { createFrameworkUserMessage } from "#harness/messages.js";

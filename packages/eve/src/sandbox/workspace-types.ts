@@ -1,5 +1,1 @@
-export const WORKSPACE_ROOT = "/workspace";
-
-export interface WorkspaceRuntimeSpec {
-  readonly rootEntries: readonly string[];
-}
+export { WORKSPACE_ROOT, type WorkspaceRuntimeSpec } from "#agent-config/workspace-spec.js";
