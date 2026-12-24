@@ -2,7 +2,8 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { InternalSession } from "#channel/session.js";
 import { followStreamLines, type FollowedLine } from "#client/open-stream.js";
-import { createSessionStreamResponse, rememberCurrentSession } from "#eve-channel/request.js";
+import { rememberCurrentSession } from "#backcompat/v26/eve-channel-stream.js";
+import { createSessionStreamResponse } from "#eve-channel/request.js";
 import { registerSessionLineStore } from "#execution/hosts.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";

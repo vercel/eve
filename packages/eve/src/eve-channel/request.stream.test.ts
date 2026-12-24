@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { InternalSession as Session } from "#channel/session.js";
 import { SessionStrandedError } from "#shared/session-stranded-error.js";
-import { createSessionStreamResponse, rememberCurrentSession } from "#eve-channel/request.js";
+import { rememberCurrentSession } from "#backcompat/v26/eve-channel-stream.js";
+import { createSessionStreamResponse } from "#eve-channel/request.js";
 import { EVE_STREAM_TAIL_INDEX_HEADER } from "#protocol/session-http.js";
 
 afterEach(() => vi.useRealTimers());
