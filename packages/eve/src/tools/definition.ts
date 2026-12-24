@@ -160,6 +160,7 @@ export type ToolQuestion = Pick<
  *   session accepted before a withdrawal wins, even after a signal aborted.
  * - `cancelled`: the request was withdrawn before anyone answered it, because
  *   the ask's `signal` or the call's `abortSignal` aborted.
+ * - `expired`: no answer arrived before the question's `expiresAt` timestamp elapsed.
  * - `unavailable`: the session cannot reach a human, such as a scheduled run,
  *   so the request resolved immediately without being shown.
  */
@@ -174,6 +175,7 @@ export type ToolAnswer =
       readonly text?: string;
     }
   | { readonly status: "cancelled" }
+  | { readonly status: "expired" }
   | { readonly status: "unavailable" };
 
 /** Options for `ctx.ask` in a `defineWorkflowTool` executor. */

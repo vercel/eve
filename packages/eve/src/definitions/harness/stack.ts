@@ -26,6 +26,7 @@ import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
 import type { HarnessSession } from "#harness/types.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { SessionEvent } from "#protocol/session-event.js";
+import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
 import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
 import { DefinitionFailedError } from "#shared/definition-error.js";
 import { toErrorMessage } from "#shared/errors.js";
@@ -522,6 +523,172 @@ function stageEntries<K extends "request" | "steerWork" | "toolResult">(
 
 export const hasSteerWorkStage = (stack: HarnessStack | undefined): boolean =>
   stack !== undefined && hasStage(stack, "steerWork");
+
+export const hasInteractionOpenStage = (stack: HarnessStack | undefined): boolean =>
+  stack !== undefined && hasStage(stack, "interactionOpen");
+
+export const hasInteractionRespondStage = (stack: HarnessStack | undefined): boolean =>
+  stack !== undefined && hasStage(stack, "interactionRespond");
+
+const ISO_8601_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function openStageError(label: string | undefined, detail: string): Error {
+  return new Error(`Harness interaction.open${label === undefined ? "" : ` "${label}"`} ${detail}`);
+}
+
+function assertInteractionOpening(
+  opening: unknown,
+  label?: string,
+): asserts opening is HD.HarnessInteractionOpening {
+  if (
+    opening == null ||
+    typeof opening !== "object" ||
+    !("request" in opening) ||
+    opening.request == null ||
+    typeof opening.request !== "object"
+  ) {
+    throw openStageError(label, "must return { request }.");
+  }
+}
+
+export function finalizeInteractionOpening(
+  opening: HD.HarnessInteractionOpening,
+  nowMs: number,
+  label?: string,
+): InteractionRequest {
+  assertInteractionOpening(opening, label);
+  const { request } = opening;
+  if (typeof request.prompt !== "string" || typeof request.kind !== "string") {
+    throw openStageError(label, "returned an invalid InteractionRequest.");
+  }
+  const data = opening.data !== undefined ? opening.data : request.data;
+  const acceptsTypedAnswers = opening.acceptsTypedAnswers ?? request.acceptsTypedAnswers;
+  if (acceptsTypedAnswers !== undefined && typeof acceptsTypedAnswers !== "boolean") {
+    throw openStageError(label, "acceptsTypedAnswers must be a boolean.");
+  }
+  const rawExpiresAt = opening.expiresAt ?? request.expiresAt;
+  let expiresAt: string | undefined;
+  if (rawExpiresAt !== undefined) {
+    const deadlineMs =
+      typeof rawExpiresAt === "string" && ISO_8601_TIMESTAMP_RE.test(rawExpiresAt)
+        ? Date.parse(rawExpiresAt)
+        : Number.NaN;
+    if (!Number.isFinite(deadlineMs)) {
+      throw openStageError(label, `received invalid ISO-8601 expiresAt: ${String(rawExpiresAt)}.`);
+    }
+    const signInMs =
+      request.signIn?.expiresAt === undefined ? Number.NaN : Date.parse(request.signIn.expiresAt);
+    expiresAt =
+      Number.isFinite(signInMs) && signInMs > nowMs && signInMs < deadlineMs
+        ? new Date(signInMs).toISOString()
+        : rawExpiresAt;
+  }
+  return {
+    ...request,
+    ...(data !== undefined && { data }),
+    ...(expiresAt !== undefined && { expiresAt }),
+    ...(acceptsTypedAnswers !== undefined && { acceptsTypedAnswers }),
+  };
+}
+
+function interactionLayers<K extends keyof HD.HarnessInteractionStage>(
+  stack: HarnessStack,
+  stage: "interactionOpen" | "interactionRespond",
+  key: K,
+): { readonly fn: NonNullable<HD.HarnessInteractionStage[K]>; readonly label: string }[] {
+  if (!hasStage(stack, stage)) return [];
+  return stack.layers.flatMap((layer) => {
+    const fn = layer.definition?.interaction?.[key];
+    return typeof fn === "function"
+      ? [{ fn: fn as NonNullable<HD.HarnessInteractionStage[K]>, label: layer.label }]
+      : [];
+  });
+}
+
+export async function runInteractionOpenStage(
+  stack: HarnessStack,
+  makeCtx: () => HD.HarnessInteractionOpenContext,
+  initial: InteractionRequest,
+  nowMs: number,
+): Promise<InteractionRequest> {
+  const layers = interactionLayers(stack, "interactionOpen", "open");
+  if (layers.length === 0) {
+    return initial.expiresAt === undefined
+      ? initial
+      : finalizeInteractionOpening({ request: initial }, nowMs);
+  }
+  let ctx: HD.HarnessInteractionOpenContext | undefined;
+  const opening = await runOnion<(typeof layers)[number], undefined, HD.HarnessInteractionOpening>(
+    layers,
+    undefined,
+    async ({ fn, label }, _, below) => {
+      const next = await runInReadOnlyState(
+        () => fn((ctx ??= makeCtx()), () => below()),
+        "interaction.open",
+      );
+      assertInteractionOpening(next, label);
+      return next;
+    },
+    (): HD.HarnessInteractionOpening => ({
+      request: initial,
+      ...(initial.data !== undefined && { data: initial.data }),
+      ...(initial.expiresAt !== undefined && { expiresAt: initial.expiresAt }),
+      ...(initial.acceptsTypedAnswers !== undefined && {
+        acceptsTypedAnswers: initial.acceptsTypedAnswers,
+      }),
+    }),
+  );
+  return finalizeInteractionOpening(opening, nowMs, layers[0]?.label);
+}
+
+function validateRespondDecision(
+  decision: unknown,
+  label: string,
+): HD.HarnessInteractionRespondDecision {
+  if (decision !== null && typeof decision === "object") {
+    const candidate = decision as { readonly status?: unknown; readonly reason?: unknown };
+    if (candidate.status === "allowed") return { status: "allowed" };
+    if (candidate.status === "rejected" && typeof candidate.reason === "string") {
+      return { reason: candidate.reason, status: "rejected" };
+    }
+  }
+  throw new Error(
+    `Harness interaction.respond "${label}" must return { status: "allowed" } or { status: "rejected", reason }.`,
+  );
+}
+
+export async function runInteractionRespondStage(
+  stack: HarnessStack,
+  makeCtx: () => HD.HarnessInteractionRespondContext,
+  coreDecision: HD.HarnessInteractionRespondDecision,
+): Promise<HD.HarnessInteractionRespondDecision> {
+  const layers = interactionLayers(stack, "interactionRespond", "respond");
+  if (layers.length === 0) return coreDecision;
+  let ctx: HD.HarnessInteractionRespondContext | undefined;
+  return await runOnion<(typeof layers)[number], undefined, HD.HarnessInteractionRespondDecision>(
+    layers,
+    undefined,
+    async ({ fn, label }, _, below) => {
+      let belowDecision: HD.HarnessInteractionRespondDecision | undefined;
+      const guardedBelow = async (): Promise<HD.HarnessInteractionRespondDecision> => {
+        belowDecision = await below();
+        return belowDecision;
+      };
+      const next = validateRespondDecision(
+        await runInReadOnlyState(
+          () => fn((ctx ??= makeCtx()), guardedBelow),
+          "interaction.respond",
+        ),
+        label,
+      );
+      if (next.status === "rejected") return next;
+      const lower = belowDecision ?? (await below());
+      return lower.status === "rejected" ? lower : next;
+    },
+    (): HD.HarnessInteractionRespondDecision => coreDecision,
+  );
+}
 
 export function evaluateSteerWork(
   stack: HarnessStack,

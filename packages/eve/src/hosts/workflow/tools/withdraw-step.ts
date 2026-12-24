@@ -6,6 +6,10 @@ import type {
   SessionStepState,
 } from "#execution/publish-session-events.js";
 import { commitSessionStep } from "#execution/publish-session-events.js";
+import {
+  expireInteractionsDuringCalls,
+  ignoreGoneHookTarget,
+} from "#execution/session/expire-interactions.js";
 import { type SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import type { WorkflowToolRunControlMessage } from "#execution/tools/workflow/messages.js";
@@ -13,19 +17,6 @@ import { resumeRoutedHook } from "#execution/hosts.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import type { Relay } from "#harness/hitl/relays.js";
 import { finishRun } from "#harness/session-machine/transitions.js";
-import { isRunTargetGone } from "#shared/run-errors.js";
-
-async function ignoreGoneTarget(pending: Promise<unknown>): Promise<void> {
-  try {
-    await pending;
-  } catch (error) {
-    if (isRunTargetGone(error)) return;
-    const status =
-      typeof error === "object" && error !== null ? Reflect.get(error, "status") : undefined;
-    if (status === 404 || status === 409 || status === 410) return;
-    throw error;
-  }
-}
 
 export async function withdrawWorkflowToolRunQuestionStep(
   input: WithdrawQuestionInput,
@@ -47,7 +38,7 @@ async function withdrawWorkflowToolRunQuestion(
     kind: "withdrawn",
     requestId: input.requestId,
   };
-  await ignoreGoneTarget(resumeRoutedHook(input.control, decision));
+  await ignoreGoneHookTarget(resumeRoutedHook(input.control, decision));
   return await relayWithdrawnRequests(
     input,
     (requestId, route) =>
@@ -64,6 +55,13 @@ export async function withdrawFinishedRunQuestionsStep(
   return await withSessionStateDelta(input, (target) =>
     relayWithdrawnRequests(target, (_requestId, route) => route.runId === target.runId),
   );
+}
+
+export async function expireInteractionsDuringCallsStep(
+  input: SessionStepInput & { readonly now?: number; readonly relayedOnly?: boolean },
+): Promise<SessionStateTransition> {
+  "use step";
+  return await expireInteractionsDuringCalls(input);
 }
 
 export async function relayWithdrawnRequests(

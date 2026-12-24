@@ -1,4 +1,10 @@
-import { effectiveModelId, hasSteerWorkStage } from "#definitions/harness/stack.js";
+import {
+  effectiveModelId,
+  hasInteractionOpenStage,
+  hasInteractionRespondStage,
+  hasSteerWorkStage,
+  stepCatalog,
+} from "#definitions/harness/stack.js";
 import type { ModelMessage } from "ai";
 
 import type { ApprovalMemory } from "#approval/evaluation.js";
@@ -7,7 +13,6 @@ import { hostOf } from "#context/core-host.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
 import { hasNativeAsyncContext } from "#context/container.js";
 import { clearTurnSteeredBy, runWithDetachedAuthSnapshot } from "#context/turn-authority.js";
-import { stepCatalog } from "#definitions/harness/stack.js";
 import { recordAnswerResponders } from "#execution/core/core-step.js";
 import {
   attemptTelemetryOf,
@@ -21,11 +26,22 @@ import {
   type SignInInterruptInput,
 } from "#execution/core/hitl-handlers.js";
 import {
+  nowOf,
   parkSession,
   stepSourceOf,
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
+import {
+  MISSING_DETACHED_OWNER_AUTH_REASON,
+  resolveInteractionOwnerAuth,
+} from "#execution/core/continuation-auth.js";
+import {
+  answerValueOf,
+  evaluateInteractionRespond,
+  initiatorAuthOf,
+  shapeOpenedInteraction,
+} from "#execution/core/interaction-stage.js";
 import {
   createLockQueue,
   scheduleBatchIfConfigured,
@@ -35,7 +51,7 @@ import {
   projectAndFinalizeToolOutput,
   toolOutputScope,
 } from "#execution/tool-port/project-tool-output.js";
-import { SignInCompletedKey } from "#harness/authorization.js";
+import { PendingAuthorizationResultKey, SignInCompletedKey } from "#harness/authorization.js";
 import type { LimitAsk } from "#harness/hitl/budget-request.js";
 import {
   admitAnswers,
@@ -45,7 +61,11 @@ import {
   checkResponders,
   clearQueuedInput,
   compactInput,
+  expireApprovals,
+  expireSignIns,
+  INTERACTION_EXPIRED_REASON,
   isEmptyInput,
+  isInteractionExpired,
   openDeferredApprovals,
   openLimit,
   queueInput,
@@ -55,28 +75,40 @@ import {
   responsePolicyRequestIds,
   settleApprovals,
   settleLimit,
+  standingAnswers,
   weighResponders,
   withoutResponses,
   withdrawSignIns,
   withdrawUnavailable,
   type ResolvedStepInput,
+  type ResponderCheck,
   type RunnableCall,
 } from "#harness/hitl/index.js";
 import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
-import { signInInteractionId } from "#harness/interaction-facts.js";
+import { signInInteractionId, signInRequest } from "#harness/interaction-facts.js";
 import { committedMessages, type Transition } from "#harness/session-machine/commit.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import { settledPhase, setWorkPhase } from "#harness/session-machine/suspended-steps.js";
+import {
+  batchApprovalAsks,
+  batchRunningTasks,
+  settledPhase,
+  setWorkPhase,
+} from "#harness/session-machine/suspended-steps.js";
 import {
   completeSignIn,
   runnableCalls,
   saveContinuations,
   settle,
+  withdrawInteractions,
 } from "#harness/session-machine/transitions.js";
 import {
+  batchForRequest,
   detachedOwnerOfBatch,
   isDetachedOwnedBatch,
+  ownOpenRequestIds,
+  turnPosition,
+  type ApprovalAsk,
   type ApprovedCall,
   type Batch,
 } from "#harness/session-machine/view.js";
@@ -84,6 +116,7 @@ import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-can
 import type { HarnessStepInput, StepResult } from "#harness/types.js";
 import { isModelSignInName } from "#models/definition.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
+import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
 import {
   attachClientContext,
   preserveClientContext,
@@ -122,17 +155,258 @@ async function applyEndingSignIns(
   await store.apply(transition, history);
 }
 
+async function shapeApprovalAsks(
+  runtime: StepRuntime,
+  store: SessionStore,
+  asks: readonly ApprovalAsk[],
+): Promise<readonly ApprovalAsk[]> {
+  if (!hasInteractionOpenStage(runtime.config.harness) || asks.length === 0) return asks;
+  const shaped: ApprovalAsk[] = [];
+  for (const ask of asks) {
+    const request = await shapeOpenedInteraction(runtime, store, {
+      interactionId: ask.interactionId,
+      request: ask.request,
+      subject: { callId: ask.call.callId },
+      toolInput: ask.call.input,
+      toolName: ask.call.toolName,
+    });
+    shaped.push(request === ask.request ? ask : { ...ask, request });
+  }
+  return shaped;
+}
+
+async function openDeferredWithStage(runtime: StepRuntime, store: SessionStore): Promise<void> {
+  const current = store.view();
+  if (!hasInteractionOpenStage(runtime.config.harness)) {
+    await store.apply(openDeferredApprovals(current));
+    return;
+  }
+  const tables = current.projection.view;
+  const deferred = current.turn.batches.flatMap((batch) =>
+    batchRunningTasks(batch).length > 0
+      ? []
+      : batchApprovalAsks(batch).filter(
+          (request) => tables.interactions[request.interactionId] === undefined,
+        ),
+  );
+  if (deferred.length === 0) return;
+  const shaped = await shapeApprovalAsks(runtime, store, deferred);
+  const requestsById = new Map(shaped.map((ask) => [ask.interactionId, ask.request]));
+  await store.apply(openDeferredApprovals(store.view(), requestsById));
+}
+
+async function expireDueSignIns(
+  runtime: StepRuntime,
+  store: SessionStore,
+  now: number,
+  extra?: readonly import("#harness/authorization.js").AuthorizationChallenge[],
+): Promise<void> {
+  const current = store.view();
+  const expired = expireSignIns(
+    extra?.length ? { ...current, signIns: [...current.signIns, ...extra] } : current,
+    now,
+    runtime.config.continuations,
+  );
+  if (expired.events.length === 0) return;
+  const pending = runtime.ctx.get(PendingAuthorizationResultKey);
+  if (pending !== undefined) {
+    const expiredIds = new Set(
+      expired.events.flatMap((e) =>
+        e.type === "interaction.settled" ? [e.data.interactionId] : [],
+      ),
+    );
+    const kept = pending.filter((r) => !expiredIds.has(signInInteractionId(r)));
+    if (kept.length !== pending.length) {
+      runtime.ctx.delete(PendingAuthorizationResultKey);
+      if (kept.length > 0) runtime.ctx.set(PendingAuthorizationResultKey, kept);
+    }
+  }
+  await applyEndingSignIns(runtime, store, expired);
+}
+
+async function expireDueInSession(
+  runtime: StepRuntime,
+  store: SessionStore,
+  options?: { readonly includeBudget?: boolean },
+): Promise<{ readonly expiredApprovals: boolean; readonly expiredLimit: boolean }> {
+  const now = nowOf(runtime);
+  let expiredApprovals = false;
+  let expiredLimit = false;
+
+  await expireDueSignIns(runtime, store, now);
+
+  const priorBatches = store.view().turn.batches;
+  const expired = expireApprovals(store.view(), now);
+  if (expired.events.length > 0) {
+    const tools = priorBatches.length ? await toolsOf(runtime, store) : undefined;
+    await applyEndingSignIns(
+      runtime,
+      store,
+      tools ? await projectSettledDenials(runtime, store, priorBatches, expired, tools) : expired,
+    );
+    expiredApprovals = true;
+  }
+
+  const currentView = store.view();
+  const tables = currentView.projection.view;
+  const admitted = standingAnswers(tables);
+  const expiredQuestionIds: string[] = [];
+  for (const interactionId of ownOpenRequestIds(currentView)) {
+    if (admitted.has(interactionId)) continue;
+    const row = tables.interactions[interactionId];
+    if (row?.request.kind === "question" && isInteractionExpired(row, now)) {
+      expiredQuestionIds.push(interactionId);
+    }
+  }
+  if (expiredQuestionIds.length > 0) {
+    await store.apply(
+      withdrawInteractions(store.view(), expiredQuestionIds, INTERACTION_EXPIRED_REASON, "expired"),
+    );
+  }
+
+  if (options?.includeBudget === true) {
+    const budgetView = store.view();
+    const budgetOpen = openLimit(budgetView);
+    if (
+      budgetOpen !== undefined &&
+      !standingAnswers(budgetView.projection.view).has(budgetOpen.row.interactionId)
+    ) {
+      const limit = settleLimit(budgetView, now);
+      if (limit.events.length > 0) {
+        await store.apply(limit);
+        if (limit.limit?.granted === false) expiredLimit = true;
+      }
+    }
+  }
+
+  return { expiredApprovals, expiredLimit };
+}
+
+async function applyInteractionRespondStage(
+  runtime: StepRuntime,
+  store: SessionStore,
+  answered: ResolvedStepInput | undefined,
+  check: ResponderCheck,
+): Promise<ResponderCheck> {
+  if (!hasInteractionRespondStage(runtime.config.harness) || !answered?.answers?.length) {
+    return check;
+  }
+  const currentView = store.view();
+  const tables = currentView.projection.view;
+  const admit = new Set(check.admit);
+  const refusedById = new Map<string, string>();
+  const unkeyedRefused: { readonly reason: string; readonly responseId?: string }[] = [];
+  for (const entry of check.refused) {
+    if (entry.responseId === undefined) unkeyedRefused.push(entry);
+    else refusedById.set(entry.responseId, entry.reason);
+  }
+  const seen = new Set<string>();
+  for (const response of answered.answers) {
+    const { responseId } = response;
+    if (seen.has(responseId)) continue;
+    seen.add(responseId);
+    if (tables.responses[responseId] !== undefined || Object.hasOwn(check.weigh, responseId)) {
+      continue;
+    }
+    const isAdmitted = admit.has(responseId);
+    const priorReason = refusedById.get(responseId);
+    if (!isAdmitted && priorReason === undefined) continue;
+    const row = tables.interactions[response.interactionId];
+    if (row === undefined || row.status !== "open") continue;
+    const found = batchForRequest(currentView, response.interactionId);
+    const call =
+      found?.work.call !== undefined
+        ? { input: found.work.call.input, name: found.work.call.toolName }
+        : "callId" in row.subject && tables.calls[row.subject.callId] !== undefined
+          ? {
+              input: tables.calls[row.subject.callId]!.input,
+              name: tables.calls[row.subject.callId]!.capability.name,
+            }
+          : row.origin?.call;
+    const responderAuth =
+      response.responder !== undefined
+        ? response.responder
+        : answered.auth !== undefined
+          ? answered.auth
+          : currentRequester(runtime);
+    const coreDecision =
+      priorReason !== undefined
+        ? ({ reason: priorReason, status: "rejected" } as const)
+        : ({ status: "allowed" } as const);
+    const ownerAuth = resolveInteractionOwnerAuth({
+      ...(found?.batch !== undefined && { batch: found.batch }),
+      interaction: row,
+      turn: currentView.turn,
+    });
+    if (ownerAuth.kind === "missing-detached-auth") {
+      admit.delete(responseId);
+      refusedById.set(responseId, MISSING_DETACHED_OWNER_AUTH_REASON);
+      continue;
+    }
+    const decision = await evaluateInteractionRespond(runtime, store, {
+      answer: answerValueOf(response),
+      coreDecision,
+      initiator:
+        ownerAuth.kind === "resolved" ? ownerAuth.auth : initiatorAuthOf(runtime.ctx, found?.batch),
+      interactionId: response.interactionId,
+      request: row.request,
+      responder: responderAuth,
+      ...(call !== undefined && { toolInput: call.input, toolName: call.name }),
+    });
+    if (decision.status === "rejected") {
+      admit.delete(responseId);
+      refusedById.set(responseId, decision.reason);
+    }
+  }
+  return {
+    admit: [...admit],
+    refused: [
+      ...unkeyedRefused,
+      ...[...refusedById.entries()].map(([responseId, reason]) => ({ reason, responseId })),
+    ],
+    weigh: check.weigh,
+  };
+}
+
 async function parkForSignIn(
   runtime: StepRuntime,
   store: SessionStore,
-  options: Omit<Parameters<typeof requireSignIn>[1], "waitOn">,
+  options: Omit<Parameters<typeof requireSignIn>[1], "requestsById" | "waitOn">,
   history?: readonly ModelMessage[],
 ) {
+  let requestsById: Map<string, InteractionRequest> | undefined;
+  if (hasInteractionOpenStage(runtime.config.harness)) {
+    const currentView = store.view();
+    const { turnId } = turnPosition(currentView.projection);
+    const tables = currentView.projection.view;
+    requestsById = new Map<string, InteractionRequest>();
+    for (const challenge of options.challenges) {
+      const interactionId = signInInteractionId(challenge);
+      if (tables.interactions[interactionId] !== undefined) continue;
+      const subject =
+        challenge.candidateId !== undefined && tables.responses[challenge.candidateId] !== undefined
+          ? ({ responseId: challenge.candidateId } as const)
+          : ({ turnId } as const);
+      const base = signInRequest(challenge, { subject });
+      const matchingCall = options.calls?.find((c) => c.connections.includes(challenge.name))?.call;
+      const shaped = await shapeOpenedInteraction(runtime, store, {
+        interactionId,
+        request: base.request,
+        subject,
+        ...(matchingCall !== undefined && {
+          toolInput: matchingCall.input,
+          toolName: matchingCall.toolName,
+        }),
+      });
+      requestsById.set(interactionId, shaped);
+    }
+  }
   await applyEndingSignIns(
     runtime,
     store,
     requireSignIn(store.view(), {
       ...options,
+      ...(requestsById !== undefined && { requestsById }),
       waitOn: authPort(runtime)?.stepSignInWaiter(runtime.ctx, store.session().sessionId),
     }),
     history,
@@ -149,18 +423,61 @@ export async function admitHumanInput(
   const { config, ctx } = runtime;
   const view = () => store.view();
   const apply = (t: Transition) => store.apply(t);
+  const now = nowOf(runtime);
   const completions = config.signInCompletions;
+  await expireDueSignIns(
+    runtime,
+    store,
+    now,
+    completions?.challenges.filter((c) => {
+      const row = view().projection.view.interactions[signInInteractionId(c)];
+      return row !== undefined && isInteractionExpired(row, now);
+    }),
+  );
   if (completions?.challenges.length) {
-    await apply(
-      completeSignIn(view(), {
-        completions: completions.challenges,
-        declined: completions.declined,
-      }),
-    );
+    const tables = view().projection.view;
+    const active = completions.challenges.filter((c) => {
+      const row = tables.interactions[signInInteractionId(c)];
+      return row === undefined || row.status === "open";
+    });
+    if (active.length > 0) {
+      await apply(completeSignIn(view(), { completions: active, declined: completions.declined }));
+    }
   }
   const weighed = await weighResponders(view(), {
     ctx,
-    now: Date.now(),
+    ...(hasInteractionRespondStage(config.harness) && {
+      evaluateRespond: async ({
+        answer,
+        batch,
+        coreDecision,
+        interactionId,
+        request,
+        responder,
+      }) => {
+        const currentView = view();
+        const row = currentView.projection.view.interactions[interactionId];
+        const ownerAuth = resolveInteractionOwnerAuth({
+          batch,
+          ...(row !== undefined && { interaction: row }),
+          turn: currentView.turn,
+        });
+        if (ownerAuth.kind === "missing-detached-auth") {
+          return { reason: MISSING_DETACHED_OWNER_AUTH_REASON, status: "rejected" } as const;
+        }
+        return await evaluateInteractionRespond(runtime, store, {
+          answer,
+          coreDecision,
+          initiator: ownerAuth.kind === "resolved" ? ownerAuth.auth : initiatorAuthOf(ctx, batch),
+          interactionId,
+          request: row?.request ?? request.request,
+          responder,
+          toolInput: request.call.input,
+          toolName: request.call.toolName,
+        });
+      },
+    }),
+    now,
     tools: () => toolsOf(runtime, store),
   });
   await apply(weighed);
@@ -184,6 +501,7 @@ export async function admitHumanInput(
       }),
     };
   }
+  const expired = await expireDueInSession(runtime, store, { includeBudget: true });
   const priorQueued = options.takeQueued ? view().turn.queued : undefined;
   const limit = openLimit(view());
   const intake = resolveHumanIntake({
@@ -203,7 +521,12 @@ export async function admitHumanInput(
   const answered = steer
     ? await withdrawSteeredSignIns(runtime, store, intake.input)
     : intake.input;
-  const check = checkResponders(view(), answered, Date.now(), ctx);
+  const check = await applyInteractionRespondStage(
+    runtime,
+    store,
+    answered,
+    checkResponders(view(), answered, now, ctx),
+  );
   const consumedMessage = answered?.messageConsumed === true;
   const answerOnly =
     input !== undefined &&
@@ -255,6 +578,8 @@ export async function admitHumanInput(
   const remaining = withoutResponses(answered);
   return {
     consumedMessage,
+    ...(expired.expiredApprovals && { expiredApprovals: true }),
+    ...(expired.expiredLimit && { expiredLimit: true }),
     input: droppedIncoming ? withoutUnadmittedIncoming(remaining, input, priorQueued) : remaining,
     kind: "run",
     message: consumedMessage ? undefined : (intake.displayMessage ?? delivered?.message),
@@ -271,8 +596,10 @@ export async function settleHumanInput(
   intake: Extract<HumanInputIntake, { readonly kind: "run" }>,
   options?: { readonly preserveBatchOwners?: ReadonlySet<string> },
 ): Promise<HumanDecisions> {
-  const limit = settleLimit(store.view());
+  const now = nowOf(runtime);
+  const limit = settleLimit(store.view(), now);
   if (limit.events.length) await store.apply(limit);
+  const expired = await expireDueInSession(runtime, store);
   const priorBatches = store.view().turn.batches;
   const tools = priorBatches.length ? await toolsOf(runtime, store) : undefined;
   const settled = settleApprovals(store.view(), {
@@ -301,7 +628,14 @@ export async function settleHumanInput(
   ) {
     clearSteeredBy(runtime);
   }
-  return { approved, limit: limit.limit, settledApprovals: settled.answered };
+  const effectiveLimit =
+    limit.limit ?? (intake.expiredLimit === true ? { granted: false } : undefined);
+  return {
+    approved,
+    limit: effectiveLimit,
+    settledApprovals:
+      settled.answered || intake.expiredApprovals === true || expired.expiredApprovals,
+  };
 }
 
 export async function applyHumanDecisions(
@@ -461,9 +795,10 @@ async function runApproved(
   ).flat();
   await store.apply(settle(view(), { results: settledResults }, runtime.config.continuations));
   if (asks.length) {
+    const shapedAsks = await shapeApprovalAsks(runtime, store, asks);
     await store.apply(
       askRecheckedApprovals(view(), {
-        requests: asks,
+        requests: shapedAsks,
         responseAuthRequiredRequestIds: fulfilled.flatMap((r) =>
           responsePolicyRequestIds(r.tools, r.approvals),
         ),
@@ -509,7 +844,8 @@ async function projectSettledDenials<T extends Transition>(
       for (const [callId, work] of Object.entries(batch.work)) {
         if (
           work.phase.kind !== "settled" ||
-          work.phase.result.type !== "execution-denied" ||
+          (work.phase.result.type !== "execution-denied" &&
+            work.phase.result.type !== "error-json") ||
           prior?.work[callId]?.phase.kind === "settled"
         ) {
           continue;
@@ -519,6 +855,7 @@ async function projectSettledDenials<T extends Transition>(
           {
             callId,
             definition: tools.get(work.call.toolName),
+            outcome: "denied",
             output: work.phase.result,
             toolInput: work.call.input,
             toolName: work.call.toolName,
@@ -634,13 +971,15 @@ export async function parkBatch(
   const parkedResult = await commitParkedStep(runtime, store, step, batch, {
     ...(asks.length > 0 && {
       applyParked: async (parked) => {
+        const shapedAsks =
+          parked.tasks.length > 0 ? asks : await shapeApprovalAsks(runtime, store, asks);
         const next = askApprovals(
           store.view(),
           definedFields({
             ...parked,
             requester: currentRequester(runtime),
-            requests: asks,
-            responseAuthRequiredRequestIds: responsePolicyRequestIds(step.tools, asks),
+            requests: shapedAsks,
+            responseAuthRequiredRequestIds: responsePolicyRequestIds(step.tools, shapedAsks),
           }),
         );
         await store.apply(next, [...store.session().history, ...committedMessages(next)]);
@@ -698,7 +1037,13 @@ export async function requestBudgetContinuation(
 ): Promise<StepResult> {
   store.setSession(changeHistory(store.session(), { extend: messages }));
   if (openLimit(store.view())?.row.interactionId !== ask.interactionId) {
-    await store.apply(requestLimit(store.view(), ask), store.session().history);
+    const { turnId } = turnPosition(store.view().projection);
+    const request = await shapeOpenedInteraction(runtime, store, {
+      interactionId: ask.interactionId,
+      request: ask.request,
+      subject: { turnId },
+    });
+    await store.apply(requestLimit(store.view(), { ...ask, request }), store.session().history);
   }
   return parkSession(runtime, store);
 }
@@ -711,10 +1056,13 @@ export const humanInputContext = (
 
 export const defaultHitlHandlers: HitlExecutionHandlers = {
   admitHumanInput: async (runtime, store, input, options) => {
-    await store.apply(openDeferredApprovals(store.view()));
+    await openDeferredWithStage(runtime, store);
     return await admitHumanInput(runtime, store, input, options);
   },
   applyHumanDecisions,
+  expireInteractions: async (runtime, store) => {
+    await expireDueInSession(runtime, store);
+  },
   humanInputContext,
   parkBatch,
   requestBudgetContinuation,

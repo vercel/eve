@@ -15,6 +15,7 @@ export interface CoreAskQuestionInput {
 export type CoreAskQuestionOutput =
   | { answer: string; status: "answered" }
   | { interrupted: true }
+  | { status: "expired" }
   | { status: "unavailable" };
 
 export type CoreSleepOutput = { waitedSeconds: number } | { interrupted: true };
@@ -27,6 +28,7 @@ export const ASK_QUESTION_SPEC: ResumableToolSpec<
   onCancel: () => ({ interrupted: true }),
   resume: ({ options }, event) => {
     const a = event.kind === "answer" ? event.answer : undefined;
+    if (a?.expired) return { done: { status: "expired" } };
     if (!a || a.unavailable) return { done: { status: "unavailable" } };
     const chosen = options?.find((o) => (o.id ?? o.label) === a.optionId);
     const answer =

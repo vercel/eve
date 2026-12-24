@@ -1,5 +1,10 @@
 import type { SessionFrame } from "#dynamic/session-frame.js";
-import type { ErrorInfo } from "#protocol/session-events/envelope.js";
+import type { ErrorInfo, Principal } from "#protocol/session-events/envelope.js";
+import type {
+  InteractionKind,
+  InteractionRequest,
+  InteractionSubject,
+} from "#protocol/session-events/families/interaction.js";
 import type {
   AgentReasoningDefinition,
   AnthropicPromptCacheTtl,
@@ -42,6 +47,8 @@ export const HARNESS_STAGE = {
   call: 1 << 0,
   compact: 1 << 1,
   instructions: 1 << 3,
+  interactionOpen: 1 << 14,
+  interactionRespond: 1 << 15,
   model: 1 << 4,
   next: 1 << 5,
   on: 1 << 6,
@@ -605,8 +612,56 @@ export interface HarnessDefinition {
     ctx: HarnessSteerWorkContext,
     below: Below<SteerWorkDecision>,
   ) => Maybe<SteerWorkDecision>;
+  readonly interaction?: HarnessInteractionStage;
   readonly next?: (ctx: HarnessNextContext, below: Below<HarnessAction>) => Maybe<HarnessAction>;
   readonly on?: HarnessOn;
+}
+
+/** Context passed to a harness `interaction.open` handler before an interaction is opened. */
+export interface HarnessInteractionOpenContext extends HarnessObserverContext {
+  readonly interactionId: string;
+  readonly kind: InteractionKind;
+  readonly subject: InteractionSubject;
+  readonly isSubagent?: boolean;
+  readonly toolName?: string;
+  readonly toolInput?: unknown;
+}
+
+/** Shaped interaction opening returned by a harness `interaction.open` handler. */
+export interface HarnessInteractionOpening {
+  readonly request: InteractionRequest;
+  readonly data?: JsonValue;
+  readonly expiresAt?: string;
+  readonly acceptsTypedAnswers?: boolean;
+}
+
+/** Context passed to a harness `interaction.respond` handler when authorizing a response. */
+export interface HarnessInteractionRespondContext extends HarnessObserverContext {
+  readonly interactionId: string;
+  readonly kind: InteractionKind;
+  readonly request: InteractionRequest;
+  readonly responder: Principal;
+  readonly initiator?: Principal;
+  readonly answer: unknown;
+  readonly toolName?: string;
+  readonly toolInput?: unknown;
+}
+
+/** Authorization decision returned by a harness `interaction.respond` handler. */
+export type HarnessInteractionRespondDecision =
+  | { readonly status: "allowed" }
+  | { readonly status: "rejected"; readonly reason: string };
+
+/** Lifecycle handlers for shaping outgoing interactions and authorizing incoming responses. */
+export interface HarnessInteractionStage {
+  readonly open?: (
+    ctx: HarnessInteractionOpenContext,
+    below: Below<HarnessInteractionOpening>,
+  ) => Maybe<HarnessInteractionOpening>;
+  readonly respond?: (
+    ctx: HarnessInteractionRespondContext,
+    below: Below<HarnessInteractionRespondDecision>,
+  ) => Maybe<HarnessInteractionRespondDecision>;
 }
 
 /**
@@ -658,13 +713,19 @@ interface InternalHarness extends Harness {
 /** Mount specification for an agent harness: a {@link Harness} wrapping defaults, `{ replace }` replacing defaults, or `false` disabling operational defaults. */
 export type HarnessMount = Harness | { readonly replace: Harness } | false;
 
-const STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set(Object.keys(HARNESS_STAGE));
+const STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set([
+  ...Object.keys(HARNESS_STAGE).filter(
+    (key) => key !== "interactionOpen" && key !== "interactionRespond",
+  ),
+  "interaction",
+]);
 const INTERNAL_STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set([
   "admitLengthCalls",
   "scheduleToolCalls",
 ]);
 const STAGE_TYPES: Readonly<Record<string, readonly string[]>> = {
   instructions: ["function", "string"],
+  interaction: ["object"],
   on: ["object"],
   tools: ["object"],
 };
@@ -673,8 +734,11 @@ export function stagesOf(definition: HarnessDefinition | InternalHarnessDefiniti
   let mask = 0;
   const record = definition as Readonly<Record<string, unknown>>;
   for (const key in HARNESS_STAGE) {
+    if (key === "interactionOpen" || key === "interactionRespond") continue;
     if (record[key] !== undefined) mask |= HARNESS_STAGE[key as InternalHarnessStage];
   }
+  if (definition.interaction?.open !== undefined) mask |= HARNESS_STAGE.interactionOpen;
+  if (definition.interaction?.respond !== undefined) mask |= HARNESS_STAGE.interactionRespond;
   return mask;
 }
 
@@ -810,11 +874,31 @@ function check(
       }
     }
   }
+  if (definition.interaction !== undefined) {
+    for (const [key, handler] of Object.entries(definition.interaction)) {
+      if (handler === undefined) continue;
+      if (key !== "open" && key !== "respond") {
+        throw new Error(
+          `Harness layer "interaction" has no "${key}" handler. Handlers: open, respond.`,
+        );
+      }
+      if (typeof handler !== "function") {
+        throw new Error(
+          `Harness layer "interaction.${key}" must be of type function; got ${typeOf(handler)}.`,
+        );
+      }
+    }
+  }
   if (
     definition.use !== undefined &&
     (!Array.isArray(definition.use) || definition.use.some((item) => !isHarness(item)))
   ) {
     throw new Error('Harness layer "use" must be an array of defineHarness() values.');
   }
-  return Object.freeze({ ...definition });
+  return Object.freeze({
+    ...definition,
+    ...(definition.interaction !== undefined && {
+      interaction: Object.freeze({ ...definition.interaction }),
+    }),
+  });
 }

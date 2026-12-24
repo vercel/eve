@@ -61,7 +61,10 @@ export function settleInteraction(
 }
 
 interface ResponseLedger {
-  submit(answers: readonly SubmittedAnswer[]): void;
+  submit(
+    answers: readonly SubmittedAnswer[],
+    allowClosedIds?: ReadonlySet<string | undefined>,
+  ): void;
   admit(responseId: string): void;
   settle(responseId: string, outcome: ResponseOutcome, reason?: string): void;
   closeOthers(interactionId: string, decidedBy: string | undefined): void;
@@ -73,11 +76,16 @@ export function responseLedger(tables: PublicView): ResponseLedger {
   const fresh = new Map<string, SubmittedAnswer>();
   const status = new Map<string, "submitted" | "admitted" | "settled">();
   for (const row of Object.values(tables.responses)) status.set(row.responseId, row.status);
-  const submit = (answers: readonly SubmittedAnswer[]) => {
+  const submit = (
+    answers: readonly SubmittedAnswer[],
+    allowClosedIds?: ReadonlySet<string | undefined>,
+  ) => {
     for (const answer of answers) {
       const { deliveryId, interactionId, optionId, responseId, text } = answer;
       if (status.has(responseId)) continue;
-      if (tables.interactions[interactionId]?.status !== "open") continue;
+      const row = tables.interactions[interactionId];
+      if (row === undefined || (row.status !== "open" && !allowClosedIds?.has(responseId)))
+        continue;
       fresh.set(responseId, answer);
       status.set(responseId, "submitted");
       const value: { optionId?: string; text?: string } = {};

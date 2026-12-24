@@ -59,7 +59,13 @@ import {
   type ToolWait,
   type ToolWakeEvent,
 } from "#execution/core/tool-registration.js";
+import { shapeOpenedInteraction } from "#execution/core/interaction-stage.js";
 import { raceAbort } from "#execution/tool-port/call-executor.js";
+import {
+  INTERACTION_EXPIRED_REASON,
+  isInteractionExpired,
+  parseInteractionExpiresAt,
+} from "#harness/hitl/index.js";
 import { saveContinuations } from "#harness/session-machine/transitions.js";
 import { detachedOwnerOfCall } from "#harness/session-machine/view.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
@@ -91,6 +97,7 @@ import {
   checkpointStart,
   continuationWaitOf,
   dropPending,
+  expireAsks,
   flushAfterSettle,
   inspectHooked,
   isSimpleWakeWait,
@@ -534,10 +541,31 @@ export function createResumableToolDriver(
             const ans = standingAnswer(store, askId);
             if (!ans) {
               const row = tablesOf(store).interactions[askId];
-              if (row && row.status !== "open")
+              if (row && row.status !== "open") {
+                if (row.outcome === "expired") {
+                  rec = { ...dropPending(rec), ...(askCount !== undefined && { askCount }) };
+                  return await runTr(
+                    spec.resume(rec.state, { answer: { expired: true }, kind: "answer" }, tCtx),
+                  );
+                }
                 throw new Error("The question was withdrawn before it was answered.");
+              }
+              if (row && isInteractionExpired(row, now())) {
+                await expireAsks(store, [askId], INTERACTION_EXPIRED_REASON);
+                rec = { ...dropPending(rec), ...(askCount !== undefined && { askCount }) };
+                return await runTr(
+                  spec.resume(rec.state, { answer: { expired: true }, kind: "answer" }, tCtx),
+                );
+              }
+              const deadline = parseInteractionExpiresAt(row?.request.expiresAt);
               if (askCount !== undefined) rec = { ...rec, askCount, pending: { askId } };
-              return (await persist({ askIds: [askId] }), park());
+              return (
+                await persist({
+                  askIds: [askId],
+                  ...(deadline !== undefined && { wakeAt: deadline }),
+                }),
+                park(deadline)
+              );
             }
             await taintDetachedOwnerForAnswer(askId, ans);
             await settleAsks(store, [ans]);
@@ -649,15 +677,22 @@ export function createResumableToolDriver(
                 const askId = `${rec.turnId ?? "turn"}:${callId}:ask:${idx}`;
                 if (!tablesOf(store).interactions[askId]) {
                   const q = wait.ask;
+                  const shaped = await shapeOpenedInteraction(stepRt, store, {
+                    interactionId: askId,
+                    request: {
+                      allowFreeform: q.allowFreeform ?? !q.options,
+                      kind: "question",
+                      prompt: q.prompt,
+                      ...(q.options && { display: "select", options: q.options }),
+                    },
+                    subject: { callId },
+                    toolInput: rec.input,
+                    toolName: rec.toolName,
+                  });
                   await openAsks(store, [
                     {
                       interactionId: askId,
-                      request: {
-                        allowFreeform: q.allowFreeform ?? !q.options,
-                        kind: "question",
-                        prompt: q.prompt,
-                        ...(q.options && { display: "select", options: q.options }),
-                      },
+                      request: shaped,
                       subject: { callId },
                     },
                   ]);

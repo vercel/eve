@@ -120,4 +120,160 @@ describe("sessionWait", () => {
       sessionWait({ ...queued, steerActions: { "wf-1": "keep" } }, 1_000, [cancellable]),
     ).toEqual({ kind: "waiting", reasons: ["continuation"], wakeAt: 5_000 });
   });
+
+  it("derives wakeAt from open interaction expiresAt and becomes runnable at expiry", () => {
+    const tables = emptySessionView();
+    const expiresMs = Date.parse("2026-12-06T00:05:00.000Z");
+    foldLines(
+      tables,
+      [
+        {
+          at: "2026-12-06T00:00:00.000Z",
+          facts: [
+            {
+              data: {
+                interactionId: "ask-exp",
+                request: {
+                  expiresAt: "2026-12-06T00:05:00.000Z",
+                  kind: "approval",
+                  prompt: "Approve?",
+                },
+                subject: { callId: "call-1" },
+              },
+              type: "interaction.opened",
+            },
+          ],
+        },
+      ],
+      0,
+    );
+    const openFacts: WaitFacts = {
+      ...facts,
+      ownOpenRequestIds: new Set(["ask-exp"]),
+      tables,
+    };
+    expect(sessionWait(openFacts, expiresMs - 1_000, [])).toEqual({
+      kind: "waiting",
+      reasons: ["person"],
+      wakeAt: expiresMs,
+    });
+    expect(
+      sessionWait(openFacts, expiresMs - 10_000, [
+        { ...nap, waiting: { wakeAt: expiresMs - 5_000 } },
+      ]),
+    ).toEqual({
+      kind: "waiting",
+      reasons: ["continuation", "person"],
+      wakeAt: expiresMs - 5_000,
+    });
+    expect(
+      sessionWait(openFacts, expiresMs - 10_000, [
+        { ...nap, waiting: { wakeAt: expiresMs + 5_000 } },
+      ]),
+    ).toEqual({
+      kind: "waiting",
+      reasons: ["continuation", "person"],
+      wakeAt: expiresMs,
+    });
+    expect(sessionWait(openFacts, expiresMs, [])).toEqual({ kind: "runnable" });
+  });
+
+  it("wakes detached ask continuations at their attached deadline even when excluded from ownOpenRequestIds", () => {
+    const deadline = 8_000;
+    const detachedAsk: ContinuationSummary = {
+      callId: "det-ask-1",
+      detached: true,
+      kind: "builtin-durable",
+      onSteer: "keep",
+      version: 1,
+      waiting: { askIds: ["ask-detached"], wakeAt: deadline },
+    };
+    const detachedFacts: WaitFacts = {
+      ...facts,
+      activeTurnId: undefined,
+      ownOpenRequestIds: new Set(),
+    };
+    expect(sessionWait(detachedFacts, deadline - 1, [detachedAsk])).toEqual({ kind: "idle" });
+    expect(sessionWait(detachedFacts, deadline, [detachedAsk])).toEqual({
+      continuation: {
+        callId: "det-ask-1",
+        detached: true,
+        kind: "builtin-durable",
+        onSteer: "keep",
+        version: 1,
+      },
+      kind: "runnable",
+    });
+    const foregroundAsk: ContinuationSummary = {
+      callId: "fg-ask-1",
+      kind: "builtin-durable",
+      onSteer: "cancel",
+      version: 1,
+      waiting: { askIds: ["ask-fg"], wakeAt: deadline },
+    };
+    expect(sessionWait(facts, deadline - 1, [foregroundAsk])).toEqual({
+      kind: "waiting",
+      reasons: ["continuation"],
+      wakeAt: deadline,
+    });
+    expect(sessionWait(facts, deadline, [foregroundAsk])).toEqual({
+      continuation: {
+        callId: "fg-ask-1",
+        kind: "builtin-durable",
+        onSteer: "cancel",
+        version: 1,
+      },
+      kind: "runnable",
+    });
+  });
+
+  it("schedules expiry for local detached approvals excluded from ownOpenRequestIds", () => {
+    const tables = emptySessionView();
+    const expiresMs = Date.parse("2026-12-06T00:05:00.000Z");
+    foldLines(
+      tables,
+      [
+        {
+          at: "2026-12-06T00:00:00.000Z",
+          facts: [
+            {
+              data: {
+                interactionId: "detached-approval",
+                request: {
+                  expiresAt: "2026-12-06T00:05:00.000Z",
+                  kind: "approval",
+                  prompt: "Approve detached deploy?",
+                },
+                subject: { callId: "inner-call" },
+              },
+              type: "interaction.opened",
+            },
+          ],
+        },
+      ],
+      0,
+    );
+    const detachedBatch: ContinuationSummary = {
+      callId: "cm-detached",
+      detached: true,
+      kind: "code-mode",
+      onSteer: "keep",
+      version: 1,
+      waiting: { hookTokens: ["batch:cm-detached"] },
+    };
+    const detachedFacts: WaitFacts = {
+      ...facts,
+      ownOpenRequestIds: new Set(),
+      tables,
+      taskCallIds: ["cm-detached"],
+    };
+    expect(sessionWait(detachedFacts, expiresMs - 1_000, [detachedBatch])).toEqual({
+      kind: "waiting",
+      reasons: ["tasks"],
+      wakeAt: expiresMs,
+    });
+    expect(sessionWait(detachedFacts, expiresMs, [detachedBatch])).toEqual({
+      kind: "runnable",
+    });
+  });
 });

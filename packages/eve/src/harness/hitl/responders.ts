@@ -5,6 +5,7 @@ import {
   sameResponder,
   UNAUTHENTICATED_QUESTION_FEEDBACK,
 } from "#approval/requester-only.js";
+import { INTERACTION_EXPIRED_REASON, isInteractionExpired } from "./deadlines.js";
 import { isSteeredApprovalPolicy, markSteeredResponseContext } from "#approval/steered-marker.js";
 import { isTurnSteered } from "#context/turn-authority.js";
 import { transition } from "#harness/session-machine/commit.js";
@@ -32,6 +33,7 @@ import type { HarnessStepInput, HarnessToolLookup } from "#harness/types.js";
 import { attachApprovalToolDirectory } from "#harness/tools.js";
 import { createLogger, logError } from "#context/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
+import type { HarnessInteractionRespondDecision } from "#shared/harness-definition.js";
 import type { Answer } from "#shared/input.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { snapshotValue } from "#shared/value-delta.js";
@@ -80,10 +82,17 @@ export function checkResponders(
     if (seen.has(responseId)) continue;
     seen.add(responseId);
     if (view.projection.view.responses[responseId] !== undefined) continue;
+    const targetInteraction = view.projection.view.interactions[response.interactionId];
+    if (
+      targetInteraction !== undefined &&
+      (isInteractionExpired(targetInteraction, now) || targetInteraction.outcome === "expired")
+    ) {
+      refuse(INTERACTION_EXPIRED_REASON, responseId);
+      continue;
+    }
     const found = batchForRequest(view, response.interactionId);
     if (found?.work.phase.kind !== "awaiting_approval") {
-      const interaction = view.projection.view.interactions[response.interactionId];
-      if (interaction?.status === "open" && interaction.request.kind === "question") {
+      if (targetInteraction?.status === "open" && targetInteraction.request.kind === "question") {
         const current = currentResponder(ctx);
         const responder = auth !== undefined ? auth : current;
         if (isUnauthenticatedQuestionResponder(current, responder)) {
@@ -131,6 +140,14 @@ export async function weighResponders(
   view: SessionView,
   input: {
     readonly ctx: ContextReader | undefined;
+    readonly evaluateRespond?: (input: {
+      readonly answer: unknown;
+      readonly batch: Batch;
+      readonly coreDecision: HarnessInteractionRespondDecision;
+      readonly interactionId: string;
+      readonly request: ApprovalAsk;
+      readonly responder: SessionAuthContext;
+    }) => Promise<HarnessInteractionRespondDecision>;
     readonly now: number;
     readonly tools: () => Promise<HarnessToolLookup>;
   },
@@ -147,6 +164,14 @@ export async function weighResponders(
   for (const [responseId, pending] of Object.entries(recorded)) {
     const row = tables.responses[responseId];
     if (row?.status !== "submitted") continue;
+    const interaction = tables.interactions[row.interactionId];
+    if (
+      interaction !== undefined &&
+      (isInteractionExpired(interaction, input.now) || interaction.outcome === "expired")
+    ) {
+      events.push(responseSettled(responseId, "refused", INTERACTION_EXPIRED_REASON));
+      continue;
+    }
     if (pending.expiresAt <= input.now) {
       events.push(responseSettled(responseId, "expired", EXPIRED_REASON));
       continue;
@@ -175,16 +200,42 @@ export async function weighResponders(
     });
     switch (weighed.kind) {
       case "allowed":
-        events.push(responseAdmitted(responseId));
-        if (pending.contextId !== undefined && !(pending.contextId in clearedContext)) {
-          const context = view.responderContext?.[pending.contextId];
-          if (context !== undefined) {
-            clearedContext[pending.contextId] = undefined;
-            clientContext.push(...context);
+      case "refused": {
+        const coreDecision: HarnessInteractionRespondDecision =
+          weighed.kind === "refused"
+            ? { reason: weighed.reason, status: "rejected" }
+            : { status: "allowed" };
+        const finalDecision =
+          input.evaluateRespond === undefined
+            ? coreDecision
+            : await input.evaluateRespond({
+                answer: row.value ?? {},
+                batch: found.batch,
+                coreDecision,
+                interactionId: row.interactionId,
+                request,
+                responder: pending.responder,
+              });
+        if (weighed.kind === "allowed" && finalDecision.status === "allowed") {
+          events.push(responseAdmitted(responseId));
+          if (pending.contextId !== undefined && !(pending.contextId in clearedContext)) {
+            const context = view.responderContext?.[pending.contextId];
+            if (context !== undefined) {
+              clearedContext[pending.contextId] = undefined;
+              clientContext.push(...context);
+            }
           }
+        } else {
+          const reason =
+            finalDecision.status === "rejected"
+              ? finalDecision.reason
+              : coreDecision.status === "rejected"
+                ? coreDecision.reason
+                : FAILED_REASON;
+          events.push(responseSettled(responseId, "refused", reason));
         }
         break;
-      case "refused":
+      }
       case "failed":
         events.push(responseSettled(responseId, weighed.kind, weighed.reason));
         break;

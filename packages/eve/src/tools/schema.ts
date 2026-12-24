@@ -365,6 +365,7 @@ export const ASK_QUESTION_OUTPUT_SCHEMA_DATA: JsonObject = {
       ["answer", "status"],
     ),
     INTERRUPTED_OUTPUT_SCHEMA_DATA,
+    /*#__PURE__*/ strictObj({ status: { const: "expired", type: "string" } }, ["status"]),
     /*#__PURE__*/ strictObj({ status: { const: "unavailable", type: "string" } }, ["status"]),
   ],
 };

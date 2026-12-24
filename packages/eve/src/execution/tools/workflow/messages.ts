@@ -154,6 +154,7 @@ export type WorkflowToolRunAskDecision =
       readonly responderAuth?: SessionAuthContext;
       readonly response: WorkflowToolRunAnswer;
     }
+  | { readonly kind: "expired"; readonly requestId: string }
   | { readonly kind: "withdrawn"; readonly requestId: string };
 
 export type WorkflowBodyCommand =
@@ -179,6 +180,7 @@ export function isWorkflowToolRunControlMessage(
       return isWorkflowToolRunCall(call);
     case "answer":
       return typeof requestId === "string" && isWorkflowToolRunAnswer(response);
+    case "expired":
     case "withdrawn":
       return typeof requestId === "string";
     default:
@@ -189,7 +191,7 @@ export function isWorkflowToolRunControlMessage(
 export function isWorkflowToolRunAskDecision(
   message: WorkflowToolRunControlMessage,
 ): message is WorkflowToolRunAskDecision {
-  return message.kind === "answer" || message.kind === "withdrawn";
+  return message.kind === "answer" || message.kind === "expired" || message.kind === "withdrawn";
 }
 
 function isWorkflowToolRunAnswer(value: unknown): value is WorkflowToolRunAnswer {

@@ -20,7 +20,12 @@ function createSession(): HarnessSession {
 
 function opened(
   interactionId: string,
-  request: { readonly kind: string; readonly prompt: string; readonly options?: unknown },
+  request: {
+    readonly acceptsTypedAnswers?: boolean;
+    readonly kind: string;
+    readonly prompt: string;
+    readonly options?: unknown;
+  },
   relayed = true,
 ): SessionEvent {
   return {
@@ -110,6 +115,38 @@ describe("routeDeliverPayload", () => {
     });
     expect(kept.forChildren).toEqual([]);
     expect(kept.forSelf).toEqual({ message: "hello" });
+
+    const buttonsOnly = withRelays(
+      withPublished(createSession(), [
+        ...started,
+        opened("btn-only", {
+          acceptsTypedAnswers: false,
+          kind: "approval",
+          options: [
+            { id: "approve", label: "Approve" },
+            { id: "deny", label: "Deny" },
+          ],
+          prompt: "Approve?",
+        }),
+      ]),
+      { "btn-only": { childContinuationToken: "child-btn" } },
+    );
+    const typedIgnored = routeDeliverPayload({
+      payload: { message: "approve" },
+      resolveMessage: true,
+      state: buttonsOnly.state,
+    });
+    expect(typedIgnored.forChildren).toEqual([]);
+    expect(typedIgnored.forSelf).toEqual({ message: "approve" });
+
+    const clicked = routeDeliverPayload({
+      payload: { answers: [{ interactionId: "btn-only", optionId: "approve" }] },
+      resolveMessage: true,
+      state: buttonsOnly.state,
+    });
+    expect(clicked.forChildren[0]?.payload.answers).toEqual([
+      { interactionId: "btn-only", optionId: "approve" },
+    ]);
   });
 
   it("cancels the turn for every stopped child budget prompt in a payload", () => {

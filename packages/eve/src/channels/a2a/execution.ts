@@ -384,7 +384,7 @@ export class A2aTaskExecution {
       );
     }
     const text = message.parts.map((part) => part.text).join("\n");
-    const answer = answerFromText(text, prompt);
+    const answer = answerFromText(text, prompt, { ignoreTypedAnswersGate: true });
     if (answer === undefined) {
       const requestOptions = prompt.request.options ?? [];
       const numbered = allowsPositionalReply(requestOptions);

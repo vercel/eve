@@ -5,7 +5,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { withCoreHost } from "#context/core-host.js";
 import { SessionKey } from "#context/keys.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { weighResponders } from "#harness/hitl/responders.js";
+import { checkResponders, weighResponders } from "#harness/hitl/responders.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
@@ -134,4 +134,110 @@ describe("weighResponders standalone response auth", () => {
       ]);
     },
   );
+});
+
+describe("checkResponders expired interactions", () => {
+  it("refuses direct answers targeting an interaction already settled as expired", () => {
+    const tables = emptySessionView();
+    (tables.interactions as Record<string, unknown>)["ask-expired"] = {
+      interactionId: "ask-expired",
+      introducedAt: 1,
+      outcome: "expired",
+      request: {
+        expiresAt: "2026-12-23T12:00:10.000Z",
+        kind: "approval",
+        prompt: "Approve deploy?",
+      },
+      status: "settled",
+      subject: { callId: "call-1" },
+    };
+    const view: SessionView = {
+      projection: { ...initialSessionProjection(), view: tables },
+      relayedRequestIds: new Set(),
+      responders: {},
+      signIns: [],
+      turn: { batches: [], remembered: {} },
+    };
+    const checked = checkResponders(
+      view,
+      {
+        answers: [
+          {
+            deliveryId: "del-1",
+            interactionId: "ask-expired",
+            optionId: "approve",
+            responder: RESPONDER,
+            responseId: "resp-late",
+          },
+        ],
+      },
+      Date.parse("2026-12-23T12:00:15.000Z"),
+      undefined,
+    );
+    expect(checked.admit).toEqual([]);
+    expect(checked.refused).toEqual([{ reason: "Interaction timed out", responseId: "resp-late" }]);
+  });
+
+  it("refuses a pending responder answer in weighResponders once its approval deadline has passed", async () => {
+    const view = pendingApprovalView();
+    (view.projection.view.interactions as Record<string, unknown>)["ask-1"] = {
+      interactionId: "ask-1",
+      introducedAt: 1,
+      request: {
+        expiresAt: "2026-12-23T12:00:30.000Z",
+        kind: "approval",
+        prompt: "Approve deploy?",
+      },
+      status: "open",
+      subject: { callId: "call-1" },
+    };
+    const policyCalls: number[] = [];
+    const definition = {
+      approval: {
+        request: () => "user-approval",
+        response: async () => {
+          policyCalls.push(1);
+          return { status: "allowed" as const };
+        },
+      },
+      description: "deploy",
+      execute: async () => "done",
+      inputSchema: jsonSchema({ type: "object" }),
+      name: "deploy",
+    } as HarnessToolDefinition;
+
+    const ctx = sessionContext();
+    const weighed = await withCoreHost({}, () =>
+      contextStorage.run(ctx, () =>
+        weighResponders(
+          {
+            ...view,
+            responders: {
+              "resp-1": {
+                expiresAt: Date.parse("2026-12-23T12:10:00.000Z"),
+                responder: RESPONDER,
+              },
+            },
+          },
+          {
+            ctx,
+            now: Date.parse("2026-12-23T12:00:40.000Z"),
+            tools: async () => new Map([["deploy", definition]]),
+          },
+        ),
+      ),
+    );
+
+    expect(policyCalls).toEqual([]);
+    expect(weighed.events).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({
+          outcome: "refused",
+          reason: "Interaction timed out",
+          responseId: "resp-1",
+        }),
+        type: "response.settled",
+      }),
+    ]);
+  });
 });

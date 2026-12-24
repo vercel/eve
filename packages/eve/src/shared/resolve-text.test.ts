@@ -178,6 +178,29 @@ describe("answerFromText", () => {
       optionId: "approve",
     });
   });
+
+  it("never matches typed text when acceptsTypedAnswers is false", () => {
+    const buttonsOnlyApproval = asked("req-no-typed", {
+      acceptsTypedAnswers: false,
+      allowFreeform: false,
+      kind: "approval",
+      options: [
+        { id: "approve", label: "Approve" },
+        { id: "deny", label: "Deny" },
+      ],
+      prompt: "Approve send?",
+    });
+    expect(answerFromText("approve", buttonsOnlyApproval)).toBeUndefined();
+    expect(answerFromText("1", buttonsOnlyApproval)).toBeUndefined();
+
+    const buttonsOnlyFreeform = asked("req-no-typed-q", {
+      acceptsTypedAnswers: false,
+      allowFreeform: true,
+      kind: "question",
+      prompt: "Pick an option",
+    });
+    expect(answerFromText("freeform text", buttonsOnlyFreeform)).toBeUndefined();
+  });
 });
 
 describe("renderTextInteraction", () => {

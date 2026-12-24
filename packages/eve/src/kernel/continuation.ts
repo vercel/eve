@@ -33,12 +33,12 @@ export type ContinuationWait =
   | {
       readonly askIds: readonly [string, ...string[]];
       readonly hookTokens?: never;
-      readonly wakeAt?: never;
+      readonly wakeAt?: number;
     }
   | {
       readonly hookTokens: readonly [string, ...string[]];
       readonly askIds?: never;
-      readonly wakeAt?: never;
+      readonly wakeAt?: number;
     };
 
 export interface ContinuationSummary {
@@ -110,9 +110,7 @@ export function nextContinuationForStep(
 }
 
 export function continuationWakeAt({ waiting }: ContinuationSummary): number | undefined {
-  return (waiting?.hookTokens?.length ?? 0) > 0 || (waiting?.askIds?.length ?? 0) > 0
-    ? undefined
-    : waiting?.wakeAt;
+  return waiting?.wakeAt;
 }
 
 export function holdingDetachedTaskIds(

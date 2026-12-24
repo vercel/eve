@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
+import { createInteractionTimeoutHarness } from "#execution/core/interaction-timeout-harness.js";
 import { attributeAnswers } from "#execution/session/answer-caller.js";
 import { codeModeHarness, PROGRAM_STEERED_MESSAGE } from "#execution/code-mode/harness.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
@@ -447,6 +448,93 @@ describe("code-mode detach-on-steer", () => {
     expect(gatedRuns).toBe(1);
     expect(prompts[3]).toContain("<task_result");
     expect(prompts[3]).toContain("deploy");
+  });
+
+  it("schedules and fires expiry for a detached Code Mode inner approval without another message", async () => {
+    let clock = Date.parse("2026-12-23T12:00:00.000Z");
+    const prompts: string[] = [];
+    let gatedRuns = 0;
+
+    const steerHarness = defineHarness({
+      steerWork: (): SteerWorkDecision => "background",
+    });
+
+    const session = createCoreSession({
+      agent: {
+        harness: defineHarness([
+          createBackgroundTasksHarness(),
+          codeModeHarness(),
+          steerHarness,
+          createInteractionTimeoutHarness({ approvalMs: 30_000 }),
+        ]),
+        instructions: "Run workflow.",
+        model: createScriptedModel((opts, n) => {
+          prompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return {
+              toolCall: {
+                id: "cm-expire-approval",
+                input: {
+                  js: `
+                    try {
+                      return await tools.gated({ item: "deploy" });
+                    } catch (err) {
+                      return { caught: String(err?.message ?? err) };
+                    }
+                  `,
+                },
+                name: "workflow",
+              },
+            };
+          }
+          if (n === 2) return "Backgrounded your approval-gated workflow.";
+          return "Detached workflow finished after approval timeout.";
+        }).model,
+        name: "cm-detached-approval-expiry",
+        tools: {
+          gated: defineTool({
+            approval: always(),
+            description: "Requires approval.",
+            execute: async (input) => {
+              gatedRuns += 1;
+              return { deployed: input.item };
+            },
+            inputSchema: z.object({ item: z.string() }),
+          }),
+        },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+
+    const parked = await session.send("Run deploy workflow.");
+    expect(parked.status).toBe("parked");
+    expect(parked.wakeAt).toBe(clock + 30_000);
+
+    clock += 1_000;
+    const steered = await session.send("Background that while I check something.");
+    expect(steered.status).toBe("parked");
+    expect(steered.wakeAt).toBe(Date.parse("2026-12-23T12:00:30.000Z"));
+
+    const record = await readRecord(session);
+    const view = sessionView(storedProjection(record.state), record.state);
+    expect(ownOpenRequestIds(view).size).toBe(0);
+    const openApproval = Object.values(view.projection.view.interactions).find(
+      (row) => row.status === "open" && row.request.kind === "approval",
+    );
+    expect(openApproval?.request.expiresAt).toBe("2026-12-23T12:00:30.000Z");
+
+    clock = Date.parse("2026-12-23T12:00:30.000Z");
+    const woke = await session.wake();
+    expect(woke?.status).toBe("idle");
+    expect(woke?.settledTurn?.output).toBe("Detached workflow finished after approval timeout.");
+    expect(gatedRuns).toBe(0);
+    const settledRecord = await readRecord(session);
+    expect(
+      storedProjection(settledRecord.state).view.interactions[openApproval!.interactionId]?.outcome,
+    ).toBe("expired");
+    expect(prompts[2]).toContain("<task_result");
+    expect(prompts[2]).toContain("Interaction timed out");
   });
 
   it("detaches a foreground Code Mode call that already has an open inner approval without freezing or withdrawing it", async () => {

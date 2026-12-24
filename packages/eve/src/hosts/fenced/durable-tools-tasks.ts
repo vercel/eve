@@ -39,6 +39,7 @@ import {
   type DetachedTaskWaitingOn,
   type ToolContinuation,
 } from "#kernel/continuation.js";
+import { parseInteractionExpiresAt } from "#kernel/wait.js";
 import type { InteractionOpenedData } from "#protocol/session-events/families/interaction.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { InteractionRow, ResponseRow } from "#protocol/session-projection/tables.js";
@@ -85,14 +86,33 @@ export function inspectHooked(store: SessionStore, kind: string): ContinuationSu
     const ready = askIds.some(
       (id) => tables.interactions[id]?.status !== "open" || standingAnswer(store, id) !== undefined,
     );
-    if (ready !== true) return summary;
-    const { waiting: _waiting, ...runnable } = summary;
-    return runnable;
+    if (ready === true) {
+      const { waiting: _waiting, ...runnable } = summary;
+      return runnable;
+    }
+    if (askIds.length === 0) return summary;
+    let deadline: number | undefined;
+    for (const id of askIds) {
+      const row = tables.interactions[id];
+      if (row?.status !== "open") continue;
+      const ms = parseInteractionExpiresAt(row.request.expiresAt);
+      if (ms !== undefined && (deadline === undefined || ms < deadline)) deadline = ms;
+    }
+    if (deadline === undefined) return summary;
+    const currentWake = summary.waiting?.wakeAt;
+    const wakeAt = currentWake === undefined ? deadline : Math.min(currentWake, deadline);
+    return { ...summary, waiting: { ...summary.waiting, wakeAt } };
   });
 }
 
 export const openAsks = (store: SessionStore, asks: readonly InteractionOpenedData[]) =>
   store.apply(askInteractions(store.view(), asks));
+
+export const expireAsks = (
+  store: SessionStore,
+  interactionIds: readonly string[],
+  reason: string,
+) => store.apply(withdrawInteractions(store.view(), interactionIds, reason, "expired"));
 
 export const settleAsks = (
   store: SessionStore,

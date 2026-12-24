@@ -144,6 +144,7 @@ export interface AuthorizationPort {
   consumeCallbacks?(input: {
     readonly ctx: ContextContainer;
     readonly input: HarnessStepInput | undefined;
+    readonly now?: number;
     readonly session: HarnessSession;
   }): AuthorizationCallbacksResult;
   createToolAuth?(input: {

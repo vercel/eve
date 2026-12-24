@@ -45,14 +45,13 @@ export function convertStaleResponsesToUserMessage(input: {
   const { stepInput, pendingRequestIds, view } = input;
   if (stepInput === undefined) return { kind: "unchanged" };
   const answers = stepInput.answers ?? [];
-  const currentResponses = answers.filter(({ interactionId }) =>
-    pendingRequestIds.has(interactionId),
-  );
+  const isCurrent = (interactionId: string) =>
+    pendingRequestIds.has(interactionId) || view.interactions[interactionId]?.outcome === "expired";
+  const currentResponses = answers.filter(({ interactionId }) => isCurrent(interactionId));
   if (currentResponses.length === answers.length) return { kind: "unchanged", stepInput };
   const staleResponses = answers.filter(
     ({ interactionId }) =>
-      !pendingRequestIds.has(interactionId) &&
-      view.interactions[interactionId]?.request.kind !== "budget",
+      !isCurrent(interactionId) && view.interactions[interactionId]?.request.kind !== "budget",
   );
   const { answers: _answers, ...rest } = stepInput;
   const retained = currentResponses.length ? { ...rest, answers: currentResponses } : rest;

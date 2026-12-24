@@ -1,3 +1,11 @@
+import { INTERACTION_EXPIRED_REASON, isInteractionExpired } from "#harness/hitl/index.js";
+import { sessionHarness } from "#definitions/agent.js";
+import { hasInteractionRespondStage, type HarnessStack } from "#definitions/harness/stack.js";
+import {
+  answerValueOf,
+  evaluateInteractionRespondOnStack,
+  initiatorAuthOf,
+} from "#execution/hitl/interaction-stage.js";
 import {
   isUnauthenticatedQuestionResponder,
   UNAUTHENTICATED_QUESTION_FEEDBACK,
@@ -27,7 +35,12 @@ import { AuthKey, SteeredByKey } from "#context/keys.js";
 import { appendSerializedTurnDeliveryIds } from "#context/turn-authority-host.js";
 import { setChannelContext } from "#execution/channel-context.js";
 import { coalesceDeliverPayloads } from "#execution/deliver-payloads.js";
-import { taintContinuationsForQuestionResponder } from "#execution/core/continuation-auth.js";
+import {
+  collectInteractionOwnerTargetIds,
+  MISSING_DETACHED_OWNER_AUTH_REASON,
+  resolveInteractionOwnerAuth,
+  taintContinuationsForQuestionResponder,
+} from "#execution/core/continuation-auth.js";
 import {
   type DurableSessionState,
   readDurableSession,
@@ -35,7 +48,6 @@ import {
 } from "#execution/durable-session-store.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { saveContinuations } from "#harness/session-machine/transitions.js";
-import { isObject } from "#shared/guards.js";
 import { isSteeringDelivery } from "#execution/session/input-queue.js";
 import { continueTurnAuth, resolveTurnPrincipal } from "#execution/session/principal.js";
 import {
@@ -148,6 +160,13 @@ export async function routeProxiedDeliver(
   const responderAuth = sourceDelivery.auth !== undefined ? sourceDelivery.auth : turnAuth;
   let steeredByWorkflowAsk = false;
   const answeredQuestionInteractionIds: string[] = [];
+  let cachedWorkflowCtx: Awaited<ReturnType<typeof deserializeContext>> | undefined;
+  let cachedWorkflowStack: HarnessStack | undefined;
+  const loadWorkflowRespondScope = async () => {
+    cachedWorkflowCtx ??= await deserializeContext(serializedContext);
+    cachedWorkflowStack ??= await sessionHarness(cachedWorkflowCtx);
+    return { ctx: cachedWorkflowCtx, stack: cachedWorkflowStack };
+  };
 
   for (const [sourcePayloadIndex, payload] of sourceDelivery.payloads.entries()) {
     const routed = routeDeliverPayload({
@@ -163,15 +182,85 @@ export async function routeProxiedDeliver(
       readonly reason: string;
     }[] = [];
     for (const forChild of routed.forChildren) {
-      if (
-        forChild.workflowAsk !== undefined &&
-        isUnauthenticatedQuestionResponder(turnAuth, responderAuth)
-      ) {
-        refusedChildren.push({ forChild, reason: UNAUTHENTICATED_QUESTION_FEEDBACK });
-        continue;
-      }
       if (forChild.workflowAsk !== undefined) {
+        const now = Date.now();
+        const turnState = sessionView(
+          storedProjection(durableSession.state),
+          durableSession.state,
+        ).turn;
+        const { ctx: wfCtx, stack: wfStack } = await loadWorkflowRespondScope();
+        const hasRespond = hasInteractionRespondStage(wfStack);
+        const acceptedAnswers: Answer[] = [];
+        const refusedAnswers: { readonly answer: Answer; readonly reason: string }[] = [];
+        for (const answer of forChild.payload.answers) {
+          const row = tables.interactions[answer.interactionId];
+          if (row !== undefined && row.status === "open" && isInteractionExpired(row, now)) {
+            refusedAnswers.push({ answer, reason: INTERACTION_EXPIRED_REASON });
+            continue;
+          }
+          const ownerAuth = resolveInteractionOwnerAuth({
+            ...(row !== undefined && { interaction: row }),
+            ...(requests.get(answer.interactionId)?.runId !== undefined && {
+              routeRunId: requests.get(answer.interactionId)!.runId,
+            }),
+            turn: turnState,
+          });
+          const effectiveInitiator =
+            ownerAuth.kind === "resolved"
+              ? ownerAuth.auth
+              : (initiatorAuthOf(wfCtx) ?? turnAuth ?? null);
+          const coreDecision = isUnauthenticatedQuestionResponder(effectiveInitiator, responderAuth)
+            ? ({ reason: UNAUTHENTICATED_QUESTION_FEEDBACK, status: "rejected" } as const)
+            : ({ status: "allowed" } as const);
+          if (!hasRespond || row === undefined || row.status !== "open") {
+            if (coreDecision.status === "rejected") {
+              refusedAnswers.push({ answer, reason: coreDecision.reason });
+            } else {
+              acceptedAnswers.push(answer);
+            }
+            continue;
+          }
+          if (ownerAuth.kind === "missing-detached-auth") {
+            refusedAnswers.push({ answer, reason: MISSING_DETACHED_OWNER_AUTH_REASON });
+            continue;
+          }
+          const decision = await evaluateInteractionRespondOnStack(wfStack, wfCtx, {
+            answer: answerValueOf(answer),
+            coreDecision,
+            initiator: effectiveInitiator,
+            interactionId: answer.interactionId,
+            request: row.request,
+            responder: responderAuth,
+            sessionId: durableSession.sessionId,
+            ...(row.origin?.call !== undefined && {
+              toolInput: row.origin.call.input,
+              toolName: row.origin.call.name,
+            }),
+            view: tables,
+          });
+          if (decision.status === "rejected") {
+            refusedAnswers.push({ answer, reason: decision.reason });
+          } else {
+            acceptedAnswers.push(answer);
+          }
+        }
+        for (const refused of refusedAnswers) {
+          refusedChildren.push({
+            forChild: { ...forChild, payload: { answers: [refused.answer] } },
+            reason: refused.reason,
+          });
+        }
+        if (acceptedAnswers.length === 0) continue;
+        const acceptedChild =
+          acceptedAnswers.length === forChild.payload.answers.length
+            ? forChild
+            : { ...forChild, payload: { answers: acceptedAnswers } };
         steeredByWorkflowAsk = true;
+        for (const answer of acceptedChild.payload.answers) {
+          answeredQuestionInteractionIds.push(answer.interactionId);
+        }
+        allowedForChildren.push(acceptedChild);
+        continue;
       }
       for (const answer of forChild.payload.answers) {
         if (
@@ -352,38 +441,14 @@ export async function routeProxiedDeliver(
     const targetIds: string[] = [];
     for (const interactionId of answeredQuestionInteractionIds) {
       const row = tables.interactions[interactionId];
-      if (row?.origin !== undefined) {
-        if ("callId" in row.origin && typeof row.origin.callId === "string") {
-          targetIds.push(row.origin.callId);
-        }
-        if ("taskId" in row.origin && typeof row.origin.taskId === "string") {
-          targetIds.push(row.origin.taskId);
-        }
-      }
-      if (row?.subject !== undefined) {
-        if ("callId" in row.subject) targetIds.push(row.subject.callId);
-        if ("taskId" in row.subject) targetIds.push(row.subject.taskId);
-      }
       const routeRunId = requests.get(interactionId)?.runId;
-      if (routeRunId !== undefined) {
-        for (const entry of turn.detached ?? []) {
-          if (isObject(entry.state) && entry.state.runId === routeRunId) {
-            targetIds.push(entry.callId);
-            if (entry.task?.taskId !== undefined) targetIds.push(entry.task.taskId);
-          }
-        }
-        for (const batch of turn.batches) {
-          for (const [workCallId, work] of Object.entries(batch.work)) {
-            if (
-              work.phase.kind === "running_driver" &&
-              isObject(work.phase.driver.state) &&
-              work.phase.driver.state.runId === routeRunId
-            ) {
-              targetIds.push(workCallId);
-            }
-          }
-        }
-      }
+      targetIds.push(
+        ...collectInteractionOwnerTargetIds({
+          ...(row !== undefined && { interaction: row }),
+          ...(routeRunId !== undefined && { routeRunId }),
+          turn,
+        }),
+      );
     }
     const tainted = taintContinuationsForQuestionResponder(turn, targetIds, authenticatedResponder);
     if (tainted.updates.length > 0) {

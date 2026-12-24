@@ -72,6 +72,7 @@ export interface ToolQuestion {
 export type DurableToolQuestion = ToolQuestion;
 
 export interface DurableToolAskOutcome {
+  readonly expired?: true;
   readonly optionId?: string;
   readonly text?: string;
   readonly unavailable?: true;

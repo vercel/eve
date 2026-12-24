@@ -118,7 +118,13 @@ function resolveMessageAgainstFirstRequest(input: {
   const text = readAnswerText(input.payload);
   if (text === undefined) return none;
   const first = promptQueueHead(input.projection.view, input.taken);
-  if (first === undefined || input.routeOf(first.interactionId) === undefined) return none;
+  if (
+    first === undefined ||
+    first.request.acceptsTypedAnswers === false ||
+    input.routeOf(first.interactionId) === undefined
+  ) {
+    return none;
+  }
   const answer = answerFromText(text, first);
   return answer === undefined ? none : { answers: [answer], consumed: true };
 }

@@ -16,7 +16,7 @@ import { restoreSessionStep } from "#execution/publish-session-events.js";
 import { StrandedSessionOwnerError } from "#hosts/workflow/session-inbox/owner.js";
 import type { OwnerRun } from "#hosts/workflow/session-inbox/runnable-owner.js";
 import { applySessionStateDelta } from "#execution/session/state-delta.js";
-import { readHitlState } from "#harness/hitl/index.js";
+import { INTERACTION_EXPIRED_REASON, readHitlState } from "#harness/hitl/index.js";
 import type { WorkflowAskRoute } from "#harness/hitl/relays.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
@@ -62,6 +62,7 @@ function stubHost(deliver: HostedRoute["deliver"]): void {
 }
 
 interface RelayedPrompt {
+  readonly expiresAt?: string;
   readonly interactionId: string;
   readonly kind?: "approval" | "budget" | "question";
   readonly prompt?: string;
@@ -100,6 +101,7 @@ async function createParentWithRelays(
             data: {
               interactionId: prompt.interactionId,
               request: {
+                ...(prompt.expiresAt !== undefined && { expiresAt: prompt.expiresAt }),
                 kind: prompt.kind ?? "approval",
                 prompt: prompt.prompt ?? "Deploy?",
               },
@@ -690,6 +692,51 @@ describe("ingestDeliveryStep stale child routes", () => {
       const detached = readTurnState(parent.state()).detached;
       const cm = detached?.find((entry) => entry.callId === "cm-detached-1");
       expect(cm?.task?.authSnapshot?.steeredBy).toEqual([carol, bob]);
+    });
+  });
+
+  it("refuses authorized workflow ask answers delivered after request.expiresAt without forwarding", async () => {
+    await runtime.run(async () => {
+      const alice: SessionAuthContext = {
+        attributes: {},
+        authenticator: "slack-webhook",
+        issuer: "slack:T1",
+        principalId: "slack:T1:U_ALICE",
+        principalType: "user",
+      };
+      const delivered: unknown[] = [];
+      stubHost(async (_token, payload) => {
+        delivered.push(payload);
+        return "delivered";
+      });
+      const parent = await createParentWithRelays(
+        [
+          {
+            expiresAt: new Date(Date.now() - 1_000).toISOString(),
+            interactionId: "ask-expired-1",
+            kind: "question",
+            prompt: "Target environment?",
+            route: { childContinuationToken: "workflow-control-hook" },
+            workflowAsk: { control: "workflow-control-hook" },
+          },
+        ],
+        { turnAuth: alice },
+      );
+
+      const result = await parent.deliver(
+        [{ answers: [{ interactionId: "ask-expired-1", text: "prod" }] }],
+        "alice-late",
+        alice,
+      );
+      expect(result.kind).toBe("consumed");
+      expect(delivered).toEqual([]);
+      const tables = storedProjection(parent.state()).view;
+      expect(tables.interactions["ask-expired-1"]).toMatchObject({ status: "open" });
+      expect(tables.deliveries["alice-late-0"]).toMatchObject({
+        outcome: "refused",
+        reason: INTERACTION_EXPIRED_REASON,
+        status: "settled",
+      });
     });
   });
 });

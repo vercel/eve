@@ -28,6 +28,8 @@ export type HumanInputIntake =
   | { readonly kind: "stop"; readonly result: StepResult }
   | {
       readonly consumedMessage: boolean;
+      readonly expiredApprovals?: boolean;
+      readonly expiredLimit?: boolean;
       readonly input: HarnessStepInput | undefined;
       readonly kind: "run";
       readonly message?: HarnessStepInput["message"];
@@ -83,6 +85,7 @@ export interface HitlExecutionHandlers {
     store: SessionStore,
     decided: HumanDecisions,
   ) => Promise<StepResult | undefined>;
+  readonly expireInteractions?: (runtime: StepRuntime, store: SessionStore) => Promise<void>;
   readonly humanInputContext: (store: Pick<SessionStore, "view">) => {
     readonly approvalMemory: ApprovalMemory;
   };
