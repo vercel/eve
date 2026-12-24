@@ -6,6 +6,7 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import { SUBAGENT_ADAPTER_KIND, isSubagentAdapterState } from "#subagents/adapter-state.js";
 import { createErrorId, createLogger } from "#context/logging.js";
 import { formatCapabilityError } from "#internal/capability-error.js";
+import { isRunTargetGone } from "#shared/run-errors.js";
 
 const log = createLogger("execution.subagent-adapter");
 
@@ -76,6 +77,7 @@ async function forwardToParentStep(input: {
         input.hookPayload.route?.childContinuationToken,
       ]),
     });
+    if (isRunTargetGone(error)) return;
     throw error;
   }
 }
