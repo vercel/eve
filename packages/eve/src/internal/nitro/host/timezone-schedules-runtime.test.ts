@@ -78,23 +78,27 @@ describe("self-hosted timezone schedules", () => {
     },
   );
 
-  it("waits for the host to be ready and cancels pending dispatch on shutdown or close", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-01-15T20:59:59Z"));
-    let resolveReady!: () => void;
-    install(
-      "0 13 * * *",
-      "America/Los_Angeles",
-      new Promise<void>((resolve) => {
-        resolveReady = resolve;
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(runTask).not.toHaveBeenCalled();
-    shutdowns[0]!();
-    closers[0]!();
-    resolveReady();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(runTask).not.toHaveBeenCalled();
-  });
+  it.each(["shutdown", "close"] as const)(
+    "waits for the host to be ready and cancels pending dispatch on %s",
+    async (hookName) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-01-15T20:59:59Z"));
+      let resolveReady!: () => void;
+      install(
+        "0 13 * * *",
+        "America/Los_Angeles",
+        new Promise<void>((resolve) => {
+          resolveReady = resolve;
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(runTask).not.toHaveBeenCalled();
+      (hookName === "shutdown" ? shutdowns : closers)[0]!();
+      resolveReady();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runTask).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+      expect(runTask).not.toHaveBeenCalled();
+    },
+  );
 });

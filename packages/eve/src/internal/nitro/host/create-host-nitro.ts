@@ -30,7 +30,6 @@ import {
   SKILL_FILES_PLUGIN_ID,
   writeSkillFilesPlugin,
 } from "#internal/nitro/host/skill-files-plugin.js";
-import { withVercelQuickJSAssetExclusions } from "#internal/nitro/host/vercel-build-output-config.js";
 import { type WorkflowArtifacts, WorkflowBundleBuilder } from "#internal/workflow-build/builder.js";
 
 const INSTRUMENTATION_ALIAS_PATHS = {
@@ -194,10 +193,7 @@ function toNitroConfig(
     serverEntry: false,
     traceDeps: [...spec.externals.traceDeps],
     typescript: { tsconfigPaths: false },
-    vercel: withVercelQuickJSAssetExclusions(
-      spec.vercel,
-      built.workflowArtifacts.quickjsAssetsDir !== undefined,
-    ),
+    vercel: spec.vercel,
     virtual: {
       ...built.routes.virtual,
       [EVE_RUNTIME_PLUGIN_ID]: createRuntimePluginSource(spec.runtime, compiledArtifacts),

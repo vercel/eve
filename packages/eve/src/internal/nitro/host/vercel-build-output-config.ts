@@ -30,6 +30,7 @@ const QUEUE_TRIGGERS = {
 export function createEveVercelOptions(input: {
   agentName: string;
   enabled: boolean;
+  excludeQuickJSAssets?: boolean;
   publicRoutePrefix?: string;
   routeTable: Pick<HostRouteTable, "routes" | "scheduleTasks">;
   workspaceMember?: boolean;
@@ -68,6 +69,16 @@ export function createEveVercelOptions(input: {
       : []),
   ]);
 
+  const excludeQuickJSAssets =
+    input.excludeQuickJSAssets === true &&
+    functionRules[EVE_WORKFLOW_FLOW_ROUTE_PATH] !== undefined;
+  if (excludeQuickJSAssets) {
+    functionRules[EVE_WORKFLOW_FLOW_ROUTE_PATH] = {
+      ...functionRules[EVE_WORKFLOW_FLOW_ROUTE_PATH]!,
+      excludeFiles: [],
+    };
+  }
+
   const schedules = Object.fromEntries(
     input.routeTable.scheduleTasks
       .filter((task) => task.timezone !== undefined)
@@ -90,36 +101,10 @@ export function createEveVercelOptions(input: {
         version: resolveInstalledPackageInfo().version,
       },
     },
+    ...(excludeQuickJSAssets && {
+      functions: { excludeFiles: [WORKFLOW_FLOW_ASSETS_DIR] },
+    }),
     schedules: "private" as const,
     functionRules,
-  };
-}
-
-export type EveVercelOptions = NonNullable<ReturnType<typeof createEveVercelOptions>> & {
-  readonly functions?: { readonly excludeFiles?: string[] };
-};
-
-export function withVercelQuickJSAssetExclusions(
-  vercel: EveVercelOptions | undefined,
-  hasQuickJSAssets: boolean,
-): EveVercelOptions | undefined {
-  if (vercel === undefined || !hasQuickJSAssets) {
-    return vercel;
-  }
-  const flowRule = vercel.functionRules[EVE_WORKFLOW_FLOW_ROUTE_PATH];
-  return {
-    ...vercel,
-    functions: {
-      excludeFiles: [WORKFLOW_FLOW_ASSETS_DIR],
-    },
-    functionRules: {
-      ...vercel.functionRules,
-      ...(flowRule !== undefined && {
-        [EVE_WORKFLOW_FLOW_ROUTE_PATH]: {
-          ...flowRule,
-          excludeFiles: [],
-        },
-      }),
-    },
   };
 }

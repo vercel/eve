@@ -39,11 +39,10 @@ describe("channel routes", () => {
           '    GET("/health-check", () => new Response("health-get")),',
           '    HEAD("/health-check", () => new Response(null, { status: 204 })),',
           '    GET("/rooms/:id", (_req, args) => new Response(`room-http:${args.params.id}`)),',
-          '    WS("/rooms/:id", async (_req, args) => ({',
-          "      open() {",
-          "        globalThis.__eveRoomWsParam = args.params.id;",
-          "      },",
-          "    })),",
+          '    WS("/rooms/:id", async (_req, args) => {',
+          "      globalThis.__eveRoomWsParam = args.params.id;",
+          "      return { open() {} };",
+          "    }),",
           '    WS("/voice", async () => ({ open() {} })),',
           "  ],",
           "});",
@@ -74,31 +73,43 @@ describe("channel routes", () => {
     });
     expect(preflight.status).toBe(204);
 
-    (globalThis as { __eveStreamGetRuns?: number }).__eveStreamGetRuns = 0;
-    const streamHead = await send("/stream", { method: "HEAD" });
-    expect(streamHead.status).toBe(405);
-    expect(streamHead.headers.get("allow")?.split(", ").sort()).toEqual(["GET", "OPTIONS", "POST"]);
-    expect((globalThis as { __eveStreamGetRuns?: number }).__eveStreamGetRuns).toBe(0);
+    const globals = globalThis as { __eveRoomWsParam?: string; __eveStreamGetRuns?: number };
+    globals.__eveStreamGetRuns = 0;
+    globals.__eveRoomWsParam = undefined;
+    try {
+      const streamHead = await send("/stream", { method: "HEAD" });
+      expect(streamHead.status).toBe(405);
+      expect(streamHead.headers.get("allow")?.split(", ").sort()).toEqual([
+        "GET",
+        "OPTIONS",
+        "POST",
+      ]);
+      expect(globals.__eveStreamGetRuns).toBe(0);
 
-    const explicitHead = await send("/health-check", { method: "HEAD" });
-    expect(explicitHead.status).toBe(204);
+      const explicitHead = await send("/health-check", { method: "HEAD" });
+      expect(explicitHead.status).toBe(204);
 
-    const roomHttp = await send("/rooms/42");
-    expect(roomHttp.status).toBe(200);
-    expect(await roomHttp.text()).toBe("room-http:42");
+      const roomHttp = await send("/rooms/42");
+      expect(roomHttp.status).toBe(200);
+      expect(await roomHttp.text()).toBe("room-http:42");
 
-    const roomHead = await send("/rooms/42", { method: "HEAD" });
-    expect(roomHead.status).toBe(405);
-    expect(roomHead.headers.get("allow")?.split(", ").sort()).toEqual(["GET", "OPTIONS"]);
+      const roomHead = await send("/rooms/42", { method: "HEAD" });
+      expect(roomHead.status).toBe(405);
+      expect(roomHead.headers.get("allow")?.split(", ").sort()).toEqual(["GET", "OPTIONS"]);
 
-    const roomUpgrade = await send("/rooms/42", { headers: { upgrade: "websocket" } });
-    expect(roomUpgrade.status).toBe(426);
+      const roomUpgrade = await send("/rooms/42", { headers: { upgrade: "websocket" } });
+      expect(roomUpgrade.status).toBe(426);
+      expect(globals.__eveRoomWsParam).toBe("42");
 
-    const voiceHttp = await send("/voice");
-    expect(voiceHttp.status).toBe(404);
-    const voiceHead = await send("/voice", { method: "HEAD" });
-    expect(voiceHead.status).toBe(404);
-    const voiceUpgrade = await send("/voice", { headers: { upgrade: "websocket" } });
-    expect(voiceUpgrade.status).toBe(426);
+      const voiceHttp = await send("/voice");
+      expect(voiceHttp.status).toBe(404);
+      const voiceHead = await send("/voice", { method: "HEAD" });
+      expect(voiceHead.status).toBe(404);
+      const voiceUpgrade = await send("/voice", { headers: { upgrade: "websocket" } });
+      expect(voiceUpgrade.status).toBe(426);
+    } finally {
+      delete globals.__eveStreamGetRuns;
+      delete globals.__eveRoomWsParam;
+    }
   }, 120_000);
 });

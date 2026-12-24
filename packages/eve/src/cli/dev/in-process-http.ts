@@ -345,15 +345,6 @@ export async function startInProcessHttpServer(
         return Response.json({ ok: true, revision: await getAgent().revision() });
       });
 
-      const httpMethodsByPattern = new Map<string, Set<string>>();
-      for (const route of routeTable.routes) {
-        if (route.method === "WEBSOCKET" || route.method === "ALL") continue;
-        const pattern = normalizeRoutePattern(route.path);
-        const methods = httpMethodsByPattern.get(pattern) ?? new Set<string>();
-        methods.add(route.method);
-        httpMethodsByPattern.set(pattern, methods);
-      }
-
       for (const route of routeTable.routes) {
         if (route.kind === "channel") {
           const routeKey = `${route.method.toUpperCase()} ${route.path}`;
@@ -369,15 +360,23 @@ export async function startInProcessHttpServer(
             });
             continue;
           }
-          const allowedMethods =
-            route.method === "GET"
-              ? [...(httpMethodsByPattern.get(normalizeRoutePattern(route.path)) ?? [])]
-              : undefined;
-          const rejectHead = allowedMethods !== undefined && !allowedMethods.includes("HEAD");
           httpApp.on(route.method, route.path, async (event: H3Event) => {
-            if (rejectHead && event.req.method === "HEAD") {
+            if (route.method === "GET" && event.req.method === "HEAD") {
+              const pattern = normalizeRoutePattern(route.path);
+              const allow = [
+                ...new Set(
+                  routeTable.routes
+                    .filter(
+                      (candidate) =>
+                        candidate.method !== "WEBSOCKET" &&
+                        candidate.method !== "ALL" &&
+                        normalizeRoutePattern(candidate.path) === pattern,
+                    )
+                    .map((candidate) => candidate.method),
+                ),
+              ];
               return new Response(null, {
-                headers: { Allow: allowedMethods.join(", ") },
+                headers: { Allow: allow.join(", ") },
                 status: 405,
               });
             }

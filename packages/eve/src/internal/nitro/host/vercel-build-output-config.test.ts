@@ -6,7 +6,6 @@ import {
   createEveVercelOptions,
   EVE_WORKFLOW_FLOW_ROUTE_PATH,
   VERCEL_SCHEDULES_FUNCTION_ROUTE,
-  withVercelQuickJSAssetExclusions,
 } from "#internal/nitro/host/vercel-build-output-config.js";
 import { WORKFLOW_FLOW_ASSETS_DIR } from "#internal/workflow-build/builder-support.js";
 import { deriveEveWorkflowQueueTopic } from "#hosts/workflow/runtime/queue-namespace.js";
@@ -188,21 +187,36 @@ describe("createEveVercelOptions", () => {
   });
 
   it("excludes QuickJS flow assets from all Vercel functions except the workflow flow rule", () => {
-    const base = createEveVercelOptions({
+    const tableWithAll = { routes: [CONSUMER_ROUTE, FLOW_ROUTE], scheduleTasks: [DAILY_TASK] };
+    const withoutExclusions = createEveVercelOptions({
       agentName: "test-agent",
       enabled: true,
-      routeTable: { routes: [CONSUMER_ROUTE, FLOW_ROUTE], scheduleTasks: [DAILY_TASK] },
+      routeTable: tableWithAll,
     });
+    expect(withoutExclusions?.functions).toBeUndefined();
+    expect(
+      withoutExclusions?.functionRules[EVE_WORKFLOW_FLOW_ROUTE_PATH]?.excludeFiles,
+    ).toBeUndefined();
 
-    expect(withVercelQuickJSAssetExclusions(undefined, true)).toBeUndefined();
-    expect(withVercelQuickJSAssetExclusions(base, false)).toBe(base);
-
-    const excluded = withVercelQuickJSAssetExclusions(base, true);
+    const excluded = createEveVercelOptions({
+      agentName: "test-agent",
+      enabled: true,
+      excludeQuickJSAssets: true,
+      routeTable: tableWithAll,
+    });
     expect(excluded?.functions).toEqual({ excludeFiles: [WORKFLOW_FLOW_ASSETS_DIR] });
     expect(excluded?.functionRules[EVE_WORKFLOW_FLOW_ROUTE_PATH]?.excludeFiles).toEqual([]);
     expect(
       excluded?.functionRules[EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH]?.excludeFiles,
     ).toBeUndefined();
     expect(excluded?.functionRules[VERCEL_SCHEDULES_FUNCTION_ROUTE]?.excludeFiles).toBeUndefined();
+
+    const withoutFlowRule = createEveVercelOptions({
+      agentName: "test-agent",
+      enabled: true,
+      excludeQuickJSAssets: true,
+      routeTable: { routes: [CONSUMER_ROUTE], scheduleTasks: [] },
+    });
+    expect(withoutFlowRule?.functions).toBeUndefined();
   });
 });
