@@ -3415,4 +3415,75 @@ describe("Vercel active timeout", () => {
     await handle.sandbox.setNetworkPolicy("deny-all", { persist: false });
     await expect(handle.sandbox.getNetworkPolicy()).resolves.toBe("deny-all");
   });
+
+  it("seeds redacted broker policies from createOptions on resume only when hosts and header names match", async () => {
+    const configured = {
+      allow: {
+        "api.example.com": [{ transform: [{ headers: { authorization: "Bearer secret" } }] }],
+      },
+    };
+    const matchingSandbox = createMockSandbox({ name: "resume-match" });
+    Object.assign(matchingSandbox, {
+      networkPolicy: {
+        allow: {
+          "api.example.com": [{ transform: [{ headers: { authorization: "<redacted>" } }] }],
+        },
+      },
+    });
+    const mismatchedSandbox = createMockSandbox({ name: "resume-mismatch" });
+    Object.assign(mismatchedSandbox, {
+      networkPolicy: {
+        allow: {
+          "other.example.com": [{ transform: [{ headers: { authorization: "<redacted>" } }] }],
+        },
+      },
+    });
+    let current = matchingSandbox;
+    const implementation = createVercelImplementation({
+      createOptions: { networkPolicy: configured },
+      loadSandboxModule: async () =>
+        ({
+          Sandbox: {
+            create: vi.fn(),
+            get: vi.fn(async () => current),
+          },
+        }) as never,
+    });
+    const matchingConn = await implementation.resume(
+      {
+        kind: "session",
+        resolveProjectPath: (p) => p,
+        session: {
+          auth: { current: null, initiator: null },
+          id: "s1",
+          turn: { id: "t1", sequence: 0 },
+        },
+        storagePath: "/tmp",
+      },
+      {},
+      { sandboxName: "resume-match", version: 3 },
+    );
+    await expect(matchingConn.extensions!.getNetworkPolicy()).resolves.toEqual(configured);
+
+    current = mismatchedSandbox;
+    const mismatchedConn = await implementation.resume(
+      {
+        kind: "session",
+        resolveProjectPath: (p) => p,
+        session: {
+          auth: { current: null, initiator: null },
+          id: "s2",
+          turn: { id: "t1", sequence: 0 },
+        },
+        storagePath: "/tmp",
+      },
+      {},
+      { sandboxName: "resume-mismatch", version: 3 },
+    );
+    await expect(mismatchedConn.extensions!.getNetworkPolicy()).resolves.toEqual({
+      allow: {
+        "other.example.com": [{ transform: [{ headers: { authorization: "<redacted>" } }] }],
+      },
+    });
+  });
 });

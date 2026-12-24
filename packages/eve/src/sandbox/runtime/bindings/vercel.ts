@@ -216,9 +216,25 @@ export function createVercelSandbox(
           if (!canSkipBaseSetup) {
             await ensureVercelSandboxBaseRuntime(sandbox);
           }
-          return createVercelConnection(sandbox, {
-            homeDir: usesEveBase ? VERCEL_EVE_SANDBOX_HOME_DIR : undefined,
-          });
+          const configuredPolicy = createOptions.networkPolicy as SandboxNetworkPolicy | undefined;
+          const livePolicy = sandbox.networkPolicy as SandboxNetworkPolicy | undefined;
+          const seedPolicy =
+            configuredPolicy !== undefined &&
+            livePolicy !== undefined &&
+            redactedPolicyMatchesShape(livePolicy, configuredPolicy)
+              ? configuredPolicy
+              : undefined;
+          return createVercelConnection(
+            sandbox,
+            { homeDir: usesEveBase ? VERCEL_EVE_SANDBOX_HOME_DIR : undefined },
+            seedPolicy === undefined
+              ? undefined
+              : {
+                  hasTrackedPolicy: true,
+                  liveNetworkPolicy: seedPolicy,
+                  ok: true,
+                },
+          );
         });
       } catch (error) {
         if (isVercelSnapshotNotFoundError(error)) {
@@ -992,3 +1008,43 @@ async function resolveVercelPaths(
 }
 
 const DEFAULT_SANDBOX_TIMEOUT_MS = 30 * 60 * 1_000;
+
+function policyShape(policy: SandboxNetworkPolicy): string | undefined {
+  if (typeof policy === "string") return undefined;
+  const allow = Reflect.get(policy, "allow");
+  if (allow === null || typeof allow !== "object") return undefined;
+  const entries = Object.entries(allow as Record<string, unknown>)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([host, rules]) => {
+      const headerSets = Array.isArray(rules)
+        ? rules
+            .flatMap((rule) => {
+              const transforms =
+                rule !== null && typeof rule === "object"
+                  ? Reflect.get(rule, "transform")
+                  : undefined;
+              return Array.isArray(transforms)
+                ? transforms.map((t) => {
+                    const headers =
+                      t !== null && typeof t === "object" ? Reflect.get(t, "headers") : undefined;
+                    return headers !== null && typeof headers === "object"
+                      ? Object.keys(headers as Record<string, unknown>).sort()
+                      : [];
+                  })
+                : [];
+            })
+            .filter((names) => names.length > 0)
+        : [];
+      return [host, headerSets];
+    });
+  return JSON.stringify(entries);
+}
+
+function redactedPolicyMatchesShape(
+  live: SandboxNetworkPolicy,
+  configured: SandboxNetworkPolicy,
+): boolean {
+  const liveShape = policyShape(live);
+  const configuredShape = policyShape(configured);
+  return liveShape !== undefined && liveShape === configuredShape;
+}
