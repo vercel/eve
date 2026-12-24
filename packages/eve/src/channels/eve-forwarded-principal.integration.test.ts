@@ -5,7 +5,7 @@ import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.j
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import type { RunInput, SessionAuthContext } from "#channel/types.js";
 import { contextStorage } from "#context/container.js";
-import { serializeContext } from "#runtime/sessions/serialize-context.js";
+import { serializeContext } from "#execution/session/serialize-context.js";
 import {
   AuthKey,
   InitiatorAuthKey,
@@ -19,8 +19,7 @@ import { buildSessionAttributes } from "#execution/eve-workflow-attributes.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { isConnectionAuthorizationFailedError } from "#public/connections/errors.js";
 import { principalKey, resolveConnectionPrincipal } from "#connections/runtime/principal.js";
-import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
 import { eveChannel, type EveChannelConfig } from "#channels/eve.js";
 import { attachRouteSessionCreator } from "#channel/route-context.js";
 import { captureLogRecords } from "#testing/log-records.js";
@@ -53,21 +52,11 @@ const FORWARDED_INITIATOR: SessionAuthContext = {
   subject: "U999",
 };
 
-function createEmptySkillBundle(): CompiledBundle {
-  return {
-    adapterRegistry: undefined as never,
-    compiledArtifactsSource: { kind: "bundled" },
-    graph: undefined as never,
-    modelMetadata: undefined as never,
-    nodeId: undefined,
-    resolvedAgent: { skills: [] } as never,
-    subagentRegistry: undefined as never,
-    toolRegistry: undefined as never,
-    turnAgent: undefined as never,
-  };
-}
-
-const EMPTY_SKILL_AGENT = fromCompiledBundle(createEmptySkillBundle());
+const EMPTY_SKILL_AGENT = sessionAgentFromConfig({
+  id: "empty-skill-agent",
+  model: "openai/gpt-5.4",
+  name: "empty-skill-agent",
+});
 
 function createEveCreateHandler(input: EveChannelConfig) {
   const channel = eveChannel(input);

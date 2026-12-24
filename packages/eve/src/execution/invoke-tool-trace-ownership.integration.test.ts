@@ -15,7 +15,7 @@ import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { defineJsonSchema } from "#tools/schema.js";
 import { AgentTraceSpanProcessor } from "#instrumentation/tracing/local/agent-trace-span-processor.js";
 import { traceSessionIdFromContext } from "#instrumentation/tracing/eve/conversation-context.js";

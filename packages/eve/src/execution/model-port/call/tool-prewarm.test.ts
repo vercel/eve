@@ -21,7 +21,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
 import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type {
   ConnectionClient,
@@ -29,7 +29,7 @@ import type {
   TokenResult,
 } from "#shared/connection-types.js";
 import { ALICE, BOB, gate } from "#testing/core-session.js";
-import { catalogFloorLayerFor } from "#compiler/stack/catalog.js";
+import { catalogFloorLayerFor } from "#execution/catalog/floor-layer.js";
 import { connectionsLayer } from "#compiler/stack/connections.js";
 import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
 import { stackOf } from "#definitions/harness/stack.js";

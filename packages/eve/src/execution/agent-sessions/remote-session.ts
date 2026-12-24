@@ -6,6 +6,7 @@ import {
   continueRemoteAgentSession,
   resetRemoteAgentSession,
   resolveRemoteAgentForAction,
+  resolveRemoteNodeUrl,
   startRemoteAgentSession,
 } from "#execution/agent-sessions/remote.js";
 import { remoteAgentCredentials } from "#execution/agent-sessions/remote-credentials.js";
@@ -26,8 +27,8 @@ import type { SessionAuth } from "#context/keys.js";
 import { turnCapabilities } from "#context/session-schedule.js";
 import { isRemoteReplyHookToken } from "#execution/callback-hook-tokens.js";
 import { loadAgentRoster, type AgentRoster } from "#execution/agent-sessions/roster.js";
-import type { RemoteAgentCredentials } from "#runtime/subagents/dynamic-remote-agent-config.js";
-import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
+import type { RemoteAgentCredentials } from "#subagents/dynamic-remote-agent-config.js";
+import type { ResolvedRuntimeRemoteAgentNode } from "#compiler/types.js";
 
 export async function startRemoteSession(
   input: SessionStart<RemoteStartTarget>,
@@ -38,7 +39,7 @@ export async function startRemoteSession(
   const replyTo = remoteReplyToken(input.replyTo, action.name);
   const registry = remoteRegistryOf(input.roster, action.remoteAgentName);
   const dynamicBinding = bindingFor(context, action.nodeId);
-  const remote = resolveRemoteAgentForAction({
+  const rawRemote = resolveRemoteAgentForAction({
     credentials:
       target.dynamicRemoteAgent === undefined
         ? undefined
@@ -51,6 +52,12 @@ export async function startRemoteSession(
     registry: registry.subagentsByNodeId,
     remoteAgentName: action.remoteAgentName,
   });
+  const resolvedUrl = await resolveRemoteNodeUrl(rawRemote);
+  const remote: ResolvedRuntimeRemoteAgentNode = {
+    ...rawRemote,
+    resolveUrl: undefined,
+    url: resolvedUrl,
+  };
   holdForwardedCaller(remote, auth.steeredBy, action.remoteAgentName);
   const { callbackBaseUrl } = access;
   const child = await startRemoteAgentSession({
@@ -75,7 +82,7 @@ export async function startRemoteSession(
     nodeId: action.nodeId,
     resolverId: action.nodeId,
     sessionId: child.sessionId,
-    url: remote.url,
+    url: resolvedUrl,
   };
   if (dynamicBinding !== undefined) address.dynamicBinding = dynamicBinding;
   if (child.earlierProtocol !== undefined) address.earlierProtocol = child.earlierProtocol;
@@ -157,7 +164,7 @@ async function resolveSessionRemote(
     registry: registry.subagentsByNodeId,
     remoteAgentName: address.name,
   });
-  return { ...resolved, url: address.url };
+  return { ...resolved, resolveUrl: undefined, url: address.url };
 }
 
 function bindingFor(

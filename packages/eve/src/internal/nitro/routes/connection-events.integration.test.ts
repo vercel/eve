@@ -17,8 +17,8 @@ vi.mock("#execution/hosts.js", async (importOriginal) => ({
 vi.mock("#internal/nitro/routes/runtime-stack.js", () => ({
   installWorkflowHost,
 }));
-vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
-  getCompiledRuntimeAgentBundle: load,
+vi.mock("#execution/session/runtime-artifacts-source.js", () => ({
+  resolveSessionAgentFromSource: load,
 }));
 vi.mock("#internal/nitro/routes/runtime-artifacts.js", () => ({
   resolveNitroCompiledArtifactsSource: () => ({ kind: "disk", appRoot: "/virtual/events" }),
@@ -44,15 +44,13 @@ beforeEach(() => {
   verify.mockResolvedValue(envelope);
   deliver.mockResolvedValue(true);
   load.mockResolvedValue({
-    compiledArtifactsSource: artifacts,
-    resolvedAgent: {
-      connections: [
-        {
-          connectionName: "issues",
-          experimental_events: { backend: { verify } },
-        },
-      ],
-    },
+    source: artifacts,
+    connections: () => [
+      {
+        connectionName: "issues",
+        experimental_events: { backend: { verify } },
+      },
+    ],
   });
 });
 afterEach(() => {
@@ -126,7 +124,7 @@ it("tells Connect an ended watch is gone and leaves failed deliveries retryable"
 });
 
 it("does not expose a receiver when the connection has not opted in", async () => {
-  load.mockResolvedValue({ resolvedAgent: { connections: [] } });
+  load.mockResolvedValue({ source: artifacts, connections: () => [] });
   expect((await handleConnectionEventRequest(input, request())).status).toBe(404);
   expect(verify).not.toHaveBeenCalled();
 });

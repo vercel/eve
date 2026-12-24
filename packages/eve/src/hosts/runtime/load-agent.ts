@@ -1,4 +1,5 @@
-import { loadNodeAgentModules } from "#hosts/runtime/load-agent-modules.js";
+import { loadAgentConfigFromDirectory } from "#compiler/build-manifest.js";
+import { resolveRuntimeModelReference } from "#models/resolve-model.js";
 import { registerLoadedAgent } from "./internal.js";
 import type { LoadedAgent } from "./types.js";
 
@@ -16,17 +17,12 @@ export async function loadAgent(
   dir: string,
   options: RuntimeLoadAgentOptions = {},
 ): Promise<LoadedAgent> {
-  const { loadAgent: loadCompiledAgent, resolveRuntimeModelReference } =
-    await loadNodeAgentModules();
-  const sessionAgent = await loadCompiledAgent(dir, { appRoot: options.appRoot });
-  const graph = sessionAgent.compiled?.agentGraph;
-  if (graph === undefined) {
-    throw new Error(`Loaded agent "${sessionAgent.id}" is missing its compiled AgentGraph.`);
-  }
+  const loaded = await loadAgentConfigFromDirectory(dir, { appRoot: options.appRoot });
   return registerLoadedAgent({
-    graph,
-    id: sessionAgent.id,
-    name: sessionAgent.name,
+    appRoot: loaded.appRoot,
+    config: loaded.config,
+    id: loaded.id,
+    name: loaded.name,
     resolveModel: (reference) => resolveRuntimeModelReference(reference),
   });
 }

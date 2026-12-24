@@ -12,7 +12,7 @@ import { createStatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineInstructions } from "#public/instructions/index.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { defineTool } from "#tools/definition.js";
 import { offloadContent } from "#tools/offload-content.js";
 

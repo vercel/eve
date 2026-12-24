@@ -1,5 +1,5 @@
 import type { Runtime } from "#channel/types.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { TestHostKind } from "#testing/test-host-kind.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 

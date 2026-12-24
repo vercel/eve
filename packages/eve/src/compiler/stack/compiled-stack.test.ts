@@ -2,15 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
-import { buildDirectoryHarness } from "./catalog.js";
+import { buildDirectoryHarness } from "#execution/catalog/floor-layer.js";
 import {
   buildAgentStack,
   parentModelLayerFor,
   settingsOf,
   type AgentPlan,
 } from "./compiled-stack.js";
-import { instructionsLayerFor } from "./instructions.js";
-import { skillsLayerFor } from "./skills.js";
+import { instructionsLayerFor } from "#execution/instructions/layer.js";
+import { skillsLayerFor } from "#execution/skills/layer.js";
 import { staticToolsLayer } from "./tools.js";
 import { harnessContext, toPublicTools } from "#definitions/harness/context.js";
 import {
@@ -52,8 +52,8 @@ describe("buildAgentStack", () => {
       tools: { dynamic: [layer("tool::deploy")], staticLayer: staticToolsLayer },
     });
     expect(ordered[0]).toBe("eve.model.parent");
-    expect(ordered[1]).toBe("harness:eve.directory.prune:16");
-    expect(ordered[2]).toBe("harness:eve.directory:15");
+    expect(ordered[1]).toBe("harness:eve.directory.prune:17");
+    expect(ordered[2]).toBe("harness:eve.directory:16");
     const floorStart = ordered.indexOf("eve.tools.runtime");
     expect(floorStart).toBeGreaterThan(2);
     expect(ordered.slice(3, floorStart).every((id) => id?.startsWith("harness:eve:"))).toBe(true);

@@ -6,7 +6,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
-import { compileAgent } from "#compiler/compile-agent.js";
+import { buildStaticManifest } from "#compiler/build-manifest.js";
 import { loadAgent } from "#embed/load-agent.js";
 import { createSession } from "#hosts/local/dev-session.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
@@ -14,7 +14,7 @@ import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { traceTestPhases } from "#testing/test-phase-trace.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 
 const MODEL_GLOBAL = "__eveLoadAgentModel";
 const TOOL_PHASE_GLOBAL = "__eveLoadAgentToolPhase";
@@ -138,7 +138,7 @@ describe("loadAgent", () => {
       }
     };
     const compiled = await run("compiled", async () => {
-      await trace.run("compiled:compile", () => compileAgent({ startPath: app.appRoot }));
+      await trace.run("compiled:compile", () => buildStaticManifest({ startPath: app.appRoot }));
       const runtime = createLocalRuntime({
         compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
       });
@@ -211,16 +211,16 @@ export default defineRemoteAgent({
     });
     vi.stubEnv("EVE_LOAD_AGENT_REVIEWER_URL", undefined);
     try {
-      await compileAgent({ startPath: app.appRoot });
+      await buildStaticManifest({ startPath: app.appRoot });
       const url = "https://reviewer.example";
       vi.stubEnv("EVE_LOAD_AGENT_REVIEWER_URL", url);
       const agent = await loadAgent(app.agentRoot);
-      expect(
-        agent.compiled?.subagentRegistry.subagentsByName.get("reviewer")?.definition,
-      ).toMatchObject({
-        kind: "remote",
-        url,
-      });
+      const reviewerEntry = agent.config?.subagents?.reviewer;
+      expect(reviewerEntry).toBeDefined();
+      const rawUrl = (reviewerEntry as { readonly url?: string | (() => Promise<string> | string) })
+        .url;
+      const resolvedUrl = typeof rawUrl === "function" ? await rawUrl() : rawUrl;
+      expect(resolvedUrl).toBe(url);
     } finally {
       vi.unstubAllEnvs();
     }

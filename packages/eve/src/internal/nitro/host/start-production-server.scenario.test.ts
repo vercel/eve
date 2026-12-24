@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { compileAgentInWorkspace } from "#compiler/compile-agent.js";
+import { buildStaticManifestInWorkspace } from "#compiler/build-manifest.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { startProductionServer } from "./start-production-server.js";
 
@@ -36,7 +36,7 @@ describe("production server output", () => {
         },
       });
       const artifactsRoot = join(appRoot, ".output", ".eve");
-      await compileAgentInWorkspace({
+      await buildStaticManifestInWorkspace({
         artifactLocations: { publishedRoot: artifactsRoot, writeRoot: artifactsRoot },
         startPath: appRoot,
       });

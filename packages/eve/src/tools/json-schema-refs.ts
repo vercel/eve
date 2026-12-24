@@ -1,29 +1,43 @@
 import { isObject } from "#shared/guards.js";
 import { isJsonObjectValue, type JsonObject, type JsonValue } from "#shared/json.js";
 
-export function* followRefs(
+export function schemaIdOf(node: Record<string, unknown>): string {
+  return typeof node.$id === "string" ? node.$id : typeof node.id === "string" ? node.id : "";
+}
+
+export function schemaResourceOf(schema: Record<string, unknown>, current: JsonObject): JsonObject {
+  const id = schemaIdOf(schema);
+  return id.length > 0 && !id.startsWith("#") ? (schema as JsonObject) : current;
+}
+
+export function* followRefsWithResource(
   root: JsonObject,
   schema: unknown,
   resource: JsonObject = root,
-): Generator<Record<string, unknown>> {
+): Generator<{ readonly node: Record<string, unknown>; readonly resource: JsonObject }> {
   const seen = new Set<object>();
   let node = schema;
   let activeResource = resource;
   while (isObject(node) && !seen.has(node)) {
     seen.add(node);
-    if (
-      (typeof node.$id === "string" && node.$id.length > 0 && !node.$id.startsWith("#")) ||
-      (typeof node.id === "string" && node.id.length > 0 && !node.id.startsWith("#"))
-    ) {
-      activeResource = node as JsonObject;
-    }
-    yield node;
+    activeResource = schemaResourceOf(node, activeResource);
+    yield { node, resource: activeResource };
     const ref = typeof node.$ref === "string" ? node.$ref : undefined;
     if (ref === undefined) return;
     const resolved = resolveLocalRefWithResource(root, ref, activeResource);
     if (resolved === undefined) return;
     node = resolved.node;
     activeResource = resolved.resource;
+  }
+}
+
+export function* followRefs(
+  root: JsonObject,
+  schema: unknown,
+  resource: JsonObject = root,
+): Generator<Record<string, unknown>> {
+  for (const entry of followRefsWithResource(root, schema, resource)) {
+    yield entry.node;
   }
 }
 
@@ -37,13 +51,8 @@ function resolveUri(ref: string, baseUri?: string): string {
 }
 
 function resourceBaseUri(resource: JsonObject, fallback?: string): string | undefined {
-  const raw =
-    typeof resource.$id === "string" && resource.$id.length > 0 && !resource.$id.startsWith("#")
-      ? resource.$id
-      : typeof resource.id === "string" && resource.id.length > 0 && !resource.id.startsWith("#")
-        ? resource.id
-        : undefined;
-  return raw === undefined ? fallback : resolveUri(raw, fallback);
+  const raw = schemaIdOf(resource);
+  return raw.length > 0 && !raw.startsWith("#") ? resolveUri(raw, fallback) : fallback;
 }
 
 const DATA_KEYWORDS = new Set(["const", "default", "enum", "examples"]);
@@ -76,6 +85,32 @@ export function resolveLocalRefWithResource(
   return node === undefined ? undefined : { node, resource: target };
 }
 
+export function resolveDynamicRefWithResource(
+  root: JsonObject,
+  ref: unknown,
+  resource: JsonObject = root,
+  dynamicScope: readonly JsonObject[] = [root],
+): ResolvedLocalRef | undefined {
+  if (typeof ref !== "string" || ref.length === 0) return undefined;
+  const lexical = resolveLocalRefWithResource(root, ref, resource);
+  const hashIndex = ref.indexOf("#");
+  const fragment = hashIndex === -1 ? "" : ref.slice(hashIndex);
+  const anchor = fragment.length > 1 && !fragment.startsWith("#/") ? fragment.slice(1) : undefined;
+  if (anchor !== undefined) {
+    const lexicalHasDynamicAnchor =
+      lexical !== undefined && isObject(lexical.node) && lexical.node.$dynamicAnchor === anchor;
+    if (lexicalHasDynamicAnchor || lexical === undefined) {
+      for (const scopeResource of dynamicScope) {
+        const found = findLocalAnchor(scopeResource, anchor, new Set(), scopeResource, true);
+        if (found !== undefined) {
+          return { node: found, resource: scopeResource };
+        }
+      }
+    }
+  }
+  return lexical;
+}
+
 export function resolveLocalRef(
   root: JsonObject,
   ref: unknown,
@@ -98,6 +133,25 @@ function resolveFragment(resource: JsonObject, ref: string): unknown {
   return node;
 }
 
+function searchSchemaChildren<T>(
+  node: Record<string, unknown>,
+  visit: (child: unknown) => T | undefined,
+): T | undefined {
+  for (const [key, value] of Object.entries(node)) {
+    if (DATA_KEYWORDS.has(key)) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = visit(item);
+        if (found !== undefined) return found;
+      }
+    } else {
+      const found = visit(value);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
 function findResourceById(
   node: unknown,
   id: string,
@@ -106,28 +160,13 @@ function findResourceById(
 ): JsonObject | undefined {
   if (!isObject(node) || seen.has(node)) return undefined;
   seen.add(node);
-  const rawId =
-    typeof node.$id === "string" ? node.$id : typeof node.id === "string" ? node.id : "";
+  const rawId = schemaIdOf(node);
   const trimmed = rawId.endsWith("#") ? rawId.slice(0, -1) : rawId;
   const resolvedId =
     trimmed.length > 0 && !trimmed.startsWith("#") ? resolveUri(trimmed, baseUri) : trimmed;
   const nextBase = resolvedId.length > 0 && !resolvedId.startsWith("#") ? resolvedId : baseUri;
-  if (resolvedId === id || trimmed === id) {
-    return node as JsonObject;
-  }
-  for (const [key, value] of Object.entries(node)) {
-    if (DATA_KEYWORDS.has(key)) continue;
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        const found = findResourceById(item, id, seen, nextBase);
-        if (found !== undefined) return found;
-      }
-    } else {
-      const found = findResourceById(value, id, seen, nextBase);
-      if (found !== undefined) return found;
-    }
-  }
-  return undefined;
+  if (resolvedId === id || trimmed === id) return node as JsonObject;
+  return searchSchemaChildren(node, (child) => findResourceById(child, id, seen, nextBase));
 }
 
 function findLocalAnchor(
@@ -135,30 +174,24 @@ function findLocalAnchor(
   anchor: string,
   seen: Set<object>,
   origin: JsonObject,
+  dynamicOnly = false,
 ): unknown {
   if (!isObject(node) || seen.has(node)) return undefined;
   seen.add(node);
   if (node !== origin) {
-    const nestedId =
-      typeof node.$id === "string" ? node.$id : typeof node.id === "string" ? node.id : "";
+    const nestedId = schemaIdOf(node);
     if (nestedId.length > 0 && !nestedId.startsWith("#")) return undefined;
   }
-  if (node.$anchor === anchor || node.$id === `#${anchor}` || node.id === `#${anchor}`) {
+  if (
+    node.$dynamicAnchor === anchor ||
+    (!dynamicOnly &&
+      (node.$anchor === anchor || node.$id === `#${anchor}` || node.id === `#${anchor}`))
+  ) {
     return node;
   }
-  for (const [key, value] of Object.entries(node)) {
-    if (DATA_KEYWORDS.has(key)) continue;
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        const found = findLocalAnchor(item, anchor, seen, origin);
-        if (found !== undefined) return found;
-      }
-    } else {
-      const found = findLocalAnchor(value, anchor, seen, origin);
-      if (found !== undefined) return found;
-    }
-  }
-  return undefined;
+  return searchSchemaChildren(node, (child) =>
+    findLocalAnchor(child, anchor, seen, origin, dynamicOnly),
+  );
 }
 
 export const SUBSCHEMA_KEYWORDS = [

@@ -1,30 +1,28 @@
 // @linux-only: TUI placeholder from agent info; virtual paths
 import { expect, it } from "vitest";
 
+import { buildStaticManifest } from "#compiler/build-manifest.js";
 import { defaultDevelopmentExtensions } from "#compiler/development-extensions.js";
-import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
-import { createAgentSourceManifest } from "#discover/manifest.js";
 import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
 import { AGENT_INSTRUCTIONS_TEMPLATE } from "#setup/scaffold/create/instructions-template.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { initialPromptPlaceholder } from "./composer/prompt-placeholder.js";
 
+const createAppRoot = useTemporaryAppRoots();
+
 it("recognizes scaffold instructions and bundled capabilities through compiled agent info", async () => {
-  const source = createAgentSourceManifest({
-    agentId: "local-cues",
-    agentRoot: "/virtual/local-cues/agent",
-    appRoot: "/virtual/local-cues",
+  const app = await createAppRoot("eve-prompt-placeholder-", {
+    files: {
+      "agent/instructions.md": AGENT_INSTRUCTIONS_TEMPLATE,
+    },
   });
-  source.sources.push({
-    sourceId: "instructions.md",
-    logicalPath: "instructions.md",
-    sourceKind: "markdown",
-    definition: { content: AGENT_INSTRUCTIONS_TEMPLATE },
-  });
-  const { graph, hostMetadata } = await buildAgentGraphFromSource(source, {
+  const { agentConfig, hostMetadata } = await buildStaticManifest({
     developmentExtensions: defaultDevelopmentExtensions(),
+    startPath: app.appRoot,
+    writeToDisk: false,
   });
   const info = buildAgentInfoResponse(
-    { graph, hostMetadata, schedules: [] },
+    { agentConfig, hostMetadata, schedules: [] },
     { mode: "development", gatewayCredentials: { apiKey: false, oidc: false } },
   );
 

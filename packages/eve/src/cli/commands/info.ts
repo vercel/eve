@@ -1,10 +1,21 @@
 import { type CliRow, createCliTheme, renderCliSection } from "#cli/ui/output.js";
-import type { HostSubagentMetadata } from "#shared/host-metadata.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
-import type { ResolvedInstructionsDefinition, ResolvedToolDefinition } from "#runtime/types.js";
+import { isDynamicSentinel } from "#dynamic/definition.js";
+import { instructionEntriesOf, type RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { flattenAgentConfigExtensions } from "#hosts/runtime/lower-agent-config.js";
+import { configuredModelIdOf } from "#models/options.js";
+import { resolveSchedulesFromConfig } from "#schedules/runtime/resolve-schedule.js";
 import { type ApplicationInspection, inspectApplication } from "#services/inspect-application.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
+import type { HostNodeMetadata, HostSubagentMetadata } from "#shared/host-metadata.js";
 import type { JsonObject } from "#shared/json.js";
+import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
+import { isDisabledToolSentinel } from "#tools/definition.js";
+import { isWebSearchToolDefinition } from "#tools/provided/web-search.js";
+import {
+  serializeModelInputSchema,
+  toInputSchema,
+  UNSPECIFIED_INPUT_SCHEMA,
+} from "#tools/schema.js";
 
 interface CliInfoLogger {
   log(message: string): void;
@@ -40,16 +51,128 @@ export interface ApplicationInfoJson {
   } | null;
 }
 
-function formatInstructions(instructions: readonly ResolvedInstructionsDefinition[]): string {
-  return instructions
-    .map((instructions) => `${instructions.logicalPath} (${instructions.role})`)
-    .join(", ");
+function summarizeInstructions(
+  config: RuntimeAgentDefinition | undefined,
+  rootMeta?: HostNodeMetadata,
+): string | null {
+  if (config?.instructions === undefined) return null;
+  const bindings = Object.values(rootMeta?.bindings ?? {});
+  const entries = instructionEntriesOf(config.instructions).flatMap(([key, entry], idx) => {
+    if (isDynamicSentinel(entry)) return [];
+    const fallback =
+      key === undefined
+        ? Array.isArray(config.instructions)
+          ? `instructions/${idx}.md`
+          : "instructions.md"
+        : key === "instructions"
+          ? "instructions.md"
+          : `instructions/${key}.ts`;
+    const prefix =
+      key === undefined || key === "instructions" ? "instructions." : `instructions/${key}.`;
+    const path =
+      bindings.find(
+        (b) =>
+          b.logicalPath === fallback ||
+          b.logicalPath.startsWith(prefix) ||
+          (key !== undefined && b.logicalPath === `instructions/${key}`),
+      )?.logicalPath ?? fallback;
+    const role =
+      typeof entry === "object" && entry !== null && "role" in entry && entry.role === "user"
+        ? "user"
+        : "system";
+    return [`${path} (${role})`];
+  });
+  return entries.length === 0 ? null : entries.join(", ");
+}
+
+function staticToolNames(config: RuntimeAgentDefinition | undefined): string[] {
+  if (config === undefined) return [];
+  const flat = flattenAgentConfigExtensions(config);
+  const disabled = new Set(flat.disabledTools ?? []);
+  return Object.entries(flat.tools ?? {}).flatMap(([name, entry]) =>
+    disabled.has(name) ||
+    isDynamicSentinel(entry) ||
+    isDisabledToolSentinel(entry) ||
+    typeof entry !== "object" ||
+    entry === null
+      ? []
+      : [name],
+  );
+}
+
+function modelInputSchemas(config: RuntimeAgentDefinition | undefined): Record<string, JsonObject> {
+  if (config === undefined) return {};
+  const flat = flattenAgentConfigExtensions(config);
+  const disabled = new Set(flat.disabledTools ?? []);
+  const out: Record<string, JsonObject> = {};
+  for (const [name, entry] of Object.entries(flat.tools ?? {})) {
+    if (
+      disabled.has(name) ||
+      isDynamicSentinel(entry) ||
+      isDisabledToolSentinel(entry) ||
+      isWebSearchToolDefinition(entry) ||
+      typeof entry !== "object" ||
+      entry === null
+    )
+      continue;
+    const raw = (entry as { readonly inputSchema?: unknown }).inputSchema;
+    const schema = serializeModelInputSchema(
+      toInputSchema((raw ?? null) as never) ?? UNSPECIFIED_INPUT_SCHEMA,
+    );
+    out[name] = schema;
+  }
+  return out;
+}
+
+function findSubagentConfig(
+  root: RuntimeAgentDefinition,
+  path: readonly string[],
+): RuntimeAgentDefinition | undefined {
+  let current = flattenAgentConfigExtensions(root);
+  for (const segment of path) {
+    const next = current.subagents?.[segment];
+    if (next === undefined || isDynamicSentinel(next) || isRemoteAgentDefinition(next)) {
+      return undefined;
+    }
+    current = flattenAgentConfigExtensions(next);
+  }
+  return current;
+}
+
+function subagentModelInputSchemas(
+  rootConfig: RuntimeAgentDefinition,
+  subagents: readonly HostSubagentMetadata[],
+): Record<string, Record<string, JsonObject>> {
+  const byNodeId = new Map(subagents.map((s) => [s.nodeId, s]));
+  const segmentsOf = (sub: HostSubagentMetadata): string[] => {
+    const parent = byNodeId.get(sub.parentNodeId);
+    return parent === undefined ? [sub.name] : [...segmentsOf(parent), sub.name];
+  };
+  return Object.fromEntries(
+    subagents.map((sub) => {
+      const segs = segmentsOf(sub);
+      return [segs.join("/"), modelInputSchemas(findSubagentConfig(rootConfig, segs))];
+    }),
+  );
 }
 
 export function buildApplicationInfoJson(inspection: ApplicationInspection): ApplicationInfoJson {
   const { application: info, compiledState, messaging } = inspection;
-  const rootAgent = compiledState?.graph.root.agent;
+  const rootConfig =
+    compiledState !== null ? flattenAgentConfigExtensions(compiledState.agentConfig) : undefined;
   const rootMeta = compiledState?.hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID];
+  const modelId = configuredModelIdOf(rootConfig?.model) ?? null;
+  const skills = Object.entries(rootConfig?.skills ?? {}).flatMap(([key, entry]) => {
+    if (isDynamicSentinel(entry) || typeof entry !== "object" || entry === null) return [];
+    const name = (entry as { readonly name?: unknown }).name;
+    return [typeof name === "string" ? name : key];
+  });
+  const tools = staticToolNames(rootConfig);
+  const schedules = resolveSchedulesFromConfig(
+    rootConfig?.schedules,
+    rootConfig?.name ?? "agent",
+  ).map((s) => s.name);
+
   return {
     appRoot: info.appRoot,
     agentRoot: compiledState?.project.agentRoot ?? null,
@@ -61,22 +184,22 @@ export function buildApplicationInfoJson(inspection: ApplicationInspection): App
           warnings: compiledState.metadata.discovery.summary.warnings,
         }
       : null,
-    model: rootAgent?.config?.model?.id ?? null,
-    instructions:
-      rootAgent === undefined || rootAgent.instructions.length === 0
-        ? null
-        : formatInstructions(rootAgent.instructions),
-    skills: (rootAgent?.skills ?? []).map((skill) => skill.name),
-    tools: (rootAgent?.tools ?? []).map((tool) => tool.name),
+    model: modelId,
+    instructions: summarizeInstructions(rootConfig, rootMeta),
+    skills,
+    tools,
     toolInputSchemas: {
-      root: modelInputSchemas(rootAgent?.tools ?? []),
+      root: modelInputSchemas(rootConfig),
       subagents:
         compiledState === null
           ? {}
-          : subagentModelInputSchemas(compiledState.graph, compiledState.hostMetadata.subagents),
+          : subagentModelInputSchemas(
+              compiledState.agentConfig,
+              compiledState.hostMetadata.subagents,
+            ),
     },
     subagents: (compiledState?.hostMetadata.subagents ?? []).map((subagent) => subagent.name),
-    schedules: (rootAgent?.schedules ?? []).map((schedule) => schedule.name),
+    schedules,
     channels: (rootMeta?.channelRoutes.effective ?? []).map((channel) => ({
       name: channel.name,
       kind: channel.adapterKind ?? null,
@@ -97,31 +220,6 @@ export function buildApplicationInfoJson(inspection: ApplicationInspection): App
         }
       : null,
   };
-}
-
-function modelInputSchemas(tools: readonly ResolvedToolDefinition[]): Record<string, JsonObject> {
-  return Object.fromEntries(
-    tools.flatMap((tool) =>
-      tool.modelInputSchema === undefined ? [] : [[tool.name, tool.modelInputSchema]],
-    ),
-  );
-}
-
-function subagentModelInputSchemas(
-  graph: ResolvedAgentGraphBundle,
-  subagents: readonly HostSubagentMetadata[],
-): Record<string, Record<string, JsonObject>> {
-  const subagentsByNodeId = new Map(subagents.map((subagent) => [subagent.nodeId, subagent]));
-  const pathOf = (subagent: HostSubagentMetadata): string => {
-    const parent = subagentsByNodeId.get(subagent.parentNodeId);
-    return parent === undefined ? subagent.name : `${pathOf(parent)}/${subagent.name}`;
-  };
-  return Object.fromEntries(
-    subagents.map((subagent) => [
-      pathOf(subagent),
-      modelInputSchemas(graph.nodesByNodeId.get(subagent.nodeId)?.agent.tools ?? []),
-    ]),
-  );
 }
 
 function pluralize(count: number, noun: string): string {
@@ -170,7 +268,7 @@ export function renderApplicationInfo(inspection: ApplicationInspection): string
   const instructionsRows: CliRow[] = [];
 
   if (compiledState !== null) {
-    const rootAgent = compiledState.graph.root.agent;
+    const json = buildApplicationInfoJson(inspection);
     applicationRows.push(
       { label: "Agent Root", value: compiledState.project.agentRoot },
       { label: "Layout", value: compiledState.project.layout },
@@ -194,16 +292,15 @@ export function renderApplicationInfo(inspection: ApplicationInspection): string
       },
       {
         label: "Instructions",
-        value:
-          rootAgent.instructions.length === 0 ? "none" : formatInstructions(rootAgent.instructions),
+        value: json.instructions ?? "none",
       },
-      { label: "Skills", value: pluralize(rootAgent.skills.length, "skill") },
-      { label: "Tools", value: pluralize(rootAgent.tools.length, "tool") },
+      { label: "Skills", value: pluralize(json.skills.length, "skill") },
+      { label: "Tools", value: pluralize(json.tools.length, "tool") },
       {
         label: "Subagents",
         value: pluralize(compiledState.hostMetadata.subagents.length, "subagent"),
       },
-      { label: "Schedules", value: pluralize((rootAgent.schedules ?? []).length, "schedule") },
+      { label: "Schedules", value: pluralize(json.schedules.length, "schedule") },
     );
     artifactRows.unshift(
       { label: "Agent Entry", value: compiledState.paths.agentEntryPath },
@@ -212,9 +309,9 @@ export function renderApplicationInfo(inspection: ApplicationInspection): string
       { label: "Metadata", value: compiledState.paths.compileMetadataPath },
     );
     instructionsRows.push(
-      rootAgent.instructions.length === 0
+      json.instructions === null
         ? { label: "Instructions", value: "No instructions prompt discovered." }
-        : { label: "Instructions", value: formatInstructions(rootAgent.instructions) },
+        : { label: "Instructions", value: json.instructions },
     );
   } else {
     applicationRows.push({ label: "Compile", tone: "warning", value: "unavailable" });

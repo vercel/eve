@@ -55,7 +55,7 @@ import {
 } from "#hosts/workflow/runtime/runtime.js";
 import { assertStartClaims, pinRunId } from "#hosts/workflow/runtime/start-claim.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
-import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
+import { runtimeNodeId } from "#execution/session/session-agent.js";
 import { normalizeEveAttributes } from "#shared/normalize-attributes.js";
 import {
   readSessionActiveTurn,

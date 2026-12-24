@@ -1,4 +1,4 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 
 import { McpToolCatalogAgentScopeKey } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import type { StepLifecyclePort, StepLifecycleScope } from "#context/core-host.js";
@@ -32,10 +32,17 @@ import type { AuthorizationCallbackInput, SignInCompletions } from "#harness/typ
 import type { WrittenEvent } from "#protocol/session-event.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
-import { consumeAuthorizationCallbacks, dropClosedSignInResults } from "#runtime/auth-ports.js";
-import { owningSandboxDefinition } from "#runtime/sandbox/registry.js";
-import type { AgentSandbox } from "#runtime/sessions/session-agent.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import { consumeAuthorizationCallbacks, dropClosedSignInResults } from "#connections/auth-ports.js";
+import { owningSandboxDefinition } from "#sandbox/registry.js";
+import type { AgentSandbox } from "#execution/session/session-agent.js";
+import type {
+  ResolvedChannelDefinition,
+  ResolvedConnectionDefinition,
+  ResolvedScheduleCollection,
+} from "#compiler/types.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
+import { SubscriptionRuntimeTargetKey } from "#execution/subscriptions/runtime-target.js";
+import { ScheduleDispatchTargetKey } from "#schedules/runtime/collection-client.js";
 import type { SandboxProviderRuntime } from "#sandbox/provider.js";
 import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import {
@@ -72,10 +79,12 @@ export interface InlineNodeResources {
   readonly agentId?: string;
   readonly agentName?: string;
   readonly catalogScopeId?: string;
+  readonly channels?: readonly ResolvedChannelDefinition[];
   readonly connections?: () => readonly ResolvedConnectionDefinition[] | undefined;
   readonly defaultModelId?: string;
   readonly nodeId?: string;
   readonly sandbox?: () => Promise<AgentSandbox | undefined>;
+  readonly scheduleCollections?: readonly ResolvedScheduleCollection[];
 }
 
 export interface RuntimeStepLifecycle {
@@ -202,8 +211,28 @@ export function createRuntimeStepLifecycle(
         nodeId: resources.nodeId,
       });
     }
-    const connectionRegistry = createStepConnectionRegistry(ctx, resources?.connections?.());
+    const resolvedConnections = resources?.connections?.();
+    const connectionRegistry = createStepConnectionRegistry(ctx, resolvedConnections);
     if (connectionRegistry) ctx.setVirtualContext(ConnectionRegistryKey, connectionRegistry);
+    if (
+      (resources?.channels !== undefined && resources.channels.length > 0) ||
+      (resolvedConnections !== undefined && resolvedConnections.length > 0)
+    ) {
+      const servedAgentId = ctx.get(SessionAgentKey)?.source?.agentId;
+      ctx.setVirtualContext(SubscriptionRuntimeTargetKey, {
+        ...(servedAgentId !== undefined && { agentId: servedAgentId }),
+        channels: resources?.channels ?? [],
+        connections: resolvedConnections ?? [],
+      });
+    }
+    if (
+      (resources?.channels !== undefined && resources.channels.length > 0) ||
+      (resources?.scheduleCollections !== undefined && resources.scheduleCollections.length > 0)
+    ) {
+      ctx.setVirtualContext(ScheduleDispatchTargetKey, {
+        channels: resources?.channels ?? [],
+      });
+    }
     if (resources?.agentId !== undefined) {
       const existing = ctx.get(AgentIdentityKey);
       if (

@@ -5,7 +5,10 @@ import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-ch
 import { createSession } from "#channel/session.js";
 import { deliveryIdForIdempotencyKey } from "#channel/delivery-idempotency.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import {
+  createBundledRuntimeCompiledArtifactsSource,
+  resolveSessionAgentFromSource,
+} from "#execution/session/runtime-artifacts-source.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { getRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { captureTurnEvents } from "#testing/events.js";
@@ -18,7 +21,6 @@ import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
 import { defineDynamicSchedules } from "#schedules/subscription.js";
 import { createScheduleCollectionPayload } from "#schedules/runtime/payload.js";
 import { z } from "zod";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -282,9 +284,10 @@ describe("delivery idempotency", () => {
       await app.run(async () => {
         const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
         const runtime = createWorkflowRuntime({ compiledArtifactsSource });
-        const { graph } = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
-        const to = createCrossChannelToFn(runtime, toCrossChannelTargets(graph.root.channels));
-        const slack = graph.root.channels.find((channel) => channel.name === "slack")!.definition!;
+        const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
+        const channels = agent.channels?.() ?? [];
+        const to = createCrossChannelToFn(runtime, toCrossChannelTargets(channels));
+        const slack = channels.find((channel) => channel.name === "slack")!.definition!;
         const send = () =>
           to(slack, { channelId: "C_OPS" }).send("Alice opened incident 42.", {
             auth: null,
@@ -348,10 +351,10 @@ describe("delivery idempotency", () => {
     });
     await app.run(async () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-      const { graph } = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
+      const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
       const dispatcher = new ScheduleDispatcher({
         runtime: createWorkflowRuntime({ compiledArtifactsSource }),
-        channels: graph.root.channels,
+        channels: agent.channels?.() ?? [],
       });
       const definition = defineDynamicSchedules({
         provider: inMemoryScheduleProvider(),

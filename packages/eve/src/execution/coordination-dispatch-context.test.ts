@@ -8,8 +8,8 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { createTestSessionState } from "#testing/session-state.js";
 import { withPublished } from "#testing/session-machine.js";
 import { DefinitionsStateKey } from "#definitions/cached-slot.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
+import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 
 it("binds dynamic remote credentials to the dispatch checkpoint's parent view", () => {
   const ctx = new ContextContainer();
@@ -17,11 +17,12 @@ it("binds dynamic remote credentials to the dispatch checkpoint's parent view", 
   ctx.set(ChannelKey, { kind: "http", state: {} } as never);
   ctx.set(
     SessionAgentKey,
-    fromCompiledBundle({
-      resolvedAgent: { config: {} },
-      turnAgent: { id: "parent", tools: [], system: "Help Alice.", model: { id: "test/model" } },
-      subagentRegistry: { subagentsByName: new Map() },
-    } as never),
+    sessionAgentFromConfig({
+      id: "parent",
+      instructions: "Help Alice.",
+      model: "test/model",
+      name: "parent",
+    }),
   );
   ctx.set(DefinitionsStateKey, {
     latest: {},

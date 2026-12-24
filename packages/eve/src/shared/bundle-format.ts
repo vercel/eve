@@ -1,5 +1,5 @@
 /** The layout version of compiled bundles. It changes only when an eve release can no longer load bundles written by an earlier one. */
-export const BUNDLE_FORMAT_VERSION = 1;
+export const BUNDLE_FORMAT_VERSION = 2;
 
 /** Thrown when a compiled bundle was written under a different `BUNDLE_FORMAT_VERSION` than this eve release loads. */
 export class IncompatibleBundleFormatError extends Error {

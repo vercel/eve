@@ -1,6 +1,6 @@
 {
   "name": "eve",
-  "version": "1.25.0",
+  "version": "1.27.0",
   "private": false,
   "description": "Filesystem-first framework for durable backend AI agents. Run `eve init <name> --non-interactive` first to create a new project (scaffolds config, AGENTS.md, and bundled docs).",
   "keywords": [
@@ -53,7 +53,7 @@
     "./dist/src/instrumentation/tracing/eve/agent-otel-provider.js",
     "./dist/src/internal/package-imports-hook.js",
     "./dist/src/models/auth/transport.js",
-    "./dist/src/runtime/register-eve-host.js",
+    "./dist/src/hosts/register-eve-host.js",
     "./src/attachments/sandbox-ref-cache.ts",
     "./src/cli/dev/console-records-preload.ts",
     "./src/hosts/workflow/runtime/builtins.ts",
@@ -61,21 +61,13 @@
     "./src/instrumentation/tracing/eve/agent-otel-provider.ts",
     "./src/internal/package-imports-hook.ts",
     "./src/models/auth/transport.ts",
-    "./src/runtime/register-eve-host.ts",
+    "./src/hosts/register-eve-host.ts",
     "./src/setup/build.ts",
     "./src/testing/**"
   ],
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "imports": {
-    "#hosts/runtime/load-agent-modules.js": {
-      "eve-source": "./src/hosts/runtime/load-agent-modules.ts",
-      "default": "./dist/src/hosts/runtime/load-agent-modules.dist.js"
-    },
-    "#hosts/runtime/inline-agent-layers-loader.js": {
-      "eve-source": "./src/hosts/runtime/inline-agent-layers-loader.ts",
-      "default": "./dist/src/hosts/runtime/inline-agent-layers-loader.js"
-    },
     "#hosts/workflow/default-world-modules.js": {
       "eve-source": "./src/hosts/workflow/default-world-modules.ts",
       "default": "./dist/src/hosts/workflow/default-world-modules.dist.js"
@@ -741,10 +733,10 @@
       "default": "./dist/src/public/internal/channels.js"
     },
     "./internal/compiled-artifacts-override": {
-      "eve-source": "./dist/src/runtime/compiled-artifacts-override.js",
-      "types": "./dist/src/runtime/compiled-artifacts-override.d.ts",
-      "import": "./dist/src/runtime/compiled-artifacts-override.js",
-      "default": "./dist/src/runtime/compiled-artifacts-override.js"
+      "eve-source": "./dist/src/execution/session/runtime-artifacts-source.js",
+      "types": "./dist/src/execution/session/runtime-artifacts-source.d.ts",
+      "import": "./dist/src/execution/session/runtime-artifacts-source.js",
+      "default": "./dist/src/execution/session/runtime-artifacts-source.js"
     },
     "./internal/git": {
       "eve-source": "./dist/src/public/internal/git.js",

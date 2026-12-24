@@ -3,55 +3,71 @@ import { describe, expect, it } from "vitest";
 import { ContextContainer } from "#context/container.js";
 import { ParentSessionKey } from "#context/keys.js";
 import { DefinitionsStateKey } from "#definitions/cached-slot.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { compiledDelegates } from "#execution/agent-sessions/metadata.js";
 
-describe("a compiled agent's delegates", () => {
+describe("an agent's delegates", () => {
   it("includes root self-delegation and hidden static subagents", () => {
-    const ctx = context({
-      description: "Coordinate specialist work.",
-      nodeId: undefined,
-      subagentsByName: new Map([
-        [
-          "researcher",
-          {
-            definition: {
-              description: "Investigate difficult questions.",
-              kind: "subagent",
-              tool: false,
-            },
-          },
-        ],
-      ]),
-    });
+    const ctx = new ContextContainer();
+    const result = compiledDelegates(
+      {
+        description: "Coordinate specialist work.",
+        nodeId: undefined,
+        subagentRegistry: {
+          subagentsByName: new Map([
+            [
+              "researcher",
+              {
+                definition: {
+                  description: "Investigate difficult questions.",
+                  kind: "subagent",
+                  tool: false,
+                },
+              },
+            ],
+          ]),
+        } as never,
+      },
+      ctx,
+    );
 
-    expect(delegatesOf(ctx)).toEqual({
+    expect(result).toEqual({
       agent: { description: "Coordinate specialist work." },
       researcher: { description: "Investigate difficult questions." },
     });
   });
 
   it("includes root self-delegation with an empty description when the root has none", () => {
-    const ctx = context({ nodeId: undefined, subagentsByName: new Map() });
-
-    expect(delegatesOf(ctx)).toEqual({
-      agent: { description: "" },
-    });
+    const ctx = new ContextContainer();
+    expect(
+      compiledDelegates(
+        { nodeId: undefined, subagentRegistry: { subagentsByName: new Map() } as never },
+        ctx,
+      ),
+    ).toEqual({ agent: { description: "" } });
   });
 
   it("omits self-delegation from a delegated root copy", () => {
-    const ctx = context({
-      description: "Coordinate specialist work.",
-      nodeId: undefined,
-      parentSession: { rootSessionId: "root", sessionId: "parent", turnId: "turn" },
-      subagentsByName: new Map(),
-    });
+    const ctx = new ContextContainer();
+    ctx.set(ParentSessionKey, {
+      rootSessionId: "root",
+      sessionId: "parent",
+      turnId: "turn",
+    } as never);
 
-    expect(delegatesOf(ctx)).toEqual({});
+    expect(
+      compiledDelegates(
+        {
+          description: "Coordinate specialist work.",
+          nodeId: undefined,
+          subagentRegistry: { subagentsByName: new Map() } as never,
+        },
+        ctx,
+      ),
+    ).toEqual({});
   });
 
   it("uses the descriptions dynamic subagent slots hold without adding self-delegation", () => {
-    const ctx = context({ nodeId: "subagents/coordinator", subagentsByName: new Map() });
+    const ctx = new ContextContainer();
     ctx.set(DefinitionsStateKey, {
       latest: {},
       slots: {
@@ -67,31 +83,16 @@ describe("a compiled agent's delegates", () => {
       },
     } as never);
 
-    expect(delegatesOf(ctx)).toEqual({
+    expect(
+      compiledDelegates(
+        {
+          nodeId: "subagents/coordinator",
+          subagentRegistry: { subagentsByName: new Map() } as never,
+        },
+        ctx,
+      ),
+    ).toEqual({
       reviewer: { description: "Review this tenant." },
     });
   });
 });
-
-function context(input: {
-  readonly description?: string;
-  readonly nodeId: string | undefined;
-  readonly parentSession?: unknown;
-  readonly subagentsByName: ReadonlyMap<string, unknown>;
-}): ContextContainer {
-  const ctx = new ContextContainer();
-  ctx.set(
-    SessionAgentKey,
-    fromCompiledBundle({
-      nodeId: input.nodeId,
-      resolvedAgent: { config: { description: input.description } },
-      subagentRegistry: { subagentsByName: input.subagentsByName },
-    } as never),
-  );
-  if (input.parentSession !== undefined) ctx.set(ParentSessionKey, input.parentSession as never);
-  return ctx;
-}
-
-function delegatesOf(ctx: ContextContainer) {
-  return ctx.require(SessionAgentKey).delegates(ctx);
-}

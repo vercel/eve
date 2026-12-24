@@ -43,7 +43,7 @@ import {
 } from "#harness/messages.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
-import { compactionConfig } from "#execution/compaction/config.js";
+import { compactionConfig } from "#execution/compaction/engine.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
 import type { CredentialedModel, NativeCompactionPort } from "#context/core-host.js";
 import { createDirectModelCaller } from "#execution/model-port/call/direct-call.js";
@@ -97,7 +97,11 @@ export interface StrategyRun extends Pick<
 
 export async function compactionContext(
   run: StrategyRun,
-  input: { readonly history: readonly HarnessModelMessage[]; readonly tokens: number },
+  input: {
+    readonly history: readonly HarnessModelMessage[];
+    readonly promptMessages?: readonly ModelMessage[];
+    readonly tokens: number;
+  },
 ): Promise<HarnessCompactContext> {
   if (run.requested && run.overflow) {
     throw new Error("A compaction is either requested or an overflow retry, never both.");
@@ -111,6 +115,7 @@ export async function compactionContext(
       ? baseNative
       : { ...baseNative, isEnabled: isNativeEnabled };
   let history: EveModelMessage[] | undefined;
+  let promptMessages: EveModelMessage[] | undefined;
   const native: HarnessNativeCompaction | undefined = nativeCompaction && {
     compact: async (options) => {
       const fraction = options?.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
@@ -149,19 +154,113 @@ export async function compactionContext(
       summaryRatio: run.summaryRatio,
     },
   };
+  if (input.promptMessages !== undefined) {
+    const sourcePromptMessages = input.promptMessages;
+    Object.defineProperty(ctx, "promptMessages", {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return (promptMessages ??= cloneValue(fromAiSdkMessages(sourcePromptMessages)));
+      },
+    });
+  }
   return ctx;
+}
+
+function setOwnProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === "__proto__") {
+    Object.defineProperty(target, key, {
+      configurable: true,
+      enumerable: true,
+      value,
+      writable: true,
+    });
+  } else {
+    target[key] = value;
+  }
 }
 
 function cloneValue<T>(value: T): T {
   if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(cloneValue) as T;
   if (value instanceof URL) return new URL(value.href) as T;
   if (value instanceof Uint8Array) return Uint8Array.prototype.slice.call(value) as T;
-  const prototype = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) return structuredClone(value);
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key, cloneValue(item)]),
-  ) as T;
+  const rootProto = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && rootProto !== Object.prototype && rootProto !== null) {
+    return structuredClone(value);
+  }
+
+  const seen = new Map<object, unknown>();
+  const rootClone: unknown = Array.isArray(value)
+    ? Array.from({ length: value.length })
+    : rootProto === null
+      ? Object.create(null)
+      : {};
+  seen.set(value as object, rootClone);
+  const stack: Array<{ readonly source: object; readonly target: object }> = [
+    { source: value as object, target: rootClone as object },
+  ];
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    if (Array.isArray(frame.source)) {
+      const targetArr = frame.target as unknown[];
+      for (let i = 0; i < frame.source.length; i += 1) {
+        const item = frame.source[i];
+        if (item === null || typeof item !== "object") {
+          targetArr[i] = item;
+        } else if (item instanceof URL) {
+          targetArr[i] = new URL(item.href);
+        } else if (item instanceof Uint8Array) {
+          targetArr[i] = Uint8Array.prototype.slice.call(item);
+        } else if (seen.has(item)) {
+          targetArr[i] = seen.get(item);
+        } else {
+          const proto = Object.getPrototypeOf(item);
+          if (!Array.isArray(item) && proto !== Object.prototype && proto !== null) {
+            targetArr[i] = structuredClone(item);
+          } else {
+            const child: object = Array.isArray(item)
+              ? Array.from({ length: item.length })
+              : proto === null
+                ? Object.create(null)
+                : {};
+            seen.set(item, child);
+            targetArr[i] = child;
+            stack.push({ source: item, target: child });
+          }
+        }
+      }
+    } else {
+      const targetObj = frame.target as Record<string, unknown>;
+      for (const [key, item] of Object.entries(frame.source)) {
+        if (item === null || typeof item !== "object") {
+          setOwnProperty(targetObj, key, item);
+        } else if (item instanceof URL) {
+          setOwnProperty(targetObj, key, new URL(item.href));
+        } else if (item instanceof Uint8Array) {
+          setOwnProperty(targetObj, key, Uint8Array.prototype.slice.call(item));
+        } else if (seen.has(item)) {
+          setOwnProperty(targetObj, key, seen.get(item));
+        } else {
+          const proto = Object.getPrototypeOf(item);
+          if (!Array.isArray(item) && proto !== Object.prototype && proto !== null) {
+            setOwnProperty(targetObj, key, structuredClone(item));
+          } else {
+            const child: object = Array.isArray(item)
+              ? Array.from({ length: item.length })
+              : proto === null
+                ? Object.create(null)
+                : {};
+            seen.set(item, child);
+            setOwnProperty(targetObj, key, child);
+            stack.push({ source: item, target: child });
+          }
+        }
+      }
+    }
+  }
+
+  return rootClone as T;
 }
 
 interface CompactionStageSnapshot {
@@ -174,6 +273,7 @@ export const OVERFLOW_UNCOMPACTED_MESSAGE =
 
 interface HistoryBeforeCallInput {
   readonly messages: readonly HarnessModelMessage[];
+  readonly projectedPromptMessages?: readonly ModelMessage[];
   readonly promptMessages: readonly HarnessModelMessage[];
   readonly model: LanguageModel;
   readonly reference: RuntimeModelReference;
@@ -219,6 +319,7 @@ export async function historyBeforeCall(
       compaction,
       messages: input.messages,
       overflow: input.overflow === true,
+      projectedPromptMessages: input.projectedPromptMessages,
       promptMessages: prompt,
       request: input.request,
       requestEnvelopeTokens: input.requestEnvelopeTokens,
@@ -302,6 +403,7 @@ export async function decideHistory(
     readonly turnModel: () => Promise<CredentialedModel>;
     readonly turnReference: RuntimeModelReference;
     readonly turnSourceModel?: RuntimeModel;
+    readonly projectedPromptMessages?: readonly ModelMessage[];
     readonly promptMessages: readonly HarnessModelMessage[];
     readonly request?: RequestPrefix;
     readonly requested?: boolean;
@@ -479,9 +581,11 @@ export async function decideHistory(
         ? { allowNative: false, modelId: choice.reference.id, provider: "compaction.model" }
         : { allowNative, ...modelIdentity(choice.model) };
     }
-    return allowNative
-      ? { allowNative: true, ...(await turnIdentity()) }
-      : { allowNative: false, modelId: choice!.reference.id, provider: "compaction.model" };
+    if (allowNative) return { allowNative: true, ...(await turnIdentity()) };
+    if (choice !== undefined) {
+      return { allowNative: false, modelId: choice.reference.id, provider: "compaction.model" };
+    }
+    return { allowNative: false, ...(await turnIdentity()) };
   });
   const loadSnapshot = once(async (): Promise<CompactionStageSnapshot> => {
     if (initialSnapshot !== undefined) return initialSnapshot;
@@ -541,12 +645,16 @@ export async function decideHistory(
     run: DecideRun,
     history: readonly HarnessModelMessage[],
     tokens: number,
+    promptMessages: readonly ModelMessage[],
   ): Promise<readonly EveModelMessage[] | undefined> =>
     runOnion(
       compactLayers,
       undefined,
       async (compact, _, below) =>
-        compact(await compactionContext(runAt(run, history), { history, tokens }), () => below()),
+        compact(
+          await compactionContext(runAt(run, history), { history, promptMessages, tokens }),
+          () => below(),
+        ),
       (): readonly EveModelMessage[] | undefined => undefined,
     );
   const spendUsage = () => {
@@ -583,6 +691,7 @@ export async function decideHistory(
       { call, overflow: overflow === true, requested: input.requested === true },
       before,
       input.size,
+      input.projectedPromptMessages ?? input.promptMessages,
     );
     callFailures.forEach(throwIfSessionStreamDead);
     const next = kept === undefined ? undefined : (toAiSdkMessages(kept) as HarnessModelMessage[]);
@@ -608,6 +717,7 @@ export async function decideHistory(
         },
         messages,
         estimateTokens(messages, scale) + fixedTokens,
+        messages,
       );
       if (again !== undefined && !deepEqual(toAiSdkMessages(again), messages)) {
         throw new Error(

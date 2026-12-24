@@ -18,7 +18,7 @@ import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
 import { defineSkill } from "#public/skills/index.js";
 import { defineDynamic as defineDynamicConnection } from "#definitions/authoring/connections/dynamic.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 import { attachToolBehavior, readToolBehavior } from "#tools/behavior.js";

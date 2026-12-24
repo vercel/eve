@@ -1,7 +1,7 @@
-import type { AgentToolSpec } from "#compiler/agent-graph/spec.js";
+import type { CreateAgentToolEntry } from "#embed/create-agent.js";
 import { type TestRuntime, createTestRuntime } from "#testing/app-harness.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { ResolvedToolDefinition } from "#runtime/types.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import type { ResolvedToolDefinition } from "#compiler/types.js";
 import { serializeInputSchema, toInputSchema } from "#tools/schema.js";
 import {
   type WorkflowExecuteToolDefinition,
@@ -44,7 +44,7 @@ export async function createWorkflowToolRuntime(input: {
   readonly hooks?: Readonly<Record<string, unknown>>;
   readonly inputSchema?: ResolvedToolDefinition["inputSchema"];
   readonly toolName: string;
-  readonly tools?: Readonly<Record<string, AgentToolSpec>>;
+  readonly tools?: Readonly<Record<string, CreateAgentToolEntry>>;
 }): Promise<TestRuntime> {
   return await createTestRuntime({
     agent: { name: input.agentName },

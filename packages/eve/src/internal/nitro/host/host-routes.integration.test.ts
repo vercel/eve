@@ -8,11 +8,12 @@ import pg from "pg";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#shared/host-metadata.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import { markBuiltInHealthHandler } from "#eve-channel/support.js";
 import { WORKFLOW_BACKLOG_PATH } from "#shared/postgres-chart.js";
 import { workflowEntryReference } from "#hosts/workflow/references.js";
-import { installCompiledArtifactsOverride } from "#runtime/compiled-artifacts-override.js";
+import { installCompiledArtifactsOverride } from "#execution/session/runtime-artifacts-source.js";
 import { EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
@@ -86,7 +87,7 @@ function schedule(taskName: string, cron: string): ScheduleRegistration {
 function makeTarget(
   world?: string,
   channels?: readonly unknown[],
-): Pick<Parameters<typeof createHostRouteTable>[0], "channelRoutes" | "graph"> {
+): Pick<Parameters<typeof createHostRouteTable>[0], "agentConfig" | "channelRoutes"> {
   const channelRoutes: ChannelRoutePlan = {
     effective: [
       channel("GET", "/stream", {}),
@@ -101,20 +102,44 @@ function makeTarget(
     shadowed: [],
   };
   return {
-    channelRoutes,
-    graph: {
-      root: {
-        agent: {
-          config: {
-            name: "probe-agent",
-            ...(world !== undefined && { experimental: { workflow: { world } } }),
-          },
-          connections: [{ connectionName: "issues", experimental_events: {} }],
-          definitions: [],
-        },
-        ...(channels !== undefined && { channels }),
+    agentConfig: {
+      ...(channels !== undefined && {
+        channels: Object.fromEntries(
+          channels.map((entry, idx) => {
+            const raw = entry as {
+              readonly definition?: unknown;
+              readonly handler?: unknown;
+              readonly method?: string;
+              readonly name?: string;
+              readonly urlPath?: string;
+            };
+            const def =
+              raw.definition ??
+              (raw.method !== undefined && raw.urlPath !== undefined
+                ? { routes: [{ handler: raw.handler, method: raw.method, path: raw.urlPath }] }
+                : entry);
+            return [raw.name ?? `ch-${idx}`, def];
+          }),
+        ),
+      }),
+      connections: {
+        issues: defineMcpClientConnection({
+          auth: {
+            getToken: async () => ({ token: "credential" }),
+            vercelConnect: {
+              connector: "oauth/issues",
+              experimental_events: { createAdapter: vi.fn(), verify: vi.fn() },
+            },
+          } as never,
+          description: "Issues",
+          experimental: { events: { onEvent: () => undefined } },
+          url: "https://issues.example/mcp",
+        }) as never,
       },
+      ...(world !== undefined && { experimental: { workflow: { world } } }),
+      name: "probe-agent",
     } as never,
+    channelRoutes,
   };
 }
 

@@ -5,12 +5,12 @@ import type { Plugin } from "rolldown";
 
 import {
   collectRootChannelModuleBindings,
-  createAgentEntrySource,
   createChannelsEntrySource,
-} from "#compiler/agent-entry.js";
+  createStaticAgentEntrySource,
+  type StaticNodeSlotMap,
+} from "#compiler/static-agent-entry.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { extensionOverridePaths, type HostBuildMetadata } from "#shared/host-metadata.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import {
   createAuthoredModuleBuildOptions,
   evaluatedBundleSourcemap,
@@ -388,21 +388,23 @@ export async function bundleAuthoredAgentEntryForGeneration(input: {
   readonly agentEntryPath: string;
   readonly appRoot: string;
   readonly data?: "factory" | "inline";
-  readonly graph: ResolvedAgentGraphBundle;
   readonly hostBundle?: GenerationHostBundle;
   readonly hostMetadata: HostBuildMetadata;
+  readonly nodeSlots: Readonly<Record<string, StaticNodeSlotMap>>;
   readonly portable?: boolean;
   readonly resolveExternalPaths?: boolean;
+  readonly staticResources: Readonly<Record<string, unknown>>;
 }): Promise<AuthoredAgentEntryBundle> {
   const programmaticLoaderImportSpecifier = input.portable
     ? "eve/internal/programmatic-source-loader"
     : resolvePackageSourceFilePath("src/public/internal/programmatic-source-loader.ts");
-  const agentEntrySource = createAgentEntrySource({
+  const agentEntrySource = createStaticAgentEntrySource({
     agentEntryPath: input.agentEntryPath,
     data: input.portable ? "inline" : (input.data ?? "inline"),
-    graph: input.graph,
     hostMetadata: input.hostMetadata,
+    nodeSlots: input.nodeSlots,
     programmaticLoaderImportSpecifier,
+    staticResources: input.staticResources,
   });
   const { buildOptions, workflowSources } = createGenerationEntryBuildOptions({
     appRoot: input.appRoot,
@@ -436,10 +438,11 @@ export async function bundleAuthoredAgentEntryForGeneration(input: {
 export async function bundleAuthoredRuntimeEntriesForGeneration(input: {
   readonly agentEntryPath: string;
   readonly appRoot: string;
-  readonly graph: ResolvedAgentGraphBundle;
   readonly hostBundle?: GenerationHostBundle;
   readonly hostMetadata: HostBuildMetadata;
+  readonly nodeSlots: Readonly<Record<string, StaticNodeSlotMap>>;
   readonly resolveExternalPaths?: boolean;
+  readonly staticResources: Readonly<Record<string, unknown>>;
 }): Promise<AuthoredRuntimeEntryChunks> {
   const programmaticLoaderImportSpecifier = resolvePackageSourceFilePath(
     "src/public/internal/programmatic-source-loader.ts",
@@ -457,16 +460,17 @@ export async function bundleAuthoredRuntimeEntriesForGeneration(input: {
     rootMeta === undefined
       ? new Set<string>()
       : new Set(collectRootChannelModuleBindings(rootMeta).map((m) => m.sourceId));
-  const agentEntrySource = createAgentEntrySource({
+  const agentEntrySource = createStaticAgentEntrySource({
     agentEntryPath,
     data: "factory",
-    graph: input.graph,
     hostMetadata: input.hostMetadata,
+    nodeSlots: input.nodeSlots,
     programmaticLoaderImportSpecifier,
     sharedRootModules: {
       importSpecifier: `./${COMPILED_CHANNELS_ENTRY_FILE_NAME}`,
       sourceIds: sharedRootSourceIds,
     },
+    staticResources: input.staticResources,
   });
   const channelsEntrySource = createChannelsEntrySource({
     agentEntryPath: channelsEntryPath,

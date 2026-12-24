@@ -3,8 +3,8 @@ import { APICallError, jsonSchema } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { agentContentsOf } from "#compiler/stack/compiled-agent.js";
-import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
+import { defineDynamic } from "#dynamic/definition.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
@@ -26,7 +26,7 @@ import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { createCompactionHarness } from "#execution/compaction/strategies/default.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#models/bootstrap.js";
 import type { PublicAgentDynamicModelDefinition } from "#shared/agent-definition.js";
 import { CompactionOverflowError } from "#shared/compaction.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
@@ -36,7 +36,7 @@ import type {
   HarnessCompactionStrategy,
 } from "#shared/harness-definition.js";
 import { filterEventsByType } from "#testing/events.js";
-import { catalogFloorLayerFor } from "#compiler/stack/catalog.js";
+import { catalogFloorLayerFor } from "#execution/catalog/floor-layer.js";
 import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import { createBareStepRunner, type BareStepRunnerConfig } from "#testing/bare-core-session.js";
@@ -961,35 +961,26 @@ async function dynamicModelStack(input: {
   }[];
   readonly model: PublicAgentDynamicModelDefinition;
 }): Promise<HarnessStack> {
-  const sourceId = "agent.ts";
-  return buildAgentStack(
-    await agentContentsOf({
-      graph: { nodesByNodeId: new Map() },
-      modelMetadata: async () => ({}),
-      nodeId: "root",
-      resolvedAgent: {
-        config: {},
-        definitions: (input.definitions ?? []).map((definition) => {
-          const path = `${definition.kind === "tool" ? "tools" : "instructions"}/${definition.slug}.ts`;
-          return { ...definition, logicalPath: path, sourceId: path };
-        }),
-        instructions: [],
-        skills: [],
-      },
-      subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
-      toolRegistry: { toolsByName: new Map() },
-      turnAgent: {
-        compactionModel: input.compactionModel,
-        dynamicModel: {
-          definition: input.model,
-          exportName: "default",
-          logicalPath: sourceId,
-          sourceId,
-        },
-        id: "agent",
-      },
-    } as never),
+  const instructions = Object.fromEntries(
+    (input.definitions ?? [])
+      .filter((d) => d.kind === "instructions")
+      .map((d) => [d.slug, defineDynamic(d.evaluate as never)]),
   );
+  const tools = Object.fromEntries(
+    (input.definitions ?? [])
+      .filter((d) => d.kind === "tool")
+      .map((d) => [d.slug, defineDynamic(d.evaluate as never)]),
+  );
+  return await sessionAgentFromConfig({
+    ...(input.compactionModel !== undefined && {
+      compaction: { model: input.compactionModel.id },
+    }),
+    id: "agent",
+    ...(Object.keys(instructions).length > 0 && { instructions: instructions as never }),
+    model: input.model,
+    name: "agent",
+    ...(Object.keys(tools).length > 0 && { tools: tools as never }),
+  }).harness();
 }
 
 describe("between-turn compaction with dynamic models", () => {
@@ -2557,5 +2548,53 @@ describe("compaction start lifecycle events", () => {
       { data: { kind: "compaction", outcome: "completed" }, type: "context.settled" },
     ]);
     expect(issues).toEqual([]);
+  });
+
+  it("preserves own __proto__ properties in tool-result payloads cloned into compaction ctx.history", async () => {
+    const payload = JSON.parse('{"__proto__":null,"ok":true}') as Record<string, unknown>;
+    let observed: Record<string, unknown> | undefined;
+    await createBareStepRunner({
+      agent: {
+        compactionStrategy: async (ctx) => {
+          const toolMessage = ctx.history.find((entry) => entry.role === "tool");
+          if (toolMessage !== undefined && Array.isArray(toolMessage.content)) {
+            const part = toolMessage.content[0];
+            if (part?.type === "tool-result") {
+              observed = part.output as Record<string, unknown>;
+            }
+          }
+          return undefined;
+        },
+        model: { contextWindowTokens: 200_000, id: "step-model" },
+      },
+      resolveModel: async () => mockModel(vi.fn(async () => answer())),
+      tools: new Map(),
+    })(
+      sessionOf("proto-clone", [
+        { content: "Hi", kind: "user", role: "user" },
+        {
+          content: [{ input: {}, toolCallId: "c1", toolName: "inspect", type: "tool-call" }],
+          role: "assistant",
+        },
+        {
+          content: [
+            {
+              output: { type: "json", value: payload as never },
+              toolCallId: "c1",
+              toolName: "inspect",
+              type: "tool-result",
+            },
+          ],
+          role: "tool",
+        },
+      ]),
+      { message: "Continue." },
+    );
+
+    expect(observed).toBeDefined();
+    expect(Object.hasOwn(observed!, "__proto__")).toBe(true);
+    expect(observed!["__proto__"]).toBeNull();
+    expect(Object.getPrototypeOf(observed!)).toBe(Object.prototype);
+    expect(observed!.ok).toBe(true);
   });
 });

@@ -5,7 +5,7 @@ import { sessionLineStore } from "#execution/hosts.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import type { DeliveryScheduler } from "#hosts/local/actor.js";
 import { createLocalRuntime, type LocalRuntime, type StepHost } from "#hosts/local/runtime.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import type { StoredWait } from "#testing/local-world-database.js";
 import type { TestHostKind } from "#testing/test-host-kind.js";

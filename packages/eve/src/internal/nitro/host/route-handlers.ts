@@ -73,7 +73,7 @@ export function renderChannelHandler(input: {
     const channelKind = `channel:${channelName}`;
     return [
       ...guard.imports,
-      `import { readCompiledArtifactsOverride } from ${importSourceModule("src/runtime/compiled-artifacts-override.ts")};`,
+      `import { readCompiledArtifactsOverride } from ${importSourceModule("src/execution/session/runtime-artifacts-source.ts")};`,
       `import { traceChannelRequest } from ${importSourceModule("src/internal/nitro/routes/channel-request-instrumentation.ts")};`,
       `import { workflowEntryReference } from ${importSourceModule("src/hosts/workflow/references.ts")};`,
       importRouteConfig,

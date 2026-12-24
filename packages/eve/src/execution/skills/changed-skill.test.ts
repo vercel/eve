@@ -9,8 +9,8 @@ import { defineDynamic } from "#dynamic/definition.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { defineSkill } from "#public/skills/index.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { setRuntimeSessionCompiledArtifacts } from "#runtime/sessions/runtime-session.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { setRuntimeSessionCompiledArtifacts } from "#execution/session/runtime-session.js";
 import type { AgentSourceOwner } from "#shared/agent-source.js";
 import { createTestRuntime, type TestRuntime } from "#testing/app-harness.js";
 import {
@@ -75,18 +75,16 @@ async function deployment(
     run: (fn) =>
       runtime.run(() => {
         const artifacts = runtime.session.compiledArtifacts!;
-        const graph = artifacts.graph!;
-        const root = graph.root;
-        const updatedSkills = root.agent.skills.map((skill) => {
-          const owner = owners[skill.name];
-          return owner === undefined ? skill : { ...skill, owner };
-        });
-        const updatedRoot = { ...root, agent: { ...root.agent, skills: updatedSkills } };
-        const nodesByNodeId = new Map(graph.nodesByNodeId);
-        nodesByNodeId.set(root.nodeId, updatedRoot);
+        const currentConfig = artifacts.agentConfig!;
+        const updatedSkills = Object.fromEntries(
+          Object.entries(currentConfig.skills ?? {}).map(([name, skill]) => {
+            const owner = owners[name];
+            return [name, owner === undefined ? skill : { ...(skill as object), owner }];
+          }),
+        );
         setRuntimeSessionCompiledArtifacts(runtime.session, {
           ...artifacts,
-          graph: { nodesByNodeId, root: updatedRoot },
+          agentConfig: { ...currentConfig, skills: updatedSkills as never },
         });
         return fn();
       }),

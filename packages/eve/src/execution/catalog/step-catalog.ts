@@ -23,7 +23,7 @@ import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { ToolDirectoryEntry } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
-import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#compiler/types.js";
 import { withToolStub } from "#tool-stubs/execute.js";
 import { toInputSchema, type ToolSchemaSource } from "#tools/schema.js";
 import { guardSchema } from "#tools/schema-combinators.js";

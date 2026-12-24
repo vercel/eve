@@ -1,14 +1,12 @@
-import { Buffer } from "node:buffer";
-import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-
 import type { SandboxSession } from "#shared/sandbox-session.js";
+import { sha256BytesHex } from "#shared/sha256.js";
 import type { NamedSkillDefinition } from "#shared/skill-definition.js";
 import { resolveSandboxSkillRoot, resolveSandboxSkillWritePath } from "#sandbox/skill-paths.js";
 
+const utf8Encoder = new TextEncoder();
+
 export interface NormalizedSkillPackageFile {
-  readonly content: Buffer;
+  readonly content: Uint8Array;
   readonly relativePath: string;
 }
 
@@ -27,11 +25,12 @@ export function stripSkillFrontmatter(content: string): string {
 }
 
 export function skillPackageRevision(skill: MaterializableSkillPackage): string {
-  const hash = createHash("sha256");
+  const chunks: Uint8Array[] = [];
   for (const file of skill.files) {
-    hash.update(`${file.relativePath}\0${file.content.byteLength}\0`).update(file.content);
+    chunks.push(utf8Encoder.encode(`${file.relativePath}\0${file.content.byteLength}\0`));
+    chunks.push(file.content);
   }
-  return hash.digest("hex");
+  return sha256BytesHex(chunks);
 }
 
 export function normalizeSkillPackage(input: NamedSkillDefinition): MaterializableSkillPackage {
@@ -39,7 +38,7 @@ export function normalizeSkillPackage(input: NamedSkillDefinition): Materializab
 
   const files: NormalizedSkillPackageFile[] = [
     {
-      content: Buffer.from(input.content, "utf8"),
+      content: utf8Encoder.encode(input.content),
       relativePath: "SKILL.md",
     },
   ];
@@ -47,7 +46,7 @@ export function normalizeSkillPackage(input: NamedSkillDefinition): Materializab
   for (const [relativePath, content] of Object.entries(input.files ?? {})) {
     assertSafeSkillPackageFilePath(relativePath);
     files.push({
-      content: contentToBuffer(content),
+      content: contentToBytes(content),
       relativePath,
     });
   }
@@ -63,17 +62,6 @@ export function normalizeSkillPackage(input: NamedSkillDefinition): Materializab
     metadata: input.metadata === undefined ? undefined : { ...input.metadata },
     name: input.name,
   };
-}
-
-export async function writeSkillPackageDirectory(input: {
-  readonly rootPath: string;
-  readonly skill: MaterializableSkillPackage;
-}): Promise<void> {
-  for (const file of input.skill.files) {
-    const filePath = join(input.rootPath, "skills", input.skill.name, file.relativePath);
-    await mkdir(dirname(filePath), { recursive: true });
-    await writeFile(filePath, file.content);
-  }
 }
 
 export async function writeSkillPackagesToSandbox(input: {
@@ -157,12 +145,12 @@ function assertSafeSkillPackageFilePath(relativePath: string): void {
   }
 }
 
-function contentToBuffer(content: string | Uint8Array): Buffer {
+function contentToBytes(content: string | Uint8Array): Uint8Array {
   if (typeof content === "string") {
-    return Buffer.from(content, "utf8");
+    return utf8Encoder.encode(content);
   }
 
-  return Buffer.from(content);
+  return new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
 }
 
 function comparePaths(left: string, right: string): number {

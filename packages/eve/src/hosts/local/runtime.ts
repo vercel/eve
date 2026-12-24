@@ -64,7 +64,7 @@ import {
 } from "#execution/session-members.js";
 import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
-import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
 import { isHookNotFound } from "#shared/run-errors.js";
 import { createUlid } from "#shared/ulid.js";
 import { createLocalActor, type DeliveryScheduler } from "./actor.js";

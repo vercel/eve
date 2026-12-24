@@ -1,5 +1,5 @@
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { HeldReference, SessionAgentReference } from "#runtime/sessions/session-agent.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import type { HeldReference, SessionAgentReference } from "#execution/session/session-agent.js";
 
 export interface AgentSessionBundle {
   readonly nodeId?: string;

@@ -1,22 +1,28 @@
-import {
-  developmentModelBrokerAvailable,
-  readDevelopmentModelCredential,
-} from "#models/auth/development-broker-client.js";
-import type { ChatGptAuthState } from "#models/openai/chatgpt/token-broker.js";
-import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
-import { resolveGatewayModelCredential } from "#models/auth/gateway-credential.js";
 import { getVercelOidcToken } from "@vercel/oidc";
-import { hasEnvValue } from "#internal/resolve-model-endpoint-status.js";
+
+import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { classifyModelRouting } from "#internal/classify-model-routing.js";
 import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
 import { loadAgentInfoData } from "#internal/nitro/routes/agent-info/load-agent-info-data.js";
-import type { GatewayCredentialPresence } from "#internal/resolve-model-endpoint-status.js";
 import {
   resolveNitroCompiledArtifactsSource,
   type NitroArtifactsConfig,
 } from "#internal/nitro/routes/runtime-artifacts.js";
-import { getDefaultCodexTokenBroker } from "#models/openai/chatgpt/token-broker.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { ModelRouting } from "#shared/agent-definition.js";
+import {
+  hasEnvValue,
+  type GatewayCredentialPresence,
+} from "#internal/resolve-model-endpoint-status.js";
+import {
+  developmentModelBrokerAvailable,
+  readDevelopmentModelCredential,
+} from "#models/auth/development-broker-client.js";
+import { resolveGatewayModelCredential } from "#models/auth/gateway-credential.js";
+import {
+  getDefaultCodexTokenBroker,
+  type ChatGptAuthState,
+} from "#models/openai/chatgpt/token-broker.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { isDynamicModelDefinition, type ModelRouting } from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { isChatGptModelRouting } from "#shared/chatgpt-model.js";
 
@@ -27,19 +33,22 @@ export async function createAgentInfoPayload(
   ),
 ) {
   const data = await loadAgentInfoData({ compiledArtifactsSource });
-
-  const rootConfig = data.graph.root.agent.config;
-  const routing =
-    rootConfig?.dynamicModel === undefined
-      ? (data.hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]?.modelRouting ??
-        rootConfig?.modelRouting)
-      : undefined;
+  const rootConfig = data.agentConfig;
+  const isDynamicModel = isDynamicModelDefinition(rootConfig.model);
+  const canClassifyModel =
+    rootConfig.model !== undefined && typeof rootConfig.model !== "function" && !isDynamicModel;
+  const routing = isDynamicModel
+    ? undefined
+    : (data.hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]?.modelRouting ??
+      (canClassifyModel
+        ? classifyModelRouting(rootConfig.model as never, rootConfig.modelOptions?.providerOptions)
+        : undefined));
   const baseOptions = {
-    mode: input.kind,
     gatewayCredentials:
       routing === undefined
         ? { apiKey: false, oidc: false }
         : await resolveGatewayCredentialPresence(routing),
+    mode: input.kind,
   };
   return buildAgentInfoResponse(
     data,
@@ -53,7 +62,7 @@ async function resolveChatGptAuthState(): Promise<ChatGptAuthState> {
   if (!developmentModelBrokerAvailable()) return getDefaultCodexTokenBroker().refreshState();
   try {
     const credential = await readDevelopmentModelCredential("chatgpt");
-    return { kind: "ready", accountLabel: credential?.accountLabel };
+    return { accountLabel: credential?.accountLabel, kind: "ready" };
   } catch {
     return { kind: "signed-out" };
   }
@@ -68,9 +77,9 @@ async function resolveGatewayCredentialPresence(
         (await readDevelopmentModelCredential("gateway")) ??
         (await resolveGatewayModelCredential());
       return {
+        account: credential.kind === "oauth",
         apiKey: credential.kind === "api-key",
         oidc: credential.kind === "oidc",
-        account: credential.kind === "oauth",
         team: credential.teamName,
       };
     } catch {
@@ -78,11 +87,7 @@ async function resolveGatewayCredentialPresence(
     }
   }
   const apiKey = hasEnvValue(process.env.AI_GATEWAY_API_KEY);
-
-  if (routing.kind === "external" || apiKey) {
-    return { apiKey, oidc: false };
-  }
-
+  if (routing.kind === "external" || apiKey) return { apiKey, oidc: false };
   try {
     await getVercelOidcToken();
     return { apiKey: false, oidc: true };

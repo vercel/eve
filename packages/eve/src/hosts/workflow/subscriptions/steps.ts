@@ -4,7 +4,7 @@ import { SubscriptionRetryError } from "#shared/channel-subscriptions.js";
 import { getStepMetadata, getWorkflowMetadata, getWritable } from "@workflow/core";
 import { contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
-import { deserializeContext } from "#runtime/sessions/serialize-context.js";
+import { deserializeContext } from "#execution/session/serialize-context.js";
 import {
   subscriptionDeliveryWorkflowReference,
   subscriptionKeyWorkflowReference,
@@ -14,14 +14,15 @@ import {
   startWorkflowOnDeployment,
 } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { createLogger, logError } from "#context/logging.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { resolveSessionAgentFromSource } from "#execution/session/runtime-artifacts-source.js";
+import { subscriptionTargetFromAgent } from "#execution/subscriptions/runtime-target.js";
 import { resumeKey, resumeOwner } from "#hosts/workflow/subscriptions/hooks.js";
 import { getSubscriptionKeyIndex } from "#hosts/workflow/subscriptions/key-index.js";
-import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
+import { openIdempotencyKey } from "#execution/subscriptions/keys.js";
 import { bindingContext, emitSubscriptionEvent } from "#hosts/workflow/subscriptions/owner.js";
-import { resolveChannelScopes } from "#runtime/subscriptions/resolve.js";
+import { resolveChannelScopes } from "#execution/subscriptions/resolve.js";
 import { readFirstPublished } from "#hosts/workflow/subscriptions/published-outcome.js";
-import { subscriptionSource } from "#runtime/subscriptions/sources/index.js";
+import { subscriptionSource } from "#execution/subscriptions/sources/index.js";
 import {
   joinAckNamespace,
   SESSION_KEY_SOURCE,
@@ -33,7 +34,7 @@ import {
   type SubscriptionEvent,
   type SubscriptionKeySource,
   type SubscriptionOutcome,
-} from "#runtime/subscriptions/state.js";
+} from "#execution/subscriptions/state.js";
 
 const log = createLogger("runtime.subscriptions");
 
@@ -217,12 +218,16 @@ export async function dispatchSubscriptionStep(input: SubscriptionDeliveryInput)
   "use step";
   const { event } = input;
   const { compiledArtifactsSource } = event.origin;
-  const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
+  if (compiledArtifactsSource === undefined) {
+    throw new Error("Workflow subscription step requires compiledArtifactsSource.");
+  }
+  const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
+  const target = subscriptionTargetFromAgent(agent, compiledArtifactsSource);
   try {
     if ("channelName" in input) {
       await resolveChannelScopes(
         { emit: emitSubscriptionEvent },
-        bundle,
+        target,
         input.channelName,
         event,
         compiledArtifactsSource,
@@ -230,7 +235,7 @@ export async function dispatchSubscriptionStep(input: SubscriptionDeliveryInput)
       return;
     }
     const { binding } = input;
-    const ctx = await deserializeContext(await bindingContext(binding, bundle));
+    const ctx = await deserializeContext(await bindingContext(binding, target));
     await contextStorage.run(ctx, () =>
       subscriptionSource(binding.source.kind).deliver({ ctx, binding, event }),
     );

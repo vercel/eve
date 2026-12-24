@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { buildDirectoryHarness } from "#compiler/stack/catalog.js";
+import { buildDirectoryHarness } from "#execution/catalog/floor-layer.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { hasStage, stackOf } from "#definitions/harness/stack.js";

@@ -52,8 +52,44 @@ vi.mock("#hosts/workflow/session-inbox/resume.js", async (importOriginal) => ({
   resolveSessionInbox: mocks.resolveSessionInbox,
   resumeSessionStartHook: mocks.resumeSessionStartHook,
 }));
-vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
-  getCompiledRuntimeAgentBundle: async () => mocks.bundle,
+vi.mock("#execution/session/runtime-artifacts-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/session/runtime-artifacts-source.js")>()),
+  resolveSessionAgentFromSource: async () => {
+    const { agentConfigRoster } = await import("#execution/agent-sessions/roster.js");
+    const b = mocks.bundle as {
+      readonly compiledArtifactsSource?: unknown;
+      readonly graph?: unknown;
+      readonly modelMetadata?: () => Promise<unknown>;
+      readonly nodeId?: string;
+      readonly resolvedAgent?: { readonly tools?: readonly unknown[] };
+      readonly subagentRegistry?: unknown;
+    };
+    return {
+      roster: (dynamicSelections: unknown) =>
+        agentConfigRoster(
+          {
+            graph: b.graph as never,
+            modelMetadata: b.modelMetadata as never,
+            nodeId: b.nodeId,
+            resolveChildRuntime: (target, overrides) => ({
+              agentSessionRuntimeOverrides: overrides,
+              compiledArtifactsSource: b.compiledArtifactsSource as never,
+              dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
+              nodeId: target.action.nodeId,
+            }),
+            subagentRegistry: (b.subagentRegistry ?? {
+              dynamicNodeIds: new Set(),
+              dynamicResolvers: [],
+              preparedTools: [],
+              subagentsByName: new Map(),
+              subagentsByNodeId: new Map(),
+            }) as never,
+            tools: b.resolvedAgent?.tools as never,
+          },
+          dynamicSelections as never,
+        ),
+    };
+  },
 }));
 vi.mock("#execution/agent-sessions/target.js", () => {
   const action = { callId: "call-1", name: "reviewer", nodeId: "reviewer" };

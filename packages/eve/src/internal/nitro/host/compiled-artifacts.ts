@@ -2,8 +2,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { AuthoredWorkflowModules } from "#internal/workflow-build/builder-support.js";
-import { createAgentEntryData } from "#compiler/agent-entry.js";
-import type { CompileAgentResult } from "#compiler/compile-agent.js";
+import type { BuildManifestResult } from "#compiler/build-manifest.js";
+import { createStaticAgentEntryData } from "#compiler/static-agent-entry.js";
 import {
   stringifyEsmImportSpecifier,
   stringifyNitroDataImportSpecifier,
@@ -51,7 +51,7 @@ export interface GeneratedCompiledArtifactsFiles {
 }
 
 export async function writeCompiledArtifactsFiles(input: {
-  compileResult: CompileAgentResult;
+  compileResult: BuildManifestResult;
   defaultWorkflowWorld: BuiltInWorkflowWorldTarget;
   outDir: string;
 }): Promise<GeneratedCompiledArtifactsFiles> {
@@ -62,8 +62,9 @@ export async function writeCompiledArtifactsFiles(input: {
   const prepared = await prepareAuthoredRuntimeModules({
     agentEntryPath: input.compileResult.paths.agentEntryPath,
     appRoot: input.compileResult.project.appRoot,
-    graph: input.compileResult.graph,
     hostMetadata: input.compileResult.hostMetadata,
+    nodeSlots: input.compileResult.nodeSlots,
+    staticResources: input.compileResult.staticResources,
   });
 
   await Promise.all(
@@ -79,7 +80,9 @@ export async function writeCompiledArtifactsFiles(input: {
       agentEntryImportPath: agentEntryPath,
       channelsEntryImportPath: channelsEntryPath,
       dataPath,
-      installModulePath: resolvePackageSourceFilePath("src/runtime/loaders/bundled-artifacts.ts"),
+      installModulePath: resolvePackageSourceFilePath(
+        "src/execution/session/runtime-artifacts-source.ts",
+      ),
     }),
   );
   await writeFile(
@@ -122,7 +125,7 @@ export async function writeCompiledArtifactsFiles(input: {
 }
 
 export async function writeCompiledArtifactsData(input: {
-  compileResult: CompileAgentResult;
+  compileResult: BuildManifestResult;
   outDir: string;
 }): Promise<string> {
   const dataPath = join(input.outDir, "compiled-artifacts-data.json");
@@ -137,7 +140,7 @@ export async function writeCompiledArtifactsData(input: {
   await writeFile(
     dataPath,
     JSON.stringify({
-      agentEntryData: createAgentEntryData(input.compileResult),
+      agentEntryData: createStaticAgentEntryData(input.compileResult),
       metadata: input.compileResult.metadata,
       modelMetadata,
       sandboxPreparedArtifacts,

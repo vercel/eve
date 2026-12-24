@@ -15,7 +15,7 @@ import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { getRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { captureConsoleOutput, workflowSdkNotice } from "#testing/log-records.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 

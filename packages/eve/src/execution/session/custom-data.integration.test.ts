@@ -34,7 +34,7 @@ import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { sessions } from "#server/index.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 
 async function readAllEvents(
   stream: ReadableStream<SessionStreamEvent>,

@@ -31,8 +31,8 @@ import {
   stopSubscriptionEntry,
   SUBSCRIBE_TOOL,
   type SubscribeInput,
-} from "#runtime/subscriptions/tools.js";
-import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
+} from "#execution/subscriptions/tools.js";
+import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#compiler/types.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import {
@@ -214,6 +214,7 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
   const flags = {
     ...(options.access === undefined && { agentApprovalIncluded: true }),
     [FRAMEWORK_TOOL]: true,
+    rootOnly: true,
     [TOOL_BRAND]: true,
   };
 

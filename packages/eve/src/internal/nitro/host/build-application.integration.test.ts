@@ -106,31 +106,35 @@ const prewarmAppSandboxesMock = vi.fn(async () => undefined);
 const runVercelBuildPrewarmMock = vi.fn(async () => undefined);
 
 vi.mock("nitro/builder", () => ({
-  build: buildNitroMock,
-  copyPublicAssets: copyPublicAssetsMock,
-  prepare: prepareMock,
-  prerender: prerenderMock,
+  build: (...args: Parameters<typeof buildNitroMock>) => buildNitroMock(...args),
+  copyPublicAssets: () => copyPublicAssetsMock(),
+  prepare: () => prepareMock(),
+  prerender: () => prerenderMock(),
 }));
 
 vi.mock("./create-host-nitro.js", () => ({
-  createHostNitro: createHostNitroMock,
+  createHostNitro: (...args: unknown[]) => createHostNitroMock(...args),
 }));
 
 vi.mock("./prepare-application-host.js", () => ({
-  prepareProductionApplicationHost: prepareProductionApplicationHostMock,
-  refreshProductionCompiledArtifacts: refreshProductionCompiledArtifactsMock,
+  prepareProductionApplicationHost: (...args: unknown[]) =>
+    prepareProductionApplicationHostMock(...args),
+  refreshProductionCompiledArtifacts: (...args: unknown[]) =>
+    (refreshProductionCompiledArtifactsMock as (...a: unknown[]) => Promise<undefined>)(...args),
 }));
 
 vi.mock("#discover/project.js", () => ({
-  resolveDiscoveryProject: resolveDiscoveryProjectMock,
+  resolveDiscoveryProject: (appRoot: string) => resolveDiscoveryProjectMock(appRoot),
 }));
 
 vi.mock("./vercel-build-prewarm.js", () => ({
-  runVercelBuildPrewarm: runVercelBuildPrewarmMock,
+  runVercelBuildPrewarm: (...args: unknown[]) =>
+    (runVercelBuildPrewarmMock as (...a: unknown[]) => Promise<undefined>)(...args),
 }));
 
-vi.mock("#runtime/sandbox/prewarm.js", () => ({
-  prewarmAppSandboxes: prewarmAppSandboxesMock,
+vi.mock("#sandbox/prewarm.js", () => ({
+  prewarmAppSandboxes: (...args: unknown[]) =>
+    (prewarmAppSandboxesMock as (...a: unknown[]) => Promise<undefined>)(...args),
 }));
 
 const createScratchDirectory = useTemporaryDirectories({ scope: "file" });
@@ -138,7 +142,7 @@ const DEPLOYABLE_BUILD_OPTIONS = { skipSandboxPrewarm: false } as const;
 
 async function createPreparedHost(appRoot: string): Promise<PreparedApplicationHost> {
   const agentRoot = join(appRoot, "agent");
-  const { graph, hostMetadata } = await compileFromMemory({
+  const { agentConfig, hostMetadata } = await compileFromMemory({
     agentRoot,
     appRoot,
     model: "openai/gpt-5.4",
@@ -147,10 +151,12 @@ async function createPreparedHost(appRoot: string): Promise<PreparedApplicationH
   return {
     appRoot,
     compileResult: {
+      agentConfig,
       diagnostics: [],
-      graph,
       hostMetadata,
       metadata: {} as never,
+      modelMetadata: undefined as never,
+      nodeSlots: {},
       paths: {
         compileDirectoryPath: join(
           appRoot,
@@ -167,6 +173,7 @@ async function createPreparedHost(appRoot: string): Promise<PreparedApplicationH
         appRoot,
         layout: "nested" as const,
       },
+      staticResources: {},
     },
     compiledArtifacts: {
       bootstrapPath: join(appRoot, ".eve", "compile", "compiled-artifacts-bootstrap.mjs"),
@@ -845,7 +852,7 @@ describe("buildApplication", () => {
     const { defineChannel, POST } = await import("#definitions/authoring/channel.js");
     const { eveChannel } = await import("#eve-channel/index.js");
     const { none } = await import("#channels/auth.js");
-    const { graph, hostMetadata } = await compileFromMemory({
+    const { agentConfig, hostMetadata } = await compileFromMemory({
       agentRoot,
       appRoot,
       model: "openai/gpt-5.4",
@@ -868,7 +875,7 @@ describe("buildApplication", () => {
         const prepared = await createPreparedHost(workspace.appRoot);
         return {
           ...prepared,
-          compileResult: { ...prepared.compileResult, graph, hostMetadata },
+          compileResult: { ...prepared.compileResult, agentConfig, hostMetadata },
         };
       },
     );

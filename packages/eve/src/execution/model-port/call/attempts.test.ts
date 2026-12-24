@@ -1,4 +1,4 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { APICallError, jsonSchema, TypeValidationError } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
@@ -867,19 +867,27 @@ describe("image rejection recovery", () => {
         "test",
       ),
     ).toThrow(/timeout\.chunkMs/);
+    for (const invalidTotal of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648]) {
+      expect(() =>
+        validateHarnessRequest(
+          { instructions: [], messages: [], timeout: { totalMs: invalidTotal }, tools: {} },
+          "test",
+        ),
+      ).toThrow(/timeout\.totalMs/);
+    }
 
     const switched = refreshSwitchedRequest(
       {
         instructions: [],
         messages: [],
-        timeout: { chunkMs: 4_000, firstChunkMs: 5_000 },
+        timeout: { chunkMs: 4_000, firstChunkMs: 5_000, totalMs: 30_000 },
         toolChoice: "none",
         tools: {},
       },
       new Set(["timeout", "toolChoice"]),
     );
     expect(switched.toolChoice).toBe("none");
-    expect(switched.timeout).toEqual({ chunkMs: 4_000, firstChunkMs: 5_000 });
+    expect(switched.timeout).toEqual({ chunkMs: 4_000, firstChunkMs: 5_000, totalMs: 30_000 });
 
     expect(() =>
       streamModelAttempt(
@@ -889,9 +897,41 @@ describe("image rejection recovery", () => {
     ).toThrow(DefinitionFailedError);
     expect(() =>
       streamModelAttempt(
+        { timeout: { totalMs: 0 } },
+        { messages: [], model: {} as never, tools: {} },
+      ),
+    ).toThrow(DefinitionFailedError);
+    expect(() =>
+      streamModelAttempt(
         { toolChoice: { tool: "missing" } },
         { messages: [], model: {} as never, tools: {} },
       ),
     ).toThrow(DefinitionFailedError);
+
+    let abortReason: unknown;
+    const slowModel = new MockLanguageModelV4({
+      doStream: async ({ abortSignal }) =>
+        await new Promise((_, reject) => {
+          abortSignal?.addEventListener(
+            "abort",
+            () => {
+              abortReason = abortSignal.reason;
+              reject(abortSignal.reason);
+            },
+            { once: true },
+          );
+        }),
+    });
+    const timedOut = streamModelAttempt(
+      { timeout: { totalMs: 25 } },
+      { messages: [{ content: "hi", role: "user" }], model: slowModel },
+    );
+    const seenPartTypes: string[] = [];
+    for await (const part of timedOut.fullStream) {
+      seenPartTypes.push(part.type);
+    }
+    expect(abortReason).toBeDefined();
+    expect((abortReason as { readonly name?: string }).name).toBe("TimeoutError");
+    expect(seenPartTypes.some((t) => t === "abort" || t === "error")).toBe(true);
   });
 });

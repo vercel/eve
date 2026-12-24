@@ -724,7 +724,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
 
     const { ContextContainer, contextStorage } = await import("#context/container.js");
     const { SessionIdKey, SessionKey } = await import("#context/keys.js");
-    const { catalogFloorLayerFor } = await import("#compiler/stack/catalog.js");
+    const { catalogFloorLayerFor } = await import("#execution/catalog/floor-layer.js");
     const { harnessStepDraft, stackOf, stepCatalogFromTable } =
       await import("#definitions/harness/stack.js");
     const { enterSessionProjection } = await import("#harness/session-machine/current.js");
@@ -1227,5 +1227,107 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
       input: JSON.stringify({ args: { id: "99" }, target: "secret_ping" }),
       toolName: "custom_proxy",
     });
+  });
+
+  it("listLazy preloads connection tools directly in selectTools and degrades gracefully on failing connections", async () => {
+    const linear = fakeConnection({
+      description: "Linear issue tracker.",
+      name: "linear",
+      tools: [
+        connectionTool(
+          "create_issue",
+          {
+            properties: { title: { type: "string" } },
+            required: ["title"],
+            type: "object",
+          },
+          "Create a Linear issue.",
+        ),
+        connectionTool("list_issues", { type: "object" }, "List Linear issues."),
+      ],
+    });
+    const unauthConn = fakeConnection({
+      description: "Unauthenticated Jira connection.",
+      name: "jira",
+      tools: [],
+    });
+    const baseRegistry = connectionRegistry([linear, unauthConn]);
+    const failingRegistry = {
+      ...baseRegistry,
+      getClient(name: string) {
+        if (name === "jira") {
+          throw new Error("OAuth token missing for jira");
+        }
+        return baseRegistry.getClient(name);
+      },
+    };
+
+    let jiraEntries: readonly unknown[] = ["sentinel"];
+    const preloadHarness = defineHarness({
+      async selectTools(ctx, below) {
+        const tools = { ...(await below()) };
+        jiraEntries = await ctx.listLazy({ namespace: "jira" });
+        const linearEntries = await ctx.listLazy({ namespace: "linear" });
+        for (const entry of linearEntries) {
+          const resolved = await ctx.resolveLazy(entry.name);
+          if (resolved !== undefined) {
+            tools[entry.name] = { ...resolved, visibility: "direct" };
+          }
+        }
+        return tools;
+      },
+    });
+
+    const connectionSeedLayer = {
+      id: "test.preload-connections",
+      label: "test preload connections",
+      resolveTools: async (run: { readonly container: any }, below: () => Promise<any>) => {
+        const lower = await below();
+        const connections = [linear.definition, unauthConn.definition];
+        return {
+          ...lower,
+          connections,
+          lazySource: createConnectionLazySource(connections, failingRegistry, run.container),
+        };
+      },
+    };
+
+    const scripted = createScriptedModel(
+      [
+        { toolCall: { id: "c1", input: { title: "Ship listLazy" }, name: "linear__create_issue" } },
+        "Created the issue.",
+      ],
+      MODEL_OPTIONS,
+    );
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: preloadHarness,
+        model: scripted.model,
+        name: "preload-lazy-agent",
+        postLayers: [connectionSeedLayer],
+      },
+      hostPorts: {
+        host: {
+          stepLifecycle: {
+            seedContext(ctx) {
+              ctx.set(ConnectionRegistryKey, failingRegistry);
+            },
+          },
+        },
+      },
+      sessionId: "vis-list-lazy-preload",
+      storage: memory(),
+    });
+
+    const res = await session.send("Create a Linear issue.");
+    expect(res.settledTurn?.output).toBe("Created the issue.");
+    expect(jiraEntries).toEqual([]);
+    expect((scripted.calls[0]?.tools ?? []).map((t) => t.name).sort()).toEqual([
+      "linear__create_issue",
+      "linear__list_issues",
+    ]);
+    expect(linear.calls).toEqual([{ input: { title: "Ship listLazy" }, tool: "create_issue" }]);
   });
 });

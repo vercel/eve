@@ -1,7 +1,7 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { expect } from "vitest";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
 
 export function buildSerializedContext(overrides: {

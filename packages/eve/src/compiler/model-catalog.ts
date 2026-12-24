@@ -1,7 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { z } from "zod";
 import { AI_GATEWAY_MODELS_CATALOG_URL, vercelGatewayFetch } from "#internal/gateway.js";
 import {
   createModelMetadata,
@@ -11,7 +10,14 @@ import {
   type ModelCatalogEntry,
   type ModelMetadata,
 } from "#internal/model-catalog.js";
-import { catalogModelSchema, modelCatalogResponseSchema } from "#internal/model-catalog-schemas.js";
+import {
+  modelCatalogCacheSchema,
+  modelCatalogResponseSchema,
+  parseModelMetadata,
+  type ModelCatalogCache,
+} from "#internal/model-catalog-schemas.js";
+
+export { parseModelMetadata, type ModelMetadata };
 
 const MODEL_CATALOG_CACHE_KIND = "eve-model-catalog-cache";
 const MODEL_CATALOG_CACHE_VERSION = 2;
@@ -19,18 +25,6 @@ const MODEL_CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
 const MODEL_CATALOG_FETCH_TIMEOUT_MS = 15_000;
 const MODEL_CATALOG_RETRY_DELAYS_MS = [250, 500];
 const MODEL_CATALOG_RETRY_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
-
-const modelCatalogCacheSchema = z
-  .object({
-    fetchedAt: z.string(),
-    kind: z.literal(MODEL_CATALOG_CACHE_KIND),
-    models: z.array(catalogModelSchema),
-    providerAliases: z.record(z.string(), z.string()),
-    version: z.literal(MODEL_CATALOG_CACHE_VERSION),
-  })
-  .strict();
-
-type ModelCatalogCache = z.infer<typeof modelCatalogCacheSchema>;
 
 export interface CompiledRuntimeModelCatalogLoader {
   getModelLimits(modelId: string): Promise<ModelCatalogEntry | null>;

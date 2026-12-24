@@ -1,3 +1,4 @@
+import type { ResolvedToolDefinition } from "#compiler/types.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import { ownerReference } from "#execution/agent-sessions/owner.js";
 import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
@@ -9,18 +10,19 @@ import {
   type AgentActionInput,
   type SubagentStartTarget,
 } from "#execution/agent-sessions/target.js";
-import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
+import { resolveSessionAgent } from "#execution/session/runtime-context-keys.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
+import type { DynamicSubagentAgentConfig } from "#subagents/dynamic-agent-config.js";
+import type { ModelMetadata } from "#compiler/model-catalog.js";
 import { isAgentReasoningDefinition } from "#internal/runtime-model.js";
-import { resolveOpenAgentModel } from "#runtime/agent/gateway-model-resolution.js";
+import type { RuntimeModelReference } from "#models/bootstrap.js";
+import { resolveOpenAgentModel } from "#models/gateway-model-resolution.js";
+import { selectionModel } from "#models/options.js";
 import {
   InvalidRuntimeModelSelectionError,
   resolveRuntimeModelSelection,
-} from "#runtime/agent/resolve-model.js";
-import {
-  type CompiledBundle,
-  resolveSessionAgent,
-} from "#runtime/sessions/runtime-context-keys.js";
+} from "#models/resolve-model.js";
 import type { RuntimeAgentDispatchRequest } from "#shared/action-types.js";
 import {
   EXPLICIT_REASONING_LEVELS,
@@ -28,14 +30,13 @@ import {
 } from "#shared/agent-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { NonRetryableError } from "#shared/run-errors.js";
+import type { RuntimeSubagentRegistry } from "#subagents/registry.js";
 import type { SubagentSandboxGraph } from "#subagents/tool.js";
+import type { AgentToolModelsConfig } from "#tools/agent-models.js";
 import type {
   AgentSessionModelSelection,
   AgentSessionOptions,
 } from "#tools/workflow-definition.js";
-import type { AgentToolModelsConfig } from "#tools/agent-models.js";
-import { selectionModel } from "#models/options.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 
 export type LocalStartTarget = Extract<SubagentStartTarget, { readonly kind: "local" }>;
 
@@ -57,46 +58,46 @@ export interface AgentRoster {
     toolName?: string,
   ): Promise<AgentSessionRuntimeOverrides>;
   readonly graph?: SubagentSandboxGraph;
-  readonly remote?: CompiledBundle["subagentRegistry"];
+  readonly remote?: RuntimeSubagentRegistry;
 }
 
 export async function loadAgentRoster(context: AgentSessionContext): Promise<AgentRoster> {
   return (await resolveSessionAgent(ownerReference(context))).roster(context.dynamicSelections);
 }
 
-export function compiledAgentRoster(
-  bundle: CompiledBundle,
+export interface AgentConfigRosterSource {
+  readonly graph?: SubagentSandboxGraph;
+  readonly modelMetadata?: () => Promise<ModelMetadata>;
+  readonly nodeId?: string;
+  readonly resolveChildRuntime: (
+    target: LocalStartTarget,
+    overrides: AgentSessionRuntimeOverrides | undefined,
+  ) => SessionRuntimeConfig;
+  readonly subagentRegistry: RuntimeSubagentRegistry;
+  readonly tools?: readonly ResolvedToolDefinition[];
+}
+
+const EMPTY_ROSTER_MODEL_METADATA: () => Promise<ModelMetadata> = async () => ({
+  fetchedAt: null,
+  kind: "eve-model-metadata",
+  models: [],
+  providerAliases: {},
+  version: 1,
+});
+
+export function agentConfigRoster(
+  source: AgentConfigRosterSource,
   dynamicSelections: DynamicSubagentSelections,
 ): AgentRoster {
+  const target = { nodeId: source.nodeId, subagentRegistry: source.subagentRegistry };
+  const modelMetadata = source.modelMetadata ?? EMPTY_ROSTER_MODEL_METADATA;
   return {
-    childRuntime: (target, overrides) => {
-      if (bundle.compiledArtifactsSource.kind !== "memory") {
-        return {
-          agentSessionRuntimeOverrides: overrides,
-          compiledArtifactsSource: bundle.compiledArtifactsSource,
-          dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
-          nodeId: target.action.nodeId,
-        };
-      }
-      if (bundle.agentGraph !== undefined) {
-        return {
-          agent: fromAgentGraph(bundle.agentGraph, { nodeId: target.action.nodeId }),
-          agentSessionRuntimeOverrides: overrides,
-          dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
-        };
-      }
-      return {
-        agentSessionRuntimeOverrides: overrides,
-        compiledArtifactsSource: bundle.compiledArtifactsSource,
-        dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
-        nodeId: target.action.nodeId,
-      };
-    },
-    graph: bundle.graph,
-    remote: bundle.subagentRegistry,
-    remoteAgentNames: () => remoteAgentNames(bundle, dynamicSelections),
+    childRuntime: (localTarget, overrides) => source.resolveChildRuntime(localTarget, overrides),
+    ...(source.graph !== undefined && { graph: source.graph }),
+    remote: source.subagentRegistry,
+    remoteAgentNames: () => remoteAgentNames(target, dynamicSelections),
     resolveAction: (callId, input) =>
-      resolveAgentAction({ bundle, callId, dynamicSelections, input }),
+      resolveAgentAction({ bundle: target, callId, dynamicSelections, input }),
     async runtimeOverrides(name, selection, toolName) {
       if (selection.reasoning !== undefined && !isAgentReasoningDefinition(selection.reasoning)) {
         throw new NonRetryableError(
@@ -106,9 +107,14 @@ export function compiledAgentRoster(
       if (selection.model === undefined) {
         return { reasoning: selection.reasoning };
       }
-      const tool = await loadAgentModelsTool(bundle, toolName);
+      const tool = loadAgentModelsToolFromList(source.tools, toolName);
       if (tool !== undefined) {
-        return await resolveAgentToolOverrides(bundle, tool, selection.model, selection.reasoning);
+        return await resolveAgentToolOverrides(
+          modelMetadata,
+          tool,
+          selection.model,
+          selection.reasoning,
+        );
       }
       const modelReasoning =
         typeof selection.model === "object" && selection.model !== null
@@ -126,7 +132,7 @@ export function compiledAgentRoster(
       try {
         const resolved = await resolveRuntimeModelSelection({
           durability: "durable",
-          modelMetadata: bundle.modelMetadata,
+          modelMetadata,
           selection: selection.model,
         });
         return {
@@ -143,30 +149,28 @@ export function compiledAgentRoster(
       }
     },
     startTarget: (action, isRootSession) =>
-      resolveAgentStartTarget({ action, bundle, dynamicSelections, isRootSession }),
+      resolveAgentStartTarget({ action, bundle: target, dynamicSelections, isRootSession }),
   };
 }
 
 interface AgentModelsTool {
-  readonly definition: CompiledBundle["resolvedAgent"]["tools"][number];
+  readonly definition: ResolvedToolDefinition;
   readonly models: AgentToolModelsConfig;
 }
 
-async function loadAgentModelsTool(
-  bundle: CompiledBundle,
+function loadAgentModelsToolFromList(
+  tools: readonly ResolvedToolDefinition[] | undefined,
   toolName: string | undefined,
-): Promise<AgentModelsTool | undefined> {
+): AgentModelsTool | undefined {
   const definition =
-    toolName === undefined
-      ? undefined
-      : bundle.resolvedAgent?.tools.find((candidate) => candidate.name === toolName);
+    toolName === undefined ? undefined : tools?.find((candidate) => candidate.name === toolName);
   if (definition?.behavior?.handling?.kind !== "workflow-tool") return undefined;
   const models = definition.agentToolModels;
   return models === undefined ? undefined : { definition, models };
 }
 
 async function resolveAgentToolOverrides(
-  bundle: CompiledBundle,
+  modelMetadata: () => Promise<ModelMetadata>,
   { definition, models }: AgentModelsTool,
   model: AgentSessionModelSelection,
   reasoning: AgentReasoningDefinition | undefined,
@@ -182,7 +186,7 @@ async function resolveAgentToolOverrides(
     try {
       ({ reference } = await resolveRuntimeModelSelection({
         durability: "live",
-        modelMetadata: bundle.modelMetadata,
+        modelMetadata,
         selection: option.selection,
       }));
     } catch (error) {
@@ -213,7 +217,7 @@ async function resolveAgentToolOverrides(
   }
   const resolved = await resolveOpenAgentModel({
     model,
-    modelMetadata: bundle.modelMetadata,
+    modelMetadata,
     reasoning,
     toolName: definition.name,
   });
@@ -225,8 +229,29 @@ async function resolveAgentToolOverrides(
   };
 }
 
+export function createDirectChildRuntime(
+  resolveAgent: (
+    nodeId: string,
+    dynamicConfig?: DynamicSubagentAgentConfig,
+  ) => SessionAgent | undefined,
+): AgentConfigRosterSource["resolveChildRuntime"] {
+  return (target, overrides) => {
+    const child = resolveAgent(target.action.nodeId, target.dynamicSubagentAgentConfig);
+    if (child === undefined) {
+      throw new NonRetryableError(
+        `Subagent "${target.action.name}" (${target.action.nodeId}) is not registered.`,
+      );
+    }
+    return {
+      agent: child,
+      agentSessionRuntimeOverrides: overrides,
+      dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
+    };
+  };
+}
+
 function toolModuleSource(
-  definition: CompiledBundle["resolvedAgent"]["tools"][number],
+  definition: ResolvedToolDefinition,
 ): NonNullable<RuntimeModelReference["source"]> {
   return {
     exportName: definition.exportName,

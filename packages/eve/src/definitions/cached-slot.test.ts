@@ -32,13 +32,10 @@ import { foldLine } from "#protocol/session-projection/fold.js";
 import type { HookContext } from "#definitions/authoring/hook.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { defineDynamic } from "#dynamic/definition.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
 import { toPublicTools } from "#definitions/harness/context.js";
-import {
-  ChannelKey,
-  compiledBundleOf,
-  SessionAgentKey,
-} from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { runApprovedCalls } from "#execution/hitl/approved-calls.js";
@@ -102,35 +99,20 @@ function session(
 ) {
   const ctx = new ContextContainer();
   ctx.set(SessionIdKey, `session-${Math.random()}`);
+  const hookMap = Object.fromEntries(hooks.map((hook) => [hook.slug, { events: hook.events }]));
+  const instrMap = Object.fromEntries(
+    instructions.map((fn, index) => [`brief-${index}`, defineDynamic(fn as never)]),
+  );
   ctx.set(
     SessionAgentKey,
-    fromCompiledBundle({
-      graph: { nodesByNodeId: new Map() },
-      nodeId: "root",
-      resolvedAgent: {
-        channels: [],
-        definitions: [
-          ...hooks.map((hook) => ({ ...hook, kind: "hook", logicalPath: `hooks/${hook.slug}.ts` })),
-          ...instructions.map((fn, index) => ({
-            evaluate: fn,
-            kind: "instructions",
-            logicalPath: `instructions/brief-${index}.ts`,
-            slug: `brief-${index}`,
-            sourceId: `instructions/brief-${index}.ts`,
-          })),
-          {
-            evaluate,
-            kind: "tool",
-            logicalPath: "tools/count.ts",
-            slug: "count",
-            sourceId: "tools/count.ts",
-          },
-        ],
-      },
-      subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
-      toolRegistry: { toolsByName: new Map() },
-      turnAgent: { id: "agent" },
-    } as never),
+    sessionAgentFromConfig({
+      ...(Object.keys(hookMap).length > 0 && { hooks: hookMap as never }),
+      id: "agent",
+      ...(Object.keys(instrMap).length > 0 && { instructions: instrMap as never }),
+      model: "openai/gpt-5.4",
+      name: "agent",
+      tools: { count: defineDynamic(evaluate as never) as never },
+    }),
   );
   ctx.set(SessionKey, {
     auth: { current: null, initiator: null },
@@ -462,19 +444,9 @@ describe("evaluateValues", () => {
     await beforeCall(ctx, [user("a")]);
     expect(slotsOf(ctx, "instructions")).toHaveLength(1);
 
-    const bundle = compiledBundleOf(ctx)!;
-    ctx.set(
-      SessionAgentKey,
-      fromCompiledBundle({
-        ...bundle,
-        resolvedAgent: {
-          ...bundle.resolvedAgent,
-          definitions: bundle.resolvedAgent.definitions.filter(
-            ({ kind }) => kind !== "instructions",
-          ),
-        },
-      } as never),
-    );
+    const current = ctx.require(SessionAgentKey);
+    const { instructions: _dropped, ...restConfig } = current.config!;
+    ctx.set(SessionAgentKey, sessionAgentFromConfig(restConfig));
     await contextStorage.run(ctx, () =>
       restoreDefinitions(ctx, { conversation: [user("a")], revision: "r2" }),
     );
@@ -498,19 +470,9 @@ describe("evaluateValues", () => {
     await beforeCall(ctx, [user("a"), user("b")]);
     expect(seen).toEqual([2]);
 
-    const bundle = compiledBundleOf(ctx)!;
-    ctx.set(
-      SessionAgentKey,
-      fromCompiledBundle({
-        ...bundle,
-        resolvedAgent: {
-          ...bundle.resolvedAgent,
-          definitions: bundle.resolvedAgent.definitions.filter(
-            ({ kind }) => kind !== "instructions",
-          ),
-        },
-      } as never),
-    );
+    const current = ctx.require(SessionAgentKey);
+    const { instructions: _dropped, ...restConfig } = current.config!;
+    ctx.set(SessionAgentKey, sessionAgentFromConfig(restConfig));
     const cold = freshProcess(ctx);
     await contextStorage.run(cold, () =>
       restoreDefinitions(cold, {
@@ -1382,41 +1344,25 @@ describe("live caching and metadataOnly", () => {
     });
     ctx.set(
       SessionAgentKey,
-      fromCompiledBundle({
-        graph: { nodesByNodeId: new Map() },
-        nodeId: "root",
-        resolvedAgent: {
-          channels: [],
-          definitions: [
-            {
-              evaluate: async () => {
-                await enter("instructions:first");
-                return defineInstructions({ content: "First." });
-              },
-              kind: "instructions",
-              logicalPath: "instructions/first.ts",
-              slug: "first",
-              sourceId: "instructions/first.ts",
-            },
-            {
-              evaluate: async () => {
-                await enter("instructions:second");
-                return defineInstructions({ content: "Second." });
-              },
-              kind: "instructions",
-              logicalPath: "instructions/second.ts",
-              slug: "second",
-              sourceId: "instructions/second.ts",
-            },
-            memorySlot("personal"),
-            memorySlot("team"),
-          ],
-          metadata: { appRoot: "/test" },
+      sessionAgentFromConfig({
+        id: "agent",
+        instructions: {
+          first: defineDynamic(async () => {
+            await enter("instructions:first");
+            return defineInstructions({ content: "First." });
+          }),
+          second: defineDynamic(async () => {
+            await enter("instructions:second");
+            return defineInstructions({ content: "Second." });
+          }),
         },
-        subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
-        toolRegistry: { toolsByName: new Map() },
-        turnAgent: { id: "agent" },
-      } as never),
+        memory: {
+          personal: memorySlot("personal"),
+          team: memorySlot("team"),
+        } as never,
+        model: "openai/gpt-5.4",
+        name: "agent",
+      }),
     );
     turnRunning(ctx);
     await runEffects(ctx, { written: written(1, "turn.started", { turnId: "turn-1" }) });

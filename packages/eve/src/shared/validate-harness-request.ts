@@ -53,9 +53,9 @@ export function validateToolChoiceAndTimeout(
   }
   if (timeout !== undefined) {
     if (!isObject(timeout)) {
-      mustBe(label, "timeout", "an object with optional firstChunkMs and chunkMs");
+      mustBe(label, "timeout", "an object with optional firstChunkMs, chunkMs, and totalMs");
     }
-    for (const field of ["firstChunkMs", "chunkMs"] as const) {
+    for (const field of ["firstChunkMs", "chunkMs", "totalMs"] as const) {
       const ms = timeout[field];
       if (
         ms !== undefined &&

@@ -28,7 +28,7 @@ import {
 import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
 import type { ControlDelivery, HarnessSession } from "#harness/types.js";
 import { nextTaskHold } from "#kernel/session-state.js";
-import { createEveCoreHost } from "#runtime/register-eve-host.js";
+import { createEveCoreHost } from "#hosts/register-eve-host.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
 export interface CancelledTurnSettleResult {

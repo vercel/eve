@@ -2,13 +2,17 @@ import { isConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import type { ContextReader } from "#context/key.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
-import { CALL_TOOL_NAME, SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { SUBSCRIBE_TOOL } from "#runtime/subscriptions/tools.js";
-import { readEventCatalog } from "#runtime/subscriptions/event-definitions.js";
+import {
+  CALL_TOOL_NAME,
+  SEARCH_TOOL_NAME,
+  SKILL_TOOL_NAME,
+  SUBSCRIBE_TOOL,
+} from "#protocol/catalog-tools.js";
+import { readEventCatalog } from "#execution/subscriptions/event-definitions.js";
 import type { ChannelEventDefinition } from "#shared/channel-subscriptions.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { ToolDirectory, ToolDirectoryEntry } from "#shared/harness-definition.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import type { ConnectionToolMetadata } from "#shared/connection-types.js";
 import { serializeInputSchema, toInputSchema } from "#tools/schema.js";
 import { toErrorMessage } from "#shared/errors.js";

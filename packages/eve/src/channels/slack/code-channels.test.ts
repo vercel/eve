@@ -360,6 +360,33 @@ describe("slackChannel() code channels", () => {
     expect(ordinary.send).not.toHaveBeenCalled();
   });
 
+  it("ignores code channel origin context quotes before invoking authored onMessage", async () => {
+    useCodeChannels(["C_CODE_ON_MESSAGE"]);
+    const seen: string[] = [];
+    const channel = slackChannel({
+      codeChannels: true,
+      credentials: { botToken: "xoxb-test", signingSecret: SIGNING_SECRET },
+      onMessage(_ctx, message) {
+        seen.push(message.text);
+        return { auth: null };
+      },
+    });
+
+    const originContext = await firePost(
+      channel,
+      buildSignedRequest({
+        body: channelMessage({
+          blocks: [{ block_id: "agent_channel_origin_context", type: "context" }],
+          channel: "C_CODE_ON_MESSAGE",
+          user: "U_ALICE",
+        }),
+      }),
+    );
+
+    expect(seen).toEqual([]);
+    expect(originContext.send).not.toHaveBeenCalled();
+  });
+
   it("sends un-mentioned code channel messages to onAppMention without counting them as mentions", async () => {
     useCodeChannels(["C_CODE_HOOK"]);
     const calls: string[] = [];

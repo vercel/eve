@@ -223,7 +223,7 @@ describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)"
       name: "ext-subagents-agent",
       sandbox: JustBashSandbox.environment(),
     });
-    const names = [...agent.compiled!.graph.root.subagentRegistry.subagentsByName.keys()].sort();
+    const names = [...(agent.roster({}).remote?.subagentsByName.keys() ?? [])].sort();
     expect(names).toEqual(["ops__ext", "ops__rev"]);
   });
 });

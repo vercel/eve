@@ -44,7 +44,7 @@ import { defaultEvents as defaultSlackEvents } from "#channels/slack/defaults.js
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { sessions } from "#public/server/index.js";
 import { defineDynamic, defineInstructions } from "#definitions/authoring/instructions.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 
 const PREVIOUS_EVE_VERSION = "0.0.1";
 

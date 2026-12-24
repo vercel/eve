@@ -13,7 +13,7 @@ import {
   type WorkflowStepToolContext,
   type WorkflowToolContext,
 } from "#tools/workflow-definition.js";
-import { normalizeToolDefinition } from "#internal/authored-definition/schema-backed.js";
+import { toServerCoreAgentInput } from "#hosts/runtime/lower-agent-config.js";
 
 describe("defineWorkflowTool", () => {
   it("infers input, output, and the workflow context", () => {
@@ -160,27 +160,17 @@ describe("defineWorkflowTool", () => {
     expect(tools).not.toHaveProperty("ask");
   });
 
-  it("rejects an uncompiled workflow tool rather than running it inline", () => {
-    const definition = defineWorkflowTool({
-      description: "Workflow",
-      inputSchema: {},
-      async execute() {
-        "use workflow";
-        return 1;
-      },
-    });
-    expect(() => normalizeToolDefinition(definition, "Invalid tool.")).toThrow(
-      "requires a compiled workflow executor",
-    );
-  });
-
   it.each(["defineTool", "bare object"])("rejects a workflow executor in %s", (kind) => {
     const execute = Object.assign(async () => 1, { workflowId: "workflow//test//execute" });
     const definition = { description: "Ordinary", inputSchema: {}, execute };
+    const tool = kind === "defineTool" ? defineTool(definition) : definition;
     expect(() =>
-      normalizeToolDefinition(
-        kind === "defineTool" ? defineTool(definition) : definition,
-        "Invalid tool.",
+      toServerCoreAgentInput(
+        { model: "openai/gpt-5.4", tools: { bad: tool as never } },
+        "wf-test",
+        undefined,
+        undefined,
+        { workflowRuns: true },
       ),
     ).toThrow("Workflow executors require defineWorkflowTool()");
   });
@@ -191,7 +181,15 @@ describe("defineWorkflowTool", () => {
       defineWorkflowTool({ description: "Workflow", inputSchema: {}, execute }),
       { endsTurn: (output: unknown) => output === 1 },
     );
-    expect(() => normalizeToolDefinition(accepted, "Invalid tool.")).not.toThrow();
+    expect(() =>
+      toServerCoreAgentInput(
+        { model: "openai/gpt-5.4", tools: { ok: accepted } },
+        "wf-test",
+        undefined,
+        undefined,
+        { workflowRuns: true },
+      ),
+    ).not.toThrow();
 
     for (const entryPoint of ["task", "serve"] as const) {
       const entry = Object.assign(async () => 1, {
@@ -205,9 +203,15 @@ describe("defineWorkflowTool", () => {
         } as never),
         { endsTurn: true },
       );
-      expect(() => normalizeToolDefinition(rejected, "Invalid tool.")).toThrow(
-        `"endsTurn" applies only to execute()`,
-      );
+      expect(() =>
+        toServerCoreAgentInput(
+          { model: "openai/gpt-5.4", tools: { bad: rejected } },
+          "wf-test",
+          undefined,
+          undefined,
+          { workflowRuns: true },
+        ),
+      ).toThrow(`"endsTurn" applies only to execute()`);
     }
   });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import { McpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 

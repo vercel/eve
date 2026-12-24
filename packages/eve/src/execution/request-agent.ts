@@ -1,5 +1,5 @@
 import type { RunInput, Runtime } from "#channel/types.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 
 export const SESSION_AGENT_ATTRIBUTE = "$eve.session_agent";
 

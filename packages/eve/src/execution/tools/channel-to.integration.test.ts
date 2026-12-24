@@ -29,8 +29,10 @@ import { defineDynamic, defineTool } from "#public/tools/index.js";
 import type { ToolContext } from "#tools/definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import {
+  createBundledRuntimeCompiledArtifactsSource,
+  resolveSessionAgentFromSource,
+} from "#execution/session/runtime-artifacts-source.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -571,10 +573,10 @@ async function postToChannelRoute(
   if (route === undefined || !isHttpRouteDefinition(route)) {
     throw new Error(`Expected the ${channelName} webhook route.`);
   }
-  const bundle = await getCompiledRuntimeAgentBundle({
+  const agent = await resolveSessionAgentFromSource({
     compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
   });
-  const resolved = bundle.graph.root.channels.find((candidate) => candidate.name === channelName);
+  const resolved = (agent.channels?.() ?? []).find((candidate) => candidate.name === channelName);
   if (resolved?.adapter === undefined)
     throw new Error(`Expected the resolved ${channelName} channel.`);
   const operations = createChannelOperations<unknown>({

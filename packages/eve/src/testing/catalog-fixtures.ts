@@ -21,10 +21,20 @@ import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import { activeAlsContext } from "#context/container.js";
+import { assembleAgentPlanLayers } from "#compiler/stack/agent-plan.js";
+import { connectionsLayer } from "#compiler/stack/connections.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { subagentLayerFor } from "#execution/subagents/layer.js";
+import {
+  createSubscriptionsHarness,
+  createSubscriptionsSearchSource,
+  readSubscriptionAccessFromContext,
+} from "#execution/subscriptions/harness.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
+import type { Harness } from "#shared/harness-definition.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import {
   type ConnectionClient,
   type ConnectionToolMetadata,
@@ -106,45 +116,87 @@ export interface CatalogSkillSource {
   readonly name: string;
 }
 
-export function catalogBundle(
+export function catalogAgent(
   input: {
     readonly approval?: ApprovalPolicy;
     readonly channels?: readonly unknown[];
     readonly connections?: readonly ResolvedConnectionDefinition[];
     readonly dynamicSubagents?: readonly string[];
+    readonly harness?: Harness;
     readonly skills?: readonly CatalogSkillSource[];
   } = {},
-): CompiledBundle {
+) {
+  const base = sessionAgentFromConfig({
+    ...(input.approval !== undefined && { approval: input.approval }),
+    ...(input.harness !== undefined && { harness: input.harness }),
+    id: "test-agent",
+    model: "openai/gpt-5.4",
+    name: "test-agent",
+  });
+  const hasConnections = (input.connections?.length ?? 0) > 0;
+  const hasChannels = (input.channels?.length ?? 0) > 0;
+  const staticSkills = (input.skills ?? []).map((skill) => ({
+    ...(skill.deferred !== undefined && { deferred: skill.deferred }),
+    content: skill.markdown ?? `# ${skill.name}`,
+    description: skill.description ?? `${skill.name} skill`,
+    name: skill.name,
+  }));
+  const dynamicSubagents = (input.dynamicSubagents ?? []).map((name) =>
+    subagentLayerFor({
+      evaluate: async () => null,
+      exportName: "default",
+      kind: "subagent",
+      logicalPath: `subagents/${name}.ts`,
+      name,
+      nodeId: `subagents/${name}`,
+      sourceId: `inline:test-agent:subagent:${name}`,
+      sourceKind: "module",
+    }),
+  );
+  const subscriptionConfig = {
+    ...(input.approval !== undefined && { agentApproval: input.approval }),
+    ...(hasChannels && { channels: input.channels as never }),
+  };
+  const readSubscriptions = (overrides?: Parameters<typeof readSubscriptionAccessFromContext>[2]) =>
+    readSubscriptionAccessFromContext(subscriptionConfig, activeAlsContext(), overrides);
+  const { harness, postLayers, preLayers } = assembleAgentPlanLayers({
+    ...(input.approval !== undefined && { agentApproval: input.approval }),
+    capabilityHarnesses: [createSubscriptionsHarness({ access: readSubscriptions })],
+    ...(hasChannels && { channels: input.channels as never }),
+    connections: {
+      dynamic: [],
+      hasAny: hasConnections,
+      ...(hasConnections && { layer: connectionsLayer }),
+    },
+    ...(input.harness !== undefined && { harness: input.harness }),
+    hooks: [],
+    id: "test-agent",
+    instructions: { dynamic: [] },
+    memory: [],
+    model: { layers: [] },
+    nodeId: "__root__",
+    schedules: [],
+    searchSources: [createSubscriptionsSearchSource({ access: readSubscriptions })],
+    skills: {
+      dynamic: [],
+      ...(staticSkills.length > 0 && { static: staticSkills }),
+    },
+    subagents: dynamicSubagents,
+    tools: { dynamic: [] },
+  });
   return {
-    adapterRegistry: undefined as never,
-    compiledArtifactsSource: undefined as never,
-    graph: {
-      nodesByNodeId: new Map([
-        [ROOT_RUNTIME_AGENT_NODE_ID, { agent: { config: { approval: input.approval } } }],
-      ]),
-    } as never,
-    modelMetadata: undefined as never,
-    nodeId: undefined,
-    resolvedAgent: {
-      channels: input.channels ?? [],
-      config: { approval: input.approval, name: "test-agent" },
-      connections: input.connections ?? [],
-      definitions: [],
-      instructions: [],
-      skills: (input.skills ?? []).map((skill) => ({
-        deferred: skill.deferred,
-        description: skill.description ?? `${skill.name} skill`,
-        content: skill.markdown ?? `# ${skill.name}`,
-        name: skill.name,
-      })),
-    } as never,
-    subagentRegistry: {
-      dynamicResolvers: (input.dynamicSubagents ?? []).map((name) => ({ name })),
-      preparedTools: [],
-      subagentsByName: new Map(),
-    } as never,
-    toolRegistry: { toolsByName: new Map() } as never,
-    turnAgent: { tools: [] } as never,
+    ...base,
+    ...(hasChannels && { channels: () => input.channels as never }),
+    ...(hasConnections && { connections: () => input.connections }),
+    harness: async () =>
+      createCoreAgent({
+        harness,
+        id: "test-agent",
+        model: "openai/gpt-5.4",
+        name: "test-agent",
+        postLayers,
+        preLayers,
+      }).harness,
   };
 }
 
@@ -306,15 +358,13 @@ export async function catalogContext(
   ctx.set(CallbackBaseUrlKey, "https://agent.example.com");
   ctx.set(
     SessionAgentKey,
-    fromCompiledBundle(
-      catalogBundle({
-        approval: input.approval,
-        channels: input.channels,
-        connections: input.connections?.map((connection) => connection.definition),
-        dynamicSubagents: input.dynamicSubagents,
-        skills: input.skills,
-      }),
-    ),
+    catalogAgent({
+      approval: input.approval,
+      channels: input.channels,
+      connections: input.connections?.map((connection) => connection.definition),
+      dynamicSubagents: input.dynamicSubagents,
+      skills: input.skills,
+    }),
   );
   if (input.connections !== undefined) {
     ctx.set(ConnectionRegistryKey, connectionRegistry(input.connections));

@@ -10,8 +10,10 @@ import {
   type RegexBudget,
 } from "#tools/json-schema-regex.js";
 import {
-  followRefs,
+  followRefsWithResource,
+  resolveDynamicRefWithResource,
   resolveLocalRefWithResource,
+  schemaResourceOf,
   SUBSCHEMA_KEYWORDS,
   SUBSCHEMA_LIST_KEYWORDS,
   SUBSCHEMA_MAP_KEYWORDS,
@@ -19,9 +21,11 @@ import {
 
 const JSON_TYPES = new Set(["array", "boolean", "integer", "null", "number", "object", "string"]);
 const MAX_DEPTH = 64;
+const MAX_FRAME_DEPTH = 256;
 const MAX_ISSUES = 32;
 const BUDGET_ERROR = "Schema validation exceeded maximum complexity budget.";
 const DEPTH_ERROR = `Value exceeds maximum validation depth (${MAX_DEPTH}).`;
+const FRAME_DEPTH_ERROR = `Schema exceeds maximum validation recursion depth (${MAX_FRAME_DEPTH}).`;
 const INVALID_PATTERN = "invalid pattern";
 const UNSUPPORTED_PATTERN = "unsupported pattern";
 
@@ -117,14 +121,16 @@ export function createJsonSchemaValidator(
         for (const entry of source) target.add(entry);
       };
 
-      let truncatedPath: readonly string[] | undefined;
+      let truncated: readonly [readonly string[], string] | undefined;
       let hadUnknown = false;
+      const dynamicScope: JsonObject[] = [schema];
 
       const probe = (
         sub: unknown,
         val: unknown,
         path: readonly string[],
-        depth: number,
+        instanceDepth: number,
+        frameDepth: number,
         resource: JsonObject,
         evaluated?: Set<number | string>,
         collected?: StandardSchemaV1.Issue[],
@@ -134,7 +140,7 @@ export function createJsonSchemaValidator(
         const child = evaluated && new Set<number | string>();
         const prevUnknown = hadUnknown;
         hadUnknown = false;
-        visit(sub, val, path, out, depth, child, resource);
+        visit(sub, val, path, out, instanceDepth, frameDepth, child, resource);
         const unknown = hadUnknown;
         hadUnknown = prevUnknown;
         if (stopReason || out.length) {
@@ -158,7 +164,7 @@ export function createJsonSchemaValidator(
       ): void => {
         if (stop) stopReason ??= message;
         if (throwOnLimit) throw new JsonSchemaValidationLimitError(message);
-        truncatedPath ??= path;
+        truncated ??= [path, message];
         push(out, path, message);
       };
 
@@ -167,7 +173,8 @@ export function createJsonSchemaValidator(
         val: unknown,
         path: readonly string[],
         out: StandardSchemaV1.Issue[],
-        depth: number,
+        instanceDepth: number,
+        frameDepth: number,
         parentEval?: Set<number | string>,
         resource: JsonObject = schema,
       ): void => {
@@ -182,8 +189,8 @@ export function createJsonSchemaValidator(
           emit("Expected a finite number.");
           return;
         }
-        if (depth > MAX_DEPTH) {
-          hitLimit(path, out, DEPTH_ERROR);
+        if (instanceDepth > MAX_DEPTH || frameDepth > MAX_FRAME_DEPTH) {
+          hitLimit(path, out, instanceDepth > MAX_DEPTH ? DEPTH_ERROR : FRAME_DEPTH_ERROR);
           return;
         }
         const matchPattern = (source: string, text: string): boolean | undefined => {
@@ -221,272 +228,300 @@ export function createJsonSchemaValidator(
           }
         };
         const seen = new Set<object>();
+        const scopeDepth = dynamicScope.length;
         let current: unknown = rawSchema;
-        while (current !== undefined) {
-          if (typeof current === "boolean") {
-            if (!current) emit("Disallowed value.");
-            return;
-          }
-          if (!isObject(current) || seen.has(current)) return;
-          seen.add(current);
-          resource = schemaResourceOf(current, resource);
-          const { unevaluatedItems, unevaluatedProperties } = current;
-          const evaluated =
-            parentEval !== undefined ||
-            unevaluatedProperties !== undefined ||
-            unevaluatedItems !== undefined
-              ? new Set<number | string>()
-              : undefined;
-          const visitChild = (sub: unknown, childVal: unknown, key: number | string): void =>
-            visit(sub, childVal, [...path, String(key)], out, depth + 1, undefined, resource);
-          const visitSame = (sub: unknown): void =>
-            visit(sub, val, path, out, depth + 1, evaluated, resource);
-          const checkExtra = (sub: unknown, skip: ReadonlySet<number | string>): void => {
-            for (const key of Object.keys(obj!)) {
-              if (stopReason || out.length >= MAX_ISSUES) return;
-              if (skip.has(key)) continue;
-              evaluated?.add(key);
-              if (sub === false) emit(`Unrecognized key: ${stringify(key)}`);
-              else visitChild(sub, obj![key], key);
+        try {
+          while (current !== undefined) {
+            if (typeof current === "boolean") {
+              if (!current) emit("Disallowed value.");
+              return;
             }
-          };
-          const subProbe = (
-            sub: unknown,
-            ev?: Set<number | string>,
-            col?: StandardSchemaV1.Issue[],
-          ): 0 | 1 | 2 => probe(sub, val, path, depth + 1, resource, ev, col);
-          const checkUnion = (branches: readonly unknown[], exactOne: boolean): void => {
-            let definite = 0;
-            let unknown = 0;
-            const branchIssues: StandardSchemaV1.Issue[] = [];
-            for (const sub of branches) {
+            if (!isObject(current) || seen.has(current)) return;
+            seen.add(current);
+            resource = schemaResourceOf(current, resource);
+            if (dynamicScope.at(-1) !== resource) {
+              dynamicScope.push(resource);
+            }
+            const { unevaluatedItems, unevaluatedProperties } = current;
+            const evaluated =
+              parentEval !== undefined ||
+              unevaluatedProperties !== undefined ||
+              unevaluatedItems !== undefined
+                ? new Set<number | string>()
+                : undefined;
+            const visitChild = (sub: unknown, childVal: unknown, key: number | string): void =>
+              visit(
+                sub,
+                childVal,
+                [...path, String(key)],
+                out,
+                instanceDepth + 1,
+                frameDepth + 1,
+                undefined,
+                resource,
+              );
+            const visitSame = (sub: unknown, res: JsonObject = resource): void =>
+              visit(sub, val, path, out, instanceDepth, frameDepth + 1, evaluated, res);
+            const checkExtra = (sub: unknown, skip: ReadonlySet<number | string>): void => {
+              for (const key of Object.keys(obj!)) {
+                if (stopReason || out.length >= MAX_ISSUES) return;
+                if (skip.has(key)) continue;
+                evaluated?.add(key);
+                if (sub === false) emit(`Unrecognized key: ${stringify(key)}`);
+                else visitChild(sub, obj![key], key);
+              }
+            };
+            const subProbe = (
+              sub: unknown,
+              ev?: Set<number | string>,
+              col?: StandardSchemaV1.Issue[],
+            ): 0 | 1 | 2 => probe(sub, val, path, instanceDepth, frameDepth + 1, resource, ev, col);
+            const checkUnion = (branches: readonly unknown[], exactOne: boolean): void => {
+              let definite = 0;
+              let unknown = 0;
+              const branchIssues: StandardSchemaV1.Issue[] = [];
+              for (const sub of branches) {
+                if (stopReason) return;
+                const res = subProbe(sub, evaluated, branchIssues);
+                if (res === 1) definite += 1;
+                else if (res === 2) unknown += 1;
+              }
               if (stopReason) return;
-              const res = subProbe(sub, evaluated, branchIssues);
-              if (res === 1) definite += 1;
-              else if (res === 2) unknown += 1;
-            }
-            if (stopReason) return;
-            const possible = definite + unknown;
-            if (exactOne ? definite > 1 || possible === 0 : possible === 0) {
-              if (possible === 0 && branchIssues.length) append(out, branchIssues);
-              else emit(exactOne ? "Must match exactly one schema." : "No matching schema.");
-            } else if (unknown > 0 && (exactOne || definite === 0)) {
-              hadUnknown = true;
-            }
-          };
+              const possible = definite + unknown;
+              if (exactOne ? definite > 1 || possible === 0 : possible === 0) {
+                if (possible === 0 && branchIssues.length) append(out, branchIssues);
+                else emit(exactOne ? "Must match exactly one schema." : "No matching schema.");
+              } else if (unknown > 0 && (exactOne || definite === 0)) {
+                hadUnknown = true;
+              }
+            };
 
-          if (current.type !== undefined && !matchesType(current.type, val)) {
-            const actual = val === null ? "null" : isArr(val) ? "array" : typeof val;
-            const expected = isArr(current.type)
-              ? current.type.map((entry) => stringify(entry)).join(" or ")
-              : stringify(current.type);
-            emit(`Instance type "${actual}" is invalid. Expected ${expected}.`);
-          } else {
-            if ("const" in current && !jsonEqual(val, current.const)) {
-              emit(`Expected ${stringify(current.const)}.`);
-            }
-            if (isArr(current.enum) && !current.enum.some((entry) => jsonEqual(val, entry))) {
-              emit("Invalid enum value.");
-            }
-            if (isNum(val)) {
-              const {
-                exclusiveMaximum: exMax,
-                exclusiveMinimum: exMin,
-                maximum: max,
-                minimum: min,
-                multipleOf: mul,
-              } = current;
-              if (isNum(min) && (exMin === true ? val <= min : val < min)) expected(">=", min);
-              if (isNum(max) && (exMax === true ? val >= max : val > max)) expected("<=", max);
-              if (isNum(exMin) && val <= exMin) expected(">", exMin);
-              if (isNum(exMax) && val >= exMax) expected("<", exMax);
-              if (
-                isNum(mul) &&
-                mul > 0 &&
-                !(Number.isInteger(mul)
-                  ? val % mul === 0
-                  : Math.abs(val / mul - Math.round(val / mul)) <= 1e-9)
-              ) {
-                expected("multiple of", mul);
+            if (current.type !== undefined && !matchesType(current.type, val)) {
+              const actual = val === null ? "null" : isArr(val) ? "array" : typeof val;
+              const expected = isArr(current.type)
+                ? current.type.map((entry) => stringify(entry)).join(" or ")
+                : stringify(current.type);
+              emit(`Instance type "${actual}" is invalid. Expected ${expected}.`);
+            } else {
+              if ("const" in current && !jsonEqual(val, current.const)) {
+                emit(`Expected ${stringify(current.const)}.`);
               }
-            }
-            if (isStr(val)) {
-              if (isNum(current.minLength) || isNum(current.maxLength)) {
-                checkBounds(codePointLength(val), current.minLength, current.maxLength);
+              if (isArr(current.enum) && !current.enum.some((entry) => jsonEqual(val, entry))) {
+                emit("Invalid enum value.");
               }
-              if (isStr(current.pattern) && matchPattern(current.pattern, val) === false) {
-                emit(`Invalid pattern.`);
+              if (isNum(val)) {
+                const {
+                  exclusiveMaximum: exMax,
+                  exclusiveMinimum: exMin,
+                  maximum: max,
+                  minimum: min,
+                  multipleOf: mul,
+                } = current;
+                if (isNum(min) && (exMin === true ? val <= min : val < min)) expected(">=", min);
+                if (isNum(max) && (exMax === true ? val >= max : val > max)) expected("<=", max);
+                if (isNum(exMin) && val <= exMin) expected(">", exMin);
+                if (isNum(exMax) && val >= exMax) expected("<", exMax);
+                if (
+                  isNum(mul) &&
+                  mul > 0 &&
+                  !(Number.isInteger(mul)
+                    ? val % mul === 0
+                    : Math.abs(val / mul - Math.round(val / mul)) <= 1e-9)
+                ) {
+                  expected("multiple of", mul);
+                }
               }
-            }
-            if (isArr(val)) {
-              const { items, prefixItems } = current;
-              checkBounds(val.length, current.minItems, current.maxItems);
-              if (current.uniqueItems === true && hasDuplicateItems(val))
-                emit("Items must be unique.");
-              const hasPrefix = isArr(prefixItems);
-              const tuple = hasPrefix ? prefixItems : isArr(items) ? items : undefined;
-              const rest = hasPrefix
-                ? isArr(items)
-                  ? undefined
-                  : items
-                : isArr(items)
-                  ? current.additionalItems
-                  : items;
-              const tupleLen = tuple?.length ?? 0;
-              for (let i = 0; i < val.length; i += 1) {
-                const sub = i < tupleLen ? tuple![i] : rest;
-                if (sub === undefined) break;
-                evaluated?.add(i);
-                visitChild(sub, val[i], i);
+              if (isStr(val)) {
+                if (isNum(current.minLength) || isNum(current.maxLength)) {
+                  checkBounds(codePointLength(val), current.minLength, current.maxLength);
+                }
+                if (isStr(current.pattern) && matchPattern(current.pattern, val) === false) {
+                  emit(`Invalid pattern.`);
+                }
               }
-              if (current.contains !== undefined) {
-                let definite = 0;
-                let unknown = 0;
+              if (isArr(val)) {
+                const { items, prefixItems } = current;
+                checkBounds(val.length, current.minItems, current.maxItems);
+                if (current.uniqueItems === true && hasDuplicateItems(val))
+                  emit("Items must be unique.");
+                const hasPrefix = isArr(prefixItems);
+                const tuple = hasPrefix ? prefixItems : isArr(items) ? items : undefined;
+                const rest = hasPrefix
+                  ? isArr(items)
+                    ? undefined
+                    : items
+                  : isArr(items)
+                    ? current.additionalItems
+                    : items;
+                const tupleLen = tuple?.length ?? 0;
                 for (let i = 0; i < val.length; i += 1) {
+                  const sub = i < tupleLen ? tuple![i] : rest;
+                  if (sub === undefined) break;
+                  evaluated?.add(i);
+                  visitChild(sub, val[i], i);
+                }
+                if (current.contains !== undefined) {
+                  let definite = 0;
+                  let unknown = 0;
+                  for (let i = 0; i < val.length; i += 1) {
+                    if (stopReason) return;
+                    const res = probe(
+                      current.contains,
+                      val[i],
+                      [...path, String(i)],
+                      instanceDepth + 1,
+                      frameDepth + 1,
+                      resource,
+                    );
+                    if (res) {
+                      if (res === 1) definite += 1;
+                      else unknown += 1;
+                      evaluated?.add(i);
+                    }
+                  }
                   if (stopReason) return;
-                  const res = probe(
-                    current.contains,
-                    val[i],
-                    [...path, String(i)],
-                    depth + 1,
-                    resource,
-                  );
-                  if (res) {
-                    if (res === 1) definite += 1;
-                    else unknown += 1;
-                    evaluated?.add(i);
+                  const min = isNum(current.minContains) ? current.minContains : 1;
+                  const max = current.maxContains;
+                  checkBounds(definite + unknown, min, max, definite);
+                  if (unknown > 0 && (definite < min || (isNum(max) && definite + unknown > max))) {
+                    hadUnknown = true;
                   }
                 }
-                if (stopReason) return;
-                const min = isNum(current.minContains) ? current.minContains : 1;
-                const max = current.maxContains;
-                checkBounds(definite + unknown, min, max, definite);
-                if (unknown > 0 && (definite < min || (isNum(max) && definite + unknown > max))) {
-                  hadUnknown = true;
-                }
               }
-            }
-            if (obj) {
-              const {
-                additionalProperties,
-                patternProperties,
-                properties,
-                propertyNames,
-                required,
-              } = current;
-              const keys = Object.keys(obj);
-              checkBounds(keys.length, current.minProperties, current.maxProperties);
-              if (isArr(required)) checkRequired(required);
-              const props = isObject(properties) ? properties : undefined;
-              const patternEntries = isObject(patternProperties)
-                ? Object.entries(patternProperties)
-                : undefined;
-              const matched = new Set<string>();
-              const markProp = (key: string): void => {
-                matched.add(key);
-                evaluated?.add(key);
-              };
-              for (const key of keys) {
-                if (stopReason || out.length >= MAX_ISSUES) break;
-                if (propertyNames !== undefined) visitChild(propertyNames, key, key);
-                if (props && hasOwn(props, key)) {
-                  markProp(key);
-                  visitChild(props[key], obj[key], key);
-                }
-                if (patternEntries) {
-                  for (const [source, sub] of patternEntries) {
-                    if (stopReason || out.length >= MAX_ISSUES) break;
-                    const ok = matchPattern(source, key);
-                    if (stopReason) break;
-                    if (ok !== false) {
-                      markProp(key);
-                      if (ok) visitChild(sub, obj[key], key);
+              if (obj) {
+                const {
+                  additionalProperties,
+                  patternProperties,
+                  properties,
+                  propertyNames,
+                  required,
+                } = current;
+                const keys = Object.keys(obj);
+                checkBounds(keys.length, current.minProperties, current.maxProperties);
+                if (isArr(required)) checkRequired(required);
+                const props = isObject(properties) ? properties : undefined;
+                const patternEntries = isObject(patternProperties)
+                  ? Object.entries(patternProperties)
+                  : undefined;
+                const matched = new Set<string>();
+                const markProp = (key: string): void => {
+                  matched.add(key);
+                  evaluated?.add(key);
+                };
+                for (const key of keys) {
+                  if (stopReason || out.length >= MAX_ISSUES) break;
+                  if (propertyNames !== undefined) visitChild(propertyNames, key, key);
+                  if (props && hasOwn(props, key)) {
+                    markProp(key);
+                    visitChild(props[key], obj[key], key);
+                  }
+                  if (patternEntries) {
+                    for (const [source, sub] of patternEntries) {
+                      if (stopReason || out.length >= MAX_ISSUES) break;
+                      const ok = matchPattern(source, key);
+                      if (stopReason) break;
+                      if (ok !== false) {
+                        markProp(key);
+                        if (ok) visitChild(sub, obj[key], key);
+                      }
                     }
                   }
                 }
-              }
-              if (stopReason) return;
-              if (additionalProperties !== undefined) checkExtra(additionalProperties, matched);
-              for (const depMap of [
-                current.dependencies,
-                current.dependentRequired,
-                current.dependentSchemas,
-              ]) {
-                if (!isObject(depMap)) continue;
-                for (const [key, dep] of Object.entries(depMap)) {
-                  if (stopReason) return;
-                  if (!hasOwn(obj, key)) continue;
-                  if (isArr(dep)) checkRequired(dep);
-                  else visitSame(dep);
-                }
-              }
-            }
-            if (isArr(current.allOf)) {
-              for (const sub of current.allOf) visitSame(sub);
-            }
-            if (isArr(current.anyOf)) checkUnion(current.anyOf, false);
-            if (isArr(current.oneOf)) checkUnion(current.oneOf, true);
-            if (current.not !== undefined) {
-              const res = subProbe(current.not);
-              if (res === 1) emit("Disallowed schema.");
-              else if (res === 2) hadUnknown = true;
-            }
-            if (current.if !== undefined) {
-              const res = subProbe(current.if, evaluated);
-              if (stopReason) return;
-              if (res === 2) {
-                hadUnknown = true;
-                if (evaluated) {
-                  for (const branch of [current.then, current.else]) {
-                    if (branch !== undefined) subProbe(branch, evaluated);
+                if (stopReason) return;
+                if (additionalProperties !== undefined) checkExtra(additionalProperties, matched);
+                for (const depMap of [
+                  current.dependencies,
+                  current.dependentRequired,
+                  current.dependentSchemas,
+                ]) {
+                  if (!isObject(depMap)) continue;
+                  for (const [key, dep] of Object.entries(depMap)) {
                     if (stopReason) return;
+                    if (!hasOwn(obj, key)) continue;
+                    if (isArr(dep)) checkRequired(dep);
+                    else visitSame(dep);
                   }
                 }
-              } else {
-                const branch = res === 1 ? current.then : current.else;
-                if (branch !== undefined) visitSame(branch);
               }
-            }
-          }
-
-          if (stopReason) return;
-          const resolved = isStr(current.$ref)
-            ? resolveLocalRefWithResource(schema, current.$ref, resource)
-            : undefined;
-          if (evaluated) {
-            if (resolved) {
-              visit(resolved.node, val, path, out, depth + 1, evaluated, resolved.resource);
-            }
-            if (isArr(val) && unevaluatedItems !== undefined) {
-              for (let i = 0; i < val.length; i += 1) {
+              if (isArr(current.allOf)) {
+                for (const sub of current.allOf) visitSame(sub);
+              }
+              if (isArr(current.anyOf)) checkUnion(current.anyOf, false);
+              if (isArr(current.oneOf)) checkUnion(current.oneOf, true);
+              if (current.not !== undefined) {
+                const res = subProbe(current.not);
+                if (res === 1) emit("Disallowed schema.");
+                else if (res === 2) hadUnknown = true;
+              }
+              if (current.if !== undefined) {
+                const res = subProbe(current.if, evaluated);
                 if (stopReason) return;
-                if (evaluated.has(i)) continue;
-                evaluated.add(i);
-                visitChild(unevaluatedItems, val[i], i);
+                if (res === 2) {
+                  hadUnknown = true;
+                  if (evaluated) {
+                    for (const branch of [current.then, current.else]) {
+                      if (branch !== undefined) subProbe(branch, evaluated);
+                      if (stopReason) return;
+                    }
+                  }
+                } else {
+                  const branch = res === 1 ? current.then : current.else;
+                  if (branch !== undefined) visitSame(branch);
+                }
               }
             }
-            if (obj && unevaluatedProperties !== undefined) {
-              checkExtra(unevaluatedProperties, evaluated);
+
+            if (stopReason) return;
+            const resolved = isStr(current.$ref)
+              ? resolveLocalRefWithResource(schema, current.$ref, resource)
+              : undefined;
+            const resolvedDynamic = isStr(current.$dynamicRef)
+              ? resolveDynamicRefWithResource(schema, current.$dynamicRef, resource, dynamicScope)
+              : undefined;
+            if (resolvedDynamic && (resolved || evaluated)) {
+              visitSame(resolvedDynamic.node, resolvedDynamic.resource);
+              if (stopReason) return;
             }
-            if (parentEval) copySet(evaluated, parentEval);
-            if (resolved) return;
+            if (evaluated) {
+              if (resolved) {
+                visitSame(resolved.node, resolved.resource);
+                if (stopReason) return;
+              }
+              if (isArr(val) && unevaluatedItems !== undefined) {
+                for (let i = 0; i < val.length; i += 1) {
+                  if (stopReason) return;
+                  if (evaluated.has(i)) continue;
+                  evaluated.add(i);
+                  visitChild(unevaluatedItems, val[i], i);
+                }
+              }
+              if (obj && unevaluatedProperties !== undefined) {
+                checkExtra(unevaluatedProperties, evaluated);
+              }
+              if (parentEval) copySet(evaluated, parentEval);
+              if (resolved || resolvedDynamic) return;
+            }
+            const nextTarget = resolved ?? resolvedDynamic;
+            if (nextTarget) {
+              resource = nextTarget.resource;
+              current = nextTarget.node;
+            } else {
+              current = undefined;
+            }
           }
-          if (resolved) {
-            resource = resolved.resource;
-            current = resolved.node;
-          } else {
-            current = undefined;
-          }
+        } finally {
+          dynamicScope.length = scopeDepth;
         }
       };
 
       const issues: StandardSchemaV1.Issue[] = [];
-      visit(schema, rootValue, [], issues, 0);
+      visit(schema, rootValue, [], issues, 0, 0);
       if (stopReason) {
-        if (!issues.some((i) => i.message === stopReason))
-          push(issues, truncatedPath ?? [], stopReason);
-      } else if (truncatedPath && !issues.length) {
-        push(issues, truncatedPath, DEPTH_ERROR);
+        if (!issues.some((i) => i.message === stopReason)) {
+          push(issues, truncated?.[0] ?? [], stopReason);
+        }
+      } else if (truncated && !issues.length) {
+        push(issues, truncated[0], truncated[1]);
       }
       return issues;
     };
@@ -506,12 +541,6 @@ export function createJsonSchemaValidator(
   };
 }
 
-function schemaResourceOf(schema: Record<string, unknown>, current: JsonObject): JsonObject {
-  const id =
-    typeof schema.$id === "string" ? schema.$id : typeof schema.id === "string" ? schema.id : "";
-  return id.length > 0 && !id.startsWith("#") ? (schema as JsonObject) : current;
-}
-
 function validateSchema(
   root: JsonObject,
   schema: unknown,
@@ -526,9 +555,16 @@ function validateSchema(
   seen.add(schema);
 
   const activeResource = schemaResourceOf(schema, resource);
-  const { $ref: ref, enum: values, pattern, required, type } = schema;
+  const { $dynamicRef: dynamicRef, $ref: ref, enum: values, pattern, required, type } = schema;
   if (ref !== undefined && resolveLocalRefWithResource(root, ref, activeResource) === undefined) {
     return "unresolvable $ref";
+  }
+  if (
+    dynamicRef !== undefined &&
+    resolveDynamicRefWithResource(root, dynamicRef, activeResource, [root, activeResource]) ===
+      undefined
+  ) {
+    return "unresolvable $dynamicRef";
   }
   const isJsonType = (value: unknown): boolean => isStr(value) && JSON_TYPES.has(value);
   if (type !== undefined && !(isArr(type) ? type.every(isJsonType) : isJsonType(type))) {
@@ -624,9 +660,14 @@ function matchesType(type: unknown, value: unknown): boolean {
   return typeof value === type;
 }
 
-function applyDefaults(root: JsonObject, schema: unknown, value: unknown): unknown {
+function applyDefaults(
+  root: JsonObject,
+  schema: unknown,
+  value: unknown,
+  resource: JsonObject = root,
+): unknown {
   let result = value;
-  for (const node of followRefs(root, schema)) {
+  for (const { node, resource: activeResource } of followRefsWithResource(root, schema, resource)) {
     const { items, properties } = node;
     if (isObject(result) && isObject(properties)) {
       let updated = result;
@@ -634,14 +675,14 @@ function applyDefaults(root: JsonObject, schema: unknown, value: unknown): unkno
         const current = hasOwn(result, key) ? result[key] : undefined;
         let next = current;
         if (current === undefined) {
-          for (const propNode of followRefs(root, property)) {
+          for (const { node: propNode } of followRefsWithResource(root, property, activeResource)) {
             if ("default" in propNode) {
               next = structuredClone(propNode.default);
               break;
             }
           }
         } else {
-          next = applyDefaults(root, property, current);
+          next = applyDefaults(root, property, current, activeResource);
         }
         if (next === current) continue;
         if (updated === result) updated = { ...result };
@@ -654,7 +695,7 @@ function applyDefaults(root: JsonObject, schema: unknown, value: unknown): unkno
       }
       result = updated;
     } else if (isArr(result) && isObject(items)) {
-      const next = result.map((item) => applyDefaults(root, items, item));
+      const next = result.map((item) => applyDefaults(root, items, item, activeResource));
       if (next.some((item, index) => item !== (result as unknown[])[index])) result = next;
     }
   }

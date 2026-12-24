@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
-import { createEveAuthPorts } from "#runtime/auth-ports.js";
+import { createEveAuthPorts } from "#connections/auth-ports.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import {
   ALICE,

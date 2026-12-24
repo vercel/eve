@@ -1,18 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import { compileFromMemory } from "#testing/compile-from-memory.js";
-import { installBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
-import { createRuntimeSession, withRuntimeSession } from "#runtime/sessions/runtime-session.js";
+import { installBundledCompiledArtifacts } from "#execution/session/runtime-artifacts-source.js";
+import { createRuntimeSession, withRuntimeSession } from "#execution/session/runtime-session.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
 
 async function installEmptyBundledArtifacts(): Promise<void> {
-  const { graph, hostMetadata } = await compileFromMemory({
+  const { agentConfig, hostMetadata } = await compileFromMemory({
     model: "openai/gpt-5.4",
     name: "test-agent",
   });
 
   installBundledCompiledArtifacts({
-    graph,
+    agentConfig,
     hostMetadata,
   });
 }

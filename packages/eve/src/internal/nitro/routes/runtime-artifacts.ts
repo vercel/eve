@@ -2,10 +2,10 @@ import type { Runtime } from "#channel/types.js";
 import {
   createBundledRuntimeCompiledArtifactsSource,
   createDiskRuntimeCompiledArtifactsSource,
+  readBundledCompiledArtifacts,
   type RuntimeCompiledArtifactsSource,
-} from "#runtime/compiled-artifacts-source.js";
-import { readBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+} from "#execution/session/runtime-artifacts-source.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 
 export interface DevelopmentNitroArtifactsConfig {
   readonly appRoot: string;
@@ -28,11 +28,8 @@ export function resolveNitroCompiledArtifactsSource(
 ): RuntimeCompiledArtifactsSource {
   if (config.kind === "development") {
     if (config.inProcess !== undefined) {
-      const compiled = config.inProcess.getAgent().compiled;
-      if (compiled?.compiledArtifactsSource === undefined) {
-        throw new Error("In-process development agent is missing a compiled runtime bundle.");
-      }
-      return compiled.compiledArtifactsSource;
+      const source = config.inProcess.getAgent().source;
+      if (source !== undefined) return source;
     }
     return createDiskRuntimeCompiledArtifactsSource(config.appRoot, {
       sandboxAppRoot: config.appRoot,

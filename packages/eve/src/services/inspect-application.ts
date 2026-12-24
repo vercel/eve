@@ -1,8 +1,8 @@
 import {
-  CompileAgentError,
-  type CompileAgentResult,
-  compileAgent,
-} from "#compiler/compile-agent.js";
+  BuildManifestError,
+  type BuildManifestResult,
+  buildStaticManifest,
+} from "#compiler/build-manifest.js";
 import { DiscoveryProjectResolutionError } from "#discover/project.js";
 import { type ApplicationInfo, getApplicationInfo } from "#internal/application/paths.js";
 import {
@@ -11,6 +11,7 @@ import {
   EVE_SESSION_STREAM_ROUTE_PATTERN,
 } from "#protocol/routes.js";
 
+export { classifyModelRouting } from "#internal/classify-model-routing.js";
 export interface ApplicationInspectionMessaging {
   readonly createSessionRoutePath: string;
   readonly sessionMessagesRoutePattern: string;
@@ -19,7 +20,7 @@ export interface ApplicationInspectionMessaging {
 
 export interface ApplicationInspection {
   readonly application: ApplicationInfo;
-  readonly compiledState: CompileAgentResult | null;
+  readonly compiledState: BuildManifestResult | null;
   readonly messaging: ApplicationInspectionMessaging;
 }
 
@@ -38,13 +39,13 @@ export async function inspectApplication(appRoot: string): Promise<ApplicationIn
   };
 }
 
-async function loadCompiledApplicationState(appRoot: string): Promise<CompileAgentResult | null> {
+async function loadCompiledApplicationState(appRoot: string): Promise<BuildManifestResult | null> {
   try {
-    return await compileAgent({
+    return await buildStaticManifest({
       startPath: appRoot,
     });
   } catch (error) {
-    if (error instanceof CompileAgentError) {
+    if (error instanceof BuildManifestError) {
       return error.result;
     }
 

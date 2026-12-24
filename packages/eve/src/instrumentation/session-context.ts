@@ -16,7 +16,7 @@ import {
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 import { resolveParentLineage } from "#instrumentation/parent-lineage.js";
 import { readInstrumentationPrincipals } from "#instrumentation/principal-summary.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 import { readForwardedTraceAssertion, resolveForwardedTraceSeed } from "#shared/trace-policy.js";
 
 export function readInstrumentationSessionContext(context: AlsContext) {

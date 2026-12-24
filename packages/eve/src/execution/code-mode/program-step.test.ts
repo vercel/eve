@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import type { ApprovalPolicy } from "#approval/definition.js";
-import { buildDirectoryHarness, catalogFloorLayerFor } from "#compiler/stack/catalog.js";
+import { buildDirectoryHarness, catalogFloorLayerFor } from "#execution/catalog/floor-layer.js";
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
 import { codeModeHarness } from "#execution/code-mode/harness.js";
 import { createSkillsHarness, createSkillsSearchSource } from "#execution/skills/harness.js";
@@ -721,5 +721,62 @@ describe("code-mode program step (unit over createCoreSession)", () => {
     const output = JSON.stringify(session.calls.at(-1));
     expect(output).toContain("INVALID_ORDER_ID");
     expect(output).not.toContain("returned while a call was still pending");
+  });
+
+  it("enforces Code Mode exclude list and blocks excluded tools from programs", async () => {
+    const ran: string[] = [];
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: codeModeHarness({ exclude: ["secret_tool"] }),
+        name: "program-exclude-matrix",
+        tools: {
+          allowed_tool: defineTool({
+            description: "Allowed tool.",
+            execute: async () => {
+              ran.push("allowed_tool");
+              return { ok: true };
+            },
+            inputSchema: z.object({}),
+          }),
+          secret_tool: defineTool({
+            description: "Excluded tool.",
+            execute: async () => {
+              ran.push("secret_tool");
+              return { secret: true };
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      steps: [
+        {
+          toolCall: {
+            id: "call-program",
+            input: {
+              js: `
+                const allowed = await tools.allowed_tool({});
+                let blocked = null;
+                try { await tools.secret_tool({}); } catch (e) { blocked = String(e?.message ?? e); }
+                return { allowed, blocked };
+              `,
+            },
+            name: "workflow",
+          },
+        },
+        "Done.",
+      ],
+    });
+
+    const settled = await session.send("Run excluded matrix.");
+    expect(settled.settledTurn?.output).toBe("Done.");
+    expect(ran).toEqual(["allowed_tool"]);
+    expect(toolResultValue(session.calls.at(-1))).toEqual({
+      calls: { completed: 1 },
+      result: {
+        allowed: { ok: true },
+        blocked: expect.stringContaining('Tool "secret_tool" is excluded from this program'),
+      },
+    });
   });
 });

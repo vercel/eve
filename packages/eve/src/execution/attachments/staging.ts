@@ -9,7 +9,7 @@ import { buildChannelContext } from "#channel/session.js";
 import type { ContextAccessor } from "#context/key.js";
 import { SandboxKey, SessionIdKey, UploadPolicyKey } from "#context/keys.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 import { isUnresolvedFileData, readFileData } from "#attachments/data.js";
 import { EveAttachmentError } from "#attachments/errors.js";
 import { createLogger } from "#context/logging.js";
@@ -33,6 +33,7 @@ import {
   encodeSandboxRef,
   inlinesSandboxRefAsBytes,
   isSandboxRefUrl,
+  MAX_FORCED_INLINE_BYTES,
   type SandboxRef,
 } from "#shared/attachments/sandbox-refs.js";
 import type { SandboxSession } from "#definitions/authoring/sandbox.js";
@@ -42,7 +43,12 @@ import {
   MAX_INLINE_HISTORY_FILE_BYTES,
   MAX_INLINE_HISTORY_RESULT_BYTES,
 } from "#execution/tool-port/project-tool-output.js";
-import type { AttachmentView, RenderAttachment } from "#shared/harness-definition.js";
+import type {
+  AttachmentByteReader,
+  AttachmentRenderDecision,
+  AttachmentView,
+  RenderAttachment,
+} from "#shared/harness-definition.js";
 
 const ATTACHMENTS_ROOT = ".eve/attachments";
 const HYDRATED_BLOB_PART = Symbol.for("eve:hydrated-blob-part");
@@ -191,15 +197,22 @@ export async function hydrateSandboxAttachments(
   }
 
   const read = sandboxRefReader(ctx.get(SandboxKey), ctx.get(SessionIdKey));
-  return Promise.all(
-    messages.map(async (message) => {
-      if (!messageContainsHydratableAttachment(message)) {
-        return message;
-      }
-      const content = await hydrateMessageContent(message.content, read, render);
-      return { ...message, content } as ModelMessage;
-    }),
-  );
+  const out = new Array<ModelMessage>(messages.length);
+  const work: Promise<void>[] = [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]!;
+    if (!messageContainsHydratableAttachment(message)) {
+      out[i] = message;
+      continue;
+    }
+    work.push(
+      hydrateMessageContent(message.content, read, render).then((content) => {
+        out[i] = { ...message, content } as ModelMessage;
+      }),
+    );
+  }
+  await Promise.all(work);
+  return out;
 }
 
 interface RefCacheScope {
@@ -473,6 +486,31 @@ function inlineAttachmentView(
   };
 }
 
+async function invokeAttachmentRenderer(
+  render: RenderAttachment,
+  view: AttachmentView,
+  read: AttachmentByteReader,
+): Promise<AttachmentRenderDecision> {
+  try {
+    return await render(view, read);
+  } catch (error) {
+    log.warn("attachment renderer failed, degrading to text reference", {
+      error,
+      mediaType: view.mediaType,
+      storage: view.storage,
+    });
+    const name = view.storage === "sandbox" ? view.path : (view.filename ?? "file");
+    return { kind: "note", text: `Attached file ${name} (${view.mediaType})` };
+  }
+}
+
+function canInlineSandboxDecision(
+  view: AttachmentView,
+  decision: Extract<AttachmentRenderDecision, { readonly kind: "inline" }>,
+): boolean {
+  return view.canInline || (decision.force === true && view.size <= MAX_FORCED_INLINE_BYTES);
+}
+
 async function hydrateMessageContent(
   content: unknown,
   read: SandboxRefReader,
@@ -486,15 +524,17 @@ async function hydrateMessageContent(
       if (isSandboxRefFilePart(part)) {
         const ref = decodeSandboxRef(part.data as URL);
         const view = sandboxAttachmentView(ref, "user", part.filename);
-        const decision = render(view);
+        let loaded: Promise<Uint8Array | null> | undefined;
+        const readBytes: AttachmentByteReader = () => (loaded ??= read(ref));
+        const decision = await invokeAttachmentRenderer(render, view, readBytes);
         if (decision.kind === "note") {
           return [{ text: decision.text, type: "text" }];
         }
-        if (!view.canInline) {
+        if (!canInlineSandboxDecision(view, decision)) {
           return [{ text: decision.fallback, type: "text" }];
         }
-        const bytes = await read(ref);
-        if (bytes === null) {
+        const bytes = await readBytes();
+        if (bytes === null || (!view.canInline && bytes.byteLength > MAX_FORCED_INLINE_BYTES)) {
           return [{ text: decision.fallback, type: "text" }];
         }
         const filePart = { ...part, data: bytes, mediaType: ref.mediaType };
@@ -505,14 +545,13 @@ async function hydrateMessageContent(
       if (isInlineUserFilePart(part)) {
         const data = readFileData(part.data);
         if (data.kind === "bytes") {
-          const decision = render(
-            inlineAttachmentView(
-              data.bytes,
-              part.mediaType ?? DEFAULT_MEDIA_TYPE,
-              "user",
-              part.filename,
-            ),
+          const view = inlineAttachmentView(
+            data.bytes,
+            part.mediaType ?? DEFAULT_MEDIA_TYPE,
+            "user",
+            part.filename,
           );
+          const decision = await invokeAttachmentRenderer(render, view, async () => data.bytes);
           if (decision.kind === "note") {
             return [{ text: decision.text, type: "text" }];
           }
@@ -549,15 +588,17 @@ async function hydrateToolOutput(
       if (isToolOutputRefFile(part) && part.data.type === "url") {
         const ref = decodeSandboxRef(part.data.url);
         const view = sandboxAttachmentView(ref, "tool", part.filename);
-        const decision = render(view);
+        let loaded: Promise<Uint8Array | null> | undefined;
+        const readBytes: AttachmentByteReader = () => (loaded ??= read(ref));
+        const decision = await invokeAttachmentRenderer(render, view, readBytes);
         if (decision.kind === "note") {
           return [{ text: decision.text, type: "text" }];
         }
-        if (!view.canInline) {
+        if (!canInlineSandboxDecision(view, decision)) {
           return [{ text: decision.fallback, type: "text" }];
         }
-        const bytes = await read(ref);
-        if (bytes === null) {
+        const bytes = await readBytes();
+        if (bytes === null || (!view.canInline && bytes.byteLength > MAX_FORCED_INLINE_BYTES)) {
           return [{ text: decision.fallback, type: "text" }];
         }
         const hydratedPart: ToolOutputContentPart = {
@@ -577,9 +618,8 @@ async function hydrateToolOutput(
         const rawData = typeof rec.data === "string" ? rec.data : rec.data.data;
         const data = readFileData(rawData);
         if (data.kind === "bytes") {
-          const decision = render(
-            inlineAttachmentView(data.bytes, rec.mediaType, "tool", rec.filename),
-          );
+          const view = inlineAttachmentView(data.bytes, rec.mediaType, "tool", rec.filename);
+          const decision = await invokeAttachmentRenderer(render, view, async () => data.bytes);
           if (decision.kind === "note") {
             return [{ text: decision.text, type: "text" }];
           }

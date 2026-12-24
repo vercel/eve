@@ -14,7 +14,7 @@ import {
   startRemoteAgentSession,
 } from "#execution/agent-sessions/remote.js";
 import type { RuntimeRemoteAgentDispatchRequest } from "#shared/action-types.js";
-import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
+import type { ResolvedRuntimeRemoteAgentNode } from "#compiler/types.js";
 import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
 import { remoteAgentCredentials } from "#execution/agent-sessions/remote-credentials.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
@@ -42,21 +42,14 @@ describe("resolveRemoteAgentStreamHeaders", () => {
         url: "https://static.example",
       },
     } as const;
-    const bundle = {
-      graph: {
-        nodesByNodeId: new Map(),
-        root: {
-          subagentRegistry: {
-            dynamicNodeIds: new Set(),
-            subagentsByNodeId: new Map([[staticRemote.definition.nodeId, staticRemote]]),
-          },
-        },
-      },
+    const subagentRegistry = {
+      dynamicNodeIds: new Set(),
+      subagentsByNodeId: new Map([[staticRemote.definition.nodeId, staticRemote]]),
     } as never;
 
     await expect(
       resolveRemoteAgentStreamHeaders({
-        bundle,
+        subagentRegistry,
         name: "research",
         resolverId: staticRemote.definition.nodeId,
         url: staticRemote.definition.url,
@@ -76,21 +69,14 @@ describe("resolveRemoteAgentStreamHeaders", () => {
       sourceKind: "module",
       url: "https://static.example",
     } as const;
-    const bundle = {
-      graph: {
-        nodesByNodeId: new Map(),
-        root: {
-          subagentRegistry: {
-            dynamicNodeIds: new Set(),
-            subagentsByNodeId: new Map([[definition.nodeId, { definition }]]),
-          },
-        },
-      },
+    const subagentRegistry = {
+      dynamicNodeIds: new Set(),
+      subagentsByNodeId: new Map([[definition.nodeId, { definition }]]),
     } as never;
 
     await expect(
       resolveRemoteAgentStreamHeaders({
-        bundle,
+        subagentRegistry,
         name: "research",
         resolverId: definition.nodeId,
         url: "https://forged.example",
@@ -119,17 +105,10 @@ describe("dynamic remote agent credentials", () => {
     name: "finance",
     nodeId: "subagents/finance",
   };
-  const bundle = {
-    graph: {
-      nodesByNodeId: new Map(),
-      root: {
-        subagentRegistry: {
-          dynamicNodeIds: new Set([tenantRemote.nodeId]),
-          dynamicResolvers: [tenantRemote],
-          subagentsByNodeId: new Map(),
-        },
-      },
-    },
+  const subagentRegistry = {
+    dynamicNodeIds: new Set([tenantRemote.nodeId]),
+    dynamicResolvers: [tenantRemote],
+    subagentsByNodeId: new Map(),
   } as never;
   const bindingFor = (tenantId: string, tenant: object): DynamicRemoteBinding => ({
     at: "2026-01-01T00:00:00.000Z",
@@ -154,7 +133,7 @@ describe("dynamic remote agent credentials", () => {
   it("builds credentials from the binding the child was opened with, for its destination", async () => {
     await expect(
       resolveRemoteAgentStreamHeaders({
-        bundle,
+        subagentRegistry,
         dynamicBinding: bindingFor("acme", { id: "acme", region: "eu" }) as never,
         name: "finance",
         resolverId: tenantRemote.nodeId,

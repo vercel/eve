@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { compileAgent } from "#compiler/compile-agent.js";
+import { buildStaticManifest } from "#compiler/build-manifest.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const rootConfig = [
@@ -46,7 +46,7 @@ describe("Vercel workspace subagent compilation", () => {
       ].join("\n"),
     );
 
-    const result = await compileAgent({ startPath: join(app.appRoot, "agents", "support") });
+    const result = await buildStaticManifest({ startPath: join(app.appRoot, "agents", "support") });
     expect(result.hostMetadata.nodes.__root__!.remoteAgents).toEqual([
       expect.objectContaining({ description: "Research product questions.", name: "research" }),
     ]);
@@ -65,7 +65,7 @@ describe("Vercel workspace subagent compilation", () => {
       ].join("\n"),
     );
 
-    const result = await compileAgent({ startPath: join(app.appRoot, "agents", "support") });
+    const result = await buildStaticManifest({ startPath: join(app.appRoot, "agents", "support") });
     expect(result.hostMetadata.nodes.__root__!.remoteAgents).toEqual([
       expect.objectContaining({
         description: "Research urgent support escalations.",
@@ -88,7 +88,7 @@ describe("Vercel workspace subagent compilation", () => {
     );
 
     await expect(
-      compileAgent({ startPath: join(app.appRoot, "agents", "support") }),
+      buildStaticManifest({ startPath: join(app.appRoot, "agents", "support") }),
     ).rejects.toThrow('targets unknown workspace member "missing"');
   });
 });

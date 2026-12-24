@@ -10,7 +10,7 @@ import {
   isConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
 import type { SessionContext } from "#context/session-context.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import type { ConnectionCallbackContext } from "#shared/connection-types.js";
 import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
 import { passesToolFilter } from "#connections/runtime/tool-filter.js";

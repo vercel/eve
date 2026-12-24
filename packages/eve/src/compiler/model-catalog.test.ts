@@ -502,6 +502,39 @@ describe("createCompiledRuntimeModelCatalogLoader", () => {
         expect(fetch).toHaveBeenCalledTimes(requests);
       },
     );
+
+    it("refreshes a fresh disk cache early for a missing model and falls back to the fresh cache if refresh fails", async () => {
+      const freshCache = JSON.stringify({
+        fetchedAt: new Date().toISOString(),
+        kind: "eve-model-catalog-cache",
+        models: [MOCK_MODELS[0]!],
+        providerAliases: MOCK_PROVIDER_ALIASES,
+        version: 2,
+      });
+      vi.mocked(fs.readFile).mockResolvedValue(freshCache);
+      mockCatalogFetch();
+
+      const refreshingLoader = createCompiledRuntimeModelCatalogLoader(unusedAppRoot());
+      expect(await refreshingLoader.getModelLimits("anthropic/claude-opus-4.7")).toMatchObject({
+        contextWindowTokens: 200_000,
+      });
+      expect(fetch).not.toHaveBeenCalled();
+
+      expect(await refreshingLoader.getModelLimits("openai/gpt-5.4")).toMatchObject({
+        contextWindowTokens: 400_000,
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fs.writeFile).toHaveBeenCalledTimes(1);
+
+      vi.mocked(fetch).mockReset().mockRejectedValue(new TypeError("fetch failed"));
+      const fallbackLoader = createCompiledRuntimeModelCatalogLoader(unusedAppRoot());
+      const miss = expect(fallbackLoader.getModelLimits("openai/gpt-5.4")).resolves.toBeNull();
+      await Promise.all([vi.runAllTimersAsync(), miss]);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(await fallbackLoader.getModelLimits("anthropic/claude-opus-4.7")).toMatchObject({
+        contextWindowTokens: 200_000,
+      });
+    });
   });
 
   it("returns cache path under .eve/cache", () => {

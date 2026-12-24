@@ -15,14 +15,13 @@ import { isAuthorizationSignal, PendingAuthorizationResultKey } from "#harness/a
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { McpConnectionClient } from "#connections/runtime/mcp-client.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import { type ConnectionClient, defineInteractiveAuthorization } from "#shared/connection-types.js";
 
-import { catalogBundle, nativeCatalog } from "#testing/catalog-fixtures.js";
-import { EVENT_SUBSCRIBE_ACTION } from "#runtime/subscriptions/actions.js";
+import { catalogAgent, nativeCatalog } from "#testing/catalog-fixtures.js";
+import { EVENT_SUBSCRIBE_ACTION } from "#execution/subscriptions/actions.js";
 import { runConnectionEventAction } from "./connection-entry.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 
 const URL = "https://kennel.example.com/mcp";
 const TOKEN = "signed-in-token";
@@ -157,7 +156,7 @@ async function setup(
   ctx.set(SessionIdKey, "mcp-sign-in");
   ctx.set(CallbackBaseUrlKey, "https://agent.example.com");
   ctx.set(ConnectionRegistryKey, registry);
-  ctx.set(SessionAgentKey, fromCompiledBundle(catalogBundle({ connections: [connection] })));
+  ctx.set(SessionAgentKey, catalogAgent({ connections: [connection] }));
   const catalog = await nativeCatalog({ agentTools: new Map(), ctx, endsTurn: true, session: {} });
   const options = { ctx, messages: [], toolCallId: "call-1" };
   const resolve = (tool: string, input: object) => {

@@ -2,7 +2,8 @@ import type { SessionFrame } from "#dynamic/session-frame.js";
 import type { ContextReader } from "#context/key.js";
 import { AgentIdentityKey, SessionIdKey } from "#context/keys.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
-import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { configuredModelIdOf } from "#models/options.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import { sessionFrameOf } from "./frame.js";
 import { effectiveModelId } from "./harness/stack.js";
@@ -21,10 +22,11 @@ export interface DynamicRemoteBinding {
 
 export function bindingOf(ctx: ContextReader, nodeId: string): DynamicRemoteBinding {
   const frame = sessionFrameOf(ctx);
+  const configuredModel = ctx.get(SessionAgentKey)?.config?.model;
   const model =
     effectiveModelId(ctx) ??
     ctx.get(AgentIdentityKey)?.defaultModelId ??
-    compiledBundleOf(ctx)?.turnAgent.model?.id;
+    configuredModelIdOf(configuredModel);
   return {
     at: frame.now.toISOString(),
     channel: structuredClone(frame.channel),

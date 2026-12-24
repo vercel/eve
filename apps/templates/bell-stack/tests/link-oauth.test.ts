@@ -19,7 +19,7 @@ import {
   PendingAuthorizationResultKey,
   isAuthorizationSignal,
 } from "../node_modules/eve/dist/src/harness/authorization.js";
-import { createAuthorizationExecution } from "../node_modules/eve/dist/src/runtime/connections/scoped-authorization.js";
+import { createAuthorizationExecution } from "../node_modules/eve/dist/src/connections/runtime/scoped-authorization.js";
 import { resolveWorkflowCallbackBaseUrl } from "../node_modules/eve/dist/src/execution/workflow-callback-url.js";
 import type { ChannelAdapter } from "../node_modules/eve/dist/src/channel/adapter.js";
 import linq from "../agent/channels/linq";

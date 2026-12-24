@@ -1,8 +1,12 @@
 import { handleCallback, type MessageHandler, type RetryHandler } from "@vercel/queue";
 import { SchedulesApiError, SchedulesClient } from "@vercel/schedules";
 
-import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
-import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
+import { resolveSessionAgentFromSource } from "#execution/session/runtime-artifacts-source.js";
+import { workflowRuns } from "#hosts/runtime/workflow-host.js";
+import {
+  resolveNitroCompiledArtifactsSource,
+  type NitroArtifactsConfig,
+} from "#internal/nitro/routes/runtime-artifacts.js";
 import { EVE_SCHEDULE_CONSUMER_MAX_DELIVERIES } from "#schedules/internal/consumer-route.js";
 import {
   expectScheduleQueueMessage,
@@ -10,15 +14,10 @@ import {
   verifyScheduleDelivery,
   type VerifiedScheduleMessage,
 } from "#schedules/internal/verify-delivery.js";
-import type {
-  DynamicSchedulesDefinition,
-  ScheduleOccurrenceIdentity,
-} from "#schedules/subscription.js";
 import {
   readVercelScheduleClientOptions,
   VERCEL_SCHEDULES_CLIENT_HEADERS,
 } from "#schedules/providers/vercel.js";
-import { workflowRuns } from "#hosts/runtime/workflow-host.js";
 import { dispatchScheduledOccurrence } from "#schedules/runtime/dispatch-occurrence.js";
 import {
   loadScheduleCollectionDefinition,
@@ -26,7 +25,10 @@ import {
 } from "#schedules/runtime/load-collection.js";
 import { parseSchedulePayload } from "#schedules/runtime/payload.js";
 import { deriveEveScheduleQueueTopic } from "#schedules/runtime/queue-namespace.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import type {
+  DynamicSchedulesDefinition,
+  ScheduleOccurrenceIdentity,
+} from "#schedules/subscription.js";
 
 export async function handleScheduleCollectionConsumer(
   config: NitroArtifactsConfig,
@@ -46,14 +48,11 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
       const application = queue.payload.eve.application;
       const collection = queue.payload.eve.collection;
       const inProcess = config.kind === "development" ? config.inProcess : undefined;
-      const overrideBundle = inProcess?.getAgent().compiled;
-      const source =
-        overrideBundle?.compiledArtifactsSource ?? resolveNitroCompiledArtifactsSource(config);
-      const bundle =
-        overrideBundle !== undefined
-          ? overrideBundle
-          : await getCompiledRuntimeAgentBundle({ compiledArtifactsSource: source });
-      if (bundle.resolvedAgent.config?.name !== application)
+      const overrideAgent = inProcess?.getAgent();
+      const source = overrideAgent?.source ?? resolveNitroCompiledArtifactsSource(config);
+      const agent =
+        overrideAgent ?? (await resolveSessionAgentFromSource({ compiledArtifactsSource: source }));
+      if ((agent.name ?? agent.config?.name) !== application)
         throw new PermanentScheduleMessageError("Schedule application does not match this agent.");
       if (
         !queue.namespace.startsWith("eve-") ||
@@ -62,7 +61,7 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
         throw new PermanentScheduleMessageError("Schedule delivery does not match this agent.");
       let definition: DynamicSchedulesDefinition<unknown>;
       try {
-        definition = await loadScheduleCollectionDefinition(bundle, collection, {
+        definition = await loadScheduleCollectionDefinition(agent.config, collection, {
           providerKind: "vercel",
         });
       } catch (error) {
@@ -88,12 +87,14 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
           throw new PermanentScheduleMessageError("Scheduled collection request is invalid.");
         }
         await dispatchScheduledOccurrence({
-          bundle,
+          target: {
+            channels: agent.channels?.() ?? [],
+            compiledArtifactsSource: source,
+          },
           runtime:
             inProcess?.runtime ??
             (await workflowRuns.loadCreateRuntime())({
-              compiledArtifactsSource:
-                bundle.compiledArtifactsSource ?? resolveNitroCompiledArtifactsSource(config),
+              compiledArtifactsSource: source,
             }),
           collection,
           definition,
