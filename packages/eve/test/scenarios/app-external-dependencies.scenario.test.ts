@@ -204,6 +204,9 @@ describe("configured external dependencies", () => {
         index: 'export const label = "fixture-external-only-dep";\nexport default { label };\n',
       }),
     );
+    await writeFiles(join(appRoot, "node_modules", "fixture-external-only-dep"), {
+      "assets/runtime.wasm": "fixture-runtime-asset",
+    });
     await writeFiles(
       join(appRoot, "node_modules", "fixture-external-wrapper"),
       packageFiles({
@@ -252,6 +255,22 @@ describe("configured external dependencies", () => {
     ).resolves.toBe("fixture-external-only-dep");
     expect(serverSource).toContain('"fixture-external-only-dep"');
     expect(serverSource).not.toContain('export const label = "fixture-external-only-dep";');
+  });
+
+  it("copies a configured external's files that no module imports, such as a .wasm asset", async () => {
+    await expect(
+      readFile(
+        join(
+          outputDir,
+          "server",
+          "node_modules",
+          "fixture-external-only-dep",
+          "assets",
+          "runtime.wasm",
+        ),
+        "utf8",
+      ),
+    ).resolves.toBe("fixture-runtime-asset");
   });
 
   it("ships an external a dynamic subagent imports once the root agent declares it", async () => {
