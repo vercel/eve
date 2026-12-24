@@ -80,11 +80,13 @@ export async function resolveNitroChannelRuntimeBundle(
         };
   const runtime = createWorkflowRuntime({ compiledArtifactsSource });
   const agentScope = servedAgent ?? compiledArtifactsSource.agentId;
+  const bindingOptions =
+    servedAgent === undefined && agentScope !== undefined ? { allowUnstamped: true } : undefined;
   if (overrideSource === undefined && compiledArtifactsSource.kind === "bundled") {
     const bundled = readBundledCompiledArtifacts();
     if (bundled?.loadRootChannels !== undefined && bundled.hostMetadata !== undefined) {
       const channels = await bundled.loadRootChannels();
-      if (request !== undefined) bindRequestToAgent(request, agentScope);
+      if (request !== undefined) bindRequestToAgent(request, agentScope, bindingOptions);
       return {
         agentName: bundled.hostMetadata.agentName,
         channels,
@@ -97,7 +99,7 @@ export async function resolveNitroChannelRuntimeBundle(
     }
   }
   const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
-  if (request !== undefined) bindRequestToAgent(request, agentScope);
+  if (request !== undefined) bindRequestToAgent(request, agentScope, bindingOptions);
   return {
     agentName: agent.name ?? agent.id ?? "eve",
     compiledArtifactsSource: agent.source ?? compiledArtifactsSource,
