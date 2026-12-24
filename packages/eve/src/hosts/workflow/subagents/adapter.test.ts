@@ -8,6 +8,7 @@ import { resumeRoutedHook } from "#execution/hosts.js";
 import { relayedInteractionEvents } from "#execution/hitl/interaction-relay.js";
 import { SUBAGENT_ADAPTER } from "#hosts/workflow/subagents/adapter.js";
 import type { SessionEvent } from "#protocol/session-event.js";
+import { initialSessionProjection } from "#protocol/session-projection.js";
 
 vi.mock("#execution/hosts.js", () => ({ resumeRoutedHook: vi.fn() }));
 vi.mock("#execution/hitl/interaction-relay.js", () => ({ relayedInteractionEvents: vi.fn() }));
@@ -21,14 +22,15 @@ function adapterContext(): ChannelAdapterContext {
   ctx.set(ContinuationTokenKey, "child-tok");
   return {
     ctx,
+    session: { auth: { current: null, initiator: null }, id: "child-session" },
     state: {
       callId: "call-1",
       parentContinuationToken: "parent-tok",
       parentSessionId: "parent-session",
       subagentName: "research",
     },
-    view: { interactions: {} },
-  } as unknown as ChannelAdapterContext;
+    view: initialSessionProjection().view,
+  };
 }
 
 describe("SUBAGENT_ADAPTER forwarding", () => {

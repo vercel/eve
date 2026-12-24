@@ -77,7 +77,6 @@ async function forwardToParentStep(input: {
         input.hookPayload.route?.childContinuationToken,
       ]),
     });
-    // The parent already exited (e.g. it aborted this child): nothing to forward to.
     if (isRunTargetGone(error)) return;
     throw error;
   }
