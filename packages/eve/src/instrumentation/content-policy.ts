@@ -1,18 +1,13 @@
 import type { TelemetryOptions } from "ai";
 import type { SessionTraceSeed } from "#context/keys.js";
 import type { InstrumentationEvent } from "#instrumentation/lifecycle.js";
-import { applyPrincipalTraceDecision } from "#instrumentation/principal-summary.js";
+import { applyPrincipalTraceDecision } from "#instrumentation/principal-types.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { ConversationContext } from "#context/conversation-context.js";
 import { readGatewayRouting } from "#shared/gateway-routing.js";
 import {
   applyAudienceCeiling,
-  applyLiveDeliveryAudienceCeiling,
-  defaultContentCapture,
-  isSampledTrace,
-  readInstrumentationDecision,
-  resolveTracePolicy,
-  resolveTracePolicyDecision,
+  resolveEffectiveTraceContent,
   type ForwardedTraceAssertion,
   type InstrumentationContentContext,
   type InstrumentationDecision,
@@ -56,28 +51,25 @@ export function resolveDefaultContentCapture(
   session: ContentCaptureInput,
   inherited?: InheritedContentCapture,
 ): TraceContentCeiling {
-  const inheritedAllows = (value: boolean | undefined) =>
-    inherited?.emit !== false && value !== false;
-  const base = defaultContentCapture(session.conversation, session.forwardedTracePolicy?.ceiling);
-  let recordInputs = base.recordInputs && inheritedAllows(inherited?.recordInputs);
-  let recordOutputs = base.recordOutputs && inheritedAllows(inherited?.recordOutputs);
-  if (session.traceSeed !== undefined && (recordInputs || recordOutputs)) {
-    const seedDecision =
-      session.traceSeed.decision ??
-      resolveTracePolicyDecision(isSampledTrace(session.traceSeed), session.conversation);
-    const effectiveSeed = applyLiveDeliveryAudienceCeiling(
-      seedDecision,
-      session.audience,
-      session.forwardedTracePolicy,
-      session.conversation.environment,
-    );
-    if (effectiveSeed.action === "drop") {
-      return { recordInputs: false, recordOutputs: false };
-    }
-    recordInputs = recordInputs && effectiveSeed.recordInputs;
-    recordOutputs = recordOutputs && effectiveSeed.recordOutputs;
-  }
-  return { recordInputs, recordOutputs };
+  const effective = resolveEffectiveTraceContent({
+    trace: {
+      agentName: "eve",
+      audience: session.conversation.audience,
+      channel: { kind: "unknown" },
+      environment: session.conversation.environment,
+      principalType: "unknown",
+    },
+    audience: session.audience,
+    ...(session.traceSeed !== undefined && { traceSeed: session.traceSeed }),
+    ...(session.forwardedTracePolicy !== undefined && {
+      forwardedTracePolicy: session.forwardedTracePolicy,
+    }),
+    ...(inherited !== undefined && { callerCapture: inherited }),
+    inheritScopeDecision: true,
+    applyCallerCapture: true,
+    applyLiveAudienceCeiling: true,
+  });
+  return effective.ceiling;
 }
 
 export function fallbackTelemetryForContentCapture(
@@ -98,12 +90,15 @@ export function resolveInstrumentationTraceDecision(
   persisted: InstrumentationDecision | undefined,
 ): InstrumentationDecision | undefined {
   if (settings === undefined) return undefined;
-  if (traceSeed?.decision !== undefined) return readInstrumentationDecision(traceSeed.decision);
-  if (persisted !== undefined) return persisted;
-  if (traceSeed !== undefined) {
-    return resolveTracePolicyDecision(isSampledTrace(traceSeed), conversation);
-  }
-  return resolveTracePolicy(settings.tracePolicy, { agentName, ...conversation });
+  return resolveEffectiveTraceContent({
+    trace: { agentName, ...conversation },
+    ...(traceSeed !== undefined && { traceSeed }),
+    ...(persisted !== undefined && { persistedSessionDecision: persisted }),
+    policy: settings.tracePolicy,
+    inheritScopeDecision: true,
+    applyCallerCapture: false,
+    applyLiveAudienceCeiling: false,
+  }).decision;
 }
 
 export function instrumentationEventForTraceDecision(

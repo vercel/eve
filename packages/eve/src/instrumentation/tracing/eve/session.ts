@@ -1,6 +1,6 @@
 import type { Context, SpanContext } from "@opentelemetry/api";
 import { enteredView } from "#harness/session-machine/current.js";
-import { contextStorage } from "#context/container.js";
+import type { ContextReader } from "#context/key.js";
 import { callTurn } from "#protocol/session-projection/selectors.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 
@@ -17,14 +17,14 @@ import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { TraceCapturePolicy } from "#instrumentation/tracing/eve/otel-declaration.js";
 import {
   isSampledTrace,
-  resolveTracePolicy,
-  resolveTracePolicyDecision,
+  resolveEffectiveTraceContent,
+  type InstrumentationDecision,
 } from "#shared/trace-policy.js";
-import type {
-  AgentSessionTraceState,
-  AgentTraceStateStore,
+import {
+  bindTraceStateStore,
+  type AgentSessionTraceState,
+  type AgentTraceStateStore,
 } from "#instrumentation/tracing/eve/agent-trace-state.js";
-import { readInstrumentationDecision } from "#shared/trace-policy.js";
 import { eveActivationMetadata } from "#instrumentation/tracing/eve/metadata.js";
 import { eveTurnIdentity } from "#instrumentation/tracing/eve/operation-input.js";
 import type { createEveCapturePolicy } from "#instrumentation/tracing/eve/policy.js";
@@ -53,23 +53,43 @@ interface EveSessionTracingInput {
 type SessionMetadata = Omit<InstrumentationSessionStartedEvent, "idempotencyKey" | "type">;
 
 interface EveSessionTracing {
-  readonly ensureSessionContext: (event: SessionMetadata) => Promise<AgentSessionTraceState>;
+  readonly ensureSessionContext: (
+    event: SessionMetadata,
+    ctx?: ContextReader,
+  ) => Promise<AgentSessionTraceState>;
   readonly prepareSessionTrace: (
     event: InstrumentationSessionStartedEvent,
+    ctx?: ContextReader,
   ) => Promise<InstrumentationTraceSeed>;
   readonly prepareTurnTrace: (
     event: InstrumentationTurnStartedEvent,
+    ctx?: ContextReader,
   ) => Promise<InstrumentationTraceSeed>;
-  readTurnTraceContext(sessionId: string, turnId: string): Promise<SpanContext | undefined>;
-  turnFor(sessionId: string, turnId: string, context?: Context): Promise<TurnOperation | undefined>;
-  dropped(sessionId: string, turnId: string): Promise<boolean>;
-  turnSettled(event: InstrumentationTurnSettledEvent): Promise<void>;
-  sessionEnded(event: InstrumentationSessionEndedEvent): Promise<void>;
+  readTurnTraceContext(
+    sessionId: string,
+    turnId: string,
+    ctx?: ContextReader,
+  ): Promise<SpanContext | undefined>;
+  turnFor(
+    sessionId: string,
+    turnId: string,
+    context?: Context,
+    ctx?: ContextReader,
+  ): Promise<TurnOperation | undefined>;
+  dropped(sessionId: string, turnId: string, ctx?: ContextReader): Promise<boolean>;
+  turnSettled(event: InstrumentationTurnSettledEvent, ctx?: ContextReader): Promise<void>;
+  sessionEnded(event: InstrumentationSessionEndedEvent, ctx?: ContextReader): Promise<void>;
 }
 
 export function createEveSessionTracing(input: EveSessionTracingInput): EveSessionTracing {
-  const ensureSessionContext = async (event: SessionMetadata): Promise<AgentSessionTraceState> => {
-    let state = await input.stateStore.get("session", event.sessionId);
+  const storeFor = (ctx?: ContextReader) => bindTraceStateStore(input.stateStore, ctx);
+
+  const ensureSessionContext = async (
+    event: SessionMetadata,
+    ctx?: ContextReader,
+  ): Promise<AgentSessionTraceState> => {
+    const store = storeFor(ctx);
+    let state = await store.get("session", event.sessionId);
     if (state === undefined) {
       const channelAudience = normalizeChannelAudience(event.channelAudience);
       const decision = resolveSessionTraceDecision(
@@ -91,28 +111,35 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
         scheduleId: event.scheduleId,
         title: event.title,
       };
-      await input.stateStore.set("session", event.sessionId, state);
+      await store.set("session", event.sessionId, state);
     }
     return state;
   };
 
   const prepareSessionTrace = async (
     event: InstrumentationSessionStartedEvent,
+    ctx?: ContextReader,
   ): Promise<InstrumentationTraceSeed> => {
-    const session = await ensureSessionContext(event);
+    const session = await ensureSessionContext(event, ctx);
     return portableSpanContext(session.context, session.decision);
   };
 
   const turnKey = (sessionId: string, turnId: string) => JSON.stringify([sessionId, turnId]);
 
-  async function readTurnTraceContext(sessionId: string, turnId: string) {
-    return (await input.stateStore.get("turn", turnKey(sessionId, turnId)))?.context;
+  async function readTurnTraceContext(sessionId: string, turnId: string, ctx?: ContextReader) {
+    return (await storeFor(ctx).get("turn", turnKey(sessionId, turnId)))?.context;
   }
 
-  async function turnFor(sessionId: string, turnId: string, context?: Context) {
-    const turn = await input.stateStore.get("turn", turnKey(sessionId, turnId));
+  async function turnFor(
+    sessionId: string,
+    turnId: string,
+    context?: Context,
+    ctx?: ContextReader,
+  ) {
+    const store = storeFor(ctx);
+    const turn = await store.get("turn", turnKey(sessionId, turnId));
     if (turn === undefined || !isSampledTrace(turn.context)) return undefined;
-    const session = await input.stateStore.get("session", sessionId);
+    const session = await store.get("session", sessionId);
     return input.tracing.resume({
       identity: eveTurnIdentity({ sessionId, rootSessionId: turn.rootSessionId, turnId }),
       context: withOperationTraceContext(
@@ -122,21 +149,23 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
     });
   }
 
-  async function dropped(sessionId: string, turnId: string): Promise<boolean> {
-    const trace = await readTurnTraceContext(sessionId, turnId);
+  async function dropped(sessionId: string, turnId: string, ctx?: ContextReader): Promise<boolean> {
+    const trace = await readTurnTraceContext(sessionId, turnId, ctx);
     return trace !== undefined && !isSampledTrace(trace);
   }
 
   const prepareTurnTrace = async (
     event: InstrumentationTurnStartedEvent,
+    ctx?: ContextReader,
   ): Promise<InstrumentationTraceSeed> => {
-    const prepared = await input.stateStore.get("turn", turnKey(event.sessionId, event.turnId));
+    const store = storeFor(ctx);
+    const prepared = await store.get("turn", turnKey(event.sessionId, event.turnId));
     if (prepared !== undefined) {
-      const session = await input.stateStore.get("session", event.sessionId);
+      const session = await store.get("session", event.sessionId);
       return portableSpanContext(prepared.context, session?.decision);
     }
 
-    const session = await ensureSessionContext(event);
+    const session = await ensureSessionContext(event, ctx);
     const useInitialContext = event.sequence === 0;
     const caller = useInitialContext ? event.parentTraceContext : undefined;
     const emit = session.decision?.action === "record";
@@ -174,7 +203,7 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
         agentName,
         identity: eveTurnIdentity({ ...event, sessionId: event.sessionId }),
         framework: { name: "eve", version: input.frameworkVersion },
-        capture: { emit: true, ...(await input.capturePolicy.forOperation(event)) },
+        capture: { emit: true, ...(await input.capturePolicy.forOperation(event, ctx)) },
         reference: reserved,
         parent: nested ? adoptedSpanContext(caller) : undefined,
         links: activationLinks(turn),
@@ -183,7 +212,7 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
       });
       turn = { ...turn, context: { ...reserved, traceFlags: operation.reference.traceFlags } };
     }
-    await input.stateStore.set("turn", turnKey(event.sessionId, event.turnId), turn);
+    await store.set("turn", turnKey(event.sessionId, event.turnId), turn);
     return portableSpanContext(turn.context, session.decision);
   };
 
@@ -195,11 +224,13 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
       "outcome" | "error" | "errorCode" | "steps" | "toolCalls"
     >,
     fallbackCounts?: { readonly steps?: number; readonly toolCalls?: number },
+    ctx?: ContextReader,
   ) {
-    const turn = await input.stateStore.get("turn", turnKey(sessionId, turnId));
+    const store = storeFor(ctx);
+    const turn = await store.get("turn", turnKey(sessionId, turnId));
     if (turn === undefined) return;
-    const session = await input.stateStore.get("session", sessionId);
-    const operation = await turnFor(sessionId, turnId);
+    const session = await store.get("session", sessionId);
+    const operation = await turnFor(sessionId, turnId, undefined, ctx);
     if (operation !== undefined) {
       const metadata = eveActivationMetadata({ session, turn, sessionId });
       const steps = ending?.steps ?? turn.steps ?? fallbackCounts?.steps;
@@ -221,7 +252,7 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
         });
       } else await operation.complete({ outcome: ending.outcome });
     }
-    await input.stateStore.delete("turn", turnKey(sessionId, turnId));
+    await store.delete("turn", turnKey(sessionId, turnId));
   }
 
   return {
@@ -231,20 +262,18 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
     readTurnTraceContext,
     turnFor,
     dropped,
-    async turnSettled(event) {
-      const view = currentEnteredView();
+    async turnSettled(event, ctx) {
+      const view = ctx === undefined ? undefined : enteredView(ctx);
       if (
         view?.session.status === "ended" &&
         view.session.outcome === "failed" &&
         view.session.closedAt === view.turns[event.turnId]?.closedAt
       ) {
         if (event.steps !== undefined || event.toolCalls !== undefined) {
-          const existing = await input.stateStore.get(
-            "turn",
-            turnKey(event.sessionId, event.turnId),
-          );
+          const store = storeFor(ctx);
+          const existing = await store.get("turn", turnKey(event.sessionId, event.turnId));
           if (existing !== undefined) {
-            await input.stateStore.set("turn", turnKey(event.sessionId, event.turnId), {
+            await store.set("turn", turnKey(event.sessionId, event.turnId), {
               ...existing,
               ...(event.steps !== undefined && { steps: event.steps }),
               ...(event.toolCalls !== undefined && { toolCalls: event.toolCalls }),
@@ -253,11 +282,12 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
         }
         return;
       }
-      await endTurn(event.sessionId, event.turnId, event);
+      await endTurn(event.sessionId, event.turnId, event, undefined, ctx);
     },
-    async sessionEnded(event) {
+    async sessionEnded(event, ctx) {
       if (event.turnId === undefined) return;
-      const counts = turnCountersFromView(currentEnteredView(), event.turnId);
+      const view = ctx === undefined ? undefined : enteredView(ctx);
+      const counts = turnCountersFromView(view, event.turnId);
       await endTurn(
         event.sessionId,
         event.turnId,
@@ -265,14 +295,10 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
           ? { outcome: event.outcome, error: event.error, errorCode: event.errorCode }
           : undefined,
         counts,
+        ctx,
       );
     },
   };
-}
-
-function currentEnteredView(): SessionView | undefined {
-  const ctx = contextStorage.getStore();
-  return ctx === undefined ? undefined : enteredView(ctx);
 }
 
 function turnCountersFromView(
@@ -336,7 +362,7 @@ function adoptedSpanContext(handed: InstrumentationTraceContext): SpanContext {
 function initialSessionContext(
   input: EveSessionTracingInput,
   event: SessionMetadata,
-  decision: ReturnType<typeof resolveTracePolicy>,
+  decision: InstrumentationDecision,
 ): SpanContext {
   const handed = event.traceSeed;
   if (handed !== undefined) {
@@ -360,30 +386,28 @@ function resolveSessionTraceDecision(
   audience: ChannelAudience,
   environment: ConversationEnvironment,
   policy: TraceCapturePolicy | undefined,
-): ReturnType<typeof resolveTracePolicy> {
-  const content = { audience, environment };
-  if (event.parentTraceContext !== undefined && !isSampledTrace(event.parentTraceContext)) {
-    return { action: "drop" };
-  }
-  if (event.traceSeed?.decision !== undefined) {
-    return readInstrumentationDecision(event.traceSeed.decision) ?? { action: "drop" };
-  }
-  if (event.traceSeed !== undefined) {
-    return resolveTracePolicyDecision(isSampledTrace(event.traceSeed), content);
-  }
-  if (event.parentTraceContext !== undefined) {
-    return resolveTracePolicyDecision(isSampledTrace(event.parentTraceContext), content);
-  }
-  if (event.agentName === undefined) {
-    return policy === undefined ? resolveTracePolicyDecision(true, content) : { action: "drop" };
-  }
-  return resolveTracePolicy(policy, {
-    agentName: event.agentName,
-    audience,
-    channel: {
-      kind: normalizeInstrumentationChannelKind(event.channelKind ?? event.channelType),
+): InstrumentationDecision {
+  const noAgentWithPolicy = event.agentName === undefined && policy !== undefined;
+  return resolveEffectiveTraceContent({
+    trace: {
+      agentName: event.agentName ?? "eve",
+      audience,
+      channel: {
+        kind: normalizeInstrumentationChannelKind(event.channelKind ?? event.channelType),
+      },
+      environment,
+      principalType: "unknown",
     },
-    environment,
-    principalType: "unknown",
-  });
+    audience,
+    ...(event.traceSeed !== undefined && { traceSeed: event.traceSeed }),
+    ...(event.parentTraceContext !== undefined && {
+      parentTraceContext: event.parentTraceContext,
+    }),
+    ...(event.agentName !== undefined && policy !== undefined && { policy }),
+    fallback: noAgentWithPolicy ? "drop" : "default",
+    requireSampledParent: true,
+    inheritScopeDecision: true,
+    applyCallerCapture: false,
+    applyLiveAudienceCeiling: false,
+  }).decision;
 }

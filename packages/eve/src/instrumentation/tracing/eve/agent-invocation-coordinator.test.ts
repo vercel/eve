@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextContainer } from "#context/container.js";
 import { SessionTraceSeedKey } from "#context/keys.js";
 import { serializeContext } from "#execution/session/serialize-context.js";
 import { resolveToolCallAgentTrace } from "#instrumentation/tracing/eve/agent-invocation-coordinator.js";
@@ -30,17 +30,15 @@ describe("resolveToolCallAgentTrace", () => {
           ceiling: { recordInputs: true, recordOutputs: true },
         },
       });
-      await contextStorage.run(context, () => {
-        const store = new ContextAgentTraceStateStore();
-        store.set("turn", JSON.stringify(["session-1", "turn-1"]), {
-          context: action.parent,
-          rootSessionId: "session-1",
-          traceSessionId: "session-1",
-          sequence: 0,
-          startTimeMs: 1,
-        });
-        if (recorded) store.set("anchor", actionKey, action);
+      const store = new ContextAgentTraceStateStore(context);
+      store.set("turn", JSON.stringify(["session-1", "turn-1"]), {
+        context: action.parent,
+        rootSessionId: "session-1",
+        traceSessionId: "session-1",
+        sequence: 0,
+        startTimeMs: 1,
       });
+      if (recorded) store.set("anchor", actionKey, action);
 
       const dispatch = resolveToolCallAgentTrace({
         callId: "workflow",

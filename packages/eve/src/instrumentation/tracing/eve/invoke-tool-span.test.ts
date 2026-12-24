@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionAuthContext } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ParentTraceContextKey, SessionTraceSeedKey } from "#context/keys.js";
-import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { withInvokeToolSpan } from "#instrumentation/tracing/eve/invoke-tool-span.js";
@@ -60,7 +60,7 @@ describe("withInvokeToolSpan", () => {
     });
 
     const ctx = new ContextContainer();
-    const store = new ContextAgentTraceStateStore();
+    const store = new ContextAgentTraceStateStore(ctx);
 
     const result = await contextStorage.run(ctx, () => {
       store.set("session", "child-session", {
@@ -202,7 +202,7 @@ describe("withInvokeToolSpan", () => {
     });
 
     const persistedCtx = new ContextContainer();
-    const store = new ContextAgentTraceStateStore();
+    const store = new ContextAgentTraceStateStore(persistedCtx);
     await contextStorage.run(persistedCtx, () => {
       store.set("session", "session-persisted", {
         context: { spanId: "b".repeat(16), traceFlags: 1, traceId: "a".repeat(32) },

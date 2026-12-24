@@ -18,8 +18,10 @@ import {
 import { resolveConnectionAuthorization } from "#connections/runtime/resolve-authorization.js";
 import {
   buildConnectionCallbackContext,
-  hasConnectionApproval,
+  currentConnectionApproval,
+  withConnectionApprovalScope,
 } from "#connections/runtime/approval-scope.js";
+import type { ApprovedCall } from "#tools/definition.js";
 import { isObject } from "#shared/guards.js";
 import { readHttpStatus, walkErrorChain } from "#shared/error-status.js";
 import { readTurnPrincipals } from "#context/turn-principals.js";
@@ -301,63 +303,67 @@ export class McpConnectionClient implements ConnectionClient {
     if (this.#connection.forwardPrincipal === true) {
       holdCallerIdentity(this.#connection.connectionName);
     }
+    const approval = options.approval ?? currentConnectionApproval();
     let result: unknown;
     try {
-      let catalog: McpToolCatalog | undefined = await this.#ensureToolCatalog(toolName);
+      result = await withConnectionApprovalScope(approval, async () => {
+        let catalog: McpToolCatalog | undefined = await this.#ensureToolCatalog(toolName, approval);
 
-      const resolvedArgs = await resolveProvidedArguments({
-        args,
-        callId: options.callId,
-        connection: this.#connection,
-        toolName,
-      });
-
-      result = await this.#retryExpiredSession(async () => {
-        const preloaded = catalog;
-        catalog = undefined;
-        if (options.onProgress !== undefined) {
-          const client = await this.#connectedClient(toolName, preloaded);
-          if (typeof client.callTool === "function") {
-            const onProgress = options.onProgress;
-            return await withMcpToolCallSpan({
-              arguments: args,
-              connectionName: this.#connection.connectionName,
-              execute: async () => {
-                options.abortSignal?.throwIfAborted();
-                return await client.callTool({
-                  arguments: resolvedArgs as Record<string, unknown>,
-                  name: toolName,
-                  options: {
-                    onProgress: (event) => {
-                      onProgress({
-                        ...(event.message !== undefined && { message: event.message }),
-                        progress: event.progress,
-                        ...(event.total !== undefined && { total: event.total }),
-                      });
-                    },
-                    signal: options.abortSignal,
-                  },
-                });
-              },
-              protocolVersion: this.#client?.initializeResult?.protocolVersion,
-              toolName,
-            });
-          }
-        }
-        const execute = await this.#sdkTool(toolName, preloaded);
-        return await withMcpToolCallSpan({
-          arguments: args,
-          connectionName: this.#connection.connectionName,
-          execute: async () =>
-            await execute(resolvedArgs, { abortSignal: options.abortSignal } as never),
-          protocolVersion: this.#client?.initializeResult?.protocolVersion,
+        const resolvedArgs = await resolveProvidedArguments({
+          ...(approval !== undefined && { approval }),
+          args,
+          callId: options.callId,
+          connection: this.#connection,
           toolName,
+        });
+
+        return await this.#retryExpiredSession(async () => {
+          const preloaded = catalog;
+          catalog = undefined;
+          if (options.onProgress !== undefined) {
+            const client = await this.#connectedClient(toolName, preloaded, approval);
+            if (typeof client.callTool === "function") {
+              const onProgress = options.onProgress;
+              return await withMcpToolCallSpan({
+                arguments: args,
+                connectionName: this.#connection.connectionName,
+                execute: async () => {
+                  options.abortSignal?.throwIfAborted();
+                  return await client.callTool({
+                    arguments: resolvedArgs as Record<string, unknown>,
+                    name: toolName,
+                    options: {
+                      onProgress: (event) => {
+                        onProgress({
+                          ...(event.message !== undefined && { message: event.message }),
+                          progress: event.progress,
+                          ...(event.total !== undefined && { total: event.total }),
+                        });
+                      },
+                      signal: options.abortSignal,
+                    },
+                  });
+                },
+                protocolVersion: this.#client?.initializeResult?.protocolVersion,
+                toolName,
+              });
+            }
+          }
+          const execute = await this.#sdkTool(toolName, preloaded, approval);
+          return await withMcpToolCallSpan({
+            arguments: args,
+            connectionName: this.#connection.connectionName,
+            execute: async () =>
+              await execute(resolvedArgs, { abortSignal: options.abortSignal } as never),
+            protocolVersion: this.#client?.initializeResult?.protocolVersion,
+            toolName,
+          });
         });
       });
     } catch (error) {
       if (this.#catalog?.fromCache === true) {
         const rpcCode = readJsonRpcErrorCode(error);
-        if (rpcCode === -32601 || (rpcCode === -32602 && hasConnectionApproval())) {
+        if (rpcCode === -32601 || (rpcCode === -32602 && approval !== undefined)) {
           await this.invalidateToolMetadata();
         } else if (rpcCode === -32602) {
           await this.#reconcileCachedSchemaOnInvalidParams(this.#catalog.metadata);
@@ -371,7 +377,7 @@ export class McpConnectionClient implements ConnectionClient {
     return result;
   }
 
-  async #getCatalog(): Promise<McpToolCatalog> {
+  async #getCatalog(approval?: ApprovedCall): Promise<McpToolCatalog> {
     if (this.#catalog !== undefined) return this.#catalog;
     if (this.#toolsPromise !== undefined) return await this.#toolsPromise.promise;
     const epoch = this.#catalogEpoch;
@@ -384,13 +390,13 @@ export class McpConnectionClient implements ConnectionClient {
       return (this.#catalog ??= { fromCache: true, metadata: cached });
     }
     if (this.#catalog !== undefined) return this.#catalog;
-    return await this.#loadLiveTools();
+    return await this.#loadLiveTools(false, approval);
   }
 
-  async #ensureToolCatalog(toolName: string): Promise<McpToolCatalog> {
-    let catalog = await this.#getCatalog();
+  async #ensureToolCatalog(toolName: string, approval?: ApprovedCall): Promise<McpToolCatalog> {
+    let catalog = await this.#getCatalog(approval);
     if (!catalog.metadata.some((tool) => tool.name === toolName) && catalog.fromCache) {
-      catalog = await this.#loadLiveTools(true);
+      catalog = await this.#loadLiveTools(true, approval);
     }
     if (!catalog.metadata.some((tool) => tool.name === toolName)) {
       throw new Error(
@@ -400,26 +406,30 @@ export class McpConnectionClient implements ConnectionClient {
     return catalog;
   }
 
-  async #connectedClient(toolName: string, preloaded?: McpToolCatalog): Promise<MCPClient> {
-    let catalog = preloaded ?? (await this.#ensureToolCatalog(toolName));
+  async #connectedClient(
+    toolName: string,
+    preloaded?: McpToolCatalog,
+    approval?: ApprovedCall,
+  ): Promise<MCPClient> {
+    let catalog = preloaded ?? (await this.#ensureToolCatalog(toolName, approval));
     if (catalog.client !== undefined && catalog.client !== this.#client) {
-      catalog = await this.#ensureToolCatalog(toolName);
+      catalog = await this.#ensureToolCatalog(toolName, approval);
     }
     while (catalog.client === undefined || catalog.client !== this.#client) {
       const client = await this.connect();
       if (this.#catalog === catalog) {
         catalog.client = client;
       } else {
-        catalog = await this.#ensureToolCatalog(toolName);
+        catalog = await this.#ensureToolCatalog(toolName, approval);
       }
     }
     return catalog.client;
   }
 
-  async #sdkTool(toolName: string, preloaded?: McpToolCatalog) {
-    let catalog = preloaded ?? (await this.#ensureToolCatalog(toolName));
+  async #sdkTool(toolName: string, preloaded?: McpToolCatalog, approval?: ApprovedCall) {
+    let catalog = preloaded ?? (await this.#ensureToolCatalog(toolName, approval));
     if (catalog.tools !== undefined && catalog.client !== this.#client) {
-      catalog = await this.#ensureToolCatalog(toolName);
+      catalog = await this.#ensureToolCatalog(toolName, approval);
     }
     while (catalog.tools === undefined || catalog.client !== this.#client) {
       const client = await this.connect();
@@ -429,7 +439,7 @@ export class McpConnectionClient implements ConnectionClient {
           tools: catalog.metadata as ListToolsResult["tools"],
         }) as ToolSet;
       } else {
-        catalog = await this.#ensureToolCatalog(toolName);
+        catalog = await this.#ensureToolCatalog(toolName, approval);
       }
     }
     const execute = catalog.tools[toolName]?.execute;
@@ -458,12 +468,13 @@ export class McpConnectionClient implements ConnectionClient {
     }
   }
 
-  async #loadLiveTools(invalidate = false): Promise<McpToolCatalog> {
-    if (hasConnectionApproval()) {
+  async #loadLiveTools(invalidate = false, approval?: ApprovedCall): Promise<McpToolCatalog> {
+    const activeApproval = approval ?? currentConnectionApproval();
+    if (activeApproval !== undefined) {
       if (invalidate) {
         await this.invalidateToolMetadata();
       }
-      return await this.#fetchTools({ writeCache: false });
+      return await this.#fetchTools({ approval: activeApproval, writeCache: false });
     }
     if (!invalidate && this.#catalog !== undefined && !this.#catalog.fromCache) {
       return this.#catalog;
@@ -499,6 +510,7 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   async #fetchTools(options: {
+    readonly approval?: ApprovedCall;
     readonly epoch?: number;
     readonly writeCache: boolean;
   }): Promise<McpToolCatalog> {
@@ -530,6 +542,7 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   async #fetchToolsInner(options: {
+    readonly approval?: ApprovedCall;
     readonly epoch?: number;
     readonly writeCache: boolean;
   }): Promise<McpToolCatalog> {
@@ -559,11 +572,11 @@ export class McpConnectionClient implements ConnectionClient {
       options.writeCache &&
       (options.epoch === undefined || this.#catalogEpoch === options.epoch) &&
       this.#catalogCache !== undefined &&
-      !hasConnectionApproval() &&
+      options.approval === undefined &&
       !(await isAnonymousAuthorization(this.#connection)) &&
       (options.epoch === undefined || this.#catalogEpoch === options.epoch)
     ) {
-      await this.#catalogCache.write(this.#connection, metadata);
+      await this.#catalogCache.write(this.#connection, metadata, { approval: options.approval });
     }
 
     return { client, fromCache: false, metadata, tools };

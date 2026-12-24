@@ -1,3 +1,4 @@
+import type { ContextReader } from "#context/key.js";
 import type {
   InstrumentationHandlerContext,
   InstrumentationInteractionKind,
@@ -15,14 +16,19 @@ export function createAgentApprovalInstrumentation(input: {
     sessionId: string,
     turnId: string,
     callId: string,
+    ctx?: ContextReader,
   ) => Promise<AgentActionTraceState | undefined>;
-  readonly turnFor: (sessionId: string, turnId: string) => Promise<TurnOperation | undefined>;
+  readonly turnFor: (
+    sessionId: string,
+    turnId: string,
+    ctx?: ContextReader,
+  ) => Promise<TurnOperation | undefined>;
 }): Pick<
   NonNullable<InstrumentationProviderDefinition["events"]>,
   "interaction.opened" | "interaction.settled"
 > {
-  async function toolFor(sessionId: string, turnId: string, callId: string) {
-    const state = await input.actionStateFor(sessionId, turnId, callId);
+  async function toolFor(sessionId: string, turnId: string, callId: string, ctx?: ContextReader) {
+    const state = await input.actionStateFor(sessionId, turnId, callId, ctx);
     return state === undefined ? undefined : resumeTool(input.tracing, state);
   }
 
@@ -32,6 +38,7 @@ export function createAgentApprovalInstrumentation(input: {
   ): Promise<void> {
     const { call, scope } = event;
     if (scope.turnId === undefined || ctx.state.get() !== undefined) return;
+    const stateCtx = ctx.snapshot?.stateContext ?? ctx.snapshot?.context;
     const request = {
       connectionName: event.signIn?.name,
       kind: APPROVAL_KINDS[event.kind] ?? event.kind,
@@ -39,9 +46,11 @@ export function createAgentApprovalInstrumentation(input: {
       requestId: event.interactionId,
     };
     const tool =
-      call === undefined ? undefined : await toolFor(scope.sessionId, scope.turnId, call.callId);
+      call === undefined
+        ? undefined
+        : await toolFor(scope.sessionId, scope.turnId, call.callId, stateCtx);
     const parent: ToolOperation | TurnOperation | undefined =
-      tool ?? (await input.turnFor(scope.sessionId, scope.turnId));
+      tool ?? (await input.turnFor(scope.sessionId, scope.turnId, stateCtx));
     const approval = await parent?.approval(request);
     if (approval === undefined) return;
     const locator = { sessionId: scope.sessionId, turnId: scope.turnId };
@@ -58,11 +67,13 @@ export function createAgentApprovalInstrumentation(input: {
     if (stored === null || typeof stored !== "object" || Array.isArray(stored)) return;
     const { callId, sessionId, turnId } = stored as Record<string, unknown>;
     if (typeof sessionId !== "string" || typeof turnId !== "string") return;
-    const tool = typeof callId === "string" ? await toolFor(sessionId, turnId, callId) : undefined;
+    const stateCtx = ctx.snapshot?.stateContext ?? ctx.snapshot?.context;
+    const tool =
+      typeof callId === "string" ? await toolFor(sessionId, turnId, callId, stateCtx) : undefined;
     const approval: ApprovalOperation | undefined =
       typeof callId === "string"
         ? tool?.findApproval(event.interactionId)
-        : (await input.turnFor(sessionId, turnId))?.findApproval(event.interactionId);
+        : (await input.turnFor(sessionId, turnId, stateCtx))?.findApproval(event.interactionId);
     if (approval === undefined) return;
     if (event.responder !== undefined) {
       approval.attributes({

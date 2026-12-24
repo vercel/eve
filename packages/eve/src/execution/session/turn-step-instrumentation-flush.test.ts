@@ -9,7 +9,7 @@ import { mockModel } from "#evals/mock-model.js";
 import { createInitialSessionValues } from "#execution/initial-session-values.js";
 import { stampSessionIdentity } from "#execution/session/owner-boot.js";
 import { turnStepOn, type SessionStepHost } from "#execution/session/turn-step.js";
-import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
 import { writeAgentReference } from "#execution/session/session-agent-key.js";

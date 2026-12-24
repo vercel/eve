@@ -8,7 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { AgentSpanIdGenerator, otelTelemetry } from "@vercel/agent-runs";
-import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { createAgentOtelInstrumentation } from "#instrumentation/tracing/eve/agent-otel-provider.js";
 import { eveOutputMapping } from "#instrumentation/tracing/eve/profile.js";

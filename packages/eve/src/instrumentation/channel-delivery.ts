@@ -1,14 +1,14 @@
 import type { DeliverPayload } from "#channel/types.js";
-import type { AlsContext } from "#context/container.js";
+import type { ContextReader } from "#context/key.js";
 import { ChannelDeliveryKey, SessionTraceSeedKey } from "#context/keys.js";
 import type { CreateInstrumentationHandleEventInput } from "#instrumentation/native-events.js";
 import type { InstrumentationEvent } from "#instrumentation/lifecycle.js";
-import { channelDeliveryIdempotencyKey } from "#instrumentation/lifecycle.js";
+import { channelDeliveryIdempotencyKey } from "#instrumentation/idempotency.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 export function deliveryEvent(
   event: SessionEvent,
-  ctx: AlsContext | undefined,
+  ctx: ContextReader | undefined,
   session: CreateInstrumentationHandleEventInput,
 ): InstrumentationEvent | undefined {
   if (event.type !== "delivery.consumed" && event.type !== "delivery.settled") return;

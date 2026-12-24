@@ -243,7 +243,7 @@ export async function checkpointStart(
   if (!def || tablesOf(store).calls[callId]?.status !== "requested") return;
   const c =
     approvedClearance(tablesOf(store), callId) ??
-    (await decideApproval(def, { abortSignal: abortSig, callId, input })).clearance;
+    (await decideApproval(def, { abortSignal: abortSig, callId, ctx: rt.ctx, input })).clearance;
   if (c === undefined) return;
   await store.apply(startCall(c));
   await checkpointSession(rt, store);

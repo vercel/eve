@@ -1,3 +1,5 @@
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
+import { createInstrumentationScopeSnapshotSync } from "#instrumentation/scope-snapshot.js";
 import { commitOf } from "#harness/session-machine/commit.js";
 import type { DeliverHookPayload } from "#channel/types.js";
 import {
@@ -25,7 +27,6 @@ import { ModelStreamStalledError } from "#execution/model-port/call/errors.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import { createAiSdkHookBridge } from "#instrumentation/ai-sdk-hook-bridge.js";
 import {
-  createInstrumentationHooks,
   type InstrumentationProviderDefinition,
   type InstrumentationScope,
 } from "#instrumentation/lifecycle.js";
@@ -80,17 +81,27 @@ function session(
     }),
     tracePolicy,
   });
-  const hooks = createInstrumentationHooks([otel.hook, ...authored]).forTrace!({
-    agentName: "weather",
-    audience,
-    channel: { kind: "http" },
-    environment,
-    principalType: "anonymous",
-  });
   const ctx = new ContextContainer();
   enterSessionProjectionAt(ctx, undefined);
+  const conversation = {
+    audience,
+    channel: { kind: "http" as const },
+    environment,
+    principalType: "anonymous" as const,
+  };
+  const hooks = createInstrumentationHooks([otel.hook, ...authored]).forTrace!(
+    { agentName: "weather", ...conversation },
+    {
+      snapshot: createInstrumentationScopeSnapshotSync({
+        agentName: "weather",
+        context: ctx,
+        conversation,
+      }),
+    },
+  );
   const handleFor = (relayed: boolean) =>
     createInstrumentationHandleEvent({
+      ctx,
       deliveryInput,
       agentName: "weather",
       channelAudience: audience,

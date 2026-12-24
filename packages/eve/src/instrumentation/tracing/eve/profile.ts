@@ -1,5 +1,6 @@
+import { context as otelContext } from "@opentelemetry/api";
 import type { Attributes, MappingContext, OutputMapping } from "@vercel/agent-runs";
-import { currentTraceSessionId } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
+import { traceSessionIdFromContext } from "#instrumentation/tracing/eve/conversation-context.js";
 
 export function eveOutputMapping(options?: {
   readonly resolve: (span: MappingContext) => {
@@ -19,15 +20,12 @@ export function eveOutputMapping(options?: {
         else output[key] = value;
       }
       if (attributes["agent.run.id"] !== undefined) {
-        const context = options?.resolve(span) ?? {
+        const resolved = options?.resolve(span) ?? {
           platform: process.env.VERCEL_ENV === undefined ? "other" : "vercel",
-          traceSessionId:
-            typeof attributes["agent.run.id"] === "string"
-              ? currentTraceSessionId(attributes["agent.run.id"])
-              : undefined,
+          traceSessionId: traceSessionIdFromContext(otelContext.active()),
         };
-        if (context?.platform === "vercel" && context.traceSessionId !== undefined)
-          output["vercel.session_id"] = context.traceSessionId;
+        if (resolved?.platform === "vercel" && resolved.traceSessionId !== undefined)
+          output["vercel.session_id"] = resolved.traceSessionId;
       }
       return output;
     },

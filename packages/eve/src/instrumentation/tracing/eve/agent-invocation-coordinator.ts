@@ -3,10 +3,7 @@ import { ConversationIdKey } from "#context/keys.js";
 import { readConversationId } from "#context/conversation-identity.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { ConversationContext } from "#context/conversation-context.js";
-import {
-  applyLiveDeliveryAudienceCeiling,
-  readForwardedTraceAssertion,
-} from "#shared/trace-policy.js";
+import { readForwardedTraceAssertion, resolveEffectiveTraceContent } from "#shared/trace-policy.js";
 import {
   readActionTraceContext,
   readTurnTraceContext,
@@ -37,12 +34,21 @@ export function resolveToolCallAgentTrace(input: {
       ? stored
       : {
           ...stored,
-          decision: applyLiveDeliveryAudienceCeiling(
-            stored.decision,
-            liveAudience,
-            forwardedTracePolicy,
-            environment,
-          ),
+          decision: resolveEffectiveTraceContent({
+            trace: {
+              agentName: "eve",
+              audience: liveAudience,
+              channel: { kind: input.conversation?.channel.kind ?? "unknown" },
+              environment,
+              principalType: input.conversation?.principalType ?? "unknown",
+            },
+            audience: liveAudience,
+            traceSeed: stored,
+            ...(forwardedTracePolicy !== undefined && { forwardedTracePolicy }),
+            inheritScopeDecision: true,
+            applyCallerCapture: false,
+            applyLiveAudienceCeiling: true,
+          }).decision,
         };
   return {
     conversationId: readConversationId(serializedContext[ConversationIdKey.name]),

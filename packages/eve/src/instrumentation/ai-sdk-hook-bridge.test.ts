@@ -1,10 +1,10 @@
+import { createInstrumentationHooks as createUnboundInstrumentationHooks } from "#instrumentation/hooks.js";
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { createAiSdkHookBridge } from "#instrumentation/ai-sdk-hook-bridge.js";
 import {
   attemptIdempotencyKey,
-  createInstrumentationHooks as createUnboundInstrumentationHooks,
   modelCallIdempotencyKey,
   toolCallIdempotencyKey,
   type InstrumentationScope,

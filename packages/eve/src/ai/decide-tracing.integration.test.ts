@@ -1,4 +1,5 @@
 // @linux-only: decide spans
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
 import { context, trace, SpanStatusCode } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
@@ -19,7 +20,6 @@ import {
 } from "#context/keys.js";
 import { ensureOtelIntegration } from "#instrumentation/ai-sdk-telemetry.js";
 import {
-  createInstrumentationHooks,
   type InstrumentationEvent,
   type InstrumentationProviderDefinition,
 } from "#instrumentation/lifecycle.js";

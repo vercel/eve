@@ -1,9 +1,6 @@
-import { contextStorage } from "#context/container.js";
 import { ConversationIdKey } from "#context/keys.js";
-import {
-  createInstrumentationHooks,
-  type InstrumentationProviderDefinition,
-} from "#instrumentation/lifecycle.js";
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
+import type { InstrumentationProviderDefinition } from "#instrumentation/lifecycle.js";
 import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import {
@@ -121,9 +118,11 @@ function isSpanProcessor(processor: SpanProcessorOrName): processor is SpanProce
 function sessionReleaseProvider(
   processors: readonly LocalTracesProcessor[],
 ): InstrumentationProviderDefinition {
-  const release = async (event: { readonly sessionId: string }): Promise<void> => {
+  const release: NonNullable<
+    NonNullable<InstrumentationProviderDefinition["events"]>["session.ended"]
+  > = async (event, handlerCtx): Promise<void> => {
     const conversationId =
-      readConversationId(contextStorage.getStore()?.get(ConversationIdKey)) ?? event.sessionId;
+      readConversationId(handlerCtx.snapshot?.context.get(ConversationIdKey)) ?? event.sessionId;
     if (conversationId !== event.sessionId) return;
     await Promise.all(processors.map((processor) => processor.releaseConversation(conversationId)));
   };

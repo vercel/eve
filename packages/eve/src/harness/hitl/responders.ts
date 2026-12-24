@@ -29,7 +29,7 @@ import {
 } from "#harness/session-machine/view.js";
 import { workApprovalAsk } from "#harness/session-machine/suspended-steps.js";
 import type { HarnessStepInput, HarnessToolLookup } from "#harness/types.js";
-import { attachApprovalToolDirectory } from "#harness/tools.js";
+import { attachApprovalContext, attachApprovalToolDirectory } from "#harness/tools.js";
 import { createLogger, logError } from "#context/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { Answer } from "#shared/input.js";
@@ -321,6 +321,7 @@ async function weigh(input: {
     }
     const directory = "directory" in tools ? (tools as StepCatalog).directory : undefined;
     attachApprovalToolDirectory(policyContext, directory);
+    attachApprovalContext(policyContext, input.ctx);
     const outcome = await withTimeout(policy(policyContext));
     if (outcome.status === "rejected") return { kind: "refused", reason: outcome.reason ?? "" };
     if (outcome.status !== "allowed") return { kind: "failed", reason: FAILED_REASON };

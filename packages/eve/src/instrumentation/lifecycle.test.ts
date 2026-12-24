@@ -1,3 +1,5 @@
+import { createInstrumentationHooks as createUnboundInstrumentationHooks } from "#instrumentation/hooks.js";
+import { createInstrumentationScopeSnapshotSync } from "#instrumentation/scope-snapshot.js";
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { describe, expect, it, vi } from "vitest";
 
@@ -6,7 +8,6 @@ import { deserializeContext, serializeContext } from "#execution/session/seriali
 import {
   actionIdempotencyKey,
   attemptIdempotencyKey,
-  createInstrumentationHooks as createUnboundInstrumentationHooks,
   inputIdempotencyKey,
   modelCallIdempotencyKey,
   sessionIdempotencyKey,
@@ -41,7 +42,29 @@ vi.mock("#context/logging.js", () => ({
 function createInstrumentationHooks(
   ...args: Parameters<typeof createUnboundInstrumentationHooks>
 ): ReturnType<typeof createUnboundInstrumentationHooks> {
-  return createUnboundInstrumentationHooks(...args).forTrace!(traceContext());
+  const unbound = createUnboundInstrumentationHooks(...args);
+  const trace = traceContext();
+  const base = unbound.forTrace!(trace);
+  const boundByStore = new WeakMap<object, ReturnType<typeof createUnboundInstrumentationHooks>>();
+  return {
+    ...base,
+    publish: (event) => {
+      const store = contextStorage.getStore();
+      if (store === undefined) return base.publish(event);
+      let bound = boundByStore.get(store);
+      if (bound === undefined) {
+        bound = unbound.forTrace!(trace, {
+          snapshot: createInstrumentationScopeSnapshotSync({
+            agentName: trace.agentName,
+            context: store,
+            conversation: trace,
+          }),
+        });
+        boundByStore.set(store, bound);
+      }
+      return bound.publish(event);
+    },
+  };
 }
 
 const scope: InstrumentationScope = instrumentationScope(
@@ -269,7 +292,8 @@ describe("provider state lifecycle", () => {
         name: "sink",
       },
     ]);
-    await contextStorage.run(new ContextContainer(), async () => {
+    const ctx = new ContextContainer();
+    await contextStorage.run(ctx, async () => {
       await hooks.publish({
         callId: "call-1",
         idempotencyKey: actionKey,
@@ -286,7 +310,7 @@ describe("provider state lifecycle", () => {
         scope,
         type: "model.settled",
       });
-      expect(instrumentationStateSlot("sink", actionKey).get()).toBe("open");
+      expect(instrumentationStateSlot("sink", actionKey, {}, ctx).get()).toBe("open");
     });
   });
 });

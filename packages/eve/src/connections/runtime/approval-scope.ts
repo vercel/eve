@@ -7,27 +7,38 @@ import type { ApprovedCall } from "#tools/definition.js";
 
 const APPROVAL = Symbol.for("eve.connectionApproval");
 
-export function withConnectionApproval<T>(
+export function createConnectionApproval(
   connectionName: string,
   responder: SessionAuthContext | undefined,
-  fn: () => T,
-): T {
-  if (responder === undefined) return fn();
+): ApprovedCall | undefined {
+  if (responder === undefined) return undefined;
   const auth = createAuthorizationContext({ scope: connectionName });
-  const approval: ApprovedCall = {
+  return {
     responder: {
       ...responder,
       getToken: (provider, options) => auth.getResponderToken(responder, provider, options),
     },
   };
+}
+
+export function withConnectionApprovalScope<T>(approval: ApprovedCall | undefined, fn: () => T): T {
+  if (approval === undefined) return fn();
   return withContextScopeValue(APPROVAL, approval, fn);
 }
 
-export function hasConnectionApproval(): boolean {
-  return contextScopeValue<ApprovedCall>(APPROVAL) !== undefined;
+export function withConnectionApproval<T>(
+  connectionName: string,
+  responder: SessionAuthContext | undefined,
+  fn: () => T,
+): T {
+  return withConnectionApprovalScope(createConnectionApproval(connectionName, responder), fn);
 }
 
-export function buildConnectionCallbackContext(): ConnectionCallbackContext {
-  const approval = contextScopeValue<ApprovedCall>(APPROVAL);
-  return { ...buildCallbackContext(), ...(approval !== undefined && { approval }) };
+export function currentConnectionApproval(): ApprovedCall | undefined {
+  return contextScopeValue<ApprovedCall>(APPROVAL);
+}
+
+export function buildConnectionCallbackContext(approval?: ApprovedCall): ConnectionCallbackContext {
+  const effective = approval ?? currentConnectionApproval();
+  return { ...buildCallbackContext(), ...(effective !== undefined && { approval: effective }) };
 }

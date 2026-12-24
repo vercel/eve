@@ -1,8 +1,12 @@
+import type { ContextReader } from "#context/key.js";
 import { traceStepIndex } from "#instrumentation/scope.js";
-import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
+import { attemptIdempotencyKey } from "#instrumentation/idempotency.js";
 import { ROOT_CONTEXT, context, trace } from "@opentelemetry/api";
 
-import type { AgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-state.js";
+import {
+  bindTraceStateStore,
+  type AgentTraceStateStore,
+} from "#instrumentation/tracing/eve/agent-trace-state.js";
 import { createAgentApprovalInstrumentation } from "#instrumentation/tracing/eve/agent-approval-instrumentation.js";
 import { createAgentChannelDeliveryInstrumentation } from "#instrumentation/tracing/eve/agent-channel-delivery-instrumentation.js";
 import { createAgentToolInstrumentation } from "#instrumentation/tracing/eve/agent-tool-instrumentation.js";
@@ -19,6 +23,7 @@ import { createEveCapturePolicy } from "#instrumentation/tracing/eve/policy.js";
 import { withChannelAudience } from "#instrumentation/tracing/eve/channel-audience-context.js";
 import type {
   InstrumentationScope,
+  InstrumentationHandlerContext,
   InstrumentationModelStartedEvent,
   InstrumentationModelTerminalEvent,
   InstrumentationContextRunner,
@@ -65,13 +70,16 @@ interface AgentOtelInstrumentation {
   readonly hook: InstrumentationProviderDefinition;
   readonly prepareSessionTrace: (
     event: InstrumentationSessionStartedEvent,
+    ctx?: ContextReader,
   ) => Promise<InstrumentationTraceSeed>;
   readonly prepareTurnTrace: (
     event: InstrumentationTurnStartedEvent,
+    ctx?: ContextReader,
   ) => Promise<InstrumentationTraceSeed>;
   readonly readTurnTraceContext: (
     sessionId: string,
     turnId: string,
+    ctx?: ContextReader,
   ) => Promise<InstrumentationTraceContext | undefined>;
   readonly decision: AgentRun["decision"];
   readonly runInContext: InstrumentationContextRunner;
@@ -199,7 +207,7 @@ export function createAgentOtelInstrumentation(
     }
   }
 
-  async function attemptFor(scope: InstrumentationScope) {
+  async function attemptFor(scope: InstrumentationScope, ctx?: ContextReader) {
     const known = steps.get(attemptIdempotencyKey(scope))?.attempt;
     if (known !== undefined) return known;
     const stepIndex = traceStepIndex(scope);
@@ -208,6 +216,7 @@ export function createAgentOtelInstrumentation(
       scope.sessionId,
       scope.turnId,
       withChannelAudience(ROOT_CONTEXT, scope.channelAudience),
+      ctx,
     );
     const index = { stepIndex, attempt: scope.attempt };
     return turn?.findAttempt(index) ?? (turn?.finished === false ? turn.attempt(index) : undefined);
@@ -224,7 +233,7 @@ export function createAgentOtelInstrumentation(
   const approvals = createAgentApprovalInstrumentation({
     tracing,
     actionStateFor: tools.stateFor,
-    turnFor: (sessionId, turnId) => sessionTracing.turnFor(sessionId, turnId),
+    turnFor: (sessionId, turnId, ctx) => sessionTracing.turnFor(sessionId, turnId, undefined, ctx),
   });
   const memory = createAgentMemoryInstrumentation({
     tracing,
@@ -234,28 +243,51 @@ export function createAgentOtelInstrumentation(
     stateStore: input.stateStore,
   });
 
-  function turnState(scope: { sessionId: string; turnId: string }) {
-    return input.stateStore.get("turn", JSON.stringify([scope.sessionId, scope.turnId]));
+  function turnState(scope: { sessionId: string; turnId: string }, ctx?: ContextReader) {
+    return bindTraceStateStore(input.stateStore, ctx).get(
+      "turn",
+      JSON.stringify([scope.sessionId, scope.turnId]),
+    );
   }
 
-  const onSessionStarted = async (event: InstrumentationSessionStartedEvent): Promise<void> => {
-    await prepareSessionTrace(event);
+  const ctxOf = (handlerCtx?: InstrumentationHandlerContext) =>
+    handlerCtx?.snapshot?.stateContext ?? handlerCtx?.snapshot?.context;
+
+  const onSessionStarted = async (
+    event: InstrumentationSessionStartedEvent,
+    handlerCtx?: InstrumentationHandlerContext,
+  ): Promise<void> => {
+    await prepareSessionTrace(event, ctxOf(handlerCtx));
   };
 
-  const onTurnStarted = async (event: InstrumentationTurnStartedEvent): Promise<void> => {
-    await prepareTurnTrace(event);
+  const onTurnStarted = async (
+    event: InstrumentationTurnStartedEvent,
+    handlerCtx?: InstrumentationHandlerContext,
+  ): Promise<void> => {
+    await prepareTurnTrace(event, ctxOf(handlerCtx));
   };
 
-  const onStepStarted = async (event: InstrumentationModelStartedEvent): Promise<void> => {
+  const onStepStarted = async (
+    event: InstrumentationModelStartedEvent,
+    handlerCtx?: InstrumentationHandlerContext,
+  ): Promise<void> => {
     const stepIndex = traceStepIndex(event.scope);
     if (event.scope.turnId === undefined || stepIndex === undefined) return;
-    const turn = await turnState({ sessionId: event.scope.sessionId, turnId: event.scope.turnId });
+    const ctx = ctxOf(handlerCtx);
+    const turn = await turnState(
+      { sessionId: event.scope.sessionId, turnId: event.scope.turnId },
+      ctx,
+    );
     if (turn === undefined || !isSampledTrace(turn.context)) return;
-    const session = await input.stateStore.get("session", event.scope.sessionId);
+    const session = await bindTraceStateStore(input.stateStore, ctx).get(
+      "session",
+      event.scope.sessionId,
+    );
     const operation = await sessionTracing.turnFor(
       event.scope.sessionId,
       event.scope.turnId,
       withChannelAudience(ROOT_CONTEXT, event.scope.channelAudience),
+      ctx,
     );
     if (operation === undefined || operation.finished) return;
     const activeSpanContext = trace.getSpan(context.active())?.spanContext();
@@ -276,7 +308,11 @@ export function createAgentOtelInstrumentation(
     await trackStep(event.scope, attempt);
   };
 
-  const onStepTerminal = async (event: InstrumentationModelTerminalEvent): Promise<void> => {
+  const onStepTerminal = async (
+    event: InstrumentationModelTerminalEvent,
+    handlerCtx?: InstrumentationHandlerContext,
+  ): Promise<void> => {
+    const ctx = ctxOf(handlerCtx);
     const key = attemptIdempotencyKey(event.scope);
     const failure = attemptFailed(event)
       ? {
@@ -292,35 +328,44 @@ export function createAgentOtelInstrumentation(
       );
     }
     modelSpans.delete(key);
-    await tools.drain(key, failure);
-    const attempt = steps.get(key)?.attempt ?? (await attemptFor(event.scope));
+    await tools.drain(key, failure, ctx);
+    const attempt = steps.get(key)?.attempt ?? (await attemptFor(event.scope, ctx));
     steps.delete(key);
     await attempt?.complete(failure);
-    if (failure !== undefined) await tools.forgetAttempt(event.scope);
+    if (failure !== undefined) await tools.forgetAttempt(event.scope, ctx);
   };
 
-  const onSessionEnded = async (event: InstrumentationSessionEndedEvent): Promise<void> => {
+  const onSessionEnded = async (
+    event: InstrumentationSessionEndedEvent,
+    handlerCtx?: InstrumentationHandlerContext,
+  ): Promise<void> => {
+    const ctx = ctxOf(handlerCtx);
     await sweepTracked((entry) => entry.sessionId === event.sessionId);
-    await sessionTracing.sessionEnded(event);
-    await tools.deleteForSession(event.sessionId);
-    await input.stateStore.delete("session", event.sessionId);
+    await sessionTracing.sessionEnded(event, ctx);
+    await tools.deleteForSession(event.sessionId, ctx);
+    await bindTraceStateStore(input.stateStore, ctx).delete("session", event.sessionId);
   };
 
-  async function openTurnOf(scope: InstrumentationScope) {
+  async function openTurnOf(scope: InstrumentationScope, ctx?: ContextReader) {
     if (scope.turnId === undefined || traceStepIndex(scope) !== undefined) return undefined;
-    const turn = await turnState({ sessionId: scope.sessionId, turnId: scope.turnId });
+    const turn = await turnState({ sessionId: scope.sessionId, turnId: scope.turnId }, ctx);
     if (turn === undefined || !isSampledTrace(turn.context)) return undefined;
     const operation = await sessionTracing.turnFor(
       scope.sessionId,
       scope.turnId,
       withChannelAudience(ROOT_CONTEXT, scope.channelAudience),
+      ctx,
     );
     return operation?.finished === false ? operation : undefined;
   }
 
-  const onModelCallStarted = async (event: InstrumentationModelCallStartedEvent): Promise<void> => {
+  const onModelCallStarted = async (
+    event: InstrumentationModelCallStartedEvent,
+    handlerCtx?: InstrumentationHandlerContext,
+  ): Promise<void> => {
     const parent =
-      steps.get(attemptIdempotencyKey(event.scope))?.attempt ?? (await openTurnOf(event.scope));
+      steps.get(attemptIdempotencyKey(event.scope))?.attempt ??
+      (await openTurnOf(event.scope, ctxOf(handlerCtx)));
     if (parent === undefined) return;
     const operation = await parent.modelCall(
       {
@@ -402,11 +447,11 @@ export function createAgentOtelInstrumentation(
         "session.ended": onSessionEnded,
         "session.started": onSessionStarted,
         ...tools.events,
-        "turn.settled": async (event) => {
+        "turn.settled": async (event, handlerCtx) => {
           await sweepTracked(
             (entry) => entry.sessionId === event.sessionId && entry.turnId === event.turnId,
           );
-          await sessionTracing.turnSettled(event);
+          await sessionTracing.turnSettled(event, ctxOf(handlerCtx));
         },
         "turn.started": onTurnStarted,
       },
@@ -419,25 +464,27 @@ export function createAgentOtelInstrumentation(
     prepareTurnTrace,
     readTurnTraceContext: sessionTracing.readTurnTraceContext,
     decision: tracing.decision,
-    async runInContext(operation, execute) {
-      if (operation.type === "memory.operation") return memory.runInContext(operation, execute);
-      const ceiling = { emit: true, ...(await capturePolicy.forOperation(operation.scope)) };
+    async runInContext(operation, execute, ctx) {
+      if (operation.type === "memory.operation")
+        return memory.runInContext(operation, execute, ctx);
+      const ceiling = { emit: true, ...(await capturePolicy.forOperation(operation.scope, ctx)) };
       const inTurn = async () => {
         if (operation.scope.turnId === undefined) return execute();
         const turn = await sessionTracing.turnFor(
           operation.scope.sessionId,
           operation.scope.turnId,
           withChannelAudience(ROOT_CONTEXT, operation.scope.channelAudience),
+          ctx,
         );
         if (turn !== undefined && !turn.finished) return turn.run(execute, ceiling);
         const { sessionId, turnId } = operation.scope;
         return input.telemetry.suppressed !== undefined &&
-          (await sessionTracing.dropped(sessionId, turnId))
+          (await sessionTracing.dropped(sessionId, turnId, ctx))
           ? input.telemetry.suppressed(execute)
           : execute();
       };
       if (operation.type === "tool.call")
-        return tools.runInContext(operation, execute, ceiling, inTurn);
+        return tools.runInContext(operation, execute, ceiling, inTurn, ctx);
       const model = modelSpans
         .get(attemptIdempotencyKey(operation.scope))
         ?.spans.get(operation.idempotencyKey);

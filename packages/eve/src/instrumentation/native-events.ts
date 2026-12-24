@@ -1,7 +1,7 @@
 import type { DeliverHookPayload } from "#channel/types.js";
 import { instrumentationScope, turnScope } from "#instrumentation/scope.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { contextStorage } from "#context/container.js";
+import type { ContextReader } from "#context/key.js";
 import { deliveryEvent } from "#instrumentation/channel-delivery.js";
 import type {
   InstrumentationScope,
@@ -37,6 +37,7 @@ import { shouldCaptureInstrumentationContent } from "#shared/trace-policy.js";
 import { authorizationReasonCode } from "#instrumentation/tracing/eve/connection-authorization.js";
 
 export interface CreateInstrumentationHandleEventInput {
+  readonly ctx?: ContextReader;
   readonly deliveryInput?: DeliverHookPayload;
   readonly isFrameworkTool?: (name: string) => boolean;
   readonly functionId?: string;
@@ -99,7 +100,7 @@ export function createInstrumentationHandleEvent(
   const { handleEvent, hooks } = input;
   return async (publication, messages) => {
     const startedAtMs = Date.now();
-    const ctx = contextStorage.getStore();
+    const ctx = input.ctx;
     const before = ctx === undefined ? undefined : enteredView(ctx);
     let cancellation: { readonly error: unknown } | undefined;
     try {

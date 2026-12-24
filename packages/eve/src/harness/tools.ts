@@ -1,4 +1,5 @@
 import { resolvedCoreHost, type WebSearchProviderPort } from "#context/core-host.js";
+import type { ContextReader } from "#context/key.js";
 import { mintClearance, requireClearance, type Clearance } from "#harness/clearance.js";
 import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { ToolSet } from "ai";
@@ -139,6 +140,7 @@ export async function buildToolSetWithProviderTools(input: {
 }
 
 const APPROVAL_TOOL_DIRECTORY: unique symbol = Symbol.for("eve.approval-tool-directory");
+const APPROVAL_CONTEXT_CONTAINER: unique symbol = Symbol.for("eve.approvalContextContainer");
 
 export function attachApprovalToolDirectory<T extends object>(
   target: T,
@@ -159,8 +161,29 @@ export function approvalToolDirectoryOf(value: object | undefined): ToolDirector
     : (Reflect.get(value, APPROVAL_TOOL_DIRECTORY) as ToolDirectory | undefined);
 }
 
+export function attachApprovalContext<T extends object>(
+  target: T,
+  ctx: ContextReader | undefined,
+): T {
+  if (ctx !== undefined) {
+    Object.defineProperty(target, APPROVAL_CONTEXT_CONTAINER, {
+      configurable: true,
+      enumerable: true,
+      value: ctx,
+    });
+  }
+  return target;
+}
+
+export function approvalContextOf(value: object | undefined): ContextReader | undefined {
+  return value === undefined
+    ? undefined
+    : (Reflect.get(value, APPROVAL_CONTEXT_CONTAINER) as ContextReader | undefined);
+}
+
 interface ApprovalCall {
   readonly callId: string;
+  readonly ctx?: ContextReader;
   readonly input: unknown;
   readonly abortSignal?: AbortSignal;
   readonly approvalMemory?: ApprovalMemory;
@@ -181,19 +204,22 @@ export async function decideApproval(
       ? { denied: false }
       : await evaluateApproval(
           resolveApprovalPolicy(definition.approval),
-          attachApprovalToolDirectory(
-            {
-              ...buildCallbackContext(),
-              abortSignal: call.abortSignal ?? new AbortController().signal,
-              callId: call.callId,
-              toolInput: isObject(call.input)
-                ? call.recheck === true || Object.isFrozen(call.input)
-                  ? snapshotValue(call.input)
-                  : call.input
-                : undefined,
-              toolName: definition.name,
-            },
-            call.toolDirectory,
+          attachApprovalContext(
+            attachApprovalToolDirectory(
+              {
+                ...buildCallbackContext(call.ctx),
+                abortSignal: call.abortSignal ?? new AbortController().signal,
+                callId: call.callId,
+                toolInput: isObject(call.input)
+                  ? call.recheck === true || Object.isFrozen(call.input)
+                    ? snapshotValue(call.input)
+                    : call.input
+                  : undefined,
+                toolName: definition.name,
+              },
+              call.toolDirectory,
+            ),
+            call.ctx,
           ),
           { memory: call.approvalMemory, recheck: call.recheck },
         );

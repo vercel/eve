@@ -6,6 +6,7 @@ import type {
   ApprovalResponseContext,
   ApprovalResponseDecision,
 } from "#approval/definition.js";
+import { attachApprovalContext } from "#harness/tools.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionKey, type SessionAuthContext } from "#context/keys.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
@@ -151,11 +152,10 @@ describe("event action approval combined with the agent's approval", () => {
 
   it("pins the instance it asked about, so the connection's response runs for it", async () => {
     const { answer, approval, request, response } = combined("tracker-a");
+    const ctx = new ContextContainer();
 
-    const decision = await contextStorage.run(new ContextContainer(), async () => {
-      await approval.request(request);
-      return approval.response?.(answer);
-    });
+    await approval.request(attachApprovalContext(request, ctx));
+    const decision = await approval.response?.(attachApprovalContext(answer, ctx));
 
     expect(decision).toEqual({ status: "allowed" });
     expect(response).toHaveBeenCalledOnce();
@@ -163,12 +163,11 @@ describe("event action approval combined with the agent's approval", () => {
 
   it("rejects the response when the connection resolves to another instance by then", async () => {
     const { answer, approval, configured, request, response } = combined("tracker-a");
+    const ctx = new ContextContainer();
 
-    const decision = await contextStorage.run(new ContextContainer(), async () => {
-      await approval.request(request);
-      Object.assign(configured, { instanceId: "tracker-b" });
-      return approval.response?.(answer);
-    });
+    await approval.request(attachApprovalContext(request, ctx));
+    Object.assign(configured, { instanceId: "tracker-b" });
+    const decision = await approval.response?.(attachApprovalContext(answer, ctx));
 
     expect(decision).toEqual({
       reason: expect.stringContaining(
@@ -261,6 +260,7 @@ describe("connection tool call", () => {
       },
       executeTool: async (name, args, options) => ({
         structuredContent: await resolveProvidedArguments({
+          ...(options.approval !== undefined && { approval: options.approval }),
           args,
           callId: options.callId,
           connection,

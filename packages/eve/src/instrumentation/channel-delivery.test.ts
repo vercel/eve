@@ -1,13 +1,11 @@
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
 import { commitOf } from "#harness/session-machine/commit.js";
 import { AgentSpanIdGenerator } from "@vercel/agent-runs";
 import { describe, expect, it } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ChannelInstrumentationKey } from "#context/keys.js";
 import type { DeliverHookPayload } from "#channel/types.js";
-import {
-  createInstrumentationHooks,
-  type InstrumentationEvent,
-} from "#instrumentation/lifecycle.js";
+import { type InstrumentationEvent } from "#instrumentation/lifecycle.js";
 import { bindInstrumentationRuntime } from "#instrumentation/runtime.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
 import { eventsOf } from "#harness/publication.js";

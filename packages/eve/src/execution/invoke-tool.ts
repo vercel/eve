@@ -265,6 +265,7 @@ async function runCall(input: {
     approval = await decideApproval(definition, {
       abortSignal: signal,
       callId,
+      ctx: input.ctx,
       input: input.input,
     });
   } catch (error) {

@@ -2,16 +2,19 @@ import type { SessionAuthContext } from "#channel/types.js";
 import type { ContextReader } from "#context/key.js";
 import { AuthKey, InitiatorAuthKey } from "#context/keys.js";
 import {
+  applyPrincipalTraceDecision,
   isInstrumentationPrincipalType,
   type InstrumentationPrincipalSummary,
-} from "#instrumentation/lifecycle.js";
+} from "#instrumentation/principal-types.js";
 import {
   shouldCaptureInstrumentationContent,
   type InstrumentationContentContext,
+  type InstrumentationDecision,
+  resolveTracePolicyDecision,
 } from "#shared/trace-policy.js";
-import type { InstrumentationDecision } from "#shared/trace-policy.js";
-import { resolveTracePolicyDecision } from "#shared/trace-policy.js";
 import { boundedPrincipalId } from "@vercel/agent-runs/otel";
+
+export { applyPrincipalTraceDecision };
 
 export function summarizeInstrumentationPrincipal(
   principal: SessionAuthContext | null | undefined,
@@ -35,19 +38,6 @@ export function instrumentationPrincipal(
       : "other";
   const id = boundedPrincipalId(principalId);
   return id === undefined ? { type } : { id, type };
-}
-
-export function applyPrincipalTraceDecision(
-  principal: InstrumentationPrincipalSummary | undefined,
-  decision: InstrumentationDecision | undefined,
-): InstrumentationPrincipalSummary | undefined {
-  if (principal === undefined) return undefined;
-  return principal.type !== "none" &&
-    decision?.action === "record" &&
-    decision.recordInputs &&
-    decision.recordOutputs
-    ? principal
-    : { type: principal.type };
 }
 
 export function readInstrumentationPrincipals(

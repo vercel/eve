@@ -10,21 +10,25 @@ import { decisionResults } from "#instrumentation/decision-results.js";
 import { Experimental_DecisionRefusalError as DecisionRefusalError } from "@ai-sdk/provider";
 import { context } from "@opentelemetry/api";
 import { currentCapture, type DecisionOperation } from "@vercel/agent-runs";
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextContainer, contextStorage, type AlsContext } from "#context/container.js";
 import { AgentIdentityKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { getRegisteredTelemetryIntegrations } from "#instrumentation/ai-sdk-telemetry.js";
 import type { InstrumentationDecisionCall } from "#instrumentation/lifecycle.js";
 import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
+import {
+  createInstrumentationScopeSnapshotSync,
+  snapshotToResolverInput,
+  type InstrumentationScopeSnapshot,
+} from "#instrumentation/scope-snapshot.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import {
   fallbackTelemetryForContentCapture,
   resolveDefaultContentCapture,
-  resolveInstrumentationTraceDecision,
 } from "#instrumentation/content-policy.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import {
-  applyLiveDeliveryAudienceCeiling,
+  resolveEffectiveTraceContent,
   shouldSuppressGatewayTranscripts,
 } from "#shared/trace-policy.js";
 import { readSessionTraceDecision } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
@@ -64,9 +68,9 @@ function applyDecisionGatewayTranscripts<
 
 export async function decideWithTracing<
   const Questions extends Readonly<Record<string, DecisionQuestion>>,
->(options: DecisionOptions<Questions>, purpose: DecisionPurpose) {
+>(options: DecisionOptions<Questions>, purpose: DecisionPurpose, explicitCtx?: AlsContext) {
   const runtime = getInstrumentationRuntime();
-  const store = contextStorage.getStore();
+  const store = explicitCtx ?? contextStorage.getStore();
   const ctx = store ?? new ContextContainer();
   const session = readInstrumentationSessionContext(ctx);
   const model = resolveDecisionModel(options.model ?? DEFAULT_DECISION_MODEL);
@@ -81,6 +85,15 @@ export async function decideWithTracing<
   }
   const agentName = ctx.get(AgentIdentityKey)?.name ?? ctx.get(SessionAgentKey)?.name ?? "eve";
   const sessionId = ctx.get(SessionIdKey);
+  const persistedSessionDecision =
+    sessionId === undefined ? undefined : readSessionTraceDecision(ctx, sessionId);
+  const snapshot = createInstrumentationScopeSnapshotSync({
+    agentName,
+    callerCapture: currentCapture(),
+    context: ctx,
+    conversation: session.conversation,
+    persistedSessionDecision,
+  });
   const call: InstrumentationDecisionCall = {
     idempotencyKey: `decision:${crypto.randomUUID()}`,
     purpose,
@@ -98,7 +111,7 @@ export async function decideWithTracing<
       ? undefined
       : (runtime.hooks.forTrace?.(
           { agentName, ...session.conversation },
-          { ceiling: session.forwardedTracePolicy?.ceiling },
+          { ceiling: session.forwardedTracePolicy?.ceiling, snapshot },
         ) ?? runtime.hooks);
   const run = async () => {
     await hooks?.publish({
@@ -108,7 +121,7 @@ export async function decideWithTracing<
     });
     let operation: DecisionOperation | undefined;
     try {
-      const trace = await startDecisionSpan(runtime, session, agentName, call);
+      const trace = await startDecisionSpan(runtime, session, snapshot, agentName, call);
       operation = trace?.operation;
       const telemetry = trace?.telemetry ?? resolveDefaultContentCapture(session, currentCapture());
       const request = applyDecisionGatewayTranscripts(
@@ -164,6 +177,7 @@ export async function decideWithTracing<
 async function startDecisionSpan(
   runtime: InstrumentationRuntime,
   session: ReturnType<typeof readInstrumentationSessionContext>,
+  snapshot: InstrumentationScopeSnapshot,
   agentName: string,
   call: InstrumentationDecisionCall,
 ) {
@@ -174,30 +188,20 @@ async function startDecisionSpan(
   const turnContext =
     sessionId === undefined || turnId === undefined
       ? undefined
-      : await runtime.readTurnTraceContext?.(sessionId, turnId);
-  const decision = resolveInstrumentationTraceDecision(
-    settings,
-    agentName,
-    session.conversation,
-    session.traceSeed,
-    sessionId === undefined ? undefined : readSessionTraceDecision(session.context, sessionId),
+      : await runtime.readTurnTraceContext?.(sessionId, turnId, session.context);
+  const effective = resolveEffectiveTraceContent(
+    snapshotToResolverInput(snapshot, {
+      callerCapture: currentCapture(),
+      policy: settings.tracePolicy,
+      inheritScopeDecision: true,
+      applyCallerCapture: true,
+      applyLiveAudienceCeiling: true,
+    }),
   );
-  const effective =
-    decision === undefined
-      ? undefined
-      : applyLiveDeliveryAudienceCeiling(
-          decision,
-          session.audience,
-          session.forwardedTracePolicy,
-          session.conversation.environment,
-        );
-  const inherited = currentCapture();
-  const record = effective?.action === "record";
-  const emit = record && inherited?.emit !== false;
   const capture = {
-    emit,
-    recordInputs: emit && effective.recordInputs && inherited?.recordInputs !== false,
-    recordOutputs: emit && effective.recordOutputs && inherited?.recordOutputs !== false,
+    emit: effective.emit,
+    recordInputs: effective.recordInputs,
+    recordOutputs: effective.recordOutputs,
   };
   let host = withChannelAudience(context.active(), session.audience);
   if (sessionId !== undefined)

@@ -1,23 +1,26 @@
 import type { SpanContext } from "@opentelemetry/api";
 
-import { contextStorage, loadContext } from "#context/container.js";
-import { ContextKey } from "#context/key.js";
-import type { ContextAccessor } from "#context/key.js";
+import { ContextKey, type ContextAccessor, type ContextReader } from "#context/key.js";
 import { SessionTraceSeedKey, type SessionTraceSeed } from "#context/keys.js";
-import type {
-  AgentActionTraceState,
-  AgentTraceStateStore,
-  AgentTraceValues,
-  AgentSessionTraceState,
-  AgentTurnTraceState,
+import {
+  bindTraceStateStore,
+  type AgentActionTraceState,
+  type AgentTraceStateStore,
+  type AgentTraceValues,
+  type AgentSessionTraceState,
+  type AgentTurnTraceState,
 } from "#instrumentation/tracing/eve/agent-trace-state.js";
-import { actionIdempotencyKey } from "#instrumentation/lifecycle.js";
+import { actionIdempotencyKey } from "#instrumentation/idempotency.js";
 import type { SessionStateMap } from "#harness/types.js";
 import { activeWorkflowRunCallIds } from "#execution/tools/workflow/continuation-state.js";
 
 import { createLogger } from "#context/logging.js";
 import type { InstrumentationDecision } from "#shared/trace-policy.js";
-import { decisionToTraceContentCeiling, resolveForwardedTraceSeed } from "#shared/trace-policy.js";
+import {
+  decisionToTraceContentCeiling,
+  readInstrumentationDecision,
+  resolveForwardedTraceSeed,
+} from "#shared/trace-policy.js";
 import { parseJsonObject } from "#shared/json.js";
 
 export const AGENT_TRACE_CONTEXT_KEY = "eve.harness.agentTrace";
@@ -71,9 +74,13 @@ const AgentTraceContextKey = new ContextKey<AgentTraceContextState>(AGENT_TRACE_
   },
 });
 
-export function currentTraceSessionId(runId: string): string | undefined {
-  return traceStateValue(contextStorage.getStore()?.get(AgentTraceContextKey), "session", runId)
-    ?.traceSessionId;
+export async function readPersistedSessionDecision(
+  store: AgentTraceStateStore,
+  context: ContextReader | undefined,
+  sessionId: string,
+): Promise<InstrumentationDecision | undefined> {
+  const entry = await bindTraceStateStore(store, context).get("session", sessionId);
+  return readInstrumentationDecision(entry?.decision);
 }
 
 export function pruneAgentTraceState(
@@ -112,7 +119,7 @@ function pruneTraceOwnership(
 }
 
 export function readSessionTraceDecision(
-  context: ContextAccessor,
+  context: ContextReader,
   sessionId: string,
 ): InstrumentationDecision | undefined {
   return traceStateValue(context.get(AgentTraceContextKey), "session", sessionId)?.decision;
@@ -196,10 +203,21 @@ function withTraceDecision(
 }
 
 export class ContextAgentTraceStateStore implements AgentTraceStateStore {
+  readonly #context?: ContextReader;
+
+  constructor(context?: ContextReader) {
+    this.#context = context;
+  }
+
+  forContext(context: ContextReader | undefined): AgentTraceStateStore {
+    return new ContextAgentTraceStateStore(context);
+  }
+
   get<K extends keyof AgentTraceValues>(kind: K, key: string): AgentTraceValues[K] | undefined {
-    const entry = contextStorage.getStore()?.get(AgentTraceContextKey)?.entries[
-      traceStateKey(kind === "anchor" ? "action" : kind, key)
-    ];
+    const entry =
+      this.#context?.get(AgentTraceContextKey)?.entries[
+        traceStateKey(kind === "anchor" ? "action" : kind, key)
+      ];
     if (
       entry === undefined ||
       (entry.kind === "action" && !(kind === "anchor" ? entry.retained : entry.active))
@@ -208,7 +226,7 @@ export class ContextAgentTraceStateStore implements AgentTraceStateStore {
     return entry.value as AgentTraceValues[K];
   }
   set<K extends keyof AgentTraceValues>(kind: K, key: string, value: AgentTraceValues[K]): void {
-    updateState((state) => {
+    updateState(this.#context, (state) => {
       const id = traceStateKey(kind === "anchor" ? "action" : kind, key);
       const previous = state.entries[id];
       const entry: AgentTraceEntry =
@@ -224,7 +242,7 @@ export class ContextAgentTraceStateStore implements AgentTraceStateStore {
     });
   }
   delete(kind: keyof AgentTraceValues, key: string): void {
-    updateState((state) => {
+    updateState(this.#context, (state) => {
       const id = traceStateKey(kind === "anchor" ? "action" : kind, key);
       const entry = state.entries[id];
       const entries = { ...state.entries };
@@ -245,24 +263,27 @@ export class ContextAgentTraceStateStore implements AgentTraceStateStore {
     if (value !== undefined) this.set(kind, key, update(value));
   }
   entries<K extends keyof AgentTraceValues>(kind: K): [string, AgentTraceValues[K]][] {
-    return Object.entries(
-      contextStorage.getStore()?.get(AgentTraceContextKey)?.entries ?? {},
-    ).flatMap(([key, entry]) =>
-      entry.kind === (kind === "anchor" ? "action" : kind) &&
-      (entry.kind !== "action" || (kind === "anchor" ? entry.retained : entry.active))
-        ? [
-            [JSON.parse(key)[1] as string, entry.value as AgentTraceValues[K]] as [
-              string,
-              AgentTraceValues[K],
-            ],
-          ]
-        : [],
+    return Object.entries(this.#context?.get(AgentTraceContextKey)?.entries ?? {}).flatMap(
+      ([key, entry]) =>
+        entry.kind === (kind === "anchor" ? "action" : kind) &&
+        (entry.kind !== "action" || (kind === "anchor" ? entry.retained : entry.active))
+          ? [
+              [JSON.parse(key)[1] as string, entry.value as AgentTraceValues[K]] as [
+                string,
+                AgentTraceValues[K],
+              ],
+            ]
+          : [],
     );
   }
 }
 
-function updateState(update: (state: AgentTraceContextState) => AgentTraceContextState): void {
-  loadContext().set(AgentTraceContextKey, (state) =>
+function updateState(
+  context: ContextReader | undefined,
+  update: (state: AgentTraceContextState) => AgentTraceContextState,
+): void {
+  if (context === undefined || !("set" in context) || typeof context.set !== "function") return;
+  (context as ContextAccessor).set(AgentTraceContextKey, (state) =>
     update(state ?? emptyAgentTraceContextState()),
   );
 }

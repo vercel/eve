@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextContainer } from "#context/container.js";
 import { ConversationIdKey } from "#context/keys.js";
 import { sessionIdempotencyKey, turnIdempotencyKey } from "#instrumentation/lifecycle.js";
+import { createInstrumentationScopeSnapshotSync } from "#instrumentation/scope-snapshot.js";
 import { installInstrumentationRuntime } from "#instrumentation/tracing/eve/install-instrumentation-runtime.js";
 import {
   otelIntegration,
@@ -168,7 +169,16 @@ describe("installInstrumentationRuntime", () => {
         providers: [],
         serviceName: "weather",
       });
-      const hooks = runtime.hooks.forTrace!(traceContext("unknown"));
+      const context = new ContextContainer();
+      context.set(ConversationIdKey, "conversation-1");
+      const trace = traceContext("unknown");
+      const hooks = runtime.hooks.forTrace!(trace, {
+        snapshot: createInstrumentationScopeSnapshotSync({
+          agentName: trace.agentName,
+          context,
+          conversation: trace,
+        }),
+      });
       const event = {
         idempotencyKey: sessionIdempotencyKey(sessionId),
         outcome,
@@ -177,9 +187,7 @@ describe("installInstrumentationRuntime", () => {
         ...(outcome === "failed" ? { error: new Error("failed") } : undefined),
       };
 
-      const context = new ContextContainer();
-      context.set(ConversationIdKey, "conversation-1");
-      await contextStorage.run(context, () => hooks.publish(event));
+      await hooks.publish(event);
 
       expect(releaseConversation.mock.calls).toEqual(expectedRelease ? [["conversation-1"]] : []);
     },
@@ -203,24 +211,30 @@ describe("installInstrumentationRuntime", () => {
       serviceName: "weather",
     });
     const idempotencyKey = turnIdempotencyKey("session-1", "turn-1");
-    const hooks = runtime.hooks.forTrace!(traceContext("unknown"));
+    const trace = traceContext("unknown");
+    const context = new ContextContainer();
+    const hooks = runtime.hooks.forTrace!(trace, {
+      snapshot: createInstrumentationScopeSnapshotSync({
+        agentName: trace.agentName,
+        context,
+        conversation: trace,
+      }),
+    });
 
-    await contextStorage.run(new ContextContainer(), async () => {
-      await hooks.publish({
-        idempotencyKey,
-        rootSessionId: "session-1",
-        sequence: 0,
-        sessionId: "session-1",
-        turnId: "turn-1",
-        type: "turn.started",
-      });
-      await hooks.publish({
-        idempotencyKey,
-        sessionId: "session-1",
-        turnId: "turn-1",
-        outcome: "completed",
-        type: "turn.settled",
-      });
+    await hooks.publish({
+      idempotencyKey,
+      rootSessionId: "session-1",
+      sequence: 0,
+      sessionId: "session-1",
+      turnId: "turn-1",
+      type: "turn.started",
+    });
+    await hooks.publish({
+      idempotencyKey,
+      sessionId: "session-1",
+      turnId: "turn-1",
+      outcome: "completed",
+      type: "turn.settled",
     });
 
     expect(internalTerminalState).toHaveBeenCalledExactlyOnceWith("framework");
