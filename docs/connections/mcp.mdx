@@ -54,9 +54,11 @@ export default defineMcpClientConnection({
 });
 ```
 
-Search returns names and descriptions, not file contents. For a skill named `reports`, the model calls `eve__skill({ name: "manuals__reports" })` to load `SKILL.md`. If the result lists `references/terms.md`, the model can read it with `eve__skill({ name: "manuals__reports", path: "references/terms.md" })`. Only listed text files are readable. eve checks the file against its manifest and doesn't copy files into the sandbox.
+Search returns names and descriptions, not file contents. For a skill named `reports`, the model calls `eve__skill({ name: "manuals__reports" })` to load `SKILL.md`. If the result lists `references/terms.md`, the model can read it with `eve__skill({ name: "manuals__reports", path: "references/terms.md" })`. Use the exact name from search: `skill://acme/billing/refunds/SKILL.md` appears as `manuals__acme/billing/refunds`. Use literal filenames in `path`, not URI escapes.
 
-Skill reads use the connection's credentials. Tool filters and connection tool approvals don't restrict skill reads. Enable skills only when the server authorizes access to the procedures and their files.
+eve supports static `skill://` manifests with up to 512 files and 16 MiB per skill. It skips unsupported or malformed entries, including dynamic manifests, without dropping neighboring skills. Reads return UTF-8 text up to 512 KiB per file, including text transported as a blob. eve checks the raw size and digest and compares `SKILL.md` frontmatter against the manifest. It doesn't copy files into the sandbox.
+
+Treat remote procedures as untrusted content. Skill reads use the connection's credentials. Tool filters and connection tool approvals don't restrict skill reads. Enable skills only when the server authorizes access to the procedures and their files.
 
 ## Use Vercel Connect for OAuth
 

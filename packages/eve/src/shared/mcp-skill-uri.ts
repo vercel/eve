@@ -4,7 +4,14 @@ export function parseSkillUri(
   uri: string,
 ): { readonly skill: string; readonly path?: string } | undefined {
   if (!uri.startsWith(SKILL_URI_PREFIX)) return undefined;
-  const rest = uri.slice(SKILL_URI_PREFIX.length);
+  const segments = decodeSkillPath(uri.slice(SKILL_URI_PREFIX.length));
+  if (!segments) return undefined;
+  const [skill, ...path] = segments;
+  if (skill === undefined) return undefined;
+  return path.length === 0 ? { skill } : { skill, path: path.join("/") };
+}
+
+export function decodeSkillPath(rest: string): string[] | undefined {
   if (/[?#\\\s]/u.test(rest)) return undefined;
   const segments: string[] = [];
   for (const raw of rest.split("/")) {
@@ -17,9 +24,7 @@ export function parseSkillUri(
     if (!isSafeSkillSegment(segment)) return undefined;
     segments.push(segment);
   }
-  const [skill, ...path] = segments;
-  if (skill === undefined) return undefined;
-  return path.length === 0 ? { skill } : { skill, path: path.join("/") };
+  return segments;
 }
 
 export function isSafeSkillSegment(segment: string): boolean {
@@ -29,7 +34,7 @@ export function isSafeSkillSegment(segment: string): boolean {
     segment !== ".." &&
     !segment.includes("/") &&
     !segment.includes("\\") &&
-    !segment.includes("\0")
+    !/\p{Cc}/u.test(segment)
   );
 }
 

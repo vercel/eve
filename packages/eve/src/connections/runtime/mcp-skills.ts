@@ -1,111 +1,96 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { MCPClient } from "@ai-sdk/mcp";
 import { z } from "zod";
+import { McpSkillCache, maxSkillAgeMs } from "./mcp-skill-cache.js";
+import { createLogger } from "#context/logging.js";
 import type { ConnectionSkillMetadata } from "#shared/connection-types.js";
-import { isSafeSkillSegment, parseSkillUri } from "#shared/mcp-skill-uri.js";
+import { parseFrontmatterJson } from "#channel/mcp-skill-frontmatter.js";
+import { decodeSkillPath, isSafeSkillSegment } from "#shared/mcp-skill-uri.js";
 
 const extension = "io.modelcontextprotocol/skills";
+const maxTextBytes = 512 * 1024;
+const maxTotalBytes = 16 * 1024 * 1024;
+const log = createLogger("mcp.skills");
 const skillName = z
   .string()
   .max(64)
   .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u);
 const resource = z.object({
   uri: z.string().max(2048),
-  size: z
-    .number()
-    .int()
-    .min(0)
-    .max(512 * 1024),
+  size: z.number().int().nonnegative().max(maxTotalBytes),
   digest: z.string().regex(/^sha256:[a-f0-9]{64}$/u),
 });
 const manifest = z.object({
-  uri: z.string().max(128),
-  frontmatter: z.object({
+  uri: z.string().max(2048),
+  frontmatter: z.looseObject({
+    name: skillName,
     description: z
       .string()
-      .min(1)
       .max(1024)
       .refine((value) => value.trim().length > 0),
   }),
   resources: z.array(resource).min(1).max(512),
 });
-const cacheHints = z.object({ ttlMs: z.number().nonnegative().optional() });
-const page = cacheHints.extend({
-  skills: z.array(manifest).max(512),
-  nextCursor: z.string().max(2048).optional(),
+export type SkillManifest = z.infer<typeof manifest>;
+const lookup = z.object({ skill: manifest, ttlMs: z.number().int().nonnegative().optional() });
+class StaleManifest extends Error {}
+
+const page = z.object({
+  resultType: z.literal("complete").optional(),
+  skills: z.array(z.unknown()).max(512),
+  nextCursor: z.string().min(1).max(2048).optional(),
+  ttlMs: z.number().int().nonnegative().optional(),
+  cacheScope: z.enum(["public", "private"]).optional(),
 });
-const single = cacheHints.extend({ skill: manifest });
-type Manifest = z.infer<typeof manifest>;
-const maxManifestBytes = 256 * 1024;
-const maxAgeMs = 300_000;
-
-export class McpSkillCache {
-  #catalog: Awaited<ReturnType<typeof listMcpSkills>> | undefined;
-  #last: { skill: Manifest; expiresAt: number } | undefined;
-  #pending: Promise<ConnectionSkillMetadata[]> | undefined;
-
-  async list(
-    client: MCPClient,
-    signal: AbortSignal,
-    isCurrentScope: () => boolean,
-  ): Promise<ConnectionSkillMetadata[]> {
-    if (this.#catalog && this.#catalog.expiresAt > Date.now()) return this.#catalog.entries;
-    if (this.#pending) {
-      const entries = await this.#pending;
-      if (isCurrentScope()) return entries;
-      return (await listMcpSkills(client, signal)).entries;
-    }
-    this.#pending = listMcpSkills(client, signal).then((result) => {
-      this.#last = undefined;
-      this.#catalog = result;
-      return result.entries;
-    });
-    try {
-      return await this.#pending;
-    } finally {
-      this.#pending = undefined;
-    }
-  }
-
-  get(uri: string): Manifest | undefined {
-    const now = Date.now();
-    if (this.#last?.skill.uri === uri && this.#last.expiresAt > now) return this.#last.skill;
-    if (this.#catalog && this.#catalog.expiresAt > now) return this.#catalog.manifests.get(uri);
-    return undefined;
-  }
-
-  async refresh(client: MCPClient, uri: string, signal: AbortSignal): Promise<Manifest> {
-    const before = this.#catalog;
-    const { skill, ttlMs } = single.parse(
-      await client.requestSkills("skills/get", { uri }, { signal }),
-    );
-    if (skill.uri !== uri) throw new Error("MCP skill manifest does not match request.");
-    if (before === this.#catalog) {
-      this.#catalog?.manifests.delete(uri);
-      this.#last = undefined;
-      if (ttlMs && Buffer.byteLength(JSON.stringify(skill)) <= maxManifestBytes) {
-        this.#last = { skill, expiresAt: Date.now() + Math.min(ttlMs, maxAgeMs) };
-      }
-    }
-    return skill;
-  }
-}
 
 function supportsSkills(client: MCPClient): boolean {
   return client.initializeResult?.capabilities.extensions?.[extension] != null;
 }
 
-function nameFromUri(uri: string): string {
-  const match = /^skill:\/\/([^/]+)\/SKILL\.md$/u.exec(uri);
-  return skillName.parse(match?.[1]);
+function skillIdentity(uri: string) {
+  if (uri.length > 2048 || !uri.startsWith("skill://") || !uri.endsWith("/SKILL.md")) return;
+  const name = uri.slice("skill://".length, -"/SKILL.md".length);
+  const leaf = decodeSkillPath(name)?.at(-1);
+  if (!leaf || !skillName.safeParse(leaf).success || /[:@]/u.test(name.split("/")[0]!)) return;
+  return { name, leaf };
 }
 
-async function listMcpSkills(client: MCPClient, signal: AbortSignal) {
+function safePath(path: string): boolean {
+  return path.length <= 2048 && path.split("/").every(isSafeSkillSegment);
+}
+
+function validateManifest(skill: z.infer<typeof manifest>) {
+  const identity = skillIdentity(skill.uri);
+  if (!identity || identity.leaf !== skill.frontmatter.name) {
+    throw new Error("MCP skill name does not match its URI.");
+  }
+  const root = skill.uri.slice(0, -"SKILL.md".length);
+  const files = new Map<string, z.infer<typeof resource>>();
+  let total = 0;
+  for (const file of skill.resources) {
+    const path = file.uri.startsWith(root)
+      ? decodeSkillPath(file.uri.slice(root.length))?.join("/")
+      : undefined;
+    total += file.size;
+    if (!path || files.has(path) || total > maxTotalBytes) {
+      throw new Error("Invalid MCP skill resource manifest.");
+    }
+    files.set(path, file);
+  }
+  if (files.get("SKILL.md")?.uri !== skill.uri)
+    throw new Error("Resource not listed by this skill.");
+  return { name: identity.name, files };
+}
+
+export async function listMcpSkills(
+  client: MCPClient,
+  signal: AbortSignal,
+  staged: McpSkillCache<SkillManifest>,
+) {
   const entries: ConnectionSkillMetadata[] = [];
-  const manifests = new Map<string, Manifest>();
-  let remainingBytes = maxManifestBytes;
-  let expiresAt = Date.now() + maxAgeMs;
-  if (!supportsSkills(client)) return { entries, expiresAt, manifests };
+  let expiresAt = Date.now() + maxSkillAgeMs;
+  if (!supportsSkills(client)) return { entries, expiresAt };
   const seen = new Set<string>();
   const cursors = new Set<string>();
   let cursor: string | undefined;
@@ -114,29 +99,58 @@ async function listMcpSkills(client: MCPClient, signal: AbortSignal) {
     if (cursor !== undefined) params.cursor = cursor;
     const result = page.parse(await client.requestSkills("skills/list", params, { signal }));
     expiresAt = Math.min(expiresAt, Date.now() + (result.ttlMs ?? 0));
-    for (const item of result.skills) {
-      const name = nameFromUri(item.uri);
-      if (seen.has(name) || entries.length >= 512) throw new Error("Invalid MCP skill catalog.");
-      seen.add(name);
-      if (remainingBytes > 0) {
-        const bytes = Buffer.byteLength(JSON.stringify(item));
-        if (bytes <= remainingBytes) {
-          remainingBytes -= bytes;
-          manifests.set(item.uri, item);
-        }
+    for (const [index, item] of result.skills.entries()) {
+      const parsed = manifest.safeParse(item);
+      if (!parsed.success) {
+        log.warn(
+          "Skipping unsupported or malformed MCP skill (static resources and frontmatter required).",
+          { page: i, entry: index },
+        );
+        continue;
       }
-      entries.push({ name, description: item.frontmatter.description });
+      let name: string;
+      try {
+        name = validateManifest(parsed.data).name;
+      } catch {
+        log.warn(
+          "Skipping invalid or unsupported MCP skill URI/resource manifest (safe skill:// paths required).",
+          { page: i, entry: index },
+        );
+        continue;
+      }
+      if (seen.has(parsed.data.uri)) continue;
+      if (entries.length >= 512) throw new Error("MCP skill catalog exceeds 512 supported skills.");
+      seen.add(parsed.data.uri);
+      staged.store(parsed.data, expiresAt);
+      entries.push({ name, description: parsed.data.frontmatter.description });
     }
     cursor = result.nextCursor;
-    if (cursor === undefined) return { entries, expiresAt, manifests };
+    if (cursor === undefined) return { entries, expiresAt };
     if (cursors.has(cursor)) throw new Error("Repeated skills/list cursor.");
     cursors.add(cursor);
   }
   throw new Error("MCP skills/list exceeded 100 pages.");
 }
 
-function safePath(path: string): boolean {
-  return path.length <= 2048 && !/\p{Cc}/u.test(path) && path.split("/").every(isSafeSkillSegment);
+function resourceBytes(item: { text?: string; blob?: string }): Buffer {
+  if (typeof item.text === "string" && item.blob === undefined) {
+    if (item.text.length > maxTextBytes || Buffer.byteLength(item.text) > maxTextBytes) {
+      throw new Error("MCP skill text resource exceeds 512 KiB.");
+    }
+    if (!item.text.isWellFormed()) throw new Error("MCP skill resource is not UTF-8 text.");
+    return Buffer.from(item.text);
+  }
+  if (typeof item.blob === "string" && item.text === undefined) {
+    if (item.blob.length > Math.ceil(maxTextBytes / 3) * 4)
+      throw new Error("MCP skill text resource exceeds 512 KiB.");
+    if (item.blob.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(item.blob)) {
+      throw new Error("Invalid MCP skill resource base64.");
+    }
+    const bytes = Buffer.from(item.blob, "base64");
+    if (bytes.length > maxTextBytes) throw new Error("MCP skill text resource exceeds 512 KiB.");
+    return bytes;
+  }
+  throw new Error("Expected one matching MCP text resource.");
 }
 
 export async function readMcpSkill(
@@ -144,71 +158,68 @@ export async function readMcpSkill(
   name: string,
   path = "SKILL.md",
   signal: AbortSignal,
-  cache: McpSkillCache,
-  isCurrentScope: () => boolean,
-): Promise<string | undefined> {
-  if (!supportsSkills(client) || !skillName.safeParse(name).success || !safePath(path)) {
-    throw new Error("Invalid MCP skill name or path.");
-  }
-  const root = `skill://${name}/`;
-  const uri = `${root}SKILL.md`;
+  cache: McpSkillCache<SkillManifest>,
+): Promise<string> {
+  if (!supportsSkills(client)) throw new Error("This MCP server does not advertise skills.");
+  if (!client.initializeResult?.capabilities.resources)
+    throw new Error("This MCP server does not support resource reads.");
+  const uri = `skill://${name}/SKILL.md`;
+  if (!skillIdentity(uri) || !safePath(path)) throw new Error("Invalid MCP skill name or path.");
   const cached = cache.get(uri);
   if (cached) {
     try {
-      const text = await readSkillText(client, cached, root, path, signal);
-      return isCurrentScope() ? text : undefined;
+      return await readSkillText(client, cached, path, signal);
     } catch (error) {
       if (!(error instanceof StaleManifest)) throw error;
     }
   }
-  const skill = await cache.refresh(client, uri, signal);
-  return await readSkillText(client, skill, root, path, signal);
+  const skill = await cache.refresh(async () => {
+    const result = lookup.parse(await client.requestSkills("skills/get", { uri }, { signal }));
+    if (result.skill.uri !== uri) throw new Error("MCP skill manifest does not match request.");
+    validateManifest(result.skill);
+    return result;
+  });
+  return await readSkillText(client, skill, path, signal);
 }
-
-class StaleManifest extends Error {}
 
 async function readSkillText(
   client: MCPClient,
-  skill: Manifest,
-  root: string,
+  skill: SkillManifest,
   path: string,
   signal: AbortSignal,
 ): Promise<string> {
-  const files = new Map<string, z.infer<typeof resource>>();
-  let total = 0;
-  for (const file of skill.resources) {
-    const parsed = file.uri.startsWith(root) ? parseSkillUri(file.uri) : undefined;
-    total += file.size;
-    if (
-      parsed?.path === undefined ||
-      !safePath(parsed.path) ||
-      files.has(parsed.path) ||
-      total > 16 * 1024 * 1024
-    ) {
-      throw new Error("Invalid MCP skill resource manifest.");
-    }
-    files.set(parsed.path, file);
-  }
+  const { files } = validateManifest(skill);
   const file = files.get(path);
-  if (!file || !files.has("SKILL.md"))
-    throw new StaleManifest("Resource not listed by this skill.");
+  if (!file) throw new StaleManifest("Resource not listed by this skill.");
+  if (file.size > maxTextBytes) throw new Error("MCP skill text resource exceeds 512 KiB.");
   const { contents } = await client.readResource({ uri: file.uri, options: { signal } });
   const item = contents[0];
-  if (
-    contents.length !== 1 ||
-    item?.uri !== file.uri ||
-    !("text" in item) ||
-    typeof item.text !== "string"
-  ) {
+  if (contents.length !== 1 || item?.uri !== file.uri)
     throw new Error("Expected one matching MCP text resource.");
-  }
+  const bytes = resourceBytes(item);
   if (
-    Buffer.byteLength(item.text) !== file.size ||
-    `sha256:${createHash("sha256").update(item.text).digest("hex")}` !== file.digest
+    bytes.length !== file.size ||
+    `sha256:${createHash("sha256").update(bytes).digest("hex")}` !== file.digest
   ) {
     throw new StaleManifest("MCP skill resource changed; reload its manifest.");
   }
-  files.delete("SKILL.md");
-  if (path !== "SKILL.md" || files.size === 0) return item.text;
-  return `${item.text}\n\nRelated files (load with eve__skill using the same name and a path): ${JSON.stringify([...files.keys()])}`;
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new Error("MCP skill resource is not UTF-8 text.");
+  }
+  if (text.includes("\0")) {
+    throw new Error("MCP skill resource is not a supported text resource.");
+  }
+  if (path !== "SKILL.md") return text;
+  const parsed = parseFrontmatterJson(text);
+  if (!parsed?.present || !isDeepStrictEqual(parsed.data, skill.frontmatter)) {
+    throw new StaleManifest("MCP skill frontmatter changed; reload its manifest.");
+  }
+  const related = [...files]
+    .filter(([path, file]) => path !== "SKILL.md" && file.size <= maxTextBytes)
+    .map(([path]) => path);
+  if (related.length === 0) return text;
+  return `${text}\n\nRelated files (text only; load with eve__skill using the same name and a path): ${JSON.stringify(related)}`;
 }

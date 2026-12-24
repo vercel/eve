@@ -376,11 +376,10 @@ async function searchConnection(
     }
     if ("authorization" in listing || "authorization" in remote)
       candidates.push(signInCandidate(registry, connection));
-    for (const part of [listing, remote]) {
-      if ("failure" in part)
-        return { candidates, unavailable: { connection: name, error: part.failure } };
-    }
-    return { candidates };
+    const failures = [listing, remote].flatMap((part) => ("failure" in part ? [part.failure] : []));
+    return failures.length === 0
+      ? { candidates }
+      : { candidates, unavailable: { connection: name, error: failures.join(" ") } };
   } catch (error) {
     return {
       candidates,

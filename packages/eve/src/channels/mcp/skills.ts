@@ -18,7 +18,7 @@ import {
   ResourceNotFoundError,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { parseFrontmatter } from "#internal/helpers/frontmatter.js";
+import { parseFrontmatterJson } from "#channel/mcp-skill-frontmatter.js";
 import { createLogger } from "#context/logging.js";
 import {
   MCP_LIST_CACHE_HINT,
@@ -435,21 +435,6 @@ function renderFrontmatter(frontmatter: JsonObject): string {
       return `${renderedKey}: ${JSON.stringify(value)}\n`;
     })
     .join("");
-}
-
-function parseFrontmatterJson(
-  text: string,
-): { readonly present: boolean; readonly data: JsonObject; readonly content: string } | undefined {
-  let data: unknown;
-  let file;
-  try {
-    file = parseFrontmatter(text);
-    data = JSON.parse(JSON.stringify(file?.data ?? {}));
-  } catch {
-    return undefined;
-  }
-  if (data === null || typeof data !== "object" || Array.isArray(data)) return undefined;
-  return { content: file?.content ?? text, data: data as JsonObject, present: file !== undefined };
 }
 
 function listDirectory(
