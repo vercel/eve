@@ -24,14 +24,7 @@ import {
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 
 export function modelCallErrorInfo(error: unknown, modelErrors?: ModelErrorsPort): ErrorInfo {
-  const { message, rejection, summary } = describeModelCallError(error, modelErrors);
-  const name =
-    summary?.name ?? rejection?.name ?? (error instanceof Error ? error.name : undefined);
-  return {
-    code: "MODEL_CALL_FAILED",
-    message,
-    ...(name !== undefined && name.length > 0 && { name }),
-  };
+  return { code: "MODEL_CALL_FAILED", message: describeModelCallError(error, modelErrors).message };
 }
 
 export async function reportModelCallFailure(

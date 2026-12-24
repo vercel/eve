@@ -187,12 +187,14 @@ export function withInstrumentationDecision(
     case "model.retried":
     case "model.settled": {
       if (decision.recordOutputs) return event;
-      if (event.error instanceof Error && event.error.name.length > 0) {
-        const redacted = new Error("");
-        redacted.name = event.error.name;
-        return Object.freeze({ ...event, error: redacted });
-      }
-      return Object.freeze({ ...event, error: undefined });
+      const rawType = event.error instanceof Error ? event.error.name : undefined;
+      const safeType =
+        rawType !== undefined && SAFE_MODEL_ERROR_TYPES.has(rawType) ? rawType : undefined;
+      return Object.freeze({
+        ...event,
+        error: undefined,
+        ...(safeType !== undefined && { errorCode: safeType }),
+      });
     }
     case "session.ended":
     case "turn.settled":
