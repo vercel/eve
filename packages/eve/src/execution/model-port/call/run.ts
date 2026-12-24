@@ -113,7 +113,8 @@ import {
   type EndsTurnTools,
 } from "./tools.js";
 import { withUniqueCallIds } from "./unique-call-ids.js";
-import { extractGatewayCostUsd, modelUsageRecorder, runUsageOf } from "./usage.js";
+import { extractProviderCosts } from "#shared/provider-cost.js";
+import { modelUsageRecorder, runUsageOf } from "./usage.js";
 
 const environment = readEnv("NODE_ENV") ?? "unknown";
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
@@ -759,7 +760,7 @@ export async function runModelStep(
               attemptInstrumentation?.onLanguageModelCallEnd(event);
               if (generation.interrupted) return;
               unkeptUsage = runUsageOf({
-                costUsd: extractGatewayCostUsd(event.providerMetadata),
+                ...extractProviderCosts(event.providerMetadata),
                 usage: event.usage,
               });
             },

@@ -5,6 +5,7 @@ import type { SessionStore, StepRuntime } from "#execution/core/step-session.js"
 import { checkSessionUsageLimit, DEFAULT_SESSION_USAGE_LIMIT } from "#harness/hitl/index.js";
 import { fail } from "#harness/session-machine/transitions.js";
 import type { StepResult } from "#harness/types.js";
+import { addTokenUsage } from "#shared/token-usage-math.js";
 
 export async function effectiveSessionUsage(
   runtime: StepRuntime,
@@ -12,18 +13,7 @@ export async function effectiveSessionUsage(
 ): Promise<ReturnType<typeof store.view>["projection"]["view"]["usage"]["total"]> {
   const base = store.view().projection.view.usage.total;
   const extra = await runtime.config.externalUsage?.(store.session().sessionId);
-  if (extra === undefined) return base;
-  const costUsd =
-    base.costUsd !== undefined || extra.costUsd !== undefined
-      ? (base.costUsd ?? 0) + (extra.costUsd ?? 0)
-      : undefined;
-  return {
-    cacheReadTokens: base.cacheReadTokens + extra.cacheReadTokens,
-    cacheWriteTokens: base.cacheWriteTokens + extra.cacheWriteTokens,
-    ...(costUsd !== undefined && { costUsd }),
-    inputTokens: base.inputTokens + extra.inputTokens,
-    outputTokens: base.outputTokens + extra.outputTokens,
-  };
+  return extra === undefined ? base : addTokenUsage(base, extra);
 }
 
 export async function enforceBudget(
