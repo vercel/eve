@@ -827,4 +827,50 @@ describe("buildAnsweredBlocks", () => {
     );
     expect((card[0] as { body: { text: string } }).body.text).toBe("Deploy *staging*?");
   });
+
+  it("round-trips custom continuationToken routes containing colons, empty threadTs, and freeform actions", () => {
+    for (const route of [
+      {
+        channelId: "C123",
+        continuationToken: "C123:1700.001:speaker:U999",
+        threadTs: "1700.001",
+      },
+      {
+        channelId: "C123",
+        continuationToken: "custom:threadless",
+        threadTs: "",
+      },
+    ]) {
+      const blocks = renderInteractionBlocks(
+        makeRequest({
+          options: [
+            { id: "yes", label: "Yes" },
+            { id: "no", label: "No" },
+          ],
+        }),
+        route,
+      );
+      const firstAction = (blocks[0] as { actions: { action_id: string; value: string }[] })
+        .actions[0]!;
+      expect(firstAction.action_id).toContain(":tok:");
+      expect(
+        answerFromSlackAction({ actionId: firstAction.action_id, value: firstAction.value }),
+      ).toEqual({
+        response: { interactionId: "call_abc123", optionId: "yes" },
+        route,
+      });
+
+      const freeformBlocks = renderInteractionBlocks(makeRequest({ allowFreeform: true }), route);
+      const freeformActionId = (
+        freeformBlocks.find((b) => (b as { type?: string }).type === "actions") as {
+          elements: { action_id: string }[];
+        }
+      ).elements.find((el) => isFreeformAction(el.action_id))!.action_id;
+      expect(decodeFreeformHitlActionId(freeformActionId)).toEqual({
+        button: false,
+        requestId: "call_abc123",
+        route,
+      });
+    }
+  });
 });

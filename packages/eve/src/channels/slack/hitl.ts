@@ -51,6 +51,7 @@ export function answerLabelOf(action: {
 
 const HITL_ROUTE_PREFIX = `${ANSWER_ACTION_PREFIX}route:`;
 const HITL_CODE_CHANNEL_ROUTE_PREFIX = `${ANSWER_ACTION_PREFIX}code:`;
+const HITL_TOKEN_ROUTE_PREFIX = `${ANSWER_ACTION_PREFIX}tok:`;
 
 /** Slack session a routed HITL widget answers back to. */
 export type SlackHitlRoute = SlackSessionTarget;
@@ -159,6 +160,26 @@ export function decodeHitlActionId(actionId: string): DecodedHitlActionId | null
     if (end <= 0) return null;
     route = { channelId: encoded.slice(0, end), codeChannel: true };
     encoded = encoded.slice(end + 1);
+  } else if (encoded.startsWith("tok:")) {
+    encoded = encoded.slice("tok:".length);
+    const first = encoded.indexOf(":");
+    const second = encoded.indexOf(":", first + 1);
+    const third = encoded.indexOf(":", second + 1);
+    if (first <= 0 || second <= first + 1 || third <= second + 1) return null;
+    const channelId = encoded.slice(0, first);
+    const threadTs = encoded.slice(first + 1, second);
+    let continuationToken: string;
+    try {
+      continuationToken = decodeURIComponent(encoded.slice(second + 1, third));
+    } catch {
+      return null;
+    }
+    if (continuationToken.length === 0) return null;
+    route =
+      threadTs === "-"
+        ? { channelId, codeChannel: true, continuationToken }
+        : { channelId, continuationToken, threadTs: threadTs === "_" ? "" : threadTs };
+    encoded = encoded.slice(third + 1);
   }
   const button = BUTTON_ACTION_ID_RE.exec(encoded);
   const request = splitEncodedRequest(button?.groups?.requestId ?? encoded);
@@ -176,6 +197,11 @@ export function decodeHitlActionId(actionId: string): DecodedHitlActionId | null
 function encodeHitlActionId(request: Interaction, route?: SlackHitlRoute): string {
   const requestIdentity = `${request.request.kind === "approval" ? "tool-approval:" : ""}${request.interactionId}`;
   if (route === undefined) return `${ANSWER_ACTION_PREFIX}${requestIdentity}`;
+  if (route.continuationToken !== undefined && route.continuationToken.length > 0) {
+    const threadPart =
+      route.codeChannel === true ? "-" : route.threadTs.length > 0 ? route.threadTs : "_";
+    return `${HITL_TOKEN_ROUTE_PREFIX}${route.channelId}:${threadPart}:${encodeURIComponent(route.continuationToken)}:${requestIdentity}`;
+  }
   return route.codeChannel === true
     ? `${HITL_CODE_CHANNEL_ROUTE_PREFIX}${route.channelId}:${requestIdentity}`
     : `${HITL_ROUTE_PREFIX}${route.channelId}:${route.threadTs}:${requestIdentity}`;
@@ -306,6 +332,7 @@ export function renderInteractionPostParts(
 }
 
 export type HitlFreeformModalMetadata = SlackSessionTarget & {
+  readonly appId?: string;
   readonly continuationToken: string;
   readonly installationTeamId?: string;
   readonly messageChannelId?: string;

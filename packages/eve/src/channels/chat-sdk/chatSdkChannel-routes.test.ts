@@ -883,4 +883,47 @@ describe("chatSdkChannel uploadPolicy and fetchFile", () => {
     await expect(compiled.adapter.fetchFile!(ref.toString())).rejects.toThrow("upload limit");
     expect(customFetchFile).toHaveBeenCalledTimes(1);
   });
+
+  it("routes receive() with an explicit continuationToken override and rejects empty overrides", async () => {
+    const adapter = testAdapter();
+    const bridge = chatSdkChannel({
+      adapters: { test: adapter },
+      concurrency: "concurrent",
+      logger: "warn",
+      state: memoryState(),
+      userName: "bot",
+    });
+    const compiled = compiledChannel(bridge.channel);
+    const send = vi.fn().mockResolvedValue({ deliveryId: "d1", sessionId: "s1" });
+    const from = vi.fn(() => ({ send }));
+
+    await compiled.receive!(
+      {
+        auth: null,
+        message: "hello",
+        target: {
+          adapterName: "test",
+          continuationToken: "user-session-2",
+          threadId: "test:channel:thread",
+        },
+      },
+      { from: from as never, resolveSession: vi.fn() },
+    );
+    expect(from).toHaveBeenCalledWith("user-session-2");
+
+    await expect(
+      compiled.receive!(
+        {
+          auth: null,
+          message: "hello",
+          target: {
+            adapterName: "test",
+            continuationToken: "   ",
+            threadId: "test:channel:thread",
+          },
+        },
+        { from: from as never, resolveSession: vi.fn() },
+      ),
+    ).rejects.toThrow("continuationToken must be a non-empty string");
+  });
 });
