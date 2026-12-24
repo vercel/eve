@@ -80,6 +80,55 @@ export function attachAgentToolModels<TDefinition extends object>(
   return definition;
 }
 
+export interface AgentToolDynamicOrigin {
+  readonly exportName?: string;
+  readonly logicalPath: string;
+  readonly slug: string;
+  readonly slotScope: string;
+  readonly sourceId: string;
+  readonly toolName: string;
+}
+
+type StaticModuleSource = NonNullable<
+  import("#shared/agent-definition.js").RuntimeModelReference["source"]
+>;
+
+const agentToolOrigins = /*#__PURE__*/ new WeakMap<object, AgentToolDynamicOrigin>();
+const agentToolStaticSources = /*#__PURE__*/ new WeakMap<object, StaticModuleSource>();
+
+export function attachAgentToolOrigin(tool: object, origin: AgentToolDynamicOrigin): void {
+  agentToolOrigins.set(tool, origin);
+}
+
+export function readAgentToolOrigin(tool: unknown): AgentToolDynamicOrigin | undefined {
+  return typeof tool === "object" && tool !== null ? agentToolOrigins.get(tool) : undefined;
+}
+
+export function attachAgentToolStaticSource(tool: object, source: StaticModuleSource): void {
+  agentToolStaticSources.set(tool, source);
+}
+
+export function readAgentToolStaticSource(tool: unknown): StaticModuleSource | undefined {
+  return typeof tool === "object" && tool !== null ? agentToolStaticSources.get(tool) : undefined;
+}
+
+export function extractAgentToolModelsFromDynamicResult(
+  raw: unknown,
+  toolName: string | undefined,
+): AgentToolModelsConfig | undefined {
+  const direct = readAgentToolModels(raw);
+  if (direct !== undefined) return direct;
+  if (
+    typeof raw === "object" &&
+    raw !== null &&
+    toolName !== undefined &&
+    Object.hasOwn(raw, toolName)
+  ) {
+    return readAgentToolModels((raw as Record<string, unknown>)[toolName]);
+  }
+  return undefined;
+}
+
 export function readAgentToolModels(value: unknown): AgentToolModelsConfig | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   return (value as AgentToolModelsCarrier)[AGENT_TOOL_MODELS];

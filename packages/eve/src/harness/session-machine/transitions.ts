@@ -563,7 +563,7 @@ export function endContinuation(
   view: SessionView,
   callId: string,
   outcome: "cancelled" | "completed" | "failed" = "completed",
-  detail?: { readonly error?: string; readonly output?: JsonValue },
+  detail?: { readonly error?: string; readonly output?: JsonValue; readonly reason?: string },
 ): Transition {
   const batches = view.turn.batches
     .filter((batch) => batch.owner !== callId)
@@ -593,17 +593,21 @@ export function endContinuation(
           }),
         outcome: outcome === "cancelled" ? "interrupted" : outcome,
         ...(outcome === "completed" && detail?.output !== undefined && { output: detail.output }),
-        ...(outcome === "cancelled" && { reason: "task-cancelled" }),
+        ...(outcome === "cancelled" && { reason: detail?.reason ?? "task-cancelled" }),
       }),
     );
   }
   if (
     existingDetached !== undefined &&
-    existingDetached.task?.keepTaskOpen !== true &&
+    (outcome !== "completed" || existingDetached.task?.keepTaskOpen !== true) &&
     view.projection.view.tasks[detachedTaskId]?.status === "running"
   ) {
     events.push({
-      data: { outcome, taskId: detachedTaskId },
+      data: {
+        outcome,
+        ...(outcome === "cancelled" && detail?.reason !== undefined && { reason: detail.reason }),
+        taskId: detachedTaskId,
+      },
       ...(turnId !== undefined && { scope: { turnId } }),
       type: "task.ended",
     });

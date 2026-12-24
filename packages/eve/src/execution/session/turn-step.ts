@@ -7,6 +7,9 @@ import {
   signInsEnded,
 } from "#execution/hitl/sign-in-callbacks.js";
 import { mergeCoreHost } from "#context/core-host.js";
+import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { RunAgentSessions } from "#execution/run-host.js";
+import { createWorkflowChildSessionsHostPort } from "#execution/agent-sessions/child-sessions-port.js";
 import { createSessionWorkflowRunsPort } from "#execution/tools/workflow/runs-port.js";
 import type { StartWorkflowToolRun } from "#execution/tools/workflow/start.js";
 import { createEveCoreHost } from "#hosts/register-eve-host.js";
@@ -239,9 +242,14 @@ function writePendingUsage(pending: PendingStepAttributes, host: SessionStepHost
 }
 
 export interface SessionStepHost {
+  readonly agentSessions?: RunAgentSessions;
   readonly callbackBaseUrl?: string;
   setAttributes(attributes: Record<string, EveAttributeValue>): Promise<void>;
   readonly createRuntime: CreateRuntime;
+  readonly recordRemoteBinding?: (
+    parentSessionId: string,
+    binding: RemoteChildBinding,
+  ) => Promise<void>;
   readonly startWorkflowRun?: StartWorkflowToolRun;
   readonly toolStubs?: ToolStubHost;
   readonly deliver?: DurableHost["deliver"];
@@ -758,6 +766,24 @@ async function runSessionStepBody(
               session: () => lifecycleSession,
               startRun: host.startWorkflowRun,
             });
+      const sessions =
+        host.agentSessions === undefined
+          ? undefined
+          : createWorkflowChildSessionsHostPort({
+              agentSessions: host.agentSessions,
+              ctx,
+              onActivity: () => {
+                startedWorkflowRun = true;
+              },
+              recordRemoteBinding: host.recordRemoteBinding,
+            });
+      const hostOverrides =
+        workflowRuns === undefined && sessions === undefined
+          ? undefined
+          : {
+              ...(sessions !== undefined && { sessions }),
+              ...(workflowRuns !== undefined && { workflowRuns }),
+            };
       const step = createKernel({
         abortSignal,
         capabilities,
@@ -783,9 +809,9 @@ async function runSessionStepBody(
         harness,
         hitl: defaultHitlHandlers,
         hostPorts:
-          workflowRuns === undefined
+          hostOverrides === undefined
             ? createEveCoreHost()
-            : mergeCoreHost(createEveCoreHost(), { host: { workflowRuns } }),
+            : mergeCoreHost(createEveCoreHost(), { host: hostOverrides }),
         instrumentation: instrumentation?.prepareExecution(),
         resolveModel,
         runtimeIdentity,

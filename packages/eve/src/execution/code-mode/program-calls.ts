@@ -9,10 +9,13 @@ import type { JsonObject } from "#shared/json.js";
 export type ProgramCallKind = "inline" | "workflow" | "agent" | "serve" | "program";
 
 export function programCallKind(definition: HarnessToolDefinition): ProgramCallKind {
+  const reg = registrationOf(definition);
   if (
     isAgentTool(definition) ||
     isAgentModelsWorkflowId(definition.workflowId) ||
-    isDelegateRegistration(registrationOf(definition))
+    isDelegateRegistration(reg) ||
+    (reg?.kind === "durable" &&
+      (reg.builtinId === "eve:agent" || reg.builtinId === "eve:agent_router"))
   ) {
     return "agent";
   }

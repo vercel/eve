@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { callProgramAgent, type ProgramAgentCallInput } from "#execution/code-mode/agent-call.js";
 import { workflowToolContinuationDriver } from "#execution/tools/workflow/continuation-driver.js";
 import { readWorkflowToolState } from "#execution/tools/workflow/continuation-state.js";
-import { agentModelsServeWorkflow } from "#hosts/workflow/subagents/workflow.js";
+import { agentModelsServeWorkflow } from "#backcompat/v26/legacy-agent-models/workflow.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
 describe("code-mode agent() calls", () => {

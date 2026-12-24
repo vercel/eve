@@ -33,11 +33,9 @@ import type {
   WorkflowToolRunRef,
 } from "#execution/tools/workflow/messages.js";
 import type { WorkflowToolRunInbox } from "#hosts/workflow/tools/owner.js";
-import { agentModelsServeWorkflow } from "#hosts/workflow/subagents/workflow.js";
+import { AGENT_MODELS_SERVE_WORKFLOW_NAME } from "#execution/code-mode/agent-call-reference.js";
 import { agentToolServeWorkflowReference } from "#subagents/workflow-reference.js";
-import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import type { JsonValue } from "#shared/json.js";
-import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import { sameTokenUsage } from "#shared/token-usage-math.js";
 import type { ToolContext } from "#tools/definition.js";
@@ -69,13 +67,11 @@ interface PendingReceive {
   readonly resolve: (call: WorkflowServeCall<JsonValue>) => void;
 }
 
-const FALLBACK_AGENT_MODELS_SERVE_WORKFLOW_ID = `workflow//${EVE_PACKAGE_NAME}//agentModelsServeWorkflow`;
-
 function usesInWorkflowAbort(workflowId: string): boolean {
-  if (workflowId === agentToolServeWorkflowReference.workflowId) return true;
-  const modelsId =
-    readWorkflowFunctionId(agentModelsServeWorkflow) ?? FALLBACK_AGENT_MODELS_SERVE_WORKFLOW_ID;
-  return workflowId === modelsId;
+  return (
+    workflowId === agentToolServeWorkflowReference.workflowId ||
+    workflowId.endsWith(`//${AGENT_MODELS_SERVE_WORKFLOW_NAME}`)
+  );
 }
 
 interface AbortControl {

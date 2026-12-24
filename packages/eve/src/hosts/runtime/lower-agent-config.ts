@@ -34,7 +34,6 @@ import { resolveConnectionValue } from "#compiler/stack/connection-definition.js
 import { connectionLayer, connectionsLayer } from "#compiler/stack/connections.js";
 import { hookLayer } from "#compiler/stack/hooks.js";
 import {
-  lowerSelfAgentFrameworkTool,
   staticToolsLayerFor,
   toolLayerFor,
   type DynamicToolNodeInfo,
@@ -97,7 +96,6 @@ import {
 } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { registerCodeWorkflow } from "#hosts/local/code-workflows.js";
-import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
 import { isDefinedModel } from "#models/definition.js";
 import { configuredModelIdOf, matchConfiguredModel, selectionModel } from "#models/options.js";
 import {
@@ -137,7 +135,13 @@ import {
   type RuntimeSubagentRegistry,
 } from "#subagents/registry.js";
 import { workflowIdForHandling } from "#subagents/workflow-reference.js";
-import { readAgentToolModels } from "#tools/agent-models.js";
+import { restoreDynamicSlot } from "#definitions/restore-dynamic.js";
+import { registrationOf } from "#execution/core/tool-registration.js";
+import {
+  attachAgentToolStaticSource,
+  extractAgentToolModelsFromDynamicResult,
+  readAgentToolModels,
+} from "#tools/agent-models.js";
 import { lowerPortableTool } from "#tools/core-default-tools.js";
 import { isDisabledToolSentinel, type ToolDefinition } from "#tools/definition.js";
 import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
@@ -182,8 +186,6 @@ import type { RuntimeStepLifecycle } from "./step-lifecycle.js";
 import type { RuntimeChannelInput } from "./types.js";
 
 export { flattenAgentConfigExtensions, hookListOf, instructionEntriesOf, skillEntriesOf };
-
-const FALLBACK_AGENT_MODELS_SERVE_WORKFLOW_ID = "workflow//eve//agentModelsServeWorkflow";
 
 let inlineCatalogLoader: ReturnType<typeof createCompiledRuntimeModelCatalogLoader> | undefined;
 
@@ -533,15 +535,18 @@ function collectAgentModelRosterTools(
       continue;
     const agentToolModels = readAgentToolModels(toolEntry);
     if (agentToolModels === undefined) continue;
+    const sourceId = `inline:${ownerName}:tool:${toolName}`;
+    const logicalPath = `tools/${toolName}.ts`;
+    attachAgentToolStaticSource(toolEntry, {
+      exportName: "default",
+      logicalPath,
+      sourceId,
+      sourceKind: "module",
+    });
     rosterTools.push({
       agentToolModels,
       behavior: {
         availability: ["root-session"],
-        handling: {
-          entryPoint: "serve",
-          kind: "workflow-tool",
-          workflowId: FALLBACK_AGENT_MODELS_SERVE_WORKFLOW_ID,
-        },
       },
       description:
         typeof (toolEntry as { readonly description?: unknown }).description === "string"
@@ -551,10 +556,10 @@ function collectAgentModelRosterTools(
       inputSchema:
         toInputSchema((toolEntry as { readonly inputSchema?: unknown }).inputSchema as never) ??
         UNSPECIFIED_INPUT_SCHEMA,
-      logicalPath: `tools/${toolName}.ts`,
+      logicalPath,
       name: toolName,
       owner: { kind: "application" },
-      sourceId: `inline:${ownerName}:tool:${toolName}`,
+      sourceId,
       sourceKind: "module",
     });
   }
@@ -566,6 +571,7 @@ function buildInlineModelLayers(
   _agentName: string,
   modelMetadata: () => Promise<ModelMetadata>,
   rosterTools: readonly ResolvedToolDefinition[],
+  dynamicTools: readonly ResolvedDynamicDefinition<"tool">[] = [],
 ): readonly HarnessLayer[] {
   const defaults = { contextWindowTokens: def.modelContextWindowTokens, reasoning: def.reasoning };
   const resolveChoice = async (
@@ -680,7 +686,7 @@ function buildInlineModelLayers(
           }
         },
       ),
-      parentModelLayerFor({ modelMetadata, tools: rosterTools }),
+      parentModelLayerFor({ dynamicTools, modelMetadata, tools: rosterTools }),
     );
   }
   return layers;
@@ -723,10 +729,7 @@ function lowerServerWorkflowTool(
   if (!ep || typeof fn !== "function") return undefined;
   let workflowId = readWorkflowFunctionId(fn);
   if (workflowId === undefined) {
-    workflowId =
-      fn === providedWorkflowTools.agentModelsServe
-        ? FALLBACK_AGENT_MODELS_SERVE_WORKFLOW_ID
-        : `code-workflow:inline:${agentName}:${toolName}:${ep}:${crypto.randomUUID()}`;
+    workflowId = `code-workflow:inline:${agentName}:${toolName}:${ep}:${crypto.randomUUID()}`;
     registerCodeWorkflow(workflowId, fn as (...args: readonly unknown[]) => Promise<unknown>);
   }
   const availableInSubagents = Reflect.get(entry, "availableInSubagents") as boolean | undefined;
@@ -1019,21 +1022,24 @@ function createServerLoweringHooks(
           else extraStaticToolEntries.push([toolName, webSearchTool]);
           continue;
         }
-        const selfAgentTool = lowerSelfAgentFrameworkTool(toolName, entry, resolvedNodeId, {
-          deferSelfAgent: def.tool === "deferred",
-        });
-        const agentToolModels = readAgentToolModels(entry);
-        if (selfAgentTool !== undefined || agentToolModels !== undefined) {
+        const entryReg = isObject(entry) ? registrationOf(entry) : undefined;
+        const isSelfAgentBuiltin =
+          entryReg?.kind === "durable" && entryReg.builtinId === "eve:agent";
+        if (isSelfAgentBuiltin) {
           if (def.tool === false || !isRootNode) continue;
-          if (workflowRuns || durableWorkflow) {
-            const lowered =
-              agentToolModels !== undefined
-                ? lowerServerWorkflowTool(toolName, entry, name)
-                : selfAgentTool;
-            if (lowered !== undefined) {
-              if (workflowRuns) staticHarnessTools.set(toolName, lowered);
-              else extraStaticToolEntries.push([toolName, lowered]);
-            }
+          const resolvedTool = entry as ToolDefinition<any, any>;
+          const deferredTool =
+            def.tool === "deferred" && resolvedTool.deferred === undefined
+              ? { ...coreToolDefinition(toolName, resolvedTool), deferred: true as const }
+              : undefined;
+          if (deferredTool !== undefined) {
+            if (workflowRuns) staticHarnessTools.set(toolName, deferredTool);
+            else extraStaticToolEntries.push([toolName, deferredTool]);
+            continue;
+          }
+          staticTools[toolName] = resolvedTool;
+          if (workflowRuns) {
+            staticHarnessTools.set(toolName, coreToolDefinition(toolName, resolvedTool));
           }
           continue;
         }
@@ -1076,7 +1082,6 @@ function createServerLoweringHooks(
         ...base.subagents.registry.dynamicResolvers.map((dynamic) => dynamic.name),
       ]);
       const dynamicToolNode: DynamicToolNodeInfo = {
-        allowSelfAgent: def.tool !== false && (workflowRuns || durableWorkflow),
         nodeId: resolvedNodeId,
         reservedWorkflowNames,
         staticToolNames,
@@ -1099,6 +1104,51 @@ function createServerLoweringHooks(
                 return { ...lower, entries };
               },
             };
+      const toolPolicyLayer: HarnessLayer | undefined =
+        def.tool === false
+          ? {
+              id: "eve.self-agent-policy",
+              label: "agent.tool: false",
+              resolveTools: async (_run, below) => {
+                const lower = await below();
+                const filtered = new Map(lower.entries);
+                for (const [entryName, entry] of filtered) {
+                  const reg = registrationOf(entry.definition);
+                  if (reg?.kind === "durable" && reg.builtinId === "eve:agent") {
+                    filtered.delete(entryName);
+                  }
+                }
+                return { ...lower, entries: filtered };
+              },
+            }
+          : def.tool === "deferred"
+            ? {
+                id: "eve.self-agent-policy",
+                label: "agent.tool: deferred",
+                resolveTools: async (_run, below) => {
+                  const lower = await below();
+                  const updated = new Map(lower.entries);
+                  for (const [entryName, entry] of updated) {
+                    const reg = registrationOf(entry.definition);
+                    if (
+                      reg?.kind === "durable" &&
+                      reg.builtinId === "eve:agent" &&
+                      entry.definition.deferred === undefined
+                    ) {
+                      updated.set(entryName, {
+                        ...entry,
+                        definition: { ...entry.definition, deferred: true },
+                      });
+                    }
+                  }
+                  return { ...lower, entries: updated };
+                },
+              }
+            : undefined;
+      const postLayers: HarnessLayer[] = [
+        ...(extraToolsLayer !== undefined ? [extraToolsLayer] : []),
+        ...(toolPolicyLayer !== undefined ? [toolPolicyLayer] : []),
+      ];
 
       const agentId = def.id ?? `inline:${name}:${runtimeInstanceId}`;
       const compactionModel = resolveCompactionModelReference(def.compaction);
@@ -1236,9 +1286,19 @@ function createServerLoweringHooks(
             .filter((e) => e.offersTools === true && !occupiedToolSlots.has(e.slot))
             .map((e) => memoryToolsLayer(e, memoryOptions)),
         ],
-        modelLayers: buildInlineModelLayers(def, name, modelMetadata, rosterTools),
-        parentModelLayer: parentModelLayerFor({ modelMetadata, tools: rosterTools }),
-        postLayers: extraToolsLayer !== undefined ? [extraToolsLayer] : undefined,
+        modelLayers: buildInlineModelLayers(
+          def,
+          name,
+          modelMetadata,
+          rosterTools,
+          pendingDynamicTools,
+        ),
+        parentModelLayer: parentModelLayerFor({
+          dynamicTools: pendingDynamicTools,
+          modelMetadata,
+          tools: rosterTools,
+        }),
+        postLayers: postLayers.length > 0 ? postLayers : undefined,
         resolveModel:
           options.resolveModel ??
           (async (ref) =>
@@ -1659,8 +1719,33 @@ export function sessionAgentFromConfig(
     name: () => def.name ?? options.name ?? name,
     nodeId: () => nodeId,
     reference: () => reference,
-    resolveModel: (ref) => {
+    resolveModel: async (ref) => {
       if (ref.sourceModelOption !== undefined) {
+        if (ref.dynamicBinding !== undefined && ref.dynamicSlotScope !== undefined) {
+          for (const [toolName, entry] of Object.entries(def.tools ?? {})) {
+            if (!isDynamicSentinel(entry)) continue;
+            const logicalPath = `tools/${toolName}.ts`;
+            if (ref.source?.logicalPath !== undefined && ref.source.logicalPath !== logicalPath) {
+              continue;
+            }
+            const restored = await restoreDynamicSlot({
+              binding: ref.dynamicBinding,
+              evaluate: (ctx) => (dynamicEvaluate(entry) as (c: unknown) => unknown)(ctx),
+              label: logicalPath,
+              purpose: "an agent({ models }) option",
+              restoring:
+                "an agent({ models }) option is built from the memos its child was opened with, and this memo isn't one of them. Key the memo on what the child was opened with",
+              scope: ref.dynamicSlotScope,
+            });
+            const models = extractAgentToolModelsFromDynamicResult(restored, ref.dynamicToolName);
+            const option =
+              models?.kind === "static" ? models.options.get(ref.sourceModelOption) : undefined;
+            if (option === undefined) continue;
+            const model = selectionModel(option.selection);
+            const matched = matchConfiguredModel(model, { ...ref, source: ref.source ?? true });
+            if (matched !== undefined) return matched;
+          }
+        }
         for (const entry of Object.values(def.tools ?? {})) {
           const models = readAgentToolModels(entry);
           const option =
@@ -1669,7 +1754,7 @@ export function sessionAgentFromConfig(
           const model = selectionModel(option.selection);
           const matched = matchConfiguredModel(model, { ...ref, source: ref.source ?? true });
           if (matched !== undefined) {
-            return Promise.resolve(matched);
+            return matched;
           }
         }
       } else {
@@ -1678,10 +1763,10 @@ export function sessionAgentFromConfig(
           allowDefinedModel: ref.sourceField !== "compaction.model",
         });
         if (matched !== undefined) {
-          return Promise.resolve(matched);
+          return matched;
         }
       }
-      return resolveRuntimeModelReference(ref);
+      return await resolveRuntimeModelReference(ref);
     },
     revision: async () => {
       const deploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();

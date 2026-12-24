@@ -1,6 +1,8 @@
+import { hasRemoteReplySecret } from "#execution/child-binding.js";
 import { isRemoteReplyHookToken } from "#execution/callback-hook-tokens.js";
 import { deliverToHostedHook } from "#execution/hosts.js";
 import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { z } from "zod";
 import type { RouteContext } from "#definitions/authoring/channel.js";
 import type { RuntimeSubagentChildResult } from "#shared/action-types.js";
@@ -140,8 +142,19 @@ export async function handleSessionCallbackRequest(
 
   try {
     const payload = forwarded ?? { kind: "runtime-action-result", results: [result] };
-    if (!(await deliverToHostedHook(token, payload))) {
-      await resumeRunnableHook(token, payload);
+    let targetToken = token;
+    const directPrefix = "eve:reply:v1:session:";
+    if (token.startsWith(directPrefix)) {
+      const rest = token.slice(directPrefix.length);
+      const sep = rest.indexOf(":");
+      if (sep <= 0 || sep === rest.length - 1) return callbackNotPending();
+      const parentSessionId = rest.slice(0, sep);
+      const secret = rest.slice(sep + 1);
+      if (!(await hasRemoteReplySecret(parentSessionId, secret))) return callbackNotPending();
+      targetToken = sessionInboxHookToken(sessionCommandHookToken(parentSessionId));
+    }
+    if (!(await deliverToHostedHook(targetToken, payload))) {
+      await resumeRunnableHook(targetToken, payload);
     }
   } catch {
     return callbackNotPending();

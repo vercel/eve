@@ -31,9 +31,14 @@ import {
 } from "#execution/session/turn-control.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
 import {
+  proxySubagentInteraction,
   takeLeadingContinuationWakeMessages,
   withdrawOutcomeRunQuestions,
 } from "#execution/session/workflow-tool-run.js";
+import {
+  childResultWakesFrom,
+  openWorkflowChildSessions,
+} from "#execution/agent-sessions/child-wake.js";
 import {
   hasWorkingDetachedTasks,
   idleResumableWorkflowTasks,
@@ -346,7 +351,17 @@ async function runSessionLoop(
   };
 
   const nextParkedActivity = async (): Promise<
-    | Exclude<NextTurnInstruction, { kind: "workflow" | "cancel-working-tasks" | "prewarm" }>
+    | Exclude<
+        NextTurnInstruction,
+        {
+          kind:
+            | "workflow"
+            | "cancel-working-tasks"
+            | "prewarm"
+            | "runtime-action-result"
+            | "subagent-interaction";
+        }
+      >
     | {
         readonly kind: "continuation-wakes";
         readonly wakes: NonNullable<TurnStepPayload["continuationWakes"]>;
@@ -383,6 +398,15 @@ async function runSessionLoop(
           );
           if (result.kind === "transferred") return result;
         }
+        continue;
+      }
+      if (next.kind === "subagent-interaction") {
+        await proxySubagentInteraction({ cursor, payload: next.payload });
+        continue;
+      }
+      if (next.kind === "runtime-action-result") {
+        const wakes = childResultWakesFrom(next.payload.results);
+        if (wakes.length > 0) return { kind: "continuation-wakes", wakes };
         continue;
       }
       if (next.kind === "workflow") {
@@ -512,7 +536,8 @@ async function runSessionLoop(
     if (
       boot.retireIdleTasks === true &&
       host.retireIdleTasks !== undefined &&
-      idleResumableWorkflowTasks(cursor.sessionState.snapshot.session.state).length > 0
+      (idleResumableWorkflowTasks(cursor.sessionState.snapshot.session.state).length > 0 ||
+        openWorkflowChildSessions(cursor.sessionState.snapshot.session.state).length > 0)
     ) {
       await cursor.advance((state) => host.retireIdleTasks!(state));
       const end = pendingSessionEnd(cursor.serializedContext);

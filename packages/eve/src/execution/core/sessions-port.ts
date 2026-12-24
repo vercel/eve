@@ -4,7 +4,8 @@ import type { SessionStore, StepRuntime } from "#execution/core/step-session.js"
 import type { ResumableStepEnv, ResumableWaitResult } from "#hosts/fenced/durable-tools.js";
 import type { ContinuationSummary } from "#kernel/continuation.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
-import type { JsonValue } from "#shared/json.js";
+import type { AgentReasoningDefinition, RuntimeModelReference } from "#shared/agent-definition.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
 export const SUBAGENT_SESSION_MARKER = "::sub::";
@@ -22,9 +23,15 @@ export type ChildSettlePolicy = "deliver" | "manual";
 
 export interface OpenChildSessionOptions {
   readonly agent: CoreSubagentDefinition | string;
+  readonly metadata?: JsonObject;
+  readonly model?: string | RuntimeModelReference;
   readonly onSettle?: ChildSettlePolicy;
+  readonly outputSchema?: JsonObject;
+  readonly reasoning?: AgentReasoningDefinition;
   readonly relayApprovals?: ChildApprovalRelay;
+  readonly resumable?: boolean;
   readonly target?: string;
+  readonly toolName?: string;
 }
 
 export interface ChildSessionApprovalRequest {
@@ -38,6 +45,7 @@ export interface ChildSessionApprovalRequest {
 export interface ChildSessionStatus {
   readonly childSessionId: string;
   readonly error?: string;
+  readonly metadata?: JsonObject;
   readonly name: string;
   readonly output?: JsonValue;
   readonly pendingApprovals?: readonly ChildSessionApprovalRequest[];
@@ -90,6 +98,7 @@ export interface ChildSessionsPort {
   cancel(name: string): Promise<void>;
   close(name: string): Promise<void>;
   status(name?: string): Promise<readonly ChildSessionStatus[]>;
+  targets?(): Promise<Readonly<Record<string, { readonly description: string }>>>;
   ready(names?: readonly string[]): Promise<readonly ChildSessionEvent[]>;
   approve(
     name: string,

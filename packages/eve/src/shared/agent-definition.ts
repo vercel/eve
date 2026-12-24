@@ -75,6 +75,9 @@ export type InternalAgentModelDefinition = {
   sourceField?: "compaction.model";
   sourceModelOption?: string;
   sourceModelResolver?: true;
+  dynamicBinding?: JsonObject;
+  dynamicSlotScope?: string;
+  dynamicToolName?: string;
   providerOptions?: Record<string, JsonObject>;
   promptCache?: AgentPromptCacheDefinition;
   experimentalCacheAwareWaits?: boolean;

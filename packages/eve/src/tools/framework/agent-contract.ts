@@ -1,9 +1,11 @@
+import { TASK_ID_INPUT } from "#protocol/task-tools.js";
 import type { AgentSessionOptions } from "#tools/workflow-definition.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
-/** The model's input to an agent tool; eve adds the optional `taskId`. */
+/** The model's input to an agent tool. */
 export interface AgentToolInput {
   readonly message: string;
+  readonly taskId?: string;
 }
 
 /** The model's input to an `agent({ models })` tool. */
@@ -22,12 +24,30 @@ export const AGENT_TOOL_DESCRIPTION = [
   "Specify the goal, expected output, and whether it may edit files (if so, give it a non-overlapping scope).",
 ].join(" ");
 
-export const SUBAGENT_TOOL_INPUT_SCHEMA = defineJsonSchema<AgentToolInput>({
+export const SUBAGENT_TOOL_INPUT_SCHEMA = defineJsonSchema<Pick<AgentToolInput, "message">>({
   type: "object",
   properties: {
     message: {
       type: "string",
       description: "Self-contained instructions for the agent.",
+    },
+  },
+  required: ["message"],
+  additionalProperties: false,
+});
+
+export const AGENT_TOOL_INPUT_SCHEMA = defineJsonSchema<AgentToolInput>({
+  type: "object",
+  properties: {
+    message: {
+      type: "string",
+      description: "Self-contained instructions for the agent.",
+    },
+    [TASK_ID_INPUT]: {
+      type: "string",
+      minLength: 1,
+      description:
+        "Task id from an earlier call's receipt to continue or steer that task instead of starting a new one.",
     },
   },
   required: ["message"],

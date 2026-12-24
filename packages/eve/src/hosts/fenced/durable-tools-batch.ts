@@ -410,6 +410,7 @@ export function startResumableContinuation(
     ...(event && { event }),
     ...(excludedTools?.length && { excludedTools }),
     input: (rawInput ?? null) as JsonValue,
+    ...(input.programCall === true && { programCall: true }),
     state: null,
     toolName,
     ...(event?.turnId && { turnId: event.turnId }),
@@ -434,7 +435,15 @@ export async function startInlineResumableContinuation(
   const base = readResumableContinuationState(c);
   const reg = def && registrationOf(def);
   const spec =
-    base && !(reg?.kind === "durable" && (reg.batch || reg.delegation || reg.tasks))
+    base &&
+    !(
+      reg?.kind === "durable" &&
+      (reg.batch ||
+        reg.delegation ||
+        reg.tasks ||
+        reg.builtinId === "eve:agent" ||
+        reg.builtinId === "eve:agent_router")
+    )
       ? resumableSpecOf(helper.specs, base.toolName, def)
       : undefined;
   if (!base || !spec) return { continuation: c, kind: "continuation" };
@@ -456,7 +465,14 @@ export async function startInlineResumableContinuation(
     opts.ctx,
     opts.abortSignal,
     opts.toolDirectory,
-    canBackground && opts.yieldSignal !== undefined ? { yieldSignal: opts.yieldSignal } : undefined,
+    canBackground && opts.yieldSignal !== undefined
+      ? {
+          ...(base.programCall === true && { programCall: true }),
+          yieldSignal: opts.yieldSignal,
+        }
+      : base.programCall === true
+        ? { programCall: true }
+        : undefined,
     undefined,
     {
       ...(opts.messages !== undefined && { messages: opts.messages }),

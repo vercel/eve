@@ -4,7 +4,12 @@ import { readSerializedSessionSchedule, turnCapabilities } from "#context/sessio
 import { formatEarlierRemoteCallerInputError } from "#protocol/remote-agent-protocol.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 
-import type { SessionCapabilities, TurnCaller } from "#channel/types.js";
+import type {
+  SessionCapabilities,
+  SubagentInteractionHookPayload,
+  TurnCaller,
+} from "#channel/types.js";
+import { childResultWakesFrom } from "#execution/agent-sessions/child-wake.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { SessionStepInput } from "#execution/publish-session-events.js";
 import type {
@@ -13,12 +18,18 @@ import type {
 } from "#execution/session/state-delta.js";
 import type { SessionInputQueue } from "#execution/session/input-queue.js";
 import { resolveTurnPrincipal } from "#execution/session/principal.js";
-import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
+import {
+  detachedContinuations,
+  isBetweenTurns,
+  storedProjection,
+} from "#harness/session-machine/view.js";
+import { holdingDetachedTaskIds } from "#kernel/continuation.js";
 import type { SessionInboxReader } from "#execution/session-inbox/inbox.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import {
   handleWorkflowToolRunMessage,
   isAppliedRunMessage,
+  proxySubagentInteraction,
   takeLeadingAppliedRunMessages,
   withdrawOutcomeRunQuestions,
 } from "#execution/session/workflow-tool-run.js";
@@ -172,10 +183,25 @@ export class SessionExecution {
     const { cursor, host } = this.input;
     if (host.cancelWork === undefined) return;
     const state = cursor.sessionState.snapshot.session.state;
-    const taskIds = workingDetachedWorkflowTasks(state).map((task) => task.taskId);
+    const taskIds = Array.from(
+      new Set([
+        ...workingDetachedWorkflowTasks(state).map((task) => task.taskId),
+        ...holdingDetachedTaskIds(detachedContinuations(state)),
+      ]),
+    );
     const turnCalls = options.turnCalls === true && activeWorkflowRunCallIds(state).length > 0;
     if (taskIds.length === 0 && !turnCalls) return;
     await cursor.advance((current) => host.cancelWork!({ ...current, reason, taskIds, turnCalls }));
+  }
+
+  private async handleSubagentInteraction(payload: SubagentInteractionHookPayload): Promise<void> {
+    await proxySubagentInteraction({ cursor: this.input.cursor, payload });
+  }
+
+  private async drainSubagentInteractions(turn: ActiveTurn): Promise<void> {
+    for (const payload of turn.takeSubagentInteractions()) {
+      await this.handleSubagentInteraction(payload);
+    }
   }
 
   private async handleBoundaryMessages(
@@ -212,10 +238,20 @@ export class SessionExecution {
 
   private async prepareContinuationWakes(
     messages: readonly WorkflowToolWakeMessage[],
+    extraWakes: NonNullable<TurnStepPayload["continuationWakes"]> = [],
   ): Promise<TurnStepPayload["continuationWakes"]> {
-    if (messages.length === 0) return undefined;
-    await withdrawOutcomeRunQuestions(this.input.cursor, messages);
-    return messages.map(toContinuationWake);
+    if (messages.length === 0 && extraWakes.length === 0) return undefined;
+    if (messages.length > 0) await withdrawOutcomeRunQuestions(this.input.cursor, messages);
+    return [...messages.map(toContinuationWake), ...extraWakes];
+  }
+
+  private async prepareAllContinuationWakes(
+    turn: ActiveTurn,
+  ): Promise<TurnStepPayload["continuationWakes"]> {
+    return await this.prepareContinuationWakes(
+      turn.takeContinuationWakes(),
+      turn.takeChildResultWakes(),
+    );
   }
 
   private async runTurnSteps(
@@ -262,6 +298,7 @@ export class SessionExecution {
       const settles = result.action === "parked" && result.settled !== undefined;
       await turn.admitBoundary(settles);
       const ending = result.action === "done";
+      await this.drainSubagentInteractions(turn);
       await this.handleBoundaryMessages(
         turn.takeBoundaryMessages(),
         ending,
@@ -293,7 +330,7 @@ export class SessionExecution {
           };
         case "parked": {
           if (!settles) {
-            const trailingWakes = await this.prepareContinuationWakes(turn.takeContinuationWakes());
+            const trailingWakes = await this.prepareAllContinuationWakes(turn);
             if (trailingWakes !== undefined) {
               nextStepInput = { continuationWakes: trailingWakes };
               continue;
@@ -310,9 +347,7 @@ export class SessionExecution {
           continue;
         }
         case "continue": {
-          const continuationWakes = await this.prepareContinuationWakes(
-            turn.takeContinuationWakes(),
-          );
+          const continuationWakes = await this.prepareAllContinuationWakes(turn);
           nextStepInput = this.withSteering(turn, {
             ...(continuationWakes !== undefined && { continuationWakes }),
           });
@@ -394,12 +429,13 @@ export class SessionExecution {
         if (steering !== undefined) return steering;
       }
       if (paused.on === "continuations" || paused.on === "tasks") {
+        await this.drainSubagentInteractions(turn);
         const applied = turn.takeAppliedRunMessages();
         if (applied.length > 0) {
           await this.applyRunMessages(applied, turn);
           continue;
         }
-        const readyWakes = await this.prepareContinuationWakes(turn.takeContinuationWakes());
+        const readyWakes = await this.prepareAllContinuationWakes(turn);
         if (readyWakes !== undefined) {
           return this.withSteering(turn, { continuationWakes: readyWakes });
         }
@@ -434,9 +470,7 @@ export class SessionExecution {
       switch (next.kind) {
         case "steering":
           if (paused.on === "continuations") {
-            const continuationWakes = await this.prepareContinuationWakes(
-              turn.takeContinuationWakes(),
-            );
+            const continuationWakes = await this.prepareAllContinuationWakes(turn);
             const steering = turn.takeSteering() ?? this.withSteering(turn, {});
             return {
               ...(continuationWakes !== undefined && { continuationWakes }),
@@ -464,7 +498,15 @@ export class SessionExecution {
             continue;
           }
           continue;
-        case "runtime-action-result":
+        case "runtime-action-result": {
+          const wakes = [...childResultWakesFrom(next.results), ...turn.takeChildResultWakes()];
+          if (wakes.length > 0) {
+            return this.withSteering(turn, { continuationWakes: wakes });
+          }
+          continue;
+        }
+        case "subagent-interaction":
+          await this.handleSubagentInteraction(next.payload);
           continue;
         case "workflow": {
           if (isContinuationWakeMessage(next.message)) {
@@ -507,7 +549,7 @@ export class SessionExecution {
   private async drainContinuationWakes(turn: ActiveTurn): Promise<void> {
     const cursor = this.input.cursor;
     for (let i = 0; i < 64; i += 1) {
-      const wakes = await this.prepareContinuationWakes(turn.takeContinuationWakes());
+      const wakes = await this.prepareAllContinuationWakes(turn);
       if (wakes === undefined) break;
       await cursor.advanceWithHistory((state) =>
         this.input.host.runTurnStep({

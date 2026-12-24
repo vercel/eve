@@ -1,7 +1,34 @@
-import { readInProcessRemoteBinding } from "#execution/hosts.js";
+import { readInProcessRemoteBinding, registerInProcessRemoteBinding } from "#execution/hosts.js";
 import { workflowStorage } from "#hosts/runtime/workflow-host.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
+
+const REMOTE_REPLY_SECRET_PREFIX = "eve.remote-reply.";
+
+export async function recordRemoteReplySecret(
+  parentSessionId: string,
+  secret: string,
+): Promise<void> {
+  const key = `${REMOTE_REPLY_SECRET_PREFIX}${secret}`;
+  registerInProcessRemoteBinding(parentSessionId, key, { active: true });
+  try {
+    await workflowStorage.writeRunNamespaceValue(parentSessionId, key, { active: true });
+  } catch {}
+}
+
+export async function hasRemoteReplySecret(
+  parentSessionId: string,
+  secret: string,
+): Promise<boolean> {
+  const key = `${REMOTE_REPLY_SECRET_PREFIX}${secret}`;
+  if (readInProcessRemoteBinding(parentSessionId, key) !== undefined) return true;
+  try {
+    const value = await workflowStorage.readFirstRunNamespaceValue(parentSessionId, key);
+    return isObject(value) && value.active === true;
+  } catch {
+    return false;
+  }
+}
 
 export interface RemoteChildBinding {
   readonly callId: string;

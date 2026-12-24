@@ -310,7 +310,7 @@ export function tasksAwaitingPerson(
       return taskId === undefined ? [] : [taskId];
     }),
   );
-  return workingDetachedWorkflowTasks(state)
+  const summaries: WorkflowToolTaskSummary[] = workingDetachedWorkflowTasks(state)
     .filter(
       (task) =>
         task.taskKind === "agent" &&
@@ -318,6 +318,24 @@ export function tasksAwaitingPerson(
         unansweredTaskRequests(view, task.taskId, responded).length > 0,
     )
     .map((task) => ({ id: task.taskId, kind: task.taskKind, name: task.toolName }));
+  const seenIds = new Set(summaries.map((task) => task.id));
+  for (const entry of detachedContinuations(state)) {
+    const task = entry.task;
+    if (
+      task === undefined ||
+      task.taskKind !== "agent" ||
+      task.status === "idle" ||
+      task.status === "cancelled"
+    ) {
+      continue;
+    }
+    const taskId = task.taskId ?? entry.callId;
+    if (seenIds.has(taskId) || answeredTasks.has(taskId)) continue;
+    if (unansweredTaskRequests(view, taskId, responded).length === 0) continue;
+    seenIds.add(taskId);
+    summaries.push({ id: taskId, kind: task.taskKind, name: task.toolName });
+  }
+  return summaries;
 }
 
 export function isContinuationWakeMessage(

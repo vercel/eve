@@ -6,7 +6,6 @@ export type ToolAvailabilityCondition = "root-session";
 
 /** Native behavior declared by a selected compiled tool. */
 export type CompiledToolHandling =
-  | { readonly kind: "dispatch"; readonly action: "self-agent" }
   | ({ readonly kind: "provider-tool" } & WebSearchSelection)
   | {
       readonly kind: "workflow-tool";
@@ -14,7 +13,6 @@ export type CompiledToolHandling =
       readonly workflowId: string;
     };
 
-/** Closed, serializable behavior carried by one selected compiled tool. */
 export interface ToolExecutionShape {
   readonly suspend: "none" | "workflow";
 }
@@ -30,11 +28,6 @@ export type PreparedDispatchTarget =
       readonly kind: "remote-agent-call";
       readonly nodeId: string;
       readonly remoteAgentName: string;
-    }
-  | {
-      readonly kind: "self-agent-call";
-      readonly nodeId: string;
-      readonly subagentName: string;
     }
   | {
       readonly kind: "subagent-call";
@@ -62,7 +55,6 @@ type ToolBehaviorCarrier = {
   readonly [TOOL_BEHAVIOR]: CompiledToolBehavior;
 };
 
-/** Attaches internal behavior without adding a public string-keyed definition field. */
 export function attachToolBehavior<TDefinition extends object>(
   definition: TDefinition,
   behavior: CompiledToolBehavior,
