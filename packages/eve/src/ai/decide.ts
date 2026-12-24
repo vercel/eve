@@ -1,7 +1,10 @@
 import "#hosts/register-eve-host.js";
 import { decideWithTracing } from "#instrumentation/decide.js";
 import { recordUsage } from "#harness/usage-sink.js";
-import { extractGatewayCostUsd } from "#execution/model-port/call/usage.js";
+import {
+  extractGatewayMarketCostUsd,
+  extractProviderCostUsd,
+} from "#execution/model-port/call/usage.js";
 import type { DecisionOptions, DecisionQuestion, DecisionResult } from "#ai/decision-types.js";
 
 export type DecisionPurpose = "model-selection" | "tool-approval" | "agent-routing" | "custom";
@@ -20,7 +23,8 @@ export async function decideFor<const Questions extends Readonly<Record<string, 
   const result = await decideWithTracing(options, purpose);
   await recordUsage(
     {
-      costUsd: extractGatewayCostUsd(result.providerMetadata),
+      costUsd: extractProviderCostUsd(result.providerMetadata),
+      marketCostUsd: extractGatewayMarketCostUsd(result.providerMetadata),
       inputTokens: result.usage.inputTokens,
       outputTokens: result.usage.outputTokens,
     },

@@ -27,35 +27,61 @@ export function gatewayModelId(model: LanguageModel): string | undefined {
 
 export function extractTokenUsageDelta(input: {
   readonly costUsd: number | undefined;
+  readonly marketCostUsd?: number | undefined;
   readonly usage: HarnessStepResult["usage"] | undefined;
 }): TokenUsageDelta | undefined {
   const { usage } = input;
-  if (usage === undefined && input.costUsd === undefined) return undefined;
+  if (usage === undefined && input.costUsd === undefined && input.marketCostUsd === undefined) {
+    return undefined;
+  }
   return {
     cacheReadTokens: usage?.inputTokenDetails?.cacheReadTokens,
     cacheWriteTokens: usage?.inputTokenDetails?.cacheWriteTokens,
     costUsd: input.costUsd,
     inputTokens: usage?.inputTokens,
+    ...(input.marketCostUsd !== undefined && { marketCostUsd: input.marketCostUsd }),
     outputTokens: usage?.outputTokens,
   };
 }
 
 export function runUsageOf(input: {
   readonly costUsd: number | undefined;
+  readonly marketCostUsd?: number | undefined;
   readonly usage: LanguageModelUsage | undefined;
 }): Usage | undefined {
   const delta = extractTokenUsageDelta(input);
   return delta === undefined ? undefined : usageOf(delta);
 }
 
+function parseFiniteCost(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+  if (typeof value === "string" && value.trim().length > 0) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+  }
+  return undefined;
+}
+
 export function extractGatewayCostUsd(
   providerMetadata: ProviderMetadata | undefined,
 ): number | undefined {
-  const cost = readGatewayMetadata(providerMetadata)?.cost;
-  if (typeof cost === "number" && Number.isFinite(cost)) return cost;
-  if (typeof cost === "string") {
-    const parsed = Number(cost);
-    return Number.isFinite(parsed) ? parsed : undefined;
+  return parseFiniteCost(readGatewayMetadata(providerMetadata)?.cost);
+}
+
+export function extractGatewayMarketCostUsd(
+  providerMetadata: ProviderMetadata | undefined,
+): number | undefined {
+  return parseFiniteCost(readGatewayMetadata(providerMetadata)?.marketCost);
+}
+
+export function extractProviderCostUsd(
+  providerMetadata: ProviderMetadata | undefined,
+): number | undefined {
+  const gatewayCost = extractGatewayCostUsd(providerMetadata);
+  if (gatewayCost !== undefined) return gatewayCost;
+  const openrouter = providerMetadata?.openrouter;
+  if (isObject(openrouter) && isObject(openrouter.usage)) {
+    return parseFiniteCost(openrouter.usage.cost);
   }
   return undefined;
 }
@@ -115,6 +141,7 @@ export function modelUsageRecorder(
       "$eve.cache_read_tokens": usage.cacheReadTokens,
       "$eve.cache_write_tokens": usage.cacheWriteTokens,
       "$eve.cost_usd": usage.costUsd,
+      ...(usage.marketCostUsd !== undefined && { "$eve.market_cost_usd": usage.marketCostUsd }),
       "$eve.tool_count": options.tools,
     });
   };

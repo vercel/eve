@@ -5,4 +5,5 @@ export interface TokenUsage {
   inputTokens: number;
   outputTokens: number;
   costUsd?: number | undefined;
+  marketCostUsd?: number | undefined;
 }

@@ -20,7 +20,8 @@ import { createLogger } from "#context/logging.js";
 import type { HarnessTool } from "#shared/harness-definition.js";
 import { extractToolResultCallIds } from "./response.js";
 import {
-  extractGatewayCostUsd,
+  extractGatewayMarketCostUsd,
+  extractProviderCostUsd,
   readGatewayGenerationId,
   readResponseModelId,
   runUsageOf,
@@ -100,7 +101,8 @@ export async function emitStepActions(
       responseModelId: readResponseModelId(step),
       runId: state.runId,
       usage: runUsageOf({
-        costUsd: extractGatewayCostUsd(step.providerMetadata),
+        costUsd: extractProviderCostUsd(step.providerMetadata),
+        marketCostUsd: extractGatewayMarketCostUsd(step.providerMetadata),
         usage: step.usage,
       }),
     }),
