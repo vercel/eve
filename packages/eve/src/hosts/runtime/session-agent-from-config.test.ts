@@ -11,10 +11,13 @@ import {
   toServerCoreAgentInput,
 } from "#hosts/runtime/lower-agent-config.js";
 import { call } from "#public/events/index.js";
-import { askQuestion } from "#public/tools/ask-question-browser.js";
+import { askQuestion as browserAskQuestion } from "#public/tools/ask-question-browser.js";
+import { askQuestion as serverAskQuestion } from "#public/tools/ask-question.js";
 import { defineHarness } from "#shared/harness-definition.js";
+import type { JsonValue } from "#shared/json.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
+import { agent as agentTool } from "#tools/framework/agent-entry.js";
 import { bash, type BashToolOutput } from "#tools/provided/bash.js";
 import { toolResultFrom } from "#tools/result.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
@@ -272,197 +275,138 @@ describe("sessionAgentFromConfig subagent inheritance and in-process delegation"
       }
     },
   );
+});
 
-  it("registers static defineTool, portable tools, and defineWorkflowTool for toolResultFrom across server and browser lowering", async () => {
-    const serverWeather = defineTool({
-      description: "Fetch server weather forecast for regression test.",
-      execute: async (input) => ({ city: input.city, tempF: 71 }),
-      inputSchema: z.object({ city: z.string() }),
-    });
-    const serverWeatherClone = defineTool({
-      description: "Fetch server weather forecast for regression test.",
-      execute: async (input) => ({ city: input.city, tempF: 0 }),
-      inputSchema: z.object({ city: z.string() }),
-    });
-    const serverWorkflow = defineWorkflowTool({
-      description: "Deploy workflow release for regression test.",
-      execute: Object.assign(async () => ({ release: "v42" }), {
-        workflowId: "workflow//./agent/tools/deploy_release//execute",
-      }),
-      inputSchema: { properties: {}, type: "object" },
-    });
-    const serverWorkflowClone = defineWorkflowTool({
-      description: "Deploy workflow release for regression test.",
-      execute: async () => ({ release: "clone" }),
-      inputSchema: { properties: {}, type: "object" },
-    });
+describe("static toolResultFrom registration", () => {
+  const completedCall = (name: string, output: JsonValue) => ({
+    callId: `c-${name}`,
+    kind: "tool" as const,
+    name,
+    output,
+    state: "completed" as const,
+  });
 
-    const serverMatches: Array<{
-      readonly clone?: { readonly city: string; readonly tempF: number };
-      readonly direct?: { readonly city: string; readonly tempF: number };
-      readonly toolName?: string;
-    }> = [];
-    const serverScripted = createScriptedModel([
-      { toolCall: { id: "c-weather", input: { city: "SF" }, name: "fetch_weather" } },
-      "Sunny.",
-    ]);
-    const serverCoreInput = toServerCoreAgentInput(
-      {
+  it.each(["server", "browser"] as const)(
+    "registers static defineTool, portable/resumable tools, and workflow tools across %s lowering",
+    async (runtime) => {
+      const description = `Compute ${runtime} weather forecast for regression test.`;
+      const tool = defineTool({
+        description,
+        execute: async (input) => ({ city: input.city, tempF: 71 }),
+        inputSchema: z.object({ city: z.string() }),
+      });
+      const clone = defineTool({
+        description,
+        execute: async (input) => ({ city: input.city, tempF: 0 }),
+        inputSchema: z.object({ city: z.string() }),
+      });
+      const workflowTask = defineWorkflowTool({
+        description: "Deploy workflow release for regression test.",
+        inputSchema: { properties: {}, type: "object" },
+        task: Object.assign(async () => ({ release: "v42" }), {
+          workflowId: "workflow//./agent/tools/deploy_release//task",
+        }),
+      });
+      const workflowTaskClone = defineWorkflowTool({
+        description: "Deploy workflow release for regression test.",
+        inputSchema: { properties: {}, type: "object" },
+        task: async () => ({ release: "clone" }),
+      });
+      const modelsAgent = agentTool({ models: { "openai/gpt-5.4": "General reasoning" } });
+      const askTool = runtime === "server" ? serverAskQuestion : browserAskQuestion;
+      const askToolClone = defineTool({
+        description: askTool.description,
+        execute: async () => ({ answer: "clone" }),
+        inputSchema: z.object({}),
+      });
+
+      const matches: Array<{
+        readonly clone?: { readonly city: string; readonly tempF: number };
+        readonly direct?: { readonly city: string; readonly tempF: number };
+        readonly toolName?: string;
+      }> = [];
+      const scripted = createScriptedModel([
+        { toolCall: { id: "c-weather", input: { city: "SF" }, name: `weather_${runtime}` } },
+        "Sunny.",
+      ]);
+      const baseDef = {
         defaultTools: false,
         harness: defineHarness({
           on: {
             "call.settled"(event, ctx) {
               const observed = call(ctx.view, event.data.callId);
-              const direct = toolResultFrom(observed, serverWeather);
-              const clone = toolResultFrom(observed, serverWeatherClone);
-              serverMatches.push({
-                ...(clone !== undefined && { clone: clone.output }),
+              const direct = toolResultFrom(observed, tool);
+              const matchedClone = toolResultFrom(observed, clone);
+              matches.push({
+                ...(matchedClone !== undefined && { clone: matchedClone.output }),
                 ...(direct !== undefined && { direct: direct.output, toolName: direct.toolName }),
               });
             },
           },
         }),
         instructions: "Call weather.",
-        model: serverScripted.model,
-        tools: {
-          ask_user: askQuestion,
-          deploy_release: serverWorkflow,
-          fetch_weather: serverWeather,
-        },
-      },
-      "tool-result-from-server",
-      undefined,
-      undefined,
-      { workflowRuns: true },
-    );
+        model: scripted.model,
+      };
+      const coreInput =
+        runtime === "server"
+          ? toServerCoreAgentInput(
+              {
+                ...baseDef,
+                tools: {
+                  ask_user: serverAskQuestion,
+                  deploy_release: workflowTask,
+                  model_agent: modelsAgent,
+                  [`weather_${runtime}`]: tool,
+                },
+              },
+              "tool-result-from-server",
+              undefined,
+              undefined,
+              { workflowRuns: true },
+            )
+          : toCoreAgentInput(
+              {
+                ...baseDef,
+                tools: {
+                  ask_user: browserAskQuestion,
+                  [`weather_${runtime}`]: tool,
+                },
+              },
+              "tool-result-from-browser",
+            );
 
-    const serverSession = createCoreSession({
-      agent: serverCoreInput,
-      sessionId: "tool-result-from-server-session",
-      storage: memory(),
-    });
-    try {
-      const outcome = await serverSession.send("Check SF.");
-      expect(outcome.settledTurn?.output).toBe("Sunny.");
-    } finally {
-      await serverSession.close();
-    }
+      const session = createCoreSession({
+        agent: coreInput,
+        sessionId: `tool-result-from-${runtime}`,
+        storage: memory(),
+      });
+      try {
+        expect((await session.send("Check SF.")).settledTurn?.output).toBe("Sunny.");
+      } finally {
+        await session.close();
+      }
 
-    expect(serverMatches).toEqual([
-      {
-        clone: { city: "SF", tempF: 71 },
-        direct: { city: "SF", tempF: 71 },
-        toolName: "fetch_weather",
-      },
-    ]);
-
-    const workflowCall = {
-      callId: "c-wf",
-      kind: "tool" as const,
-      name: "deploy_release",
-      output: { release: "v42" },
-      state: "completed" as const,
-    };
-    expect(toolResultFrom(workflowCall, serverWorkflow)).toEqual({
-      callId: "c-wf",
-      output: { release: "v42" },
-      toolName: "deploy_release",
-    });
-    expect(toolResultFrom(workflowCall, serverWorkflowClone)).toEqual({
-      callId: "c-wf",
-      output: { release: "v42" },
-      toolName: "deploy_release",
-    });
-
-    const portableCall = {
-      callId: "c-ask",
-      kind: "tool" as const,
-      name: "ask_user",
-      output: { answer: "yes" },
-      state: "completed" as const,
-    };
-    expect(toolResultFrom(portableCall, askQuestion)).toEqual({
-      callId: "c-ask",
-      output: { answer: "yes" },
-      toolName: "ask_user",
-    });
-
-    const browserTool = defineTool({
-      description: "Compute browser checksum for regression test.",
-      execute: async (input) => ({ sum: input.n + 1 }),
-      inputSchema: z.object({ n: z.number() }),
-    });
-    const browserToolClone = defineTool({
-      description: "Compute browser checksum for regression test.",
-      execute: async () => ({ sum: 0 }),
-      inputSchema: z.object({ n: z.number() }),
-    });
-    const browserMatches: Array<{
-      readonly clone?: { readonly sum: number };
-      readonly direct?: { readonly sum: number };
-    }> = [];
-    const browserScripted = createScriptedModel([
-      { toolCall: { id: "c-browser", input: { n: 41 }, name: "browser_sum" } },
-      "Done.",
-    ]);
-    const browserCoreInput = toCoreAgentInput(
-      {
-        defaultTools: false,
-        harness: defineHarness({
-          on: {
-            "call.settled"(event, ctx) {
-              const observed = call(ctx.view, event.data.callId);
-              const direct = toolResultFrom(observed, browserTool);
-              const clone = toolResultFrom(observed, browserToolClone);
-              browserMatches.push({
-                ...(clone !== undefined && { clone: clone.output }),
-                ...(direct !== undefined && { direct: direct.output }),
-              });
-            },
-          },
-        }),
-        instructions: "Call browser_sum.",
-        model: browserScripted.model,
-        tools: {
-          browser_ask: askQuestion,
-          browser_sum: browserTool,
-        },
-      },
-      "tool-result-from-browser",
-    );
-    const browserSession = createCoreSession({
-      agent: browserCoreInput,
-      sessionId: "tool-result-from-browser-session",
-      storage: memory(),
-    });
-    try {
-      const outcome = await browserSession.send("Sum 41.");
-      expect(outcome.settledTurn?.output).toBe("Done.");
-    } finally {
-      await browserSession.close();
-    }
-
-    expect(browserMatches).toEqual([
-      {
-        clone: { sum: 42 },
-        direct: { sum: 42 },
-      },
-    ]);
-    expect(
-      toolResultFrom(
+      expect(matches).toEqual([
         {
-          callId: "c-browser-ask",
-          kind: "tool",
-          name: "browser_ask",
-          output: { answer: "ok" },
-          state: "completed",
+          clone: { city: "SF", tempF: 71 },
+          direct: { city: "SF", tempF: 71 },
+          toolName: `weather_${runtime}`,
         },
-        askQuestion,
-      ),
-    ).toEqual({
-      callId: "c-browser-ask",
-      output: { answer: "ok" },
-      toolName: "browser_ask",
-    });
-  });
+      ]);
+
+      const askObserved = completedCall("ask_user", { answer: "yes" });
+      expect(toolResultFrom(askObserved, askTool)?.output).toEqual({ answer: "yes" });
+      expect(toolResultFrom(askObserved, askToolClone)?.output).toEqual({ answer: "yes" });
+
+      if (runtime === "server") {
+        const wfObserved = completedCall("deploy_release", { release: "v42" });
+        const directWf = toolResultFrom(wfObserved, workflowTask);
+        expect(directWf?.output.release).toBe("v42");
+        expect(toolResultFrom(wfObserved, workflowTaskClone)?.output.release).toBe("v42");
+
+        const agentObserved = completedCall("model_agent", { output: "delegated" });
+        expect(toolResultFrom(agentObserved, modelsAgent)?.output).toEqual({ output: "delegated" });
+      }
+    },
+  );
 });

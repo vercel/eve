@@ -585,16 +585,12 @@ export function stampToolDefinition<
   return definition;
 }
 
-export function registerStaticToolSource(
-  toolName: string,
-  entry: unknown,
-  logicalPath = `tools/${toolName}.ts`,
-): void {
+export function registerStaticToolSource(toolName: string, entry: unknown): void {
   if (!isObject(entry)) return;
   const description = Reflect.get(entry, "description");
   registerDefinitionSource(
     entry,
-    { kind: "tool", logicalPath, name: toolName },
+    { kind: "tool", logicalPath: `tools/${toolName}.ts`, name: toolName },
     typeof description === "string" ? `tool:${description}` : undefined,
   );
 }

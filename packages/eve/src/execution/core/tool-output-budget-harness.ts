@@ -13,7 +13,7 @@ export interface ToolOutputBudgetHarnessOptions {
 
 const activeToolResultBudget = new WeakSet<object>();
 
-/** Creates a composable harness layer that bounds model-facing tool text outputs to a UTF-8 byte budget. */
+/** Creates a composable harness layer that bounds model-facing tool text outputs to a UTF-8 byte budget (exempting `eve__skill`). */
 export function createToolOutputBudgetHarness(
   options: ToolOutputBudgetHarnessOptions = {},
 ): Harness {

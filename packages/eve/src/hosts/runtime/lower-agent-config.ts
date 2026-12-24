@@ -1035,6 +1035,7 @@ function createServerLoweringHooks(
                 ? lowerServerWorkflowTool(toolName, entry, name)
                 : selfAgentTool;
             if (lowered !== undefined) {
+              if (agentToolModels !== undefined) registerStaticToolSource(toolName, entry);
               if (workflowRuns) staticHarnessTools.set(toolName, lowered);
               else extraStaticToolEntries.push([toolName, lowered]);
             }
@@ -1055,11 +1056,7 @@ function createServerLoweringHooks(
           }
           const workflowLowered = lowerServerWorkflowTool(toolName, entry, name);
           if (workflowLowered !== undefined) {
-            registerStaticToolSource(
-              toolName,
-              entry,
-              inlineMeta(`tools/${toolName}.ts`).logicalPath,
-            );
+            registerStaticToolSource(toolName, entry);
             if (workflowRuns) staticHarnessTools.set(toolName, workflowLowered);
             else extraStaticToolEntries.push([toolName, workflowLowered]);
             continue;
@@ -1067,7 +1064,7 @@ function createServerLoweringHooks(
         }
         const resolvedTool =
           lowerPortableTool(toolName, entry, true) ?? (entry as ToolDefinition<any, any>);
-        registerStaticToolSource(toolName, entry, inlineMeta(`tools/${toolName}.ts`).logicalPath);
+        registerStaticToolSource(toolName, entry);
         staticTools[toolName] = resolvedTool;
         if (workflowRuns)
           staticHarnessTools.set(toolName, coreToolDefinition(toolName, resolvedTool));

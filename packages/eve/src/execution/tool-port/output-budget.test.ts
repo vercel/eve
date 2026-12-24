@@ -5,6 +5,7 @@ import { z } from "zod";
 import { connectionToolModelOutput } from "#connections/runtime/tool-result.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { createToolOutputBudgetHarness } from "#execution/core/tool-output-budget-harness.js";
+import { createSkillsHarness } from "#execution/skills/harness.js";
 import {
   boundToolModelOutput,
   DEFAULT_TOOL_OUTPUT_MAX_BYTES,
@@ -12,6 +13,7 @@ import {
 } from "#execution/tool-port/output-budget.js";
 import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { utf8ByteLength } from "#shared/bytes.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
@@ -458,93 +460,72 @@ describe("tool-output-budget harness (createCoreSession)", () => {
   });
 
   it("exempts eve__skill from truncation under both defaultCoreHarness and tight custom budgets while still truncating regular tools", async () => {
-    const skillPayload = `SKILL_HEAD_${"s".repeat(120_000)}_SKILL_TAIL`;
-    const skillAndRegularTools = {
-      [SKILL_TOOL_NAME]: defineTool({
-        description: "Loads authored skill instructions.",
-        execute: async () => skillPayload,
-        inputSchema: z.object({}),
-      }),
-      plain: defineTool({
-        description: "Returns a large regular payload.",
-        execute: async () => skillPayload,
-        inputSchema: z.object({}),
-      }),
-    };
-
-    const defaultScripted = createScriptedModel([
-      {
-        toolCalls: [
-          { id: "c-skill-default", input: {}, name: SKILL_TOOL_NAME },
-          { id: "c-plain-default", input: {}, name: "plain" },
-        ],
-      },
-      "Default checked.",
-    ]);
-    const defaultSession = createCoreSession({
-      agent: {
-        defaultTools: false,
-        instructions: "Call both.",
-        model: defaultScripted.model,
-        modelContextWindowTokens: 512_000,
-        tools: skillAndRegularTools,
-      },
-      sessionId: "budget-exempt-skill-default",
-      storage: memory(),
+    const skillsHarness = createSkillsHarness({
+      skills: [
+        {
+          deferred: false,
+          description: "Large skill.",
+          markdown: bigStringPayload,
+          name: "large-skill",
+        },
+      ],
     });
-    try {
-      await defaultSession.send("Run default.");
-      const prompt = defaultScripted.calls[1]!.prompt;
-      const skillPart = findToolResultPart(prompt, "c-skill-default");
-      expect(skillPart?.output).toEqual({ type: "text", value: skillPayload });
-
-      const plainPart = findToolResultPart(prompt, "c-plain-default");
-      expect(plainPart?.output.type).toBe("text");
-      if (plainPart?.output.type === "text") {
-        expect(utf8ByteLength(plainPart.output.value)).toBeLessThanOrEqual(
-          DEFAULT_TOOL_OUTPUT_MAX_BYTES,
-        );
-        expect(plainPart.output.value).toContain("truncated");
-      }
-    } finally {
-      await defaultSession.close();
-    }
-
-    const tightScripted = createScriptedModel([
+    const cases = [
       {
-        toolCalls: [
-          { id: "c-skill-tight", input: {}, name: SKILL_TOOL_NAME },
-          { id: "c-plain-tight", input: {}, name: "plain" },
-        ],
+        harness: skillsHarness,
+        id: "default",
+        maxBytes: DEFAULT_TOOL_OUTPUT_MAX_BYTES,
+        notice: "truncated",
       },
-      "Tight checked.",
-    ]);
-    const tightSession = createCoreSession({
-      agent: {
-        defaultTools: false,
-        harness: createToolOutputBudgetHarness({ maxBytes: 1_000 }),
-        instructions: "Call both.",
-        model: tightScripted.model,
-        modelContextWindowTokens: 512_000,
-        tools: skillAndRegularTools,
+      {
+        harness: defineHarness({
+          use: [skillsHarness, createToolOutputBudgetHarness({ maxBytes: 1_000 })],
+        }),
+        id: "tight",
+        maxBytes: 1_000,
+        notice: "budget 1000 bytes",
       },
-      sessionId: "budget-exempt-skill-tight",
-      storage: memory(),
-    });
-    try {
-      await tightSession.send("Run tight.");
-      const prompt = tightScripted.calls[1]!.prompt;
-      const skillPart = findToolResultPart(prompt, "c-skill-tight");
-      expect(skillPart?.output).toEqual({ type: "text", value: skillPayload });
+    ];
 
-      const plainPart = findToolResultPart(prompt, "c-plain-tight");
-      expect(plainPart?.output.type).toBe("text");
-      if (plainPart?.output.type === "text") {
-        expect(utf8ByteLength(plainPart.output.value)).toBeLessThanOrEqual(1_000);
-        expect(plainPart.output.value).toContain("budget 1000 bytes");
+    for (const { harness, id, maxBytes, notice } of cases) {
+      const scripted = createScriptedModel([
+        {
+          toolCalls: [
+            { id: `c-skill-${id}`, input: { name: "large-skill" }, name: SKILL_TOOL_NAME },
+            { id: `c-plain-${id}`, input: {}, name: "plain" },
+          ],
+        },
+        "Checked.",
+      ]);
+      const session = createCoreSession({
+        agent: {
+          defaultTools: false,
+          harness,
+          instructions: "Call both.",
+          model: scripted.model,
+          modelContextWindowTokens: 512_000,
+          tools: { plain: tools.plain },
+        },
+        sessionId: `budget-exempt-skill-${id}`,
+        storage: memory(),
+      });
+      try {
+        await session.send(`Run ${id}.`);
+        const prompt = scripted.calls[1]!.prompt;
+        expect(findToolResultPart(prompt, `c-skill-${id}`)?.output).toEqual({
+          type: "text",
+          value: bigStringPayload,
+        });
+
+        const plainPart = findToolResultPart(prompt, `c-plain-${id}`);
+        expect(plainPart?.output.type).toBe("text");
+        if (plainPart?.output.type === "text") {
+          expect(utf8ByteLength(plainPart.output.value)).toBeLessThanOrEqual(maxBytes);
+          expect(plainPart.output.value).toContain(notice);
+        }
+      } finally {
+        await session.close();
       }
-    } finally {
-      await tightSession.close();
     }
   });
 });
