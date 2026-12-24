@@ -5,7 +5,7 @@ import type { DockerCli, DockerProcess } from "#sandbox/runtime/bindings/docker-
 import { stopDockerContainerIfRunning } from "#sandbox/runtime/bindings/docker-container.js";
 import { setDockerNetworkPolicy } from "#sandbox/runtime/bindings/docker-network.js";
 import { expectDockerSuccess } from "#sandbox/runtime/bindings/docker-utils.js";
-import { withConnectionFastPaths } from "#sandbox/runtime/internal-shell.js";
+import { loginShellExecArgs, withConnectionFastPaths } from "#sandbox/runtime/internal-shell.js";
 import { shellQuote } from "#shared/shell-quote.js";
 import { streamToBuffer } from "#sandbox/runtime/stream-utils.js";
 import type { DockerSandboxSession } from "#public/sandbox/docker.js";
@@ -40,6 +40,78 @@ const DOCKER_KILL_TREE_SCRIPT = [
 
 const DOCKER_READ_MISSING_EXIT_CODE = 43;
 const DOCKER_READ_STDERR_MAX_BYTES = 4096;
+const DOCKER_WRITE_BATCH_MAX_SCRIPT_BYTES = 96 * 1024;
+const DOCKER_WRITE_BATCH_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
+
+interface DockerWriteBatch {
+  readonly files: readonly { readonly content: Uint8Array; readonly path: string }[];
+  readonly payload: Buffer;
+  readonly script: string;
+}
+
+function buildDockerWriteBatches(
+  files: readonly { readonly content: Uint8Array; readonly path: string }[],
+): DockerWriteBatch[] {
+  const batches: DockerWriteBatch[] = [];
+  let batchFiles: { readonly content: Uint8Array; readonly path: string }[] = [];
+  let lines: string[] = ["set -e"];
+  let createdDirs = new Set<string>();
+  let scriptBytes = Buffer.byteLength("set -e\n");
+  let payloadBytes = 0;
+
+  const flush = () => {
+    if (batchFiles.length === 0) return;
+    batches.push({
+      files: batchFiles,
+      payload: Buffer.concat(
+        batchFiles.filter((file) => file.content.byteLength > 0).map((file) => file.content),
+      ),
+      script: lines.join("\n"),
+    });
+    batchFiles = [];
+    lines = ["set -e"];
+    createdDirs = new Set<string>();
+    scriptBytes = Buffer.byteLength("set -e\n");
+    payloadBytes = 0;
+  };
+
+  for (const file of files) {
+    const dir = posixDirname(file.path);
+    const quotedPath = shellQuote(file.path);
+    const writeLine =
+      file.content.byteLength === 0
+        ? `: > ${quotedPath}`
+        : `head -c ${file.content.byteLength} > ${quotedPath}`;
+    const mkdirLine = createdDirs.has(dir) ? undefined : `mkdir -p ${shellQuote(dir)}`;
+    const addedScriptBytes =
+      (mkdirLine === undefined ? 0 : Buffer.byteLength(mkdirLine) + 1) +
+      Buffer.byteLength(writeLine) +
+      1;
+    const addedPayloadBytes = file.content.byteLength;
+
+    if (
+      batchFiles.length > 0 &&
+      (scriptBytes + addedScriptBytes > DOCKER_WRITE_BATCH_MAX_SCRIPT_BYTES ||
+        payloadBytes + addedPayloadBytes > DOCKER_WRITE_BATCH_MAX_PAYLOAD_BYTES)
+    ) {
+      flush();
+    }
+
+    if (!createdDirs.has(dir)) {
+      const dirLine = `mkdir -p ${shellQuote(dir)}`;
+      createdDirs.add(dir);
+      lines.push(dirLine);
+      scriptBytes += Buffer.byteLength(dirLine) + 1;
+    }
+    lines.push(writeLine);
+    scriptBytes += Buffer.byteLength(writeLine) + 1;
+    payloadBytes += addedPayloadBytes;
+    batchFiles.push(file);
+  }
+
+  flush();
+  return batches;
+}
 
 async function openDockerReadStream(
   child: DockerProcess,
@@ -120,9 +192,10 @@ export function createDockerConnection(input: {
         args.push("-e", `${key}=${value}`);
       }
       const pidFilePath = `${DOCKER_SPAWN_PID_FILE_PREFIX}${randomUUID()}.pid`;
+      const loginCommand = `bash ${loginShellExecArgs(options.command).map(shellQuote).join(" ")}`;
       const wrapped =
         `echo "$$" > ${shellQuote(pidFilePath)}; ` +
-        `bash -lc ${shellQuote(options.command)}; ` +
+        `${loginCommand}; ` +
         `status=$?; rm -f ${shellQuote(pidFilePath)}; exit $status`;
       args.push(containerIdentity, "bash", "-c", wrapped);
 
@@ -185,19 +258,16 @@ export function createDockerConnection(input: {
     },
     stop: () => stopDockerContainerIfRunning(cli, containerIdentity),
     async writeFiles(options) {
-      for (const file of options.files) {
-        const result = await cli.run(
-          [
-            "exec",
-            "-i",
-            containerIdentity,
-            "sh",
-            "-c",
-            `mkdir -p ${shellQuote(posixDirname(file.path))} && cat > ${shellQuote(file.path)}`,
-          ],
-          { signal: options.signal, stdin: file.content },
-        );
-        expectDockerSuccess(result, `write "${file.path}" into sandbox container`);
+      for (const batch of buildDockerWriteBatches(options.files)) {
+        const result = await cli.run(["exec", "-i", containerIdentity, "sh", "-c", batch.script], {
+          signal: options.signal,
+          stdin: batch.payload,
+        });
+        const label =
+          batch.files.length === 1
+            ? `write "${batch.files[0]!.path}" into sandbox container`
+            : `write ${batch.files.length} files into sandbox container (starting at "${batch.files[0]!.path}")`;
+        expectDockerSuccess(result, label);
       }
     },
   };

@@ -89,4 +89,31 @@ describe("docker CLI", () => {
     );
     await child.wait();
   });
+
+  it("ignores EPIPE on stdin and surfaces the container exit code when docker exits early", async () => {
+    spawn.mockImplementationOnce(() => {
+      const child = Object.assign(new ChildProcess(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      });
+      child.stdin.end = ((..._args: unknown[]) => {
+        child.stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+        return child.stdin;
+      }) as typeof child.stdin.end;
+      queueMicrotask(() => {
+        child.stderr.end("container stopped\n");
+        child.emit("close", 125);
+      });
+      return child;
+    });
+
+    const { createDockerCli } = await import("./docker-cli.js");
+    const result = await createDockerCli().run(["exec", "-i", "cid", "sh", "-c", "exit 125"], {
+      stdin: Buffer.from("payload"),
+    });
+
+    expect(result.exitCode).toBe(125);
+    expect(result.stderr).toContain("container stopped");
+  });
 });

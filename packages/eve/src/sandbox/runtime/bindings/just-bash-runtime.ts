@@ -11,9 +11,15 @@ import type {
   JustBashSandboxCreateOptions,
 } from "#sandbox/contracts/just-bash-sandbox.js";
 import { SANDBOX_AGENT_ENV, type SandboxConnection } from "#public/sandbox/provider.js";
+import { HOST_SKILL_ROOT_ENV } from "#sandbox/skill-paths.js";
 import { WORKSPACE_ROOT } from "#sandbox/workspace-types.js";
 import { isObject } from "#shared/guards.js";
 
+const JUST_BASH_SKILLS_ROOT = `${WORKSPACE_ROOT}/skills`;
+const JUST_BASH_BASE_ENV: Readonly<Record<string, string>> = {
+  ...SANDBOX_AGENT_ENV,
+  [HOST_SKILL_ROOT_ENV]: JUST_BASH_SKILLS_ROOT,
+};
 const LOCAL_SANDBOX_METADATA_VERSION = 1;
 const LOCAL_SANDBOX_FILESYSTEM_DIRECTORY_NAME = "fs";
 const LOCAL_SANDBOX_METADATA_FILE_NAME = "metadata.json";
@@ -122,7 +128,7 @@ export async function createBashSandbox(input: {
       }),
       ...(input.experimental?.customCommands ?? []),
     ],
-    env: metadata === null ? undefined : { ...metadata.env },
+    env: metadata === null ? { ...JUST_BASH_BASE_ENV } : { ...JUST_BASH_BASE_ENV, ...metadata.env },
     fs: filesystem,
     javascript: input.javascript,
     network: {
@@ -132,6 +138,8 @@ export async function createBashSandbox(input: {
   });
 
   return {
+    homeDir: "/",
+    skillsRoot: JUST_BASH_SKILLS_ROOT,
     async captureState() {
       await writeLocalMetadata(metadataPath, {
         env: { ...sandbox.bashEnvInstance.getEnv() },
@@ -164,7 +172,7 @@ export async function createBashSandbox(input: {
         args: [wrapped],
         cmd: "eval",
         detached: true,
-        env: { ...SANDBOX_AGENT_ENV, ...options.env },
+        env: { ...JUST_BASH_BASE_ENV, ...options.env },
         signal: options.signal,
       });
       return adaptMultiplexedCommandToSandboxProcess({

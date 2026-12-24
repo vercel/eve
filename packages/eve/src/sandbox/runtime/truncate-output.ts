@@ -8,6 +8,33 @@ export const MAX_LINE_LENGTH = 2000;
 
 const LINE_TRUNCATION_SUFFIX = " [truncated]";
 
+export interface OutputTruncationBudget {
+  readonly maxBytes?: number;
+  readonly maxLineLength?: number;
+  readonly maxLines?: number;
+}
+
+export interface ResolvedOutputTruncationBudget {
+  readonly maxBytes: number;
+  readonly maxLineLength: number;
+  readonly maxLines: number;
+}
+
+export function resolveOutputTruncationBudget(
+  budget?: OutputTruncationBudget,
+): ResolvedOutputTruncationBudget {
+  return {
+    maxBytes: resolvePositiveInt(budget?.maxBytes, MAX_OUTPUT_BYTES),
+    maxLineLength: resolvePositiveInt(budget?.maxLineLength, MAX_LINE_LENGTH),
+    maxLines: resolvePositiveInt(budget?.maxLines, MAX_OUTPUT_LINES),
+  };
+}
+
+function resolvePositiveInt(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value) || value < 1) return fallback;
+  return Math.floor(value);
+}
+
 interface TruncationResult {
   readonly output: string;
   readonly truncated: boolean;
@@ -16,15 +43,19 @@ interface TruncationResult {
   readonly outputLines: number;
 }
 
-export function truncateHead(text: string): TruncationResult {
-  return truncateByDirection(text, "head");
+export function truncateHead(text: string, budget?: OutputTruncationBudget): TruncationResult {
+  return truncateByDirection(text, "head", resolveOutputTruncationBudget(budget));
 }
 
-export function truncateTail(text: string): TruncationResult {
-  return truncateByDirection(text, "tail");
+export function truncateTail(text: string, budget?: OutputTruncationBudget): TruncationResult {
+  return truncateByDirection(text, "tail", resolveOutputTruncationBudget(budget));
 }
 
-function truncateByDirection(text: string, direction: "head" | "tail"): TruncationResult {
+function truncateByDirection(
+  text: string,
+  direction: "head" | "tail",
+  budget: ResolvedOutputTruncationBudget,
+): TruncationResult {
   if (text.length === 0) {
     return {
       output: "",
@@ -49,17 +80,17 @@ function truncateByDirection(text: string, direction: "head" | "tail"): Truncati
 
   for (
     let i = start;
-    i >= 0 && i < logicalLines.length && kept.length < MAX_OUTPUT_LINES;
+    i >= 0 && i < logicalLines.length && kept.length < budget.maxLines;
     i += step
   ) {
     const rawLine = logicalLines[i] ?? "";
-    if (rawLine.length > MAX_LINE_LENGTH) {
+    if (rawLine.length > budget.maxLineLength) {
       lineTruncated = true;
     }
-    const line = capLineLength(rawLine);
+    const line = capLineLength(rawLine, budget.maxLineLength);
     const lineBytes = Buffer.byteLength(line, "utf8") + 1;
 
-    if (bytes + lineBytes > MAX_OUTPUT_BYTES && kept.length > 0) {
+    if (bytes + lineBytes > budget.maxBytes && kept.length > 0) {
       break;
     }
 
@@ -84,12 +115,12 @@ function truncateByDirection(text: string, direction: "head" | "tail"): Truncati
   };
 }
 
-export function capLineLength(line: string): string {
-  if (line.length <= MAX_LINE_LENGTH) {
+export function capLineLength(line: string, maxLineLength: number = MAX_LINE_LENGTH): string {
+  if (line.length <= maxLineLength) {
     return line;
   }
-  const after = graphemeBoundaryAtOrAfter(line, MAX_LINE_LENGTH);
+  const after = graphemeBoundaryAtOrAfter(line, maxLineLength);
   const cut =
-    after === MAX_LINE_LENGTH ? MAX_LINE_LENGTH : previousGraphemeBoundary(line, MAX_LINE_LENGTH);
+    after === maxLineLength ? maxLineLength : previousGraphemeBoundary(line, maxLineLength);
   return line.slice(0, cut) + LINE_TRUNCATION_SUFFIX;
 }

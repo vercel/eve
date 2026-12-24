@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createDockerSandboxHarness } from "#testing/sandbox/docker-sandbox-runtime.js";
+import { createFakeDockerCli } from "#testing/sandbox/fake-docker-cli.js";
 import type { DockerCli } from "#sandbox/runtime/bindings/docker-cli.js";
+import { createDockerConnection } from "#sandbox/runtime/bindings/docker-connection.js";
 import { ensureDockerBaseImage } from "#sandbox/runtime/bindings/docker-templates.js";
+import { loginShellExecArgs } from "#sandbox/runtime/internal-shell.js";
 
 function createContainerStoreCli() {
   let exists = false;
@@ -295,5 +298,73 @@ describe("ensureDockerBaseImage", () => {
     ).rejects.toThrow(/manifest unknown/);
 
     expect(pulls).toBe(1);
+  });
+});
+
+describe("createDockerConnection", () => {
+  it("batches writeFiles into a single docker exec call with exact framing for UTF-8, binary, 0-byte, and overwrite entries", async () => {
+    const fake = createFakeDockerCli();
+    const connection = createDockerConnection({
+      cli: fake.cli,
+      containerIdentity: "sha256:test-container",
+    });
+
+    const binary = new Uint8Array([0, 1, 2, 255, 10, 0]);
+    await connection.writeFiles({
+      files: [
+        { content: Buffer.from("first"), path: "/workspace/a/file.txt" },
+        { content: new Uint8Array(0), path: "/workspace/a/empty.txt" },
+        { content: binary, path: "/workspace/b/raw.bin" },
+        { content: Buffer.from("second"), path: "/workspace/a/file.txt" },
+      ],
+    });
+
+    expect(fake.calls).toHaveLength(1);
+    const call = fake.calls[0]!;
+    expect(call.args.slice(0, 5)).toEqual(["exec", "-i", "sha256:test-container", "sh", "-c"]);
+    const script = call.args[5]!;
+    expect(script).toContain("mkdir -p '/workspace/a'");
+    expect(script).toContain("mkdir -p '/workspace/b'");
+    expect(script).toContain("head -c 5 > '/workspace/a/file.txt'");
+    expect(script).toContain(": > '/workspace/a/empty.txt'");
+    expect(script).toContain("head -c 6 > '/workspace/b/raw.bin'");
+    expect(script).toContain("head -c 6 > '/workspace/a/file.txt'");
+    expect(call.stdin).toEqual(
+      Buffer.concat([Buffer.from("first"), Buffer.from(binary), Buffer.from("second")]),
+    );
+  });
+
+  it("splits writeFiles across multiple docker exec calls when script or payload bounds are exceeded", async () => {
+    const fake = createFakeDockerCli();
+    const connection = createDockerConnection({
+      cli: fake.cli,
+      containerIdentity: "sha256:test-container",
+    });
+
+    const files = Array.from({ length: 1_800 }, (_, i) => ({
+      content: Buffer.from("x"),
+      path: `/workspace/many-files/subdir-${Math.floor(i / 50)}/item-${String(i).padStart(4, "0")}.txt`,
+    }));
+    await connection.writeFiles({ files });
+
+    expect(fake.calls.length).toBeGreaterThan(1);
+    expect(fake.calls.length).toBeLessThan(10);
+  });
+
+  it("protects spawn login-shell exit codes from ~/.bash_logout via exec wrapper", async () => {
+    const fake = createFakeDockerCli();
+    const connection = createDockerConnection({
+      cli: fake.cli,
+      containerIdentity: "sha256:test-container",
+    });
+
+    await connection.spawn({
+      command: "set -e; exit 3",
+      env: {},
+      workingDirectory: "/workspace",
+    });
+
+    const script = fake.calls[0]?.args.at(-1) ?? "";
+    expect(script).toContain(loginShellExecArgs("set -e; exit 3")[1]!);
   });
 });

@@ -5,17 +5,37 @@ import {
 } from "#context/sandbox-environment.js";
 import type { SandboxPreparedArtifact, SandboxProviderFiles } from "#shared/sandbox-provider.js";
 import type {
+  SandboxPortUrlOptions,
   SandboxProcess,
   SandboxRemovePathOptions,
   SandboxSession,
   SandboxWriteFilesOptions,
 } from "#shared/sandbox-session.js";
 
+/** Options passed to {@link SandboxConnection.readTextRange} for bounded 1-based line reads. */
+export interface SandboxReadTextRangeOptions {
+  readonly limit: number;
+  readonly maxBytes?: number;
+  readonly offset: number;
+  readonly path: string;
+  readonly signal?: AbortSignal;
+}
+
+/** Result returned by {@link SandboxConnection.readTextRange} for a text file slice. */
+export interface SandboxReadTextRangeResult {
+  readonly text: string;
+  readonly totalLines: number;
+  readonly truncated?: boolean;
+}
+
 /** A JSON-compatible value: what a provider may return as an artifact or session state. */
 export type SandboxJson = SandboxPreparedArtifact;
 
 /** Members eve owns on every live sandbox, which a connection's extensions cannot replace. */
-type ReservedSessionMember = keyof SandboxSession | "delete" | "stop";
+type ReservedSessionMember =
+  | Exclude<keyof SandboxSession, "getPortUrl" | "ports">
+  | "delete"
+  | "stop";
 
 /**
  * The byte-level connection to one sandbox that a provider implements. eve
@@ -31,6 +51,21 @@ export interface SandboxConnection<Extensions extends object = {}> {
    * must exist when eve first runs a command.
    */
   readonly workspaceRoot?: string;
+  /**
+   * Absolute path of the sandbox user's home directory, when known statically.
+   * Declaring it lets eve resolve `$HOME` and `~` paths without spawning a
+   * shell probe.
+   */
+  readonly homeDir?: string;
+  /**
+   * Absolute directory where skill packages are stored inside this sandbox,
+   * when the provider manages skills outside `$HOME/.agents/skills`.
+   */
+  readonly skillsRoot?: string;
+  /** Exposed port numbers when the provider maps sandbox ports to reachable URLs. */
+  readonly ports?: readonly number[];
+  /** Resolves the reachable URL for an exposed sandbox port when supported by the provider. */
+  getPortUrl?(options: SandboxPortUrlOptions): string | PromiseLike<string>;
   /**
    * Runs `command` as a Bash login-shell script (`bash -lc`) in
    * `workingDirectory`, with the sandbox's environment plus `env`. `env`
@@ -52,6 +87,15 @@ export interface SandboxConnection<Extensions extends object = {}> {
     readonly signal?: AbortSignal;
     readonly path: string;
   }): Promise<Uint8Array | ReadableStream<Uint8Array> | null>;
+  /**
+   * Optional bounded 1-based line-range read used by `read_file` to avoid
+   * transferring whole large text files. Return `null` when the path does not
+   * exist, `undefined` to fall back to `readFile()` (for example for binary,
+   * image, or PDF files), or the requested text slice and total line count.
+   */
+  readTextRange?(
+    options: SandboxReadTextRangeOptions,
+  ): Promise<SandboxReadTextRangeResult | null | undefined>;
   /** Creates missing parent directories and overwrites existing files. The only write primitive. */
   writeFiles(options: SandboxWriteFilesOptions): Promise<void>;
   /** `force` ignores a missing path; `recursive` removes a non-empty directory. */
