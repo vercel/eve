@@ -23,6 +23,11 @@ function server(
   respond: (request: Incoming) => Promise<Response | undefined>,
   options: {
     readonly sessionful?: boolean;
+    readonly authorization?: {
+      principalType: "app";
+      getToken(): Promise<{ token: string; expiresAt?: number }>;
+      evict(): void;
+    };
     readonly headers?: Record<string, () => string>;
   } = {},
 ) {
@@ -72,6 +77,7 @@ function server(
     sourceId: "connections/knowledge",
     sourceKind: "module",
     headers: options.headers,
+    authorization: options.authorization,
     protocol: "mcp",
     protocolVersionDiscovery: false,
     skills: true,
@@ -87,6 +93,24 @@ function server(
 
 function reply(request: RpcRequest, result: unknown): Response {
   return Response.json({ jsonrpc: "2.0", id: request.id, result });
+}
+
+function sessionContext() {
+  const ctx = new ContextContainer();
+  ctx.set(SessionKey, {
+    auth: { current: null, initiator: null },
+    sessionId: "shared",
+    turn: { id: "one", sequence: 1 },
+  });
+  return ctx;
+}
+
+function challenge(request: Incoming) {
+  return reply(request, {
+    _meta: { "mcp/www_authenticate": "Bearer" },
+    content: [],
+    isError: true,
+  });
 }
 
 function gate() {
@@ -115,13 +139,132 @@ afterEach(async () => {
 });
 
 describe("MCP concurrent requests", () => {
-  it("keeps sessionful listings and tool calls usable with per-request headers", async () => {
-    const ctx = new ContextContainer();
-    ctx.set(SessionKey, {
-      auth: { current: null, initiator: null },
-      sessionId: "shared",
-      turn: { id: "one", sequence: 1 },
+  it("reuses session state after a bearer expires, including parallel calls with the new token", async () => {
+    let token = "expired";
+    const { client, call, requests, initializes } = server(async () => undefined, {
+      sessionful: true,
+      authorization: {
+        principalType: "app",
+        getToken: async () => ({ token, expiresAt: token === "expired" ? 0 : Date.now() + 60000 }),
+        evict: vi.fn(),
+      },
     });
+    await contextStorage.run(new ContextContainer(), async () => {
+      await client.getToolMetadata();
+      token = "fresh";
+      await Promise.all([call("public", "one"), call("public", "two")]);
+      await call("public", "three");
+    });
+    const calls = requests.filter((request) => request.method === "tools/call");
+    expect(calls.map((request) => request.headers.get("authorization"))).toEqual(
+      Array(3).fill("Bearer fresh"),
+    );
+    expect(calls.map((request) => request.session)).toEqual(["2", "2", "2"]);
+    expect(initializes()).toBe(2);
+  });
+
+  it("reuses the replacement session after refreshing a 401 during a tool call", async () => {
+    let token = "old";
+    const { client, call, requests } = server(
+      async (request) => {
+        if (
+          request.method === "tools/call" &&
+          request.headers.get("authorization") === "Bearer old"
+        )
+          return new Response(null, { status: 401 });
+        return undefined;
+      },
+      {
+        sessionful: true,
+        authorization: {
+          principalType: "app",
+          getToken: async () => ({ token }),
+          evict: () => {
+            token = "new";
+          },
+        },
+      },
+    );
+    await contextStorage.run(new ContextContainer(), async () => {
+      await client.getToolMetadata();
+      await call("private");
+      await call("public");
+    });
+    expect(requests.filter((r) => r.method === "tools/call").map((r) => r.session)).toEqual([
+      "1",
+      "2",
+      "2",
+    ]);
+  });
+
+  it("evicts a challenged bearer after a per-request header changes the session", async () => {
+    const evict = vi.fn();
+    const ctx = sessionContext();
+    let next = 0;
+    const { client, call, requests } = server(
+      async (request) => (request.method === "tools/call" ? challenge(request) : undefined),
+      {
+        sessionful: true,
+        headers: { "x-request-id": () => String(++next) },
+        authorization: {
+          principalType: "app",
+          getToken: async () => ({ token: "rejected" }),
+          evict,
+        },
+      },
+    );
+    await contextStorage.run(ctx, async () => {
+      await expect(call()).rejects.toBeInstanceOf(ConnectionAuthorizationRequiredError);
+      expect(evict).toHaveBeenCalledOnce();
+      await client.getToolMetadata();
+    });
+    expect(requests.filter((r) => r.method === "tools/list")).toHaveLength(2);
+  });
+
+  it.each([true, false])(
+    "only evicts a late challenged bearer if still cached (same: %s)",
+    async (same) => {
+      const ctx = sessionContext();
+      const blocked = gate();
+      const evict = vi.fn();
+      let id = "a";
+      const { client, call } = server(
+        async (request) => {
+          if (request.params?.name !== "private") return undefined;
+          await blocked.wait();
+          return challenge(request);
+        },
+        {
+          sessionful: true,
+          headers: { "x-request-id": () => id },
+          authorization: {
+            principalType: "app",
+            getToken: async () => ({
+              token: same ? "stable" : id,
+              expiresAt: !same && id === "a" ? 0 : Date.now() + 60_000,
+            }),
+            evict,
+          },
+        },
+      );
+      await contextStorage.run(ctx, async () => {
+        await client.getToolMetadata();
+        const late = settle(call("private"));
+        await blocked.entered;
+        id = "b";
+        await call("public");
+        blocked.release();
+        await expect(late).resolves.toHaveProperty(
+          "error",
+          expect.any(ConnectionAuthorizationRequiredError),
+        );
+        expect(evict).toHaveBeenCalledTimes(same ? 1 : 0);
+      });
+    },
+  );
+
+  it("keeps sessionful listings and tool calls usable with per-request headers", async () => {
+    const ctx = sessionContext();
     let next = 0;
     const { client, call, requests } = server(async () => undefined, {
       sessionful: true,
@@ -170,12 +313,7 @@ describe("MCP concurrent requests", () => {
   );
 
   it("does not reuse a pending anonymous catalog after a challenge and sign-in", async () => {
-    const ctx = new ContextContainer();
-    ctx.set(SessionKey, {
-      auth: { current: null, initiator: null },
-      sessionId: "test",
-      turn: { id: "turn", sequence: 1 },
-    });
+    const ctx = sessionContext();
     await contextStorage.run(ctx, async () => {
       const anonymousRequest = gate();
       let token = "anonymous";
@@ -209,7 +347,7 @@ describe("MCP concurrent requests", () => {
 
   it.each(["skill 401", "tool 401", "tool challenge"])(
     "does not cancel an in-flight tool call on a %s",
-    async (challenge) => {
+    async (kind) => {
       const publicRequest = gate();
       const { client, requests, call, read } = server(async (request) => {
         if (request.method === "tools/call" && request.params?.name === "public") {
@@ -217,13 +355,7 @@ describe("MCP concurrent requests", () => {
           return undefined;
         }
         if (request.method === "skills/get" || request.params?.name === "private") {
-          if (challenge === "tool challenge") {
-            return reply(request, {
-              _meta: { "mcp/www_authenticate": "Bearer" },
-              content: [],
-              isError: true,
-            });
-          }
+          if (kind === "tool challenge") return challenge(request);
           return new Response(null, { status: 401 });
         }
         return undefined;
@@ -231,7 +363,7 @@ describe("MCP concurrent requests", () => {
       await client.getToolMetadata();
       const publicResult = settle(call());
       await publicRequest.entered;
-      const denied = challenge === "skill 401" ? read() : call("private");
+      const denied = kind === "skill 401" ? read() : call("private");
       await expect(denied).rejects.toBeInstanceOf(ConnectionAuthorizationRequiredError);
       publicRequest.release();
       await expect(publicResult).resolves.toEqual({ value: content });
