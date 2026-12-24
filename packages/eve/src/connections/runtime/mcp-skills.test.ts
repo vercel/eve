@@ -108,11 +108,6 @@ function createClient(
   return client;
 }
 
-/**
- * Routes `fetch` to an in-memory MCP server (an eve skills server by default), records every
- * JSON-RPC request the real SDK client sends through it, and connects with `skills: true`.
- * `rewrites` edit the server's result for a method before the client sees it.
- */
 function fixture(
   server: Readonly<Record<string, Files>> | Handler = { guide: { "SKILL.md": GUIDE } },
   rewrites: Readonly<Record<string, Rewrite>> = {},
@@ -150,7 +145,6 @@ describe("McpConnectionClient SEP-2640 skills", () => {
     vi.unstubAllGlobals();
   });
 
-  // In both credential tests the first scope sees a private file the second does not.
   const scopedServers = () => ({
     first: createSkillsServer({ guide: { "SKILL.md": GUIDE, "private.md": "private" } }),
     second: createSkillsServer({ guide: { "SKILL.md": GUIDE } }),
@@ -643,7 +637,6 @@ describe("McpConnectionClient SEP-2640 skills", () => {
   });
 
   it("preserves distinct nested URI identities when skill names collide", async () => {
-    // eve's server names skills by one root segment, so this server hands out nested roots.
     const roots = [
       "refunds",
       "acme/billing/refunds",
@@ -693,7 +686,6 @@ describe("McpConnectionClient SEP-2640 skills", () => {
       beta: { "SKILL.md": skillDoc("beta", "Second skill.") },
     });
     const { client, methods, read } = fixture(
-      // The rewrite below simulates pagination; hide its synthetic cursor from eve's server.
       async (request) => {
         const rpc = (await request.clone().json()) as RecordedRequest;
         if (rpc.params) Reflect.deleteProperty(rpc.params, "cursor");
