@@ -132,9 +132,9 @@ describe("MCP concurrent requests", () => {
       const [listed, skills] = await Promise.all([client.getToolMetadata(), client.listSkills()]);
       expect(listed.map((t) => t.name)).toEqual(["public", "private"]);
       expect(skills).toEqual([]);
-      await call();
+      await Promise.all(Array.from({ length: 6 }, (_, index) => call("public", String(index))));
     });
-    expect(requests.filter((r) => r.method === "tools/call")).toHaveLength(1);
+    expect(requests.filter((r) => r.method === "tools/call")).toHaveLength(6);
     const sessions = requests.filter((r) => r.method === "initialize");
     for (const request of requests) {
       if (!request.session) continue;
