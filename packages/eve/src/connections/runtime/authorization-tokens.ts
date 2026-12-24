@@ -1,12 +1,13 @@
 import type { AlsContext, ContextContainer } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
+import { CONNECTION_AUTHORIZATION_TOKENS_KEY_NAME } from "#context/key-names.js";
 import type { TokenResult } from "#shared/connection-types.js";
 
 type PrincipalTokenCache = Readonly<Record<string, TokenResult>>;
 
 export const ConnectionAuthorizationTokensKey = new ContextKey<
   Readonly<Record<string, PrincipalTokenCache>>
->("eve.connectionAuthorizationTokens");
+>(CONNECTION_AUTHORIZATION_TOKENS_KEY_NAME);
 
 export function readCachedToken(
   ctx: AlsContext,

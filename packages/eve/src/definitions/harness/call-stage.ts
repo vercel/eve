@@ -1,5 +1,5 @@
 import { tasksSnapshotOf } from "#definitions/harness/context.js";
-import { hasStage, runOnion, type HarnessStack } from "#definitions/harness/stack.js";
+import { hasStage, runOnion, type HarnessStack } from "#definitions/harness/stack-model.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import * as HD from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";

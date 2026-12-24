@@ -1297,8 +1297,7 @@ const EXTENDED_LEAF_EXEMPTIONS = [
       from === "internal/vercel/build-agent-workspace.ts") &&
     target.startsWith("#framework/adapters/vercel/"),
 ];
-const CONTEXT_CORE_VALUE_PREFIXES =
-  /^#(?:context|shared|protocol|approval|kernel|harness|definitions|execution\/core)\//;
+const CONTEXT_CORE_VALUE_PREFIXES = /^#(?:context|shared|protocol)\//;
 const EXECUTION_CORE_FORBIDDEN_VALUE_RE =
   /^#(?:hosts\/workflow|internal|cli|setup|channels|sandbox|execution\/session)\//;
 const CLIENT_ALLOWED_HASH_RE = /^#(?:client|protocol|shared|backcompat)\//;
@@ -1387,6 +1386,19 @@ export function checkDomainImports(file, violations) {
       EXECUTION_CORE_FORBIDDEN_VALUE_RE.test(target)
     ) {
       rule = 89;
+    }
+    if (
+      from.startsWith("execution/compaction/strategies/") &&
+      target.startsWith("#execution/core/")
+    ) {
+      rule = 98;
+    }
+    if (
+      from.startsWith("definitions/harness/") &&
+      from !== "definitions/harness/stack.ts" &&
+      target === "#definitions/harness/stack.js"
+    ) {
+      rule = 99;
     }
     if (rule !== undefined) {
       push(

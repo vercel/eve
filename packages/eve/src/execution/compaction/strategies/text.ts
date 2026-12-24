@@ -23,7 +23,7 @@ import {
   belowThreshold,
   budgetAgainstWindow,
   budgetAt,
-  type CompactionBudget,
+  type CompactionWindow,
   historyBudget,
   thresholdTokens,
 } from "./budget.js";
@@ -109,7 +109,7 @@ export function textCompactionStrategy(
 
   const compactWithin = async (
     ctx: HarnessCompactContext,
-    budget: CompactionBudget,
+    budget: CompactionWindow,
     nextStepRoom: "optional" | "required",
     summaryWindowTokens: number,
   ): Promise<readonly EveModelMessage[] | undefined> => {

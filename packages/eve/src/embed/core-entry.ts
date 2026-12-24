@@ -101,7 +101,7 @@ export {
   defaultPromptCacheHarness,
   type PromptCacheHarnessOptions,
 } from "#execution/core/cache-aware-waits.js";
-export { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
+export { defaultCompactionHarness } from "#execution/compaction/strategies/default.js";
 export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 export { defaultCoreHarness } from "#execution/core/default-harness.js";
 export { defaultSteeringHarness } from "#execution/core/steering-harness.js";

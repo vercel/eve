@@ -7,6 +7,11 @@ import {
 } from "#context/container.js";
 import type { ContextKey, ContextReader } from "#context/key.js";
 import {
+  CONNECTION_AUTHORIZATION_IN_FLIGHT_TOKENS_KEY_NAME,
+  CONNECTION_AUTHORIZATION_RESOLVERS_KEY_NAME,
+  CONNECTION_AUTHORIZATION_TOKENS_KEY_NAME,
+} from "#context/key-names.js";
+import {
   AuthKey,
   InitiatorAuthKey,
   SessionKey,
@@ -62,9 +67,9 @@ export function clearTurnSteeredBy(ctx: Pick<ContextContainer, "delete">): void 
 }
 
 const ISOLATED_CREDENTIAL_CACHE_KEYS = [
-  "eve.connectionAuthorizationResolvers",
-  "eve.connectionAuthorizationTokens",
-  "eve.connectionAuthorizationInFlightTokens",
+  CONNECTION_AUTHORIZATION_RESOLVERS_KEY_NAME,
+  CONNECTION_AUTHORIZATION_TOKENS_KEY_NAME,
+  CONNECTION_AUTHORIZATION_IN_FLIGHT_TOKENS_KEY_NAME,
 ] as const;
 
 const SCOPED_AUTH_KEYS = new Set<string>([

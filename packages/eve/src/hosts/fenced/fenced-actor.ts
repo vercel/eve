@@ -9,9 +9,9 @@ import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
 import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
 import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
 import type { HarnessStack } from "#definitions/harness/stack.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
 import type {
   HarnessStepInput,
-  KernelConfig,
   SessionPublication,
   SettledTurn,
   StepOutcome,

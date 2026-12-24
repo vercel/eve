@@ -600,7 +600,8 @@ describe("unified model stage with purpose: compaction", () => {
   it("propagates dynamic defineModel and providerOptions into defaultCompactionHarness and session.compact() without duplicate credential loads", async () => {
     const { defineModel } = await import("#models/definition.js");
     const { credentialedModel } = await import("#execution/model-port/call/credential.js");
-    const { defaultCompactionHarness } = await import("#execution/core/compaction-harness.js");
+    const { defaultCompactionHarness } =
+      await import("#execution/compaction/strategies/default.js");
 
     const bodies: ResponsesBody[] = [];
     let tokenCalls = 0;
@@ -714,7 +715,8 @@ describe("unified model stage with purpose: compaction", () => {
 
   it("propagates dynamicModelSlotLayer providerOptions and merges compaction model middleware providerOptions in session.compact()", async () => {
     const { dynamicModelSlotLayer } = await import("#compiler/stack/compiled-stack.js");
-    const { defaultCompactionHarness } = await import("#execution/core/compaction-harness.js");
+    const { defaultCompactionHarness } =
+      await import("#execution/compaction/strategies/default.js");
 
     const bodies: ResponsesBody[] = [];
     const liveModel = openaiWithFetch(bodies, () => textReply("Merged compaction summary."));

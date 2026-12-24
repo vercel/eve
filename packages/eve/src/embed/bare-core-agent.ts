@@ -15,7 +15,8 @@ import {
 import { HitlHandlersRequiredError } from "#execution/core/hitl-error.js";
 import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import type { HarnessToolMap, KernelConfig } from "#harness/types.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
+import type { HarnessToolMap } from "#harness/types.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import type {
   AgentModelOptionsDefinition,

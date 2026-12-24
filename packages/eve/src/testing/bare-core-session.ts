@@ -31,7 +31,8 @@ import { defaultContinuationDrivers } from "#execution/default-continuation-driv
 import { defaultHitlHandlers } from "#execution/hitl/intake.js";
 import { resolveToolCallSchedule } from "#execution/tool-port/tool-scheduling.js";
 import { ensureSessionProjection, foldPublication } from "#harness/session-machine/current.js";
-import type { HarnessToolMap, KernelConfig, StepFn } from "#harness/types.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
+import type { HarnessToolMap, StepFn } from "#harness/types.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import {

@@ -10,7 +10,7 @@ import { type AlsContext, loadContext } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import { SandboxKey, SessionKey } from "#context/keys.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
-import { LiveStepScopeKey } from "#execution/core/step-session.js";
+import { LiveStepScopeKey } from "#context/live-step-scope.js";
 
 export function buildCallbackContext(
   ctx: Pick<AlsContext, "get" | "require"> = loadContext(),
