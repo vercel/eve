@@ -149,6 +149,31 @@ describe("McpConnectionClient SEP-2640 skills", () => {
     second: createSkillsServer({ guide: { "SKILL.md": GUIDE } }),
   });
 
+  it("cancels a read during discovery without interrupting another caller's handshake", async () => {
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const server = createSkillsServer({ guide: { "SKILL.md": GUIDE } });
+    const { client, methods } = fixture(async (request) => {
+      if (request.headers.get("mcp-method") === "server/discover") {
+        started.resolve();
+        await resume.promise;
+      }
+      return server(request);
+    });
+    const controller = new AbortController();
+    const read = client.readSkill("guide", undefined, controller.signal);
+    await started.promise;
+    const listing = client.listSkills();
+    try {
+      controller.abort();
+      await expect(read).rejects.toBe(controller.signal.reason);
+    } finally {
+      resume.resolve();
+    }
+    await expect(listing).resolves.toEqual([{ name: "guide", description: "Guide" }]);
+    expect(methods()).toBe("server/discover skills/list");
+  });
+
   it("restarts the entire read on bearer refresh instead of mixing manifest and file scopes", async () => {
     const { first, second } = scopedServers();
     let token = "first";
