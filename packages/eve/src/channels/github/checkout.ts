@@ -77,14 +77,19 @@ export async function checkoutGitHubRepository(
   const remote = gitHubRemoteUrl({ owner: descriptor.owner, repo: descriptor.repo });
   const fetchedRef = isFullGitSha(checkoutRef) ? checkoutRef : "FETCH_HEAD";
 
-  const priorNetworkPolicy = await sandbox.getNetworkPolicy?.();
+  if (typeof sandbox.getNetworkPolicy !== "function") {
+    throw new Error(
+      "GitHub checkout requires a sandbox provider that implements getNetworkPolicy() so the prior network policy can be restored after fetching.",
+    );
+  }
+  const priorNetworkPolicy = await sandbox.getNetworkPolicy();
   const restorePolicy = priorNetworkPolicy ?? "allow-all";
 
   let failed = false;
   let restoreError: unknown;
   let checkoutResult: GitHubCheckout | undefined;
-  await sandbox.setNetworkPolicy(gitHubCheckoutNetworkPolicy(token), { persist: false });
   try {
+    await sandbox.setNetworkPolicy(gitHubCheckoutNetworkPolicy(token), { persist: false });
     await runCheckoutCommand({
       command: `mkdir -p ${shellQuote(checkoutPath)}`,
       label: "create checkout directory",

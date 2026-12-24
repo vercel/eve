@@ -150,6 +150,23 @@ describe("GitHub checkout", () => {
     await expect(failingSandbox.session.getNetworkPolicy?.()).resolves.toBe("deny-all");
   });
 
+  it("refuses to widen network policy when getNetworkPolicy() is unavailable", async () => {
+    const headSha = "1".repeat(40);
+    const sandbox = mockSandbox();
+    const { getNetworkPolicy: _omit, ...withoutGetter } = sandbox.session;
+
+    await expect(
+      checkoutGitHubRepository(withoutGetter, {
+        credentials,
+        headSha,
+        installationId: 55,
+        owner: "vercel",
+        repo: "eve",
+      }),
+    ).rejects.toThrow(/getNetworkPolicy\(\)/);
+    expect(sandbox.networkPolicyUpdates).toEqual([]);
+  });
+
   it("skips fetch when the workspace is already at the target commit", async () => {
     const headSha = "a".repeat(40);
     const fetchMock = vi.fn();
