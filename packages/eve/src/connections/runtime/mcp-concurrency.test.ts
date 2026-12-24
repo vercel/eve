@@ -115,6 +115,34 @@ afterEach(async () => {
 });
 
 describe("MCP concurrent requests", () => {
+  it("keeps sessionful listings and tool calls usable with per-request headers", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "shared",
+      turn: { id: "one", sequence: 1 },
+    });
+    let next = 0;
+    const { client, call, requests } = server(async () => undefined, {
+      sessionful: true,
+      headers: { "X-Request-Id": () => String(++next) },
+    });
+    await contextStorage.run(ctx, async () => {
+      await client.connect();
+      const [listed, skills] = await Promise.all([client.getToolMetadata(), client.listSkills()]);
+      expect(listed.map((t) => t.name)).toEqual(["public", "private"]);
+      expect(skills).toEqual([]);
+      await call();
+    });
+    expect(requests.filter((r) => r.method === "tools/call")).toHaveLength(1);
+    const sessions = requests.filter((r) => r.method === "initialize");
+    for (const request of requests) {
+      if (!request.session) continue;
+      expect(request.headers.get("x-request-id")).toBe(
+        sessions[Number(request.session) - 1]?.headers.get("x-request-id"),
+      );
+    }
+  });
   it.each(["tools/list", "skills/list"])(
     "preserves a public %s while the other listing requires sign-in",
     async (publicMethod) => {
