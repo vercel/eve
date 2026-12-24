@@ -8,6 +8,8 @@ import {
   type DockerCli,
 } from "#sandbox/runtime/bindings/docker-cli.js";
 import { pruneDockerSandboxTemplates } from "#sandbox/runtime/bindings/docker.js";
+import { loginShellExecArgs } from "#sandbox/runtime/internal-shell.js";
+import { shellQuote } from "#shared/shell-quote.js";
 import { EVE_DEVELOPMENT_SANDBOX_RUN_ID_ENV } from "#sandbox/runtime/development-run.js";
 import {
   createDockerSandboxOptionsHash,
@@ -171,8 +173,10 @@ describe("Docker provider prewarm", () => {
     expect(baseSetup?.args[6]).not.toContain("ripgrep");
 
     const seedWrite = findCall(calls, (args) => args[0] === "exec" && args[1] === "-i");
-    expect(seedWrite?.args.at(-1)).toContain("/workspace/skills/weather.md");
-    expect(seedWrite?.stdin?.toString("utf8")).toBe("# Weather skill\n");
+    expect(seedWrite?.args.slice(3)).toEqual(["tar", "-xf", "-", "-C", "/"]);
+    expect(
+      readTarFileBytes(seedWrite?.stdin, "/workspace/skills/weather.md")?.toString("utf8"),
+    ).toBe("# Weather skill\n");
 
     const stop = findCall(calls, (args) => args[0] === "stop");
     expect(stop?.args).toEqual([
@@ -576,7 +580,9 @@ describe("Docker provider create", () => {
     ]);
     const wrapper = String(exec?.args.at(-1));
     expect(wrapper).toMatch(/^echo "\$\$" > '\/tmp\/\.eve-sbx-spawn-[0-9a-f-]+\.pid'; /);
-    expect(wrapper).toContain(`bash -lc 'echo "$DEPLOY_ENV"'`);
+    expect(wrapper).toContain(
+      `bash ${loginShellExecArgs('echo "$DEPLOY_ENV"').map(shellQuote).join(" ")}`,
+    );
     expect(wrapper).toMatch(/status=\$\?; rm -f '[^']+'; exit \$status$/);
   });
 
@@ -688,8 +694,8 @@ describe("Docker provider create", () => {
 
     await handle.sandbox.writeBinaryFile({ content: bytes, path: "assets/fixture.bin" });
     const write = findCall(calls, (args) => args[0] === "exec" && args[1] === "-i");
-    written = write?.stdin;
-    expect(write?.args.at(-1)).toContain("mkdir -p '/workspace/assets'");
+    expect(write?.args.slice(3)).toEqual(["tar", "-xf", "-", "-C", "/"]);
+    written = readTarFileBytes(write?.stdin, "/workspace/assets/fixture.bin");
     expect(written?.equals(bytes)).toBe(true);
 
     const readBack = await handle.sandbox.readBinaryFile({ path: "assets/fixture.bin" });
@@ -882,4 +888,75 @@ describe("Docker template prune", () => {
     expect(findCall(calls, (args) => args[0] === "build")).toBeDefined();
     expect([...images].filter((image) => image.startsWith("eve-sandbox-dockerfile:"))).toEqual([]);
   });
+
+  it("extracts batched tar writes byte-for-byte with real tar including overwrites, binary data, and long paths", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const { spawnSync } = await import("node:child_process");
+    const { createDockerConnection } =
+      await import("#sandbox/runtime/bindings/docker-connection.js");
+    const dir = await createScratchDirectory("eve-docker-tar-");
+    const cli: DockerCli = {
+      async run(args, opts) {
+        const idx = args.indexOf("tar");
+        const tarArgs = idx === -1 ? [] : [...args.slice(idx + 1)];
+        const cIdx = tarArgs.indexOf("-C");
+        if (cIdx !== -1) tarArgs[cIdx + 1] = dir;
+        const r = spawnSync("tar", tarArgs, { input: opts?.stdin });
+        return {
+          exitCode: r.status ?? 1,
+          stderr: r.stderr?.toString("utf8") ?? "",
+          stdout: r.stdout?.toString("utf8") ?? "",
+          stdoutBytes: r.stdout ?? Buffer.alloc(0),
+        };
+      },
+      stream() {
+        throw new Error("unused");
+      },
+    };
+    const connection = createDockerConnection({ cli, containerIdentity: "sha256:test" });
+    const binary = new Uint8Array([0, 1, 2, 255, 10, 0]);
+    const longPath = `/workspace/${"deep-dir/".repeat(16)}leaf.txt`;
+    await connection.writeFiles({
+      files: [
+        { content: Buffer.from("first"), path: "/workspace/a/file.txt" },
+        { content: new Uint8Array(0), path: "/workspace/a/empty.txt" },
+        { content: binary, path: "/workspace/b/raw.bin" },
+        { content: Buffer.from("second"), path: "/workspace/a/file.txt" },
+        { content: Buffer.from("long-ok"), path: longPath },
+      ],
+    });
+
+    expect(await readFile(join(dir, "workspace/a/file.txt"), "utf8")).toBe("second");
+    expect(await readFile(join(dir, "workspace/a/empty.txt"))).toEqual(Buffer.alloc(0));
+    expect(await readFile(join(dir, "workspace/b/raw.bin"))).toEqual(Buffer.from(binary));
+    expect(await readFile(join(dir, longPath.slice(1)), "utf8")).toBe("long-ok");
+  });
 });
+
+function readTarFileBytes(buf: Buffer | undefined, targetPath: string): Buffer | undefined {
+  if (!buf) return undefined;
+  const want = targetPath.replace(/^\/+/u, "");
+  let offset = 0;
+  let found: Buffer | undefined;
+  while (offset + 512 <= buf.byteLength) {
+    const header = buf.subarray(offset, offset + 512);
+    offset += 512;
+    if (header.every((byte) => byte === 0)) break;
+    const name = header.subarray(0, 100).toString("utf8").replace(/\0.*$/u, "");
+    const prefix = header.subarray(345, 500).toString("utf8").replace(/\0.*$/u, "");
+    const sizeOctal = header
+      .subarray(124, 136)
+      .toString("ascii")
+      .replace(/[\0 ]+$/u, "")
+      .trim();
+    const size = sizeOctal.length === 0 ? 0 : Number.parseInt(sizeOctal, 8);
+    const typeflag = String.fromCharCode(header[156]!);
+    const data = buf.subarray(offset, offset + size);
+    offset += Math.ceil(size / 512) * 512;
+    const full = prefix.length > 0 ? `${prefix}/${name}` : name;
+    if ((typeflag === "0" || typeflag === "\0") && full === want) {
+      found = Buffer.from(data);
+    }
+  }
+  return found;
+}
