@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
+import { isDisabledToolSentinel } from "#tools/definition.js";
 import { isDynamicSentinel } from "#dynamic/definition.js";
 import { connectionEventRoute } from "#execution/subscriptions/path.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
@@ -78,7 +79,13 @@ export function buildVercelAgentSummary(input: {
   );
 
   const tools = Object.entries(config.tools ?? {}).flatMap(([name, entry]) => {
-    if (isDynamicSentinel(entry) || typeof entry !== "object" || entry === null) return [];
+    if (
+      isDynamicSentinel(entry) ||
+      isDisabledToolSentinel(entry) ||
+      typeof entry !== "object" ||
+      entry === null
+    )
+      return [];
     const desc = (entry as { readonly description?: unknown }).description;
     return [
       { description: typeof desc === "string" ? desc : "", logicalPath: `tools/${name}.ts`, name },

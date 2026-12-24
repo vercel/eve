@@ -22,7 +22,7 @@ export async function openIndependent(
     token: await credential(c, "vercel"),
     teamId: c.project.teamId,
     projectId: c.project.projectId,
-    runtime: "node26",
+    image: "vercel/sandbox/node:26",
     timeout: 1_800_000,
   });
   try {

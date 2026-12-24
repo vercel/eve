@@ -1,4 +1,4 @@
-import { parseFrontmatter, hasFrontmatter } from "#internal/helpers/frontmatter.js";
+import { parseFrontmatter, hasFrontmatter } from "#discover/frontmatter.js";
 import {
   normalizeScheduleDefinition,
   normalizeSkillDefinition,

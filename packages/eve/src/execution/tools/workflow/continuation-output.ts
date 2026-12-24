@@ -90,7 +90,9 @@ export function deltaUsage(
     delta.outputTokens !== 0 ||
     delta.cacheReadTokens !== 0 ||
     delta.cacheWriteTokens !== 0 ||
-    (delta.costUsd !== undefined && (delta.costUsd !== 0 || previous?.costUsd === undefined));
+    (delta.costUsd !== undefined && (delta.costUsd !== 0 || previous?.costUsd === undefined)) ||
+    (delta.marketCostUsd !== undefined &&
+      (delta.marketCostUsd !== 0 || previous?.marketCostUsd === undefined));
   return changed ? delta : undefined;
 }
 

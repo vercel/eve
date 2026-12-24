@@ -2,8 +2,8 @@ import { CORE_SCHEMA, loadAll, mergeTag } from "js-yaml";
 
 const schema = CORE_SCHEMA.withTags(mergeTag);
 
-function loadDocument(source: string): unknown {
-  const documents = loadAll(source, { schema });
+function loadDocument(source: string, maxAliases?: number): unknown {
+  const documents = loadAll(source, { schema, maxAliases });
   if (documents.length > 1) {
     throw new Error("Expected a single YAML document, but found more than one.");
   }
@@ -22,7 +22,10 @@ export function hasFrontmatter(source: string): boolean {
   return OPENING_FENCE.test(source);
 }
 
-export function parseFrontmatter(source: string): FrontmatterDocument | undefined {
+export function parseFrontmatter(
+  source: string,
+  maxAliases?: number,
+): FrontmatterDocument | undefined {
   const opening = OPENING_FENCE.exec(source);
   if (opening === null) return undefined;
 
@@ -37,7 +40,7 @@ export function parseFrontmatter(source: string): FrontmatterDocument | undefine
 
   const yaml = rest.slice(0, closing.index);
   return {
-    data: loadDocument(yaml),
+    data: loadDocument(yaml, maxAliases),
     content: rest.slice(closing.index + closing[0].length),
   };
 }

@@ -6,7 +6,6 @@ import { dirname, join, relative } from "node:path";
 import type { NitroEventHandler } from "nitro/types";
 
 import { isBuiltInHealthHandler } from "#eve-channel/support.js";
-import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
 import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import {
@@ -58,7 +57,6 @@ type HostRoute =
       readonly path: string;
       readonly builtInHealth?: boolean;
       readonly channelName?: string;
-      readonly allow?: readonly string[];
     }
   | {
       readonly kind: "channel-preflight";
@@ -212,7 +210,7 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
   }));
   assertUniqueScheduleNames(scheduleTasks);
   return {
-    routes: routes.map((route) => withHeadAllow(route, routes)),
+    routes,
     scheduleTasks,
   };
 }
@@ -238,22 +236,6 @@ function hasDirectWorkflowQueue(input: HostRouteTableInput): boolean {
 function servesWorkflowBacklog(input: HostRouteTableInput): boolean {
   const configuredWorld = input.agentConfig.experimental?.workflow?.world;
   return hasDirectWorkflowQueue(input) && configuredWorld === WORLD_POSTGRES_PACKAGE;
-}
-
-function withHeadAllow(route: HostRoute, routes: readonly HostRoute[]): HostRoute {
-  if (route.kind !== "channel" || (route.method !== "GET" && route.method !== "WEBSOCKET")) {
-    return route;
-  }
-  const pattern = normalizeRoutePattern(route.path);
-  const methods = routes
-    .filter((candidate) => normalizeRoutePattern(candidate.path) === pattern)
-    .map((candidate) => candidate.method)
-    .filter((method) => method !== "WEBSOCKET" && method !== "ALL");
-  if (methods.includes("HEAD")) return route;
-  if (route.method === "WEBSOCKET") {
-    return methods.includes("GET") ? route : { ...route, allow: [...new Set(["GET", ...methods])] };
-  }
-  return { ...route, allow: [...new Set(methods)] };
 }
 
 function staticVercelFunctionPath(path: string): string {
@@ -301,51 +283,32 @@ export async function renderHostRoutes(
     handlers.push({ handler: addVirtualModule(name, source), ...registration });
   };
 
-  const channelRoutes = table.routes.filter((route) => route.kind === "channel");
-  const httpGetPatterns = new Set(
-    channelRoutes
-      .filter((route) => route.method === "GET")
-      .map((route) => normalizeRoutePattern(route.path)),
-  );
-  const websocketRouteKeys = new Map(
-    channelRoutes
-      .filter((route) => route.method === "WEBSOCKET")
-      .map((route) => [normalizeRoutePattern(route.path), `WEBSOCKET ${route.path}`]),
-  );
-
   for (const route of table.routes) {
     switch (route.kind) {
       case "channel": {
         const routeKey = `${route.method} ${route.path}`;
         const name = `channel/${routeKey}`;
-        const pattern = normalizeRoutePattern(route.path);
         if (route.method === "WEBSOCKET") {
-          if (!httpGetPatterns.has(pattern)) {
-            addVirtualHandler(
-              name,
-              renderChannelWebSocketHandler({ allow: route.allow, routeKey }),
-              {
-                method: "GET",
-                route: route.path,
-              },
-            );
-          }
+          addVirtualHandler(name, renderChannelWebSocketHandler({ routeKey }), {
+            route: route.path,
+            ws: true,
+          });
           break;
         }
-        const websocketRouteKey =
-          route.method === "GET" ? websocketRouteKeys.get(pattern) : undefined;
         addVirtualHandler(
           name,
           renderChannelHandler({
-            allow: route.allow,
             ...(route.builtInHealth === true && {
               builtInHealth: true,
               ...(route.channelName !== undefined && { channelName: route.channelName }),
             }),
             routeKey,
-            ...(websocketRouteKey !== undefined && { websocketRouteKey }),
           }),
-          { method: route.method, route: route.path },
+          {
+            ...(route.method === "GET" && { head: false }),
+            method: route.method,
+            route: route.path,
+          },
         );
         break;
       }
