@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { defineInstrumentation } from "#public/instrumentation/index.js";
+import { defineInstrumentation, otel } from "#public/instrumentation/index.js";
 
 describe("defineInstrumentation", () => {
   it("brands a provider-shaped declaration", () => {
@@ -89,3 +89,13 @@ describe("isInstrumentationProvider", () => {
 });
 
 import { isInstrumentationProvider } from "#instrumentation/provider.js";
+import { isOtelDeclaration } from "#instrumentation/otel-value.js";
+
+describe("otel from eve/instrumentation", () => {
+  it("creates a pure-data declaration with an optional tracerProvider", () => {
+    const tracerProvider = { getTracer: () => ({}) } as never;
+    const declaration = otel({ tracerProvider });
+    expect(isOtelDeclaration(declaration)).toBe(true);
+    expect(declaration.options.tracerProvider).toBe(tracerProvider);
+  });
+});

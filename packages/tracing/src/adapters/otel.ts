@@ -6,6 +6,7 @@ import {
   trace,
   createTraceState,
   createContextKey,
+  type Span,
   type SpanContext,
   type Context as OtelContext,
   type TracerProvider,
@@ -136,6 +137,8 @@ export function otelTelemetry(options: OtelTelemetryOptions = {}): AgentTelemetr
   const provider = () => options.provider ?? trace.getTracerProvider();
   const mapping = options.mapping ?? DEFAULT_MAPPING;
   const idGenerator = options.idGenerator;
+  const liveSpans = new Map<string, Span>();
+  const spanKey = (reference: TraceReference) => `${reference.traceId}:${reference.spanId}`;
   function lifecycle(method: "forceFlush" | "shutdown"): () => Promise<void> {
     return (
       options[method] ??
@@ -170,8 +173,11 @@ export function otelTelemetry(options: OtelTelemetryOptions = {}): AgentTelemetr
         },
         parentContext(span.root ? undefined : span.parent, executionContext),
       );
+    const reference = portableReference(recorded.spanContext());
+    const key = spanKey(reference);
+    liveSpans.set(key, recorded);
     return {
-      reference: portableReference(recorded.spanContext()),
+      reference,
       setAttribute(key, value) {
         for (const [name, mapped] of Object.entries(
           mappedAttributes(mapping, span, { [key]: value }),
@@ -187,6 +193,7 @@ export function otelTelemetry(options: OtelTelemetryOptions = {}): AgentTelemetr
         recorded.setStatus({ code: SpanStatusCode[code] });
       },
       end: (timeMs) => {
+        liveSpans.delete(key);
         recorded.end(timeMs);
       },
     };
@@ -215,9 +222,14 @@ export function otelTelemetry(options: OtelTelemetryOptions = {}): AgentTelemetr
     },
     run(operation, execute, executionContext) {
       let capture = intersectCapture(operation.capture, activeTraceOperation()?.capture);
+      const live = liveSpans.get(spanKey(operation.reference));
+      const activeSpan =
+        live !== undefined && live.isRecording()
+          ? live
+          : trace.wrapSpanContext(otelReference(operation.reference));
       let active = trace.setSpan(
         (executionContext as Context | undefined) ?? context.active(),
-        trace.wrapSpanContext(otelReference(operation.reference)),
+        activeSpan,
       );
       capture = intersectCapture(
         capture,

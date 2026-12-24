@@ -18,3 +18,8 @@ export {
   type TraceCapturePolicy,
   type TracePolicyDecision,
 } from "#instrumentation/provider.js";
+export {
+  otel,
+  type OtelDeclaration,
+  type OtelOptions,
+} from "#instrumentation/otel-value.js";

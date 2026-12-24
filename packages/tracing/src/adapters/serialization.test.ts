@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   CONTENT_ATTRIBUTE_LIMIT,
+  createContentSerializer,
   genAiInputMessagesAttribute as serializeInputMessages,
   genAiOutputMessagesAttribute,
   genAiSystemInstructionsAttribute,
@@ -340,5 +341,14 @@ describe("toolResultsContentAttribute", () => {
     const parsed = JSON.parse(json!) as Array<Record<string, unknown>>;
     expect(parsed).toHaveLength(8);
     expect(parsed[7]!.toolName).toBe("tool_7");
+  });
+
+  it("allows disabling truncation via createContentSerializer({ maxAttributeLength: Infinity })", () => {
+    const serializer = createContentSerializer({ maxAttributeLength: Infinity });
+    const huge = "x".repeat(CONTENT_ATTRIBUTE_LIMIT + 1000);
+    expect(serializer.text(huge)).toBe(huge);
+    expect(serializer.inputMessages([{ content: huge, role: "user" }])?.json).toContain(huge);
+    const results = serializer.toolResults([{ output: huge, toolName: "big" }]);
+    expect(results).toContain(huge);
   });
 });

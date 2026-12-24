@@ -3,9 +3,11 @@ export { withCapture } from "./capture.js";
 export {
   boundedPrincipalId,
   contentAttribute,
+  createContentSerializer,
   telemetryByteLength,
   truncateTelemetryText,
   CONTENT_ATTRIBUTE_LIMIT,
+  type ContentSerializerOptions,
 } from "./adapters/serialization.js";
 export { withoutDeclinedContent, type ResolvedContentOptions } from "./core/content-policy.js";
 export { mcpLifecycle, type McpLifecycle, type McpUpdate } from "./core/mcp.js";

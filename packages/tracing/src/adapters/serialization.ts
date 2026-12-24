@@ -10,6 +10,147 @@
 export const CONTENT_ATTRIBUTE_LIMIT = 250 * 1024;
 import type { ContentSerializer, InputMessagesContent } from "../core/types.js";
 
+/** Options for {@link createContentSerializer}. */
+export interface ContentSerializerOptions {
+  /** Maximum characters per serialized content attribute. Pass `Infinity` to disable truncation. */
+  readonly maxAttributeLength?: number;
+}
+
+/** Creates a {@link ContentSerializer} with a configurable per-attribute character cap. */
+export function createContentSerializer(
+  options: ContentSerializerOptions = {},
+): ContentSerializer {
+  const limit = options.maxAttributeLength ?? CONTENT_ATTRIBUTE_LIMIT;
+  if (limit === CONTENT_ATTRIBUTE_LIMIT) return aiSdkContentSerializer;
+  const boundedText = (text: string): string | undefined => {
+    if (text.length === 0) return undefined;
+    return !Number.isFinite(limit) || text.length <= limit
+      ? text
+      : `${text.slice(0, limit)}… [truncated]`;
+  };
+  const boundedJson = (value: unknown): string | undefined => {
+    if (value === undefined) return undefined;
+    const json = stringifyContent(value);
+    return json === undefined ? undefined : boundedText(json);
+  };
+  const boundedSemantic = (value: unknown): string | undefined => {
+    const json = stringifyContent(value);
+    return json !== undefined && (!Number.isFinite(limit) || json.length <= limit)
+      ? json
+      : undefined;
+  };
+  const formatToolDefinitions = (tools: readonly unknown[]): Record<string, unknown>[] =>
+    tools.flatMap((tool): Record<string, unknown>[] => {
+      if (!isRecord(tool) || typeof tool.name !== "string") return [];
+      const definition: Record<string, unknown> = { name: tool.name };
+      if (typeof tool.description === "string") definition.description = tool.description;
+      if (tool.inputSchema !== undefined) definition.parameters = tool.inputSchema;
+      return [definition];
+    });
+  const boundedTools = (tools: unknown): string | undefined => {
+    if (!Array.isArray(tools)) return undefined;
+    const definitions = formatToolDefinitions(tools);
+    if (definitions.length === 0) return undefined;
+    if (!Number.isFinite(limit)) return stringifyContent(definitions);
+    const serialized: string[] = [];
+    let length = 2;
+    for (const definition of definitions) {
+      const json = stringifyContent(definition);
+      if (json === undefined) break;
+      const nextLength = length + (serialized.length === 0 ? 0 : 1) + json.length;
+      if (nextLength > limit) break;
+      serialized.push(json);
+      length = nextLength;
+    }
+    return `[${serialized.join(",")}]`;
+  };
+  return {
+    json: boundedJson,
+    text: boundedText,
+    inputMessages: (messages) => {
+      if (!Array.isArray(messages)) return undefined;
+      if (!Number.isFinite(limit)) {
+        const formatted = messages.flatMap((message) => {
+          if (!isRecord(message) || message.role === "system" || typeof message.role !== "string") {
+            return [];
+          }
+          const parts = semanticParts(message.content);
+          if (parts.length === 0) return [];
+          const kind =
+            message.role === "user" && typeof message.kind === "string" ? message.kind : undefined;
+          return [
+            kind === undefined ? { parts, role: message.role } : { kind, parts, role: message.role },
+          ];
+        });
+        const json = stringifyContent(formatted);
+        return json === undefined ? undefined : { json, omitted: 0 };
+      }
+      const formatted = messages.flatMap((message) => {
+        if (!isRecord(message) || message.role === "system" || typeof message.role !== "string") {
+          return [];
+        }
+        const parts = semanticParts(message.content);
+        if (parts.length === 0) return [];
+        const kind =
+          message.role === "user" && typeof message.kind === "string" ? message.kind : undefined;
+        return [
+          kind === undefined ? { parts, role: message.role } : { kind, parts, role: message.role },
+        ];
+      });
+      let low = 0;
+      let high = formatted.length;
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (boundedSemantic(formatted.slice(middle)) !== undefined) high = middle;
+        else low = middle + 1;
+      }
+      if (low < formatted.length) {
+        const json = boundedSemantic(formatted.slice(low));
+        if (json !== undefined) return { json, omitted: low };
+      }
+      const newest = formatted.at(-1);
+      if (newest !== undefined && typeof newest.role === "string") {
+        const text = semanticMessageText(newest.parts).slice(0, limit);
+        const clipped = boundedText(text) ?? "";
+        const base =
+          typeof newest.kind === "string"
+            ? { kind: newest.kind, role: newest.role }
+            : { role: newest.role };
+        const json = boundedSemantic([{ ...base, parts: [{ content: clipped, type: "text" }] }]);
+        if (json !== undefined) return { json, omitted: formatted.length - 1 };
+      }
+      return { json: "[]", omitted: formatted.length };
+    },
+    instructions: (instructions) => {
+      const text = systemPromptText(instructions);
+      if (text === undefined) return undefined;
+      return boundedSemantic([{ content: boundedText(text) ?? text, type: "text" }]);
+    },
+    toolDefinitions: boundedTools,
+    outputMessages: (content, finishReason) => {
+      const parts = semanticParts(content);
+      const reason = finishReason === "tool-calls" ? "tool_call" : finishReason;
+      const full = boundedSemantic([{ finish_reason: reason, parts, role: "assistant" }]);
+      if (full !== undefined) return full;
+      const text = boundedText(semanticMessageText(parts)) ?? "";
+      return boundedSemantic([
+        { finish_reason: reason, parts: [{ content: text, type: "text" }], role: "assistant" },
+      ]);
+    },
+    toolResults: (results) => {
+      if (results.length === 0) return undefined;
+      if (!Number.isFinite(limit)) return stringifyContent(results);
+      const full = stringifyContent(results);
+      if (full !== undefined && full.length <= limit) return full;
+      for (let cap = limit; cap >= 0; cap = cap >= 256 ? Math.floor(cap / 2) : -1) {
+        const json = stringifyContent(results.map((entry) => cappedToolResult(entry, cap)));
+        if (json !== undefined && json.length <= limit) return json;
+      }
+      return undefined;
+    },
+  };
+}
+
 export const aiSdkContentSerializer: ContentSerializer = {
   json: contentAttribute,
   text: textContentAttribute,

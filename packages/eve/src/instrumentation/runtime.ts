@@ -153,7 +153,10 @@ export function bindInstrumentationRuntime(
       ownsAgentSpans,
       otelSettings,
       runtimeContextResolvers: runtime.runtimeContextResolvers,
-      tracer: otelSettings === undefined ? undefined : trace.getTracer("eve"),
+      tracer:
+        otelSettings === undefined
+          ? undefined
+          : (otelSettings.tracerProvider ?? trace).getTracer("eve"),
     };
   };
   const preparePreamble = (
