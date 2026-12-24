@@ -3,6 +3,7 @@ import {
   turnInterruptions,
   withTurnInterruptions,
 } from "#kernel/session-state.js";
+import type { RuntimeIdentity } from "#protocol/session-events/families/session.js";
 import type { ContextContainer } from "#context/container.js";
 import { serializeContext } from "#execution/session/serialize-context.js";
 import {
@@ -150,6 +151,7 @@ export async function recoverInterruptedStep(input: {
     readonly delivery?: ControlDelivery;
   };
   readonly failed?: { readonly error: { readonly name?: string }; readonly stopped?: true };
+  readonly runtime?: RuntimeIdentity;
 }): Promise<
   | { readonly result: DurableStepResult }
   | { readonly session: HarnessSession; readonly stepInput: HarnessStepInput | undefined }
@@ -344,7 +346,16 @@ export async function recoverInterruptedStep(input: {
   const deliveries = (stepInput?.deliveries ?? []).filter(
     ({ deliveryId }) => currentProjection(ctx).view.deliveries[deliveryId]?.status === "admitted",
   );
-  if (deliveries.length > 0) await publish(commitTransitions([receive(view(), { deliveries })]));
+  if (deliveries.length > 0) {
+    await publish(
+      commitTransitions([
+        receive(view(), {
+          deliveries,
+          ...(input.runtime !== undefined && { runtime: input.runtime }),
+        }),
+      ]),
+    );
+  }
   const failing = activeTurnIdOf(currentProjection(ctx));
   if (failing === undefined) return finish({ outcome: { kind: "idle" }, session });
   session = await preserveStoppedTurnMessage(ctx, session, stepInput);

@@ -252,6 +252,7 @@ export function fail(
     readonly code: string;
     readonly details?: JsonObject;
     readonly message: string;
+    readonly name?: string;
     readonly terminal?: true;
     readonly usage?: Usage;
   },

@@ -624,7 +624,10 @@ async function runSessionStepBody(
       );
       if (waiting.length === 0) return false;
       const received = commitTransitions([
-        receive(sessionView(projection, initialSession.state), { deliveries: waiting }),
+        receive(sessionView(projection, initialSession.state), {
+          deliveries: waiting,
+          runtime: buildRuntimeIdentity(agent),
+        }),
       ]);
       const emit = createTurnEventHandler({
         abortSignal,
@@ -693,6 +696,7 @@ async function runSessionStepBody(
             : { delivery: input.input.controlDelivery, kind: input.input.control },
         ctx,
         failed: input.recover,
+        runtime: runtimeIdentity,
         publish: async (events, session) => {
           const scoped = await withContextScope(
             ctx,

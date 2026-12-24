@@ -763,6 +763,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                       parts: [],
                     })),
                   }),
+                ...(activeKernelConfig.runtimeIdentity !== undefined && {
+                  runtime: activeKernelConfig.runtimeIdentity,
+                }),
               }),
               publish,
             );

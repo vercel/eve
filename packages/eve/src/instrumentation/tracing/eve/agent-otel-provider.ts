@@ -278,12 +278,19 @@ export function createAgentOtelInstrumentation(
 
   const onStepTerminal = async (event: InstrumentationModelTerminalEvent): Promise<void> => {
     const key = attemptIdempotencyKey(event.scope);
+    const errorName =
+      event.error instanceof Error && event.error.name.length > 0 && event.error.name !== "Error"
+        ? event.error.name
+        : undefined;
     const failure = attemptFailed(event)
       ? {
           outcome: "failed" as const,
           error: event.error,
           errorType:
-            event.errorCode ?? (event.error instanceof Error ? event.error.name : undefined),
+            errorName !== undefined &&
+            (event.errorCode === undefined || event.errorCode === "MODEL_CALL_FAILED")
+              ? errorName
+              : (event.errorCode ?? errorName),
         }
       : undefined;
     for (const operation of modelSpans.get(key)?.spans.values() ?? []) {

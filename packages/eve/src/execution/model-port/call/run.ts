@@ -102,7 +102,12 @@ import { executeAttemptStream } from "./attempt-stream.js";
 import { keepValidSkillReloadNotice } from "./call.js";
 import { handleModelCredentialError, resolveModel } from "./credentialed-model.js";
 import { credentialErrorIn } from "./errors.js";
-import { modelCallErrorInfo, reportCompactionFailure, reportModelCallFailure } from "./failure.js";
+import {
+  modelCallErrorInfo,
+  reportCompactionFailure,
+  reportModelCallFailure,
+  thrownErrorClassName,
+} from "./failure.js";
 import { withGatewayTraceContext } from "./model.js";
 import { modelInstructions, prepareStepRequest, type RequestMessages } from "./request.js";
 import {
@@ -282,10 +287,14 @@ export async function runModelStep(
       return;
     }
     if (attempt !== undefined) {
+      const errorName = thrownErrorClassName(error);
       await store.apply(
         retryRun({
           attempt,
-          error: modelCallErrorInfo(error, runtime.hostPorts.provider.modelErrors),
+          error: {
+            ...modelCallErrorInfo(error, runtime.hostPorts.provider.modelErrors),
+            ...(errorName !== undefined && { name: errorName }),
+          },
           runId,
           usage,
         }),

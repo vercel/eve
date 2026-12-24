@@ -23,6 +23,12 @@ import {
 
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 
+export function thrownErrorClassName(error: unknown): string | undefined {
+  return error instanceof Error && error.name.length > 0 && error.name !== "Error"
+    ? error.name
+    : undefined;
+}
+
 export function modelCallErrorInfo(error: unknown, modelErrors?: ModelErrorsPort): ErrorInfo {
   return { code: "MODEL_CALL_FAILED", message: describeModelCallError(error, modelErrors).message };
 }
@@ -89,11 +95,13 @@ export async function reportModelCallFailure(
         : { ...coordinates, error },
     );
   }
+  const errorName = thrownErrorClassName(error);
   await store.apply(
     fail(store.view(), {
       code: "MODEL_CALL_FAILED",
       details,
       message,
+      ...(errorName !== undefined && { name: errorName }),
       ...(terminal && { terminal: true }),
       usage,
     }),

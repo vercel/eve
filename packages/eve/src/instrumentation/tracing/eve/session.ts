@@ -215,32 +215,46 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
           usage.cacheWriteTokens > 0 ||
           usage.costUsd !== undefined ||
           usage.marketCostUsd !== undefined);
+      const turnTracingUsage = hasUsage
+        ? {
+            ...(usage.costUsd !== undefined && { costUsd: usage.costUsd }),
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            inputTokenDetails: {
+              cacheReadTokens: usage.cacheReadTokens,
+              cacheWriteTokens: usage.cacheWriteTokens,
+            },
+          }
+        : undefined;
       operation.attributes({
         ...metadata.attributes,
         ...(steps !== undefined && { "eve.turn.steps": steps }),
         ...(toolCalls !== undefined && { "eve.turn.tool_calls": toolCalls }),
-        ...(hasUsage && {
-          "gen_ai.usage.cache_read.input_tokens": usage.cacheReadTokens,
-          "gen_ai.usage.cache_write.input_tokens": usage.cacheWriteTokens,
-          "gen_ai.usage.input_tokens": usage.inputTokens,
-          "gen_ai.usage.output_tokens": usage.outputTokens,
-          ...(usage.costUsd !== undefined && { "gen_ai.usage.cost": usage.costUsd }),
-          ...(usage.marketCostUsd !== undefined && {
-            "gen_ai.usage.market_cost": usage.marketCostUsd,
-          }),
+        ...(usage?.marketCostUsd !== undefined && {
+          "gen_ai.usage.market_cost": usage.marketCostUsd,
         }),
       });
       operation.links(activationLinks(turn) ?? []);
-      if (ending === undefined) await operation.complete({ outcomeUnknown: true });
-      else if (ending.outcome === "failed") {
+      if (ending === undefined) {
+        await operation.complete({
+          outcomeUnknown: true,
+          ...(turnTracingUsage !== undefined && { usage: turnTracingUsage }),
+        });
+      } else if (ending.outcome === "failed") {
         const error = ending.error;
         await operation.complete({
           outcome: "failed",
           failed: true,
           error,
           errorType: ending.errorCode ?? (error instanceof Error ? error.name : undefined),
+          ...(turnTracingUsage !== undefined && { usage: turnTracingUsage }),
         });
-      } else await operation.complete({ outcome: ending.outcome });
+      } else {
+        await operation.complete({
+          outcome: ending.outcome,
+          ...(turnTracingUsage !== undefined && { usage: turnTracingUsage }),
+        });
+      }
     }
     await input.stateStore.delete("turn", turnKey(sessionId, turnId));
   }
