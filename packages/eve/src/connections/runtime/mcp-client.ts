@@ -564,22 +564,22 @@ export class McpConnectionClient implements ConnectionClient {
     operation: (client: MCPClient, transport: McpTransport) => Promise<T>,
   ): Promise<T> {
     const scope = this.#request.current();
-    let retried = false;
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; ; attempt++) {
       const pending = this.connect();
-      const transport = this.#transport;
-      const client = await pending;
+      let transport = this.#transport;
+      let client = await pending;
       if (!transport) throw new Error("MCP transport is unavailable.");
       if (
-        scope &&
-        transport.sessionScope &&
-        transport.sessionScope !== this.#credentialScope(scope.headers)
+        transport.retired ||
+        (scope &&
+          transport.sessionScope &&
+          transport.sessionScope !== this.#credentialScope(scope.headers))
       ) {
-        this.#retireTransport(transport);
-        await this.#closeRetiredTransport(transport);
-        continue;
+        transport = { active: 0, retired: true };
+        client = await this.#createClient(transport);
+        transport.client = client;
+        this.#transports.add(transport);
       }
-      if (transport.retired) continue;
       transport.active += 1;
       try {
         return await operation(client, transport);
@@ -587,15 +587,13 @@ export class McpConnectionClient implements ConnectionClient {
         const expired = [...walkErrorChain(error)].find(
           (candidate) => candidate instanceof McpSessionExpiredError,
         );
-        if (retried || expired === undefined) throw error;
-        retried = true;
+        if (attempt !== 0 || expired === undefined) throw error;
         this.#retireTransport(expired.transport);
       } finally {
         transport.active -= 1;
         await this.#closeRetiredTransport(transport);
       }
     }
-    throw new Error("MCP session changed repeatedly while connecting.");
   }
 
   async #loadLiveTools(invalidate = false): Promise<McpToolCatalog> {
