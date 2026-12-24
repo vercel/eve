@@ -986,6 +986,40 @@ describe("idle stop marker", () => {
       expect(onSessionEnd).not.toHaveBeenCalled();
 
       activeArtifact = { snapshotId: "v2" };
+      const nonOwner = await ensureSandboxAccess({
+        nodeId: "__root__",
+        ownsSandbox: false,
+        registry,
+        sessionId: "session-rotate",
+        state: stateAfterV1,
+      });
+      await nonOwner.get();
+      await nonOwner.release();
+      expect(onSessionEnd).not.toHaveBeenCalled();
+      expect(resume).toHaveBeenCalledTimes(2);
+      expect(start).toHaveBeenCalledTimes(1);
+
+      const preFlagState = {
+        session: {
+          providerName: stateAfterV1.session!.providerName,
+          state: stateAfterV1.session!.state,
+          stateProtocolVersion: stateAfterV1.session!.stateProtocolVersion,
+        },
+      };
+      const adopted = await ensureSandboxAccess({
+        nodeId: "__root__",
+        registry,
+        sessionId: "session-rotate",
+        state: preFlagState,
+      });
+      await adopted.get();
+      const stateAfterAdopt = await adopted.captureState();
+      await adopted.release();
+      expect(onSessionEnd).not.toHaveBeenCalled();
+      expect(resume).toHaveBeenCalledTimes(3);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(stateAfterAdopt.session?.templateFingerprint).toBeTypeOf("string");
+
       const rotated = await ensureSandboxAccess({
         nodeId: "__root__",
         registry,
