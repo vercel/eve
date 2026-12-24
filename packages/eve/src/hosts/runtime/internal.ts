@@ -9,7 +9,6 @@ import type {
   SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import type { SessionHistoryMessage } from "#channel/send-input.js";
-import type { AgentGraph } from "#runtime/graph-types.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import type { Delivery } from "#shared/delivery.js";
 import { eveGlobal } from "#shared/eve-global.js";
@@ -54,7 +53,8 @@ export const LOADED_AGENT: unique symbol = Symbol.for("eve.runtime.loaded-agent"
 export const SESSION_STRATEGY: unique symbol = Symbol.for("eve.runtime.session-strategy");
 
 export interface LoadedAgentInternals {
-  readonly graph: AgentGraph;
+  readonly appRoot?: string;
+  readonly config: RuntimeAgentDefinition;
   readonly id: string;
   readonly name?: string;
   readonly resolveModel: KernelConfig["resolveModel"];

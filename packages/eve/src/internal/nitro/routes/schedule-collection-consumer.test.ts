@@ -17,10 +17,12 @@ vi.mock("#internal/nitro/routes/runtime-artifacts.js", () => ({
 vi.mock("#schedules/runtime/dispatch-occurrence.js", () => ({
   dispatchScheduledOccurrence: mocks.admit,
 }));
-vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
-  getCompiledRuntimeAgentBundle: async () => ({
-    graph: { root: { agent: { config: { name: "fixture" } }, channels: [] } },
-    resolvedAgent: { config: { name: "fixture" } },
+vi.mock("#execution/session/runtime-artifacts-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/session/runtime-artifacts-source.js")>()),
+  resolveSessionAgentFromSource: async () => ({
+    channels: () => [],
+    config: { name: "fixture" },
+    name: "fixture",
   }),
 }));
 vi.mock("#schedules/runtime/load-collection.js", () => ({

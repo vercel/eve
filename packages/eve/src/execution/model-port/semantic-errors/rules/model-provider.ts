@@ -1,3 +1,4 @@
+import { CONTEXT_OVERFLOW_RE, IMAGE_REJECTION_RE } from "#execution/model-port/call/errors.js";
 import {
   allOf,
   anyOf,
@@ -9,9 +10,6 @@ import {
   typeIs,
 } from "../rule.js";
 
-const IMAGE_REJECTION_RE =
-  /image\s+dimensions?\s+exceed|at\s+most\s+\d+\s+image\s+blocks?|too\s+many\s+images?\b|maximum\s+(?:number\s+of\s+)?images?\b|image\s+exceeds\s+\d+(?:\.\d+)?\s*(?:[KM]i?B|bytes?)\s+maximum|could\s+not\s+process\s+image|image\s+is\s+corrupt|invalid[\s_]image|unsupported[\s_]image|image_too_large|image_parse_error/i;
-
 const isImageRejectionLink = /*#__PURE__*/ allOf(
   /*#__PURE__*/ statusCodeIs(400, 413, 422),
   (link) => IMAGE_REJECTION_RE.test(`${link.message} ${link.bodyMessage ?? ""}`),
@@ -21,9 +19,7 @@ const isContextOverflowLink = /*#__PURE__*/ anyOf(
   /*#__PURE__*/ codeIs("context_length_exceeded"),
   /*#__PURE__*/ allOf(
     /*#__PURE__*/ statusCodeIs(400, 413),
-    /*#__PURE__*/ messageMatches(
-      /prompt is too long|exceed context limit|input is too long|maximum context length|exceeds the context window|input token count.*exceeds the maximum/i,
-    ),
+    /*#__PURE__*/ messageMatches(CONTEXT_OVERFLOW_RE),
   ),
 );
 

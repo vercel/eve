@@ -13,6 +13,7 @@ import type { SlackTransportOptions } from "#channels/slack/transport.js";
 const log = createLogger("slack.interactions");
 
 export async function authorizeAnswer(input: {
+  readonly appId?: string;
   readonly deps: {
     readonly api: SlackTransportOptions | undefined;
     readonly config: SlackChannelConfig;
@@ -34,6 +35,7 @@ export async function authorizeAnswer(input: {
   });
   const { thread, slack } = buildSlackBinding({
     api: input.deps.api,
+    ...(input.appId !== undefined && { appId: input.appId }),
     botToken: input.deps.config.credentials?.botToken,
     channelId,
     threadTs,

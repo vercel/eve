@@ -1,4 +1,4 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 
 import { describe, expect, it } from "vitest";
 
@@ -24,12 +24,12 @@ import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import type { HarnessSession } from "#harness/types.js";
 import { endSessionSandboxStep } from "#hosts/workflow/session/end-sandbox-step.js";
 import { VercelSandbox } from "#public/sandbox/vercel.js";
-import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import { createRuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
-import { deserializeContext } from "#runtime/sessions/serialize-context.js";
-import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
-import { writeAgentReference } from "#runtime/sessions/session-agent-key.js";
-import type { ResolvedSandboxDefinition } from "#runtime/types.js";
+import { createRuntimeAdapterRegistry } from "#channel/registry.js";
+import { createRuntimeSandboxRegistry } from "#sandbox/registry.js";
+import { deserializeContext } from "#execution/session/serialize-context.js";
+import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
+import { writeAgentReference } from "#execution/session/session-agent-key.js";
+import type { ResolvedSandboxDefinition } from "#compiler/types.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 import type { SandboxAccess } from "#sandbox/state.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";

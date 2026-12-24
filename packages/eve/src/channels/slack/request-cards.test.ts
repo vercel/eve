@@ -1152,4 +1152,41 @@ describe("Slack sign-ins that wait on a card already shown", () => {
       expect(slack.calls("chat.update"), "the shown card's ending").toHaveLength(1);
     }
   });
+
+  it("compacts custom continuation tokens based on the full Slack action_id 255-char budget", async () => {
+    const slack = harness();
+    const aliases: string[] = [];
+    (slack.channel as { continuation?: unknown }).continuation = {
+      alias: (token: string) => {
+        aliases.push(token);
+      },
+      token: "t".repeat(155),
+    };
+    const longRemoteApproval: Asked = {
+      call: { name: "run_cmd" },
+      interactionId: `remote:${"r".repeat(36)}:0:sales_agent:${"c".repeat(36)}`,
+      request: {
+        kind: "approval",
+        options: [
+          { id: "allow", label: "Allow" },
+          { id: "deny", label: "Deny" },
+        ],
+        prompt: "Run command?",
+      },
+    };
+
+    await slack.ask(longRemoteApproval);
+
+    expect(aliases).toHaveLength(1);
+    expect(aliases[0]).toMatch(/^k:[0-9a-f]{24}$/u);
+    const posted = slack.calls("thread.post")[0];
+    const actionIds =
+      JSON.stringify(posted?.body.blocks ?? []).match(/"action_id":"([^"]+)"/gu) ?? [];
+    expect(actionIds.length).toBeGreaterThan(0);
+    for (const match of actionIds) {
+      const value = match.slice('"action_id":"'.length, -1);
+      expect(value.length).toBeLessThanOrEqual(255);
+      expect(value).toContain(encodeURIComponent(aliases[0]!));
+    }
+  });
 });

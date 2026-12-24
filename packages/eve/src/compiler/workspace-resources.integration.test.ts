@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { compileAgent } from "#compiler/compile-agent.js";
+import { buildStaticManifest } from "#compiler/build-manifest.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
@@ -29,10 +29,10 @@ describe("materializeWorkspaceResources", () => {
     await symlink("notes.txt", join(app.agentRoot, "sandbox/workspace/data/current.txt"));
     await symlink("guide.md", join(app.agentRoot, "skills/review/references/latest.md"));
 
-    const { graph, paths } = await compileAgent({ startPath: app.appRoot });
+    const { hostMetadata, paths } = await buildStaticManifest({ startPath: app.appRoot });
     const resourceRoot = join(
       paths.compileDirectoryPath,
-      graph.root.agent.workspaceResourceRoot.logicalPath,
+      hostMetadata.nodes.__root__!.workspaceResourceRoot.logicalPath,
     );
 
     expect(await readlink(join(resourceRoot, "workspace/data/current.txt"))).toBe("notes.txt");
@@ -103,10 +103,10 @@ describe("materializeWorkspaceResources", () => {
       throw error;
     }
 
-    const { graph, paths } = await compileAgent({ startPath: app.appRoot });
+    const { hostMetadata, paths } = await buildStaticManifest({ startPath: app.appRoot });
     const resourceRoot = join(
       paths.compileDirectoryPath,
-      graph.root.agent.workspaceResourceRoot.logicalPath,
+      hostMetadata.nodes.__root__!.workspaceResourceRoot.logicalPath,
     );
 
     expect(await readFile(join(resourceRoot, "skills/linked-package/SKILL.md"), "utf8")).toContain(
@@ -153,10 +153,10 @@ describe("materializeWorkspaceResources", () => {
       throw error;
     }
 
-    const { graph, paths } = await compileAgent({ startPath: app.appRoot });
+    const { hostMetadata, paths } = await buildStaticManifest({ startPath: app.appRoot });
     const resourceRoot = join(
       paths.compileDirectoryPath,
-      graph.root.agent.workspaceResourceRoot.logicalPath,
+      hostMetadata.nodes.__root__!.workspaceResourceRoot.logicalPath,
     );
 
     expect(await readFile(join(resourceRoot, "skills/review/SKILL.md"), "utf8")).toContain(
@@ -200,7 +200,7 @@ describe("materializeWorkspaceResources", () => {
         throw error;
       }
 
-      await expect(compileAgent({ startPath: app.appRoot })).rejects.toThrow(
+      await expect(buildStaticManifest({ startPath: app.appRoot })).rejects.toThrow(
         /resolves outside the application root/,
       );
     } finally {

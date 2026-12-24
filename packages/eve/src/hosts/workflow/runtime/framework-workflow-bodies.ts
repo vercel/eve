@@ -6,7 +6,7 @@ import {
   runWorkflowProgramTask,
 } from "#hosts/workflow/dynamic-workflow/tool.js";
 import { serveAgentTool } from "#hosts/workflow/subagents/workflow.js";
-import { agentToolServeWorkflowReference } from "#runtime/subagents/workflow-reference.js";
+import { agentToolServeWorkflowReference } from "#subagents/workflow-reference.js";
 import { workflowBodyOf, type WorkflowBody } from "#tools/workflow-body.js";
 
 export const FRAMEWORK_WORKFLOW_BODIES: readonly WorkflowBody[] = [

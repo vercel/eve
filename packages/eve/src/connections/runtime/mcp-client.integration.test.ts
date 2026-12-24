@@ -5,7 +5,7 @@ import { defineMcpClientConnection } from "#definitions/authoring/connections/mc
 import {
   resolveConnectionValue,
   resolveDynamicConnectionValue,
-} from "#runtime/resolve-resources.js";
+} from "#compiler/stack/connection-definition.js";
 import { McpConnectionClient } from "#connections/runtime/mcp-client.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey } from "#context/keys.js";
@@ -366,6 +366,21 @@ describe("MCP bearer refresh with the bundled client", () => {
     ).toEqual(["Bearer first-token", "Bearer refreshed-token"]);
     expect(requests.filter((request) => request.method === "initialize")).toHaveLength(1);
     expect(evict).not.toHaveBeenCalled();
+  });
+
+  it("evicts both bearers rejected during initialization before the next attempt", async () => {
+    acceptedToken = "third";
+    evict.mockImplementation(() => {
+      token = token === "first-token" ? "second" : "third";
+    });
+    await expect(call()).rejects.toThrow();
+    expect(evict).toHaveBeenCalledTimes(2);
+    await expect(call()).resolves.toMatchObject({ content: [{ text: "alice" }] });
+    expect(requests.filter((r) => r.method === "initialize").map((r) => r.bearer)).toEqual([
+      "Bearer first-token",
+      "Bearer second",
+      "Bearer third",
+    ]);
   });
 
   it("silently reacquires a rejected bearer and retries the request once", async () => {

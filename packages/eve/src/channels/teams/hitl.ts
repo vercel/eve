@@ -50,6 +50,7 @@ export function renderInteractionMessage(
   request: Interaction,
   options: {
     readonly adaptiveCardVersion?: string;
+    readonly continuationToken?: string;
     readonly replyToActivityId?: string;
   } = {},
 ): TeamsMessageBody {
@@ -68,13 +69,14 @@ export function renderInteractionAttachment(
   request: Interaction,
   options: {
     readonly adaptiveCardVersion?: string;
+    readonly continuationToken?: string;
     readonly replyToActivityId?: string;
   } = {},
 ): TeamsAttachment {
   const details = formatApprovalInput(request);
   const card: Record<string, unknown> = {
     $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
-    actions: renderActions(request, options.replyToActivityId),
+    actions: renderActions(request, options.replyToActivityId, options.continuationToken),
     body: [
       literalText(request.request.prompt),
       ...(details ? [literalText(details, { fontType: "Monospace" })] : []),
@@ -191,6 +193,17 @@ export function readTeamsInputReplyToActivityId(activity: TeamsActivity): string
     : null;
 }
 
+export function readTeamsInputContinuationToken(activity: TeamsActivity): string | null {
+  const value = readActivityValue(activity);
+  if (!value) return null;
+  const payload = readHitlPayload(value);
+  return payload &&
+    typeof payload.continuationToken === "string" &&
+    payload.continuationToken.length > 0
+    ? payload.continuationToken
+    : null;
+}
+
 export function teamsInvokeResponse(
   input: {
     readonly message?: string;
@@ -252,6 +265,7 @@ function renderInputs(request: Interaction): readonly Record<string, unknown>[] 
 function renderActions(
   request: Interaction,
   replyToActivityId: string | undefined,
+  continuationToken: string | undefined,
 ): readonly Record<string, unknown>[] {
   const payload = (optionId?: string): Record<string, unknown> => {
     const value: Record<string, unknown> = {
@@ -263,6 +277,9 @@ function renderActions(
     };
     if (request.request.kind === "approval") value[TEAMS_HITL_REQUEST_KIND_KEY] = "tool-approval";
     if (replyToActivityId !== undefined) value.replyToActivityId = replyToActivityId;
+    if (continuationToken !== undefined && continuationToken.length > 0) {
+      value.continuationToken = continuationToken;
+    }
     if (optionId !== undefined) value.optionId = optionId;
     return value;
   };

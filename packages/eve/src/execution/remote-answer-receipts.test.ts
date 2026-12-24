@@ -11,9 +11,9 @@ import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
 import { ingestDeliveryStep } from "#hosts/workflow/session/ingest-delivery-step.js";
 import { emitProxiedSubagentEvent } from "#hosts/workflow/subagents/event-proxy-step.js";
-import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
-import { writeAgentReference } from "#runtime/sessions/session-agent-key.js";
+import { createRuntimeAdapterRegistry } from "#channel/registry.js";
+import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
+import { writeAgentReference } from "#execution/session/session-agent-key.js";
 import { withPublished } from "#testing/session-machine.js";
 import { createTestSessionState } from "#testing/session-state.js";
 

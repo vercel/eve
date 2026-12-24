@@ -18,7 +18,7 @@ import {
 } from "#context/keys.js";
 import { readSerializedSessionSchedule, type SessionSchedule } from "#context/session-schedule.js";
 import { resolveTraceRootSessionId } from "#context/trace-root.js";
-import { readDynamicSubagentSelections } from "#compiler/stack/subagents.js";
+import { readDynamicSubagentSelections } from "#execution/subagents/layer.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { agentSessionOwner, type AgentSessionOwner } from "#execution/agent-sessions/owner.js";
 import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
@@ -27,9 +27,9 @@ import {
   resolveToolCallAgentTrace,
   type AgentChildTraceDispatch,
 } from "#instrumentation/tracing/eve/agent-invocation-coordinator.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
-import { serializeContext } from "#runtime/sessions/serialize-context.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
+import { serializeContext } from "#execution/session/serialize-context.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 import type { SandboxState } from "#sandbox/state.js";
 import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
 import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";

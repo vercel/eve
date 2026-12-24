@@ -63,6 +63,7 @@ interface ActionsElement {
   type: "actions";
 }
 type CardWidth = "default" | "full";
+type TextColor = "default" | "accent" | "good" | "attention" | "warning";
 /** Display style of a {@link CardText} block. */
 type TextStyle = "plain" | "bold" | "muted";
 /**
@@ -130,6 +131,7 @@ type CardChild =
   | ChartElement;
 /** Block of Slack mrkdwn text, created with {@link CardText}. */
 interface TextElement {
+  color?: TextColor;
   content: string;
   style?: TextStyle;
   type: "text";
@@ -245,6 +247,7 @@ interface TextComponent {
   (
     content: string,
     options?: {
+      color?: TextColor;
       style?: TextStyle;
     },
   ): TextElement;

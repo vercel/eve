@@ -1,42 +1,52 @@
-import type {
-  AgentInstructionsSpec,
-  AgentNodeSpec,
-  AgentSandboxSpec,
-  AgentSkillSpec,
-  AgentSubagentSpec,
-  AgentToolSpec,
-} from "#compiler/agent-graph/spec.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
-import { buildAgentGraph } from "#compiler/build-agent-graph.js";
-import type { HostBuildMetadata } from "#shared/host-metadata.js";
-import type { SessionParent, SessionTurn } from "#context/keys.js";
+import defaultAgentTool from "#tools/framework/agent.js";
+import { webFetch } from "#tools/provided/web-fetch.js";
+import defaultWebSearch from "#tools/provided/web-search.js";
+import type { ResolvedToolDefinition } from "#compiler/types.js";
 import type { ContextContainer } from "#context/container.js";
-import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
-import { createNodeHarnessTools } from "#execution/node-step.js";
-import {
-  buildActiveSessionContext,
-  type ActiveSessionInit,
-  runWithActiveSessionContext,
-} from "#testing/active-session-context.js";
-import { toToolSpecRecord } from "#testing/compile-from-memory.js";
-import { mockSandbox, type MockSandbox } from "#testing/mocks/mock-sandbox.js";
+import type { SessionParent, SessionTurn } from "#context/keys.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
-import type { AgentGraph } from "#runtime/graph.js";
-import { installBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
+import { stepCatalog } from "#definitions/harness/stack.js";
+import type {
+  CreateAgentInstructionEntry,
+  CreateAgentSandboxInput,
+  CreateAgentSkillEntry,
+  CreateAgentToolEntry,
+  CreateSubagentEntry,
+} from "#embed/create-agent.js";
+import {
+  createMemoryRuntimeCompiledArtifactsSource,
+  installBundledCompiledArtifacts,
+} from "#execution/session/runtime-artifacts-source.js";
 import {
   createRuntimeSession,
   type RuntimeSession,
   withRuntimeSession,
-} from "#runtime/sessions/runtime-session.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
-import type { ResolvedToolDefinition } from "#runtime/types.js";
+} from "#execution/session/runtime-session.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
 import {
   defineSandboxProvider,
   type SandboxSessionContext,
   type SandboxSessionIdleOptions,
 } from "#sandbox/provider.js";
 import type { SandboxAccess } from "#sandbox/state.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
+import {
+  buildActiveSessionContext,
+  type ActiveSessionInit,
+  runWithActiveSessionContext,
+} from "#testing/active-session-context.js";
+import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
+import {
+  createMinimalHostMetadata,
+  toSubagentSpecRecord,
+  toToolSpecRecord,
+} from "#testing/compile-from-memory.js";
+import { mockSandbox, type MockSandbox } from "#testing/mocks/mock-sandbox.js";
 
 interface TestAppDescriptor {
   readonly agent?: {
@@ -48,13 +58,18 @@ interface TestAppDescriptor {
   readonly channels?: Readonly<Record<string, unknown>>;
   readonly connections?: Readonly<Record<string, unknown>>;
   readonly hooks?: Readonly<Record<string, unknown>>;
-  readonly instructions?: AgentInstructionsSpec;
+  readonly instructions?:
+    | CreateAgentInstructionEntry
+    | readonly CreateAgentInstructionEntry[]
+    | Readonly<Record<string, CreateAgentInstructionEntry>>;
   readonly memory?: unknown;
-  readonly sandbox?: AgentSandboxSpec;
+  readonly sandbox?: CreateAgentSandboxInput;
   readonly schedules?: Readonly<Record<string, unknown>>;
-  readonly skills?: Readonly<Record<string, AgentSkillSpec>>;
-  readonly subagents?: Readonly<Record<string, AgentSubagentSpec>>;
-  readonly tools?: readonly ResolvedToolDefinition[] | Readonly<Record<string, AgentToolSpec>>;
+  readonly skills?: Readonly<Record<string, CreateAgentSkillEntry>>;
+  readonly subagents?: Readonly<Record<string, CreateSubagentEntry | unknown>>;
+  readonly tools?:
+    | readonly ResolvedToolDefinition[]
+    | Readonly<Record<string, CreateAgentToolEntry>>;
   readonly beforeSandboxStart?: (sessionId: string) => Promise<void>;
   readonly sandboxIdle?: {
     readonly idleTimeoutMs?: number | false;
@@ -73,7 +88,7 @@ export interface RunAsSessionInit {
 
 export interface TestRuntime {
   readonly agent: SessionAgent;
-  readonly graph: AgentGraph;
+  readonly agentConfig: RuntimeAgentDefinition;
   readonly hostMetadata: HostBuildMetadata;
   readonly session: RuntimeSession;
   readonly tools: readonly ResolvedToolDefinition[];
@@ -172,53 +187,84 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
       : { idleTimeoutMs: descriptor.sandboxIdle.idleTimeoutMs },
   );
   const resolvedTools = Array.isArray(descriptor.tools) ? descriptor.tools : [];
-  const tools = toToolSpecRecord(descriptor.tools);
+  const authoredTools = toToolSpecRecord(descriptor.tools);
   const config = descriptor.agent?.definition ?? {
     limits: descriptor.agent?.limits,
     model: descriptor.agent?.model ?? TEST_DEFAULT_MODEL_ID,
   };
-  const root: AgentNodeSpec = {
+  const tools =
+    config.defaultTools === false
+      ? authoredTools
+      : {
+          web_fetch: webFetch,
+          web_search: defaultWebSearch,
+          agent: defaultAgentTool,
+          ...authoredTools,
+        };
+  const name = descriptor.agent?.name ?? DEFAULT_AGENT_NAME;
+  const rawSandbox = descriptor.sandbox ?? {
+    environment,
+    select: defineSandbox(({ session }) => {
+      sandboxes.events.push(`definition:${session.id}`);
+      return environment.open();
+    }),
+  };
+  const sandbox =
+    typeof rawSandbox === "object" && rawSandbox !== null && "default" in rawSandbox
+      ? rawSandbox.environment !== undefined
+        ? { environment: rawSandbox.environment, select: rawSandbox.default }
+        : rawSandbox.default
+      : rawSandbox;
+  const agentConfig = {
     ...config,
-    model: config.model as AgentNodeSpec["model"],
-    name: descriptor.agent?.name ?? DEFAULT_AGENT_NAME,
+    id: name,
+    model: config.model,
+    name,
     ...(descriptor.channels !== undefined && { channels: descriptor.channels }),
     ...(descriptor.connections !== undefined && { connections: descriptor.connections }),
     ...(descriptor.hooks !== undefined && { hooks: descriptor.hooks }),
     ...(descriptor.instructions !== undefined && { instructions: descriptor.instructions }),
     ...(descriptor.memory !== undefined && { memory: descriptor.memory }),
-    sandbox: descriptor.sandbox ?? {
-      environment,
-      default: defineSandbox(({ session }) => {
-        sandboxes.events.push(`definition:${session.id}`);
-        return environment.open();
-      }),
-    },
+    sandbox,
     ...(descriptor.schedules !== undefined && { schedules: descriptor.schedules }),
     ...(descriptor.skills !== undefined && { skills: descriptor.skills }),
-    ...(descriptor.subagents !== undefined && { subagents: descriptor.subagents }),
+    ...(descriptor.subagents !== undefined && {
+      subagents: toSubagentSpecRecord(descriptor.subagents),
+    }),
     ...(tools !== undefined && { tools }),
-  };
+  } as RuntimeAgentDefinition;
 
-  const name = descriptor.agent?.name ?? DEFAULT_AGENT_NAME;
-  const graph = await buildAgentGraph(
-    { appRoot: "/virtual/eve-memory-app", root },
-    { sourcePrefix: `memory:${name}:` },
-  );
-  if (graph.compiledArtifactsSource.kind !== "memory") {
-    throw new Error("Expected in-memory compiled artifacts from buildAgentGraph().");
-  }
-  const { hostMetadata, modelMetadata } = graph.compiledArtifactsSource;
-  const agent = fromAgentGraph(graph);
-  const session = createRuntimeSession(descriptor.agent?.name ?? DEFAULT_AGENT_NAME);
+  const appRoot = "/virtual/eve-memory-app";
+  const hostMetadata = createMinimalHostMetadata({ agentName: name, appRoot });
+  const modelMetadata = await createCompiledRuntimeModelCatalogLoader(appRoot).loadModelMetadata();
+  const source = createMemoryRuntimeCompiledArtifactsSource({
+    agentConfig,
+    appRoot,
+    hostMetadata,
+    id: name,
+    metadata: null,
+    modelMetadata,
+  });
+  const preparedArtifacts = createSandboxPreparedArtifactsManifest([
+    { artifact: null, nodeId: "__root__", providerName: TEST_SANDBOX_PROVIDER_NAME },
+  ]);
+  const agent = sessionAgentFromConfig(agentConfig, {
+    appRoot,
+    compiledArtifactsSource: source,
+    hostMetadata,
+    id: name,
+    modelMetadata: async () => modelMetadata,
+    name,
+    preparedArtifacts: () => preparedArtifacts,
+  });
+  const session = createRuntimeSession(name);
 
   function install(): void {
     installBundledCompiledArtifacts({
-      graph,
+      agentConfig,
       hostMetadata,
       modelMetadata,
-      sandboxPreparedArtifacts: createSandboxPreparedArtifactsManifest([
-        { artifact: null, nodeId: "__root__", providerName: TEST_SANDBOX_PROVIDER_NAME },
-      ]),
+      sandboxPreparedArtifacts: preparedArtifacts,
     });
   }
 
@@ -233,12 +279,12 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
     init: RunAsSessionInit | undefined,
     fn: (ctx: ContextContainer) => Promise<T> | T,
   ): Promise<T> {
-    const sandbox = init?.sandboxAccess ?? init?.sandbox?.access;
+    const sandboxArg = init?.sandboxAccess ?? init?.sandbox?.access;
     const sessionInit: ActiveSessionInit = {
       sessionId: init?.sessionId ?? "session_test",
       turn: init?.turn ?? { id: "turn_test_001", sequence: 1 },
       ...(init?.parent !== undefined && { parent: init.parent }),
-      ...(sandbox !== undefined && { sandbox }),
+      ...(sandboxArg !== undefined && { sandbox: sandboxArg }),
       ...(init?.channel !== undefined && { channel: init.channel }),
     };
     return await run(() => runWithActiveSessionContext(sessionInit, fn));
@@ -246,8 +292,8 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
 
   function reset(): void {
     session.compiledArtifacts = null;
-    session.bundleCache.clear();
-    session.bundleCacheKeyBySourceKey.clear();
+    session.agentCache.clear();
+    session.agentCacheKeyBySourceKey.clear();
     sandboxes.clear();
     session.describedAgents.clear();
   }
@@ -256,19 +302,32 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
     tool: string | Pick<ResolvedToolDefinition, "name">,
     input: unknown,
   ): Promise<unknown> {
-    const name = typeof tool === "string" ? tool : tool.name;
+    const toolName = typeof tool === "string" ? tool : tool.name;
     return await run(async () => {
-      const definition = createNodeHarnessTools({ node: graph.root }).get(name);
-      if (definition === undefined) throw new Error(`Tool "${name}" is not installed.`);
-      if (definition.execute === undefined) throw new Error(`Tool "${name}" is not executable.`);
-      return await definition.execute(input, { messages: [], toolCallId: "call_test" });
+      return await runAsSession(undefined, async (ctx) => {
+        ctx.set(SessionAgentKey, agent);
+        const harness = await agent.harness();
+        const catalog = await stepCatalog({
+          config: { harness },
+          ctx,
+          endsTurn: false,
+          finalReplyOnly: false,
+          session: {},
+        });
+        const definition = catalog.advertised.get(toolName);
+        if (definition === undefined) throw new Error(`Tool "${toolName}" is not installed.`);
+        if (definition.execute === undefined) {
+          throw new Error(`Tool "${toolName}" is not executable.`);
+        }
+        return await definition.execute(input, { messages: [], toolCallId: "call_test" });
+      });
     });
   }
 
   return {
     agent,
+    agentConfig,
     executeTool,
-    graph,
     hostMetadata,
     reset,
     run,

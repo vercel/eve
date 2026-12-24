@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
-import { sleep } from "#tools/provided/sleep.js";
+import { createSleep, sleep } from "#tools/provided/sleep.js";
+import { MAX_SLEEP_SECONDS } from "#tools/schema.js";
 
 describe("sleep", () => {
   it("defines a model-facing resumable tool", () => {
@@ -61,5 +62,37 @@ describe("sleep", () => {
     const steered = await session.send("Wake up now.", { turnPolicy: "steer" });
     expect(steered.status).toBe("idle");
     expect(String(steered.settledTurn?.output).toLowerCase()).toContain("interrupted");
+  });
+
+  it("supports createSleep({ maxSeconds }) with bounded schema, description, and core validation", async () => {
+    expect(createSleep()).toBe(sleep);
+
+    const capped = createSleep({ maxSeconds: 15 * 60 });
+    expect(capped.description).toContain("15 minutes");
+    expect(createSleep({ maxSeconds: 30 }).description).toContain("30 seconds");
+
+    expect(() => createSleep({ maxSeconds: 0 })).toThrow(RangeError);
+    expect(() => createSleep({ maxSeconds: -5 })).toThrow(RangeError);
+    expect(() => createSleep({ maxSeconds: Number.NaN })).toThrow(RangeError);
+    expect(() => createSleep({ maxSeconds: MAX_SLEEP_SECONDS + 1 })).toThrow(RangeError);
+
+    let clock = 10_000;
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        model: createScriptedModel([
+          { toolCall: { id: "sleep-over", input: { seconds: 901 }, name: "sleep" } },
+          ({ prompt }) => `Rejected:${JSON.stringify(prompt.at(-1))}`,
+        ]).model,
+        name: "sleep-cap-test",
+        tools: { sleep: capped },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+
+    const settled = await session.send("Sleep too long.");
+    expect(settled.status).toBe("idle");
+    expect(settled.settledTurn?.output).toContain("900");
   });
 });

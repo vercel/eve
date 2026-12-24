@@ -1,12 +1,15 @@
+import type { ResolvedScheduleDefinition } from "#compiler/types.js";
+import {
+  loadHostMetadata,
+  resolveSessionAgentFromSource,
+  type RuntimeCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { resolveSchedulesFromConfig } from "#schedules/runtime/resolve-schedule.js";
 import type { HostBuildMetadata } from "#shared/host-metadata.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
-import { loadHostMetadata } from "#runtime/loaders/bundled-artifacts.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
-import type { ResolvedScheduleDefinition } from "#runtime/types.js";
 
 export interface AgentInfoData {
-  readonly graph: ResolvedAgentGraphBundle;
+  readonly agentConfig: RuntimeAgentDefinition;
   readonly hostMetadata: HostBuildMetadata;
   readonly schedules: readonly ResolvedScheduleDefinition[];
 }
@@ -14,17 +17,17 @@ export interface AgentInfoData {
 export async function loadAgentInfoData(input: {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
 }): Promise<AgentInfoData> {
-  const bundle = await getCompiledRuntimeAgentBundle({
+  const agent = await resolveSessionAgentFromSource({
     compiledArtifactsSource: input.compiledArtifactsSource,
   });
   const hostMetadata =
-    bundle.hostMetadata ??
+    agent.hostMetadata ??
     (await loadHostMetadata({ compiledArtifactsSource: input.compiledArtifactsSource }));
 
   return {
-    graph: bundle.graph,
+    agentConfig: agent.config!,
     hostMetadata,
-    schedules: [...(bundle.resolvedAgent.schedules ?? [])],
+    schedules: resolveSchedulesFromConfig(agent.config?.schedules, agent.name ?? agent.id),
   };
 }
 

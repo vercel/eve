@@ -3,10 +3,10 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { compileAgent } from "../../src/compiler/compile-agent.js";
-import { prewarmAppSandboxes } from "../../src/runtime/sandbox/prewarm.js";
+import { buildStaticManifest } from "../../src/compiler/build-manifest.js";
+import { prewarmAppSandboxes } from "../../src/sandbox/prewarm.js";
 import { runVercelBuildPrewarm } from "../../src/internal/nitro/host/vercel-build-prewarm.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "../../src/runtime/graph.js";
+import { ROOT_COMPILED_AGENT_NODE_ID as ROOT_RUNTIME_AGENT_NODE_ID } from "../../src/shared/agent-node-id.js";
 import { populatedPaths } from "#testing/sandbox/sandbox-provider-harness.js";
 import type { SandboxPrepareContext } from "../../src/sandbox/provider.js";
 import type { SandboxPreparedArtifactEntry } from "../../src/shared/sandbox-prepared-artifacts.js";
@@ -35,7 +35,7 @@ describe("Vercel build-time sandbox prewarm", () => {
 
     const appRoot = await createScenarioAppRoot();
 
-    await compileAgent({
+    await buildStaticManifest({
       startPath: appRoot,
     });
 
@@ -56,7 +56,7 @@ describe("Vercel build-time sandbox prewarm", () => {
     const appRoot = await createScenarioAppRoot({ withSandbox: false });
     const entries: SandboxPreparedArtifactEntry[] = [];
 
-    await compileAgent({
+    await buildStaticManifest({
       startPath: appRoot,
     });
 
@@ -97,7 +97,7 @@ describe("Vercel build-time sandbox prewarm", () => {
         "export default defineSandbox(() => environment.open());",
       ].join("\n"),
     );
-    await compileAgent({ startPath: appRoot });
+    await buildStaticManifest({ startPath: appRoot });
     const fetch = vi
       .spyOn(globalThis, "fetch")
       .mockRejectedValue(new Error("Unexpected Vercel request"));
@@ -136,7 +136,7 @@ describe("Vercel build-time sandbox prewarm", () => {
         "export default defineSandbox(() => environment.open());",
       ].join("\n"),
     );
-    await compileAgent({ startPath: appRoot });
+    await buildStaticManifest({ startPath: appRoot });
     const log = vi.fn();
 
     await expect(runVercelBuildPrewarm({ appRoot, log })).rejects.toThrow(
@@ -156,7 +156,7 @@ describe("Vercel build-time sandbox prewarm", () => {
     const appRoot = await createScenarioAppRoot();
     const events = createPrewarmEvents();
 
-    await compileAgent({
+    await buildStaticManifest({
       startPath: appRoot,
     });
 
@@ -178,7 +178,7 @@ describe("Vercel build-time sandbox prewarm", () => {
     });
     const events = createPrewarmEvents();
 
-    await compileAgent({
+    await buildStaticManifest({
       startPath: appRoot,
     });
     await prewarmAppSandboxes({
@@ -220,7 +220,7 @@ describe("Vercel build-time sandbox prewarm", () => {
     );
     const entries: SandboxPreparedArtifactEntry[] = [];
 
-    await compileAgent({ startPath: appRoot });
+    await buildStaticManifest({ startPath: appRoot });
 
     await expect(
       runVercelBuildPrewarm({

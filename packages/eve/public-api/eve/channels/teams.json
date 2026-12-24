@@ -39,6 +39,8 @@
   "TeamsRequestOptions",
   "TeamsRespondOptions",
   "TeamsSendOptions",
+  "TeamsSessionKeyContext",
+  "TeamsSessionKeyResolver",
   "TeamsSessionOperations",
   "TeamsTenantId",
   "TeamsThread",

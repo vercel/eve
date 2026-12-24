@@ -180,7 +180,7 @@ export function assembleCoreAgent(
   const toolMap = new Map<string, HarnessToolDefinition>();
   for (const [name, def] of Object.entries(tools ?? {})) {
     toolMap.set(name, coreToolDefinition(name, def));
-    if (Object.isExtensible(def)) {
+    if (Object.isExtensible(def) && !(DEFINITION_KEY in def)) {
       Object.defineProperty(def, DEFINITION_KEY, {
         configurable: true,
         value: `tool:${JSON.stringify([name, def.description])}`,
@@ -218,7 +218,7 @@ export function assembleCoreAgent(
       resolveTools: async (_run, below) => {
         const lower = await below();
         const entries = new Map(lower.entries);
-        for (const [name, entry] of staticEntries) if (!entries.has(name)) entries.set(name, entry);
+        for (const [name, entry] of staticEntries) entries.set(name, entry);
         return { ...lower, entries };
       },
       staticTools: staticEntries,

@@ -176,6 +176,11 @@ export function subtractUsage(t?: TokenUsage, c?: TokenUsage): TokenUsage | unde
   for (const k of USAGE_KEYS) if ((o[k] = Math.max(0, t[k] - (c?.[k] ?? 0))) > 0) any = true;
   if (t.costUsd !== undefined && (o.costUsd = Math.max(0, t.costUsd - (c?.costUsd ?? 0))) > 0)
     any = true;
+  if (
+    t.marketCostUsd !== undefined &&
+    (o.marketCostUsd = Math.max(0, t.marketCostUsd - (c?.marketCostUsd ?? 0))) > 0
+  )
+    any = true;
   return any ? o : undefined;
 }
 
@@ -185,6 +190,8 @@ function maxUsage(a?: TokenUsage, b?: TokenUsage): TokenUsage | undefined {
   for (const k of USAGE_KEYS) o[k] = Math.max(a[k], b[k]);
   if (a.costUsd !== undefined || b.costUsd !== undefined)
     o.costUsd = Math.max(a.costUsd ?? 0, b.costUsd ?? 0);
+  if (a.marketCostUsd !== undefined || b.marketCostUsd !== undefined)
+    o.marketCostUsd = Math.max(a.marketCostUsd ?? 0, b.marketCostUsd ?? 0);
   return o;
 }
 

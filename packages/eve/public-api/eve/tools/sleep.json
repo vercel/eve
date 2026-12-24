@@ -1,1 +1,1 @@
-["SleepToolInput", "SleepToolOutput", "sleep"]
+["SleepToolInput", "SleepToolOptions", "SleepToolOutput", "createSleep", "sleep"]

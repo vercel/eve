@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { dynamicEvaluate } from "#dynamic/definition.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
-import { installLocalDevCapabilityEnvironment } from "#runtime/local-dev-capability.js";
+import { installLocalDevCapabilityEnvironment } from "#services/dev-client/local-dev-capability.js";
 
 import instructions from "./instructions.js";
 import traceAnalysisSkill from "./skills/trace_analysis.js";

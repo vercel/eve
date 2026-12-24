@@ -859,6 +859,44 @@ describe("teamsChannel sign-in button", () => {
     });
     expect(JSON.stringify(body)).not.toContain(SIGN_IN_URL);
   });
+
+  it("ignores forged card continuationTokens targeting another conversation or tenant", async () => {
+    const channel = teamsChannel({
+      credentials: { webhookVerifier: () => true },
+      onAnswers: async () => ({ auth: null }),
+    });
+    const respondedTokens: string[] = [];
+    const from = (token: string) => ({
+      respond: vi.fn(async () => {
+        respondedTokens.push(token);
+        return { deliveryId: "r1", sessionId: "s1" };
+      }),
+    });
+
+    await firePost(
+      channel,
+      {
+        ...baseActivity({ conversationType: "personal" }),
+        id: "CLICK_FORGED",
+        name: "adaptiveCard/action",
+        type: "invoke",
+        value: {
+          action: {
+            data: {
+              eve_input: {
+                continuationToken: "OTHER_TENANT:OTHER_CONV::key:victim",
+                optionId: "approve",
+                requestId: "req_1",
+              },
+            },
+          },
+        },
+      },
+      { from: from as never },
+    );
+
+    expect(respondedTokens).toEqual([]);
+  });
 });
 
 function baseActivity(input: { readonly conversationType: string }): Record<string, unknown> {

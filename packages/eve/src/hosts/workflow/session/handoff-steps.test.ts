@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trace } from "@opentelemetry/api";
 
 import { HookNotFoundError } from "@workflow/errors";
-import { IncompatibleStateLayoutError } from "#runtime/sessions/serialize-context.js";
+import { IncompatibleStateLayoutError } from "#execution/session/serialize-context.js";
 import {
   SESSION_CHECKPOINT_VERSION,
   type SessionCheckpoint,
@@ -18,8 +18,8 @@ import {
 } from "#hosts/workflow/session/handoff-steps.js";
 import { positionState } from "#testing/session-machine.js";
 import { captureLogRecords } from "#testing/log-records.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { AgentSandbox, SessionAgent } from "#runtime/sessions/session-agent.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import type { AgentSandbox, SessionAgent } from "#execution/session/session-agent.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 
@@ -102,7 +102,7 @@ describe("handover trace events", () => {
   );
 });
 
-vi.mock("#runtime/sessions/serialize-context.js", async (importOriginal) => ({
+vi.mock("#execution/session/serialize-context.js", async (importOriginal) => ({
   ...(await importOriginal()),
   deserializeContext: (...args: unknown[]) => deserializeContextMock(...args),
 }));

@@ -8,6 +8,7 @@ import {
   type ProjectToolOutputScope,
 } from "#execution/tool-port/project-tool-output.js";
 import type { ContextAccessor } from "#context/key.js";
+import { callOutcomeOf } from "#harness/call-outcome.js";
 import type { HarnessToolLookup } from "#harness/types.js";
 import { resolveToolCallInputObject } from "#shared/tool-call-input.js";
 export { resolveToolCallInputObject };
@@ -51,6 +52,7 @@ export async function runtimeResultCalls(
     }
     const raw = programCalls.has(result.callId);
     const definition = result.kind === "tool-result" ? tools?.get(toolName) : undefined;
+    const error = result.isError === true ? callOutcomeOf(result).error : undefined;
     settled.push({
       part: toolResult(
         result,
@@ -59,6 +61,7 @@ export async function runtimeResultCalls(
           callId: result.callId,
           ctx,
           definition,
+          ...(error !== undefined && { error }),
           isError: result.isError === true,
           output: result.output,
           raw,

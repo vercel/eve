@@ -1,31 +1,34 @@
 import { join } from "node:path";
 
-import { compileAgentInWorkspace } from "#compiler/compile-agent.js";
-import { isVercelEnvironment } from "#shared/vercel-environment.js";
+import { buildStaticManifestInWorkspace } from "#compiler/build-manifest.js";
+import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import type { ApplicationBuildWorkspace } from "#internal/nitro/host/build-workspace.js";
 import {
   type BuiltInWorkflowWorldTarget,
   writeCompiledArtifactsData,
   writeCompiledArtifactsFiles,
 } from "#internal/nitro/host/compiled-artifacts.js";
-import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import { buildWorkspaceExtensions } from "#internal/nitro/host/workspace-extensions.js";
 import { createScheduleRegistrations } from "#schedules/runtime/register.js";
 import { resolveSchedules } from "#schedules/runtime/resolve-schedule.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 
 export async function prepareProductionApplicationHost(
   workspace: ApplicationBuildWorkspace,
 ): Promise<PreparedApplicationHost & { readonly moduleGraph: AuthoredModuleGraph }> {
   await buildWorkspaceExtensions(workspace.appRoot);
-  const { compileResult, moduleGraph } = await compileAgentInWorkspace({
+  const { moduleGraph, result: compileResult } = await buildStaticManifestInWorkspace({
     artifactLocations: {
       publishedRoot: join(workspace.publication.output.finalDir, ".eve"),
       writeRoot: workspace.compiler.artifactsDir,
     },
     startPath: workspace.appRoot,
   });
-  const schedules = resolveSchedules({ graph: compileResult.graph });
+  const schedules = resolveSchedules({
+    agentConfig: compileResult.agentConfig,
+    agentName: compileResult.hostMetadata.agentName,
+  });
 
   const compiledArtifacts = await writeCompiledArtifactsFiles({
     compileResult,

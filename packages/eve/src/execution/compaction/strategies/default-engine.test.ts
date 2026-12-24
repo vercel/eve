@@ -13,7 +13,7 @@ import {
   extractPreviousCheckpoint,
 } from "./default-engine.js";
 import type { SkillLoadResultPart } from "#execution/catalog/skills.js";
-import { createFrameworkUserMessage } from "#harness/messages.js";
+import { anchorToTurn, createFrameworkUserMessage, createUserMessage } from "#harness/messages.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { encodeSandboxRef } from "#shared/attachments/sandbox-refs.js";
 import { shouldCompact } from "#testing/compaction-trigger.js";
@@ -871,7 +871,7 @@ describe("compactMessages: summarization fallback", () => {
     const task = user("Keep the original request and its final task sentinel.");
     const [call, resultMsg] = toolExchange({ callId: "call-1", payloadChars: 100 });
     const { result, summarizer } = await compact(
-      [user("old notes ".repeat(4_000)), task, call, resultMsg],
+      [task, ...toolExchange({ callId: "call-0", payloadChars: 16_000 }), call, resultMsg],
       { recentWindowSize: 2, threshold: 2_048 },
     );
 
@@ -890,11 +890,14 @@ describe("compactMessages: summarization fallback", () => {
       Math.floor(
         (estimateTokens([...head, task]) + estimateTokens([...head, call, resultMsg, task])) / 2,
       ) + ENVELOPE_TOKENS;
-    const { result } = await compact([user("old notes ".repeat(4_000)), task, call, resultMsg], {
-      recentWindowSize: 2,
-      summary,
-      threshold,
-    });
+    const { result } = await compact(
+      [task, ...toolExchange({ callId: "call-0", payloadChars: 16_000 }), call, resultMsg],
+      {
+        recentWindowSize: 2,
+        summary,
+        threshold,
+      },
+    );
 
     expect(result.at(-1)).toEqual(task);
     expect(estimateTokens(result)).toBeLessThanOrEqual(threshold);
@@ -907,7 +910,7 @@ describe("compactMessages: summarization fallback", () => {
       payloadChars: 1_400,
       prose: "Running the tool.",
     });
-    const tail = [user("do the thing"), recentCall, recentResult];
+    const tail = [user("do the thing"), recentCall, recentResult, user("continue")];
     const messages = [oldProse, ...tail];
 
     const summary = "s".repeat(2_400);
@@ -917,6 +920,7 @@ describe("compactMessages: summarization fallback", () => {
       ...summaryHead,
       user("do the thing"),
       assistant("Running the tool."),
+      user("continue"),
     ]);
     const threshold = Math.floor(verbatimSize) - 50;
     expect(strippedSize).toBeLessThan(threshold);
@@ -924,7 +928,7 @@ describe("compactMessages: summarization fallback", () => {
     expect(estimateTokens(tail)).toBeLessThanOrEqual(threshold / 2);
 
     const { result, summarizer } = await compact(messages, {
-      recentWindowSize: 3,
+      recentWindowSize: 4,
       summary,
       threshold,
     });
@@ -932,11 +936,12 @@ describe("compactMessages: summarization fallback", () => {
     expect(summarizer).toHaveBeenCalledTimes(1);
     expect(result).toContainEqual(user("do the thing"));
     expect(result).toContainEqual(assistant("Running the tool."));
+    expect(result).toContainEqual(user("continue"));
     expect(result.some((m) => m.role === "tool")).toBe(false);
   });
 
   it("folds everything into the summary when even the stripped tail cannot fit", async () => {
-    const [call, resultMsg] = toolExchange({ callId: "call-1", payloadChars: 2_000 });
+    const [call, resultMsg] = toolExchange({ callId: "call-1", payloadChars: 3_000 });
     const messages = [user("Find the relevant rows."), call, resultMsg];
 
     const { result } = await compact(messages, {
@@ -954,7 +959,7 @@ describe("compactMessages: summarization fallback", () => {
   it("replays the folded-away user prompt when the tail would trail on assistant content", async () => {
     const messages = [
       user("please fix the flaky test"),
-      assistant("working on it"),
+      assistant("working on it ".repeat(200)),
       assistant("still going"),
     ];
 
@@ -1283,7 +1288,7 @@ describe("compactMessages: fixed kept-tail budget", () => {
     expect(JSON.stringify(result.at(-1))).toContain("file in this message was omitted");
   });
 
-  it("fills the room it has with the clipped summary", async () => {
+  it("caps a clipped summary to at most half the threshold so the next turn has headroom", async () => {
     const threshold = 10_000;
     const result = await compactHistory(
       [user("old notes ".repeat(5_000)), assistant("ok"), user("go on")],
@@ -1291,8 +1296,10 @@ describe("compactMessages: fixed kept-tail budget", () => {
       summarizeWith("s".repeat(200_000)),
     );
 
+    expect(estimateTokens(result.slice(0, 1))).toBeLessThanOrEqual(threshold / 2);
     expect(estimateTokens(result)).toBeLessThanOrEqual(threshold);
-    expect(estimateTokens(result)).toBeGreaterThan(threshold * 0.95);
+    expect(JSON.stringify(result[0])).toContain("chars omitted");
+    expect(result.at(-1)).toEqual(user("go on"));
   });
 
   describe("with room for the next tool step", () => {
@@ -1366,13 +1373,13 @@ describe("compactMessages: fixed kept-tail budget", () => {
     const summary = "the whole summary ".repeat(120);
     const history = [
       user("old notes ".repeat(2_000)),
-      assistant("a reply ".repeat(200)),
+      assistant("a reply ".repeat(400)),
       user("go on"),
     ];
 
     const result = await compactHistory(
       history,
-      { recentWindowSize: 2, threshold: 900 },
+      { recentWindowSize: 2, threshold: 1_200 },
       summarizeWith(summary),
     );
 
@@ -1439,7 +1446,7 @@ describe("compactMessages: fixed kept-tail budget", () => {
       user("old notes ".repeat(6_000)),
       assistant("Done."),
       request,
-      ...toolExchange({ callId: "call-0", payloadChars: 100_000 }),
+      ...toolExchange({ callId: "call-0", payloadChars: 140_000 }),
     ];
 
     const result = await compactHistory(
@@ -1558,6 +1565,535 @@ describe("compactMessages: fixed kept-tail budget", () => {
     );
 
     expect(result.at(-1)).toEqual(request);
+  });
+});
+
+describe("compactMessages: current-turn preservation", () => {
+  function earlierTurns(count: number, payloadChars = 30_000): ModelMessage[] {
+    return Array.from({ length: count }, (_, turn): ModelMessage[] => [
+      user(`Earlier turn ${turn} request`),
+      ...toolExchange({ callId: `earlier-${turn}-a`, payloadChars }),
+      ...toolExchange({ callId: `earlier-${turn}-b`, payloadChars }),
+      assistant(`Earlier turn ${turn} answer`),
+    ]).flat();
+  }
+
+  it("keeps the current turn byte-identical and summarizes only earlier turns when it fits under the threshold", async () => {
+    const earlier = earlierTurns(6);
+    const contract = user(`CONTRACT_START ${"clause text ".repeat(10_000)} CONTRACT_END`);
+    const currentTurn: ModelMessage[] = [
+      contract,
+      ...toolExchange({ callId: "cur-1", payloadChars: 9_000 }),
+      ...toolExchange({ callId: "cur-2", payloadChars: 9_000 }),
+      ...toolExchange({ callId: "cur-3", payloadChars: 9_000 }),
+    ];
+    expect(currentTurn).toHaveLength(7);
+    expect(estimateTokens(currentTurn)).toBeGreaterThan(30_000);
+    expect(estimateTokens(currentTurn)).toBeLessThan(60_000);
+
+    const summarizer = summarizeWith("Earlier turns summarized.");
+    const { messages: result, stage } = await compactMessages(
+      [...earlier, ...currentTurn],
+      {
+        contextWindowTokens: 200_000,
+        recentWindowSize: 10,
+        target: 40_000,
+        threshold: 60_000,
+      },
+      summarizer,
+    );
+
+    expectWellFormedCompaction(result, 60_000);
+    expect(stage).toBe("tail");
+    expect(summarizer).toHaveBeenCalledOnce();
+    expect(result).toEqual([...checkpointHead("Earlier turns summarized."), ...currentTurn]);
+    expect(result.slice(1)).toEqual(currentTurn);
+    const transcript = summarizerTranscript(summarizer);
+    expect(transcript).toContain("Earlier turn 0 request");
+    expect(transcript).not.toContain("CONTRACT_START");
+    expect(transcript).not.toContain("CONTRACT_END");
+    expect(transcript).not.toContain("cur-1");
+  });
+
+  it("keeps image tool results in the current turn intact instead of stubbing them", async () => {
+    const base64 = "iVBORw0KGgo".repeat(500);
+    const imageCall: ModelMessage = {
+      content: [
+        {
+          input: { path: "diagram.png" },
+          toolCallId: "read-img",
+          toolName: "read_file",
+          type: "tool-call",
+        },
+      ],
+      role: "assistant",
+    };
+    const imageResult: ModelMessage = {
+      content: [
+        {
+          output: {
+            type: "content",
+            value: [
+              {
+                data: { data: base64, type: "data" },
+                filename: "diagram.png",
+                mediaType: "image/png",
+                type: "file",
+              },
+            ],
+          } as never,
+          toolCallId: "read-img",
+          toolName: "read_file",
+          type: "tool-result",
+        },
+      ],
+      role: "tool",
+    };
+    const currentTurn: ModelMessage[] = [
+      user("Describe the architecture in diagram.png."),
+      imageCall,
+      imageResult,
+    ];
+    const { result, summarizer } = await compact([...earlierTurns(4), ...currentTurn], {
+      recentWindowSize: 10,
+      target: 50_000,
+      threshold: 100_000,
+    });
+
+    expect(summarizer).toHaveBeenCalledOnce();
+    expect(result.slice(1)).toEqual(currentTurn);
+    expect(JSON.stringify(result)).not.toContain("Attached file diagram.png");
+    expect(JSON.stringify(result)).toContain(base64);
+  });
+
+  it("keeps a large single-message current turn intact when it exceeds the fixed-tail budget but fits under the threshold", async () => {
+    const contract = user(`LARGE_DOC_HEAD ${"section body ".repeat(8_000)} LARGE_DOC_TAIL`);
+    expect(estimateTokens([contract])).toBeGreaterThan(20_000);
+    expect(estimateTokens([contract])).toBeLessThan(60_000);
+
+    const summarizer = summarizeWith("Earlier turns summarized.");
+    const { messages: result } = await compactMessages(
+      [...earlierTurns(4), contract],
+      {
+        contextWindowTokens: 200_000,
+        recentWindowSize: 10,
+        target: 40_000,
+        threshold: 60_000,
+      },
+      summarizer,
+    );
+
+    expectWellFormedCompaction(result, 60_000);
+    expect(result).toEqual([...checkpointHead("Earlier turns summarized."), contract]);
+    expect(summarizerTranscript(summarizer)).not.toContain("LARGE_DOC_HEAD");
+  });
+
+  it("appends Continue when a preserved current turn ends on assistant content", async () => {
+    const currentTurn: ModelMessage[] = [
+      user("Draft the migration plan."),
+      assistant("Step 1: back up the database."),
+    ];
+    const { result, summarizer } = await compact([...earlierTurns(3), ...currentTurn], {
+      threshold: 60_000,
+    });
+
+    expect(summarizer).toHaveBeenCalledOnce();
+    expect(result).toEqual([
+      ...checkpointHead("checkpoint text"),
+      ...currentTurn,
+      createFrameworkUserMessage("execution.continuation", "Continue."),
+    ]);
+  });
+
+  it("falls back to the fixed-tail path when the current turn alone exceeds the threshold", async () => {
+    const oversizedContract = user(`OVERSIZED_HEAD ${"clause ".repeat(35_000)} OVERSIZED_TAIL`);
+    const currentTurn: ModelMessage[] = [
+      oversizedContract,
+      ...toolExchange({ callId: "cur-over", payloadChars: 9_000 }),
+    ];
+    expect(estimateTokens(currentTurn)).toBeGreaterThan(60_000);
+
+    const summarizer = summarizeWith("Combined checkpoint.");
+    const { messages: result } = await compactMessages(
+      [...earlierTurns(3), ...currentTurn],
+      {
+        contextWindowTokens: 200_000,
+        recentWindowSize: 10,
+        target: 40_000,
+        threshold: 60_000,
+      },
+      summarizer,
+    );
+
+    expectWellFormedCompaction(result, 60_000);
+    expect(summarizer).toHaveBeenCalledOnce();
+    expect(JSON.stringify(result)).toContain("were cut during context compaction");
+  });
+
+  it("keeps the fixed-tail path for between-turn compaction (resume=false)", async () => {
+    const currentTurn: ModelMessage[] = [
+      user("Analyze the report."),
+      ...toolExchange({ callId: "cur-between", payloadChars: 9_000 }),
+      assistant("Here is the analysis."),
+    ];
+    const summarizer = summarizeWith("Manual checkpoint.");
+    const result = await compactHistory(
+      [...earlierTurns(2), ...currentTurn],
+      { recentWindowSize: 10, target: 40_000, threshold: 60_000 },
+      summarizer,
+      false,
+      false,
+    );
+
+    expect(summarizer).toHaveBeenCalledOnce();
+    expect(summarizerTranscript(summarizer)).toContain("Analyze the report.");
+    expect(JSON.stringify(result)).toContain("Truncated by eve");
+    expect(result.at(-1)).toEqual(assistant("Here is the analysis."));
+  });
+
+  it("does not preserve the current turn when only framework messages precede it", async () => {
+    const announcement = createFrameworkUserMessage("context.state", "Deferred tools available.");
+    const currentTurn: ModelMessage[] = [
+      user("Inspect the repository."),
+      ...toolExchange({ callId: "cur-only", payloadChars: 9_000 }),
+    ];
+    const summarizer = summarizeWith("Turn checkpoint.");
+    const { messages: result } = await compactMessages(
+      [announcement, ...currentTurn],
+      {
+        estimateRatio: 1,
+        recentWindowSize: 10,
+        target: 40_000,
+        threshold: 60_000,
+      },
+      summarizer,
+    );
+
+    expectWellFormedCompaction(result, 60_000);
+    expect(summarizerTranscript(summarizer)).toContain("Inspect the repository.");
+    expect(JSON.stringify(result)).toContain("Truncated by eve");
+  });
+
+  it("clips an oversized summary while keeping the current turn intact", async () => {
+    const currentTurn: ModelMessage[] = [
+      user("Inspect the files."),
+      ...toolExchange({ callId: "cur-clip", payloadChars: 4_000 }),
+    ];
+    const summarizer = summarizeWith("s".repeat(200_000));
+    const { messages: result } = await compactMessages(
+      [...earlierTurns(2), ...currentTurn],
+      {
+        estimateRatio: 1,
+        recentWindowSize: 10,
+        target: 10_000,
+        threshold: 10_000,
+      },
+      summarizer,
+    );
+
+    expectWellFormedCompaction(result, 10_000);
+    expect(summarizer).toHaveBeenCalledOnce();
+    expect(result.slice(1)).toEqual(currentTurn);
+    expect(JSON.stringify(result[0])).toContain("chars omitted");
+  });
+
+  it("keeps turn-anchored context instructions alongside the preserved current turn", async () => {
+    const turnContext = anchorToTurn(
+      createFrameworkUserMessage("context.instruction", "Active view: /contracts/42"),
+      "turn_7",
+    );
+    const request = anchorToTurn(createUserMessage("user", "Review clause 4."), "turn_7");
+    const currentTurn: ModelMessage[] = [
+      turnContext,
+      request,
+      ...toolExchange({ callId: "cur-ctx", payloadChars: 9_000 }),
+    ];
+    const summarizer = summarizeWith("Earlier turns summarized.");
+    const { messages: result } = await compactMessages(
+      [...earlierTurns(2), ...currentTurn],
+      { recentWindowSize: 10, target: 40_000, threshold: 60_000 },
+      summarizer,
+    );
+
+    expectWellFormedCompaction(result, 60_000);
+    expect(result).toEqual([...checkpointHead("Earlier turns summarized."), ...currentTurn]);
+    expect(summarizerTranscript(summarizer)).not.toContain("Active view: /contracts/42");
+  });
+});
+
+describe("compactMessages: oversized previousCheckpoint and unanswered user messages", () => {
+  it("recovers from an oversized previousCheckpoint within summary budget and caps non-shrinking summaries to half the threshold", async () => {
+    const huge = `HEAD_MARKER ${"archived context ".repeat(36_000)} TAIL_MARKER`;
+    const prompts: number[] = [];
+    const summarizer = vi.fn(
+      async (prompt: { readonly messages: ModelMessage[]; readonly system: string }) => {
+        prompts.push(
+          estimateTokens([{ content: prompt.system, role: "system" }, ...prompt.messages]),
+        );
+        return huge;
+      },
+    );
+
+    const threshold = 92_500;
+    const { messages: result } = await compactWith(
+      [...checkpointHead(huge), user("OK")],
+      {
+        estimate: estimateTokens,
+        recentWindowSize: 10,
+        target: 50_000,
+        threshold: threshold - COMPACTION_PROMPT_OVERHEAD_TOKENS,
+      },
+      summarizer,
+      false,
+      true,
+      threshold,
+    );
+
+    expect(prompts.length).toBeGreaterThanOrEqual(1);
+    for (const tokens of prompts) {
+      expect(tokens).toBeLessThanOrEqual(threshold);
+    }
+    expect(estimateTokens(result.slice(0, 1))).toBeLessThanOrEqual(
+      Math.floor((threshold - COMPACTION_PROMPT_OVERHEAD_TOKENS) / 2),
+    );
+    expect(estimateTokens(result) + COMPACTION_PROMPT_OVERHEAD_TOKENS).toBeLessThan(threshold);
+    expect(result.at(-1)).toEqual(user("OK"));
+  });
+
+  it("chunk-summarizes an oversized previousCheckpoint when the summarizer shrinks chunks", async () => {
+    const huge = `FIRST_CHUNK ${"chapter text ".repeat(36_000)} LAST_CHUNK`;
+    const prompts: { readonly text: string; readonly tokens: number }[] = [];
+    const summarizer = vi.fn(
+      async (prompt: { readonly messages: ModelMessage[]; readonly system: string }) => {
+        const text = String(prompt.messages[0]?.content ?? "");
+        prompts.push({
+          text,
+          tokens: estimateTokens([{ content: prompt.system, role: "system" }, ...prompt.messages]),
+        });
+        return "Compact summary of chunk.";
+      },
+    );
+
+    const { messages: result } = await compactWith(
+      [...checkpointHead(huge), user("OK")],
+      {
+        estimate: estimateTokens,
+        recentWindowSize: 10,
+        target: 50_000,
+        threshold: 90_000,
+      },
+      summarizer,
+      false,
+      true,
+      92_500,
+    );
+
+    expect(prompts.length).toBeGreaterThan(1);
+    for (const prompt of prompts) {
+      expect(prompt.tokens).toBeLessThanOrEqual(92_500);
+    }
+    expect(prompts.some((p) => p.text.includes("FIRST_CHUNK"))).toBe(true);
+    expect(prompts.some((p) => p.text.includes("LAST_CHUNK"))).toBe(true);
+    expect(result).toEqual([...checkpointHead("Compact summary of chunk."), user("OK")]);
+  });
+
+  it("preserves all trailing unanswered user messages in arrival order during forced compaction", async () => {
+    const messages: ModelMessage[] = [
+      user("Earlier turn."),
+      assistant("Earlier reply."),
+      user("First unanswered message"),
+      user("Second unanswered message"),
+    ];
+
+    const result = await compactHistory(
+      messages,
+      { recentWindowSize: 10, target: 1_000, threshold: 2_000 },
+      summarizeWith("Forced checkpoint"),
+      true,
+      true,
+    );
+
+    expect(result).toEqual([
+      ...checkpointHead("Forced checkpoint"),
+      user("First unanswered message"),
+      user("Second unanswered message"),
+    ]);
+  });
+
+  it("preserves earlier unanswered user messages across an active tool step during forced compaction", async () => {
+    const messages: ModelMessage[] = [
+      user("Earlier turn."),
+      assistant("Earlier reply."),
+      user("First unanswered request"),
+      ...toolExchange({ callId: "c1", payloadChars: 200 }),
+      user("Steered follow-up"),
+    ];
+
+    const result = await compactHistory(
+      messages,
+      { recentWindowSize: 10, target: 1_000, threshold: 2_000 },
+      summarizeWith("Forced checkpoint"),
+      true,
+      true,
+    );
+
+    expect(result).toEqual([
+      ...checkpointHead("Forced checkpoint"),
+      user("First unanswered request"),
+      user("Steered follow-up"),
+    ]);
+  });
+
+  it("does not replay earlier turns that ended on tool steps during forced compaction", async () => {
+    const messages: ModelMessage[] = [
+      user("Turn 1: delete the staging database."),
+      {
+        content: [
+          { text: "Done, deleting now.", type: "text" },
+          { input: {}, toolCallId: "a", toolName: "bash", type: "tool-call" },
+        ],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            output: { type: "text", value: "ok" },
+            toolCallId: "a",
+            toolName: "bash",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+      user("Turn 2: email the team."),
+      {
+        content: [
+          { text: "Sent.", type: "text" },
+          { input: {}, toolCallId: "b", toolName: "email", type: "tool-call" },
+        ],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            output: { type: "text", value: "ok" },
+            toolCallId: "b",
+            toolName: "email",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+      user("Turn 3: current request."),
+      ...toolExchange({ callId: "c", payloadChars: 200 }),
+    ];
+
+    const result = await compactHistory(
+      messages,
+      { recentWindowSize: 10, target: 1_000, threshold: 2_000 },
+      summarizeWith("Forced checkpoint"),
+      true,
+      true,
+    );
+
+    expect(result).toEqual([
+      ...checkpointHead("Forced checkpoint"),
+      user("Turn 3: current request."),
+    ]);
+  });
+
+  it("bounds aggregate summary prompts when many near-2,000-char messages exceed a small summary budget", async () => {
+    const posts: ModelMessage[] = Array.from({ length: 50 }, (_, index) =>
+      user(`POST_${index}: ${"thread detail ".repeat(135)}`),
+    );
+    const promptTokens: number[] = [];
+    const promptTexts: string[] = [];
+    const summarizer = vi.fn(
+      async (prompt: { readonly messages: ModelMessage[]; readonly system: string }) => {
+        promptTokens.push(
+          estimateTokens([{ content: prompt.system, role: "system" }, ...prompt.messages]),
+        );
+        promptTexts.push(String(prompt.messages[0]?.content ?? ""));
+        return "Compact thread summary.";
+      },
+    );
+
+    const summaryBudget = 7_200;
+    const { messages: result } = await compactWith(
+      posts,
+      {
+        estimate: estimateTokens,
+        recentWindowSize: 10,
+        target: 4_000,
+        threshold: summaryBudget - COMPACTION_PROMPT_OVERHEAD_TOKENS,
+      },
+      summarizer,
+      false,
+      true,
+      summaryBudget,
+    );
+
+    expect(summarizer).toHaveBeenCalledOnce();
+    expect(promptTokens[0]!).toBeLessThanOrEqual(summaryBudget);
+    expect(promptTexts[0]!).toContain("POST_0:");
+    expect(promptTexts[0]!).toContain("POST_49:");
+    expect(estimateTokens(result)).toBeLessThanOrEqual(summaryBudget);
+  });
+
+  it("throws CompactionOverLimitError before calling the summarizer when minimal transcript entries exceed the summary budget", async () => {
+    const many: ModelMessage[] = Array.from({ length: 300 }, (_, index) =>
+      user(`Msg ${index}: keep note active`),
+    );
+    const summarizer = vi.fn(async () => "Should not run.");
+
+    await expect(
+      compactWith(
+        many,
+        {
+          estimate: estimateTokens,
+          recentWindowSize: 2,
+          target: 1_000,
+          threshold: 1_500,
+        },
+        summarizer,
+        false,
+        true,
+        1_200,
+      ),
+    ).rejects.toThrow(/summary budget/i);
+    expect(summarizer).not.toHaveBeenCalled();
+  });
+
+  it("keeps a previous checkpoint intact when the complete summary prompt fits within summaryBudget", async () => {
+    const checkpoint = `CP_START ${"retained session fact. ".repeat(650)} CP_MIDDLE ${"more fact. ".repeat(200)} CP_END`;
+    const prompts: string[] = [];
+    const summarizer = vi.fn(
+      async (prompt: { readonly messages: ModelMessage[]; readonly system: string }) => {
+        prompts.push(String(prompt.messages[0]?.content ?? ""));
+        return "Merged checkpoint.";
+      },
+    );
+
+    const summaryBudget = 5_200;
+    await compactWith(
+      [...checkpointHead(checkpoint), user("One short follow-up.")],
+      {
+        estimate: estimateTokens,
+        recentWindowSize: 2,
+        target: 3_000,
+        threshold: 4_800,
+      },
+      summarizer,
+      false,
+      true,
+      summaryBudget,
+    );
+
+    expect(summarizer).toHaveBeenCalledOnce();
+    expect(prompts[0]).toContain("CP_START");
+    expect(prompts[0]).toContain("CP_MIDDLE");
+    expect(prompts[0]).toContain("CP_END");
+    expect(prompts[0]).toContain("One short follow-up.");
   });
 });
 

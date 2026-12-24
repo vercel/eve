@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionTraceSeedKey } from "#context/keys.js";
-import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
 import {
   ContextAgentTraceStateStore,
   preserveSerializedAgentTraceState,

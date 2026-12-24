@@ -1580,4 +1580,40 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     expect(settled.settledTurn?.output).toBe("Channel reply.");
     expect(recoverCalls).toBe(0);
   });
+
+  it("reports running status when a detached delivery joins an active local drive", async () => {
+    const firstTurnStarted = Promise.withResolvers<void>();
+    const releaseFirstTurn = Promise.withResolvers<void>();
+    let call = 0;
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    const core = createCoreAgent({
+      defaultTools: false,
+      model: createScriptedModel(async () => {
+        call += 1;
+        if (call === 1) {
+          firstTurnStarted.resolve();
+          await releaseFirstTurn.promise;
+          return "First reply.";
+        }
+        return "Second reply.";
+      }).model,
+      modelContextWindowTokens: 128_000,
+      name: "world-detached-running-status",
+    });
+    const rt = createWorldActorRuntime({ ...core, world });
+
+    const first = rt.deliver("sess-detached-running", { message: "first" });
+    await firstTurnStarted.promise;
+
+    const detached = await rt.deliver(
+      "sess-detached-running",
+      { message: "second", turnPolicy: "queue" },
+      { detached: true },
+    );
+    expect(detached.status).toBe("running");
+
+    releaseFirstTurn.resolve();
+    const firstSettled = await first;
+    expect(firstSettled.settledTurn?.output).toBe("First reply.");
+  });
 });

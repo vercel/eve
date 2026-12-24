@@ -1,4 +1,4 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 import { NoSuchProviderReferenceError } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
 

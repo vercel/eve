@@ -1,7 +1,7 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { describe, expect, it } from "vitest";
 
-import { buildAgentGraph } from "#compiler/build-agent-graph.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { Runtime, SessionCommand, SessionCommandResult } from "#channel/types.js";
@@ -106,16 +106,15 @@ const WEBHOOK_CHANNEL = {
 
 describe("cross-channel receive end-to-end", () => {
   it("dispatches to the target via the resolved graph and namespaces the continuation token to the target channel", async () => {
-    const graph = await buildAgentGraph({
-      root: {
-        channels: { target: TARGET_CHANNEL, webhook: WEBHOOK_CHANNEL },
-        instructions: "test agent\n",
-        model: "openai/gpt-5.4",
-      },
+    const { agent } = await compileFromMemory({
+      channels: { target: TARGET_CHANNEL, webhook: WEBHOOK_CHANNEL },
+      instructions: "test agent\n",
+      model: "openai/gpt-5.4",
     });
 
-    const target = graph.root.channels.find((ch) => ch.name === "target");
-    const webhook = graph.root.channels.find((ch) => ch.name === "webhook");
+    const channels = agent.channels?.() ?? [];
+    const target = channels.find((ch) => ch.name === "target");
+    const webhook = channels.find((ch) => ch.name === "webhook");
     expect(target).toBeDefined();
     expect(webhook).toBeDefined();
     expect(target?.definition).toBeDefined();
@@ -124,7 +123,7 @@ describe("cross-channel receive end-to-end", () => {
     const captured: CapturedRun[] = [];
     const to = createCrossChannelToFn(
       createCapturingRuntime(captured),
-      toCrossChannelTargets(graph.root.channels),
+      toCrossChannelTargets(channels),
     );
 
     const auth = {
@@ -176,17 +175,15 @@ describe("cross-channel receive end-to-end", () => {
   });
 
   it("throws when the passed channel reference is not registered in this agent", async () => {
-    const graph = await buildAgentGraph({
-      root: {
-        channels: { target: TARGET_CHANNEL },
-        instructions: "test agent\n",
-        model: "openai/gpt-5.4",
-      },
+    const { agent } = await compileFromMemory({
+      channels: { target: TARGET_CHANNEL },
+      instructions: "test agent\n",
+      model: "openai/gpt-5.4",
     });
 
     const to = createCrossChannelToFn(
       createCapturingRuntime([]),
-      toCrossChannelTargets(graph.root.channels),
+      toCrossChannelTargets(agent.channels?.() ?? []),
     );
     const stranger = { __kind: "eve:channel", routes: [], adapter: { kind: "x" } } as const;
 

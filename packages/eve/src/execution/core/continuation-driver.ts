@@ -49,8 +49,10 @@ import {
 import type { ClearedBy } from "#protocol/session-events/families/call-types.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { ToolDirectory } from "#shared/harness-definition.js";
+import type { HistoryMessage } from "#shared/history-message.js";
 import type { JsonValue } from "#shared/json.js";
 import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
 export const ContinuationWakesKey = /*#__PURE__*/ new ContextKey<ContinuationWakePayload[]>(
@@ -111,6 +113,9 @@ export interface ContinuationDriver extends ContinuationTransitionHooks {
     options: {
       readonly abortSignal?: AbortSignal;
       readonly ctx?: import("#context/container.js").AlsContext;
+      readonly messages?: readonly HistoryMessage[];
+      readonly onProgress?: (partial: unknown) => Promise<void> | void;
+      readonly responder?: SessionAuthContext;
       readonly toolDirectory?: ToolDirectory;
       readonly yieldSignal?: AbortSignal;
     },

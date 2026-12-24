@@ -9,6 +9,100 @@
     {
       "content": [
         {
+          "input": {},
+          "toolCallId": "call-lookup",
+          "toolName": "lookup",
+          "type": "tool-call"
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "content": [
+        {
+          "output": {
+            "type": "json",
+            "value": {
+              "changes": 3
+            }
+          },
+          "toolCallId": "call-lookup",
+          "toolName": "lookup",
+          "type": "tool-result"
+        }
+      ],
+      "role": "tool"
+    },
+    {
+      "content": [
+        {
+          "text": "Three changes.",
+          "type": "text"
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "content": "Deploy it.",
+      "kind": "user",
+      "metadata": {
+        "eve.turn": "turn_1"
+      },
+      "role": "user"
+    },
+    {
+      "content": [
+        {
+          "input": {},
+          "toolCallId": "call-deploy",
+          "toolName": "deploy",
+          "type": "tool-call"
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "content": [
+        {
+          "output": {
+            "reason": "Ignored because the user continued without responding.",
+            "type": "execution-denied"
+          },
+          "toolCallId": "call-deploy",
+          "toolName": "deploy",
+          "type": "tool-result"
+        }
+      ],
+      "role": "tool"
+    },
+    {
+      "content": "Bob: hold on until QA signs off.",
+      "kind": "user",
+      "metadata": {
+        "eve.turn": "turn_1"
+      },
+      "role": "user"
+    },
+    {
+      "content": [
+        {
+          "text": "Noted, Bob.",
+          "type": "text"
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "content": "The user submitted the following response to an earlier interactive prompt.\nTreat it as new input at the current point in the conversation and decide whether it is still relevant. This does not authorize an earlier action; request approval again if that action is still needed.\n[\n  {\n    \"requestId\": \"<request0>\",\n    \"response\": {\n      \"optionId\": \"approve\",\n      \"selectedOption\": {\n        \"id\": \"approve\",\n        \"label\": \"Approve\"\n      }\n    },\n    \"prompt\": \"Approve Deploy?\",\n    \"requestType\": \"approval\",\n    \"toolName\": \"deploy\"\n  }\n]",
+      "kind": "user",
+      "metadata": {
+        "eve.turn": "turn_2"
+      },
+      "role": "user"
+    },
+    {
+      "content": [
+        {
           "text": "Deployed.",
           "type": "text"
         }
@@ -84,7 +178,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "gLd8zkvjbAzf0KlSfnscRC"
+      "shape": "1IWl1sLsXx0XCR-xi_0GQR"
     },
     "eve.historyState": {
       "announcements": {
@@ -187,18 +281,18 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.0005310674455655868,
+          "estimateRatio": 0.000437636761487965,
           "lastKnownInputTokens": 1,
-          "lastKnownPromptMessageCount": 5,
+          "lastKnownPromptMessageCount": 14,
           "measurementsByModel": {
             "eve-test/layout": {
               "inputTokens": 1,
-              "promptMessageCount": 5,
-              "requestEnvelopeTokens": 1762
+              "promptMessageCount": 14,
+              "requestEnvelopeTokens": 1763
             }
           },
           "recentRewrite": true,
-          "requestEnvelopeTokens": 1762
+          "requestEnvelopeTokens": 1763
         },
         "continuationToken": "http:layout-release",
         "sandboxState": {

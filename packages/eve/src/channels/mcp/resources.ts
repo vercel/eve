@@ -13,11 +13,7 @@ import type {
   McpResource,
   McpResourceContent,
 } from "#channels/mcp/index.js";
-import type {
-  McpListedResource,
-  McpReadResourceContent,
-  McpServerFeature,
-} from "#channels/mcp/streamable-http-server.js";
+import type { McpServerFeature } from "#channels/mcp/streamable-http-server.js";
 import { createLogger, logError } from "#context/logging.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 
@@ -153,7 +149,6 @@ export function createMcpResourcesFeature(input: {
   readonly auth: SessionAuthContext;
   readonly resources: readonly NormalizedMcpResource[];
 }): McpServerFeature {
-  const byUri = new Map(input.resources.map((resource) => [resource.uri, resource]));
   const uiMimeTypes = collectUiMimeTypes(input.resources);
   const capabilities: Record<string, Readonly<Record<string, unknown>>> = {
     resources: { listChanged: false },
@@ -165,32 +160,38 @@ export function createMcpResourcesFeature(input: {
   }
   return {
     capabilities,
-    resources: {
-      async list() {
-        return input.resources.map(toListedResource);
-      },
-      async read(uri, context) {
-        const resource = byUri.get(uri);
-        if (resource === undefined) return undefined;
-        try {
-          const result = await resource.read({
-            auth: input.auth,
-            signal: context.signal,
-            uri,
-          });
-          if (result === undefined) return undefined;
-          return toReadResourceContent(resource, result);
-        } catch (error) {
-          if (error instanceof ProtocolError || error instanceof ResourceNotFoundError) {
-            throw error;
-          }
-          const errorId = logError(log, "MCP resource read failed", error);
-          throw new ProtocolError(
-            ProtocolErrorCode.InternalError,
-            `The server could not read this resource. (errorId: ${errorId})`,
-          );
-        }
-      },
+    register(server) {
+      for (const resource of input.resources) {
+        server.registerResource(
+          resource.name,
+          resource.uri,
+          {
+            ...(resource.description !== undefined && { description: resource.description }),
+            ...(resource.mimeType !== undefined && { mimeType: resource.mimeType }),
+            ...(resource.meta !== undefined && { _meta: { ...resource.meta } }),
+          },
+          async (_uri, context) => {
+            try {
+              const result = await resource.read({
+                auth: input.auth,
+                signal: context.mcpReq.signal,
+                uri: resource.uri,
+              });
+              if (result === undefined) throw new ResourceNotFoundError(resource.uri);
+              return { contents: [toReadResourceContent(resource, result)] };
+            } catch (error) {
+              if (error instanceof ProtocolError || error instanceof ResourceNotFoundError) {
+                throw error;
+              }
+              const errorId = logError(log, "MCP resource read failed", error);
+              throw new ProtocolError(
+                ProtocolErrorCode.InternalError,
+                `The server could not read this resource. (errorId: ${errorId})`,
+              );
+            }
+          },
+        );
+      }
     },
   };
 }
@@ -208,26 +209,20 @@ function collectUiMimeTypes(resources: readonly NormalizedMcpResource[]): readon
   return mimeTypes;
 }
 
-function toListedResource(resource: NormalizedMcpResource): McpListedResource {
-  const listed: { -readonly [K in keyof McpListedResource]: McpListedResource[K] } = {
-    name: resource.name,
-    uri: resource.uri,
-  };
-  if (resource.description !== undefined) listed.description = resource.description;
-  if (resource.meta !== undefined) listed._meta = { ...resource.meta };
-  if (resource.mimeType !== undefined) listed.mimeType = resource.mimeType;
-  return listed;
-}
-
 function toReadResourceContent(
   resource: NormalizedMcpResource,
   value: string | Uint8Array | McpResourceContent,
-): McpReadResourceContent {
+) {
   if (typeof value === "string") {
-    return buildTextResourceContent(resource.uri, value, resource.mimeType, resource.meta);
+    return buildResourceContent(resource.uri, { text: value }, resource.mimeType, resource.meta);
   }
   if (value instanceof Uint8Array) {
-    return buildBlobResourceContent(resource.uri, value, resource.mimeType, resource.meta);
+    return buildResourceContent(
+      resource.uri,
+      { blob: Buffer.from(value).toString("base64") },
+      resource.mimeType,
+      resource.meta,
+    );
   }
   if (typeof value !== "object" || value === null) {
     throw new TypeError(`Resource "${resource.uri}" returned an invalid content value.`);
@@ -235,44 +230,29 @@ function toReadResourceContent(
   const mimeType = value.mimeType ?? resource.mimeType;
   const meta = value.meta !== undefined ? parseJsonObject(value.meta) : resource.meta;
   if ("text" in value && typeof value.text === "string") {
-    return buildTextResourceContent(resource.uri, value.text, mimeType, meta);
+    return buildResourceContent(resource.uri, { text: value.text }, mimeType, meta);
   }
   if ("bytes" in value && value.bytes instanceof Uint8Array) {
-    return buildBlobResourceContent(resource.uri, value.bytes, mimeType, meta);
+    return buildResourceContent(
+      resource.uri,
+      { blob: Buffer.from(value.bytes).toString("base64") },
+      mimeType,
+      meta,
+    );
   }
   throw new TypeError(`Resource "${resource.uri}" must return text or bytes.`);
 }
 
-function buildTextResourceContent(
+function buildResourceContent(
   uri: string,
-  text: string,
+  body: { readonly text: string } | { readonly blob: string },
   mimeType: string | undefined,
   meta: JsonObject | undefined,
-): McpReadResourceContent {
-  const content: {
-    _meta?: Record<string, unknown>;
-    mimeType?: string;
-    text: string;
-    uri: string;
-  } = { text, uri };
-  if (mimeType !== undefined) content.mimeType = mimeType;
-  if (meta !== undefined) content._meta = { ...meta };
-  return content;
-}
-
-function buildBlobResourceContent(
-  uri: string,
-  bytes: Uint8Array,
-  mimeType: string | undefined,
-  meta: JsonObject | undefined,
-): McpReadResourceContent {
-  const content: {
-    _meta?: Record<string, unknown>;
-    blob: string;
-    mimeType?: string;
-    uri: string;
-  } = { blob: Buffer.from(bytes).toString("base64"), uri };
-  if (mimeType !== undefined) content.mimeType = mimeType;
-  if (meta !== undefined) content._meta = { ...meta };
-  return content;
+) {
+  return {
+    ...body,
+    uri,
+    ...(mimeType !== undefined && { mimeType }),
+    ...(meta !== undefined && { _meta: { ...meta } }),
+  };
 }

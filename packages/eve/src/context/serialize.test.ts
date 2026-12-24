@@ -1,20 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { ContextContainer } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { defineMountedState, defineState } from "#definitions/authoring/state.js";
-import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import * as runtimeContextKeys from "#runtime/sessions/runtime-context-keys.js";
-import {
-  ChannelKey,
-  compiledBundleOf,
-  SessionAgentKey,
-} from "#runtime/sessions/runtime-context-keys.js";
-import { fromAgentGraph, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
-import * as manifestLoader from "#runtime/loaders/bundled-artifacts.js";
+import * as runtimeContextKeys from "#execution/session/runtime-context-keys.js";
+import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
+import * as manifestLoader from "#execution/session/runtime-artifacts-source.js";
+
+function bundledAgent(
+  overrides: {
+    readonly nodeId?: string;
+    readonly source?: manifestLoader.RuntimeCompiledArtifactsSource;
+  } = {},
+) {
+  return sessionAgentFromConfig(
+    { id: "test-agent", model: "openai/gpt-5.4", name: "test-agent" },
+    {
+      compiledArtifactsSource: overrides.source ?? { kind: "bundled" },
+      ...(overrides.nodeId !== undefined && { nodeId: overrides.nodeId }),
+    },
+  );
+}
 
 const BaseKey = new ContextKey<string>("test.deserialize.base");
 const DerivedKey = new ContextKey<string>("test.deserialize.derived", {
@@ -42,10 +51,8 @@ describe("deserializeContext", () => {
 
 describe("state layout admission", () => {
   it("rejects reserved mount names in an unmarked legacy context", async () => {
-    const bundle = { compiledArtifactsSource: { kind: "bundled" } } as CompiledBundle;
-    const resolve = vi
-      .spyOn(runtimeContextKeys, "resolveSessionAgent")
-      .mockResolvedValue(fromCompiledBundle(bundle));
+    const agent = bundledAgent();
+    const resolve = vi.spyOn(runtimeContextKeys, "resolveSessionAgent").mockResolvedValue(agent);
     try {
       new ContextKey("eve:mount.v1:extensions%2Freserved:requests");
       await expect(
@@ -61,7 +68,7 @@ describe("state layout admission", () => {
 
   it("moves legacy extension state to the one mount that still defines it", async () => {
     const { hostMetadata } = await compileFromMemory({ model: "openai/gpt-5.4" });
-    const bundle = { compiledArtifactsSource: { kind: "bundled" } } as CompiledBundle;
+    const agent = bundledAgent();
     const mount = (mountId: string) =>
       ({ mountId, packageName: "@acme/crm" }) as (typeof hostMetadata.extensionMounts)[number];
     let mounts = [mount("extensions/crm")];
@@ -69,7 +76,7 @@ describe("state layout admission", () => {
       .spyOn(runtimeContextKeys, "resolveSessionAgent")
       .mockImplementation(async () => {
         for (const { mountId } of mounts) defineMountedState(mountId, "requests", () => 0);
-        return fromCompiledBundle(bundle);
+        return agent;
       });
     const loadManifest = vi
       .spyOn(manifestLoader, "loadHostMetadata")
@@ -82,7 +89,7 @@ describe("state layout admission", () => {
         "acme-crm.requests": 4,
       });
       expect([...restored.entries()].map(([key, value]) => [key.name, value])).toEqual([
-        [SessionAgentKey.name, fromCompiledBundle(bundle)],
+        [SessionAgentKey.name, agent],
         ["eve:mount.v1:extensions%2Fcrm:requests", 4],
       ]);
       expect(warn).toHaveBeenCalledWith(
@@ -102,13 +109,13 @@ describe("state layout admission", () => {
 
   it("drops removed legacy application state but refuses unknown framework state", async () => {
     const { hostMetadata } = await compileFromMemory({ model: "openai/gpt-5.4" });
-    const bundle = { compiledArtifactsSource: { kind: "bundled" } } as CompiledBundle;
+    const agent = bundledAgent();
     const name = "test.legacy.app-owned";
     const resolve = vi
       .spyOn(runtimeContextKeys, "resolveSessionAgent")
       .mockImplementation(async () => {
         defineState(name, () => 0);
-        return fromCompiledBundle(bundle);
+        return agent;
       });
     const loadManifest = vi
       .spyOn(manifestLoader, "loadHostMetadata")
@@ -120,7 +127,7 @@ describe("state layout admission", () => {
         [name]: 4,
         "test.legacy.removed": { phase: "none" },
       });
-      expect(compiledBundleOf(restored)).toBe(bundle);
+      expect(restored.get(SessionAgentKey)).toBe(agent);
       expect([...restored.entries()].map(([key]) => key.name)).toEqual([
         SessionAgentKey.name,
         name,
@@ -140,10 +147,8 @@ describe("state layout admission", () => {
   });
 
   it("drops an unknown application key in a current-layout checkpoint", async () => {
-    const bundle = { compiledArtifactsSource: { kind: "bundled" } } as CompiledBundle;
-    const resolve = vi
-      .spyOn(runtimeContextKeys, "resolveSessionAgent")
-      .mockResolvedValue(fromCompiledBundle(bundle));
+    const agent = bundledAgent();
+    const resolve = vi.spyOn(runtimeContextKeys, "resolveSessionAgent").mockResolvedValue(agent);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const restored = await deserializeContext({
@@ -151,7 +156,7 @@ describe("state layout admission", () => {
         "eve.stateLayout": 1,
         "test.renamed.app-owned": 4,
       });
-      expect(compiledBundleOf(restored)).toBe(bundle);
+      expect(restored.get(SessionAgentKey)).toBe(agent);
       expect([...restored.entries()]).toHaveLength(1);
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining("dropping unknown context key"),
@@ -189,7 +194,7 @@ describe("state layout admission", () => {
 
   it("stamps bundle-backed context snapshots with the current layout", () => {
     const ctx = new ContextContainer();
-    ctx.set(SessionAgentKey, fromCompiledBundle({ compiledArtifactsSource: {} } as CompiledBundle));
+    ctx.set(SessionAgentKey, bundledAgent());
     expect(serializeContext(ctx)["eve.stateLayout"]).toBe(1);
   });
 
@@ -198,19 +203,21 @@ describe("state layout admission", () => {
     const node = new ContextContainer();
     node.set(
       SessionAgentKey,
-      fromCompiledBundle({
-        compiledArtifactsSource: source,
-        nodeId: "subagents/a",
-      } as CompiledBundle),
+      sessionAgentFromConfig(
+        {
+          id: "test-agent",
+          model: "openai/gpt-5.4",
+          name: "test-agent",
+          subagents: { a: { description: "Sub A", model: "openai/gpt-5.4", name: "a" } },
+        },
+        { compiledArtifactsSource: source, nodeId: "subagents/a" },
+      ),
     );
     expect(JSON.stringify(serializeContext(node))).toBe(
       '{"eve.bundle":{"nodeId":"subagents/a","source":{"kind":"bundled"}},"eve.stateLayout":1}',
     );
     const root = new ContextContainer();
-    root.set(
-      SessionAgentKey,
-      fromCompiledBundle({ compiledArtifactsSource: source } as CompiledBundle),
-    );
+    root.set(SessionAgentKey, bundledAgent({ source }));
     expect(JSON.stringify(serializeContext(root))).toBe(
       '{"eve.bundle":{"source":{"kind":"bundled"}},"eve.stateLayout":1}',
     );
@@ -265,9 +272,7 @@ describe("ChannelKey codec", () => {
     const ctx = new ContextContainer();
     ctx.set(
       SessionAgentKey,
-      fromCompiledBundle({
-        adapterRegistry: createRuntimeAdapterRegistry({ channels: [] }),
-      } as CompiledBundle),
+      sessionAgentFromConfig({ id: "test-agent", model: "openai/gpt-5.4", name: "test-agent" }),
     );
 
     const codec = ChannelKey.codec;
@@ -287,10 +292,14 @@ describe("ChannelKey codec", () => {
   });
 
   it("serializes only durable SessionAgentKey entries, ignoring virtual overrides", async () => {
-    const { graph: durableGraph } = await compileFromMemory({ model: "openai/gpt-5.4" });
-    const { graph: virtualGraph } = await compileFromMemory({ model: "openai/gpt-5.4" });
-    const durableAgent = fromAgentGraph(durableGraph, { runtimeReferenceId: "durable-agent" });
-    const virtualAgent = fromAgentGraph(virtualGraph, { runtimeReferenceId: "virtual-agent" });
+    const { agentConfig: durableConfig } = await compileFromMemory({ model: "openai/gpt-5.4" });
+    const { agentConfig: virtualConfig } = await compileFromMemory({ model: "openai/gpt-5.4" });
+    const durableAgent = sessionAgentFromConfig(durableConfig, {
+      runtimeReferenceId: "durable-agent",
+    });
+    const virtualAgent = sessionAgentFromConfig(virtualConfig, {
+      runtimeReferenceId: "virtual-agent",
+    });
 
     const virtualOnly = new ContextContainer();
     virtualOnly.setVirtualContext(SessionAgentKey, virtualAgent);

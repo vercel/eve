@@ -241,6 +241,126 @@ describe("textCompaction()", () => {
     },
   );
 
+  it.each([
+    { finishReason: "length", hint: /reached its output token limit/ },
+    { finishReason: "tool-calls", hint: /\(finish reason: tool-calls\)\.$/ },
+    { finishReason: "error", hint: /\(finish reason: error\)\.$/ },
+  ])(
+    "rejects a non-empty summary when finishReason is $finishReason instead of stop",
+    async (incomplete) => {
+      const { call, ctx } = context("automatic");
+      call.mockResolvedValueOnce({
+        finishReason: incomplete.finishReason,
+        messages: [answer("Truncated partial summary...")],
+        text: "Truncated partial summary...",
+      });
+
+      await expect(
+        compact(
+          [user("First."), answer(filler), user("Second."), answer(filler), user("Now.")],
+          ctx,
+        ),
+      ).rejects.toThrow(incomplete.hint);
+    },
+  );
+
+  it("keeps the configured recent window during manual compaction while omitting Continue.", async () => {
+    const turns = Array.from({ length: 30 }, (_, index): EveModelMessage[] => [
+      user(`Turn ${index} request`),
+      answer(`Turn ${index} reply`),
+    ]).flat();
+    const { ctx } = context("manual", false, 5_000, {
+      contextWindowTokens: 30_000,
+      fixedTokens: 0,
+    });
+
+    const kept = [...(await runText({ threshold: 0.9 })(withHistory(ctx, turns)))!];
+
+    expect(kept.slice(0, 1)).toEqual(eveCheckpointHead("SUMMARY"));
+    expect(kept.slice(1)).toEqual(turns.slice(-10));
+    expect(kept.some((message) => message.content === "Continue.")).toBe(false);
+  });
+
+  it("preserves all trailing unanswered user messages during overflow compaction", async () => {
+    const history: EveModelMessage[] = [
+      user("Earlier question"),
+      answer("Earlier answer"),
+      user("First unanswered message"),
+      user("Second unanswered message"),
+    ];
+    const { ctx } = context("overflow", false, 1_900, {
+      contextWindowTokens: 2_000,
+      fixedTokens: 0,
+    });
+
+    const kept = await compact(history, ctx);
+
+    expect(kept).toEqual([
+      ...eveCheckpointHead("SUMMARY"),
+      user("First unanswered message"),
+      user("Second unanswered message"),
+    ]);
+  });
+
+  it("keeps the recent tail under high fixedTokens with default summaryRatio and drops heavy tails when threshold <= 0.5", async () => {
+    const turns = Array.from({ length: 12 }, (_, index): EveModelMessage[] => [
+      user(`Turn ${index} request`),
+      answer(`Turn ${index} reply`),
+    ]).flat();
+    const highFixed = context("automatic", false, 95_000, {
+      contextWindowTokens: 200_000,
+      fixedTokens: 60_000,
+    });
+    highFixed.ctx = {
+      ...highFixed.ctx,
+      tuning: { estimateRatio: 1, recompacting: false, summaryRatio: 1.6 },
+    };
+
+    const keptHighFixed = [
+      ...(await runText({ threshold: 0.45 })(withHistory(highFixed.ctx, turns)))!,
+    ];
+    expect(keptHighFixed.length).toBeGreaterThan(2);
+
+    const lowThreshold = context("automatic", false, 9_500, {
+      contextWindowTokens: 20_000,
+      fixedTokens: 0,
+    });
+    lowThreshold.call.mockResolvedValue({
+      finishReason: "stop",
+      messages: [answer("s".repeat(16_000))],
+      text: "s".repeat(16_000),
+    });
+    const heavyTailHistory: EveModelMessage[] = [
+      user("Old request"),
+      answer("Old reply"),
+      user("Read heavy tools"),
+      ...Array.from({ length: 4 }, (_, index): EveModelMessage[] => [
+        {
+          content: [{ callId: `c${index}`, input: {}, toolName: "read", type: "tool-call" }],
+          role: "assistant",
+        },
+        {
+          content: [
+            {
+              callId: `c${index}`,
+              output: "z".repeat(2_000),
+              outputKind: "text",
+              toolName: "read",
+              type: "tool-result",
+            },
+          ],
+          role: "tool",
+        },
+      ]).flat(),
+      user("Next step"),
+    ];
+
+    const keptLowThreshold = [
+      ...(await runText({ threshold: 0.45 })(withHistory(lowThreshold.ctx, heavyTailHistory)))!,
+    ];
+    expect(keptLowThreshold.some((message) => message.role === "tool")).toBe(false);
+  });
+
   it("summarizes a tool result bigger than the history budget instead of failing the turn", async () => {
     const request = user("Read the export.");
     const history: EveModelMessage[] = [
@@ -272,7 +392,10 @@ describe("textCompaction()", () => {
       },
     );
 
-    expect(await compact(history, ctx)).toEqual([...eveCheckpointHead("SUMMARY"), request]);
+    const kept = await compact(history, ctx);
+    expect(kept.slice(0, 1)).toEqual(eveCheckpointHead("SUMMARY"));
+    expect(kept.at(-1)).toEqual(request);
+    expect(estimateTokens(toAiSdkMessages(kept))).toBeLessThan(10_000);
     expect(call).toHaveBeenCalledOnce();
   });
 
@@ -382,4 +505,166 @@ describe("textCompaction({ placement })", () => {
       reasoning: "low",
     });
   });
+});
+
+describe("textCompaction({ thresholdTokens, keepRecentTokens })", () => {
+  const history = [user("First."), answer(filler), user("Now.")];
+
+  it("triggers at min(thresholdTokens, floor(window * threshold)) and recomputes per model window", async () => {
+    const strategy = runText({ threshold: 0.9, thresholdTokens: 400_000 });
+
+    const largeUnder = context("automatic", false, 400_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS, {
+      contextWindowTokens: 1_000_000,
+      fixedTokens: 0,
+    });
+    expect(await strategy(withHistory(largeUnder.ctx, history))).toBeUndefined();
+
+    const largeOver = context("automatic", false, 400_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS + 1, {
+      contextWindowTokens: 1_000_000,
+      fixedTokens: 0,
+    });
+    expect(await strategy(withHistory(largeOver.ctx, history))).toBeDefined();
+
+    const smallUnder = context("automatic", false, 180_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS, {
+      contextWindowTokens: 200_000,
+      fixedTokens: 0,
+    });
+    expect(await strategy(withHistory(smallUnder.ctx, history))).toBeUndefined();
+
+    const smallOver = context("automatic", false, 180_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS + 1, {
+      contextWindowTokens: 200_000,
+      fixedTokens: 0,
+    });
+    expect(await strategy(withHistory(smallOver.ctx, history))).toBeDefined();
+  });
+
+  it("keeps more than 10 messages verbatim within keepRecentTokens without splitting tool pairs", async () => {
+    const longHistory: EveModelMessage[] = [
+      user(`Background ${"b".repeat(8_000)}`),
+      answer(`Ack ${"a".repeat(8_000)}`),
+      ...Array.from({ length: 6 }, (_, index) => [
+        user(`Step ${index}`),
+        ...toolTurn(`call-${index}`),
+        answer(`Completed ${index}`),
+      ]).flat(),
+      user("What next?"),
+    ];
+
+    const defaultKept = [...(await runText()(withHistory(context("automatic").ctx, longHistory)))!];
+    const tokenBoundedKept = [
+      ...(await runText({ keepRecentTokens: 10_000 })(
+        withHistory(context("automatic").ctx, longHistory),
+      ))!,
+    ];
+
+    expect(defaultKept.length - 1).toBeLessThanOrEqual(10);
+    expect(tokenBoundedKept.length - 1).toBeGreaterThan(10);
+    expect(JSON.stringify(tokenBoundedKept)).toContain("Step 0");
+    expect(JSON.stringify(tokenBoundedKept)).toContain("call-0");
+    expect(JSON.stringify(tokenBoundedKept)).toContain("result call-0");
+    expect(JSON.stringify(tokenBoundedKept)).not.toContain("Background bbb");
+
+    const callIds = new Set<string>();
+    const resultIds = new Set<string>();
+    for (const message of tokenBoundedKept) {
+      if (typeof message.content === "string") continue;
+      for (const part of message.content) {
+        if (part.type === "tool-call") callIds.add(part.callId);
+        if (part.type === "tool-result") resultIds.add(part.callId);
+      }
+    }
+    expect(resultIds).toEqual(callIds);
+  });
+
+  it("clamps oversized keepRecentTokens to leave room for the summary", async () => {
+    const turns: EveModelMessage[] = Array.from({ length: 20 }, (_, index) => [
+      user(`Turn ${index}: ${"u".repeat(1_600)}`),
+      answer(`Reply ${index}: ${"r".repeat(1_600)}`),
+    ]).flat();
+    const { ctx } = context("automatic", false, 95_000, {
+      contextWindowTokens: 100_000,
+      fixedTokens: 0,
+    });
+
+    const kept = [...(await runText({ keepRecentTokens: 500_000 })(withHistory(ctx, turns)))!];
+
+    expect(kept[0]).toMatchObject({ kind: "context.compaction", summary: true });
+    expect(kept.length).toBeGreaterThan(12);
+    expect(estimateTokens(toAiSdkMessages(kept))).toBeLessThanOrEqual(50_000);
+  });
+
+  it("keeps a live user request verbatim even when keepRecentTokens is smaller than the request", async () => {
+    const liveRequest = `LIVE_START ${"requirements detail ".repeat(400)} LIVE_END`;
+    const turns: EveModelMessage[] = [
+      user("Earlier question."),
+      answer("Earlier answer. ".repeat(100)),
+      user(liveRequest),
+    ];
+    const { ctx } = context("automatic", false, 95_000, {
+      contextWindowTokens: 100_000,
+      fixedTokens: 0,
+    });
+
+    const kept = [...(await runText({ keepRecentTokens: 500 })(withHistory(ctx, turns)))!];
+
+    expect(kept.at(-1)).toEqual(user(liveRequest));
+  });
+
+  it("does not replay a clipped duplicate of a large live request already retained in full under keepRecentTokens", async () => {
+    const bigRequest = `BIG_START ${"requirement detail ".repeat(6_000)} BIG_END`;
+    const turns: EveModelMessage[] = [
+      user("Old turn 1."),
+      answer("Old reply 1. ".repeat(1_000)),
+      user(bigRequest),
+      {
+        content: [{ callId: "call-1", input: {}, toolName: "lookup", type: "tool-call" }],
+        role: "assistant",
+      },
+      {
+        content: [{ callId: "call-1", output: "ok", toolName: "lookup", type: "tool-result" }],
+        role: "tool",
+      },
+    ];
+    const { ctx } = context("automatic", false, 185_000, {
+      contextWindowTokens: 200_000,
+      fixedTokens: 0,
+    });
+
+    const kept = [...(await runText({ keepRecentTokens: 50_000 })(withHistory(ctx, turns)))!];
+    const userMessages = kept.filter((m) => m.role === "user" && m.kind !== "context.compaction");
+    expect(userMessages).toEqual([user(bigRequest)]);
+    expect(kept.at(-1)?.role).toBe("tool");
+  });
+
+  it("uses the model context window for summary input when manually compacting many short messages under a low thresholdTokens cap", async () => {
+    const turns: EveModelMessage[] = Array.from({ length: 200 }, (_, index) => [
+      user(`Turn ${index}: keep invariant RULE_${index} active.`),
+      answer(`Acknowledged RULE_${index}.`),
+    ]).flat();
+    const { ctx, requests } = context("manual", false, 8_000, {
+      contextWindowTokens: 128_000,
+      fixedTokens: 0,
+    });
+
+    const kept = [...(await runText({ thresholdTokens: 2_000 })(withHistory(ctx, turns)))!];
+
+    expect(requests).toHaveLength(1);
+    const promptText = JSON.stringify(requests[0]?.messages);
+    expect(promptText).toContain("RULE_0");
+    expect(promptText).toContain("RULE_199");
+    expect(kept[0]).toMatchObject({ kind: "context.compaction", summary: true });
+    expect(estimateTokens(toAiSdkMessages(kept))).toBeLessThanOrEqual(2_000);
+  });
+
+  it.each([0, -100, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    "rejects invalid thresholdTokens and keepRecentTokens (%s)",
+    (bad) => {
+      expect(() => textCompaction({ thresholdTokens: bad })).toThrow(
+        '"thresholdTokens" must be a positive finite integer',
+      );
+      expect(() => textCompaction({ keepRecentTokens: bad })).toThrow(
+        '"keepRecentTokens" must be a positive finite integer',
+      );
+    },
+  );
 });

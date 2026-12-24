@@ -60,20 +60,20 @@ Operational defaults live in the harness stack, while config-declared safety con
 
 Stages compose like an onion: the outermost layer runs first, receives `(ctx, below)`, and calls `await below()` to delegate to the next inner layer. Return a modified value to wrap inner behavior, or return without calling `below()` to override it.
 
-| Stage          | What it shapes or observes                                                                                                                                                      |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tools`        | Static `defineTool()` or `webSearch()` definitions contributed by this layer.                                                                                                   |
-| `model`        | Resolves the model for `"turn"` or `"compaction"` calls (`ctx.purpose`).                                                                                                        |
-| `selectTools`  | Filters or transforms the tools exposed on a step, with `ctx.resolveLazy(name)` for deferred tools.                                                                             |
-| `instructions` | Adds or transforms system instruction blocks (`InstructionsInput` or `(ctx, below) => InstructionsInput`).                                                                      |
-| `turnContext`  | Adds or transforms per-turn context messages inserted before the model call.                                                                                                    |
-| `compact`      | Compacts conversation history when automatic, reactive (`ctx.overflow`), or manual (`ctx.requested`) compaction runs.                                                           |
-| `request`      | Shapes the `HarnessRequest` before dispatch (`instructions`, `messages`, `tools`, `promptCache`, `headers`, model options) and registers stateful `ctx.announce(...)` messages. |
-| `call`         | Wraps each model call attempt; call `below(override?)` to retry, adjust options, rewrite history (`ctx.rewriteHistory`), or trigger `ctx.compact({ overflow: true })`.          |
-| `toolResult`   | Transforms settled tool outputs (`ctx.outcome`: `"ok" \| "error" \| "denied"`) before they commit to history.                                                                   |
-| `steerWork`    | Decides how in-flight foreground work handles a steering message (`"background"`, `"keep"`, `"cancel"`, or `{ action: "background", fallback }`).                               |
-| `next`         | Directs the turn loop after `"input"`, `"model"`, `"call"`, or `"tasks"` by returning a `HarnessAction` (`model`, `call`, `settle`, `fail`, `cancel`, or `wait: "tasks"`).      |
-| `on`           | Post-commit observer handlers keyed by `HookEventType`.                                                                                                                         |
+| Stage          | What it shapes or observes                                                                                                                                                                                                 |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tools`        | Static `defineTool()` or `webSearch()` definitions contributed by this layer.                                                                                                                                              |
+| `model`        | Resolves the model for `"turn"` or `"compaction"` calls (`ctx.purpose`).                                                                                                                                                   |
+| `selectTools`  | Filters or transforms the tools exposed on a step, with `ctx.resolveLazy(name)` for deferred tools.                                                                                                                        |
+| `instructions` | Adds or transforms system instruction blocks (`InstructionsInput` or `(ctx, below) => InstructionsInput`).                                                                                                                 |
+| `turnContext`  | Adds or transforms per-turn context messages inserted before the model call.                                                                                                                                               |
+| `compact`      | Compacts conversation history when automatic, reactive (`ctx.overflow`), or manual (`ctx.requested`) compaction runs.                                                                                                      |
+| `request`      | Shapes the `HarnessRequest` before dispatch (`instructions`, `messages`, `tools`, `promptCache`, `headers`, `allowEmptyStop`, `timeout`, `toolChoice`, model options) and registers stateful `ctx.announce(...)` messages. |
+| `call`         | Wraps each model call attempt; call `below(override?)` to retry, adjust options, rewrite history (`ctx.rewriteHistory`), or trigger `ctx.compact({ overflow: true })`.                                                     |
+| `toolResult`   | Transforms settled tool outputs (`ctx.outcome`: `"ok" \| "error" \| "denied"`) before they commit to history.                                                                                                              |
+| `steerWork`    | Decides how in-flight foreground work handles a steering message (`"background"`, `"keep"`, `"cancel"`, or `{ action: "background", fallback }`).                                                                          |
+| `next`         | Directs the turn loop after `"input"`, `"model"`, `"call"`, or `"tasks"` by returning a `HarnessAction` (`model`, `call`, `settle`, `fail`, `cancel`, or `wait: "tasks"`).                                                 |
+| `on`           | Post-commit observer handlers keyed by `HookEventType`.                                                                                                                                                                    |
 
 `eve/experimental/harness` also re-exports `defineState` (see [State](/docs/concepts/state)) for durable per-session state inside a harness layer, plus `isHarness` and `isModelCallError` type guards.
 
@@ -107,7 +107,7 @@ export default defineAgent({
 
 ## Default stack and built-in harnesses
 
-`defaultCoreHarness` is eve's built-in operational harness stack. It composes six layers in order:
+`defaultCoreHarness` is eve's built-in operational harness stack. It composes seven layers in order:
 
 1. **`defaultRecoveryHarness`** — reactive overflow compaction, inline-image stripping when a provider rejects images, up to 3 empty-response nudges, disabling unsupported provider tools per model, `maxOutputTokens` cap adjustment, and transient error retries.
 2. **`defaultStructuredOutputHarness`** — enforces per-turn `outputSchema` delivery through `eve__reply`, retrying up to 2 times before failing with `OUTPUT_SCHEMA_NOT_FULFILLED`.
@@ -115,20 +115,22 @@ export default defineAgent({
 4. **`defaultCompactionHarness`** — runs compaction before turn model calls (provider-native compaction with text-summary fallback).
 5. **`defaultPromptCacheHarness`** — sets `promptCache: { mode: "auto" }` intent and announces Anthropic wait budgets when `modelOptions.experimentalCacheAwareWaits` is enabled.
 6. **`defaultSteeringHarness`** — moves backgroundable foreground work (`bash`, `defineWorkflowTool({ execute })`, and Code Mode) to a background task when a steering message arrives so the model can read the message immediately.
+7. **`defaultToolOutputBudgetHarness`** — enforces a default 100,000-byte UTF-8 head+tail budget on model-facing tool text outputs in `toolResult` (exempting `eve__skill`) while leaving raw `call.settled` events untouched.
 
 ### Built-in factories
 
 Use the exported factories to customize one policy while keeping or selectively replacing the rest of the stack:
 
-| Export                                            | Options and behavior                                                                                                                                                                                                                                                              |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `createCompactionHarness(options?)`               | Default native-then-text compaction. Accepts `{ model?, instructions?, threshold? }`. Setting `model` or `instructions` uses text summaries directly.                                                                                                                             |
-| `textCompaction(options?)`                        | Text-summary checkpoint compaction. Accepts `{ model?, instructions?, threshold?, placement?: "top" \| "bottom" }`. `"bottom"` places the checkpoint after kept messages and before the live user turn.                                                                           |
-| `nativeCompaction(options?)`                      | Provider-native compaction only (OpenAI Responses models; throws on models without native compaction). Accepts `{ threshold? }`.                                                                                                                                                  |
-| `referenceCompaction(options?)`                   | Text-summary compaction that writes compacted transcripts to the sandbox (default `/tmp/.eve/compaction`) and lists their paths in the summary. Accepts `TextCompactionOptions` plus `{ directory?, ensureSandbox? }`.                                                            |
-| `createMaxStepsHarness(limit, options?)`          | Per-turn step limit where `limit` is a positive number or `(ctx) => number`. `options.onExceed` is `"fail"` (default, code `TURN_STEP_LIMIT`), `"cancel"`, or `"wrapUp"` (hides tools on the final step and asks for a final answer).                                             |
-| `createPromptCacheHarness(options?)`              | Sets `promptCache: { mode: "auto" }` (`shapePromptCache`, default `true`) and announces Anthropic cache wait budgets; set `experimentalCacheAwareWaitsOnly: true` to announce only when `modelOptions.experimentalCacheAwareWaits` is enabled (default `false`, always announce). |
-| `createStructuredOutputHarness(schema, options?)` | Adds a dedicated reply tool (`toolName`, default `"structured_reply"`) and retries up to `maxRetries` (default `2`) before failing with `OUTPUT_SCHEMA_NOT_FULFILLED`.                                                                                                            |
+| Export                                            | Options and behavior                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `createCompactionHarness(options?)`               | Default native-then-text compaction. Accepts `{ model?, instructions?, threshold?, thresholdTokens?, keepRecentTokens?, providerOptions?, reasoning?, maxOutputTokens? }`. Setting `model` or `instructions` uses text summaries directly.                                                   |
+| `textCompaction(options?)`                        | Text-summary checkpoint compaction. Accepts `{ model?, instructions?, threshold?, thresholdTokens?, keepRecentTokens?, placement?: "top" \| "bottom", providerOptions?, reasoning?, maxOutputTokens? }`. `"bottom"` places the checkpoint after kept messages and before the live user turn. |
+| `nativeCompaction(options?)`                      | Provider-native compaction only (OpenAI Responses models; throws on models without native compaction). Accepts `{ threshold? }`.                                                                                                                                                             |
+| `referenceCompaction(options?)`                   | Text-summary compaction that writes compacted transcripts to the sandbox (default `/tmp/.eve/compaction`) and lists their paths in the summary. Accepts `TextCompactionOptions` plus `{ directory?, ensureSandbox? }`.                                                                       |
+| `createMaxStepsHarness(limit, options?)`          | Per-turn step limit where `limit` is a positive number or `(ctx) => number`. `options.onExceed` is `"fail"` (default, code `TURN_STEP_LIMIT`), `"cancel"`, or `"wrapUp"` (hides tools on the final step and asks for a final answer).                                                        |
+| `createPromptCacheHarness(options?)`              | Sets `promptCache: { mode: "auto" }` (`shapePromptCache`, default `true`) and announces Anthropic cache wait budgets; set `experimentalCacheAwareWaitsOnly: true` to announce only when `modelOptions.experimentalCacheAwareWaits` is enabled (default `false`, always announce).            |
+| `createStructuredOutputHarness(schema, options?)` | Adds a dedicated reply tool (`toolName`, default `"structured_reply"`) and retries up to `maxRetries` (default `2`) before failing with `OUTPUT_SCHEMA_NOT_FULFILLED`.                                                                                                                       |
+| `createToolOutputBudgetHarness(options?)`         | Bounds model-facing tool text outputs in `toolResult` to a UTF-8 byte budget (`maxBytes`, default `100_000`; set to `Infinity` to disable; exempts `eve__skill`) while leaving raw `call.settled` events and non-text media parts untouched.                                                 |
 
 ### Replacing the default stack
 
@@ -159,6 +161,29 @@ export default defineAgent({
   model: "openai/gpt-5.5",
   experimental: {
     harness: { replace: leanHarness },
+  },
+});
+```
+
+### Opting root sessions into empty-`stop` recovery
+
+By default, root sessions accept an empty assistant response with `finishReason: "stop"` so agents can stay quiet, while delegated sessions treat it as an empty response and retry through `defaultRecoveryHarness`. Set `allowEmptyStop: false` in a `request` or `call` stage to retry empty `stop` responses in a root session instead of settling with no reply:
+
+```ts title="agent/agent.ts"
+import { defineAgent } from "eve";
+import { defineHarness } from "eve/experimental/harness";
+
+const retryEmptyStops = defineHarness({
+  request: async (_ctx, below) => ({
+    ...(await below()),
+    allowEmptyStop: false,
+  }),
+});
+
+export default defineAgent({
+  model: "anthropic/claude-opus-5.5",
+  experimental: {
+    harness: retryEmptyStops,
   },
 });
 ```

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SessionAuthContext } from "#context/keys.js";
 import { dynamicEvaluate } from "#dynamic/definition.js";
-import { normalizeDynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
+import { normalizeDynamicSubagentAgentConfig } from "#subagents/dynamic-agent-config.js";
 
 import selfModification from "../../extension.js";
 import remoteModifyAgent from "./agent.js";

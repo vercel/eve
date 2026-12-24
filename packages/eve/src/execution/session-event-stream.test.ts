@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 
-import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
+import { KITCHEN_SINK } from "#testing/v26-history.fixtures.js";
 import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import { HookNotFoundError, RunExpiredError, WorkflowRunNotFoundError } from "@workflow/errors";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";

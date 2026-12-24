@@ -395,13 +395,16 @@ function resolveGatewayModel<T extends { readonly modelId: string }>(
     return { modelId: resolved.modelId, model: resolved, isCustomInstance: false };
   };
 
+  const callGateway = (provider: typeof gateway) =>
+    method === "imageModel" ? provider.imageModel(id) : provider.videoModel(id);
+
   if (gwOpts) {
     const gw = {
       ...(gwOpts.apiKey !== undefined && { apiKey: gwOpts.apiKey }),
       ...(gwOpts.baseURL !== undefined && { baseURL: gwOpts.baseURL }),
       ...(gwOpts.headers !== undefined && { headers: { ...gwOpts.headers } }),
     };
-    if (Object.keys(gw).length) return check(createGateway(gw)[method](id));
+    if (Object.keys(gw).length) return check(callGateway(createGateway(gw)));
   }
   const provider = Reflect.get(globalThis, "AI_SDK_DEFAULT_PROVIDER");
   const fn =
@@ -411,5 +414,5 @@ function resolveGatewayModel<T extends { readonly modelId: string }>(
   if (typeof fn === "function") {
     return check(Reflect.apply(fn, provider, [id]), `AI_SDK_DEFAULT_PROVIDER.${method}("${id}")`);
   }
-  return check(gateway[method](id));
+  return check(callGateway(gateway));
 }

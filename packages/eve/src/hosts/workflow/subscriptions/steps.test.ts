@@ -5,14 +5,14 @@ import { RetryableError } from "#hosts/workflow/retryable-error.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import {
   joinAckNamespace,
   SESSION_KEY_SOURCE,
   subscriptionHookToken,
   subscriptionKeyHookToken,
   type SubscriptionBinding,
-} from "../../../runtime/subscriptions/state.js";
+} from "#execution/subscriptions/state.js";
 
 const mocks = vi.hoisted(() => ({
   send: vi.fn(async (_message: string, _options: unknown) => ({})),
@@ -33,22 +33,52 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("#channel/session.js", () => ({ createAttachSessionFn: mocks.attachFactory }));
-vi.mock("#runtime/sessions/serialize-context.js", () => ({
-  deserializeContext: async (data: { bundle: unknown; auth: SessionAuthContext | null }) => {
+vi.mock("#execution/session/serialize-context.js", () => ({
+  deserializeContext: async (data: { target: unknown; auth: SessionAuthContext | null }) => {
     const ctx = new ContextContainer();
-    ctx.setVirtualContext(SessionAgentKey, { compiled: data.bundle } as never);
+    const target = data.target as {
+      readonly channels?: readonly unknown[];
+      readonly connections?: readonly unknown[];
+      readonly sessionAgent?: unknown;
+    };
+    if (target?.sessionAgent !== undefined) {
+      ctx.setVirtualContext(SessionAgentKey, target.sessionAgent as never);
+    } else {
+      ctx.setVirtualContext(SessionAgentKey, {
+        channels: () => target?.channels ?? [],
+        connections: () => target?.connections ?? [],
+        id: "test-agent",
+      } as never);
+    }
     ctx.setVirtualContext(AuthKey, data.auth);
     mocks.context.current = ctx;
     return ctx;
   },
 }));
-vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
-  getCompiledRuntimeAgentBundle: mocks.loadBundle,
+vi.mock("#execution/session/runtime-artifacts-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/session/runtime-artifacts-source.js")>()),
+  resolveSessionAgentFromSource: async (input: {
+    compiledArtifactsSource: { appRoot: string };
+  }) => {
+    const bundle = (await mocks.loadBundle(input)) as {
+      readonly compiledArtifactsSource?: unknown;
+      readonly resolvedAgent?: {
+        readonly channels?: readonly unknown[];
+        readonly connections?: readonly unknown[];
+      };
+    };
+    return {
+      channels: () => bundle?.resolvedAgent?.channels ?? [],
+      connections: () => bundle?.resolvedAgent?.connections ?? [],
+      id: "test-agent",
+      source: bundle?.compiledArtifactsSource ?? input.compiledArtifactsSource,
+    };
+  },
 }));
 vi.mock("./owner.js", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  bindingContext: async (binding: SubscriptionBinding, bundle: unknown) => ({
-    bundle,
+  bindingContext: async (binding: SubscriptionBinding, target: unknown) => ({
+    target,
     auth: binding.auth,
   }),
 }));

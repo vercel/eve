@@ -11,7 +11,7 @@ import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workfl
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { UNKNOWN_TASK_CODE } from "#protocol/task-tools.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";

@@ -339,10 +339,13 @@ export async function executeToolCall(
       definition: definition as RunnableTool,
       ...(target?.kind === "continuation" &&
         target.driver.startInline && {
-          inlineStart: async () =>
+          inlineStart: async (inlineOptions) =>
             (await target.driver.startInline!(target.continuation, definition, {
               abortSignal: input.abortSignal,
               ctx: input.ctx,
+              messages: inlineOptions.messages,
+              onProgress: inlineOptions.onProgress,
+              ...(input.responder !== undefined && { responder: input.responder }),
               toolDirectory: input.toolDirectory,
               ...(input.yieldSignal !== undefined && { yieldSignal: input.yieldSignal }),
             })) ?? { continuation: target.continuation, kind: "continuation" as const },
@@ -356,7 +359,10 @@ export async function executeToolCall(
 export async function runClearedToolCall(
   call: { readonly callId: string; readonly input: unknown; readonly toolName: string },
   input: RunnableToolCallInput & {
-    readonly inlineStart?: () => Promise<InlineStartResult>;
+    readonly inlineStart?: (options: {
+      readonly messages: readonly ModelMessage[];
+      readonly onProgress: (partial: unknown) => Promise<void>;
+    }) => Promise<InlineStartResult>;
     readonly onStarted?: () => void;
   },
   approval: CallApproval,
@@ -451,7 +457,20 @@ export async function runClearedToolCall(
             invoked = true;
             try {
               if (input.inlineStart) {
-                const startedInline = input.inlineStart();
+                const startedInline = input.inlineStart({
+                  messages: stepMessages,
+                  onProgress: async (partial) => {
+                    if (!progressActive || abandon?.aborted === true) return;
+                    const visible = withoutSignInSecrets(partial);
+                    await input.publish(
+                      callProgress(
+                        callId,
+                        visible,
+                        projectToolLabel(definition, "delta", args, visible),
+                      ),
+                    );
+                  },
+                });
                 input.trackExecution?.(startedInline);
                 startedInline.catch(() => {});
                 const res = await raceAbort(startedInline, abandon);
@@ -559,6 +578,7 @@ export async function runClearedToolCall(
           isError: failed,
           output: failed && !inlineDoneError ? failure : output,
           projectErrorOutput: inlineDoneError,
+          toolInput: args,
           toolName,
         });
     if (inlineDetached) skipProjectionOutputs.add(modelOutput);

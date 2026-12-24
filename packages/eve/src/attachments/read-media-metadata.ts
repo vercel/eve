@@ -1,6 +1,7 @@
 import { constants as zlibConstants, inflateSync } from "node:zlib";
 
 import { readImageDimensions, type MediaMetadata } from "#shared/attachments/media-metadata.js";
+import { INLINE_PDF_MAX_BYTES } from "#shared/attachments/sandbox-refs.js";
 
 const MAX_OBJECT_STREAM_BYTES = 16 * 1024 * 1024;
 const MAX_OBJECT_STREAMS = 10_000;
@@ -11,7 +12,7 @@ export function readMediaMetadata(bytes: Uint8Array, mediaType: string): MediaMe
     const dimensions = readImageDimensions(bytes);
     return dimensions === undefined ? metadata : { ...metadata, ...dimensions };
   }
-  if (mediaType === "application/pdf") {
+  if (mediaType === "application/pdf" && bytes.byteLength <= INLINE_PDF_MAX_BYTES) {
     const pages = countPdfPages(bytes);
     return pages === undefined ? metadata : { ...metadata, pages };
   }

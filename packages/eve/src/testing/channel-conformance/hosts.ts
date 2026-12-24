@@ -1,4 +1,4 @@
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { TestHostKind } from "#testing/test-host-kind.js";
 
 import { inProcessConformanceHost, type ConformanceHost } from "./in-process-host.js";

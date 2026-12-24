@@ -63,6 +63,7 @@ const PROGRAM_TOOL_PRELUDE = [
 ].join(" ");
 
 export interface CodeModeHarnessOptions {
+  readonly exclude?: readonly string[];
   readonly maxSubagents?: number;
   readonly name?: string;
 }
@@ -504,6 +505,7 @@ export function codeModeTool(
   return Object.assign(
     defineBatchResumableTool<CodeModeToolInput, CodeModeState, JsonValue>({
       admission,
+      builtinId: "eve:code_mode",
       canBackground: true,
       description,
       inputSchema: codeModeInputSchema,
@@ -538,7 +540,12 @@ export function codeModeHarness(options?: CodeModeHarnessOptions): Harness {
   return defineHarness({
     tools: {
       [options?.name ?? "workflow"]: codeModeTool(
-        options?.maxSubagents === undefined ? undefined : { maxSubagents: options.maxSubagents },
+        options?.maxSubagents === undefined && options?.exclude === undefined
+          ? undefined
+          : {
+              ...(options?.exclude !== undefined && { exclude: options.exclude }),
+              ...(options?.maxSubagents !== undefined && { maxSubagents: options.maxSubagents }),
+            },
       ),
     },
   });

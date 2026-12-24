@@ -1,9 +1,5 @@
 import type { Approval } from "#approval/definition.js";
-import {
-  activeAlsContext,
-  readActiveContextKey,
-  updateActiveVirtualContext,
-} from "#context/container.js";
+import { readActiveContextKey, updateActiveVirtualContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { SandboxKey } from "#context/keys.js";
 import type { SandboxAccess } from "#shared/sandbox-session.js";
@@ -14,33 +10,35 @@ import {
   type HarnessStack,
 } from "#definitions/harness/stack.js";
 import { approvalsLayer } from "#embed/core-agent.js";
+import type { SearchableSource } from "#execution/catalog/directory-harness.js";
 import { defaultCoreHarness } from "#execution/core/default-harness.js";
-import { readSubscriptionAccessFromContext } from "#execution/subscriptions/harness.js";
-import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
-import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import type { RuntimeTurnAgent } from "#models/bootstrap.js";
 import {
   defineHarness,
   HARNESS_STAGE,
   resolveHarnessMount,
   activeStagesOf,
   stagesOf,
+  type Harness,
   type HarnessMount,
 } from "#shared/harness-definition.js";
 import type { CatalogChannel } from "#shared/step-catalog.js";
-import { catalogFloorLayerFor } from "./catalog.js";
-import { connectionsLayer } from "./connections.js";
+import { catalogFloorLayerFor } from "#execution/catalog/floor-layer.js";
 import {
   createRuntimeCapabilityHarness,
   createRuntimeDirectoryHarness,
   createRuntimeDirectoryPruneHarness,
 } from "./default-runtime-harness.js";
-import { instructionsLayerFor, type StaticInstructionEntry } from "./instructions.js";
+import {
+  instructionsLayerFor,
+  type StaticInstructionEntry,
+} from "#execution/instructions/layer.js";
 import {
   readSkillsForPlan,
   skillsLayerFor,
   type SkillsLayerOptions,
   type StaticSkillEntry,
-} from "./skills.js";
+} from "#execution/skills/layer.js";
 
 export type ResolveHarnessModel = Parameters<typeof stackOf>[1];
 
@@ -48,10 +46,12 @@ export interface AgentPlan {
   readonly id?: string;
   readonly nodeId?: string;
   readonly agentApproval?: Approval;
+  readonly capabilityHarnesses?: readonly Harness[];
   readonly channels?: readonly CatalogChannel[];
   readonly resolveHostCwd?: () => Promise<string | undefined>;
   readonly sandboxProvider?: string;
-  readonly workspaceSpec?: CompiledBundle["turnAgent"]["workspaceSpec"];
+  readonly searchSources?: readonly SearchableSource[];
+  readonly workspaceSpec?: RuntimeTurnAgent["workspaceSpec"];
   readonly harness?: HarnessMount;
   readonly harnessStack?: HarnessStack;
   readonly resolveHarnessModel?: ResolveHarnessModel;
@@ -76,6 +76,7 @@ export interface AgentPlan {
   };
   readonly connections: {
     readonly hasAny?: boolean;
+    readonly layer?: HarnessLayer;
     readonly dynamic: readonly HarnessLayer[];
   };
   readonly memory: readonly HarnessLayer[];
@@ -146,20 +147,15 @@ function planRuntimeOptions(plan: AgentPlan) {
           ? { orderedDynamicIds }
           : undefined,
     );
-  const subscriptionConfig = {
-    ...(plan.agentApproval !== undefined && { agentApproval: plan.agentApproval }),
-    ...(plan.channels !== undefined && {
-      channels: plan.channels as readonly ResolvedChannelDefinition[],
-    }),
-  };
-  const readSubscriptions = (overrides?: Parameters<typeof readSubscriptionAccessFromContext>[2]) =>
-    readSubscriptionAccessFromContext(subscriptionConfig, activeAlsContext(), overrides);
   const resolveHostCwd =
     plan.resolveHostCwd ?? (plan.sandboxProvider === "host" ? resolveSandboxHostCwd : undefined);
   return {
+    ...(plan.capabilityHarnesses !== undefined && {
+      extraCapabilityHarnesses: plan.capabilityHarnesses,
+    }),
+    ...(plan.searchSources !== undefined && { extraSearchSources: plan.searchSources }),
     hasDynamicSubagents: plan.subagents.length > 0,
     readSkills,
-    readSubscriptions,
     ...(resolveHostCwd !== undefined && { resolveHostCwd }),
     ...(plan.sandboxProvider !== undefined && { sandboxProvider: plan.sandboxProvider }),
     trackDynamicTools:
@@ -181,7 +177,9 @@ function authoredFloorLayersOf(plan: AgentPlan): HarnessLayer[] {
   return [
     ...(staticSkillsLayer !== undefined ? [staticSkillsLayer] : []),
     ...[...plan.skills.dynamic].reverse(),
-    ...(plan.connections.hasAny ? [connectionsLayer] : []),
+    ...(plan.connections.hasAny && plan.connections.layer !== undefined
+      ? [plan.connections.layer]
+      : []),
     ...[...plan.schedules].reverse(),
     ...[...plan.tools.dynamic].reverse(),
     ...[...plan.memory].reverse(),
@@ -234,7 +232,7 @@ function planHarnessParts(plan: AgentPlan, options?: { readonly skipTaskTools?: 
   const floorMemory = plan.memory.map((layer) => {
     if (layer.definition?.compact === undefined) return layer;
     const { compact: _moved, ...rest } = layer.definition;
-    return stackOf([{ harness: defineHarness(rest), label: layer.label }]).layers[0]!;
+    return { ...layer, definition: defineHarness(rest).layers[0] };
   });
   const preLayers = [
     ...(plan.model.parent !== undefined ? [plan.model.parent] : []),

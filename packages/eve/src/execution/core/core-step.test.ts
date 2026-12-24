@@ -19,7 +19,7 @@ import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { defineTool } from "#tools/definition.js";

@@ -31,6 +31,13 @@ describe("thresholdTokens", () => {
   it("is at least one token", () => {
     expect(thresholdTokens(1_000, 0)).toBe(1);
   });
+
+  it("combines thresholdTokens ceiling with window fraction", () => {
+    expect(thresholdTokens(1_000_000, 0.9, 400_000)).toBe(400_000);
+    expect(thresholdTokens(200_000, 0.9, 400_000)).toBe(180_000);
+    expect(thresholdTokens(undefined, 0.9, 40_000)).toBe(40_000);
+    expect(thresholdTokens(undefined, 0.9, 400_000)).toBe(100_000);
+  });
 });
 
 describe("budgetAt", () => {
@@ -38,8 +45,15 @@ describe("budgetAt", () => {
     expect(budgetAt(1_000_000, 0.9)).toEqual({ target: 500_000, threshold: 900_000 });
   });
 
-  it("never aims above the threshold", () => {
-    expect(budgetAt(200_000, 0.4)).toEqual({ target: 80_000, threshold: 80_000 });
+  it("keeps the target strictly below the threshold for thresholds at or below half the window", () => {
+    expect(budgetAt(200_000, 0.4)).toEqual({ target: 48_000, threshold: 80_000 });
+    expect(budgetAt(20_000, 0.45)).toEqual({ target: 5_400, threshold: 9_000 });
+    expect(budgetAt(20_000, 0.5)).toEqual({ target: 6_000, threshold: 10_000 });
+  });
+
+  it("caps threshold and target when thresholdTokens is below the window share", () => {
+    expect(budgetAt(1_000_000, 0.9, 400_000)).toEqual({ target: 240_000, threshold: 400_000 });
+    expect(budgetAt(200_000, 0.9, 400_000)).toEqual({ target: 100_000, threshold: 180_000 });
   });
 
   it("aims for 50k tokens when the window is unknown", () => {
@@ -83,14 +97,14 @@ describe("belowThreshold", () => {
 });
 
 describe("historyBudget", () => {
-  it("takes the fixed part out of the threshold and the target", () => {
+  it("scales the target proportionally from the remaining threshold after subtracting the fixed part", () => {
     expect(
       historyBudget(
         { target: 5_000, threshold: 10_000 },
         { estimateRatio: 1, fixedTokens: 1_000, summaryRatio: 1 },
       ),
     ).toEqual({
-      target: 4_000,
+      target: 4_500,
       threshold: 9_000,
     });
   });
@@ -101,7 +115,7 @@ describe("historyBudget", () => {
         { target: 5_000, threshold: 10_000 },
         { estimateRatio: 2, fixedTokens: 1_000, summaryRatio: 2 },
       ),
-    ).toEqual({ target: 1_500, threshold: 4_000 });
+    ).toEqual({ target: 2_000, threshold: 4_000 });
   });
 
   it("budgets the threshold in estimator units, like the target", () => {
@@ -122,13 +136,22 @@ describe("historyBudget", () => {
     ).toEqual({ target: 3_125, threshold: 10_000 });
   });
 
-  it("keeps the target at one token when the fixed part outweighs it at the summary's ratio", () => {
+  it("keeps the target proportional instead of collapsing to one token under high fixedTokens and summaryRatio", () => {
     expect(
       historyBudget(
         { target: 5_000, threshold: 10_000 },
         { estimateRatio: 1, fixedTokens: 2_600, summaryRatio: 2 },
       ),
-    ).toEqual({ target: 1, threshold: 7_400 });
+    ).toEqual({ target: 1_850, threshold: 7_400 });
+
+    const highFixed = historyBudget(budgetAt(200_000, 0.45), {
+      estimateRatio: 1,
+      fixedTokens: 60_000,
+      summaryRatio: 1.6,
+    });
+    expect(highFixed).toEqual({ target: 11_250, threshold: 30_000 });
+    expect(highFixed.target).toBeGreaterThan(1);
+    expect(highFixed.target).toBeLessThan(highFixed.threshold);
   });
 
   it("throws when the fixed part alone reaches the threshold", () => {
@@ -218,7 +241,7 @@ describe("textCompaction() budget", () => {
   });
 
   it("compacts against the whole window when the fixed part exceeds the threshold but not the window", async () => {
-    const { call, ctx } = context({ fixedTokens: 9_500, tokens: 9_900 });
+    const { call, ctx } = context({ fixedTokens: 9_200, tokens: 9_900 });
 
     expect(await run(textCompaction(), ctx)).toBeDefined();
     expect(call).toHaveBeenCalledOnce();

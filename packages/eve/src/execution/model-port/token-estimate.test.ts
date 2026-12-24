@@ -130,6 +130,57 @@ describe("estimateTokens", () => {
     expect(estimateTokens(plain, 1.1)).toBe(serializedTokens(plain) * 1.1);
   });
 
+  it("applies dense estimation to hex, CSV, and space-separated short hex IDs in both tool and user messages", () => {
+    const hex = "0123456789abcdef".repeat(9_808);
+    const spacedHex = Array.from(
+      { length: 9_230 },
+      (_, i) => `${i.toString(16).padStart(8, "a")}01234567`,
+    ).join(" ");
+    const csv = Array.from(
+      { length: 1_000 },
+      (_, i) => `${10_000 + i},${(i * 1.37).toFixed(2)},${(i * 9.13).toFixed(2)},2026-12-23`,
+    ).join("\n");
+    const proseUser = [
+      {
+        role: "user",
+        content:
+          "Please review the summary, keep every rule intact, and note any changes.\n".repeat(40),
+      },
+    ];
+
+    const userHex = [{ role: "user", content: hex }];
+    const toolHex = [
+      { role: "tool", content: [{ type: "tool-result", output: { type: "text", value: hex } }] },
+    ];
+    const toolSpacedHex = [
+      {
+        role: "tool",
+        content: [{ type: "tool-result", output: { type: "text", value: spacedHex } }],
+      },
+    ];
+    const userSpacedHex = [{ role: "user", content: spacedHex }];
+    const userCsv = [{ role: "user", content: csv }];
+
+    expect(estimateTokens(proseUser)).toBe(serializedTokens(proseUser));
+    expect(estimateTokens(userHex)).toBeGreaterThan(serializedTokens(userHex) * 2);
+    expect(Math.abs(estimateTokens(userHex) - estimateTokens(toolHex))).toBeLessThan(100);
+    expect(estimateTokens(toolSpacedHex)).toBeGreaterThan(serializedTokens(toolSpacedHex) * 2);
+    expect(estimateTokens(userSpacedHex)).toBeGreaterThan(serializedTokens(userSpacedHex) * 2);
+    expect(estimateTokens(userCsv)).toBeGreaterThan(serializedTokens(userCsv) * 1.5);
+  });
+
+  it("stays monotonic when appending prose to a dense user message", () => {
+    const densePrefix = "0123456789abcdef".repeat(625);
+    let content = densePrefix;
+    let previous = estimateTokens([{ role: "user", content }]);
+    for (let i = 0; i < 40; i += 1) {
+      content += " ordinary english prose fragment".repeat(25);
+      const next = estimateTokens([{ role: "user", content }]);
+      expect(next).toBeGreaterThanOrEqual(previous);
+      previous = next;
+    }
+  });
+
   it("drops encrypted provider content and counts file parts as media", () => {
     const opaque = {
       type: "custom",

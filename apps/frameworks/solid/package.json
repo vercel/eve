@@ -11,14 +11,14 @@
   "dependencies": {
     "@solidjs/web": "2.0.1",
     "eve": "workspace:*",
-    "nitro": "3.0.261103-rc",
+    "nitro": "3.0.26122300",
     "solid-js": "2.0.1",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@solidjs/vite-plugin": "3.0.1",
     "@types/node": "catalog:",
-    "vite": "^8.3.8"
+    "vite": "^8.4.6"
   },
   "engines": {
     "node": "26.x"

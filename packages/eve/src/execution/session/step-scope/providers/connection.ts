@@ -7,10 +7,10 @@ import {
 } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import { readDefinitionsState } from "#definitions/cached-slot.js";
-import { getRuntimeCompiledArtifactsCacheKey } from "#runtime/compiled-artifacts-source.js";
+import { getRuntimeCompiledArtifactsCacheKey } from "#execution/session/runtime-artifacts-source.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import type { FrameworkContextProvider } from "#execution/session/step-scope/provider.js";
 
 export { ConnectionRegistryKey } from "#context/keys.js";
@@ -18,12 +18,6 @@ export { ConnectionRegistryKey } from "#context/keys.js";
 function connectionPoolAgentScope(ctx: ContextContainer): unknown {
   const agent = ctx.get(SessionAgentKey);
   if (agent !== undefined) {
-    const compiled = agent.compiled;
-    if (compiled !== undefined) {
-      const source = compiled.compiledArtifactsSource;
-      const sourceKey = source === undefined ? null : getRuntimeCompiledArtifactsCacheKey(source);
-      return ["bundle", sourceKey, compiled.turnAgent?.id ?? null, agent.nodeId ?? null];
-    }
     const ref = agent.reference;
     const refKey =
       ref === undefined

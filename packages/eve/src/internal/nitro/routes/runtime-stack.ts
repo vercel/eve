@@ -1,21 +1,21 @@
-import type { Runtime } from "#channel/types.js";
-import { createWorkflowRuntime, installWorkflowHost } from "#hosts/workflow/runtime.js";
-
-export { installWorkflowHost };
 import type { RemoteAgentStreamHeadersResolver } from "#channel/route-context.js";
-import { readBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
-import {
-  getCompiledRuntimeAgentBundle,
-  type CompiledRuntimeAgentBundle,
-} from "#runtime/sessions/compiled-agent-cache.js";
-import { readCompiledArtifactsOverride } from "#runtime/compiled-artifacts-override.js";
+import type { Runtime } from "#channel/types.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
 import { bindRequestToAgent, servedAgentId } from "#execution/request-agent.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import {
+  readBundledCompiledArtifacts,
+  readCompiledArtifactsOverride,
+  resolveSessionAgentFromSource,
+  type RuntimeCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
+import { createWorkflowRuntime, installWorkflowHost } from "#hosts/workflow/runtime.js";
 import {
   type NitroArtifactsConfig,
   resolveNitroCompiledArtifactsSource,
 } from "#internal/nitro/routes/runtime-artifacts.js";
+
+export { installWorkflowHost };
 
 interface NitroChannelRuntimeBundle {
   readonly agentName: string;
@@ -26,14 +26,26 @@ interface NitroChannelRuntimeBundle {
 }
 
 function lazyRemoteAgentStreamHeaders(
-  loadBundle: () => Promise<CompiledRuntimeAgentBundle> | CompiledRuntimeAgentBundle,
+  loadAgent: () => Promise<SessionAgent> | SessionAgent,
 ): RemoteAgentStreamHeadersResolver {
   return async (input) => {
-    const [bundle, { resolveRemoteAgentStreamHeaders }] = await Promise.all([
-      loadBundle(),
-      import("#execution/agent-sessions/remote.js"),
-    ]);
-    return await resolveRemoteAgentStreamHeaders({ bundle, ...input });
+    const [agent, { resolveRemoteAgentStreamHeaders }, { collectSubagentRegistries }] =
+      await Promise.all([
+        loadAgent(),
+        import("#execution/agent-sessions/remote.js"),
+        import("#hosts/runtime/lower-agent-config.js"),
+      ]);
+    const fallback = agent.roster({}).remote;
+    const subagentRegistries =
+      agent.config !== undefined
+        ? collectSubagentRegistries(agent.config, agent.name ?? agent.id)
+        : fallback !== undefined
+          ? [fallback]
+          : [];
+    return await resolveRemoteAgentStreamHeaders({
+      subagentRegistries,
+      ...input,
+    });
   };
 }
 
@@ -43,15 +55,12 @@ export async function resolveNitroChannelRuntimeBundle(
 ): Promise<NitroChannelRuntimeBundle> {
   if (config.kind === "development" && config.inProcess !== undefined) {
     const agent = config.inProcess.getAgent();
-    const bundle = agent.compiled;
-    if (bundle === undefined) {
-      throw new Error("In-process development agent is missing a compiled runtime bundle.");
-    }
+    const { resolveInProcessHttpChannels } = await import("#compiler/default-channels.js");
     return {
       agentName: agent.name ?? agent.id,
-      channels: bundle.graph.root.channels,
+      channels: await resolveInProcessHttpChannels(agent),
       compiledArtifactsSource: resolveNitroCompiledArtifactsSource(config),
-      resolveRemoteAgentStreamHeaders: lazyRemoteAgentStreamHeaders(() => bundle),
+      resolveRemoteAgentStreamHeaders: lazyRemoteAgentStreamHeaders(() => agent),
       runtime: config.inProcess.runtime,
     };
   }
@@ -70,29 +79,30 @@ export async function resolveNitroChannelRuntimeBundle(
             }),
         };
   const runtime = createWorkflowRuntime({ compiledArtifactsSource });
+  const agentScope = servedAgent ?? compiledArtifactsSource.agentId;
   if (overrideSource === undefined && compiledArtifactsSource.kind === "bundled") {
     const bundled = readBundledCompiledArtifacts();
     if (bundled?.loadRootChannels !== undefined && bundled.hostMetadata !== undefined) {
       const channels = await bundled.loadRootChannels();
-      if (request !== undefined) bindRequestToAgent(request, servedAgent);
+      if (request !== undefined) bindRequestToAgent(request, agentScope);
       return {
         agentName: bundled.hostMetadata.agentName,
         channels,
         compiledArtifactsSource,
         resolveRemoteAgentStreamHeaders: lazyRemoteAgentStreamHeaders(() =>
-          getCompiledRuntimeAgentBundle({ compiledArtifactsSource }),
+          resolveSessionAgentFromSource({ compiledArtifactsSource }),
         ),
         runtime,
       };
     }
   }
-  const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
-  if (request !== undefined) bindRequestToAgent(request, servedAgent);
+  const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
+  if (request !== undefined) bindRequestToAgent(request, agentScope);
   return {
-    agentName: bundle.resolvedAgent.config?.name ?? "eve",
-    compiledArtifactsSource: bundle.compiledArtifactsSource,
-    channels: bundle.graph.root.channels,
-    resolveRemoteAgentStreamHeaders: lazyRemoteAgentStreamHeaders(() => bundle),
+    agentName: agent.name ?? agent.id ?? "eve",
+    compiledArtifactsSource: agent.source ?? compiledArtifactsSource,
+    channels: agent.channels?.() ?? [],
+    resolveRemoteAgentStreamHeaders: lazyRemoteAgentStreamHeaders(() => agent),
     runtime,
   };
 }

@@ -5,9 +5,9 @@ import { ConnectionRegistryKey } from "#context/keys.js";
 import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import { createStatefulMcpServer, type StatefulMcpServer } from "#testing/stateful-mcp-server.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 
 vi.mock("#execution/session/step-scope/providers/session.js", () => ({
   sessionProvider: { create: () => undefined, key: { name: "test.session" } },
@@ -16,23 +16,21 @@ vi.mock("#execution/session/step-scope/providers/sandbox.js", () => ({
   sandboxProvider: { create: () => undefined, key: { name: "test.sandbox" } },
 }));
 
-const connection: ResolvedConnectionDefinition = {
-  connectionName: "fixture",
-  description: "stateful MCP fixture",
-  logicalPath: "agent/connections/fixture.ts",
-  protocol: "mcp",
-  sourceId: "connections/fixture",
-  sourceKind: "module",
-  url: "http://127.0.0.1:8000/mcp",
-};
-
-function stepContext(): ContextContainer {
+function stepContext(url = "http://127.0.0.1:8000/mcp"): ContextContainer {
   const ctx = new ContextContainer();
   ctx.set(
     SessionAgentKey,
-    fromCompiledBundle({
-      graph: { root: { agent: { connections: [connection], definitions: [] } } },
-    } as never),
+    sessionAgentFromConfig({
+      connections: {
+        fixture: defineMcpClientConnection({
+          description: "stateful MCP fixture",
+          url,
+        }),
+      },
+      id: "test-agent",
+      model: "openai/gpt-5.4",
+      name: "test-agent",
+    }),
   );
   return ctx;
 }

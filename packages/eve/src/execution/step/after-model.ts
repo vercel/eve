@@ -130,6 +130,7 @@ export async function handleStepResult(
 
   if (fgContinuations.length || approvalRequests.length || signIns.length) {
     const endsTurn =
+      fgContinuations.length === 0 &&
       !normalizedProviderHistory.outcomeEndsResponse &&
       (await stepEndsTurn(result, stepToolOutputs(result, responseMessages), input.endsTurnTools));
     return await parkOrDispatchBatch(

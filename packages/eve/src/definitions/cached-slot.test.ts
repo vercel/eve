@@ -32,13 +32,10 @@ import { foldLine } from "#protocol/session-projection/fold.js";
 import type { HookContext } from "#definitions/authoring/hook.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { defineDynamic } from "#dynamic/definition.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
 import { toPublicTools } from "#definitions/harness/context.js";
-import {
-  ChannelKey,
-  compiledBundleOf,
-  SessionAgentKey,
-} from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { runApprovedCalls } from "#execution/hitl/approved-calls.js";
@@ -102,35 +99,20 @@ function session(
 ) {
   const ctx = new ContextContainer();
   ctx.set(SessionIdKey, `session-${Math.random()}`);
+  const hookMap = Object.fromEntries(hooks.map((hook) => [hook.slug, { events: hook.events }]));
+  const instrMap = Object.fromEntries(
+    instructions.map((fn, index) => [`brief-${index}`, defineDynamic(fn as never)]),
+  );
   ctx.set(
     SessionAgentKey,
-    fromCompiledBundle({
-      graph: { nodesByNodeId: new Map() },
-      nodeId: "root",
-      resolvedAgent: {
-        channels: [],
-        definitions: [
-          ...hooks.map((hook) => ({ ...hook, kind: "hook", logicalPath: `hooks/${hook.slug}.ts` })),
-          ...instructions.map((fn, index) => ({
-            evaluate: fn,
-            kind: "instructions",
-            logicalPath: `instructions/brief-${index}.ts`,
-            slug: `brief-${index}`,
-            sourceId: `instructions/brief-${index}.ts`,
-          })),
-          {
-            evaluate,
-            kind: "tool",
-            logicalPath: "tools/count.ts",
-            slug: "count",
-            sourceId: "tools/count.ts",
-          },
-        ],
-      },
-      subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
-      toolRegistry: { toolsByName: new Map() },
-      turnAgent: { id: "agent" },
-    } as never),
+    sessionAgentFromConfig({
+      ...(Object.keys(hookMap).length > 0 && { hooks: hookMap as never }),
+      id: "agent",
+      ...(Object.keys(instrMap).length > 0 && { instructions: instrMap as never }),
+      model: "openai/gpt-5.4",
+      name: "agent",
+      tools: { count: defineDynamic(evaluate as never) as never },
+    }),
   );
   ctx.set(SessionKey, {
     auth: { current: null, initiator: null },
@@ -462,19 +444,9 @@ describe("evaluateValues", () => {
     await beforeCall(ctx, [user("a")]);
     expect(slotsOf(ctx, "instructions")).toHaveLength(1);
 
-    const bundle = compiledBundleOf(ctx)!;
-    ctx.set(
-      SessionAgentKey,
-      fromCompiledBundle({
-        ...bundle,
-        resolvedAgent: {
-          ...bundle.resolvedAgent,
-          definitions: bundle.resolvedAgent.definitions.filter(
-            ({ kind }) => kind !== "instructions",
-          ),
-        },
-      } as never),
-    );
+    const current = ctx.require(SessionAgentKey);
+    const { instructions: _dropped, ...restConfig } = current.config!;
+    ctx.set(SessionAgentKey, sessionAgentFromConfig(restConfig));
     await contextStorage.run(ctx, () =>
       restoreDefinitions(ctx, { conversation: [user("a")], revision: "r2" }),
     );
@@ -498,19 +470,9 @@ describe("evaluateValues", () => {
     await beforeCall(ctx, [user("a"), user("b")]);
     expect(seen).toEqual([2]);
 
-    const bundle = compiledBundleOf(ctx)!;
-    ctx.set(
-      SessionAgentKey,
-      fromCompiledBundle({
-        ...bundle,
-        resolvedAgent: {
-          ...bundle.resolvedAgent,
-          definitions: bundle.resolvedAgent.definitions.filter(
-            ({ kind }) => kind !== "instructions",
-          ),
-        },
-      } as never),
-    );
+    const current = ctx.require(SessionAgentKey);
+    const { instructions: _dropped, ...restConfig } = current.config!;
+    ctx.set(SessionAgentKey, sessionAgentFromConfig(restConfig));
     const cold = freshProcess(ctx);
     await contextStorage.run(cold, () =>
       restoreDefinitions(cold, {
@@ -1335,23 +1297,13 @@ describe("live caching and metadataOnly", () => {
     expect(await dynamicTools(ctx)).toEqual([]);
   });
 
-  it("overlaps dynamic instructions and memory recalls concurrently within their stages and skips inner dynamic tools when outer harness omits below()", async () => {
+  it("overlaps dynamic instructions with memory recalls concurrently and skips inner dynamic tools when outer harness omits below()", async () => {
     const started: string[] = [];
-    const instructionsGate = Promise.withResolvers<void>();
-    const memoryGate = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
     const enter = async (label: string) => {
       started.push(label);
-      if (label.startsWith("instructions:")) {
-        if (started.filter((s) => s.startsWith("instructions:")).length === 2) {
-          instructionsGate.resolve();
-        }
-        await instructionsGate.promise;
-      } else {
-        if (started.filter((s) => s.startsWith("memory:")).length === 2) {
-          memoryGate.resolve();
-        }
-        await memoryGate.promise;
-      }
+      if (started.length === 4) gate.resolve();
+      await gate.promise;
     };
 
     const ctx = new ContextContainer();
@@ -1360,10 +1312,13 @@ describe("live caching and metadataOnly", () => {
       auth: { current: null, initiator: null },
       sessionId: ctx.get(SessionIdKey),
     } as never);
-    const memorySlot = (slot: string) => ({
+    const memorySlot = (slot: string, withCompactionCapture = false) => ({
       ...defineMemory({
         namespace: `test-${slot}`,
         provider: {
+          ...(withCompactionCapture && {
+            capture: { "compaction.requested": async () => {} },
+          }),
           recall: {
             "turn.started": async () => {
               await enter(`memory:${slot}`);
@@ -1382,41 +1337,25 @@ describe("live caching and metadataOnly", () => {
     });
     ctx.set(
       SessionAgentKey,
-      fromCompiledBundle({
-        graph: { nodesByNodeId: new Map() },
-        nodeId: "root",
-        resolvedAgent: {
-          channels: [],
-          definitions: [
-            {
-              evaluate: async () => {
-                await enter("instructions:first");
-                return defineInstructions({ content: "First." });
-              },
-              kind: "instructions",
-              logicalPath: "instructions/first.ts",
-              slug: "first",
-              sourceId: "instructions/first.ts",
-            },
-            {
-              evaluate: async () => {
-                await enter("instructions:second");
-                return defineInstructions({ content: "Second." });
-              },
-              kind: "instructions",
-              logicalPath: "instructions/second.ts",
-              slug: "second",
-              sourceId: "instructions/second.ts",
-            },
-            memorySlot("personal"),
-            memorySlot("team"),
-          ],
-          metadata: { appRoot: "/test" },
+      sessionAgentFromConfig({
+        id: "agent",
+        instructions: {
+          first: defineDynamic(async () => {
+            await enter("instructions:first");
+            return defineInstructions({ content: "First." });
+          }),
+          second: defineDynamic(async () => {
+            await enter("instructions:second");
+            return defineInstructions({ content: "Second." });
+          }),
         },
-        subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
-        toolRegistry: { toolsByName: new Map() },
-        turnAgent: { id: "agent" },
-      } as never),
+        memory: {
+          personal: memorySlot("personal"),
+          team: memorySlot("team", true),
+        } as never,
+        model: "openai/gpt-5.4",
+        name: "agent",
+      }),
     );
     turnRunning(ctx);
     await runEffects(ctx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
@@ -1426,7 +1365,7 @@ describe("live caching and metadataOnly", () => {
       "instructions:first",
       "instructions:second",
     ]);
-    expect(started.filter((entry) => entry.startsWith("memory:")).sort()).toEqual([
+    expect(started.filter((entry) => entry.startsWith("memory:"))).toEqual([
       "memory:personal",
       "memory:team",
     ]);
@@ -1463,6 +1402,175 @@ describe("live caching and metadataOnly", () => {
       ),
     );
     expect(innerRan).toBe(0);
+  });
+
+  it("deduplicates in-flight memory recall, respects outer turnContext overrides, and fails fast on instruction errors", async () => {
+    const makeMemorySlot = (
+      recall: (ctx: { readonly abortSignal: AbortSignal }) => Promise<{
+        messages: { content: string; id: string }[];
+      }>,
+    ) => ({
+      ...defineMemory({
+        namespace: "test-dedup",
+        provider: { recall: { "turn.started": recall } },
+        scope: "test",
+      }),
+      exportName: "default",
+      kind: "memory" as const,
+      logicalPath: "memory/notes.ts",
+      slot: "notes",
+      sourceId: "memory/notes.ts",
+      sourceKind: "module" as const,
+    });
+
+    let slowRecallCalls = 0;
+    const recallStarted = Promise.withResolvers<void>();
+    const instructionsDone = Promise.withResolvers<void>();
+    const releaseRecall = Promise.withResolvers<void>();
+    const slowCtx = new ContextContainer();
+    slowCtx.set(SessionIdKey, `session-slow-recall-${Math.random()}`);
+    slowCtx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: slowCtx.get(SessionIdKey),
+    } as never);
+    slowCtx.set(
+      SessionAgentKey,
+      sessionAgentFromConfig({
+        id: "agent",
+        instructions: {
+          fast: defineDynamic(async () => {
+            await recallStarted.promise;
+            instructionsDone.resolve();
+            return defineInstructions({ content: "Fast." });
+          }),
+        },
+        memory: {
+          notes: makeMemorySlot(async () => {
+            slowRecallCalls += 1;
+            recallStarted.resolve();
+            await releaseRecall.promise;
+            return { messages: [{ content: "Slow recall.", id: "n1" }] };
+          }),
+        } as never,
+        model: "openai/gpt-5.4",
+        name: "agent",
+      }),
+    );
+    turnRunning(slowCtx);
+    await runEffects(slowCtx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
+    const slowStep = beforeCall(slowCtx, [user("hi")]);
+    await instructionsDone.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    releaseRecall.resolve();
+    await slowStep;
+    expect(slowRecallCalls).toBe(1);
+
+    let skippedRecallCalls = 0;
+    const overrideCtx = new ContextContainer();
+    overrideCtx.set(SessionIdKey, `session-override-recall-${Math.random()}`);
+    overrideCtx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: overrideCtx.get(SessionIdKey),
+    } as never);
+    overrideCtx.set(
+      SessionAgentKey,
+      sessionAgentFromConfig({
+        harness: defineHarness({ turnContext: () => [] }),
+        id: "agent",
+        instructions: {
+          policy: defineDynamic(async () => defineInstructions({ content: "Policy." })),
+        },
+        memory: {
+          notes: makeMemorySlot(async () => {
+            skippedRecallCalls += 1;
+            return { messages: [{ content: "Should not run.", id: "n0" }] };
+          }),
+        } as never,
+        model: "openai/gpt-5.4",
+        name: "agent",
+      }),
+    );
+    turnRunning(overrideCtx);
+    await runEffects(overrideCtx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
+    await beforeCall(overrideCtx, [user("hi")]);
+    expect(skippedRecallCalls).toBe(0);
+
+    let failedRecallCalls = 0;
+    const recallFailed = Promise.withResolvers<void>();
+    const failCtx = new ContextContainer();
+    failCtx.set(SessionIdKey, `session-fail-recall-${Math.random()}`);
+    failCtx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: failCtx.get(SessionIdKey),
+    } as never);
+    failCtx.set(
+      SessionAgentKey,
+      sessionAgentFromConfig({
+        id: "agent",
+        instructions: {
+          slow: defineDynamic(async () => {
+            await recallFailed.promise;
+            await Promise.resolve();
+            return defineInstructions({ content: "Slow." });
+          }),
+        },
+        memory: {
+          notes: makeMemorySlot(async () => {
+            failedRecallCalls += 1;
+            recallFailed.resolve();
+            throw new Error("recall boom");
+          }),
+        } as never,
+        model: "openai/gpt-5.4",
+        name: "agent",
+      }),
+    );
+    turnRunning(failCtx);
+    await runEffects(failCtx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
+    await expect(beforeCall(failCtx, [user("hi")])).rejects.toThrow(DefinitionFailedError);
+    expect(failedRecallCalls).toBe(1);
+
+    let cleanupRecallCalls = 0;
+    let failInstructions = true;
+    let hungRecallSignal: AbortSignal | undefined;
+    const cleanupCtx = new ContextContainer();
+    cleanupCtx.set(SessionIdKey, `session-cleanup-recall-${Math.random()}`);
+    cleanupCtx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: cleanupCtx.get(SessionIdKey),
+    } as never);
+    cleanupCtx.set(
+      SessionAgentKey,
+      sessionAgentFromConfig({
+        id: "agent",
+        instructions: {
+          flaky: defineDynamic(async () => {
+            if (failInstructions) throw new Error("instructions boom");
+            return defineInstructions({ content: "Recovered." });
+          }),
+        },
+        memory: {
+          notes: makeMemorySlot(async ({ abortSignal }) => {
+            cleanupRecallCalls += 1;
+            if (cleanupRecallCalls === 1) {
+              hungRecallSignal = abortSignal;
+              return await new Promise<never>(() => {});
+            }
+            return { messages: [{ content: "Recovered recall.", id: "n2" }] };
+          }),
+        } as never,
+        model: "openai/gpt-5.4",
+        name: "agent",
+      }),
+    );
+    turnRunning(cleanupCtx);
+    await runEffects(cleanupCtx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
+    await expect(beforeCall(cleanupCtx, [user("hi")])).rejects.toThrow(DefinitionFailedError);
+    expect(cleanupRecallCalls).toBe(1);
+    expect(hungRecallSignal?.aborted).toBe(true);
+    failInstructions = false;
+    await beforeCall(cleanupCtx, [user("hi")]);
+    expect(cleanupRecallCalls).toBe(2);
   });
 
   it("keeps unchanged sibling tool and connection versions stable and preserves first-wins connection versions", async () => {

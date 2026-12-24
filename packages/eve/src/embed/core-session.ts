@@ -48,12 +48,20 @@ function normalizeUsageDelta(usage: Partial<TokenUsage>): TokenUsage | undefined
   const cacheReadTokens = isUsageReading(usage.cacheReadTokens) ? usage.cacheReadTokens : 0;
   const cacheWriteTokens = isUsageReading(usage.cacheWriteTokens) ? usage.cacheWriteTokens : 0;
   const costUsd = isUsageReading(usage.costUsd) ? usage.costUsd : undefined;
-  return inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens + (costUsd ?? 0) > 0
+  const marketCostUsd = isUsageReading(usage.marketCostUsd) ? usage.marketCostUsd : undefined;
+  return inputTokens +
+    outputTokens +
+    cacheReadTokens +
+    cacheWriteTokens +
+    (costUsd ?? 0) +
+    (marketCostUsd ?? 0) >
+    0
     ? {
         cacheReadTokens,
         cacheWriteTokens,
         ...(costUsd !== undefined && { costUsd }),
         inputTokens,
+        ...(marketCostUsd !== undefined && { marketCostUsd }),
         outputTokens,
       }
     : undefined;

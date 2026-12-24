@@ -1,4 +1,4 @@
-import { parseYaml } from "#internal/helpers/frontmatter.js";
+import { parseYaml } from "#discover/frontmatter.js";
 import { isArray } from "#connections/runtime/openapi-schema.js";
 import { isObject } from "#shared/guards.js";
 

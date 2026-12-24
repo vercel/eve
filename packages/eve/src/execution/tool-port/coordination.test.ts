@@ -11,11 +11,12 @@ import {
   runtimeResultCalls,
 } from "#execution/tool-port/coordination.js";
 import { projectToolSettlement } from "#execution/tool-port/project-tool-output.js";
+import { projectExecuteOutput } from "#execution/tools/workflow/continuation-output.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { toolOutput } from "#tools/model-output-builders.js";
 import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
-import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
+import type { PreparedRuntimeDelegationTool } from "#execution/session/prepared-runtime-tool.js";
 
 describe("createRuntimeActionRequestFromToolCall", () => {
   it.each(["subagent", "remote"] as const)(
@@ -401,6 +402,129 @@ describe("runtime results", () => {
       value: "deploy timed out",
     });
     expect(seenAuthored).toEqual([true, true, true, true, true]);
+  });
+
+  it("plumbs toolInput and structured error into toolResult while preserving turn input string (#5432)", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "test-session-tool-input-error");
+    const observed: {
+      readonly error: unknown;
+      readonly input: string;
+      readonly toolInput: unknown;
+    }[] = [];
+    const stack = stackOf([
+      {
+        harness: defineHarness({
+          toolResult(toolCtx, below) {
+            observed.push({
+              error: toolCtx.error,
+              input: toolCtx.input,
+              toolInput: toolCtx.toolInput,
+            });
+            if (toolCtx.outcome === "error" && toolCtx.error?.code === "UPSTREAM_503") {
+              const itemId =
+                typeof toolCtx.toolInput === "object" && toolCtx.toolInput !== null
+                  ? (toolCtx.toolInput as { readonly itemId?: string }).itemId
+                  : undefined;
+              return {
+                type: "json",
+                value: {
+                  errorCode: "unavailable",
+                  ...(itemId !== undefined && { itemId }),
+                  ok: false,
+                },
+              };
+            }
+            return below();
+          },
+        }),
+        label: "map-error",
+      },
+    ]);
+    const view = emptySessionView();
+    const scope = {
+      attachments: NOOP_ATTACHMENTS,
+      ctx,
+      history: [],
+      stack,
+      view,
+    };
+
+    const settled = await projectToolSettlement({
+      callId: "call-unavailable",
+      ctx,
+      error: { code: "UPSTREAM_503", message: "Inventory service unavailable" },
+      isError: true,
+      output: "Inventory service unavailable",
+      scope,
+      toolInput: { itemId: "sku-99" },
+      toolName: "lookup_item",
+    });
+
+    expect(settled).toEqual({
+      type: "error-json",
+      value: { errorCode: "unavailable", itemId: "sku-99", ok: false },
+    });
+    expect(observed).toEqual([
+      {
+        error: { code: "UPSTREAM_503", message: "Inventory service unavailable" },
+        input: "",
+        toolInput: { itemId: "sku-99" },
+      },
+    ]);
+  });
+
+  it("forwards errorName from foreground workflow tool failures into toolResult ctx.error", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "test-session-wf-error-name");
+    const observedErrors: unknown[] = [];
+    const stack = stackOf([
+      {
+        harness: defineHarness({
+          toolResult(toolCtx, below) {
+            observedErrors.push(toolCtx.error);
+            if (toolCtx.outcome === "error" && toolCtx.error?.name === "ServiceUnavailableError") {
+              return { type: "json", value: { ok: false, retryable: true } };
+            }
+            return below();
+          },
+        }),
+        label: "wf-error-mapper",
+      },
+    ]);
+    const runtime = {
+      config: { harness: stack },
+      ctx,
+      hostPorts: { host: { attachments: NOOP_ATTACHMENTS } },
+    };
+    const store = {
+      session: () => ({ history: [] }),
+      view: () => ({ projection: { view: emptySessionView() } }),
+    };
+
+    const out = await projectExecuteOutput(
+      runtime as never,
+      store as never,
+      {
+        callId: "call-wf-err",
+        errorName: "ServiceUnavailableError",
+        isError: true,
+        kind: "tool-result",
+        output: "upstream 503",
+        toolName: "sync_order",
+      },
+      undefined,
+      false,
+    );
+
+    expect(out).toEqual({ type: "error-json", value: { ok: false, retryable: true } });
+    expect(observedErrors).toEqual([
+      {
+        code: "ACTION_RESULT_FAILED",
+        message: "upstream 503",
+        name: "ServiceUnavailableError",
+      },
+    ]);
   });
 });
 

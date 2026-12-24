@@ -3,8 +3,8 @@ import { TASK_TOOL_DESCRIPTION } from "#execution/tasks/render.js";
 import { withTaskIdInput } from "#execution/tasks/task-id-input.js";
 import { entryPointOf } from "#execution/tasks/tool-entry-point.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import type { PreparedRuntimeTool } from "#runtime/sessions/turn.js";
-import { workflowIdForHandling } from "#runtime/subagents/workflow-reference.js";
+import type { PreparedRuntimeTool } from "#execution/session/prepared-runtime-tool.js";
+import { workflowIdForHandling } from "#subagents/workflow-reference.js";
 import type { JsonValue } from "#shared/json.js";
 import { UNSPECIFIED_INPUT_SCHEMA, toInputSchema, toOutputSchema } from "#tools/schema.js";
 
@@ -58,6 +58,8 @@ export function createPreparedWorkflowToolHarnessDefinition(
       name: tool.name,
       outputSchema: toOutputSchema(tool.outputSchema),
       rootOnly: tool.rootOnly,
+      ...(tool.kind === "authored-tool" &&
+        tool.toModelOutput !== undefined && { toModelOutput: tool.toModelOutput }),
       ...(tool.kind === "authored-tool" && programFields(tool.workflowProgram)),
     },
     workflowId,

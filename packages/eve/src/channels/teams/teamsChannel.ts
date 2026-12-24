@@ -11,6 +11,7 @@ import {
   type ChannelFrom,
   type ChannelResolveSession,
 } from "#channel/channel-operations.js";
+import { applyResolvedSessionKey } from "#channel/continuation-token.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import {
   INACTIVE_REQUEST_NOTICE,
@@ -62,6 +63,7 @@ import {
   deriveTeamsAnswers,
   isTeamsAnswerActivity,
   isTeamsToolApprovalResponseActivity,
+  readTeamsInputContinuationToken,
   readTeamsInputReplyToActivityId,
   readTeamsToolApprovalPrompt,
   readTeamsInputPrompt,
@@ -73,6 +75,7 @@ import {
   parseTeamsActivity,
   teamsThreadRootActivityId,
   type TeamsActivity,
+  type TeamsConversationScope,
   type TeamsInboundContext,
   type TeamsInvokeActivity,
   type TeamsMessageActivity,
@@ -215,6 +218,24 @@ export interface TeamsChannelEvents {
   readonly "delivery.settled"?: TeamsEventHandler<"delivery.settled">;
 }
 
+/** Context handed to {@link TeamsSessionKeyResolver}. */
+export interface TeamsSessionKeyContext {
+  /** Inbound Teams message activity. */
+  readonly activity: TeamsMessageActivity;
+  /** Default channel-local continuation token eve would otherwise use. */
+  readonly defaultKey: string;
+  /** Normalized conversation scope (`personal`, `groupChat`, `channel`, or `unknown`). */
+  readonly scope: TeamsConversationScope;
+}
+
+/**
+ * Resolves a custom channel-local continuation key for an inbound Teams
+ * message. Return `null` or `undefined` to fall back to `context.defaultKey`.
+ */
+export type TeamsSessionKeyResolver = (
+  context: TeamsSessionKeyContext,
+) => string | null | undefined | Promise<string | null | undefined>;
+
 /** Configuration for {@link teamsChannel}. */
 export interface TeamsChannelConfig {
   /** Adaptive Card schema version emitted for HITL input and connection-auth cards. Defaults to `"1.5"`. */
@@ -229,6 +250,12 @@ export interface TeamsChannelConfig {
   readonly files?: TeamsFilesConfig;
   /** Override the default webhook route path (`/eve/v1/teams`). */
   readonly route?: string;
+  /**
+   * Optional resolver that picks the channel-local session key for each
+   * inbound Teams message. Return `null` or `undefined` to keep the default
+   * conversation or thread key.
+   */
+  readonly sessionKey?: TeamsSessionKeyResolver;
   /** Policy for accepted messages that arrive while a turn is active. */
   readonly turnPolicy?: TurnPolicy;
 
@@ -541,13 +568,25 @@ function buildTeamsHandle(input: {
     state.replyToActivityId = posted.id;
     const conversationId = state.conversationId;
     if (conversationId) {
-      input.session?.continuation?.alias(
-        teamsContinuationToken({
-          conversationId,
-          replyToActivityId: posted.id,
-          tenantId: state.tenantId,
-        }),
-      );
+      const currentToken = input.session?.continuation?.token;
+      const defaultUnanchored = teamsContinuationToken({
+        conversationId,
+        replyToActivityId: null,
+        tenantId: state.tenantId,
+      });
+      if (
+        input.config.sessionKey === undefined ||
+        currentToken === undefined ||
+        currentToken === defaultUnanchored
+      ) {
+        input.session?.continuation?.alias(
+          teamsContinuationToken({
+            conversationId,
+            replyToActivityId: posted.id,
+            tenantId: state.tenantId,
+          }),
+        );
+      }
     }
   }
 
@@ -658,7 +697,24 @@ async function dispatchMessage(input: {
 }): Promise<void> {
   const state = stateFromActivity(input.activity);
   const binding = buildTeamsBinding({ config: input.config, state });
-  const continuationToken = stateToken(state);
+  const defaultKey = stateToken(state);
+  const rawResolved =
+    input.config.sessionKey === undefined
+      ? undefined
+      : await input.config.sessionKey({
+          activity: input.activity,
+          defaultKey,
+          scope: input.activity.scope,
+        });
+  const conversationPrefix = teamsConversationTokenPrefix(
+    input.activity.tenantId,
+    input.activity.conversation.id,
+  );
+  const resolved = applyResolvedSessionKey(rawResolved, defaultKey);
+  const continuationToken =
+    resolved === defaultKey || resolved.startsWith(conversationPrefix)
+      ? resolved
+      : `${conversationPrefix}key:${encodeURIComponent(resolved)}`;
   const sessionOperations = bindChannelSessionOperations({
     address: continuationToken,
     defaultAuth: defaultTeamsAuth(input.activity),
@@ -771,7 +827,9 @@ async function revealAuthorization(input: {
     input.activity,
     state,
     input.reveal.replyToActivityId ?? null,
+    input.reveal.continuationToken ?? null,
   );
+  if (token === null) return teamsInvokeResponse({ message: "This sign-in is no longer active." });
   return await answerTeamsAuthorizationReveal({
     adaptiveCardVersion: input.config.adaptiveCardVersion ?? "1.5",
     auth,
@@ -801,14 +859,19 @@ async function dispatchAnswers(input: {
   if (result === null) return undefined;
   const auth = result.auth;
   const activity = input.activity;
+  const targetToken = cardContinuationToken(
+    activity,
+    state,
+    readTeamsInputReplyToActivityId(activity),
+    readTeamsInputContinuationToken(activity),
+  );
+  if (targetToken === null) return undefined;
   return respondOrRetireInactivePrompt(
     () =>
-      input
-        .from(cardContinuationToken(activity, state, readTeamsInputReplyToActivityId(activity)))
-        .respond(answers, {
-          auth,
-          state: answerStatePatch(activity, auth),
-        }),
+      input.from(targetToken).respond(answers, {
+        auth,
+        state: answerStatePatch(activity, auth),
+      }),
     {
       async retirePrompt(label) {
         if (activity.replyToId === undefined) return;
@@ -843,11 +906,29 @@ function stateFromActivity(
   };
 }
 
+function teamsConversationTokenPrefix(
+  tenantId: string | null | undefined,
+  conversationId: string,
+): string {
+  const normalized = normalizeTeamsContinuationAddress({ conversationId }).conversationId;
+  return `${encodeURIComponent(tenantId ?? "_")}:${encodeURIComponent(normalized)}:`;
+}
+
 function cardContinuationToken(
   activity: TeamsMessageActivity | TeamsInvokeActivity,
   state: TeamsChannelState,
   replyToActivityId: string | null,
-): string {
+  explicitToken: string | null = null,
+): string | null {
+  if (explicitToken !== null && explicitToken.length > 0) {
+    const requiredPrefix = teamsConversationTokenPrefix(
+      activity.tenantId ?? state.tenantId,
+      activity.conversation.id,
+    );
+    if (explicitToken.startsWith(requiredPrefix)) return explicitToken;
+    log.warn("dropped Teams card callback: continuationToken outside activity conversation scope");
+    return null;
+  }
   if (replyToActivityId === null) return stateToken(state);
   return teamsContinuationToken({
     conversationId: activity.conversation.id,

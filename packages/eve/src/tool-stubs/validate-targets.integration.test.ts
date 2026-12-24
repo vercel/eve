@@ -1,7 +1,7 @@
 // @linux-only: tool-stub target names; compiled from memory
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { buildAgentGraph } from "#compiler/build-agent-graph.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { z } from "zod";
 import { defineDynamicSchedules } from "#public/schedules/index.js";
 import { inMemoryScheduleProvider } from "#public/schedules/testing.js";
@@ -17,17 +17,17 @@ import { agentRouter } from "#tools/provided/agent-router.js";
 import { defineTool, disableTool } from "#public/tools/index.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { resolveSessionAgentFromSource } from "#execution/session/runtime-artifacts-source.js";
 import { validateToolStubTargets } from "#tool-stubs/validate-targets.js";
 import type { ToolStub } from "#tool-stubs/types.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
 
 async function stubTargetChecker() {
-  const { graph } = await getCompiledRuntimeAgentBundle({
+  const agent = await resolveSessionAgentFromSource({
     compiledArtifactsSource: { kind: "bundled" },
   });
   return (tool: string) =>
-    validateToolStubTargets([{ id: "rule", tool, outcome: { response: [] } }], graph);
+    validateToolStubTargets([{ id: "rule", tool, outcome: { response: [] } }], agent.config!);
 }
 
 it("accepts provider tool stubs without evaluating a memory-only agent", async () => {
@@ -75,14 +75,12 @@ it("checks schedule operations inside a copy", async () => {
 
 it("checks dynamic map keys within each extension namespace", async () => {
   const resolve = vi.fn(() => ({}));
-  const graph = await buildAgentGraph({
-    root: {
-      name: "extensions",
-      model: mockModel(() => "done"),
-      extensions: {
-        core: { tools: { tools: defineDynamic(resolve) } },
-        billing: { connections: { accounts: defineDynamic(resolve) } },
-      },
+  const { agentConfig: graph } = await compileFromMemory({
+    name: "extensions",
+    model: "openai/gpt-5.4",
+    extensions: {
+      core: { tools: { tools: defineDynamic(resolve) } },
+      billing: { connections: { accounts: defineDynamic(resolve) } },
     },
   });
   const check = (tool: string) =>
@@ -340,8 +338,9 @@ it("stubs a dynamic tool by its runtime name inside a file-backed extension suba
 });
 
 it("accepts only unconditional web_search rules, at the root and in a copy", async () => {
-  const graph = await buildAgentGraph({
-    root: { name: "search", model: mockModel(() => "done") },
+  const { agentConfig: graph } = await compileFromMemory({
+    name: "search",
+    model: "openai/gpt-5.4",
   });
   const check = (tool: string, match?: ToolStub["match"]) =>
     validateToolStubTargets(

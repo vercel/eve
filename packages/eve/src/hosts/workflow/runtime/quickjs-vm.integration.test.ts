@@ -8,7 +8,7 @@ import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { installWorkflowVm } from "#hosts/workflow/runtime/vm-mode.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult } from "#testing/scripted-model.js";
 

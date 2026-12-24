@@ -1,9 +1,26 @@
 import type { RunInput, Runtime } from "#channel/types.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 
 export const SESSION_AGENT_ATTRIBUTE = "$eve.session_agent";
 
 const requestAgents = new WeakMap<Request, string | undefined>();
+
+export function deriveHostedAgentId(input: {
+  readonly agentName: string;
+  readonly publicRoutePrefix?: string;
+  readonly workspaceMember?: boolean;
+}): string | undefined {
+  const rawPrefix = input.publicRoutePrefix?.trim();
+  if (rawPrefix !== undefined && rawPrefix.length > 0) {
+    const normalized = `/${rawPrefix.replace(/^\/+|\/+$/g, "")}`;
+    if (normalized !== "/" && normalized !== "/eve") return `route:${normalized}`;
+  }
+  if (input.workspaceMember === true) {
+    const agentName = input.agentName.trim();
+    if (agentName.length > 0) return `workspace:${agentName}`;
+  }
+  return undefined;
+}
 
 export function servedAgentId(source: RuntimeCompiledArtifactsSource): string {
   if (source.agentId !== undefined) return source.agentId;

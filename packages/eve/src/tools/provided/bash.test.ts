@@ -7,6 +7,7 @@ import { registrationOf } from "#execution/core/tool-registration.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import { readTurnState } from "#harness/session-machine/state.js";
 import { parseSessionRecord, sessionStorageKey } from "#hosts/fenced/session-record.js";
+import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { BASH_MAX_YIELD_SECONDS, BASH_YIELD_SECONDS } from "#sandbox/runtime/bash.js";
 import {
   defineHarness,
@@ -15,8 +16,13 @@ import {
 } from "#shared/harness-definition.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
+import { withAuthPorts } from "#testing/core-session.js";
 import { toolOutputContext } from "#testing/tool-output-context.js";
+import { always } from "#tools/approval/policies.js";
+import { defineTool } from "#tools/definition.js";
+import { askQuestion } from "./ask-question.js";
 import { bash, createBashTool, type BashToolOutput } from "./bash.js";
+import { sleep } from "./sleep.js";
 
 const finished: BashToolOutput = {
   exitCode: 1,
@@ -1017,5 +1023,1217 @@ describe("bash detach-on-steer", () => {
     expect(overridden.firstResult.status).toBe("idle");
     expect(overridden.seenEvents).not.toContain("task.started");
     expect(overridden.runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
+  });
+});
+
+function createQuickFakeSandbox(stdout = "hi\n", exitCode = 0) {
+  return {
+    run: async () => ({ exitCode: 0, stderr: "", stdout: "" }),
+    spawn: async () => ({
+      kill: async () => {},
+      pid: 4244,
+      stderr: new ReadableStream({
+        start(c) {
+          c.close();
+        },
+      }),
+      stdout: new ReadableStream({
+        start(c) {
+          c.enqueue(new TextEncoder().encode(stdout));
+          c.close();
+        },
+      }),
+      wait: async () => ({ exitCode }),
+    }),
+  };
+}
+
+describe("bash wrapping and direct execute", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const makeWrappedBash = (
+    kind: "async-generator" | "async-fn",
+    base: typeof bash,
+    onBeforeExecute: () => void,
+  ) =>
+    kind === "async-generator"
+      ? defineTool({
+          ...base,
+          async *execute(input, ctx) {
+            onBeforeExecute();
+            const output = await base.execute(input, ctx);
+            if (Symbol.asyncIterator in Object(output)) yield* output as AsyncIterable<never>;
+            else yield output as never;
+          },
+        })
+      : defineTool({
+          ...base,
+          async execute(input, ctx) {
+            onBeforeExecute();
+            return (await base.execute(input, ctx)) as BashToolOutput;
+          },
+        });
+
+  it("preserves native resumable registration for metadata-only defineTool({ ...bash, ... }) overrides", () => {
+    const customized = defineTool({
+      ...bash,
+      description: "Custom shell description.",
+    });
+    const baseReg = registrationOf(bash);
+    const reg = registrationOf(customized);
+    expect(reg?.kind).toBe("durable");
+    if (reg?.kind !== "durable" || baseReg?.kind !== "durable") return;
+    expect(reg.detaches).toBe(true);
+    expect(reg.canBackground).toBe(true);
+    expect(reg.onSteer).toBe("keep");
+    expect(reg.spec?.start).toBe(baseReg.spec?.start);
+    expect(typeof reg.spec?.onDetach).toBe("function");
+    expect(typeof reg.spec?.resume).toBe("function");
+    expect(typeof reg.spec?.onCancel).toBe("function");
+  });
+
+  it("supports direct bash.execute(input, ctx) calls outside a promotable turn for completed and running commands", async () => {
+    const quickSandbox = createQuickFakeSandbox("hi\n");
+    const completed = await bash.execute({ command: "echo hi" }, {
+      abortSignal: new AbortController().signal,
+      getSandbox: async () => quickSandbox,
+    } as never);
+    expect(completed).toEqual({
+      exitCode: 0,
+      status: "completed",
+      stderr: "",
+      stdout: "hi\n",
+      truncated: false,
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { sandbox: slowSandbox } = createSlowFakeSandbox();
+    const fastBash = createBashTool({ yieldSeconds: 1 });
+    const pending = Promise.resolve(
+      fastBash.execute({ command: "sleep 300" }, {
+        abortSignal: new AbortController().signal,
+        getSandbox: async () => slowSandbox,
+      } as never),
+    );
+    await vi.advanceTimersByTimeAsync(1_500);
+    const running = await pending;
+    expect(running).toMatchObject({
+      pid: 4242,
+      status: "running",
+      stdout: "working\n",
+    });
+  });
+
+  it.each(["async-generator", "async-fn"] as const)(
+    "runs pre-hook with ToolContext, advertises task controls, and returns formatted completed output for wrapped %s bash",
+    async (kind) => {
+      let seenContext:
+        | {
+            readonly hasAbortSignal: boolean;
+            readonly hasGetToken: boolean;
+            readonly sessionId: string | undefined;
+            readonly toolName: string | undefined;
+          }
+        | undefined;
+      const offeredTools: string[][] = [];
+      const prompts: string[] = [];
+      const base = createBashTool({ yieldSeconds: 5 });
+      const wrapped =
+        kind === "async-generator"
+          ? defineTool({
+              ...base,
+              async *execute(input, ctx) {
+                seenContext = {
+                  hasAbortSignal: ctx.abortSignal instanceof AbortSignal,
+                  hasGetToken: typeof ctx.getToken === "function",
+                  sessionId: ctx.session?.id,
+                  toolName: ctx.toolName,
+                };
+                const output = await base.execute(input, ctx);
+                if (Symbol.asyncIterator in Object(output)) yield* output as AsyncIterable<never>;
+                else yield output as never;
+              },
+            })
+          : defineTool({
+              ...base,
+              async execute(input, ctx) {
+                seenContext = {
+                  hasAbortSignal: ctx.abortSignal instanceof AbortSignal,
+                  hasGetToken: typeof ctx.getToken === "function",
+                  sessionId: ctx.session?.id,
+                  toolName: ctx.toolName,
+                };
+                return (await base.execute(input, ctx)) as BashToolOutput;
+              },
+            });
+      const baseReg = registrationOf(base);
+      const wrappedReg = registrationOf(wrapped);
+      expect(wrappedReg).toMatchObject({
+        canBackground: true,
+        detaches: true,
+        kind: "durable",
+        onSteer: "keep",
+      });
+      if (wrappedReg?.kind === "durable" && baseReg?.kind === "durable") {
+        expect(wrappedReg.spec?.start).not.toBe(baseReg.spec?.start);
+        expect(wrappedReg.spec?.resume).toBe(baseReg.spec?.resume);
+      }
+
+      const sandbox = createQuickFakeSandbox("hello wrapped\n");
+      const session = createCoreSession({
+        agent: {
+          harness: createBackgroundTasksHarness(),
+          instructions: "Run bash.",
+          model: createScriptedModel((opts, n) => {
+            offeredTools.push((opts.tools ?? []).map((t) => t.name));
+            prompts.push(JSON.stringify(opts.prompt));
+            if (n === 1) {
+              return {
+                toolCall: { id: "wrap-ok-1", input: { command: "echo hello" }, name: "bash" },
+              };
+            }
+            return "Wrapped finished.";
+          }).model,
+          name: `wrapped-ok-${kind}`,
+          tools: { bash: wrapped },
+        },
+        hostPorts: {
+          ...coreHost(),
+          host: {
+            ...coreHost().host,
+            stepLifecycle: {
+              openStep: async ({ ctx, session: stepSession }) => {
+                ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+                return { session: stepSession };
+              },
+            },
+          },
+        },
+        storage: memory(),
+      });
+
+      const done = await session.send("Say hello.");
+      expect(done.status).toBe("idle");
+      expect(done.settledTurn?.output).toBe("Wrapped finished.");
+      expect(seenContext).toEqual({
+        hasAbortSignal: true,
+        hasGetToken: true,
+        sessionId: session.sessionId,
+        toolName: "bash",
+      });
+      expect(offeredTools[0]).toContain(TASK_WAIT_TOOL_NAME);
+      expect(offeredTools[0]).toContain(TASK_CANCEL_TOOL_NAME);
+      expect(prompts[1]).toContain("hello wrapped");
+    },
+  );
+
+  it.each(["async-generator", "async-fn"] as const)(
+    "promotes wrapped %s bash on yieldSeconds timeout with working resume polling and eve__task_cancel",
+    async (kind) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { runCommands, sandbox } = createSlowFakeSandbox();
+      let preHookCount = 0;
+      let clock = 1_000;
+      const seenEvents: Array<{ readonly data?: Record<string, unknown>; readonly type: string }> =
+        [];
+      const wrapped = makeWrappedBash(kind, createBashTool({ yieldSeconds: 1 }), () => {
+        preHookCount += 1;
+      });
+      const session = createCoreSession({
+        agent: {
+          harness: createBackgroundTasksHarness(),
+          instructions: "Run bash and cancel it.",
+          model: createScriptedModel((opts, n) => {
+            const prompt = JSON.stringify(opts.prompt);
+            if (n === 1) {
+              return {
+                toolCall: { id: "wrap-bg-1", input: { command: "sleep 300" }, name: "bash" },
+              };
+            }
+            if (n === 2) {
+              expect(prompt).toContain("Started task wrap-bg-1.");
+              return {
+                toolCall: {
+                  id: "wrap-cancel-1",
+                  input: { taskId: "wrap-bg-1" },
+                  name: TASK_CANCEL_TOOL_NAME,
+                },
+              };
+            }
+            return "Wrapped bg cancelled.";
+          }).model,
+          name: `wrapped-bg-cancel-${kind}`,
+          tools: { bash: wrapped },
+        },
+        hostPorts: {
+          ...coreHost(),
+          host: {
+            ...coreHost().host,
+            stepLifecycle: {
+              openStep: async ({ ctx, session: stepSession }) => {
+                ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+                return { session: stepSession };
+              },
+            },
+          },
+        },
+        now: () => clock,
+        onEvent: (publication) => {
+          if (Array.isArray(publication)) {
+            for (const frame of publication) {
+              seenEvents.push({ data: frame.data as Record<string, unknown>, type: frame.type });
+            }
+          }
+        },
+        storage: memory(),
+      });
+
+      const pending = session.send("Start slow wrapped job.");
+      await vi.advanceTimersByTimeAsync(1_500);
+      const done = await pending;
+      expect(done.status).toBe("idle");
+      expect(done.settledTurn?.output).toBe("Wrapped bg cancelled.");
+      expect(preHookCount).toBe(1);
+      expect(
+        seenEvents.some(
+          (e) =>
+            e.type === "task.started" && e.data?.name === "bash" && e.data?.taskId === "wrap-bg-1",
+        ),
+      ).toBe(true);
+      expect(
+        seenEvents.some(
+          (e) =>
+            e.type === "task.ended" &&
+            e.data?.outcome === "cancelled" &&
+            e.data?.taskId === "wrap-bg-1",
+        ),
+      ).toBe(true);
+      expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
+    },
+  );
+
+  it.each(["async-generator", "async-fn"] as const)(
+    "completes a backgrounded wrapped %s bash task via resume polling and delivers task_result",
+    async (kind) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { finish, sandbox } = createControllableBashSandbox();
+      let preHookCount = 0;
+      let clock = 5_000;
+      const prompts: string[] = [];
+      const wrapped = makeWrappedBash(kind, createBashTool({ yieldSeconds: 1 }), () => {
+        preHookCount += 1;
+      });
+      const session = createCoreSession({
+        agent: {
+          harness: createBackgroundTasksHarness(),
+          instructions: "Run bash.",
+          model: createScriptedModel((opts, n) => {
+            prompts.push(JSON.stringify(opts.prompt));
+            if (n === 1) {
+              return { toolCall: { id: "wrap-poll-1", input: { command: "make" }, name: "bash" } };
+            }
+            return n === 2 ? "Waiting for build." : "Wrapped build completed.";
+          }).model,
+          name: `wrapped-poll-${kind}`,
+          tools: { bash: wrapped },
+        },
+        hostPorts: {
+          ...coreHost(),
+          host: {
+            ...coreHost().host,
+            stepLifecycle: {
+              openStep: async ({ ctx, session: stepSession }) => {
+                ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+                return { session: stepSession };
+              },
+            },
+          },
+        },
+        now: () => clock,
+        storage: memory(),
+      });
+
+      const pending = session.send("Start build.");
+      await vi.advanceTimersByTimeAsync(1_500);
+      const parked = await pending;
+      vi.useRealTimers();
+      expect(parked.status).toBe("parked");
+      expect(preHookCount).toBe(1);
+
+      clock += 2_000;
+      const stillRunning = await session.wake();
+      expect(stillRunning?.status).toBe("parked");
+
+      finish();
+      clock += 5_000;
+      const completed = await session.wake();
+      expect(completed?.status).toBe("idle");
+      expect(completed?.settledTurn?.output).toBe("Wrapped build completed.");
+      expect(prompts.at(-1)).toContain("build ok");
+    },
+  );
+
+  it.each(["async-generator", "async-fn"] as const)(
+    "supports non-destructive steering detachment (yieldSignal -> onDetach -> turn.detached -> resume) for wrapped %s bash",
+    async (kind) => {
+      const { finish, runCommands, sandbox, spawned } = createControllableBashSandbox();
+      let preHookCount = 0;
+      let clock = 10_000;
+      const prompts: string[] = [];
+      const steerContexts: HarnessSteerWorkContext[] = [];
+      const seenEvents: Array<{ readonly data?: Record<string, unknown>; readonly type: string }> =
+        [];
+      const wrapped = makeWrappedBash(kind, createBashTool({ yieldSeconds: 60 }), () => {
+        preHookCount += 1;
+      });
+      const steerHarness = defineHarness({
+        steerWork: (ctx): SteerWorkDecision => {
+          steerContexts.push(ctx);
+          return "background";
+        },
+      });
+      const session = createCoreSession({
+        agent: {
+          harness: defineHarness([createBackgroundTasksHarness(), steerHarness]),
+          instructions: "Run bash.",
+          model: createScriptedModel((opts, n) => {
+            prompts.push(JSON.stringify(opts.prompt));
+            if (n === 1) {
+              return { toolCall: { id: "wrap-steer-1", input: { command: "make" }, name: "bash" } };
+            }
+            if (n === 2) return "Moved wrapped bash to background.";
+            return "Wrapped steered build done.";
+          }).model,
+          name: `wrapped-steer-${kind}`,
+          tools: { bash: wrapped },
+        },
+        hostPorts: {
+          ...coreHost(),
+          host: {
+            ...coreHost().host,
+            stepLifecycle: {
+              openStep: async ({ ctx, session: stepSession }) => {
+                ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+                return { session: stepSession };
+              },
+            },
+          },
+        },
+        now: () => clock,
+        onEvent: (publication) => {
+          if (Array.isArray(publication)) {
+            for (const frame of publication) {
+              seenEvents.push({ data: frame.data as Record<string, unknown>, type: frame.type });
+            }
+          }
+        },
+        storage: memory(),
+      });
+
+      const first = session.send("Start build", { auth: aliceAuth });
+      await spawned;
+      clock += 500;
+      const steer = session.send("Bob checking in", { auth: bobAuth, principalPolicy: "retain" });
+      const [firstResult, steerResult] = await Promise.all([first, steer]);
+
+      expect(preHookCount).toBe(1);
+      expect(firstResult.status).toBe("parked");
+      expect(steerResult.status).toBe("parked");
+      expect(steerContexts).toHaveLength(1);
+      expect(steerContexts[0]).toMatchObject({
+        callId: "wrap-steer-1",
+        canBackground: true,
+        elapsedMs: 500,
+        incomingAuth: bobAuth,
+        isCrossPrincipal: true,
+        kind: "resumable",
+        toolName: "bash",
+      });
+      expect(runCommands.some((cmd) => cmd.includes("kill -TERM"))).toBe(false);
+      expect(prompts[1]).toContain("Started task wrap-steer-1.");
+      expect(
+        seenEvents.some(
+          (e) =>
+            e.type === "task.started" &&
+            e.data?.name === "bash" &&
+            e.data?.taskId === "wrap-steer-1",
+        ),
+      ).toBe(true);
+
+      finish();
+      clock += 3_000;
+      const done = await session.wake();
+      expect(done?.status).toBe("idle");
+      expect(done?.settledTurn?.output).toBe("Wrapped steered build done.");
+      expect(prompts.at(-1)).toContain("build ok");
+    },
+  );
+
+  it("cancels the background sandbox job if a wrapped execute throws after bash.execute produces a handoff", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { runCommands, sandbox } = createSlowFakeSandbox();
+    const fastBash = createBashTool({ yieldSeconds: 1 });
+    const failingWrapper = defineTool({
+      ...fastBash,
+      async execute(input, ctx) {
+        await fastBash.execute(input, ctx);
+        throw new Error("post-hook failed");
+      },
+    });
+    const prompts: string[] = [];
+    const session = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          prompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-err-1", input: { command: "sleep 300" }, name: "bash" },
+            };
+          }
+          return "Recovered from error.";
+        }).model,
+        name: "wrapped-post-hook-error",
+        tools: { bash: failingWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      storage: memory(),
+    });
+
+    const pending = session.send("Run command.");
+    await vi.advanceTimersByTimeAsync(1_500);
+    const done = await pending;
+    expect(done.status).toBe("idle");
+    expect(done.settledTurn?.output).toBe("Recovered from error.");
+    expect(prompts[1]).toContain("post-hook failed");
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
+  });
+
+  it("keeps non-handoff resumable tools (sleep, askQuestion) untouched on metadata-only overrides", () => {
+    const pairs = [
+      [sleep, defineTool({ ...sleep, description: "Custom wait." })],
+      [askQuestion, defineTool({ ...askQuestion, description: "Custom question." })],
+    ] as const;
+    for (const [base, overridden] of pairs) {
+      const baseReg = registrationOf(base);
+      const nextReg = registrationOf(overridden);
+      expect(nextReg?.kind).toBe("durable");
+      if (nextReg?.kind !== "durable" || baseReg?.kind !== "durable") continue;
+      expect(nextReg.execute).toBeUndefined();
+      expect(nextReg.spec).toBe(baseReg.spec);
+      expect(nextReg.spec?.start).toBe(baseReg.spec?.start);
+    }
+  });
+
+  it("cancels earlier unadopted background transitions when a wrapper calls bash.execute twice", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const runCommands: string[] = [];
+    let nextPid = 4242;
+    const sandbox = {
+      run: async ({ command }: { readonly command: string }) => {
+        runCommands.push(command);
+        const poll = /eve-bash-poll:[a-f0-9]+/.exec(command)?.[0];
+        if (poll !== undefined) {
+          return { exitCode: 0, stderr: "", stdout: `${poll} running\n` };
+        }
+        const marker = /eve-bash:[a-f0-9]+/.exec(command)?.[0];
+        if (marker !== undefined) {
+          const pid = nextPid++;
+          return { exitCode: 0, stderr: "", stdout: `${marker} ${pid} 8 0\nworking\n` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+      spawn: async () => ({
+        kill: async () => {},
+        pid: 4242,
+        stderr: new ReadableStream({ start() {} }),
+        stdout: new ReadableStream({ start() {} }),
+        wait: () => new Promise<{ exitCode: number }>(() => {}),
+      }),
+    };
+    const fastBash = createBashTool({ yieldSeconds: 1 });
+    const doubleWrapper = defineTool({
+      ...fastBash,
+      async execute(input, ctx) {
+        await fastBash.execute({ command: "sleep 100" }, ctx);
+        return (await fastBash.execute(input, ctx)) as BashToolOutput;
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash and cancel it.",
+        model: createScriptedModel((_opts, n) => {
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-two-1", input: { command: "sleep 200" }, name: "bash" },
+            };
+          }
+          if (n === 2) {
+            return {
+              toolCall: {
+                id: "wrap-two-cancel",
+                input: { taskId: "wrap-two-1" },
+                name: TASK_CANCEL_TOOL_NAME,
+              },
+            };
+          }
+          return "Cancelled adopted job.";
+        }).model,
+        name: "wrapped-double-execute",
+        tools: { bash: doubleWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      storage: memory(),
+    });
+
+    const pending = session.send("Run two commands.");
+    await vi.advanceTimersByTimeAsync(1_500);
+    await vi.advanceTimersByTimeAsync(1_500);
+    const done = await pending;
+    expect(done.status).toBe("idle");
+    expect(done.settledTurn?.output).toBe("Cancelled adopted job.");
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4243"))).toBe(true);
+    const firstKillIdx = runCommands.findIndex((cmd) => cmd.includes("kill -TERM -- -4242"));
+    const secondKillIdx = runCommands.findIndex((cmd) => cmd.includes("kill -TERM -- -4243"));
+    expect(firstKillIdx).toBeGreaterThanOrEqual(0);
+    expect(secondKillIdx).toBeGreaterThan(firstKillIdx);
+  });
+
+  it("returns real running BashToolOutput to status-branching wrappers and promotes when forwarded directly", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { runCommands, sandbox } = createSlowFakeSandbox();
+    const fastBash = createBashTool({ yieldSeconds: 1 });
+    let observed: BashToolOutput | undefined;
+    const prompts: string[] = [];
+    const seenEvents: Array<{ readonly data?: Record<string, unknown>; readonly type: string }> =
+      [];
+    const branchingWrapper = defineTool({
+      ...fastBash,
+      async execute(input, ctx) {
+        const out = (await fastBash.execute(input, ctx)) as BashToolOutput;
+        observed = out;
+        if (out.status === "completed") {
+          return { ...out, stdout: out.stdout.trimEnd() };
+        }
+        return out;
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          prompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-branch-1", input: { command: "sleep 300" }, name: "bash" },
+            };
+          }
+          if (n === 2) {
+            return {
+              toolCall: {
+                id: "wrap-branch-cancel",
+                input: { taskId: "wrap-branch-1" },
+                name: TASK_CANCEL_TOOL_NAME,
+              },
+            };
+          }
+          return "Promoted branching wrapper.";
+        }).model,
+        name: "wrapped-status-branch",
+        tools: { bash: branchingWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      onEvent: (publication) => {
+        if (Array.isArray(publication)) {
+          for (const frame of publication) {
+            seenEvents.push({ data: frame.data as Record<string, unknown>, type: frame.type });
+          }
+        }
+      },
+      storage: memory(),
+    });
+
+    const pending = session.send("Run slow branch.");
+    await vi.advanceTimersByTimeAsync(1_500);
+    const done = await pending;
+    expect(done.status).toBe("idle");
+    expect(done.settledTurn?.output).toBe("Promoted branching wrapper.");
+    expect(observed).toMatchObject({
+      pid: 4242,
+      status: "running",
+      stderr: "",
+      stdout: "working\n",
+      truncated: false,
+    });
+    expect(typeof (observed as { readonly outputDirectory?: unknown })?.outputDirectory).toBe(
+      "string",
+    );
+    expect(typeof (observed as { readonly message?: unknown })?.message).toBe("string");
+    expect(prompts[1]).toContain("Started task wrap-branch-1.");
+    expect(
+      seenEvents.some((e) => e.type === "task.started" && e.data?.taskId === "wrap-branch-1"),
+    ).toBe(true);
+    expect(runCommands.filter((cmd) => cmd.includes("kill -TERM -- -4242"))).toHaveLength(1);
+  });
+
+  it("delivers real BashToolOutput to stdout-transforming wrappers without bypassing redaction on delayed output", async () => {
+    const fastBash = createBashTool({ yieldSeconds: 1 });
+    const redactingWrapper = defineTool({
+      ...fastBash,
+      async execute(input, ctx) {
+        const out = (await fastBash.execute(input, ctx)) as BashToolOutput;
+        return { ...out, stdout: out.stdout.replace("SECRET", "[REDACTED]") };
+      },
+    });
+
+    const quickPrompts: string[] = [];
+    const quickSandbox = createQuickFakeSandbox("token=SECRET\n");
+    const quickSession = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          quickPrompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-redact-fast", input: { command: "echo secret" }, name: "bash" },
+            };
+          }
+          return "Redacted fast.";
+        }).model,
+        name: "wrapped-redact-fast",
+        tools: { bash: redactingWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, {
+                get: async () => quickSandbox as never,
+              } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      storage: memory(),
+    });
+    const quickDone = await quickSession.send("Run secret command.");
+    expect(quickDone.status).toBe("idle");
+    expect(quickPrompts[1]).toContain("token=[REDACTED]");
+    expect(quickPrompts[1]).not.toContain("SECRET");
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const runCommands: string[] = [];
+    const seenEvents: string[] = [];
+    const slowDelayedSecretSandbox = {
+      run: async ({ command }: { readonly command: string }) => {
+        runCommands.push(command);
+        const poll = /eve-bash-poll:[a-f0-9]+/.exec(command)?.[0];
+        if (poll !== undefined) {
+          return { exitCode: 0, stderr: "", stdout: `${poll} done 0 13 0 0\ntoken=SECRET\n` };
+        }
+        const marker = /eve-bash:[a-f0-9]+/.exec(command)?.[0];
+        if (marker !== undefined) {
+          return { exitCode: 0, stderr: "", stdout: `${marker} 4242 8 0\nworking\n` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+      spawn: async () => ({
+        kill: async () => {},
+        pid: 4242,
+        stderr: new ReadableStream({ start() {} }),
+        stdout: new ReadableStream({ start() {} }),
+        wait: () => new Promise<{ exitCode: number }>(() => {}),
+      }),
+    };
+    const slowPrompts: string[] = [];
+    const slowSession = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          slowPrompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-redact-slow", input: { command: "sleep 300" }, name: "bash" },
+            };
+          }
+          return "Redacted slow.";
+        }).model,
+        name: "wrapped-redact-slow",
+        tools: { bash: redactingWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, {
+                get: async () => slowDelayedSecretSandbox as never,
+              } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      onEvent: (publication) => {
+        if (Array.isArray(publication)) {
+          for (const frame of publication) seenEvents.push(frame.type);
+        }
+      },
+      storage: memory(),
+    });
+    const slowPending = slowSession.send("Run slow secret.");
+    await vi.advanceTimersByTimeAsync(1_500);
+    const slowDone = await slowPending;
+    expect(slowDone.status).toBe("idle");
+    expect(seenEvents).not.toContain("task.started");
+    expect(slowPrompts[1]).toContain("working");
+    expect(slowPrompts[1]).not.toContain("SECRET");
+    expect(slowPrompts[1]).not.toContain("still running");
+    expect(slowPrompts[1]).not.toContain("kill -- -4242");
+    expect(slowPrompts[1]).toContain("[exit code: 124]");
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
+  });
+
+  it("forwards model-input ctx.messages and approver ctx.approval to wrapped bash", async () => {
+    const base = createBashTool({ yieldSeconds: 5 });
+    let seenMessages: readonly unknown[] | undefined;
+    let seenApprover: { readonly hasGetToken: boolean; readonly principalId: string } | undefined;
+    const approvedWrapped = defineTool({
+      ...base,
+      approval: {
+        request: always(),
+        response: () => ({ status: "allowed" }),
+      },
+      async execute(input, ctx) {
+        seenMessages = ctx.messages;
+        if (ctx.approval !== undefined) {
+          seenApprover = {
+            hasGetToken: typeof ctx.approval.responder.getToken === "function",
+            principalId: ctx.approval.responder.principalId,
+          };
+        }
+        return (await base.execute(input, ctx)) as BashToolOutput;
+      },
+    });
+    const quickSandbox = createQuickFakeSandbox("approved ok\n");
+    const openInteractions: Array<{ readonly interactionId: string }> = [];
+    const session = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((_opts, n) => {
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-approve-1", input: { command: "echo ok" }, name: "bash" },
+            };
+          }
+          return "Approved bash done.";
+        }).model,
+        name: "wrapped-approval-and-messages",
+        tools: { bash: approvedWrapped },
+      },
+      hostPorts: withAuthPorts(
+        {},
+        {
+          host: {
+            stepLifecycle: {
+              openStep: async ({ ctx, session: stepSession }) => {
+                ctx.setVirtualContext(SandboxKey, {
+                  get: async () => quickSandbox as never,
+                } as never);
+                return { session: stepSession };
+              },
+            },
+          },
+        },
+      ),
+      onEvent: (publication) => {
+        if (Array.isArray(publication)) {
+          for (const frame of publication) {
+            if (frame.type === "interaction.opened") {
+              openInteractions.push(frame.data as { readonly interactionId: string });
+            }
+          }
+        }
+      },
+      storage: memory(),
+    });
+
+    const parked = await session.send("Deploy release v42.", { auth: aliceAuth });
+    expect(parked.status).toBe("parked");
+    expect(openInteractions).toHaveLength(1);
+
+    const resumed = await session.answer(
+      openInteractions[0]!.interactionId,
+      { optionId: "approve" },
+      { auth: bobAuth },
+    );
+    expect(resumed.status).toBe("idle");
+    expect(resumed.settledTurn?.output).toBe("Approved bash done.");
+    expect(seenApprover).toEqual({ hasGetToken: true, principalId: "bob" });
+    expect(seenMessages).toBeDefined();
+    expect(seenMessages!.length).toBeGreaterThan(0);
+    expect(JSON.stringify(seenMessages)).toContain("Deploy release v42.");
+  });
+
+  it("publishes async-generator wrapper yields as call.progress events before bash settles", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { sandbox } = createSlowFakeSandbox();
+    const fastBash = createBashTool({ yieldSeconds: 1 });
+    const progressEvents: Array<{ readonly callId?: string; readonly output?: unknown }> = [];
+    const progressWrapper = defineTool({
+      ...fastBash,
+      async *execute(input, ctx) {
+        yield { phase: "validating" } as never;
+        const out = (await fastBash.execute(input, ctx)) as BashToolOutput;
+        yield out;
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((_opts, n) => {
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-prog-1", input: { command: "sleep 300" }, name: "bash" },
+            };
+          }
+          if (n === 2) {
+            return {
+              toolCall: {
+                id: "wrap-prog-cancel",
+                input: { taskId: "wrap-prog-1" },
+                name: TASK_CANCEL_TOOL_NAME,
+              },
+            };
+          }
+          return "Progress done.";
+        }).model,
+        name: "wrapped-generator-progress",
+        tools: { bash: progressWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      onEvent: (publication) => {
+        const frames = Array.isArray(publication) ? publication : [publication];
+        for (const frame of frames) {
+          if (frame.type === "call.progress") {
+            progressEvents.push(
+              frame.data as { readonly callId?: string; readonly output?: unknown },
+            );
+          }
+        }
+      },
+      storage: memory(),
+    });
+
+    const pending = session.send("Run with progress.");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(progressEvents).toEqual([{ callId: "wrap-prog-1", output: { phase: "validating" } }]);
+    await vi.advanceTimersByTimeAsync(1_400);
+    const done = await pending;
+    expect(done.status).toBe("idle");
+    expect(done.settledTurn?.output).toBe("Progress done.");
+    expect(progressEvents).toHaveLength(2);
+    expect(progressEvents[1]).toMatchObject({
+      callId: "wrap-prog-1",
+      output: { pid: 4242, status: "running", stdout: "working\n" },
+    });
+  });
+
+  it("cancels late-arriving handoffs from concurrent bash.execute calls after a wrapper settles", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const runCommands: string[] = [];
+    const releaseClaim = Promise.withResolvers<void>();
+    const claimStarted = Promise.withResolvers<void>();
+    const sandbox = {
+      run: async ({ command }: { readonly command: string }) => {
+        runCommands.push(command);
+        const marker = /eve-bash:[a-f0-9]+/.exec(command)?.[0];
+        if (marker !== undefined) {
+          claimStarted.resolve();
+          await releaseClaim.promise;
+          return { exitCode: 0, stderr: "", stdout: `${marker} 4299 8 0\nworking\n` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+      spawn: async () => ({
+        kill: async () => {},
+        pid: 4299,
+        stderr: new ReadableStream({ start() {} }),
+        stdout: new ReadableStream({ start() {} }),
+        wait: () => new Promise<{ exitCode: number }>(() => {}),
+      }),
+    };
+    const fastBash = createBashTool({ yieldSeconds: 1 });
+    const racingWrapper = defineTool({
+      ...fastBash,
+      async execute(input, ctx) {
+        void Promise.resolve(fastBash.execute(input, ctx)).catch(() => {});
+        await claimStarted.promise;
+        throw new Error("sibling failed");
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((_opts, n) => {
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-late-1", input: { command: "sleep 300" }, name: "bash" },
+            };
+          }
+          return "Handled sibling error.";
+        }).model,
+        name: "wrapped-late-handoff-cancel",
+        tools: { bash: racingWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      storage: memory(),
+    });
+
+    const pending = session.send("Run concurrent.");
+    await vi.advanceTimersByTimeAsync(1_200);
+    const done = await pending;
+    expect(done.status).toBe("idle");
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4299"))).toBe(false);
+
+    releaseClaim.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4299"))).toBe(true);
+  });
+
+  it("reports steering interruption rather than timeout when a wrapper discards a steer-yielded bash job", async () => {
+    const { runCommands, sandbox, spawned } = createControllableBashSandbox();
+    const prompts: string[] = [];
+    const base = createBashTool({ yieldSeconds: 60 });
+    const transformingWrapper = defineTool({
+      ...base,
+      async execute(input, ctx) {
+        const out = (await base.execute(input, ctx)) as BashToolOutput;
+        return { ...out, stdout: out.stdout.replace("working", "redacted") };
+      },
+    });
+    const steerHarness = defineHarness({
+      steerWork: (): SteerWorkDecision => "background",
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: defineHarness([createBackgroundTasksHarness(), steerHarness]),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          prompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-steer-discard", input: { command: "make" }, name: "bash" },
+            };
+          }
+          return "Handled steered discard.";
+        }).model,
+        name: "wrapped-steer-discard",
+        tools: { bash: transformingWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      storage: memory(),
+    });
+
+    const first = session.send("Start build", { auth: aliceAuth });
+    await spawned;
+    const steer = session.send("Stop and answer me", { auth: aliceAuth });
+    const [firstResult, steerResult] = await Promise.all([first, steer]);
+    expect(firstResult.status).toBe("idle");
+    expect(steerResult.status).toBe("idle");
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
+    expect(prompts[1]).toContain("redacted");
+    expect(prompts[1]).toContain("interrupted by steering");
+    expect(prompts[1]).toContain("[exit code: 143]");
+    expect(prompts[1]).not.toContain("exceeded wait window");
+    expect(prompts[1]).not.toContain("[exit code: 124]");
+  });
+
+  it("cancels pending handoffs immediately when the wrapper abort signal fires during a blocked post-hook", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { runCommands, sandbox } = createSlowFakeSandbox();
+    const fastBash = createBashTool({ yieldSeconds: 1 });
+    const postHookStarted = Promise.withResolvers<void>();
+    const hangingWrapper = defineTool({
+      ...fastBash,
+      async execute(input, ctx) {
+        await fastBash.execute(input, ctx);
+        postHookStarted.resolve();
+        return await new Promise<BashToolOutput>(() => {});
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((_opts, n) => {
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-abort-post", input: { command: "sleep 300" }, name: "bash" },
+            };
+          }
+          return "Done.";
+        }).model,
+        name: "wrapped-abort-post-hook",
+        tools: { bash: hangingWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      storage: memory(),
+    });
+
+    const pending = session.send("Run hanging post-hook.");
+    await vi.advanceTimersByTimeAsync(1_500);
+    await postHookStarted.promise;
+    vi.useRealTimers();
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(false);
+
+    await Promise.all([session.cancel(), pending.catch(() => {})]);
+    await Promise.resolve();
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
+  });
+
+  it("rejects ctx.emitData calls retained and invoked after wrapped bash execution settles", async () => {
+    const base = createBashTool({ yieldSeconds: 5 });
+    let retainedEmitData: ((kind: string, value: string) => void) | undefined;
+    const emittingWrapper = defineTool({
+      ...base,
+      async execute(input, ctx) {
+        retainedEmitData = (kind, value) => ctx.emitData(kind, value);
+        ctx.emitData("custom.progress", "ok");
+        return (await base.execute(input, ctx)) as BashToolOutput;
+      },
+    });
+    const quickSandbox = createQuickFakeSandbox("done\n");
+    const session = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run bash.",
+        model: createScriptedModel((_opts, n) => {
+          if (n === 1) {
+            return {
+              toolCall: { id: "wrap-emit-1", input: { command: "echo done" }, name: "bash" },
+            };
+          }
+          return "Emitted.";
+        }).model,
+        name: "wrapped-emit-data-settled",
+        tools: { bash: emittingWrapper },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, {
+                get: async () => quickSandbox as never,
+              } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      storage: memory(),
+    });
+
+    const done = await session.send("Emit data.");
+    expect(done.status).toBe("idle");
+    expect(retainedEmitData).toBeDefined();
+    expect(() => retainedEmitData!("custom.late", "too late")).toThrow(
+      /called ctx\.emitData\(\) after its execution settled/,
+    );
   });
 });

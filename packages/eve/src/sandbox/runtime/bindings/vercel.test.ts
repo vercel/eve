@@ -12,7 +12,7 @@ import {
   sandboxConnectionDisposal,
   sandboxConnectionPooling,
 } from "#sandbox/runtime/connection-disposal.js";
-import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
+import { ensureSandboxAccess } from "#sandbox/ensure.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { Readable } from "node:stream";
@@ -39,7 +39,7 @@ import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 
-vi.mock("#runtime/sandbox/prepared-artifacts.js", () => ({
+vi.mock("#sandbox/prepared-artifacts.js", () => ({
   loadSandboxPreparedArtifact: vi.fn(async () => ({ snapshotId: "prepared-snapshot" })),
 }));
 
@@ -993,6 +993,7 @@ describe("createVercelSandbox", () => {
       {
         mounts: {
           "/data": new Drive(),
+          "/pinned": { drive: "pinned-drive", mode: "snapshot", snapshot: "snap-1" },
           "/shared": { drive: "shared-drive", mode: "snapshot" },
         },
       },
@@ -1006,6 +1007,7 @@ describe("createVercelSandbox", () => {
       expect.objectContaining({
         mounts: {
           "/data": { drive: "team-drive", mode: "read-write" },
+          "/pinned": { drive: "pinned-drive", mode: "snapshot", snapshot: "snap-1" },
           "/shared": { drive: "shared-drive", mode: "snapshot" },
         },
       }),
@@ -2307,7 +2309,20 @@ describe("createVercelSandbox", () => {
 
     await handle.sandbox.setNetworkPolicy({
       allow: {
-        "github.com": [{ transform: [{ headers: { authorization: "Basic eC1hY2Nlc3M=" } }] }],
+        "github.com": [
+          {
+            match: { path: { startsWith: "/org/repo" } },
+            transform: [{ headers: { authorization: "Basic eC1hY2Nlc3M=" } }],
+          },
+          {
+            response: {
+              body: '{"error":"denied"}',
+              contentType: "application/json",
+              headers: { "x-reason": "policy" },
+              statusCode: 403,
+            },
+          },
+        ],
         "*": [],
       },
     });
@@ -2316,7 +2331,20 @@ describe("createVercelSandbox", () => {
     expect(sessionSandbox.update).toHaveBeenCalledWith({
       networkPolicy: {
         allow: {
-          "github.com": [{ transform: [{ headers: { authorization: "Basic eC1hY2Nlc3M=" } }] }],
+          "github.com": [
+            {
+              match: { path: { startsWith: "/org/repo" } },
+              transform: [{ headers: { authorization: "Basic eC1hY2Nlc3M=" } }],
+            },
+            {
+              response: {
+                body: '{"error":"denied"}',
+                contentType: "application/json",
+                headers: { "x-reason": "policy" },
+                statusCode: 403,
+              },
+            },
+          ],
           "*": [],
         },
       },

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,7 +17,7 @@ import { loadAgent } from "#hosts/runtime/load-agent.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { registerStreamContractChecker } from "#protocol/session-events/checker.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -400,6 +401,119 @@ export default defineTool({
     } finally {
       await agentA.close();
       await agentB.close();
+    }
+  });
+
+  it("isolates default memory namespaces by appRoot across same-named loaded agents and subagents", async () => {
+    const appA = mktemp("eve-mem-app-a-");
+    const appB = mktemp("eve-mem-app-b-");
+    const seen: Record<string, string[]> = { a: [], b: [] };
+    const globalKey = "__eveTestMemIsolation__";
+    (globalThis as Record<string, unknown>)[globalKey] = {
+      modelA: markMockModel(
+        createScriptedModel([
+          { toolCall: { id: "sub-a", input: { prompt: "Check A" }, name: "helper" } },
+          "Done A",
+        ]).model,
+      ),
+      modelB: markMockModel(
+        createScriptedModel([
+          { toolCall: { id: "sub-b", input: { prompt: "Check B" }, name: "helper" } },
+          "Done B",
+        ]).model,
+      ),
+      helperA: markMockModel(createScriptedModel(["Helper A done"]).model),
+      helperB: markMockModel(createScriptedModel(["Helper B done"]).model),
+      record: (tag: "a" | "b", ns: string) => seen[tag]!.push(ns),
+    };
+
+    let rtA: ReturnType<typeof createAgent> | undefined;
+    let rtB: ReturnType<typeof createAgent> | undefined;
+    try {
+      const writeLoadedApp = (appRoot: string, tag: "a" | "b") => {
+        const suffix = tag.toUpperCase();
+        const agentDir = join(appRoot, "agent");
+        mkdirSync(join(agentDir, "memory"), { recursive: true });
+        mkdirSync(join(agentDir, "subagents", "helper", "memory"), { recursive: true });
+        writeFileSync(
+          join(appRoot, "package.json"),
+          JSON.stringify({ name: `test-mem-${tag}`, type: "module" }),
+        );
+        writeFileSync(
+          join(agentDir, "agent.ts"),
+          `import { defineAgent, defineDynamic } from "eve";
+export default defineAgent({
+  name: "shared-name",
+  model: defineDynamic(() => ({
+    model: (globalThis as Record<string, any>).${globalKey}.model${suffix},
+    modelContextWindowTokens: 128_000,
+  })),
+});
+`,
+        );
+        writeFileSync(join(agentDir, "instructions.md"), "You are a helpful agent.\n");
+        const memorySource = `import { defineMemory, defineMemoryProvider } from "eve/memory";
+export default defineMemory({
+  scope: () => "shared-scope",
+  provider: defineMemoryProvider({
+    recall: {
+      "turn.started": async ({ memory }) => {
+        (globalThis as Record<string, any>).${globalKey}.record("${tag}", memory.scope.namespace);
+        return { messages: [] };
+      },
+    },
+  }),
+});
+`;
+        writeFileSync(join(agentDir, "memory", "notes.ts"), memorySource);
+        writeFileSync(
+          join(agentDir, "subagents", "helper", "agent.ts"),
+          `import { defineAgent, defineDynamic } from "eve";
+export default defineAgent({
+  description: "Helper subagent.",
+  model: defineDynamic(() => ({
+    model: (globalThis as Record<string, any>).${globalKey}.helper${suffix},
+    modelContextWindowTokens: 128_000,
+  })),
+});
+`,
+        );
+        writeFileSync(
+          join(agentDir, "subagents", "helper", "instructions.md"),
+          "You are a helper.\n",
+        );
+        writeFileSync(join(agentDir, "subagents", "helper", "memory", "notes.ts"), memorySource);
+        return agentDir;
+      };
+
+      const loadedA = await loadAgent(writeLoadedApp(appA, "a"), { appRoot: appA });
+      const loadedB = await loadAgent(writeLoadedApp(appB, "b"), { appRoot: appB });
+      rtA = createAgent(loadedA, { storage: memory() });
+      rtB = createAgent(loadedB, { storage: memory() });
+
+      const [resA, resB] = await Promise.all([rtA.run("Hi A"), rtB.run("Hi B")]);
+      expect(resA.reply).toBe("Done A");
+      expect(resB.reply).toBe("Done B");
+
+      const hashOf = (root: string) => createHash("sha256").update(root).digest("base64url");
+      const uniqueA = [...new Set(seen.a)];
+      const uniqueB = [...new Set(seen.b)];
+      expect(uniqueA).toHaveLength(2);
+      expect(uniqueB).toHaveLength(2);
+      for (const ns of uniqueA) {
+        expect(ns).toContain(hashOf(appA));
+        expect(ns).not.toContain(hashOf(appB));
+        expect(ns).not.toContain(hashOf(process.cwd()));
+      }
+      for (const ns of uniqueB) {
+        expect(ns).toContain(hashOf(appB));
+        expect(ns).not.toContain(hashOf(appA));
+        expect(ns).not.toContain(hashOf(process.cwd()));
+      }
+    } finally {
+      delete (globalThis as Record<string, unknown>)[globalKey];
+      await rtA?.close();
+      await rtB?.close();
     }
   });
 });

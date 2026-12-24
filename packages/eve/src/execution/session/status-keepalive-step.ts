@@ -8,8 +8,8 @@ import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { activeTurn } from "#protocol/session-projection/selectors.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
-import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
 
 const log = createLogger("execution.session.status-keepalive");
 

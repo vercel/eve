@@ -105,36 +105,6 @@ export function composeAgentModuleCandidates(
   return { composition: { entries: Object.freeze(entries) }, selected };
 }
 
-export function disableComposedCandidate(input: {
-  readonly allowUnmatched?: boolean;
-  readonly candidate: AgentSourceCandidate;
-  readonly composed: ComposedAgentModuleCandidates;
-}): ComposedAgentModuleCandidates {
-  const slot = canonicalSourceSlot(input.candidate.logicalPath);
-  const selected = new Map(input.composed.selected);
-  if (selected.get(slot)?.sourceId !== input.candidate.sourceId) {
-    throw new Error(`Only the selected source for "${slot}" can disable that slot.`);
-  }
-  const replaced = input.composed.composition.entries.some(
-    (entry) => entry.kind === "shadowed" && entry.winnerSourceId === input.candidate.sourceId,
-  );
-  if (!replaced && input.allowUnmatched !== true) {
-    throw new Error(
-      `Source "${input.candidate.logicalPath}" disables a slot with no lower-precedence source.`,
-    );
-  }
-  selected.delete(slot);
-  return {
-    composition: {
-      entries: Object.freeze([
-        ...input.composed.composition.entries,
-        { kind: "disabled" as const, source: describeAgentSourceCandidate(input.candidate) },
-      ]),
-    },
-    selected,
-  };
-}
-
 export const createAgentModuleBinding = (candidate: AgentModuleCandidate): AgentModuleBinding =>
   Object.freeze({
     backing: candidate.backing,

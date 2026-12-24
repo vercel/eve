@@ -1,21 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
+import { ensureSandboxAccess } from "#sandbox/ensure.js";
 import type { HarnessSession } from "#harness/types.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
 import { SandboxTerminalCleanupKey, SessionIdKey } from "#context/keys.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import {
-  ChannelKey,
-  type CompiledBundle,
-  SessionAgentKey,
-} from "#runtime/sessions/runtime-context-keys.js";
+import { createSessionAgent } from "#definitions/session-agent.js";
+import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 import { ContextContainer } from "#context/container.js";
 import { sandboxProvider } from "#execution/session/step-scope/providers/sandbox.js";
 import { createStubSandboxRegistry } from "#testing/sandbox/stub-sandbox-registry.js";
 
-vi.mock("#runtime/sandbox/ensure.js", () => ({
+vi.mock("#sandbox/ensure.js", () => ({
   ensureSandboxAccess: vi.fn(),
 }));
 
@@ -28,24 +25,28 @@ function createHarnessSession(): HarnessSession {
   };
 }
 
-function createBundle(input: {
+function createAgent(input: {
   readonly agentName: string;
   readonly registry: RuntimeSandboxRegistry;
-}): CompiledBundle {
-  return {
-    compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-    graph: {
-      root: {
-        agent: {
-          config: {
-            name: input.agentName,
-          },
-        },
-        nodeId: "__root__",
-        sandboxRegistry: input.registry,
-      },
-    },
-  } as CompiledBundle;
+}): SessionAgent {
+  const source = createBundledRuntimeCompiledArtifactsSource();
+  return createSessionAgent({
+    adapters: undefined as never,
+    connections: () => undefined,
+    delegates: () => ({}),
+    harness: async () => ({ activeStages: 0, layers: [], naked: false }),
+    id: () => input.agentName,
+    name: () => input.agentName,
+    reference: () => ({ kind: "bundle", source }),
+    revision: async () => "test",
+    roster: () => undefined as never,
+    sandbox: async () => ({
+      registry: input.registry,
+      template: { compiledArtifactsSource: source },
+    }),
+    settings: () => ({}),
+    source,
+  });
 }
 
 describe("sandboxProvider", () => {
@@ -69,10 +70,7 @@ describe("sandboxProvider", () => {
     const registry: RuntimeSandboxRegistry = createStubSandboxRegistry();
     const parentSandboxState = { initialized: true, session: null };
 
-    ctx.set(
-      SessionAgentKey,
-      fromCompiledBundle(createBundle({ agentName: "weather-agent", registry })),
-    );
+    ctx.set(SessionAgentKey, createAgent({ agentName: "weather-agent", registry }));
     ctx.set(ChannelKey, {
       kind: "subagent",
       state: { parentSandboxState, sandboxSessionId: "root-sandbox-session" },
@@ -106,10 +104,7 @@ describe("sandboxProvider", () => {
       idleTimeoutMs: undefined,
       stopIdle: vi.fn(),
     });
-    ctx.set(
-      SessionAgentKey,
-      fromCompiledBundle(createBundle({ agentName: "weather-agent", registry })),
-    );
+    ctx.set(SessionAgentKey, createAgent({ agentName: "weather-agent", registry }));
     ctx.set(ChannelKey, { kind: "slack" });
     ctx.set(SessionIdKey, "session_1");
 
@@ -123,10 +118,7 @@ describe("sandboxProvider", () => {
     const ctx = new ContextContainer();
     const registry: RuntimeSandboxRegistry = createStubSandboxRegistry();
 
-    ctx.set(
-      SessionAgentKey,
-      fromCompiledBundle(createBundle({ agentName: "weather-agent", registry })),
-    );
+    ctx.set(SessionAgentKey, createAgent({ agentName: "weather-agent", registry }));
     ctx.set(ChannelKey, { kind: "slack" });
     ctx.set(SessionIdKey, "session_1");
 
@@ -144,9 +136,7 @@ describe("sandboxProvider", () => {
     const ctx = new ContextContainer();
     ctx.set(
       SessionAgentKey,
-      fromCompiledBundle(
-        createBundle({ agentName: "weather-agent", registry: createStubSandboxRegistry() }),
-      ),
+      createAgent({ agentName: "weather-agent", registry: createStubSandboxRegistry() }),
     );
     ctx.set(SessionIdKey, "session_1");
     const release = vi

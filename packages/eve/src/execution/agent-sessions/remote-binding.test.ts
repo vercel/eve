@@ -40,17 +40,20 @@ const tenantRemote = {
   nodeId: "subagents/finance",
 };
 
-vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
-  getCompiledRuntimeAgentBundle: async () => ({
-    subagentRegistry: {
-      dynamicResolvers: [tenantRemote],
-      subagentsByNodeId: new Map([
-        [
-          tenantRemote.nodeId,
-          { definition: { logicalPath: tenantRemote.logicalPath, sourceId: "finance" } },
-        ],
-      ]),
-    },
+vi.mock("#execution/session/runtime-artifacts-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/session/runtime-artifacts-source.js")>()),
+  resolveSessionAgentFromSource: async () => ({
+    roster: () => ({
+      remote: {
+        dynamicResolvers: [tenantRemote],
+        subagentsByNodeId: new Map([
+          [
+            tenantRemote.nodeId,
+            { definition: { logicalPath: tenantRemote.logicalPath, sourceId: "finance" } },
+          ],
+        ]),
+      },
+    }),
   }),
 }));
 

@@ -139,7 +139,29 @@ return environment.open({
 });
 ```
 
-Credential transforms add headers at the network boundary, so the secret never enters the sandbox process.
+Credential transforms add headers at the network boundary, so the secret never enters the sandbox process. Rules on an allowed domain run in order, so a trailing `response` rule answers requests that earlier rules did not claim directly from the proxy without contacting the destination:
+
+```ts
+return environment.open({
+  networkPolicy: {
+    allow: {
+      "api.example.com": [
+        {
+          match: { method: ["GET"], path: { startsWith: "/v1/public/" } },
+          transform: [{ headers: { authorization: `Bearer ${token}` } }],
+        },
+        {
+          response: {
+            statusCode: 403,
+            contentType: "application/json",
+            body: JSON.stringify({ error: "forbidden" }),
+          },
+        },
+      ],
+    },
+  },
+});
+```
 
 Sandboxes from a Vercel environment always have `setNetworkPolicy()`, so you can update the policy without checking that the method exists:
 
@@ -224,7 +246,7 @@ Files written to `/data` remain on the Drive after the sandbox stops. Keep Drive
 Each `mounts` entry is one of these:
 
 - A `Drive`, which mounts read-write.
-- A `{ drive, mode }` reference to an existing Drive by name, where `mode` is `"read-write"` or `"snapshot"`. `drive.snapshot()` returns such a reference.
+- A `{ drive, mode }` reference to an existing Drive by name, where `mode` is `"read-write"` or `"snapshot"` (with an optional `snapshot` name when `mode` is `"snapshot"`). `drive.snapshot()` and `await drive.snapshot({ name })` return such references.
 
 Vercel allows up to four non-overlapping, absolute Drive mount paths per sandbox. See the Vercel documentation for [how Drives work, their limits, and pricing](https://vercel.com/docs/sandbox/concepts/drives).
 

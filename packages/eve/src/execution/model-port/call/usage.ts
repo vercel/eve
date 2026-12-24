@@ -12,6 +12,7 @@ import type { KernelConfig } from "#harness/types.js";
 import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
+import { parseNonNegativeUsd } from "#shared/provider-cost.js";
 import { addTokenUsage, sameTokenUsage } from "#shared/token-usage-math.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
@@ -26,22 +27,27 @@ export function gatewayModelId(model: LanguageModel): string | undefined {
 }
 
 export function extractTokenUsageDelta(input: {
-  readonly costUsd: number | undefined;
+  readonly costUsd?: number | undefined;
+  readonly marketCostUsd?: number | undefined;
   readonly usage: HarnessStepResult["usage"] | undefined;
 }): TokenUsageDelta | undefined {
   const { usage } = input;
-  if (usage === undefined && input.costUsd === undefined) return undefined;
+  if (usage === undefined && input.costUsd === undefined && input.marketCostUsd === undefined) {
+    return undefined;
+  }
   return {
     cacheReadTokens: usage?.inputTokenDetails?.cacheReadTokens,
     cacheWriteTokens: usage?.inputTokenDetails?.cacheWriteTokens,
     costUsd: input.costUsd,
     inputTokens: usage?.inputTokens,
+    ...(input.marketCostUsd !== undefined && { marketCostUsd: input.marketCostUsd }),
     outputTokens: usage?.outputTokens,
   };
 }
 
 export function runUsageOf(input: {
-  readonly costUsd: number | undefined;
+  readonly costUsd?: number | undefined;
+  readonly marketCostUsd?: number | undefined;
   readonly usage: LanguageModelUsage | undefined;
 }): Usage | undefined {
   const delta = extractTokenUsageDelta(input);
@@ -51,13 +57,7 @@ export function runUsageOf(input: {
 export function extractGatewayCostUsd(
   providerMetadata: ProviderMetadata | undefined,
 ): number | undefined {
-  const cost = readGatewayMetadata(providerMetadata)?.cost;
-  if (typeof cost === "number" && Number.isFinite(cost)) return cost;
-  if (typeof cost === "string") {
-    const parsed = Number(cost);
-    return Number.isFinite(parsed) ? parsed : undefined;
-  }
-  return undefined;
+  return parseNonNegativeUsd(readGatewayMetadata(providerMetadata)?.cost);
 }
 
 export function readGatewayGenerationId(
@@ -115,6 +115,7 @@ export function modelUsageRecorder(
       "$eve.cache_read_tokens": usage.cacheReadTokens,
       "$eve.cache_write_tokens": usage.cacheWriteTokens,
       "$eve.cost_usd": usage.costUsd,
+      ...(usage.marketCostUsd !== undefined && { "$eve.market_cost_usd": usage.marketCostUsd }),
       "$eve.tool_count": options.tools,
     });
   };

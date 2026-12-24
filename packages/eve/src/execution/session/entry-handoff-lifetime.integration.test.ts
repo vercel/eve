@@ -11,7 +11,7 @@ import { captureConsoleOutput, workflowSdkNotice } from "#testing/log-records.js
 import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
 import { startSessionOwner, waitForHookOwner } from "#testing/workflow-test-helpers.js";
 import { getWorld } from "#hosts/workflow/runtime/runtime.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 
 afterEach(() => vi.restoreAllMocks());
 

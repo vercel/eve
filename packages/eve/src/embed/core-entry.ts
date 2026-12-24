@@ -110,6 +110,11 @@ export {
   defaultStructuredOutputHarness,
   type StructuredOutputHarnessOptions,
 } from "#execution/core/structured-output-harness.js";
+export {
+  createToolOutputBudgetHarness,
+  defaultToolOutputBudgetHarness,
+  type ToolOutputBudgetHarnessOptions,
+} from "#execution/core/tool-output-budget-harness.js";
 export { defaultRecoveryHarness } from "#execution/model-port/default-policies.js";
 export { defineState, type StateHandle } from "#definitions/authoring/state.js";
 export {

@@ -41,6 +41,7 @@ export {
 export {
   CompactionOverflowError,
   defineInternalHarness,
+  type AttachmentByteReader,
   type AttachmentRenderDecision,
   type AttachmentView,
   type HarnessMount,
@@ -91,7 +92,7 @@ export {
 export {
   createWorkspaceHarness,
   type WorkspaceHarnessOptions,
-} from "#compiler/stack/instructions.js";
+} from "#execution/instructions/layer.js";
 export type {
   Route,
   RouteContext,

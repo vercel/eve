@@ -1,0 +1,190 @@
+import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
+import { assertNotConnectionOwned } from "#shared/connection-ownership.js";
+import type { ContextContainer } from "#context/container.js";
+import type { ContextReader } from "#context/key.js";
+import type { DurableDynamicSubagentSelection } from "#execution/agent-sessions/target.js";
+import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
+import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
+import type { ModelMetadata } from "#compiler/model-catalog.js";
+import { normalizeDynamicSubagentAgentConfig } from "#subagents/dynamic-agent-config.js";
+import {
+  normalizeDynamicRemoteAgent,
+  type RemoteAgentCredentials,
+} from "#subagents/dynamic-remote-agent-config.js";
+import {
+  createPreparedRuntimeSubagentTool,
+  type ResolvedDynamicSubagentResolver,
+} from "#subagents/registry.js";
+import type { AgentToolExposure, RuntimeModelReference } from "#shared/agent-definition.js";
+import { parseJsonValue, type JsonValue } from "#shared/json.js";
+import {
+  authoredEvaluate,
+  dynamicLayer,
+  entryVersions,
+  mergeToolEntries,
+  sessionConnectionNames,
+  slotsOf,
+} from "#definitions/cached-slot.js";
+import type { HarnessLayer } from "#definitions/harness/stack.js";
+import { bindingOf } from "#definitions/remote.js";
+
+type Selection = Exclude<DurableDynamicSubagentSelection, null>;
+
+export interface SubagentNodeInfo {
+  readonly modelMetadata: () => Promise<ModelMetadata>;
+  readonly nodeId?: string;
+  readonly parentModel?: RuntimeModelReference;
+  readonly staticToolNames?: ReadonlySet<string>;
+}
+
+export function subagentLayerFor(
+  resolver: ResolvedDynamicSubagentResolver,
+  node?: SubagentNodeInfo,
+): HarnessLayer {
+  const id = `subagent:${resolver.nodeId}`;
+  const evaluate = authoredEvaluate(resolver.evaluate);
+  return dynamicLayer({ id, label: resolver.logicalPath }, (evaluation) => evaluate(evaluation), {
+    finalize: async (result, ctx) => {
+      if (result === null || result === undefined) return null;
+      const { credentials, selection } = await selectionOf(ctx, resolver, result, node);
+      const value = parseJsonValue(JSON.parse(JSON.stringify(selection)));
+      return credentials === undefined ? { value } : { live: credentials, value };
+    },
+    tools: (lower, kept, run) => {
+      const tool = subagentTool(run.container, id, kept?.value ?? null);
+      return tool === undefined
+        ? lower
+        : {
+            ...lower,
+            entries: mergeToolEntries(
+              lower.entries,
+              new Map([[tool.name, { definition: tool, source: id }]]),
+            ),
+          };
+    },
+  });
+}
+
+export function readDynamicSubagentSelections(
+  ctx: ContextReader,
+): Readonly<Record<string, Selection>> {
+  const selections: Record<string, Selection> = {};
+  for (const { id, slot } of slotsOf(ctx, "subagent")) {
+    const selection = slot.value as Selection | null;
+    if (selection === null) continue;
+    const nodeId = id.slice("subagent:".length);
+    selections[nodeId] =
+      selection.kind === "remote" && selection.remoteAgent.credentials === true
+        ? { ...selection, binding: bindingOf(ctx, nodeId) }
+        : selection;
+  }
+  return selections;
+}
+
+function subagentTool(
+  ctx: ContextReader,
+  id: string,
+  value: JsonValue,
+): HarnessToolDefinition | undefined {
+  const selection = value as Selection | null;
+  if (selection === null) return undefined;
+  const tool =
+    selection.kind === "subagent" ? selection.agentConfig.tool : selection.remoteAgent.tool;
+  if (tool === false) return undefined;
+  return {
+    ...createPreparedWorkflowToolHarnessDefinition(selection.prepared),
+    version: entryVersions(ctx, id)(value),
+  };
+}
+
+async function selectionOf(
+  ctx: ContextContainer,
+  resolver: ResolvedDynamicSubagentResolver,
+  result: unknown,
+  node?: SubagentNodeInfo,
+): Promise<{ readonly selection: Selection; readonly credentials?: RemoteAgentCredentials }> {
+  assertNotConnectionOwned({
+    connectionNames: sessionConnectionNames(ctx),
+    name: resolver.name,
+    remedy: "Rename the subagent directory.",
+    subject: "Dynamic subagent",
+  });
+  const location = {
+    logicalPath: resolver.logicalPath,
+    name: resolver.name,
+    nodeId: resolver.nodeId,
+    sourceId: resolver.sourceId,
+    sourceKind: resolver.sourceKind,
+  };
+  if (isRemoteAgentDefinition(result)) {
+    const { config: configured, credentials } = await normalizeDynamicRemoteAgent({
+      name: resolver.name,
+      value: result,
+    });
+    const remoteAgent =
+      resolver.tool === false ? { ...configured, tool: false as const } : configured;
+    assertToolNameAvailable(ctx, resolver, remoteAgent.tool, node);
+    const prepared = createPreparedRuntimeSubagentTool({
+      ...location,
+      description: remoteAgent.description,
+      kind: "remote",
+      path: remoteAgent.path,
+      tool: remoteAgent.tool,
+      url: remoteAgent.url,
+    });
+    const selection: Selection = { kind: "remote", prepared, remoteAgent };
+    return credentials === undefined ? { selection } : { credentials, selection };
+  }
+  const fallbackModelMetadata: () => Promise<ModelMetadata> = async () => ({
+    fetchedAt: null,
+    kind: "eve-model-metadata",
+    models: [],
+    providerAliases: {},
+    version: 1,
+  });
+  const configured = await normalizeDynamicSubagentAgentConfig({
+    modelMetadata:
+      node?.modelMetadata ?? ctx.get(SessionAgentKey)?.modelMetadata ?? fallbackModelMetadata,
+    name: resolver.name,
+    ...(node?.parentModel !== undefined && { parentModel: node.parentModel }),
+    ...(node?.nodeId !== undefined && { parentNodeId: node.nodeId }),
+    state: ctx,
+    value: result,
+  });
+  const agentConfig =
+    resolver.tool === false ? { ...configured, tool: false as const } : configured;
+  assertToolNameAvailable(ctx, resolver, agentConfig.tool, node);
+  const prepared = createPreparedRuntimeSubagentTool({
+    ...location,
+    description: agentConfig.description,
+    kind: "subagent",
+    tool: agentConfig.tool,
+  });
+  return { selection: { agentConfig, kind: "subagent", prepared } };
+}
+
+function assertToolNameAvailable(
+  ctx: ContextContainer,
+  resolver: ResolvedDynamicSubagentResolver,
+  tool: AgentToolExposure | undefined,
+  node?: SubagentNodeInfo,
+): void {
+  const reservation = eveNamespaceReservation(resolver.name);
+  if (reservation !== undefined) {
+    throw new Error(
+      `Dynamic subagent "${resolver.name}" from "${resolver.logicalPath}" uses the reserved name "${resolver.name}". ${reservation}; rename the subagent.`,
+    );
+  }
+  if (tool === false) return;
+  const hasStaticTool =
+    node !== undefined
+      ? node.staticToolNames?.has(resolver.name) === true
+      : ctx.get(SessionAgentKey)?.config?.tools !== undefined &&
+        Object.hasOwn(ctx.get(SessionAgentKey)!.config!.tools!, resolver.name);
+  if (!hasStaticTool) return;
+  throw new Error(
+    `Dynamic subagent "${resolver.name}" from "${resolver.logicalPath}" collides with the tool "${resolver.name}". Set the subagent's tool to false when that tool wraps it.`,
+  );
+}

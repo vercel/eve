@@ -2,15 +2,18 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
 import type { RunInput } from "#channel/types.js";
 import { SessionPredecessorKey } from "#context/keys.js";
-import { serializeContext } from "#runtime/sessions/serialize-context.js";
+import { serializeContext } from "#execution/session/serialize-context.js";
 import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
 import { agentLimits } from "#execution/core/effective-agent-config.js";
 import { buildRunContext } from "#execution/runtime-context.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { initializeSessionInstrumentation } from "#instrumentation/runtime.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import {
+  resolveSessionAgentFromSource,
+  type RuntimeCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 import {
   assertDynamicSubagentConfigSelected,
   type DynamicSubagentAgentConfig,
@@ -67,23 +70,22 @@ export async function prepareInitialEntry(
   }
   const agent =
     config.agent ??
-    (await (
-      await import("#runtime/sessions/compiled-session-agent.js")
-    ).loadCompiledSessionAgent({
+    (await resolveSessionAgentFromSource({
       compiledArtifactsSource: config.compiledArtifactsSource,
+      ...(config.dynamicSubagentAgentConfig !== undefined && {
+        dynamicSubagentAgentConfig: config.dynamicSubagentAgentConfig,
+      }),
       nodeId: config.nodeId,
     }));
-  assertDynamicSubagentConfigSelected(
-    agent.compiled?.turnAgent.configResolver,
-    config.dynamicSubagentAgentConfig,
-  );
-  const graph = agent.compiled?.graph;
+  assertDynamicSubagentConfigSelected(agent.configResolver, config.dynamicSubagentAgentConfig);
   if (
-    graph !== undefined &&
+    agent.config !== undefined &&
     input.toolStubs !== undefined &&
-    input.toolStubs.rootSessionId === undefined
+    input.toolStubs.rootSessionId === undefined &&
+    input.parent === undefined &&
+    input.adapter.kind !== "subagent"
   ) {
-    validateToolStubTargets(input.toolStubs.rules, graph);
+    validateToolStubTargets(input.toolStubs.rules, agent.config);
   }
   const ctx = buildRunContext({
     agent,

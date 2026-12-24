@@ -6,6 +6,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { NOOP_ATTACHMENTS } from "#context/core-host.js";
 import { SandboxKey, SessionIdKey } from "#context/keys.js";
 import { defineState } from "#definitions/authoring/state.js";
+import { memory } from "#embed/core-session.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import {
   hydrateSandboxAttachments,
@@ -1058,5 +1059,506 @@ describe("defineInternalHarness and two-clock attachments", () => {
     expect(promptJson).not.toContain("NEXT_SECRET");
     expect(promptJson).toContain("exceeded the inline history limit");
     expect(promptJson).not.toContain(oversizedBase64.slice(0, 64));
+  });
+
+  it("Clock 2: async RenderAttachment(file, read) inlines .txt content as a note and degrades to a note if render throws", async () => {
+    const { hostPorts, sandbox } = sandboxAttachmentHost();
+    const textBytes = Buffer.from("quarterly revenue: $42M", "utf8");
+
+    const textInlineHarness = defineHarness({
+      async request(ctx, below) {
+        const req = await below();
+        ctx.attachments?.renderWith(async (file, read) => {
+          if (file.mediaType === "text/plain") {
+            const bytes = await read();
+            if (bytes !== null) {
+              return {
+                kind: "note",
+                text: `[${file.filename ?? "file"}]\n${new TextDecoder().decode(bytes)}`,
+              };
+            }
+          }
+          return { kind: "note", text: `Ignored ${file.mediaType}` };
+        });
+        return req;
+      },
+    });
+
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({ use: [textInlineHarness, sandboxAttachmentsHarness] }),
+      },
+      hostPorts,
+      sessionId: "clock2-async-read-txt",
+      steps: ["read note"],
+    });
+
+    const res = await session.deliver({
+      message: [
+        { text: "Summarize", type: "text" },
+        { data: textBytes, filename: "notes.txt", mediaType: "text/plain", type: "file" },
+      ],
+    });
+    expect(res.status).toBe("idle");
+    const promptJson = JSON.stringify(session.calls[0]!.prompt);
+    expect(promptJson).toContain("quarterly revenue: $42M");
+    const userMsg = session.calls[0]!.prompt.find((m) => m.role === "user");
+    const parts = Array.isArray(userMsg?.content) ? userMsg.content : [];
+    expect(parts.some((p) => p.type === "file")).toBe(false);
+
+    const directCtx = new ContextContainer();
+    directCtx.set(SessionIdKey, "clock2-throwing-render");
+    directCtx.set(SandboxKey, sandbox.access);
+    const staged = await stageAttachmentsToSandbox(
+      [{ data: textBytes, filename: "boom.txt", mediaType: "text/plain", type: "file" }],
+      directCtx,
+    );
+    const hydrated = await hydrateSandboxAttachments(
+      [{ content: staged, role: "user" }],
+      directCtx,
+      async () => {
+        throw new Error("renderer crashed");
+      },
+    );
+    expect(JSON.stringify(hydrated)).toContain("Attached file /workspace/.eve/attachments/");
+    expect(JSON.stringify(hydrated)).toContain("(text/plain)");
+  });
+
+  it("Clock 2: force: true inlines non-default media up to 20 MiB and rejects oversized forced files without reading bytes", async () => {
+    const { hostPorts, sandbox } = sandboxAttachmentHost();
+    const mp4Bytes = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
+    ]);
+
+    const forceVideoHarness = defineHarness({
+      async request(ctx, below) {
+        const req = await below();
+        ctx.attachments?.renderWith((file) =>
+          file.mediaType === "video/mp4"
+            ? { fallback: "Video unavailable", force: true, kind: "inline" }
+            : { kind: "note", text: `Omitted ${file.mediaType}` },
+        );
+        return req;
+      },
+    });
+
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({ use: [forceVideoHarness, sandboxAttachmentsHarness] }),
+      },
+      hostPorts,
+      sessionId: "clock2-force-video",
+      steps: ["saw video"],
+    });
+
+    const res = await session.deliver({
+      message: [
+        { text: "Watch this", type: "text" },
+        { data: mp4Bytes, filename: "clip.mp4", mediaType: "video/mp4", type: "file" },
+      ],
+    });
+    expect(res.status).toBe("idle");
+    const userMsg = session.calls[0]!.prompt.find((m) => m.role === "user");
+    const parts = Array.isArray(userMsg?.content) ? userMsg.content : [];
+    const filePart = parts.find((p) => p.type === "file");
+    expect(filePart).toBeDefined();
+    expect(filePart?.mediaType).toBe("video/mp4");
+
+    const directCtx = new ContextContainer();
+    directCtx.set(SessionIdKey, "clock2-force-cap");
+    directCtx.set(SandboxKey, sandbox.access);
+    const oversizedUrl = new URL(
+      `eve-sandbox:?path=%2Fworkspace%2F.eve%2Fattachments%2Fdeadbeefdeadbeef%2Fhuge.mp4&size=${String(20 * 1024 * 1024 + 1)}&type=video%2Fmp4`,
+    );
+    const readBinarySpy = vi.spyOn(sandbox.session, "readBinaryFile");
+    const hydrated = await hydrateSandboxAttachments(
+      [
+        {
+          content: [
+            {
+              data: oversizedUrl,
+              filename: "/workspace/.eve/attachments/deadbeefdeadbeef/huge.mp4",
+              mediaType: "video/mp4",
+              type: "file",
+            },
+          ],
+          role: "user",
+        },
+      ],
+      directCtx,
+      () => ({ fallback: "Too large to inline", force: true, kind: "inline" }),
+    );
+    expect(readBinarySpy).not.toHaveBeenCalled();
+    expect(hydrated[0]?.content).toEqual([{ text: "Too large to inline", type: "text" }]);
+  });
+
+  it("Clock 2: sandboxAttachmentsHarness inlines video/audio by default on Gemini models and keeps Anthropic on safe text notes", async () => {
+    const mp4Bytes = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
+    ]);
+    const mp3Bytes = Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00]);
+
+    const geminiHost = sandboxAttachmentHost();
+    const geminiModel = createScriptedModel(["watched and heard"], {
+      modelId: "google/gemini-2.5-pro",
+      provider: "gateway",
+    });
+    const geminiSession = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: sandboxAttachmentsHarness,
+        model: geminiModel.model,
+      },
+      hostPorts: geminiHost.hostPorts,
+      sessionId: "clock2-gemini-media",
+      steps: [],
+    });
+    const geminiRes = await geminiSession.deliver({
+      message: [
+        { text: "Analyze media", type: "text" },
+        { data: mp4Bytes, filename: "demo.mp4", mediaType: "video/mp4", type: "file" },
+        { data: mp3Bytes, filename: "voice.mp3", mediaType: "audio/mpeg", type: "file" },
+      ],
+    });
+    expect(geminiRes.status).toBe("idle");
+    const geminiUser = geminiModel.calls[0]!.prompt.find((m) => m.role === "user");
+    const geminiParts = Array.isArray(geminiUser?.content) ? geminiUser.content : [];
+    const geminiFileTypes = geminiParts
+      .filter((p) => p.type === "file")
+      .map((p) => p.mediaType)
+      .sort();
+    expect(geminiFileTypes).toEqual(["audio/mpeg", "video/mp4"]);
+
+    const anthropicHost = sandboxAttachmentHost();
+    const anthropicModel = createScriptedModel(["noted"], {
+      modelId: "anthropic/claude-opus-4-6",
+      provider: "gateway",
+    });
+    const anthropicSession = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: sandboxAttachmentsHarness,
+        model: anthropicModel.model,
+      },
+      hostPorts: anthropicHost.hostPorts,
+      sessionId: "clock2-anthropic-media",
+      steps: [],
+    });
+    const anthropicRes = await anthropicSession.deliver({
+      message: [
+        { text: "Analyze media", type: "text" },
+        { data: mp4Bytes, filename: "demo.mp4", mediaType: "video/mp4", type: "file" },
+        { data: mp3Bytes, filename: "voice.mp3", mediaType: "audio/mpeg", type: "file" },
+      ],
+    });
+    expect(anthropicRes.status).toBe("idle");
+    const anthropicUser = anthropicModel.calls[0]!.prompt.find((m) => m.role === "user");
+    const anthropicParts = Array.isArray(anthropicUser?.content) ? anthropicUser.content : [];
+    expect(anthropicParts.some((p) => p.type === "file")).toBe(false);
+    expect(JSON.stringify(anthropicParts)).toContain("(video/mp4)");
+    expect(JSON.stringify(anthropicParts)).toContain("(audio/mpeg)");
+  });
+
+  it("Clock 2: sandboxAttachmentsHarness does not force Gemini media on openai-compatible transports and renders PDFs as notes for openai-compatible models while inlining PDFs for Anthropic and OpenAI", async () => {
+    const mp4Bytes = new Uint8Array([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02,
+      0x00, 0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32,
+    ]);
+    const mp3Bytes = new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    const pdfBytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n");
+
+    const compatGeminiHost = sandboxAttachmentHost();
+    const compatGeminiModel = createScriptedModel(["noted"], {
+      modelId: "gemini-2.5-pro",
+      provider: "openai-compatible.chat",
+    });
+    const compatGeminiSession = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: sandboxAttachmentsHarness,
+        model: compatGeminiModel.model,
+      },
+      hostPorts: compatGeminiHost.hostPorts,
+      sessionId: "clock2-openai-compatible-gemini",
+      steps: [],
+    });
+    const compatRes = await compatGeminiSession.deliver({
+      message: [
+        { text: "Review attachments", type: "text" },
+        { data: mp4Bytes, filename: "demo.mp4", mediaType: "video/mp4", type: "file" },
+        { data: mp3Bytes, filename: "voice.mp3", mediaType: "audio/mpeg", type: "file" },
+        { data: pdfBytes, filename: "survey.pdf", mediaType: "application/pdf", type: "file" },
+      ],
+    });
+    expect(compatRes.status).toBe("idle");
+    const compatUser = compatGeminiModel.calls[0]!.prompt.find((m) => m.role === "user");
+    const compatParts = Array.isArray(compatUser?.content) ? compatUser.content : [];
+    expect(compatParts.some((p) => p.type === "file")).toBe(false);
+    expect(JSON.stringify(compatParts)).toContain("(video/mp4)");
+    expect(JSON.stringify(compatParts)).toContain("(audio/mpeg)");
+    expect(JSON.stringify(compatParts)).toContain("(application/pdf)");
+
+    for (const [id, modelId, provider] of [
+      ["anthropic-pdf", "anthropic/claude-opus-4-6", "gateway"],
+      ["openai-pdf", "openai/gpt-5.4", "openai.responses"],
+    ] as const) {
+      const host = sandboxAttachmentHost();
+      const model = createScriptedModel(["read pdf"], { modelId, provider });
+      const session = coreTestSession({
+        agent: {
+          defaultTools: false,
+          harness: sandboxAttachmentsHarness,
+          model: model.model,
+        },
+        hostPorts: host.hostPorts,
+        sessionId: `clock2-${id}`,
+        steps: [],
+      });
+      const res = await session.deliver({
+        message: [
+          { text: "Summarize PDF", type: "text" },
+          { data: pdfBytes, filename: "survey.pdf", mediaType: "application/pdf", type: "file" },
+        ],
+      });
+      expect(res.status).toBe("idle");
+      const userMsg = model.calls[0]!.prompt.find((m) => m.role === "user");
+      const parts = Array.isArray(userMsg?.content) ? userMsg.content : [];
+      expect(parts.filter((p) => p.type === "file").map((p) => p.mediaType)).toEqual([
+        "application/pdf",
+      ]);
+    }
+  });
+
+  it("Clock 2: sandboxAttachmentsHarness allocates Gemini 12 MiB encoded media budget newest-first across turns", async () => {
+    const makeMp4 = (bytes: number): Uint8Array => {
+      const buf = new Uint8Array(bytes);
+      buf.set([
+        0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02,
+        0x00, 0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32,
+      ]);
+      return buf;
+    };
+    const oldClip = makeMp4(8 * 1024 * 1024);
+    const newClip = makeMp4(3 * 1024 * 1024);
+
+    const host = sandboxAttachmentHost();
+    const model = createScriptedModel(["saw first clip", "saw newest clip"], {
+      modelId: "google/gemini-2.5-pro",
+      provider: "gateway",
+    });
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: sandboxAttachmentsHarness,
+        model: model.model,
+      },
+      hostPorts: host.hostPorts,
+      sessionId: "clock2-gemini-newest-first",
+      steps: [],
+    });
+
+    const turn1 = await session.deliver({
+      message: [
+        { text: "First clip", type: "text" },
+        { data: oldClip, filename: "old.mp4", mediaType: "video/mp4", type: "file" },
+      ],
+    });
+    expect(turn1.status).toBe("idle");
+    const turn1Users = model.calls[0]!.prompt.filter((m) => m.role === "user");
+    const turn1Parts = Array.isArray(turn1Users[0]?.content) ? turn1Users[0].content : [];
+    expect(turn1Parts.filter((p) => p.type === "file")).toHaveLength(1);
+
+    const turn2 = await session.deliver({
+      message: [
+        { text: "Second clip", type: "text" },
+        { data: newClip, filename: "new.mp4", mediaType: "video/mp4", type: "file" },
+      ],
+    });
+    expect(turn2.status).toBe("idle");
+    const turn2Users = model.calls[1]!.prompt.filter((m) => m.role === "user");
+    expect(turn2Users).toHaveLength(2);
+    const olderParts = Array.isArray(turn2Users[0]?.content) ? turn2Users[0].content : [];
+    const newerParts = Array.isArray(turn2Users[1]?.content) ? turn2Users[1].content : [];
+    expect(olderParts.some((p) => p.type === "file")).toBe(false);
+    expect(JSON.stringify(olderParts)).toContain("(video/mp4)");
+    expect(newerParts.filter((p) => p.type === "file").map((p) => p.mediaType)).toEqual([
+      "video/mp4",
+    ]);
+  });
+
+  it("Clock 2: missing recent Gemini media does not consume inline budget from valid older media", async () => {
+    const makeMp4 = (bytes: number): Uint8Array => {
+      const buf = new Uint8Array(bytes);
+      buf.set([
+        0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02,
+        0x00, 0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32,
+      ]);
+      return buf;
+    };
+    const oldClip = makeMp4(8 * 1024 * 1024);
+    const missingRecentClip = makeMp4(3 * 1024 * 1024);
+
+    const storage = memory();
+    const host1 = sandboxAttachmentHost({ id: "sandbox-snapshot-1" });
+    const model1 = createScriptedModel(["turn 1", "turn 2"], {
+      modelId: "google/gemini-2.5-pro",
+      provider: "gateway",
+    });
+    const session1 = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: sandboxAttachmentsHarness,
+        model: model1.model,
+      },
+      hostPorts: host1.hostPorts,
+      sessionId: "clock2-gemini-missing-budget",
+      steps: [],
+      storage,
+    });
+
+    await session1.deliver({
+      message: [
+        { text: "Older valid clip", type: "text" },
+        { data: oldClip, filename: "old.mp4", mediaType: "video/mp4", type: "file" },
+      ],
+    });
+    const oldFiles = new Map(host1.sandbox.files);
+    const oldFileBytes = new Map(host1.sandbox.fileBytes);
+    await session1.deliver({
+      message: [
+        { text: "Recent clip", type: "text" },
+        { data: missingRecentClip, filename: "recent.mp4", mediaType: "video/mp4", type: "file" },
+      ],
+    });
+    await session1.close();
+
+    const host2 = sandboxAttachmentHost({ id: "sandbox-snapshot-2" });
+    Object.assign(host2.sandbox.access, { currentGeneration: () => 2 });
+    for (const [k, v] of oldFiles) host2.sandbox.files.set(k, v);
+    for (const [k, v] of oldFileBytes) host2.sandbox.fileBytes.set(k, v);
+    const model2 = createScriptedModel(["turn 3"], {
+      modelId: "google/gemini-2.5-pro",
+      provider: "gateway",
+    });
+    const session2 = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: sandboxAttachmentsHarness,
+        model: model2.model,
+      },
+      hostPorts: host2.hostPorts,
+      sessionId: "clock2-gemini-missing-budget",
+      steps: [],
+      storage,
+    });
+
+    await session2.deliver({ message: "Revisit the older clip" });
+    await session2.close();
+    const turn3Users = model2.calls[0]!.prompt.filter((m) => m.role === "user");
+    const olderParts = Array.isArray(turn3Users[0]?.content) ? turn3Users[0].content : [];
+    const missingParts = Array.isArray(turn3Users[1]?.content) ? turn3Users[1].content : [];
+    expect(olderParts.filter((p) => p.type === "file").map((p) => p.mediaType)).toEqual([
+      "video/mp4",
+    ]);
+    expect(missingParts.some((p) => p.type === "file")).toBe(false);
+    expect(JSON.stringify(missingParts)).toContain("FileNotFound");
+  });
+
+  it("Clock 1: toolResult keeps ctx.input as turn prompt while exposing ctx.toolInput and ctx.error on failed calls", async () => {
+    class ServiceUnavailableError extends Error {
+      constructor(message: string) {
+        super(message);
+        this.name = "ServiceUnavailableError";
+      }
+    }
+
+    const seen: {
+      readonly error: unknown;
+      readonly input: string;
+      readonly outcome: string;
+      readonly toolInput: unknown;
+    }[] = [];
+    const errorMapper = defineHarness({
+      async toolResult(ctx, below) {
+        seen.push({
+          error: ctx.error,
+          input: ctx.input,
+          outcome: ctx.outcome,
+          toolInput: ctx.toolInput,
+        });
+        if (ctx.outcome === "error" && ctx.error?.name === "ServiceUnavailableError") {
+          const itemId =
+            typeof ctx.toolInput === "object" && ctx.toolInput !== null
+              ? (ctx.toolInput as { readonly itemId?: string }).itemId
+              : undefined;
+          return {
+            type: "json",
+            value: {
+              errorCode: "unavailable",
+              ...(itemId !== undefined && { itemId }),
+              ok: false,
+            },
+          };
+        }
+        return await below();
+      },
+    });
+
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: errorMapper,
+        tools: {
+          fetch_item: defineTool({
+            description: "Fetch an item by id.",
+            execute: async ({ itemId }) => {
+              if (itemId === "missing_42") {
+                throw new ServiceUnavailableError("upstream 503");
+              }
+              return { itemId, ok: true };
+            },
+            inputSchema: z.object({ itemId: z.string() }),
+          }),
+        },
+      },
+      sessionId: "clock1-tool-result-input-error",
+      steps: [
+        { toolCall: { id: "c-ok", input: { itemId: "item_1" }, name: "fetch_item" } },
+        { toolCall: { id: "c-err", input: { itemId: "missing_42" }, name: "fetch_item" } },
+        "Handled both items.",
+      ],
+    });
+
+    const res = await session.send("Fetch both items.");
+    expect(res.status).toBe("idle");
+    expect(seen).toEqual([
+      {
+        error: undefined,
+        input: "Fetch both items.",
+        outcome: "ok",
+        toolInput: { itemId: "item_1" },
+      },
+      {
+        error: {
+          code: "ACTION_RESULT_FAILED",
+          message: "upstream 503",
+          name: "ServiceUnavailableError",
+        },
+        input: "Fetch both items.",
+        outcome: "error",
+        toolInput: { itemId: "missing_42" },
+      },
+    ]);
+
+    const toolResults = session.calls[2]!.prompt.flatMap((m) =>
+      m.role === "tool" ? m.content.filter((p) => p.type === "tool-result") : [],
+    );
+    const failedPart = toolResults.find((p) => p.toolCallId === "c-err");
+    expect(failedPart?.output).toEqual({
+      type: "error-json",
+      value: { errorCode: "unavailable", itemId: "missing_42", ok: false },
+    });
   });
 });

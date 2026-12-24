@@ -56,6 +56,12 @@ import { turnStepOn } from "#execution/session/turn-step.js";
 import { applyRunMessagesOn } from "#hosts/workflow/tools/apply-run-messages.js";
 import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
 import type { WorkflowToolRunMessageBatch } from "#execution/tools/workflow/messages.js";
+import {
+  SESSION_AGENT_ATTRIBUTE,
+  scopeContinuationToken,
+  scopeRuntimeContinuations,
+  unscopeContinuationToken,
+} from "#execution/request-agent.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
 import {
   SESSION_MEMBERS_ATTRIBUTE,
@@ -64,7 +70,7 @@ import {
 } from "#execution/session-members.js";
 import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
-import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
 import { isHookNotFound } from "#shared/run-errors.js";
 import { createUlid } from "#shared/ulid.js";
 import { createLocalActor, type DeliveryScheduler } from "./actor.js";
@@ -357,12 +363,18 @@ export function createLocalRuntime(
 
   const buildRuntime = (cfg: SessionRuntimeConfig): LocalRuntime => {
     if (cfg.agent?.reference.kind === "runtime") actor.onDispose(holdSessionAgent(cfg.agent));
-    return {
+    const agentId = cfg.compiledArtifactsSource?.agentId;
+    const baseRuntime: LocalRuntime = {
       async createSession(input: RunInput): Promise<RunHandle> {
         const prepared = await prepareInitialEntry(cfg, input);
+        const rawAddress =
+          agentId === undefined || input.continuationToken === undefined
+            ? input.continuationToken
+            : unscopeContinuationToken(input.continuationToken, agentId);
         const started = await bootEntry(prepared.entry, input.continuationToken, {
           [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
-          ...(input.parent === undefined ? sessionAddressAttributes(input.continuationToken) : {}),
+          ...(input.parent === undefined ? sessionAddressAttributes(rawAddress) : {}),
+          ...(agentId !== undefined && { [SESSION_AGENT_ATTRIBUTE]: agentId }),
           ...(input.externalInvocation ? buildInvocationAttributes(input.externalInvocation) : {}),
         });
         const delivery = prepared.input.delivery;
@@ -423,6 +435,12 @@ export function createLocalRuntime(
       idle: actor.idle,
       registerWorkflow: runs.registerWorkflow,
       dispose,
+    };
+    if (agentId === undefined) return baseRuntime;
+    return {
+      ...baseRuntime,
+      ...scopeRuntimeContinuations(baseRuntime, agentId),
+      holds: (token) => mailbox.holder(scopeContinuationToken(token, agentId)) !== undefined,
     };
   };
 

@@ -4,6 +4,7 @@ import type { MessageContent, MessagePart } from "#shared/message-content.js";
 
 import type { Answer } from "#shared/input.js";
 import type { HistoryMessageKind } from "#shared/history-message.js";
+import { TURN_ANCHOR_KEY, turnAnchorOf } from "#shared/turn-anchor.js";
 import type { HarnessStepInput } from "#harness/types.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
@@ -175,20 +176,13 @@ export function createFrameworkUserMessage(
   return createUserMessage(kind, content, metadata);
 }
 
-const TURN_ANCHOR_KEY = "eve.turn";
+export { turnAnchorOf };
 export const MESSAGE_ORIGIN_KEY = "eve.origin";
 export const AUTHOR_KIND_KEY = "eve.kind";
 
 export function anchorToTurn<T extends HarnessModelMessage>(message: T, turnId: string): T {
   const metadata = (message as { readonly metadata?: Record<string, unknown> }).metadata;
   return { ...message, metadata: { ...metadata, [TURN_ANCHOR_KEY]: turnId } };
-}
-
-export function turnAnchorOf(message: HarnessModelMessage): string | undefined {
-  const turnId = (message as { readonly metadata?: Record<string, unknown> }).metadata?.[
-    TURN_ANCHOR_KEY
-  ];
-  return typeof turnId === "string" ? turnId : undefined;
 }
 
 export function messageOriginOf(message: HarnessModelMessage): "injected" | undefined {

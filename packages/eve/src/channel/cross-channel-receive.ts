@@ -11,7 +11,7 @@ import type {
 } from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { Runtime, TurnPolicy } from "#channel/types.js";
-import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
 
 export type { CrossChannelTargetHandle, CrossChannelToFn };
 

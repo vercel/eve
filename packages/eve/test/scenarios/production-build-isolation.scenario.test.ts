@@ -373,7 +373,7 @@ async function readPublishedCompilationState(appRoot: string): Promise<Published
 
   const agentEntryPath = join(appRoot, metadata.compile.agentEntry.path);
   const agentEntrySource = await readFile(agentEntryPath, "utf8");
-  expect(agentEntrySource).toContain("createBundledAgentEntry");
+  expect(agentEntrySource).toContain("createAgentEntry");
 
   const serverSource = await readFile(join(appRoot, ".output", "server", "index.mjs"), "utf8");
   expect(serverSource).not.toContain("__eveInstallCompiledArtifactsStep");
