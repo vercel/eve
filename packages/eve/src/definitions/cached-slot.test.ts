@@ -1372,7 +1372,7 @@ describe("live caching and metadataOnly", () => {
       "instructions:first",
       "instructions:second",
     ]);
-    expect(started.filter((entry) => entry.startsWith("memory:")).sort()).toEqual([
+    expect(started.filter((entry) => entry.startsWith("memory:"))).toEqual([
       "memory:personal",
       "memory:team",
     ]);
@@ -1432,7 +1432,7 @@ describe("live caching and metadataOnly", () => {
 
     let slowRecallCalls = 0;
     const recallStarted = Promise.withResolvers<void>();
-    const instructionsDone = Promise.withResolvers<void>();
+    const turnContextEntered = Promise.withResolvers<void>();
     const releaseRecall = Promise.withResolvers<void>();
     const slowCtx = new ContextContainer();
     slowCtx.set(SessionIdKey, `session-slow-recall-${Math.random()}`);
@@ -1443,11 +1443,18 @@ describe("live caching and metadataOnly", () => {
     slowCtx.set(
       SessionAgentKey,
       sessionAgentFromConfig({
+        harness: defineHarness({
+          turnContext: async (_turnCtx, below) => {
+            const p = below();
+            await Promise.resolve();
+            turnContextEntered.resolve();
+            return await p;
+          },
+        }),
         id: "agent",
         instructions: {
           fast: defineDynamic(async () => {
             await recallStarted.promise;
-            instructionsDone.resolve();
             return defineInstructions({ content: "Fast." });
           }),
         },
@@ -1466,7 +1473,7 @@ describe("live caching and metadataOnly", () => {
     turnRunning(slowCtx);
     await runEffects(slowCtx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
     const slowStep = beforeCall(slowCtx, [user("hi")]);
-    await instructionsDone.promise;
+    await turnContextEntered.promise;
     releaseRecall.resolve();
     await slowStep;
     expect(slowRecallCalls).toBe(1);
@@ -1505,6 +1512,43 @@ describe("live caching and metadataOnly", () => {
     await runEffects(failCtx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
     await expect(beforeCall(failCtx, [user("hi")])).rejects.toThrow(DefinitionFailedError);
     expect(failedRecallCalls).toBe(1);
+
+    let cleanupRecallCalls = 0;
+    let failInstructions = true;
+    const cleanupCtx = new ContextContainer();
+    cleanupCtx.set(SessionIdKey, `session-cleanup-recall-${Math.random()}`);
+    cleanupCtx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: cleanupCtx.get(SessionIdKey),
+    } as never);
+    cleanupCtx.set(
+      SessionAgentKey,
+      sessionAgentFromConfig({
+        id: "agent",
+        instructions: {
+          flaky: defineDynamic(async () => {
+            if (failInstructions) throw new Error("instructions boom");
+            return defineInstructions({ content: "Recovered." });
+          }),
+        },
+        memory: {
+          notes: makeMemorySlot(async () => {
+            cleanupRecallCalls += 1;
+            if (cleanupRecallCalls === 1) throw new Error("transient recall boom");
+            return { messages: [{ content: "Recovered recall.", id: "n2" }] };
+          }),
+        } as never,
+        model: "openai/gpt-5.4",
+        name: "agent",
+      }),
+    );
+    turnRunning(cleanupCtx);
+    await runEffects(cleanupCtx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
+    await expect(beforeCall(cleanupCtx, [user("hi")])).rejects.toThrow(DefinitionFailedError);
+    expect(cleanupRecallCalls).toBe(1);
+    failInstructions = false;
+    await beforeCall(cleanupCtx, [user("hi")]);
+    expect(cleanupRecallCalls).toBe(2);
   });
 
   it("keeps unchanged sibling tool and connection versions stable and preserves first-wins connection versions", async () => {

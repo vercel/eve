@@ -216,7 +216,7 @@ export type HarnessLayer = {
   readonly prepareAnnouncements?: (run: InternalLayerRun) => Promise<unknown>;
   readonly prepareSystem?: (run: InternalLayerRun) => Promise<unknown>;
   readonly prepareTools?: (run: InternalLayerRun) => Promise<unknown>;
-  readonly prepareTurnContext?: (run: InternalLayerRun) => Promise<unknown>;
+  readonly prepareTurnContext?: (run: InternalLayerRun) => Promise<(() => void) | void>;
   readonly resolveAnnouncements?: Resolver<Readonly<Record<string, Announcement>>>;
   readonly resolveHarnessModel?: ResolveHarnessModel;
   readonly resolveMessages?: Resolver<readonly AnchoredEntry[]>;
@@ -733,9 +733,11 @@ export function harnessStepDraft(
     baseRun(await loadTools(), await loadSystem()),
   );
   const prepareTurnContextLayers = hasNativeAsyncContext
-    ? stack.layers.flatMap((layer) =>
-        layer.prepareTurnContext !== undefined ? [layer.prepareTurnContext] : [],
-      )
+    ? stack.layers
+        .flatMap((layer) =>
+          layer.prepareTurnContext !== undefined ? [layer.prepareTurnContext] : [],
+        )
+        .reverse()
     : [];
   return {
     announcements: runStage<Readonly<Record<string, Announcement>>>({}, "Announcements", async () =>
@@ -752,12 +754,12 @@ export function harnessStepDraft(
               const pending = prepareTurnContextLayers.map((prepare) =>
                 Promise.resolve()
                   .then(() => prepare(earlyRun))
-                  .catch(() => {}),
+                  .catch(() => undefined),
               );
               try {
                 return await runTurnContext();
               } finally {
-                await Promise.all(pending);
+                for (const cleanup of await Promise.all(pending)) cleanup?.();
               }
             }),
           ),

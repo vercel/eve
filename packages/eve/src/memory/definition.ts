@@ -91,11 +91,6 @@ type RecallOutcome =
   | { readonly ok: true; readonly value: MemoryRecallState }
   | { readonly error: unknown; readonly ok: false };
 
-interface InflightRecall {
-  readonly promise: Promise<RecallOutcome>;
-  readonly settled: () => boolean;
-}
-
 const EMPTY_RECALL_STATE: MemoryRecallState = {
   batches: [],
   cleared: null,
@@ -103,7 +98,7 @@ const EMPTY_RECALL_STATE: MemoryRecallState = {
   scope: "",
 };
 const stepRecallCache = new WeakMap<ContextContainer, Map<string, MemoryRecallState>>();
-const inflightRecallCache = new WeakMap<ContextContainer, Map<string, InflightRecall>>();
+const inflightRecallCache = new WeakMap<ContextContainer, Map<string, Promise<RecallOutcome>>>();
 
 function stepCacheFor(container: ContextContainer): Map<string, MemoryRecallState> {
   let cache = stepRecallCache.get(container);
@@ -114,7 +109,7 @@ function stepCacheFor(container: ContextContainer): Map<string, MemoryRecallStat
   return cache;
 }
 
-function inflightCacheFor(container: ContextContainer): Map<string, InflightRecall> {
+function inflightCacheFor(container: ContextContainer): Map<string, Promise<RecallOutcome>> {
   let cache = inflightRecallCache.get(container);
   if (cache === undefined) {
     cache = new Map();
@@ -137,7 +132,7 @@ function buildMemoryHarness(
   options?: MemoryLayerOptions,
 ): {
   readonly harness: Harness;
-  readonly prepareTurnContext: (run: InternalLayerRun) => Promise<unknown>;
+  readonly prepareTurnContext: (run: InternalLayerRun) => Promise<(() => void) | void>;
 } {
   const id = `memory:${memory.slot}:recall`;
   const append = memory.supersede === "append";
@@ -152,11 +147,9 @@ function buildMemoryHarness(
     scopeCtx: ScopeContext,
     history: readonly ModelMessage[],
     rawPrevious: MemoryRecallState,
-    mode: "evaluate" | "prepare",
   ): {
     readonly cacheKey?: string;
-    readonly entry?: InflightRecall;
-    readonly inflight?: Map<string, InflightRecall>;
+    readonly inflight?: Map<string, Promise<RecallOutcome>>;
     readonly promise: Promise<RecallOutcome>;
   } => {
     const defsState = readDefinitionsState(container);
@@ -196,11 +189,7 @@ function buildMemoryHarness(
     }
     const inflight = inflightCacheFor(container);
     const existing = inflight.get(cacheKey);
-    if (existing !== undefined && (mode === "evaluate" || !existing.settled())) {
-      return { cacheKey, entry: existing, inflight, promise: existing.promise };
-    }
-    let isSettled = false;
-    const settled = () => isSettled;
+    if (existing !== undefined) return { cacheKey, inflight, promise: existing };
     const promise: Promise<RecallOutcome> = (async () => {
       try {
         const recalled = await recallOnce(memory, { ...scopeCtx, history }, cleared, options);
@@ -233,17 +222,16 @@ function buildMemoryHarness(
               };
         const normalized: MemoryRecallState = JSON.parse(JSON.stringify(next));
         cache.set(cacheKey, normalized);
-        if (inflight.get(cacheKey)?.settled === settled) inflight.delete(cacheKey);
         return { ok: true, value: normalized };
       } catch (error) {
         return { error, ok: false };
-      } finally {
-        isSettled = true;
       }
     })();
-    const entry: InflightRecall = { promise, settled };
-    inflight.set(cacheKey, entry);
-    return { cacheKey, entry, inflight, promise };
+    inflight.set(cacheKey, promise);
+    void promise.then((outcome) => {
+      if (outcome.ok && inflight.get(cacheKey) === promise) inflight.delete(cacheKey);
+    });
+    return { cacheKey, inflight, promise };
   };
 
   const evaluateRecallFor = async (
@@ -252,16 +240,15 @@ function buildMemoryHarness(
     history: readonly ModelMessage[],
     rawPrevious: MemoryRecallState,
   ): Promise<MemoryRecallState> => {
-    const { cacheKey, entry, inflight, promise } = startRecallFor(
+    const { cacheKey, inflight, promise } = startRecallFor(
       container,
       scopeCtx,
       history,
       rawPrevious,
-      "evaluate",
     );
     const outcome = await promise;
     if (!outcome.ok) {
-      if (cacheKey !== undefined && entry !== undefined && inflight?.get(cacheKey) === entry) {
+      if (cacheKey !== undefined && inflight?.get(cacheKey) === promise) {
         inflight.delete(cacheKey);
       }
       throw outcome.error;
@@ -269,7 +256,7 @@ function buildMemoryHarness(
     return outcome.value;
   };
 
-  const prepareTurnContext = async (run: InternalLayerRun): Promise<void> => {
+  const prepareTurnContext = async (run: InternalLayerRun): Promise<(() => void) | void> => {
     const container = run.container instanceof ContextContainer ? run.container : activeContainer();
     if (container === undefined) return;
     const obs = observerCtxFor(run);
@@ -280,13 +267,17 @@ function buildMemoryHarness(
       ctx: container,
       session: obs.session,
     };
-    await startRecallFor(
+    const { cacheKey, inflight, promise } = startRecallFor(
       container,
       scopeCtx,
       toAiSdkMessages(obs.history),
       recallState.get(),
-      "prepare",
-    ).promise;
+    );
+    await promise;
+    if (cacheKey === undefined || inflight === undefined) return;
+    return () => {
+      if (inflight.get(cacheKey) === promise) inflight.delete(cacheKey);
+    };
   };
 
   const harness = defineHarness({
