@@ -787,14 +787,14 @@ function activeFrom(operation: "respond" | "send"): ChannelFrom<ChatSdkChannelSt
 async function initializeChat<TAdapters extends ChatSdkAdapters>(
   bot: Chat<TAdapters>,
 ): Promise<void> {
-  // chat keeps a rejected initPromise when adapter.initialize() fails; clear it so the next call retries.
-  const internals = bot as unknown as { initPromise?: Promise<void> | null };
   const pending = bot.initialize();
-  const attempt = internals.initPromise;
+  const attempt: unknown = Reflect.get(bot, "initPromise");
   try {
     await pending;
   } catch (error) {
-    if (attempt != null && internals.initPromise === attempt) internals.initPromise = null;
+    if (attempt != null && Reflect.get(bot, "initPromise") === attempt) {
+      Reflect.set(bot, "initPromise", null);
+    }
     throw error;
   }
 }
