@@ -871,4 +871,109 @@ describe("the Solid binding", () => {
       { body: JSON.stringify({ operationId: "op-vue" }), redirect: "follow" },
     ]);
   });
+
+  it("checks the resume precondition before the reactive owner guard", () => {
+    expect(() => useSolidAgent({ resume: true })).toThrow(
+      "useEveAgent({ resume: true }) requires initialSession or session.",
+    );
+  });
+});
+
+describe("the Vue binding", () => {
+  it("requires initialSession or session when resume is enabled", () => {
+    const scope = effectScope();
+    try {
+      expect(() => scope.run(() => useVueAgent({ resume: true }))).toThrow(
+        "useEveAgent({ resume: true }) requires initialSession or session.",
+      );
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it("skips attaching and resuming during SSR when window is absent", async () => {
+    agent();
+    const scope = effectScope();
+    const binding = scope.run(() =>
+      useVueAgent({
+        baseUrl: "https://eve.test",
+        initialSession: { sessionId: "session_ssr", streamIndex: 0 },
+        prewarm: true,
+        resume: true,
+      }),
+    )!;
+    await Promise.resolve();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(binding.session.value?.sessionId).toBe("session_ssr");
+    expect(binding.status.value).toBe("idle");
+    scope.stop();
+  });
+
+  it("cancels deferred mount resume when disposed, reset, or replaced before microtask flush", async () => {
+    vi.stubGlobal("window", {});
+    const server = agent();
+
+    const disposedScope = effectScope();
+    disposedScope.run(() =>
+      useVueAgent({
+        baseUrl: "https://eve.test",
+        initialSession: { sessionId: "session_1", streamIndex: 0 },
+        resume: true,
+      }),
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    disposedScope.stop();
+    await Promise.resolve();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(server.reading).toBe(0);
+
+    const resetScope = effectScope();
+    const resetBinding = resetScope.run(() =>
+      useVueAgent({
+        baseUrl: "https://eve.test",
+        initialSession: { sessionId: "session_1", streamIndex: 0 },
+        resume: true,
+      }),
+    )!;
+    resetBinding.newSession();
+    await Promise.resolve();
+    expect(fetch).not.toHaveBeenCalled();
+    resetScope.stop();
+
+    const events = linesOf(
+      testTurnFacts(0, "Replaced reply.", ["d_replaced"]),
+      "2026-10-10T00:00:00.000Z",
+    ).flatMap((line, index) => eventsOfLine(line, index, "2026-10-10T00:00:00.000Z"));
+    const replacedScope = effectScope();
+    const replacedBinding = replacedScope.run(() =>
+      useVueAgent({
+        baseUrl: "https://eve.test",
+        initialSession: { sessionId: "session_1", streamIndex: 0 },
+        resume: true,
+      }),
+    )!;
+    await replacedBinding.replaceSession({
+      session: { sessionId: "session_2", streamIndex: events.length },
+      events,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(replacedBinding.session.value?.sessionId).toBe("session_2");
+    replacedScope.stop();
+  });
+
+  it("aborts an in-flight mount resume when the scope is disposed", async () => {
+    vi.stubGlobal("window", {});
+    const server = agent();
+    const scope = effectScope();
+    scope.run(() =>
+      useVueAgent({
+        baseUrl: "https://eve.test",
+        initialSession: { sessionId: "session_1", streamIndex: 0 },
+        resume: true,
+      }),
+    );
+    await vi.waitFor(() => expect(server.reading).toBe(1));
+    scope.stop();
+    await vi.waitFor(() => expect(server.reading).toBe(0));
+  });
 });
