@@ -350,7 +350,7 @@ export async function detachResumableContinuation(
     store,
     callId,
     rec.toolName,
-    def,
+    def === undefined ? undefined : { ...def, toModelOutput: undefined },
     detached.receipt,
     false,
   );
@@ -436,15 +436,7 @@ export async function startInlineResumableContinuation(
   const base = readResumableContinuationState(c);
   const reg = def && registrationOf(def);
   const spec =
-    base &&
-    !(
-      reg?.kind === "durable" &&
-      (reg.batch ||
-        reg.delegation ||
-        reg.tasks ||
-        reg.builtinId === "eve:agent" ||
-        reg.builtinId === "eve:agent_router")
-    )
+    base && !(reg?.kind === "durable" && (reg.batch || reg.delegation || reg.tasks))
       ? resumableSpecOf(helper.specs, base.toolName, def)
       : undefined;
   if (!base || !spec) return { continuation: c, kind: "continuation" };

@@ -325,6 +325,10 @@ export const isDelegateRegistration = (registration: ToolRegistration | undefine
   registration?.kind === "delegate" ||
   (registration?.kind === "durable" && registration.delegation !== undefined);
 
+export const isAgentDelegationBuiltin = (registration: ToolRegistration | undefined): boolean =>
+  registration?.kind === "durable" &&
+  (registration.builtinId === "eve:agent" || registration.builtinId === "eve:agent_router");
+
 export const registrationOf = (value: object): ToolRegistration | undefined =>
   (value as { readonly registration?: ToolRegistration }).registration ??
   (value as { readonly [TOOL_REGISTRATION]?: ToolRegistration })[TOOL_REGISTRATION];

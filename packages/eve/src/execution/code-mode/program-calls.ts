@@ -1,5 +1,9 @@
 import { isAgentModelsWorkflowId } from "#execution/tools/workflow/continuation-state.js";
-import { isDelegateRegistration, registrationOf } from "#execution/core/tool-registration.js";
+import {
+  isAgentDelegationBuiltin,
+  isDelegateRegistration,
+  registrationOf,
+} from "#execution/core/tool-registration.js";
 import { entryPointOf, isAgentTool } from "#execution/tasks/tool-entry-point.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { TASK_ID_INPUT } from "#protocol/task-tools.js";
@@ -14,8 +18,7 @@ export function programCallKind(definition: HarnessToolDefinition): ProgramCallK
     isAgentTool(definition) ||
     isAgentModelsWorkflowId(definition.workflowId) ||
     isDelegateRegistration(reg) ||
-    (reg?.kind === "durable" &&
-      (reg.builtinId === "eve:agent" || reg.builtinId === "eve:agent_router"))
+    isAgentDelegationBuiltin(reg)
   ) {
     return "agent";
   }

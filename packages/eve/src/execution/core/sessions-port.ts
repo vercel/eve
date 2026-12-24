@@ -3,6 +3,7 @@ import type { CoreSubagentDefinition } from "#embed/bare-core-agent.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { ResumableStepEnv, ResumableWaitResult } from "#hosts/fenced/durable-tools.js";
 import type { ContinuationSummary } from "#kernel/continuation.js";
+import { principalOf, type PrincipalAuth } from "#kernel/principal.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import type { AgentReasoningDefinition, RuntimeModelReference } from "#shared/agent-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
@@ -49,6 +50,7 @@ export interface ChildSessionStatus {
   readonly name: string;
   readonly output?: JsonValue;
   readonly pendingApprovals?: readonly ChildSessionApprovalRequest[];
+  readonly resumable?: boolean;
   readonly state:
     | "idle"
     | "working"
@@ -59,6 +61,7 @@ export interface ChildSessionStatus {
     | "cancelled"
     | "closed";
   readonly target: string;
+  readonly toolName?: string;
   readonly usage?: TokenUsage;
   readonly wakeAt?: number;
 }
@@ -106,6 +109,24 @@ export interface ChildSessionsPort {
     answer?: { readonly optionId?: string; readonly text?: string },
   ): Promise<ChildSessionStatus>;
   deny(name: string, interactionId: string, reason?: string): Promise<ChildSessionStatus>;
+}
+
+export function assertSameSteeringPrincipal(
+  name: string,
+  ownerAuth: PrincipalAuth | null | undefined,
+  callerAuth: PrincipalAuth | null | undefined,
+  callerSteeredBy?: readonly (PrincipalAuth | null | undefined)[],
+): void {
+  const ownerPrincipal = principalOf(ownerAuth);
+  if (
+    principalOf(callerAuth ?? null) !== ownerPrincipal ||
+    (callerSteeredBy !== undefined &&
+      callerSteeredBy.some((entry) => principalOf(entry) !== ownerPrincipal))
+  ) {
+    throw new Error(
+      `Cannot steer running task "${name}" from a different principal. Wait for the task to finish or start a new task.`,
+    );
+  }
 }
 
 export interface ChildSessionsHostPort {

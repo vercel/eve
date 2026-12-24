@@ -4,12 +4,11 @@ import { readSerializedSessionSchedule, turnCapabilities } from "#context/sessio
 import { formatEarlierRemoteCallerInputError } from "#protocol/remote-agent-protocol.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 
-import type {
-  SessionCapabilities,
-  SubagentInteractionHookPayload,
-  TurnCaller,
-} from "#channel/types.js";
-import { childResultWakesFrom } from "#execution/agent-sessions/child-wake.js";
+import type { SessionCapabilities, TurnCaller } from "#channel/types.js";
+import {
+  childResultWakesFrom,
+  readWorkflowChildSessionsState,
+} from "#execution/agent-sessions/child-wake.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { SessionStepInput } from "#execution/publish-session-events.js";
 import type {
@@ -183,10 +182,19 @@ export class SessionExecution {
     const { cursor, host } = this.input;
     if (host.cancelWork === undefined) return;
     const state = cursor.sessionState.snapshot.session.state;
+    const childSessions = readWorkflowChildSessionsState(state);
+    const workingChildTaskIds = detachedContinuations(state).flatMap((entry) => {
+      const taskId = entry.task?.taskId ?? entry.callId;
+      if (!holdingDetachedTaskIds([entry]).includes(taskId)) return [];
+      const hasChild =
+        Object.hasOwn(childSessions, taskId) ||
+        Object.values(childSessions).some((rec) => rec.activeCallId === entry.callId);
+      return hasChild ? [taskId] : [];
+    });
     const taskIds = Array.from(
       new Set([
         ...workingDetachedWorkflowTasks(state).map((task) => task.taskId),
-        ...holdingDetachedTaskIds(detachedContinuations(state)),
+        ...workingChildTaskIds,
       ]),
     );
     const turnCalls = options.turnCalls === true && activeWorkflowRunCallIds(state).length > 0;
@@ -194,13 +202,9 @@ export class SessionExecution {
     await cursor.advance((current) => host.cancelWork!({ ...current, reason, taskIds, turnCalls }));
   }
 
-  private async handleSubagentInteraction(payload: SubagentInteractionHookPayload): Promise<void> {
-    await proxySubagentInteraction({ cursor: this.input.cursor, payload });
-  }
-
   private async drainSubagentInteractions(turn: ActiveTurn): Promise<void> {
     for (const payload of turn.takeSubagentInteractions()) {
-      await this.handleSubagentInteraction(payload);
+      await proxySubagentInteraction({ cursor: this.input.cursor, payload });
     }
   }
 
@@ -506,7 +510,7 @@ export class SessionExecution {
           continue;
         }
         case "subagent-interaction":
-          await this.handleSubagentInteraction(next.payload);
+          await proxySubagentInteraction({ cursor: this.input.cursor, payload: next.payload });
           continue;
         case "workflow": {
           if (isContinuationWakeMessage(next.message)) {

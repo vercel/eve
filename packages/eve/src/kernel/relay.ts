@@ -56,6 +56,9 @@ export function resolveRelaySubjectCallId(
         (row.status !== "settled" ||
           isRunningTask(row.taskId ?? taskIdForCall(tables, candidate) ?? childTaskId))
       ) {
+        if (row.taskId === undefined && childTaskId !== undefined) {
+          return tables.tasks[childTaskId]?.startedBy.callId ?? candidate;
+        }
         return candidate;
       }
     }

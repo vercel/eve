@@ -42,7 +42,6 @@ import {
 } from "#hosts/fenced/session-record.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { SESSION_STATE_KEYS, sessionStateSlot } from "#kernel/session-state.js";
-import { principalOf } from "#kernel/principal.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { askedCall } from "#protocol/session-projection/reader.js";
@@ -56,7 +55,7 @@ import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
-import { addTokenUsage } from "#shared/token-usage-math.js";
+import { addTokenUsage, isPositiveTokenUsage } from "#shared/token-usage-math.js";
 
 export {
   childIdOf,
@@ -91,6 +90,7 @@ export interface ChildSessionRecord {
   readonly metadata?: JsonObject;
   readonly model?: string | RuntimeModelReference;
   readonly onSettle: SP.ChildSettlePolicy;
+  readonly outputSchema?: JsonObject;
   readonly prompt?: string;
   readonly reasoning?: AgentReasoningDefinition;
   readonly relayApprovals: SP.ChildApprovalRelay;
@@ -121,7 +121,11 @@ export interface CoreActorRuntime extends FencedActorRuntime {
   readonly externalUsage?: FencedActorConfig["externalUsage"];
   pending(sessionId: string): Promise<readonly CorePendingRequest[]>;
   stopTasks(sessionId: string): Promise<boolean>;
-  subagent?(target: string, overrides?: ChildSessionRuntimeOverrides): CoreActorRuntime | undefined;
+  subagent?(
+    target: string,
+    overrides?: ChildSessionRuntimeOverrides,
+    childSessionId?: string,
+  ): CoreActorRuntime | undefined;
   wakeTasks(
     sessionId: string,
     options?: { readonly abortSignal?: AbortSignal },
@@ -175,8 +179,7 @@ export interface ChildSessionsHostAdapter<
 const viewOf = (r?: SessionRecord) => (r?.state ? storedProjection(r.state).view : undefined);
 const isHumanOnly = (kind: string) => kind === "sign-in" || kind === "budget";
 const toErrStr = (v: JsonValue) => (typeof v === "string" ? v : JSON.stringify(v));
-const isPos = (u?: TokenUsage): u is TokenUsage =>
-  u !== undefined && Object.values(u).some((n) => typeof n === "number" && n > 0);
+const isPos = isPositiveTokenUsage;
 const isEnded = (r?: SessionRecord) => viewOf(r)?.session.status === "ended";
 const isDue = (r: SessionRecord | undefined, at: number) =>
   r !== undefined && !isEnded(r) && isSessionDue(r, at);
@@ -496,6 +499,7 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
     readonly subagent?: (
       target: string,
       overrides?: ChildSessionRuntimeOverrides,
+      childSessionId?: string,
     ) => CoreActorRuntime | undefined;
     readonly subagentRuntime?: boolean;
     readonly tasksOf: (sessionId: string) => Promise<readonly SubagentTaskRef[]>;
@@ -552,7 +556,7 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
   const self: R & CoreActorRuntime = {
     ...base,
     deliver,
-    subagent: (t, overrides) => options.subagent?.(t, overrides),
+    subagent: (t, overrides, childSessionId) => options.subagent?.(t, overrides, childSessionId),
     async pending(sid) {
       const v = viewOf(await base.getRecord(sid));
       const own = v ? openInteractions(v) : [];
@@ -663,6 +667,16 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
   return self;
 }
 
+export const childOverridesOf = (
+  rec: Pick<ChildSessionRecord, "model" | "reasoning">,
+): ChildSessionRuntimeOverrides | undefined =>
+  rec.model === undefined && rec.reasoning === undefined
+    ? undefined
+    : {
+        ...(rec.model !== undefined && { model: rec.model }),
+        ...(rec.reasoning !== undefined && { reasoning: rec.reasoning }),
+      };
+
 export function createChildSessionsHost<
   TDef extends object = Exclude<SP.OpenChildSessionOptions["agent"], string>,
 >(
@@ -675,35 +689,23 @@ export function createChildSessionsHost<
   readonly subagent: (
     target: string,
     overrides?: ChildSessionRuntimeOverrides,
+    childSessionId?: string,
   ) => CoreActorRuntime | undefined;
 } {
   const runtimes = new Map<string, CoreActorRuntime>();
   const overrideRuntimes = new Map<string, CoreActorRuntime>();
+  const liveChildRuntimes = new Map<string, CoreActorRuntime>();
   const MAX_OVERRIDE_RUNTIMES = 32;
   const stableOverrideKey = (target: string, overrides: ChildSessionRuntimeOverrides): string => {
     const model = overrides.model;
     const stableModel =
       model === undefined || typeof model === "string"
         ? model
-        : {
-            ...(model.contextWindowTokens !== undefined && {
-              contextWindowTokens: model.contextWindowTokens,
-            }),
-            ...(model.credentialed !== undefined && { credentialed: model.credentialed }),
-            ...(model.experimentalCacheAwareWaits !== undefined && {
-              experimentalCacheAwareWaits: model.experimentalCacheAwareWaits,
-            }),
-            ...(model.gatewayAgentTag !== undefined && { gatewayAgentTag: model.gatewayAgentTag }),
-            id: model.id,
-            ...(model.liveModelId !== undefined && { liveModelId: model.liveModelId }),
-            ...(model.maxOutputTokens !== undefined && { maxOutputTokens: model.maxOutputTokens }),
-            ...(model.promptCache !== undefined && { promptCache: model.promptCache }),
-            ...(model.providerOptions !== undefined && { providerOptions: model.providerOptions }),
-            ...(model.reasoning !== undefined && { reasoning: model.reasoning }),
-            ...(model.sourceModelOption !== undefined && {
-              sourceModelOption: model.sourceModelOption,
-            }),
-          };
+        : Object.fromEntries(
+            Object.entries(model)
+              .filter(([, value]) => value !== undefined)
+              .sort(([a], [b]) => a.localeCompare(b)),
+          );
     return `${target}\0${JSON.stringify({ model: stableModel, reasoning: overrides.reasoning })}`;
   };
   const dynamicDefs = new Map<string, TDef>();
@@ -714,20 +716,16 @@ export function createChildSessionsHost<
   const now = adapter.now ?? (() => Date.now());
   let memoizedSelfDef: TDef | undefined;
 
-  const overridesOf = (
-    rec: Pick<ChildSessionRecord, "model" | "reasoning">,
-  ): ChildSessionRuntimeOverrides | undefined =>
-    rec.model === undefined && rec.reasoning === undefined
-      ? undefined
-      : {
-          ...(rec.model !== undefined && { model: rec.model }),
-          ...(rec.reasoning !== undefined && { reasoning: rec.reasoning }),
-        };
+  const hasDetachedOwner = (store: SessionStore | undefined, taskId: string): boolean =>
+    (store?.view().turn.detached ?? []).some(
+      (entry) => (entry.task?.taskId ?? entry.callId) === taskId,
+    );
 
   const runtimeFor = (
     target: string,
     inlineDef?: TDef,
     overrides?: ChildSessionRuntimeOverrides,
+    childSessionId?: string,
   ) => {
     const def =
       inlineDef ??
@@ -746,6 +744,20 @@ export function createChildSessionsHost<
         (runtimes.set(target, adapter.child(target, def, [...baseRoute, target])),
         runtimes.get(target)!)
       );
+    }
+    if (
+      overrides.model !== undefined &&
+      typeof overrides.model !== "string" &&
+      overrides.model.dynamicBinding !== undefined
+    ) {
+      if (childSessionId !== undefined) {
+        const live = liveChildRuntimes.get(childSessionId);
+        if (live !== undefined) return live;
+        const created = adapter.child(target, def, [...baseRoute, target], overrides);
+        liveChildRuntimes.set(childSessionId, created);
+        return created;
+      }
+      return adapter.child(target, def, [...baseRoute, target], overrides);
     }
     const key = stableOverrideKey(target, overrides);
     const cached = overrideRuntimes.get(key);
@@ -876,13 +888,15 @@ export function createChildSessionsHost<
       childSessionId: rec.childSessionId,
       ...(rec.childMetadata !== undefined && { metadata: rec.childMetadata }),
       name,
+      ...(rec.resumable === true && { resumable: true }),
       target: rec.target,
+      ...(rec.toolName !== undefined && { toolName: rec.toolName }),
     };
     const err = liveErrors.get(rec.childSessionId) ?? rec.error;
     if (rec.closed) return { ...base, state: "closed" };
     if (rec.cancelled) return { ...base, state: "cancelled" };
     if (err) return { ...base, error: err, state: "failed" };
-    const child = runtimeFor(rec.target, undefined, overridesOf(rec));
+    const child = runtimeFor(rec.target, undefined, childOverridesOf(rec), rec.childSessionId);
     if (!child) return { ...base, error: `Unknown subagent "${rec.target}".`, state: "failed" };
     if (running.has(rec.childSessionId)) return { ...base, state: "working" };
     const cr = await child.getRecord(rec.childSessionId);
@@ -944,7 +958,7 @@ export function createChildSessionsHost<
         throw new Error(
           `Child session "${name}" requires human approval (relayApprovals: "human").`,
         );
-      const child = runtimeFor(rec.target, undefined, overridesOf(rec));
+      const child = runtimeFor(rec.target, undefined, childOverridesOf(rec), rec.childSessionId);
       if (!child) throw new Error(`Unknown subagent "${rec.target}".`);
       const row = viewOf(await child.getRecord(rec.childSessionId))?.interactions[interactionId];
       if (!row || row.status !== "open")
@@ -973,7 +987,12 @@ export function createChildSessionsHost<
         const p = pid();
         const rec = (await readMap(p, env.store))[name];
         if (rec) {
-          const child = runtimeFor(rec.target, undefined, overridesOf(rec));
+          const child = runtimeFor(
+            rec.target,
+            undefined,
+            childOverridesOf(rec),
+            rec.childSessionId,
+          );
           if (child) {
             await stopChild(child, rec.childSessionId, env.ctx);
             await outside(() => running.get(rec.childSessionId));
@@ -995,6 +1014,7 @@ export function createChildSessionsHost<
               await chargeChildUsage(p, env.callId, rec.childSessionId, delta, env.store);
             }
           }
+          liveChildRuntimes.delete(rec.childSessionId);
         } else {
           const orphanId = SP.childIdOf(p, name);
           const workName = env.store?.view().turn.batches.find((b) => env.callId in b.work)?.work[
@@ -1007,10 +1027,7 @@ export function createChildSessionsHost<
         await withdrawCallMirrors(env.store, env.callId);
         if (rec) {
           const taskId = taskIdOf(name, rec);
-          const hasDetachedOwner = (env.store?.view().turn.detached ?? []).some(
-            (entry) => (entry.task?.taskId ?? entry.callId) === taskId,
-          );
-          if (!hasDetachedOwner) {
+          if (!hasDetachedOwner(env.store, taskId)) {
             await emitEnded(env.store, taskId, "cancelled", undefined, "task-cancel");
           }
         }
@@ -1019,7 +1036,7 @@ export function createChildSessionsHost<
         const p = pid();
         const rec = (await readMap(p, env.store))[name];
         if (!rec) return;
-        const child = runtimeFor(rec.target, undefined, overridesOf(rec));
+        const child = runtimeFor(rec.target, undefined, childOverridesOf(rec), rec.childSessionId);
         let total: TokenUsage | undefined;
         let delta: TokenUsage | undefined;
         if (child) {
@@ -1046,12 +1063,10 @@ export function createChildSessionsHost<
           await chargeChildUsage(p, env.callId, rec.childSessionId, delta, env.store);
         }
         const taskId = taskIdOf(name, rec);
-        const hasDetachedOwner = (env.store?.view().turn.detached ?? []).some(
-          (entry) => (entry.task?.taskId ?? entry.callId) === taskId,
-        );
-        if (!hasDetachedOwner) {
+        if (!hasDetachedOwner(env.store, taskId)) {
           await emitEnded(env.store, taskId, "completed", undefined, "closed");
         }
+        liveChildRuntimes.delete(rec.childSessionId);
       },
       deny: (n, id, reason) => answerChild(n, id, "deny", reason),
       async open(name, options) {
@@ -1061,17 +1076,12 @@ export function createChildSessionsHost<
           typeof options.agent === "string"
             ? options.agent
             : (options.target ?? options.agent.id ?? options.agent.name ?? name);
-        const openOverrides =
-          options.model === undefined && options.reasoning === undefined
-            ? undefined
-            : {
-                ...(options.model !== undefined && { model: options.model }),
-                ...(options.reasoning !== undefined && { reasoning: options.reasoning }),
-              };
+        const openOverrides = childOverridesOf(options);
         const child = runtimeFor(
           target,
           typeof options.agent === "string" ? undefined : (options.agent as TDef),
           openOverrides,
+          existing?.closed === true ? undefined : existing?.childSessionId,
         );
         if (!child) throw new Error(`Unknown subagent "${target}".`);
         const turnTag =
@@ -1113,6 +1123,7 @@ export function createChildSessionsHost<
             ? {
                 ...existing,
                 onSettle,
+                ...(options.outputSchema !== undefined && { outputSchema: options.outputSchema }),
                 relayApprovals,
                 ...(resumable && { resumable }),
                 ...(toolName !== undefined && { toolName }),
@@ -1124,6 +1135,7 @@ export function createChildSessionsHost<
                 ...(epoch !== undefined && { epoch }),
                 ...(options.model !== undefined && { model: options.model }),
                 onSettle,
+                ...(options.outputSchema !== undefined && { outputSchema: options.outputSchema }),
                 ...(options.reasoning !== undefined && { reasoning: options.reasoning }),
                 relayApprovals,
                 ...(resumable && { resumable }),
@@ -1132,6 +1144,14 @@ export function createChildSessionsHost<
                 ...(toolName !== undefined && { toolName }),
                 turnId: env.store?.position().turnId,
               };
+        if (
+          openOverrides?.model !== undefined &&
+          typeof openOverrides.model !== "string" &&
+          openOverrides.model.dynamicBinding !== undefined &&
+          !liveChildRuntimes.has(rec.childSessionId)
+        ) {
+          liveChildRuntimes.set(rec.childSessionId, child);
+        }
         const turnId = env.store?.position().turnId;
         if (env.store && turnId) {
           const view = env.store.view().projection.view;
@@ -1155,6 +1175,7 @@ export function createChildSessionsHost<
           if (
             onSettle === "deliver" &&
             resumable !== true &&
+            toolName === undefined &&
             !view.tasks[taskId] &&
             view.calls[env.callId]
           ) {
@@ -1205,7 +1226,7 @@ export function createChildSessionsHost<
         const p = pid();
         const rec = (await readMap(p, env.store))[name];
         if (!rec || rec.closed) throw new Error(`Unknown or closed child session "${name}".`);
-        const child = runtimeFor(rec.target, undefined, overridesOf(rec));
+        const child = runtimeFor(rec.target, undefined, childOverridesOf(rec), rec.childSessionId);
         if (!child) throw new Error(`Unknown subagent "${rec.target}".`);
         const currentStatus = await statusOf(name, rec);
         if (
@@ -1214,18 +1235,12 @@ export function createChildSessionsHost<
             currentStatus.state === "waiting_human") &&
           env.ctx !== undefined
         ) {
-          const callerAuth = env.ctx.get(AuthKey);
-          const callerSteeredBy = env.ctx.get(SteeredByKey);
-          const ownerPrincipal = principalOf(rec.auth);
-          const mismatchedCaller =
-            (callerAuth !== undefined && principalOf(callerAuth) !== ownerPrincipal) ||
-            (callerSteeredBy !== undefined &&
-              callerSteeredBy.some((entry) => principalOf(entry) !== ownerPrincipal));
-          if (mismatchedCaller) {
-            throw new Error(
-              `Cannot steer running task "${name}" from a different principal. Wait for the task to finish or start a new task.`,
-            );
-          }
+          SP.assertSameSteeringPrincipal(
+            name,
+            rec.auth,
+            env.ctx.get(AuthKey),
+            env.ctx.get(SteeredByKey),
+          );
         }
         const turnTag =
           rec.turnId ??
@@ -1274,6 +1289,7 @@ export function createChildSessionsHost<
                   ...auth,
                   deliveries: [{ deliveryId, parts: [{ kind: "text", text: message }] }],
                   message,
+                  ...(rec.outputSchema !== undefined && { outputSchema: rec.outputSchema }),
                 }),
               );
             } catch (error) {
@@ -1373,7 +1389,7 @@ export function createChildSessionsHost<
         return s;
       });
     },
-    subagent: (t, overrides) => runtimeFor(t, undefined, overrides),
+    subagent: (t, overrides, childSessionId) => runtimeFor(t, undefined, overrides, childSessionId),
     async waitChild(env: asks.ResumableStepEnv, wait): Promise<asks.ResumableWaitResult> {
       const { callId, runtime, store } = env;
       const pid = store.session().sessionId;
@@ -1472,7 +1488,7 @@ export function createChildSessionsHost<
 
       const rec = readChildSessionsState(store.session().state)[targetName];
       if (!rec) return await done([]);
-      const child = runtimeFor(rec.target, undefined, overridesOf(rec));
+      const child = runtimeFor(rec.target, undefined, childOverridesOf(rec), rec.childSessionId);
       if (!child) throw new Error(`Unknown subagent "${rec.target}".`);
       const collectUsage = async (cr?: SessionRecord) => {
         const total = positiveUsageOf(cr ?? (await child.getRecord(rec.childSessionId)));
@@ -1547,6 +1563,7 @@ export function createChildSessionsHost<
                   { deliveryId: rec.deliveryId, parts: [{ kind: "text", text: rec.prompt ?? "" }] },
                 ],
               }),
+              ...(rec.outputSchema !== undefined && { outputSchema: rec.outputSchema }),
               ...(rec.prompt !== undefined && { message: rec.prompt }),
             }
           : {

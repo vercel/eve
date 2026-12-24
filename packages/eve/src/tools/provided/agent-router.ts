@@ -1,5 +1,5 @@
 import { decideFor } from "#ai/decide.js";
-import { renderTaskReceipt } from "#execution/tasks/render.js";
+import { renderTaskReceipt, TASK_TOOL_DESCRIPTION } from "#execution/tasks/render.js";
 import {
   AGENT_ROUTER_INPUT_SCHEMA,
   AGENT_ROUTER_TOOL_DESCRIPTION,
@@ -7,6 +7,7 @@ import {
 } from "#execution/tools/agent-router.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import type { JsonValue } from "#shared/json.js";
+import { programCallOutputSchema } from "#tools/framework/agent-contract.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import { frameworkTool } from "./framework-tool.js";
 
@@ -55,7 +56,7 @@ export function agentRouter(): AgentRouterTool {
     defineResumableTool<AgentRouterInput, AgentRouterState, JsonValue>({
       availableInSubagents: false,
       builtinId: "eve:agent_router",
-      description: AGENT_ROUTER_TOOL_DESCRIPTION,
+      description: `${AGENT_ROUTER_TOOL_DESCRIPTION} ${TASK_TOOL_DESCRIPTION}`,
       detaches: true,
       inputSchema: AGENT_ROUTER_INPUT_SCHEMA,
       onCancel: async (state, ctx) => {
@@ -97,9 +98,11 @@ export function agentRouter(): AgentRouterTool {
         );
         const target = await chooseTarget(input.message, criteria, ctx.signal);
         const name = ctx.callId;
+        const outputSchema = programCallOutputSchema(ctx.programCall, input);
         await sessions.open(name, {
           agent: target,
           onSettle: "deliver",
+          ...(outputSchema !== undefined && { outputSchema }),
           relayApprovals: "human",
           toolName,
         });

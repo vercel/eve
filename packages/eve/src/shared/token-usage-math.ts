@@ -34,6 +34,10 @@ export function sameTokenUsage(a: TokenUsage, b: TokenUsage | undefined): boolea
   );
 }
 
+export function isPositiveTokenUsage(usage: TokenUsage | undefined): usage is TokenUsage {
+  return usage !== undefined && Object.values(usage).some((n) => typeof n === "number" && n > 0);
+}
+
 export function usageSince(total: TokenUsage, counted: TokenUsage | undefined): TokenUsage {
   if (counted === undefined) return total;
   const marketCostUsd =

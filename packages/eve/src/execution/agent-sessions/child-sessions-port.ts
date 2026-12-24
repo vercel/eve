@@ -6,21 +6,28 @@ import {
   childResultHookToken,
   readChildResultPayload,
   readWorkflowChildSessionsState,
+  withdrawChildSessionInteractions,
   WORKFLOW_CHILD_SESSIONS_SLOT,
   type WorkflowChildSessionRecord,
 } from "#execution/agent-sessions/child-wake.js";
 import { captureAgentSessionContextFromContainer } from "#execution/agent-sessions/context.js";
-import { remoteReplyHookToken } from "#execution/callback-hook-tokens.js";
-import { recordRemoteReplySecret, type RemoteChildBinding } from "#execution/child-binding.js";
+import { directSessionReplyHookToken } from "#execution/callback-hook-tokens.js";
+import {
+  childStreamPath,
+  recordRemoteReplySecret,
+  remoteChildBindingFrom,
+  type RemoteChildBinding,
+} from "#execution/child-binding.js";
 import {
   consumeContinuationWakes,
   parkDetachedStep,
   peekContinuationWakes,
 } from "#execution/core/continuation-driver.js";
-import type {
-  ChildSessionEvent,
-  ChildSessionsHostPort,
-  ChildSessionStatus,
+import {
+  assertSameSteeringPrincipal,
+  type ChildSessionEvent,
+  type ChildSessionsHostPort,
+  type ChildSessionStatus,
 } from "#execution/core/sessions-port.js";
 import { parkSession, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import type { RunAgentSessions } from "#execution/run-host.js";
@@ -31,19 +38,12 @@ import {
   openChild,
   recordChildSent,
   recordDelegatedUsage,
-  withdrawInteractions,
 } from "#harness/session-machine/transitions.js";
-import { principalOf } from "#kernel/principal.js";
-import {
-  createEveSessionStreamRoutePath,
-  createEveSubagentStreamRoutePath,
-} from "#protocol/routes.js";
 import { isObject } from "#shared/guards.js";
-import { parseJsonValue, type JsonValue } from "#shared/json.js";
+import type { JsonValue } from "#shared/json.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import type { TokenUsage } from "#shared/token-usage.js";
-import { createUlid } from "#shared/ulid.js";
+import { isPositiveTokenUsage } from "#shared/token-usage-math.js";
 
 export interface WorkflowChildSessionsHostOptions {
   readonly agentSessions: RunAgentSessions;
@@ -54,9 +54,6 @@ export interface WorkflowChildSessionsHostOptions {
     binding: RemoteChildBinding,
   ) => Promise<void>;
 }
-
-const isPositiveUsage = (usage: TokenUsage | undefined): usage is TokenUsage =>
-  usage !== undefined && Object.values(usage).some((n) => typeof n === "number" && n > 0);
 
 function sessionAuthFrom(ctx: ContextContainer): SessionAuth {
   const current = ctx.get(AuthKey) ?? null;
@@ -92,8 +89,10 @@ function statusFromRecord(name: string, rec: WorkflowChildSessionRecord): ChildS
     ...(rec.error !== undefined && { error: rec.error }),
     ...(rec.metadata !== undefined && { metadata: rec.metadata }),
     name,
+    ...(rec.resumable === true && { resumable: true }),
     state,
     target: rec.target,
+    ...(rec.toolName !== undefined && { toolName: rec.toolName }),
   };
 }
 
@@ -101,12 +100,8 @@ async function withdrawChildInteractions(
   store: SessionStore,
   childSessionId: string | undefined,
 ): Promise<void> {
-  if (childSessionId === undefined) return;
-  const ids = Object.values(store.view().projection.view.interactions)
-    .filter((row) => row.status === "open" && row.origin?.sessionId === childSessionId)
-    .map((row) => row.interactionId);
-  if (ids.length === 0) return;
-  await store.apply(withdrawInteractions(store.view(), ids, "asker-ended"));
+  const transition = withdrawChildSessionInteractions(store.view(), childSessionId);
+  if (transition !== undefined) await store.apply(transition);
 }
 
 function latchIncomingChildWakes(runtime: StepRuntime, store: SessionStore): ReadonlySet<string> {
@@ -205,7 +200,15 @@ export function createWorkflowChildSessionsHostPort(
             target,
           });
           const resolvedTarget = roster.startTarget(action, isRootSession);
-          let remoteReplyToken: string | undefined;
+          const existing = readWorkflowChildSessionsState(session.state)[name];
+          if (existing !== undefined && existing.closed !== true) {
+            if (existing.target !== target) {
+              throw new Error(
+                `Child session "${name}" is already open for target "${existing.target}".`,
+              );
+            }
+            return statusFromRecord(name, existing);
+          }
           if (resolvedTarget.kind === "remote") {
             if (openOptions.model !== undefined) {
               throw new NonRetryableError(
@@ -217,30 +220,18 @@ export function createWorkflowChildSessionsHostPort(
                 `ctx.agent("${target}", { reasoning }) cannot override a remote agent's reasoning effort. Configure reasoning on the receiving agent.`,
               );
             }
-            const secret = crypto.randomUUID();
-            await recordRemoteReplySecret(parentSessionId, secret);
-            remoteReplyToken = remoteReplyHookToken(`session:${parentSessionId}:${secret}`);
-          }
-          const existing = readWorkflowChildSessionsState(session.state)[name];
-          if (existing !== undefined && existing.closed !== true) {
-            if (existing.target !== target) {
-              throw new Error(
-                `Child session "${name}" is already open for target "${existing.target}".`,
-              );
-            }
-            return statusFromRecord(name, existing);
           }
           const auth = sessionAuthFrom(ctx);
           const next = writeChildRecord(store, name, () => ({
             auth,
-            key: `${parentSessionId}:${name}:${createUlid()}`,
+            ...(resolvedTarget.kind === "remote" && { isRemote: true as const }),
+            key: `${parentSessionId}:${name}:${env.callId}`,
             ...(openOptions.metadata !== undefined && { metadata: openOptions.metadata }),
             ...(openOptions.model !== undefined && { model: openOptions.model }),
             ...(openOptions.outputSchema !== undefined && {
               outputSchema: openOptions.outputSchema,
             }),
             ...(openOptions.reasoning !== undefined && { reasoning: openOptions.reasoning }),
-            ...(remoteReplyToken !== undefined && { remoteReplyToken }),
             ...(openOptions.resumable === true && { resumable: true as const }),
             seq: 0,
             state: "pending",
@@ -259,25 +250,45 @@ export function createWorkflowChildSessionsHostPort(
           }
           const callerAuth = sessionAuthFrom(ctx);
           const isSteering = rec.state === "working";
-          const ownerPrincipal = principalOf(rec.auth?.current);
-          const mismatchedCaller =
-            isSteering &&
-            rec.auth !== undefined &&
-            (principalOf(callerAuth.current) !== ownerPrincipal ||
-              (callerAuth.steeredBy?.some((entry) => principalOf(entry) !== ownerPrincipal) ??
-                false));
-          if (mismatchedCaller) {
-            throw new Error(
-              `Cannot steer running task "${name}" from a different principal. Wait for the task to finish or start a new task.`,
+          if (isSteering && rec.auth !== undefined) {
+            assertSameSteeringPrincipal(
+              name,
+              rec.auth.current,
+              callerAuth.current,
+              callerAuth.steeredBy,
             );
           }
           const session = store.session();
           const parentSessionId = session.sessionId;
           const pos = store.position();
           const turnId = pos.turnId ?? "turn_0";
-          const replyTo = rec.remoteReplyToken ?? parentReplyTo(parentSessionId);
+          const isFirstSend = rec.address === undefined || rec.context === undefined;
+          const effectiveCallId =
+            !isFirstSend && isSteering ? (rec.activeCallId ?? env.callId) : env.callId;
+          const seq = rec.seq + 1;
+          const replyId =
+            !isFirstSend && isSteering
+              ? (rec.activeReplyId ?? `child:${name}:${seq}`)
+              : `child:${name}:${seq}`;
+          const isRemote = rec.isRemote === true || rec.address?.kind === "remote";
+          let remoteReplyToken = rec.remoteReplyToken;
+          let remoteSecret: string | undefined;
+          if (isRemote && (isFirstSend || !isSteering || remoteReplyToken === undefined)) {
+            remoteSecret = crypto.randomUUID();
+            await recordRemoteReplySecret(parentSessionId, remoteSecret, {
+              callId: effectiveCallId,
+              ...(rec.address !== undefined && { childSessionId: rec.address.sessionId }),
+              name,
+            });
+            remoteReplyToken = directSessionReplyHookToken(parentSessionId, remoteSecret);
+          }
+          const replyTo = remoteReplyToken ?? parentReplyTo(parentSessionId);
 
-          if (rec.address === undefined || rec.context === undefined) {
+          let address = rec.address;
+          let context = rec.context;
+          let deliveryId: string | undefined;
+
+          if (isFirstSend) {
             const agentContext = captureAgentSessionContextFromContainer({
               callId: env.callId,
               ctx,
@@ -285,11 +296,9 @@ export function createWorkflowChildSessionsHostPort(
               session,
               turnId,
             });
-            const seq = rec.seq + 1;
-            const replyId = `child:${name}:${seq}`;
             const started = await agentSessions.open({
               auth: callerAuth,
-              callId: env.callId,
+              callId: effectiveCallId,
               context: agentContext,
               key: rec.key,
               message,
@@ -301,34 +310,36 @@ export function createWorkflowChildSessionsHostPort(
               replyTo,
               ...(rec.toolName !== undefined && { toolName: rec.toolName }),
             });
-            onActivity?.();
-            const stream =
-              started.address.kind === "remote"
-                ? createEveSubagentStreamRoutePath({
-                    callId: env.callId,
-                    childSessionId: started.address.sessionId,
-                    parentSessionId,
-                  })
-                : createEveSessionStreamRoutePath(started.address.sessionId);
+            address = started.address;
+            context = agentContext;
+            deliveryId = started.deliveryId;
+            if (started.address.kind === "remote" && remoteSecret !== undefined) {
+              await recordRemoteReplySecret(parentSessionId, remoteSecret, {
+                callId: effectiveCallId,
+                childSessionId: started.address.sessionId,
+                name,
+              });
+            }
+            const stream = childStreamPath({
+              callId: effectiveCallId,
+              kind: started.address.kind,
+              parentSessionId,
+              sessionId: started.address.sessionId,
+            });
             if (started.address.kind === "remote" && recordRemoteBinding !== undefined) {
-              const binding: { -readonly [K in keyof RemoteChildBinding]: RemoteChildBinding[K] } =
-                {
-                  callId: env.callId,
-                  childSessionId: started.address.sessionId,
+              await recordRemoteBinding(
+                parentSessionId,
+                remoteChildBindingFrom({
+                  callId: effectiveCallId,
+                  dynamicBinding: started.address.dynamicBinding,
+                  earlierProtocol: started.address.earlierProtocol,
                   name: started.address.name,
+                  resolverId: started.address.resolverId,
+                  sessionId: started.address.sessionId,
                   streamPath: stream,
                   url: started.address.url,
-                };
-              if (started.address.resolverId !== undefined) {
-                binding.resolverId = started.address.resolverId;
-              }
-              if (started.address.dynamicBinding !== undefined) {
-                binding.dynamicBinding = parseJsonValue(started.address.dynamicBinding);
-              }
-              if (started.address.earlierProtocol !== undefined) {
-                binding.earlierProtocol = started.address.earlierProtocol;
-              }
-              await recordRemoteBinding(parentSessionId, binding);
+                }),
+              );
             }
             const openedView = store.view();
             if (openedView.projection.view.children[started.address.sessionId] === undefined) {
@@ -337,7 +348,7 @@ export function createWorkflowChildSessionsHostPort(
                   openChild(
                     {
                       name: started.address.name,
-                      owner: { callId: env.callId },
+                      owner: { callId: effectiveCallId },
                       sessionId: started.address.sessionId,
                       stream,
                     },
@@ -347,62 +358,30 @@ export function createWorkflowChildSessionsHostPort(
                 ),
               );
             }
-            if (started.deliveryId !== undefined) {
-              await store.apply(
-                unchangedBy(
-                  recordChildSent(
-                    {
-                      callId: env.callId,
-                      childDeliveryId: started.deliveryId,
-                      sessionId: started.address.sessionId,
-                    },
-                    { taskId: name, turnId },
-                  ),
-                  store.view().turn,
-                ),
-              );
-            }
-            const updated = writeChildRecord(store, name, (cur) => ({
-              ...(cur ?? rec),
-              activeCallId: env.callId,
-              activeReplyId: replyId,
-              address: started.address,
+          } else {
+            const receipt = await agentSessions.send({
+              address: address!,
               auth: callerAuth,
-              cancelled: undefined,
-              context: agentContext,
-              error: undefined,
-              pendingResult: undefined,
-              seq,
-              state: "working",
-            }));
-            return statusFromRecord(name, updated);
+              callId: effectiveCallId,
+              context: context!,
+              key: rec.key,
+              message,
+              ...(rec.outputSchema !== undefined && { outputSchema: rec.outputSchema }),
+              replyId,
+              replyTo,
+            });
+            deliveryId = receipt.deliveryId;
           }
 
-          const effectiveCallId = isSteering ? (rec.activeCallId ?? env.callId) : env.callId;
-          const seq = rec.seq + 1;
-          const replyId = isSteering
-            ? (rec.activeReplyId ?? `child:${name}:${seq}`)
-            : `child:${name}:${seq}`;
-          const receipt = await agentSessions.send({
-            address: rec.address,
-            auth: callerAuth,
-            callId: effectiveCallId,
-            context: rec.context,
-            key: rec.key,
-            message,
-            ...(rec.outputSchema !== undefined && { outputSchema: rec.outputSchema }),
-            replyId,
-            replyTo,
-          });
           onActivity?.();
-          if (receipt.deliveryId !== undefined) {
+          if (deliveryId !== undefined && address !== undefined) {
             await store.apply(
               unchangedBy(
                 recordChildSent(
                   {
-                    callId: env.callId,
-                    childDeliveryId: receipt.deliveryId,
-                    sessionId: rec.address.sessionId,
+                    callId: effectiveCallId,
+                    childDeliveryId: deliveryId,
+                    sessionId: address.sessionId,
                   },
                   { taskId: name, turnId },
                 ),
@@ -414,10 +393,13 @@ export function createWorkflowChildSessionsHostPort(
             ...(cur ?? rec),
             activeCallId: effectiveCallId,
             activeReplyId: replyId,
-            auth: isSteering ? (cur?.auth ?? rec.auth) : callerAuth,
+            ...(address !== undefined && { address }),
+            auth: !isFirstSend && isSteering ? (cur?.auth ?? rec.auth) : callerAuth,
             cancelled: undefined,
+            ...(context !== undefined && { context }),
             error: undefined,
             pendingResult: undefined,
+            ...(remoteReplyToken !== undefined && { remoteReplyToken }),
             seq,
             state: "working",
           }));
@@ -514,16 +496,12 @@ export function createWorkflowChildSessionsHostPort(
 
     inspectChildWaits(runtime, store, summaries) {
       const ready = new Set(latchIncomingChildWakes(runtime, store));
-      const wakes = peekContinuationWakes(runtime);
-      for (const wake of wakes) {
+      for (const wake of peekContinuationWakes(runtime)) {
         if (wake.hookToken !== undefined) ready.add(wake.hookToken);
       }
-      const nowMs = Date.now();
+      if (ready.size === 0) return summaries;
       return summaries.map((summary) => {
-        const hitHook =
-          ready.size > 0 && summary.waiting?.hookTokens?.some((token) => ready.has(token)) === true;
-        const timedOut = summary.waiting?.wakeAt !== undefined && nowMs >= summary.waiting.wakeAt;
-        if (!hitHook && !timedOut) return summary;
+        if (summary.waiting?.hookTokens?.some((token) => ready.has(token)) !== true) return summary;
         const { waiting: _waiting, ...runnable } = summary;
         return runnable;
       });
@@ -560,79 +538,62 @@ export function createWorkflowChildSessionsHostPort(
           const result = readChildResultPayload(payload);
           if (result === undefined) continue;
           const usage = result.usage ?? result.outcome?.usageDelta;
-          if (isPositiveUsage(usage)) {
+          if (isPositiveTokenUsage(usage)) {
             await store.apply(recordDelegatedUsage(store.view(), callId, usage));
           }
           await withdrawChildInteractions(store, rec.address?.sessionId);
           const childSessionId = rec.address?.sessionId ?? "";
           const outcomeResult = result.outcome?.result;
-          if (outcomeResult?.kind === "cancelled") {
-            const error = errorMessageOf(result.output, "The agent invocation was cancelled.");
-            writeChildRecord(store, name, (cur) => ({
-              ...(cur ?? rec),
-              cancelled: true,
-              error,
-              pendingResult: undefined,
-              state: "cancelled",
-            }));
-            childEvents.push({
-              childSessionId,
-              error,
-              kind: "cancelled",
-              name,
-              target: rec.target,
-              ...(isPositiveUsage(usage) && { usage }),
-            });
-          } else if (outcomeResult?.kind === "failed" || result.isError === true) {
-            const error = errorMessageOf(
-              outcomeResult?.kind === "failed" ? outcomeResult.error : result.output,
-              "Subagent failed.",
-            );
-            writeChildRecord(store, name, (cur) => ({
-              ...(cur ?? rec),
-              error,
-              pendingResult: undefined,
-              state: "failed",
-            }));
-            childEvents.push({
-              childSessionId,
-              error,
-              kind: "failed",
-              name,
-              target: rec.target,
-              ...(isPositiveUsage(usage) && { usage }),
-            });
-          } else {
-            const output = (
-              outcomeResult?.kind === "succeeded" ? outcomeResult.output : result.output
-            ) as JsonValue;
-            writeChildRecord(store, name, (cur) => ({
-              ...(cur ?? rec),
-              error: undefined,
-              pendingResult: undefined,
-              state: rec.resumable === true ? "idle" : "completed",
-            }));
-            childEvents.push({
-              childSessionId,
-              kind: "settled",
-              name,
-              output: output ?? "",
-              target: rec.target,
-              ...(isPositiveUsage(usage) && { usage }),
-            });
-          }
+          const settled =
+            outcomeResult?.kind === "cancelled"
+              ? {
+                  cancelled: true as const,
+                  error: errorMessageOf(result.output, "The agent invocation was cancelled."),
+                  kind: "cancelled" as const,
+                  state: "cancelled" as const,
+                }
+              : outcomeResult?.kind === "failed" || result.isError === true
+                ? {
+                    error: errorMessageOf(
+                      outcomeResult?.kind === "failed" ? outcomeResult.error : result.output,
+                      "Subagent failed.",
+                    ),
+                    kind: "failed" as const,
+                    state: "failed" as const,
+                  }
+                : {
+                    kind: "settled" as const,
+                    output: ((outcomeResult?.kind === "succeeded"
+                      ? outcomeResult.output
+                      : result.output) ?? "") as JsonValue,
+                    state: rec.resumable === true ? ("idle" as const) : ("completed" as const),
+                  };
+          writeChildRecord(store, name, (cur) => ({
+            ...(cur ?? rec),
+            ...(settled.cancelled === true && { cancelled: true }),
+            error: settled.error,
+            pendingResult: undefined,
+            state: settled.state,
+          }));
+          childEvents.push({
+            childSessionId,
+            ...(settled.error !== undefined && { error: settled.error }),
+            kind: settled.kind,
+            name,
+            ...(settled.kind === "settled" && { output: settled.output }),
+            target: rec.target,
+            ...(isPositiveTokenUsage(usage) && { usage }),
+          });
         }
         return { event: { childEvents, kind: "child" }, kind: "event" };
       }
 
-      if (wait.wakeAt !== undefined && Date.now() >= wait.wakeAt) {
+      const nowMs = runtime.config.now?.() ?? Date.now();
+      if (wait.wakeAt !== undefined && nowMs >= wait.wakeAt) {
         return { event: { childEvents: [], kind: "child", timedOut: true }, kind: "event" };
       }
 
-      const [firstHook, ...restHooks] = [...tokenToChild.keys()];
-      if (firstHook === undefined) {
-        return { event: { childEvents: [], kind: "child" }, kind: "event" };
-      }
+      const [firstHook, ...restHooks] = [...tokenToChild.keys()] as [string, ...string[]];
       await persist({
         hookTokens: [firstHook, ...restHooks],
         ...(wait.wakeAt !== undefined && { wakeAt: wait.wakeAt }),

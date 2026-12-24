@@ -197,31 +197,35 @@ export class ActiveTurn {
     return context === undefined ? { delivery } : { context, delivery };
   }
 
-  takeSubagentInteractions(): SubagentInteractionHookPayload[] {
-    const taken: SubagentInteractionHookPayload[] = [];
+  private drainRuntimeResults<T>(
+    extract: (event: Exclude<RuntimeEvent, "cancelled">) => readonly T[] | T | undefined,
+  ): T[] {
+    const taken: T[] = [];
     const kept: RuntimeEvent[] = [];
     for (const event of this.runtimeResults) {
-      if (event !== "cancelled" && event.kind === "subagent-interaction") {
-        taken.push(event.payload);
-      } else {
+      if (event === "cancelled") {
         kept.push(event);
+        continue;
       }
+      const value = extract(event);
+      if (value === undefined) kept.push(event);
+      else if (Array.isArray(value)) taken.push(...value);
+      else taken.push(value as T);
     }
     this.runtimeResults.splice(0, this.runtimeResults.length, ...kept);
     return taken;
   }
 
+  takeSubagentInteractions(): SubagentInteractionHookPayload[] {
+    return this.drainRuntimeResults((event) =>
+      event.kind === "subagent-interaction" ? event.payload : undefined,
+    );
+  }
+
   takeChildResultWakes(): ContinuationWakePayload[] {
-    const taken: ContinuationWakePayload[] = [];
-    const kept: RuntimeEvent[] = [];
-    for (const event of this.runtimeResults) {
-      if (event !== "cancelled" && event.kind === "runtime-action-result") {
-        taken.push(...childResultWakesFrom(event.results));
-      } else {
-        kept.push(event);
-      }
-    }
-    this.runtimeResults.splice(0, this.runtimeResults.length, ...kept);
+    const taken = this.drainRuntimeResults((event) =>
+      event.kind === "runtime-action-result" ? childResultWakesFrom(event.results) : undefined,
+    );
     const leading = this.input.inbox.takeLeading(
       (
         payload,
@@ -237,15 +241,10 @@ export class ActiveTurn {
   takeBoundaryMessages(
     only?: (message: WorkflowToolRunMessage) => boolean,
   ): WorkflowToolRunMessage[] {
-    const taken: WorkflowToolRunMessage[] = [];
-    const kept: RuntimeEvent[] = [];
-    for (const event of this.runtimeResults) {
+    return this.drainRuntimeResults((event) => {
       const message = asBoundaryMessage(event);
-      if (message === undefined || (only !== undefined && !only(message))) kept.push(event);
-      else taken.push(message);
-    }
-    this.runtimeResults.splice(0, this.runtimeResults.length, ...kept);
-    return taken;
+      return message === undefined || (only !== undefined && !only(message)) ? undefined : message;
+    });
   }
 
   takeAppliedRunMessages(): AppliedRunMessage[] {

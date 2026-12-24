@@ -27,6 +27,30 @@ export async function readFirstRunNamespaceValue(
   }
 }
 
+export async function readLatestRunNamespaceValue(
+  runId: string,
+  namespace: string,
+): Promise<unknown> {
+  const stream = getRun(runId).getReadable<unknown>({ namespace });
+  try {
+    if ((await stream.getTailIndex()) < 0) return undefined;
+    const reader = stream.getReader();
+    let latest: unknown;
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        latest = chunk.value;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return latest;
+  } finally {
+    await stream.cancel().catch(() => {});
+  }
+}
+
 export async function writeRunNamespaceValue(
   runId: string,
   namespace: string,
