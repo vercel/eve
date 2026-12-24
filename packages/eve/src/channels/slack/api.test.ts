@@ -1742,9 +1742,9 @@ describe("api transport options", () => {
     ).toBe(true);
     expect(isSlackThreadlessPlaceholderToken("C123:custom:session", "C123")).toBe(false);
     expect(isSlackThreadlessPlaceholderToken("C123:1700.001", "C123")).toBe(false);
-    expect(isSlackThreadlessPlaceholderToken("C999:550e8400-e29b-41d4-a716-446655440000", "C123")).toBe(
-      false,
-    );
+    expect(
+      isSlackThreadlessPlaceholderToken("C999:550e8400-e29b-41d4-a716-446655440000", "C123"),
+    ).toBe(false);
   });
 
   it("exposes installationTeamId on SlackHandle and SlackWorkspaceHandle", () => {

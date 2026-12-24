@@ -105,6 +105,7 @@
   "SlackSendOptions",
   "SlackSessionKeyContext",
   "SlackSessionKeyResolver",
+  "SlackSessionKeySource",
   "SlackSessionOperations",
   "SlackSessionStatus",
   "SlackSessionTarget",

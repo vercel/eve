@@ -81,6 +81,7 @@ function rebuildSlackContext(
 ): SlackChannelContext {
   const { thread, slack } = buildSlackBinding({
     api,
+    ...(state.appId && { appId: state.appId }),
     ...(unfurls !== undefined && { unfurls }),
     botToken: credentials?.botToken,
     channelId: state.channelId ?? "",
@@ -211,6 +212,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       channelId: null as string | null,
       threadTs: null as string | null,
       teamId: null as string | null,
+      appId: null as string | null,
       installationTeamId: null as string | null,
       triggeringUserId: null,
       triggeringMessageTs: null,
@@ -222,6 +224,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     fetchFile: slackFetchFile,
     metadata(state): SlackInstrumentationMetadata {
       return {
+        ...(state.appId && { appId: state.appId }),
         channelId: state.channelId,
         teamId: state.teamId,
         threadTs: state.threadTs,

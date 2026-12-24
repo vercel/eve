@@ -99,6 +99,7 @@ export async function handleEventPost(input: {
     const runStop = () =>
       handleSlackSessionStopped({
         api: input.api,
+        ...(appId !== undefined && { appId }),
         config,
         event: stopEvent,
         resolveSession: input.resolveSession,
@@ -142,7 +143,7 @@ export async function handleEventPost(input: {
       codeChannelOnly?: SlackCodeChannelOnly,
     ) =>
     () =>
-      kind === "app_mention" && isHandledMention(message, input.handledEvents)
+      kind === "app_mention" && isHandledMention(message, input.handledEvents, appId)
         ? Promise.resolve()
         : dispatchSlackMessage({ ...dispatchInput(kind, message), codeChannelOnly, handler });
 
@@ -192,6 +193,7 @@ export async function handleEventPost(input: {
       : () =>
           dispatchSlackEvent({
             api: input.api,
+            ...(appId !== undefined && { appId }),
             from: input.from,
             resolveSession: input.resolveSession,
             credentials: config.credentials,
@@ -224,7 +226,9 @@ export async function handleEventPost(input: {
   dispatch ??= dispatchOnEvent ?? builtinDefault;
   if (dispatch === null) return new Response("ok");
 
-  if (isDuplicateEvent(envelope, payload.retry, input.handledEvents)) return new Response("ok");
+  if (isDuplicateEvent(envelope, payload.retry, input.handledEvents, appId)) {
+    return new Response("ok");
+  }
 
   input.waitUntil(dispatch());
   return new Response("ok");
@@ -234,10 +238,12 @@ function isDuplicateEvent(
   envelope: SlackEventEnvelope,
   retry: { readonly num?: unknown; readonly reason?: unknown } | undefined,
   handledEvents: Set<string>,
+  appId?: string,
 ): boolean {
   const eventId = envelope.event_id;
   if (!eventId) return false;
-  if (handledEvents.has(eventId)) {
+  const dedupeKey = appId === undefined ? eventId : `${appId}:${eventId}`;
+  if (handledEvents.has(dedupeKey)) {
     log.warn("received a duplicate event", {
       event_id: eventId,
       event_time: envelope.event_time,
@@ -246,12 +252,17 @@ function isDuplicateEvent(
     });
     return true;
   }
-  markEventHandled(eventId, handledEvents);
+  markEventHandled(dedupeKey, handledEvents);
   return false;
 }
 
-function isHandledMention(message: SlackMessage, handledEvents: Set<string>): boolean {
-  const key = slackMentionKey(message);
+function isHandledMention(
+  message: SlackMessage,
+  handledEvents: Set<string>,
+  appId?: string,
+): boolean {
+  const baseKey = slackMentionKey(message);
+  const key = appId === undefined ? baseKey : `${appId}:${baseKey}`;
   if (handledEvents.has(key)) {
     log.debug("skipped a mention another event already delivered", {
       channel: message.channelId,

@@ -59,6 +59,7 @@ export type {
   SlackReceiveTarget,
   SlackSessionKeyContext,
   SlackSessionKeyResolver,
+  SlackSessionKeySource,
   SlackSessionTarget,
   SlackRespondOptions,
   SlackSendOptions,

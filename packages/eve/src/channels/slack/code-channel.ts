@@ -14,8 +14,23 @@ const codeChannelCache = createSlackLookupCache<boolean>({
   ttlMs: Number.POSITIVE_INFINITY,
 });
 
-export function isSlackCodeChannel(channelId: string, request: SlackRequest): Promise<boolean> {
-  return codeChannelCache.getOrLoad(channelId, async () => {
+export interface SlackCodeChannelCacheScope {
+  readonly appId?: string;
+  readonly teamId?: string;
+}
+
+function codeChannelCacheKey(channelId: string, scope?: SlackCodeChannelCacheScope): string {
+  return scope === undefined
+    ? channelId
+    : `${scope.appId ?? ""}:${scope.teamId ?? ""}:${channelId}`;
+}
+
+export function isSlackCodeChannel(
+  channelId: string,
+  request: SlackRequest,
+  scope?: SlackCodeChannelCacheScope,
+): Promise<boolean> {
+  return codeChannelCache.getOrLoad(codeChannelCacheKey(channelId, scope), async () => {
     try {
       const response = await request("conversations.info", { channel: channelId });
       if (response.ok !== true) {
@@ -59,11 +74,13 @@ const TRANSIENT_SLACK_ERRORS: ReadonlySet<string> = new Set([
 const MAX_CODE_CHANNEL_NAME_LENGTH = 80;
 
 export async function createSlackCodeChannel(input: {
+  readonly appId?: string;
   readonly name: string;
   readonly originChannelId: string;
   readonly originTs: string;
   readonly requester: string;
   readonly request: SlackRequest;
+  readonly teamId?: string;
 }): Promise<{ readonly channelId: string; readonly isPrivate: boolean }> {
   const sessionId = createHash("sha256")
     .update(`${input.originChannelId}:${input.originTs}:${input.requester}`)
@@ -85,7 +102,15 @@ export async function createSlackCodeChannel(input: {
   if (typeof channelId !== "string" || channelId.length === 0) {
     throw new Error("Slack did not return a channel id for the new code channel.");
   }
-  codeChannelCache.set(channelId, true);
+  codeChannelCache.set(
+    codeChannelCacheKey(
+      channelId,
+      input.appId !== undefined || input.teamId !== undefined
+        ? { appId: input.appId, teamId: input.teamId }
+        : undefined,
+    ),
+    true,
+  );
   if (originIsPrivate && !isPrivateConversation(await readConversation(input.request, channelId))) {
     const archived = await input.request("agents.conversations.archive", { channel_id: channelId });
     throw fatalError(
