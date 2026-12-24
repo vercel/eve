@@ -294,6 +294,11 @@
                     "run_2.0"
                   ],
                   "runs": 1,
+                  "runtime": {
+                    "agentId": "layout-native-compaction",
+                    "agentName": "layout-native-compaction",
+                    "eveVersion": "<eveVersion>"
+                  },
                   "startedAt": "<time>",
                   "status": "settled",
                   "turnId": "turn_1"

@@ -673,9 +673,8 @@ describe("interactions", () => {
     const { thrownErrorClassName } = await import("#execution/model-port/call/failure.js");
     const { fail, receive } = await import("#harness/session-machine/transitions.js");
     const { emptySessionView } = await import("#protocol/session-projection/fold.js");
-    const { instrumentationEventForTraceDecision } = await import(
-      "#instrumentation/content-policy.js"
-    );
+    const { instrumentationEventForTraceDecision } =
+      await import("#instrumentation/content-policy.js");
 
     const apiErr = new Error("sensitive upstream body");
     apiErr.name = "AI_APICallError";

@@ -405,6 +405,11 @@
                     "run_6.0"
                   ],
                   "runs": 1,
+                  "runtime": {
+                    "agentId": "layout-release",
+                    "agentName": "layout-release",
+                    "eveVersion": "<eveVersion>"
+                  },
                   "startedAt": "<time>",
                   "status": "settled",
                   "turnId": "turn_3"

@@ -293,6 +293,11 @@
                     "run_2.0"
                   ],
                   "runs": 1,
+                  "runtime": {
+                    "agentId": "layout-memory",
+                    "agentName": "layout-memory",
+                    "eveVersion": "<eveVersion>"
+                  },
                   "startedAt": "<time>",
                   "status": "settled",
                   "turnId": "turn_1"

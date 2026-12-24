@@ -295,6 +295,11 @@
                     "run_1.0"
                   ],
                   "runs": 1,
+                  "runtime": {
+                    "agentId": "layout-connections",
+                    "agentName": "layout-connections",
+                    "eveVersion": "<eveVersion>"
+                  },
                   "startedAt": "<time>",
                   "status": "settled",
                   "turnId": "turn_1"
