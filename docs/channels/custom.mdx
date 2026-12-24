@@ -17,19 +17,25 @@ Declare routes, and pass the platform's conversation ID to `from(...)` in each o
 
 ```ts title="agent/channels/support.ts"
 import { defineChannel, POST } from "eve/channels";
+import { localDev, routeAuth, vercelOidc } from "eve/channels/auth";
 
 export default defineChannel({
   routes: [
     // required: one or more routes; put custom routes under /eve/v1/<namespace>/*
     POST("/eve/v1/support/threads/:threadId/messages", async (request, { from, params }) => {
+      // the caller, or an error Response (401 when no entry accepts the request)
+      const auth = await routeAuth(request, [vercelOidc(), localDev()]);
+      if (auth instanceof Response) return auth;
       const body = await request.json();
       // from(address) names the conversation; the same address reaches the same session
-      const delivery = await from(params.threadId).send(body.message, { auth: null });
+      const delivery = await from(params.threadId).send(body.message, { auth });
       return Response.json(delivery, { status: 202 });
     }),
   ],
 });
 ```
+
+A `defineChannel` route has no auth of its own: eve runs its handler for every request to its path. Call `routeAuth(request, auth)` from `eve/channels/auth` with the same [auth walk](../guides/auth-and-route-protection#the-ordered-auth-walk) you'd give `eveChannel()`, such as your app's own `AuthFn`, and pass the caller it returns as `auth`. eve doesn't check that the caller may use the thread or session a route names, so check that before acting on it. A platform webhook verifies the platform's signature instead; see [Channel verification](/docs/concepts/security-model#channel-verification).
 
 A route's `path` is its app URL, without an automatic channel-name prefix. Put custom channel routes under `/eve/v1/<your-channel>/...` so eve forwards them everywhere—standalone deployments, `eve/next`, Vercel services, and named workspace mounts (`/eve/<name>/v1/<your-channel>/...`). eve reserves its own `/eve/v1/` namespaces (`session`, `health`, `info`, `callback`, `connections`, `hooks`, `dev`) and rejects collisions at compile time. A standalone eve server also serves routes outside `/eve/v1/*`; behind `eve/next` or as a Vercel service, [route them to the eve service](/docs/guides/deployment/vercel#compose-agents-with-other-vercel-services) yourself. When a channel registers its own webhook or callback path with a third party, pass its route to `publicRoutePath("/eve/v1/support")` from `eve/channels` so named mounts and custom prefixes are applied automatically.
 
@@ -51,34 +57,48 @@ This fuller version adds commands, a stream route, and an event handler:
 
 ```ts title="agent/channels/support.ts"
 import { defineChannel, GET, POST } from "eve/channels";
+import { localDev, routeAuth, vercelOidc } from "eve/channels/auth";
+
+const authenticate = [vercelOidc(), localDev()];
 
 export default defineChannel({
   routes: [
     POST("/eve/v1/support/threads/:threadId/messages", async (request, { from, params }) => {
+      const auth = await routeAuth(request, authenticate);
+      if (auth instanceof Response) return auth;
       const body = await request.json();
       const source = from(params.threadId);
 
       if (body.message === "/new") {
-        return Response.json(await source.end({ reason: "User requested /new" }));
+        return Response.json(await source.end({ reason: "User requested /new", auth }));
       }
 
-      const delivery = await source.send(body.message, { auth: null });
+      const delivery = await source.send(body.message, { auth });
       return Response.json(delivery, { status: 202 });
     }),
 
-    POST("/eve/v1/support/threads/:threadId/cancel", async (_request, { from, params }) =>
-      Response.json(await from(params.threadId).cancel()),
-    ),
-    POST("/eve/v1/support/threads/:threadId/compact", async (_request, { from, params }) =>
-      Response.json(await from(params.threadId).compact()),
-    ),
-    POST("/eve/v1/support/threads/:threadId/clear", async (_request, { from, params }) =>
-      Response.json(await from(params.threadId).clear()),
-    ),
+    POST("/eve/v1/support/threads/:threadId/cancel", async (request, { from, params }) => {
+      const auth = await routeAuth(request, authenticate);
+      if (auth instanceof Response) return auth;
+      return Response.json(await from(params.threadId).cancel({ auth }));
+    }),
+    POST("/eve/v1/support/threads/:threadId/compact", async (request, { from, params }) => {
+      const auth = await routeAuth(request, authenticate);
+      if (auth instanceof Response) return auth;
+      return Response.json(await from(params.threadId).compact({ auth }));
+    }),
+    POST("/eve/v1/support/threads/:threadId/clear", async (request, { from, params }) => {
+      const auth = await routeAuth(request, authenticate);
+      if (auth instanceof Response) return auth;
+      return Response.json(await from(params.threadId).clear({ auth }));
+    }),
 
     GET(
       "/eve/v1/support/sessions/:sessionId/stream",
       async (request, { attachSession, params }) => {
+        const auth = await routeAuth(request, authenticate);
+        if (auth instanceof Response) return auth;
+        // also check that auth may read this session
         const iterator = attachSession(params.sessionId)
           .stream({ signal: request.signal })
           [Symbol.asyncIterator]();
