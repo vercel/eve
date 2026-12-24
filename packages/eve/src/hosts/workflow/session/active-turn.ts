@@ -1,11 +1,11 @@
 import { pendingSessionEnd } from "#definitions/continuation.js";
-import { controlDeliveryOf } from "#execution/session/control-delivery.js";
+import { controlDeliveryOf } from "#hosts/workflow/session/control-delivery.js";
 import { settleControlDeliveryStep } from "#hosts/workflow/session/settle-control-delivery-step.js";
 import type { ControlOrigin } from "#execution/session/input-queue.js";
 import type { DeliverHookPayload, TurnCaller } from "#channel/types.js";
 import { mapHeldAnswersStep } from "#hosts/workflow/runtime/proxied-deliver-step.js";
-import { ingestDelivery } from "#execution/session/ingest-delivery.js";
-import { admitSessionInboxPayload } from "#execution/session/admission.js";
+import { ingestDelivery } from "#hosts/workflow/session/ingest-delivery.js";
+import { admitSessionInboxPayload } from "#hosts/workflow/session/admission.js";
 import {
   cancelsRunningTurn,
   isSteeringDelivery,
@@ -14,7 +14,7 @@ import {
   type SteeringTurn,
 } from "#kernel/admission.js";
 import { ANONYMOUS_PRINCIPAL } from "#kernel/principal.js";
-import type { SessionExecutionInput } from "#execution/session/turn.js";
+import type { SessionExecutionInput } from "#hosts/workflow/session/turn.js";
 import type { TurnStepPayload } from "#execution/session/turn-step-types.js";
 import { createTurnControl, type TurnControl } from "#execution/session/turn-control.js";
 import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
@@ -28,7 +28,7 @@ import {
   isAppliedRunMessage,
   takeLeadingAppliedRunMessages,
   takeLeadingContinuationWakeMessages,
-} from "#execution/session/workflow-tool-run.js";
+} from "#hosts/workflow/session/workflow-tool-run.js";
 import {
   isContinuationWakeMessage,
   type WorkflowToolWakeMessage,

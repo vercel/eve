@@ -6,7 +6,7 @@ import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { SessionInbox, SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import { SessionInputQueue } from "#execution/session/input-queue.js";
-import { SessionExecution, type SessionTurnHost } from "#execution/session/turn.js";
+import { SessionExecution, type SessionTurnHost } from "#hosts/workflow/session/turn.js";
 import { sleep } from "@workflow/core";
 import { createTurnControl } from "#execution/session/turn-control.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
@@ -19,14 +19,14 @@ import type {
   SessionCapabilities,
   TurnCaller,
 } from "#channel/types.js";
-import { ingestDelivery } from "#execution/session/ingest-delivery.js";
+import { ingestDelivery } from "#hosts/workflow/session/ingest-delivery.js";
 import {
   type SessionStateValues,
   type WithSessionStateDelta,
 } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import type { DurableStepResult, TurnStepInput } from "#execution/session/turn-step-types.js";
-import type { IngestDecision } from "#execution/session/ingest-delivery.js";
+import type { IngestDecision } from "#hosts/workflow/session/ingest-delivery.js";
 import type { PublishedSessionEvents } from "#execution/publish-session-events.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { saveContinuations, suspendStep } from "#harness/session-machine/transitions.js";
@@ -87,7 +87,7 @@ vi.mock("#hosts/workflow/host/turn-step.js", () => ({
 vi.mock("#hosts/workflow/tools/workflow-work-steps.js", () => ({
   cancelWorkflowWorkStep: vi.fn(async () => ({ stateDelta: {} })),
 }));
-vi.mock("#execution/session/ingest-delivery.js", () => ({
+vi.mock("#hosts/workflow/session/ingest-delivery.js", () => ({
   ingestDelivery: vi.fn(),
 }));
 vi.mock("#hosts/workflow/tools/apply-run-messages-step.js", async (importOriginal) => {

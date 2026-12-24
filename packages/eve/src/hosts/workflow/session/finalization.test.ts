@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { finalizeSession } from "#execution/session/finalization.js";
+import { finalizeSession } from "#hosts/workflow/session/finalization.js";
 import { createDurableSessionState } from "#execution/durable-session-store.js";
 import {
   reportChildSessionTeardownFailureStep,

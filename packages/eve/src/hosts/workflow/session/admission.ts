@@ -6,7 +6,7 @@ import type {
   SessionAuthContext,
   SessionControlIdentity,
 } from "#channel/types.js";
-import { controlDeliveryOf } from "#execution/session/control-delivery.js";
+import { controlDeliveryOf } from "#hosts/workflow/session/control-delivery.js";
 import type { ControlSettlement } from "#harness/facts.js";
 import type {
   ControlOrigin,

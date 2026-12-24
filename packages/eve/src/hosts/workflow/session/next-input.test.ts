@@ -2,9 +2,9 @@ import { createTestSessionState } from "#testing/session-state.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DeliverHookPayload, SessionAuthContext } from "#channel/types.js";
-import { nextTurnDelivery } from "#execution/session/next-input.js";
+import { nextTurnDelivery } from "#hosts/workflow/session/next-input.js";
 import { SessionInputQueue } from "#execution/session/input-queue.js";
-import { ingestDelivery } from "#execution/session/ingest-delivery.js";
+import { ingestDelivery } from "#hosts/workflow/session/ingest-delivery.js";
 import type {
   SessionInbox,
   SessionInboxHandle,
@@ -17,7 +17,7 @@ vi.mock("@workflow/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@workflow/core")>()),
   getWorkflowMetadata: () => ({ workflowRunId: "owner-1" }),
 }));
-vi.mock("#execution/session/ingest-delivery.js", () => ({
+vi.mock("#hosts/workflow/session/ingest-delivery.js", () => ({
   ingestDelivery: vi.fn(),
 }));
 vi.mock("#definitions/continuation.js", async (importOriginal) => ({

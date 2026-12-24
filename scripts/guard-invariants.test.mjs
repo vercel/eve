@@ -628,14 +628,14 @@ test("rule 66 counts #hosts/workflow/* imports in host-neutral/local files and s
   const violations = [];
   checkRule66(
     makeFile(
-      "packages/eve/src/execution/session/program.ts",
+      "packages/eve/src/execution/session/state-cursor.ts",
       'import "#hosts/workflow/session/emit-data-step.js";\nimport "#hosts/workflow/session/handoff.js";',
     ),
     violations,
     state,
   );
   assert.deepEqual(violations, []);
-  assert.equal(state.current.get("packages/eve/src/execution/session/program.ts"), 2);
+  assert.equal(state.current.get("packages/eve/src/execution/session/state-cursor.ts"), 2);
 
   checkRule66(
     makeFile(

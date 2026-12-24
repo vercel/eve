@@ -3,7 +3,11 @@ import { isHookConflictError } from "#hosts/workflow/runtime/hook-ownership.js";
 import { sessionHookTokens } from "#execution/session/hook-tokens.js";
 import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 import { createSessionInbox } from "#execution/session-inbox/inbox.js";
-import { failSession, runPreparedSession, type SessionBoot } from "#execution/session/program.js";
+import {
+  failSession,
+  runPreparedSession,
+  type SessionBoot,
+} from "#hosts/workflow/session/program.js";
 import { workflowSessionHost } from "#hosts/workflow/session/workflow-host.js";
 import { createSessionTimeoutControl } from "#hosts/workflow/session/timeout-control.js";
 import { recordSessionOwnerStep } from "#hosts/workflow/session/handoff-steps.js";

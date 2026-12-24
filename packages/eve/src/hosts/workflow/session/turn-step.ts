@@ -126,7 +126,7 @@ import { planAdmission, type DeliveryAdmission } from "#execution/session/delive
 import { getAdapterKind } from "#channel/adapter.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { eventsOf } from "#harness/publication.js";
-import { createTurnEventHandler } from "#execution/session/turn-event-handler.js";
+import { createTurnEventHandler } from "#hosts/workflow/session/turn-event-handler.js";
 import {
   forgetSessionLive,
   installStack as installDefinitions,
@@ -144,7 +144,6 @@ import { defaultContinuationDrivers } from "#execution/default-continuation-driv
 import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { defaultHitlHandlers } from "#execution/hitl/intake.js";
 import { compactHistory } from "#execution/compaction/control.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { buildRuntimeIdentity, type CreateRuntime } from "#execution/node-step.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
 import { reconcileSessionContinuationToken } from "#execution/reconcile-session-continuation-token.js";
@@ -778,7 +777,7 @@ async function runSessionStepBody(
         deferCallerSteeredClear,
         eagerToolExecution: agent.settings.eagerToolExecution === true,
         environment: process.env.NODE_ENV ?? "unknown",
-        eveVersion: resolveInstalledPackageInfo().version,
+        eveVersion: runtimeIdentity.eveVersion,
         handleEvent,
         harness,
         hitl: defaultHitlHandlers,

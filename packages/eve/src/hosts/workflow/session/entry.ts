@@ -2,7 +2,7 @@ import {
   workflowInboxTransport,
   type SessionHook,
 } from "#hosts/workflow/session-inbox/workflow-transport.js";
-import { runPreparedSession } from "#execution/session/program.js";
+import { runPreparedSession } from "#hosts/workflow/session/program.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { workflowSessionHost } from "#hosts/workflow/session/workflow-host.js";
 import { getWorkflowMetadata, getWritable } from "@workflow/core";
@@ -11,7 +11,7 @@ import {
   stampSessionIdentity,
   type BootOutcome,
   type InitialOwnerPorts,
-} from "#execution/session/owner-boot.js";
+} from "#hosts/workflow/session/owner-boot.js";
 import { normalizeSerializableError } from "#execution/workflow-errors.js";
 import { isHookConflictError } from "#hosts/workflow/runtime/hook-ownership.js";
 import {
