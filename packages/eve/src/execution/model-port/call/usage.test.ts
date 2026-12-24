@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  extractGatewayCostUsd,
-  extractGatewayMarketCostUsd,
-  extractProviderCostUsd,
-  readResponseModelId,
-  runUsageOf,
-} from "./usage.js";
+import { extractGatewayCostUsd, readResponseModelId, runUsageOf } from "./usage.js";
 import { toJsonUsage } from "#harness/hitl/budget-request.js";
 import { structuralProviderMetadata } from "#instrumentation/content-policy.js";
 import {
@@ -14,6 +8,7 @@ import {
   readGatewayCostData,
 } from "#instrumentation/tracing/eve/gateway.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
+import { extractProviderCosts } from "#shared/provider-cost.js";
 import { addTokenUsage, sameTokenUsage, usageSince } from "#shared/token-usage-math.js";
 
 const response = (modelId: string) => ({
@@ -56,27 +51,30 @@ describe("readResponseModelId", () => {
 
 describe("provider cost and BYOK marketCostUsd extraction", () => {
   it("extracts Gateway cost first and falls back to OpenRouter usage cost", () => {
-    expect(extractProviderCostUsd({ gateway: { cost: "0.012" } })).toBe(0.012);
+    expect(extractProviderCosts({ gateway: { cost: "0.012" } })).toEqual({ costUsd: 0.012 });
     expect(
-      extractProviderCostUsd({
+      extractProviderCosts({
         gateway: { cost: "0", marketCost: "0.02" },
         openrouter: { usage: { cost: 0.05 } },
       }),
-    ).toBe(0);
-    expect(extractProviderCostUsd({ openrouter: { usage: { cost: 0.03 } } })).toBe(0.03);
-    expect(extractProviderCostUsd({ openrouter: { usage: { cost: "0.04" } } })).toBe(0.04);
+    ).toEqual({ costUsd: 0, marketCostUsd: 0.02 });
+    expect(extractProviderCosts({ openrouter: { usage: { cost: 0.03 } } })).toEqual({
+      costUsd: 0.03,
+    });
+    expect(extractProviderCosts({ openrouter: { usage: { cost: "0.04" } } })).toEqual({
+      costUsd: 0.04,
+    });
     expect(extractGatewayCostUsd({ openrouter: { usage: { cost: 0.03 } } })).toBeUndefined();
-    expect(extractProviderCostUsd({ gateway: { cost: "-1" } })).toBeUndefined();
-    expect(extractProviderCostUsd({ gateway: { cost: "0x10" } })).toBeUndefined();
+    expect(extractProviderCosts({ gateway: { cost: "-1" } })).toEqual({});
+    expect(extractProviderCosts({ gateway: { cost: "0x10" } })).toEqual({});
   });
 
   it("preserves Gateway marketCostUsd alongside charged costUsd through usage math", () => {
     const metadata = { gateway: { cost: "0", marketCost: "0.02" } };
-    expect(extractGatewayMarketCostUsd(metadata)).toBe(0.02);
+    expect(extractProviderCosts(metadata)).toEqual({ costUsd: 0, marketCostUsd: 0.02 });
 
     const a = runUsageOf({
-      costUsd: extractProviderCostUsd(metadata),
-      marketCostUsd: extractGatewayMarketCostUsd(metadata),
+      ...extractProviderCosts(metadata),
       usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } as never,
     })!;
     expect(a.costUsd).toBe(0);

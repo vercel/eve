@@ -12,7 +12,7 @@ import type { KernelConfig } from "#harness/types.js";
 import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
-import { extractProviderCosts, parseNonNegativeUsd } from "#shared/provider-cost.js";
+import { parseNonNegativeUsd } from "#shared/provider-cost.js";
 import { addTokenUsage, sameTokenUsage } from "#shared/token-usage-math.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
@@ -58,18 +58,6 @@ export function extractGatewayCostUsd(
   providerMetadata: ProviderMetadata | undefined,
 ): number | undefined {
   return parseNonNegativeUsd(readGatewayMetadata(providerMetadata)?.cost);
-}
-
-export function extractGatewayMarketCostUsd(
-  providerMetadata: ProviderMetadata | undefined,
-): number | undefined {
-  return parseNonNegativeUsd(readGatewayMetadata(providerMetadata)?.marketCost);
-}
-
-export function extractProviderCostUsd(
-  providerMetadata: ProviderMetadata | undefined,
-): number | undefined {
-  return extractProviderCosts(providerMetadata).costUsd;
 }
 
 export function readGatewayGenerationId(
