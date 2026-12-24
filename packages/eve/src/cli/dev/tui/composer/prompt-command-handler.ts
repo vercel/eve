@@ -3,7 +3,7 @@ import {
   LOGIN_CONNECTION_COMMAND_HINT,
   loginConnectionForCommand,
   type ApplyModelOutcome,
-} from "../../tui-setup-actions.js";
+} from "../setup/setup-actions.js";
 import type {
   PromptCommandHandler,
   PromptCommandHandlerContext,

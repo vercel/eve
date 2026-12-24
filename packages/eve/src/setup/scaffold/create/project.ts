@@ -1,11 +1,10 @@
-import { mkdir, stat } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { basename, resolve } from "node:path";
 
 import type { PackageManagerKind } from "../../package-manager.js";
 import { pinnedNodeEngineMajor } from "../../node-engine.js";
 import type { AgentReasoningDefinition } from "../../../shared/agent-definition.js";
 import { parseChatGptModelSelection } from "../../../shared/chatgpt-model.js";
-import { SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS } from "../update/module-files.js";
 import { pathExists, writeTextFile } from "../files.js";
 import { assertCanCreateInPlace } from "../create-in-place.js";
 import { resolveConnectPackageVersion, resolveVersionToken } from "../version-tokens.js";
@@ -15,34 +14,33 @@ import {
   patchWorkspaceRootPackageJson,
   type WorkspaceRootMutation,
 } from "../workspace-root.js";
-import { WEB_CHANNEL_TEMPLATES } from "./web-template.js";
 import { AGENT_INSTRUCTIONS_TEMPLATE } from "./instructions-template.js";
 import { SCAFFOLDED_AGENT_PATHS } from "./agent-paths.js";
+import {
+  byokProviderEnvVar,
+  CURRENT_DIRECTORY_PROJECT_NAME,
+  DEFAULT_EVE_PACKAGE_CONTRACT,
+  formatEveDependencySpecifier,
+  isEveProject,
+  modelProviderSlug,
+  resolveEvePackageContract,
+  type EvePackageContract,
+} from "./project-meta.js";
 
-export const CURRENT_DIRECTORY_PROJECT_NAME = ".";
+export {
+  byokProviderEnvVar,
+  CURRENT_DIRECTORY_PROJECT_NAME,
+  DEFAULT_EVE_PACKAGE_CONTRACT,
+  formatEveDependencySpecifier,
+  isEveProject,
+  modelProviderSlug,
+  resolveEvePackageContract,
+  type EvePackageContract,
+};
 
 export const DEFAULT_AI_PACKAGE_VERSION = "__AI_SDK_VERSION__";
 export const DEFAULT_ZOD_PACKAGE_VERSION = "__ZOD_VERSION__";
 const DEFAULT_TYPESCRIPT_PACKAGE_VERSION = "__TYPESCRIPT_VERSION__";
-
-export interface EvePackageContract {
-  version: string;
-  nodeEngine: string;
-}
-
-export const DEFAULT_EVE_PACKAGE_CONTRACT: EvePackageContract = {
-  version: "__EVE_PACKAGE_DEPENDENCY_VERSION__",
-  nodeEngine: "__NODE_ENGINE__",
-};
-
-export function resolveEvePackageContract(
-  contract: EvePackageContract = DEFAULT_EVE_PACKAGE_CONTRACT,
-): EvePackageContract {
-  return {
-    version: resolveVersionToken("evePackage.version", contract.version),
-    nodeEngine: resolveVersionToken("evePackage.nodeEngine", contract.nodeEngine),
-  };
-}
 
 interface TemplateContext {
   appName: string;
@@ -57,22 +55,11 @@ interface TemplateContext {
   nodeEngine: string;
 }
 
-export function modelProviderSlug(modelId: string): string {
-  const provider = (modelId.split("/")[0] ?? "").replaceAll(/[^A-Za-z0-9._-]/gu, "");
-  return provider.length > 0 ? provider : "anthropic";
-}
-
-export function byokProviderEnvVar(modelId: string): string {
-  const name = modelProviderSlug(modelId)
-    .toUpperCase()
-    .replaceAll(/[^A-Z0-9]/gu, "_");
-  return `${/^[0-9]/.test(name) ? "_" : ""}${name}_API_KEY`;
-}
-
-export function agentTemplateFiles(
+export async function agentTemplateFiles(
   model: string,
   reasoning?: AgentReasoningDefinition,
-): Record<string, string> {
+): Promise<Record<string, string>> {
+  const { WEB_CHANNEL_TEMPLATES } = await import("./web-template.js");
   return {
     [SCAFFOLDED_AGENT_PATHS.config]: renderAgentTemplate(model, reasoning),
     [SCAFFOLDED_AGENT_PATHS.channel]: WEB_CHANNEL_TEMPLATES.default,
@@ -117,12 +104,6 @@ function renderTemplate(content: string, ctx: TemplateContext): string {
     .replaceAll("__EVE_INIT_TYPESCRIPT_VERSION__", ctx.typescriptPackageVersion)
     .replaceAll("__EVE_INIT_TYPES_NODE_VERSION__", ctx.nodeTypesVersion)
     .replaceAll("__EVE_INIT_NODE_ENGINE__", ctx.nodeEngine);
-}
-
-export function formatEveDependencySpecifier(versionOrSpecifier: string): string {
-  return /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z-.]+)?$/.test(versionOrSpecifier)
-    ? `^${versionOrSpecifier}`
-    : versionOrSpecifier;
 }
 
 const BASE_AGENT_TEMPLATE = `import { defineAgent } from "eve";
@@ -186,8 +167,9 @@ export const ROOT_ONLY_PACKAGE_JSON_TEMPLATE_SUFFIX = `,
   }
 `;
 
-const SHARED_TEMPLATE_FILES: Record<string, string> = {
-  "README.md": `# __EVE_INIT_APP_NAME__
+function sharedTemplateFiles(channelTemplate: string): Record<string, string> {
+  return {
+    "README.md": `# __EVE_INIT_APP_NAME__
 
 This is an [eve](https://eve.dev) agent bootstrapped with [\`eve init\`](https://eve.dev/docs/reference/cli#eve-init).
 
@@ -222,9 +204,9 @@ eve deploy
 
 \`eve deploy\` links a Vercel project if needed and deploys the agent to production. See the [eve deployment documentation](https://eve.dev/docs/guides/deployment/vercel) for authentication, environment variables, and deployment options.
 `,
-  [SCAFFOLDED_AGENT_PATHS.channel]: WEB_CHANNEL_TEMPLATES.default,
-  [SCAFFOLDED_AGENT_PATHS.instructions]: AGENT_INSTRUCTIONS_TEMPLATE,
-  "tsconfig.json": `{
+    [SCAFFOLDED_AGENT_PATHS.channel]: channelTemplate,
+    [SCAFFOLDED_AGENT_PATHS.instructions]: AGENT_INSTRUCTIONS_TEMPLATE,
+    "tsconfig.json": `{
   "compilerOptions": {
     "target": "ES2022",
     "module": "esnext",
@@ -238,7 +220,7 @@ eve deploy
   "include": ["agent/**/*.ts", "evals/**/*.ts"]
 }
 `,
-  ".gitignore": `node_modules
+    ".gitignore": `node_modules
 .env*
 !.env.example
 .eve
@@ -250,7 +232,7 @@ dist
 .DS_Store
 *.tsbuildinfo
 `,
-  ".vercelignore": `node_modules
+    ".vercelignore": `node_modules
 .env*
 .eve
 .next
@@ -258,7 +240,7 @@ dist
 .nitro
 dist
 `,
-  "AGENTS.md": `# eve Agent App
+    "AGENTS.md": `# eve Agent App
 
 This project uses the eve framework: an agent is a directory of files under \`agent/\`, and eve compiles and runs it.
 
@@ -316,17 +298,19 @@ A setup may report \`eve link\` as a prerequisite; run it, then retry the contin
 
 Run the validation the task requests. When it does not establish the behavior you changed, run the narrowest relevant check.
 `,
-  "CLAUDE.md": `@AGENTS.md
+    "CLAUDE.md": `@AGENTS.md
 `,
-};
+  };
+}
 
 function templateFiles(input: {
   byokProvider: boolean;
   includeRootOnlyPackageJsonFields: boolean;
+  channelTemplate: string;
 }): Record<string, string> {
   return {
     [SCAFFOLDED_AGENT_PATHS.config]: input.byokProvider ? BYOK_AGENT_TEMPLATE : BASE_AGENT_TEMPLATE,
-    ...SHARED_TEMPLATE_FILES,
+    ...sharedTemplateFiles(input.channelTemplate),
     "package.json": packageJsonTemplate(input.includeRootOnlyPackageJsonFields),
   };
 }
@@ -389,11 +373,13 @@ export async function scaffoldBaseProject(options: ScaffoldBaseProjectOptions): 
   };
 
   await mkdir(targetRoot, { recursive: true });
+  const { WEB_CHANNEL_TEMPLATES } = await import("./web-template.js");
 
   for (const [relPath, content] of Object.entries(
     templateFiles({
       byokProvider,
       includeRootOnlyPackageJsonFields: !workspaceMember,
+      channelTemplate: WEB_CHANNEL_TEMPLATES.default,
     }),
   )) {
     const filePath = `${targetRoot}/${relPath}`;
@@ -419,14 +405,4 @@ export async function scaffoldBaseProject(options: ScaffoldBaseProjectOptions): 
   });
 
   return targetRoot;
-}
-
-export async function isEveProject(projectRoot: string): Promise<boolean> {
-  for (const extension of SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS) {
-    try {
-      await stat(join(projectRoot, "agent", `agent${extension}`));
-      return true;
-    } catch {}
-  }
-  return false;
 }

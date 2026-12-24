@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { readProjectLink } from "./project-resolution.js";
 import type { Prompter } from "./prompter.js";
-import { resolveVercelHostFrameworkPreset } from "./scaffold/index.js";
+import { resolveVercelHostFrameworkPreset } from "./scaffold/update/channels.js";
 import { isForbiddenApiFailure, normalizeVercelApiResult } from "./vercel-api-failure.js";
 import {
   parseVercelJson,

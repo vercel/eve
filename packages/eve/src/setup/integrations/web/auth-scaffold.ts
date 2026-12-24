@@ -3,11 +3,6 @@ import { basename, dirname, join, relative, sep } from "node:path";
 
 import { appendEnv } from "#setup/append-env.js";
 import { writeTextFile } from "#setup/scaffold/files.js";
-import {
-  WEB_APP_SIGN_IN_WITH_VERCEL_TEMPLATE_FILES,
-  WEB_APP_TEMPLATE_FILES,
-  WEB_CHANNEL_TEMPLATES,
-} from "#setup/scaffold/create/web-template.js";
 import { resolveWebPackageVersions } from "#setup/scaffold/update/web-options.js";
 
 async function readOptional(path: string): Promise<string | undefined> {
@@ -25,6 +20,11 @@ export async function prepareWebAuthScaffold(input: {
   webRoot?: string;
   force?: boolean;
 }): Promise<() => Promise<void>> {
+  const {
+    WEB_APP_SIGN_IN_WITH_VERCEL_TEMPLATE_FILES,
+    WEB_APP_TEMPLATE_FILES,
+    WEB_CHANNEL_TEMPLATES,
+  } = await import("#setup/scaffold/create/web-template.js");
   const webRoot = input.webRoot ?? join(input.environmentRoot, "apps", "web");
   const channelPath = join(input.agentAppRoot, "agent", "channels", "eve.ts");
   const authPath = relative(dirname(channelPath), join(webRoot, "lib", "auth.js"))
