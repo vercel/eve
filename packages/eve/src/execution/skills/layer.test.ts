@@ -8,7 +8,7 @@ import {
   evaluateValues,
   evaluationError,
   type DynamicSource,
-} from "#compiler/stack/stack.fixtures.js";
+} from "#runtime-stack/stack.fixtures.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
@@ -18,7 +18,7 @@ import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
 import {
   installStack as installDefinitions,
   restoreStack as restoreDefinitions,
-} from "#definitions/cached-slot.js";
+} from "#runtime-stack/runtime-effects.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 import { HostSandbox } from "#sandbox/providers/host.js";
 import { modelSkillRootOf } from "./layer.js";

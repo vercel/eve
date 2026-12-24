@@ -41,12 +41,12 @@ import {
   parentModelLayerFor,
   resolveEveDynamicModel,
   staticModelLayer,
-} from "#compiler/stack/compiled-stack.js";
-import { connectionLayerFor } from "#compiler/stack/connections.js";
+} from "#runtime-stack/compiled-stack.js";
+import { connectionLayerFor } from "#runtime-stack/connections.js";
 import { dynamicInstructionsLayer } from "#execution/instructions/layer.js";
 import { createSkillFileSync, skillLayer } from "#execution/skills/layer.js";
 import { subagentLayerFor } from "#execution/subagents/layer.js";
-import { staticToolsLayer, toolLayerFor } from "#compiler/stack/tools.js";
+import { staticToolsLayer, toolLayerFor } from "#runtime-stack/tools.js";
 import type { PublicAgentDynamicModelResult } from "#shared/agent-definition.js";
 import { parseJsonValue } from "#shared/json.js";
 

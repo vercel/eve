@@ -19,7 +19,7 @@ import type { WorkflowToolRunInput } from "#execution/tools/workflow/types.js";
 import { createLogger, logError } from "#context/logging.js";
 import { createUlid } from "#shared/ulid.js";
 import type { ActorMailbox, ActorTimers } from "./actor.js";
-import { lookupCodeWorkflow } from "./code-workflows.js";
+import { lookupCodeWorkflow } from "#execution/tools/workflow/code-workflows.js";
 import { runWithInProcessWorkflowHost } from "./workflow-shim.js";
 
 const log = createLogger("execution.in-process.runs");

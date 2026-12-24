@@ -1,12 +1,12 @@
 import { expect, it, vi } from "vitest";
 
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
-import { recordRemoteChildBinding } from "#execution/child-binding.js";
+import { recordRemoteChildBinding } from "#hosts/workflow/runtime/child-binding.js";
 import { applyRunMessagesStep } from "#hosts/workflow/tools/apply-run-messages-step.js";
 import { createTestSessionState } from "#testing/session-state.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 
-vi.mock("#execution/child-binding.js", () => ({ recordRemoteChildBinding: vi.fn() }));
+vi.mock("#hosts/workflow/runtime/child-binding.js", () => ({ recordRemoteChildBinding: vi.fn() }));
 vi.mock("#execution/publish-session-events.js", async (importOriginal) => ({
   ...(await importOriginal()),
   publishSessionEvents: vi.fn(

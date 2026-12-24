@@ -2,7 +2,7 @@ import type { ChannelAdapter } from "#channel/adapter.js";
 import { getAdapterKind } from "#channel/adapter.js";
 import { HTTP_ADAPTER } from "#channel/http.js";
 import { SCHEDULE_ADAPTER } from "#channel/schedule.js";
-import { subagentAdapter } from "#hosts/runtime/workflow-host.js";
+import { subagentAdapter } from "#hosts/runtime/subagent-adapter.js";
 import type { RuntimeRegistryEntryLocation } from "#internal/runtime-registry.js";
 import { RuntimeRegistryError } from "#internal/runtime-registry.js";
 import {

@@ -510,7 +510,7 @@ export function checkRule44(file, violations) {
 
 const PROVIDED_TOOLS_DIR = "packages/eve/src/tools/provided/";
 const PROVIDED_WORKFLOW_TOOLS_DIR = "packages/eve/src/hosts/workflow/tools/provided/";
-const PROVIDED_WORKFLOW_TOOL_IMPORTS = new Set(["#hosts/runtime/provided-workflow-tools.js"]);
+const PROVIDED_WORKFLOW_TOOL_IMPORTS = new Set(["#services/provided-workflow-tools.js"]);
 const AGENT_TOOL_BODY_PATH = "packages/eve/src/hosts/workflow/subagents/workflow.ts";
 const EVE_PUBLIC_ENTRY_SPECIFIERS = new Set(
   Object.values(require(join(REPO_ROOT, "packages/eve/package.json")).exports)
@@ -1275,7 +1275,7 @@ const EXTENDED_LEAF_IMPORTS = [
   ["source-change", ["cli/", "setup/"]],
   ["setup", ["cli/", "testing/"]],
   ["memory", ["public/memory/"]],
-  ["framework", ["public/", "compiler/"]],
+  ["framework", ["public/", "compiler/", "agent-config/"]],
 ];
 const EXTENDED_LEAF_EXEMPTIONS = [
   (from, target) => from === "public/internal/scaffold.ts" && target.startsWith("#setup/scaffold/"),
@@ -1287,10 +1287,12 @@ const EXTENDED_LEAF_EXEMPTIONS = [
   (from, target) =>
     from === "services/dev-client/credential-gate.ts" && target === "#setup/vercel-deployment.js",
   (from, target) =>
-    (from === "compiler/stack/compiled-stack.ts" || from === "execution/session/turn-step.ts") &&
+    (from === "runtime-stack/compiled-stack.ts" || from === "execution/session/turn-step.ts") &&
     target === "#memory/definition.js",
   (from, target) =>
-    (from === "internal/authored-definition/memory.ts" || from === "compiler/types.ts") &&
+    (from === "internal/authored-definition/memory.ts" ||
+      from === "compiler/types.ts" ||
+      from === "agent-config/types.ts") &&
     target === "#memory/index.js",
   (from, target) =>
     (from === "internal/nitro/host/build-application.ts" ||
@@ -1469,26 +1471,29 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
       "tools/withdraw-step.js",
     ],
     "hosts/local/runs.ts": ["runtime/framework-workflow-bodies.js", "tools/run.js"],
-    "hosts/local/runtime.ts": ["tools/apply-run-messages.js"],
+    "hosts/local/runtime.ts": ["runtime/child-binding.js", "tools/apply-run-messages.js"],
     "hosts/local/workflow-shim.ts": ["tools/step-execution.js", "tools/step.js"],
-    "hosts/runtime/provided-workflow-tools.ts": [
-      "dynamic-workflow/tool.js",
-      "subagents/workflow.js",
-      "tools/agent-router-workflow.js",
+    "hosts/runtime/subagent-adapter.ts": ["subagents/adapter.js"],
+    "hosts/runtime/workflow-callbacks.ts": [
+      "session-inbox/owner.js",
+      "subagent-callback.js",
+      "webhook-route.js",
     ],
     "hosts/runtime/workflow-host.ts": [
       "invocation/owned-run.js",
       "invocation/workflow-execution.js",
       "run-storage.js",
       "runtime.js",
-      "session-inbox/owner.js",
-      "subagent-callback.js",
-      "subagents/adapter.js",
       "subscriptions/owner.js",
-      "webhook-route.js",
     ],
+    "hosts/runtime/workflow-run-reader.ts": ["invocation/owned-run.js"],
     "hosts/runtime/workflow-tool-stubs.ts": ["tool-stub-submission.js", "world.js"],
     "hosts/runtime/world-strategy.ts": ["default-world.js"],
+    "services/provided-workflow-tools.ts": [
+      "dynamic-workflow/tool.js",
+      "subagents/workflow.js",
+      "tools/agent-router-workflow.js",
+    ],
     "internal/nitro/host/build-deployment-id.ts": ["deployment-id.js"],
     "internal/nitro/host/compiled-artifacts.ts": ["world-target.js"],
     "internal/nitro/host/host-routes.ts": ["flow-route.js", "queue.js"],
@@ -1800,7 +1805,10 @@ export function checkRule95(file, violations) {
 
 const WORKFLOW_WORLD_IMPORT_RE = /^#hosts\/(?:workflow|world)\//;
 const WORKFLOW_DYNAMIC_BRIDGE_FILES = new Set([
+  "hosts/runtime/subagent-adapter.ts",
+  "hosts/runtime/workflow-callbacks.ts",
   "hosts/runtime/workflow-host.ts",
+  "hosts/runtime/workflow-run-reader.ts",
   "hosts/runtime/workflow-tool-stubs.ts",
 ]);
 
@@ -1818,7 +1826,7 @@ export const WORKFLOW_QUARANTINE_PREFIXES = [
 
 export const WORKFLOW_QUARANTINE_FILES = new Set([
   ...WORKFLOW_DYNAMIC_BRIDGE_FILES,
-  "hosts/runtime/provided-workflow-tools.ts",
+  "services/provided-workflow-tools.ts",
   "hosts/runtime/world-strategy.ts",
   "internal/nitro/routes/runtime-stack.ts",
   "internal/package-imports.ts",
@@ -1902,6 +1910,8 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkRule95(file, v);
   checkRule96WorkflowQuarantine(file, v);
   checkRule97NoFunctionToStringCacheKey(file, v);
+  if (state.rule100 !== undefined) collectRule100ValueImports(file, state.rule100);
+  checkRule101PhaseDag(file, v);
 }
 
 export function checkRule97NoFunctionToStringCacheKey(file, violations) {
@@ -1934,4 +1944,177 @@ export function checkRule97NoFunctionToStringCacheKey(file, violations) {
       );
     }
   });
+}
+
+// ---------- Rule 100: shrink-only Tarjan runtime value-import SCC guard ----------
+
+function isRuntimeValueImport(imp) {
+  if (imp.isTypeOnly || imp.kind === "import-type") return false;
+  const stmt = imp.statement;
+  if (stmt === undefined) return true;
+  if (imp.kind === "import" && stmt.importClause !== undefined) {
+    const clause = stmt.importClause;
+    if (
+      clause.name === undefined &&
+      clause.namedBindings !== undefined &&
+      ts.isNamedImports(clause.namedBindings)
+    ) {
+      const elements = clause.namedBindings.elements;
+      if (elements.length > 0 && elements.every((el) => el.isTypeOnly)) return false;
+    }
+  }
+  if (
+    imp.kind === "export" &&
+    stmt.exportClause !== undefined &&
+    ts.isNamedExports(stmt.exportClause)
+  ) {
+    const elements = stmt.exportClause.elements;
+    if (elements.length > 0 && elements.every((el) => el.isTypeOnly)) return false;
+  }
+  return true;
+}
+
+export function collectRule100ValueImports(file, rule100State) {
+  if (
+    !file.posix.startsWith(EVE_SRC) ||
+    !file.posix.endsWith(".ts") ||
+    file.posix.endsWith(".d.ts")
+  ) {
+    return;
+  }
+  if (isTestFile(file.posix) || file.posix.startsWith(EVE_TESTING_DIR)) return;
+  const from = file.posix.slice(EVE_SRC.length);
+  let targets = rule100State.edgesByFile.get(from);
+  if (targets === undefined) {
+    targets = new Set();
+    rule100State.edgesByFile.set(from, targets);
+  }
+  for (const imp of file.getImports().imports) {
+    if (!isRuntimeValueImport(imp)) continue;
+    const resolved = aliasOfSpecifier(file.posix, imp.specifier);
+    if (!resolved.startsWith("#")) continue;
+    const target = resolved.slice(1).replace(/\.js$/, ".ts");
+    if (target !== from) targets.add(target);
+  }
+}
+
+export function findRuntimeValueSccs(edgesByFile) {
+  let index = 0;
+  const indices = new Map();
+  const lowlink = new Map();
+  const stack = [];
+  const onStack = new Set();
+  const sccs = [];
+
+  function strongConnect(v) {
+    indices.set(v, index);
+    lowlink.set(v, index);
+    index += 1;
+    stack.push(v);
+    onStack.add(v);
+
+    const neighbors = edgesByFile.get(v);
+    if (neighbors !== undefined) {
+      for (const w of [...neighbors].sort()) {
+        if (!edgesByFile.has(w)) continue;
+        if (!indices.has(w)) {
+          strongConnect(w);
+          lowlink.set(v, Math.min(lowlink.get(v), lowlink.get(w)));
+        } else if (onStack.has(w)) {
+          lowlink.set(v, Math.min(lowlink.get(v), indices.get(w)));
+        }
+      }
+    }
+
+    if (lowlink.get(v) === indices.get(v)) {
+      const comp = [];
+      while (true) {
+        const w = stack.pop();
+        onStack.delete(w);
+        comp.push(w);
+        if (w === v) break;
+      }
+      if (comp.length > 1) {
+        sccs.push(comp.sort());
+      }
+    }
+  }
+
+  for (const v of [...edgesByFile.keys()].sort()) {
+    if (!indices.has(v)) strongConnect(v);
+  }
+  sccs.sort((a, b) => b.length - a.length || a[0].localeCompare(b[0]));
+  return sccs;
+}
+
+export function checkRule100RuntimeValueSccs(edgesByFile, baselineSccs, violations) {
+  const baselineSets = (baselineSccs ?? []).map((members) => new Set(members));
+  const currentSccs = findRuntimeValueSccs(edgesByFile);
+  for (const scc of currentSccs) {
+    const allowed = baselineSets.some((baseSet) => scc.every((member) => baseSet.has(member)));
+    if (!allowed) {
+      violations.push({
+        rule: 100,
+        file: `${EVE_SRC}${scc[0]}`,
+        message: `runtime value-import SCC of ${scc.length} files [${scc.join(", ")}] is not covered by \`rule100_runtimeValueSccs\` baseline. Break the cycle instead of adding new runtime value-import cycles.`,
+      });
+    }
+  }
+}
+
+// ---------- Rule 101: Compilation/Lowering Phase DAG (zero baseline) ----------
+
+const AGENT_CONFIG_FORBIDDEN_ALL_RE =
+  /^#(?:internal|hosts|compiler|execution|embed|runtime-stack|lowering|sandbox|services|cli)\//;
+const AGENT_CONFIG_FORBIDDEN_VALUE_RE = /^(?:#models\/|node:fs(?:\/|$)|node:child_process$)/;
+const COMPILER_FORBIDDEN_VALUE_RE =
+  /^#(?:lowering|runtime-stack|hosts|execution|embed|sandbox|internal\/nitro)\//;
+const COMPILER_FORBIDDEN_TYPE_RE =
+  /^#(?:lowering|runtime-stack|hosts|embed|sandbox|internal\/nitro)\//;
+const LOWERING_FORBIDDEN_ALL_RE = /^#(?:compiler|internal|cli)\//;
+const LOWERING_ALLOWED_HOSTS_SPECIFIERS = new Set(["#hosts/register-eve-host.js"]);
+
+export function checkRule101PhaseDag(file, violations) {
+  if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
+  if (file.posix.startsWith(EVE_TESTING_DIR)) return;
+  const from = file.posix.slice(EVE_SRC.length);
+
+  if (from.startsWith("agent-config/")) {
+    checkImports(file, violations, 101, (imp, resolved) => {
+      if (AGENT_CONFIG_FORBIDDEN_ALL_RE.test(resolved)) {
+        return `imports ${resolved} from pure \`agent-config/\` leaf. \`agent-config/\` cannot depend on internal, host, compiler, runtime, execution, sandbox, or service modules.`;
+      }
+      if (isRuntimeValueImport(imp) && AGENT_CONFIG_FORBIDDEN_VALUE_RE.test(resolved)) {
+        return `value-imports ${resolved} from pure \`agent-config/\` leaf. Keep \`agent-config/\` free of model runtime and filesystem/process I/O.`;
+      }
+      return undefined;
+    });
+    return;
+  }
+
+  if (from.startsWith("compiler/")) {
+    checkImports(file, violations, 101, (imp, resolved) => {
+      const valueImport = isRuntimeValueImport(imp);
+      if (valueImport && COMPILER_FORBIDDEN_VALUE_RE.test(resolved)) {
+        return `value-imports ${resolved} from compile-time \`compiler/\` phase. Keep \`compiler/\` strictly above lowering, runtime-stack, hosts, execution, embed, sandbox, and Nitro.`;
+      }
+      if (!valueImport && COMPILER_FORBIDDEN_TYPE_RE.test(resolved)) {
+        return `imports ${resolved} from compile-time \`compiler/\` phase. Move shared config types to \`#agent-config/*\` instead.`;
+      }
+      return undefined;
+    });
+    return;
+  }
+
+  if (from.startsWith("lowering/")) {
+    checkImports(file, violations, 101, (_imp, resolved) => {
+      if (LOWERING_FORBIDDEN_ALL_RE.test(resolved)) {
+        return `imports ${resolved} from \`lowering/\`. \`lowering/\` sits strictly below \`compiler/\` and cannot import \`#compiler/*\`, \`#internal/*\`, or \`#cli/*\`.`;
+      }
+      if (resolved.startsWith("#hosts/") && !LOWERING_ALLOWED_HOSTS_SPECIFIERS.has(resolved)) {
+        return `imports ${resolved} from \`lowering/\`. \`lowering/\` cannot depend on \`#hosts/*\` (except \`#hosts/register-eve-host.js\`).`;
+      }
+      return undefined;
+    });
+  }
 }

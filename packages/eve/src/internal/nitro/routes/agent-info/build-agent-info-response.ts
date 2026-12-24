@@ -1,6 +1,6 @@
 import type { AgentInfoResult, AgentInfoSource } from "#client/agent-info-schema.js";
 import type { AgentSourceOwner, CompiledModuleBinding } from "#compiler/source-graph.js";
-import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
+import { resolveConnectionValue } from "#agent-config/connections.js";
 import { isDynamicSentinel } from "#dynamic/definition.js";
 import { instructionEntriesOf, type RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { flattenAgentConfigExtensions } from "#hosts/runtime/lower-agent-config.js";

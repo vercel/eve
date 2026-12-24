@@ -2,6 +2,13 @@ import type { ModuleDefinitionExport } from "#definitions/authoring/source.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { AgentModelOptionsDefinition, AgentToolExposure } from "#shared/agent-definition.js";
+import {
+  expectFunction,
+  expectObjectRecord,
+  expectOnlyKnownKeys,
+} from "#agent-config/object-record.js";
+
+export { expectFunction, expectObjectRecord, expectOnlyKnownKeys };
 
 export function interopAuthoredModuleNamespace(namespace: unknown): unknown {
   if (typeof namespace !== "object" || namespace === null) return namespace;
@@ -29,14 +36,6 @@ export async function materializeAuthoredModuleExport<TDefinition>(
   }
 
   return exportValue;
-}
-
-export function expectObjectRecord(value: unknown, message: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error(message);
-  }
-
-  return value as Record<string, unknown>;
 }
 
 export function expectString(value: unknown, message: string): string {
@@ -68,17 +67,6 @@ export function expectPositiveInteger(value: unknown, message: string): number {
   return value;
 }
 
-export function expectFunction<TFunction extends (...args: never[]) => unknown>(
-  value: unknown,
-  message: string,
-): TFunction {
-  if (typeof value !== "function") {
-    throw new Error(message);
-  }
-
-  return value as TFunction;
-}
-
 export function expectProviderOptions(
   value: unknown,
   message: string,
@@ -90,20 +78,6 @@ export function expectProviderOptions(
     providerOptions[key] = entryRecord as JsonObject;
   }
   return providerOptions;
-}
-
-export function expectOnlyKnownKeys(
-  record: Record<string, unknown>,
-  knownKeys: readonly string[],
-  message: string,
-): void {
-  const knownKeySet = new Set(knownKeys);
-
-  for (const key of Object.keys(record)) {
-    if (!knownKeySet.has(key)) {
-      throw new Error(`${message} Unknown key "${key}".`);
-    }
-  }
 }
 
 export function getOptionalStringRecordProperty(

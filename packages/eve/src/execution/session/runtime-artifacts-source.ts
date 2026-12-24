@@ -1,9 +1,25 @@
 import { readFile, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
 
 import { parseModelMetadata, type ModelMetadata } from "#compiler/model-catalog.js";
-import type { ResolvedChannelDefinition } from "#compiler/types.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
+import {
+  createBundledRuntimeCompiledArtifactsSource,
+  createDiskRuntimeCompiledArtifactsSource,
+  createMemoryRuntimeCompiledArtifactsSource,
+  EMPTY_MODEL_METADATA,
+  getRuntimeCompiledArtifactsCacheKey,
+  getRuntimeCompiledArtifactsSandboxAppRoot,
+  readBundledCompiledArtifacts,
+  resolveRuntimeCompilerArtifactPaths,
+  type BundledCompiledArtifacts,
+  type RuntimeBundledCompiledArtifactsSource,
+  type RuntimeCompiledArtifactsSource,
+  type RuntimeCompilerArtifactPaths,
+  type RuntimeDiskCompiledArtifactsSource,
+  type RuntimeMemoryCompiledArtifactsSource,
+  type StaticAgentEntry,
+  type WithBundledCompiledArtifactsInput,
+} from "#execution/session/runtime-artifacts-core.js";
 import {
   createRuntimeSession,
   getActiveRuntimeSession,
@@ -22,77 +38,26 @@ import {
 import type { DynamicSubagentAgentConfig } from "#shared/dynamic-agent-config.js";
 import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import { resolveAppRootPaths } from "#shared/portable-app-root.js";
-import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 import { stampScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
 
-export type RuntimeCompiledArtifactsSource =
-  | RuntimeBundledCompiledArtifactsSource
-  | RuntimeDiskCompiledArtifactsSource
-  | RuntimeMemoryCompiledArtifactsSource;
-
-interface SourceIdentity {
-  readonly agentId?: string;
-}
-
-export interface RuntimeMemoryCompiledArtifactsSource extends SourceIdentity {
-  readonly agentConfig: RuntimeAgentDefinition;
-  readonly appRoot: string;
-  readonly hostMetadata?: HostBuildMetadata;
-  readonly id: string;
-  readonly kind: "memory";
-  readonly metadata: CompileMetadata | null;
-  readonly modelMetadata: ModelMetadata;
-  readonly sandboxAppRoot?: string;
-  sandboxPreparedArtifacts?: SandboxPreparedArtifactsManifest;
-  readonly sandboxScope?: string;
-}
-
-export interface RuntimeBundledCompiledArtifactsSource extends SourceIdentity {
-  readonly kind: "bundled";
-  readonly sandboxScope?: string;
-}
-
-export interface RuntimeDiskCompiledArtifactsSource extends SourceIdentity {
-  readonly appRoot: string;
-  readonly kind: "disk";
-  readonly materializationRef?: string;
-  readonly sandboxAppRoot?: string;
-  readonly sandboxScope?: string;
-  readonly scheduleCollectionsSource?: RuntimeCompiledArtifactsSource;
-}
-
-export interface RuntimeCompilerArtifactPaths {
-  readonly agentEntryPath: string;
-  readonly appRoot: string;
-  readonly compileDirectoryPath: string;
-  readonly compileMetadataPath: string;
-  readonly diagnosticsPath: string;
-  readonly discoveryDirectoryPath: string;
-  readonly discoveryManifestPath: string;
-  readonly modelMetadataPath: string;
-  readonly sandboxPreparedArtifactsPath: string;
-}
-
-export interface StaticAgentEntry {
-  readonly agentConfig: RuntimeAgentDefinition;
-  readonly agentName: string;
-  readonly hostMetadata: HostBuildMetadata;
-}
-
-export interface BundledCompiledArtifacts {
-  readonly agentConfig?: RuntimeAgentDefinition;
-  readonly agentEntry?: StaticAgentEntry;
-  readonly hostMetadata?: HostBuildMetadata;
-  readonly loadAgentEntry?: () => Promise<StaticAgentEntry>;
-  readonly loadRootChannels?: () => Promise<readonly ResolvedChannelDefinition[]>;
-  readonly metadata?: CompileMetadata;
-  readonly modelMetadata?: ModelMetadata;
-  readonly sandboxPreparedArtifacts?: SandboxPreparedArtifactsManifest;
-}
-
-export interface WithBundledCompiledArtifactsInput extends BundledCompiledArtifacts {
-  readonly sessionId?: string;
-}
+export {
+  createBundledRuntimeCompiledArtifactsSource,
+  createDiskRuntimeCompiledArtifactsSource,
+  createMemoryRuntimeCompiledArtifactsSource,
+  EMPTY_MODEL_METADATA,
+  getRuntimeCompiledArtifactsCacheKey,
+  getRuntimeCompiledArtifactsSandboxAppRoot,
+  readBundledCompiledArtifacts,
+  resolveRuntimeCompilerArtifactPaths,
+  type BundledCompiledArtifacts,
+  type RuntimeBundledCompiledArtifactsSource,
+  type RuntimeCompiledArtifactsSource,
+  type RuntimeCompilerArtifactPaths,
+  type RuntimeDiskCompiledArtifactsSource,
+  type RuntimeMemoryCompiledArtifactsSource,
+  type StaticAgentEntry,
+  type WithBundledCompiledArtifactsInput,
+};
 
 export class LoadAgentEntryError extends Error {
   readonly agentEntryPath?: string;
@@ -110,74 +75,6 @@ export class CompileMetadataVersionMismatchError extends Error {
   }
 }
 
-export const EMPTY_MODEL_METADATA: ModelMetadata = {
-  fetchedAt: null,
-  kind: "eve-model-metadata",
-  models: [],
-  providerAliases: {},
-  version: 1,
-};
-
-export const createBundledRuntimeCompiledArtifactsSource = (
-  sandboxScope?: string,
-): RuntimeBundledCompiledArtifactsSource =>
-  sandboxScope === undefined ? { kind: "bundled" } : { kind: "bundled", sandboxScope };
-
-export const createDiskRuntimeCompiledArtifactsSource = (
-  appRoot: string,
-  options: { readonly sandboxAppRoot?: string; readonly sandboxScope?: string } = {},
-): RuntimeDiskCompiledArtifactsSource => ({
-  appRoot,
-  kind: "disk",
-  ...(options.sandboxAppRoot !== undefined && { sandboxAppRoot: options.sandboxAppRoot }),
-  ...(options.sandboxScope !== undefined && { sandboxScope: options.sandboxScope }),
-});
-
-export const createMemoryRuntimeCompiledArtifactsSource = (
-  input: Omit<RuntimeMemoryCompiledArtifactsSource, "kind">,
-): RuntimeMemoryCompiledArtifactsSource => ({ ...input, kind: "memory" });
-
-export const getRuntimeCompiledArtifactsSandboxAppRoot = (
-  source: RuntimeCompiledArtifactsSource,
-): string | undefined =>
-  source.kind === "disk" || source.kind === "memory"
-    ? (source.sandboxAppRoot ?? source.appRoot)
-    : undefined;
-
-export function getRuntimeCompiledArtifactsCacheKey(
-  source: RuntimeCompiledArtifactsSource,
-): string {
-  const agent = source.agentId === undefined ? "" : `:agent=${encodeURIComponent(source.agentId)}`;
-  if (source.kind === "memory") return `memory:${source.id}${agent}`;
-  if (source.kind !== "disk") return `bundled${agent}`;
-  const base = `disk:${source.appRoot}${agent}`;
-  return source.scheduleCollectionsSource === undefined
-    ? base
-    : `${base}:schedules=${getRuntimeCompiledArtifactsCacheKey(source.scheduleCollectionsSource)}`;
-}
-
-export function resolveRuntimeCompilerArtifactPaths(
-  appRoot: string,
-  artifactsRoot?: string,
-): RuntimeCompilerArtifactPaths {
-  const resolvedAppRoot = resolve(appRoot);
-  const eveRoot =
-    artifactsRoot === undefined ? join(resolvedAppRoot, ".eve") : resolve(artifactsRoot);
-  const discoveryDirectoryPath = join(eveRoot, "discovery");
-  const compileDirectoryPath = join(eveRoot, "compile");
-  return {
-    agentEntryPath: join(compileDirectoryPath, "agent-entry.mjs"),
-    appRoot: resolvedAppRoot,
-    compileDirectoryPath,
-    compileMetadataPath: join(compileDirectoryPath, "compile-metadata.json"),
-    diagnosticsPath: join(discoveryDirectoryPath, "diagnostics.json"),
-    discoveryDirectoryPath,
-    discoveryManifestPath: join(discoveryDirectoryPath, "agent-discovery-manifest.json"),
-    modelMetadataPath: join(compileDirectoryPath, "model-metadata.json"),
-    sandboxPreparedArtifactsPath: join(compileDirectoryPath, "sandbox-prepared-artifacts.json"),
-  };
-}
-
 export const installBundledCompiledArtifacts = (input: BundledCompiledArtifacts): void =>
   setRuntimeSessionCompiledArtifacts(getActiveRuntimeSession(), { ...input });
 
@@ -193,9 +90,6 @@ export async function withBundledCompiledArtifacts<T>(
     },
   );
 }
-
-export const readBundledCompiledArtifacts = (): BundledCompiledArtifacts | null =>
-  getActiveRuntimeSession().compiledArtifacts;
 
 export interface CompiledArtifactsOverride {
   readonly resolve: (
@@ -465,7 +359,7 @@ export async function resolveSessionAgentFromSource(input: {
 
   const pending = (async () => {
     const [{ sessionAgentFromConfig }, entry] = await Promise.all([
-      import("#hosts/runtime/lower-agent-config.js"),
+      import("#lowering/lower-agent-config.js"),
       loadStaticAgentEntry({ compiledArtifactsSource: source }),
     ]);
     let agentConfig = entry.agentConfig;

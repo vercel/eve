@@ -19,8 +19,8 @@ import {
   createSubscriptionsSearchSource,
   readSubscriptionAccessFromContext,
 } from "#execution/subscriptions/harness.js";
-import { isMockModel } from "#internal/mock-model-identity.js";
-import type { ModelMetadata } from "#internal/model-catalog.js";
+import type { ModelMetadata } from "#models/catalog.js";
+import { isMockModel } from "#models/mock-model-identity.js";
 import type { RuntimeModelReference } from "#models/bootstrap.js";
 import {
   resolveRuntimeModelSelection,

@@ -1,5 +1,5 @@
 import { stopLateAgentSessionStep } from "#hosts/workflow/agent-sessions/steps.js";
-import { recordRemoteChildBinding } from "#execution/child-binding.js";
+import { recordRemoteChildBinding } from "#hosts/workflow/runtime/child-binding.js";
 import {
   applyRunMessagesOn,
   type ApplyRunMessagesInput,

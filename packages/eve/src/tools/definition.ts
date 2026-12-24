@@ -15,7 +15,7 @@ import {
   withRegistration,
   wrapResumableSpecStart,
 } from "#execution/core/tool-registration.js";
-import { stampDefinitionKey } from "#internal/authored-definition/source-identity.js";
+import { stampDefinitionKey } from "#definitions/authoring/source-identity.js";
 import { isPlainRecord } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ToolDirectory } from "#shared/harness-definition.js";

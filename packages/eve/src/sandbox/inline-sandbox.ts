@@ -14,7 +14,10 @@ import { createRuntimeSandboxRegistry, type RuntimeSandboxRegistry } from "#sand
 import { createSandboxProviderFiles } from "#sandbox/runtime/provider-files.js";
 import { createSandboxProviderIdentity } from "#sandbox/runtime/provider-identity.js";
 import { createConnectionSession } from "#sandbox/runtime/session.js";
-import { normalizeSkillPackage, writeSkillPackagesToSandbox } from "#sandbox/skill-package.js";
+import { isParentSandboxConfig } from "#agent-config/sandbox.js";
+import { normalizeSkillPackage } from "#agent-config/skill-package.js";
+import type { InlineSandboxDefinition } from "#agent-config/types.js";
+import { writeSkillPackagesToSandbox } from "#sandbox/skill-package.js";
 import {
   createSandboxPreparedArtifactsManifest,
   type SandboxPreparedArtifactsManifest,
@@ -26,7 +29,7 @@ import { editFile } from "#tools/provided/edit-file.js";
 import { readFile } from "#tools/provided/read-file.js";
 import { writeFile } from "#tools/provided/write-file.js";
 
-import type { InlineSandboxDefinition } from "./blueprint.js";
+export { isParentSandboxConfig };
 
 export const DEFAULT_SANDBOX_TOOLS: Readonly<Record<string, ToolDefinition<any, any>>> = {
   bash,
@@ -34,12 +37,6 @@ export const DEFAULT_SANDBOX_TOOLS: Readonly<Record<string, ToolDefinition<any, 
   write_file: writeFile,
   edit_file: editFile,
 };
-
-const PARENT_SANDBOX_SYMBOL = Symbol.for("eve.sandbox-parent-definition");
-
-export function isParentSandboxConfig(sandbox: unknown): boolean {
-  return typeof sandbox === "function" && Reflect.get(sandbox, PARENT_SANDBOX_SYMBOL) === true;
-}
 
 export interface ParentSandboxRef {
   readonly nodeId: string;

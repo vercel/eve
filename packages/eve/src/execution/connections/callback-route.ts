@@ -2,7 +2,7 @@ import { isSignInCallbackToken } from "#execution/callback-hook-tokens.js";
 import { deliverToHostedHook } from "#execution/hosts.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import { PayloadTooLargeError, readLimitedText } from "#hosts/runtime/http-security.js";
-import { workflowCallbacks } from "#hosts/runtime/workflow-host.js";
+import { workflowCallbacks } from "#hosts/runtime/workflow-callbacks.js";
 
 import type { RouteContext } from "#definitions/authoring/channel.js";
 import { buildAuthorizationCallbackPage } from "#connections/runtime/authorization-callback-page.js";

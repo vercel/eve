@@ -13,7 +13,7 @@ import {
   dynamicTools,
   evaluationError,
   definitionSession,
-} from "#compiler/stack/stack.fixtures.js";
+} from "#runtime-stack/stack.fixtures.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";

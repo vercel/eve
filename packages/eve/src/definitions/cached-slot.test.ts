@@ -39,14 +39,14 @@ import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-
 import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { runApprovedCalls } from "#execution/hitl/approved-calls.js";
-import { takeTurnFailure } from "#compiler/stack/hooks.js";
+import { takeTurnFailure } from "#runtime-stack/hooks.js";
 import {
   announcedNext as announcedWithHarness,
   beforeModelCall,
   definitionHarnessOf,
   definitionSession,
   dynamicTools as dynamicToolsWithHarness,
-} from "#compiler/stack/stack.fixtures.js";
+} from "#runtime-stack/stack.fixtures.js";
 import {
   MEMOS_CAP,
   dynamicConnectionVersions,
@@ -54,11 +54,10 @@ import {
   forgetSessionLive,
   memoBytes,
   readDefinitionsState,
-  restoreStack as restoreDefinitions,
-  runEffects,
   slotsOf,
   writeDefinitionsState,
 } from "#definitions/cached-slot.js";
+import { restoreStack as restoreDefinitions, runEffects } from "#runtime-stack/runtime-effects.js";
 
 const user = (content: string): ModelMessage => ({ content, role: "user" });
 

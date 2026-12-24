@@ -1,18 +1,10 @@
+import type { RemoteChildBinding } from "#channel/types.js";
 import { readInProcessRemoteBinding } from "#execution/hosts.js";
-import { workflowStorage } from "#hosts/runtime/workflow-host.js";
+import { readFirstRunNamespaceValue, writeRunNamespaceValue } from "#hosts/workflow/run-storage.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 
-export interface RemoteChildBinding {
-  readonly callId: string;
-  readonly childSessionId: string;
-  readonly name: string;
-  readonly streamPath: string;
-  readonly url: string;
-  readonly resolverId?: string;
-  readonly dynamicBinding?: JsonValue;
-  readonly earlierProtocol?: number;
-}
+export type { RemoteChildBinding };
 
 function namespaceOf(childSessionId: string): string {
   return `eve.child.${childSessionId}`;
@@ -22,11 +14,7 @@ export async function recordRemoteChildBinding(
   parentSessionId: string,
   binding: RemoteChildBinding,
 ): Promise<void> {
-  await workflowStorage.writeRunNamespaceValue(
-    parentSessionId,
-    namespaceOf(binding.childSessionId),
-    binding,
-  );
+  await writeRunNamespaceValue(parentSessionId, namespaceOf(binding.childSessionId), binding);
 }
 
 export async function readRemoteChildBinding(
@@ -35,10 +23,7 @@ export async function readRemoteChildBinding(
 ): Promise<RemoteChildBinding | undefined> {
   const inProcess = readInProcessRemoteBinding<RemoteChildBinding>(parentSessionId, childSessionId);
   if (inProcess !== undefined) return inProcess;
-  const value = await workflowStorage.readFirstRunNamespaceValue(
-    parentSessionId,
-    namespaceOf(childSessionId),
-  );
+  const value = await readFirstRunNamespaceValue(parentSessionId, namespaceOf(childSessionId));
   return value === undefined ? undefined : parseBinding(value, childSessionId);
 }
 

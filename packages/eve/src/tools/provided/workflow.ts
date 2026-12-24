@@ -5,7 +5,7 @@ import {
   parseWorkflowProgramOptions,
   type WorkflowProgramOptions,
 } from "#execution/dynamic-workflow/schema.js";
-import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
+import { providedWorkflowTools } from "#services/provided-workflow-tools.js";
 import type { JsonValue } from "#public/events/index.js";
 import {
   defineWorkflowTool,

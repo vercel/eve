@@ -4,7 +4,7 @@ import { z } from "zod";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { EMPTY_STACK, resolveStep } from "#definitions/harness/stack.js";
-import { toolsLayer } from "#compiler/stack/tools.js";
+import { toolsLayer } from "#runtime-stack/tools.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { resolveCoreHost } from "#context/core-host.js";
 import { saveContinuations } from "#harness/session-machine/transitions.js";

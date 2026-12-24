@@ -14,7 +14,7 @@ import type { SessionContext } from "#context/session-context.js";
 import { ensureSandboxAccess, type EnsuredSandboxAccess } from "#sandbox/ensure.js";
 import { createLogger, logError } from "#context/logging.js";
 import { ownerReference } from "#execution/agent-sessions/owner.js";
-import { resolveSessionAgent } from "#execution/session/runtime-context-keys.js";
+import { resolveSessionAgent } from "#execution/session/session-agent-resolution.js";
 import { runtimeNodeId, type SessionAgent } from "#execution/session/session-agent.js";
 import { withModelCall } from "#connections/runtime/identity-hold.js";
 import type { SandboxEnvironmentIdentity } from "#context/sandbox-environment.js";

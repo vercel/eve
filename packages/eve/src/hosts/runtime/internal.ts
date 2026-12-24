@@ -1,7 +1,6 @@
 import type { PrincipalPolicy, SessionAuthContext, TurnMode } from "#channel/types.js";
 import type { HostPorts } from "#context/core-host.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
-import type { KernelConfig } from "#execution/core/step-wait.js";
 import type { AuthorizationCallbackInput } from "#harness/types.js";
 import type { ActorChannelHost } from "#hosts/fenced/actor-channel.js";
 import type {
@@ -19,17 +18,23 @@ import type { SessionCapabilities } from "#shared/session-types.js";
 import type { SessionStreamOptions } from "#shared/session.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { RuntimeBlobBackend } from "./attachments.js";
-import type { RuntimeAgentDefinition } from "./blueprint.js";
 import type { RuntimeChannelRegistry } from "./channel-dispatch.js";
+import {
+  LOADED_AGENT,
+  registerLoadedAgent,
+  unwrapAgent,
+  type LoadedAgentInternals,
+} from "#runtime-stack/loaded-agent.js";
 import type {
   AgentOptions,
   AgentResolver,
   EveRuntime,
-  LoadedAgent,
   RuntimeAgentInput,
   RuntimeSessionHandle,
   SessionStrategy,
 } from "./types.js";
+
+export { LOADED_AGENT, registerLoadedAgent, unwrapAgent, type LoadedAgentInternals };
 
 export interface RuntimeStepDeliveryInput {
   readonly answers?: Parameters<RuntimeSessionHandle["respond"]>[0];
@@ -50,16 +55,7 @@ export interface RuntimeStepDeliveryInput {
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
-export const LOADED_AGENT: unique symbol = Symbol.for("eve.runtime.loaded-agent");
 export const SESSION_STRATEGY: unique symbol = Symbol.for("eve.runtime.session-strategy");
-
-export interface LoadedAgentInternals {
-  readonly appRoot?: string;
-  readonly config: RuntimeAgentDefinition;
-  readonly id: string;
-  readonly name?: string;
-  readonly resolveModel: KernelConfig["resolveModel"];
-}
 
 export interface StrategyInit {
   readonly agent?: RuntimeAgentInput;
@@ -145,10 +141,6 @@ export interface InternalSessionStrategy {
   createBackend(init: StrategyInit): RuntimeBackend;
 }
 
-const loadedAgents = eveGlobal(
-  "eve.runtime.loaded-agents",
-  () => new WeakMap<LoadedAgent, LoadedAgentInternals>(),
-);
 const strategies = eveGlobal(
   "eve.runtime.strategies",
   () => new WeakMap<SessionStrategy, InternalSessionStrategy>(),
@@ -157,28 +149,6 @@ const runtimeBackends = eveGlobal(
   "eve.runtime.backends",
   () => new WeakMap<EveRuntime, RuntimeBackend>(),
 );
-
-export function registerLoadedAgent(internals: LoadedAgentInternals): LoadedAgent {
-  const handle: LoadedAgent = {
-    [LOADED_AGENT]: true,
-    id: internals.id,
-  };
-  loadedAgents.set(handle, internals);
-  return handle;
-}
-
-export function unwrapAgent(
-  value: RuntimeAgentInput,
-): RuntimeAgentDefinition | LoadedAgentInternals {
-  if (typeof value === "object" && value !== null) {
-    if ("model" in value) return value;
-    const loaded = loadedAgents.get(value);
-    if (loaded !== undefined) return loaded;
-  }
-  throw new Error(
-    'Expected an inline agent configuration with a "model" field or a loaded agent from loadAgent(dir).',
-  );
-}
 
 export function registerSessionStrategy(impl: InternalSessionStrategy): SessionStrategy {
   const handle: SessionStrategy = {

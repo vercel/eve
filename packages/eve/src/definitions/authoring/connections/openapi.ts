@@ -11,7 +11,7 @@ import type { Approval } from "#definitions/authoring/approval.js";
 import {
   connectionDefinitionKey,
   stampDefinitionKey,
-} from "#internal/authored-definition/source-identity.js";
+} from "#definitions/authoring/source-identity.js";
 import type { ConnectionToolCallDefinition } from "#definitions/authoring/connections/tool-call.js";
 
 /**

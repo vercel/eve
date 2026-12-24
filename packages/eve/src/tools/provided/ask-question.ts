@@ -1,8 +1,5 @@
 import { ASK_QUESTION_SPEC, defineResumableTool } from "#public/internal/index.js";
-import {
-  toAskQuestionOutput,
-  toAskQuestionRequest,
-} from "#hosts/runtime/provided-workflow-tools.js";
+import { toAskQuestionOutput, toAskQuestionRequest } from "#services/provided-workflow-tools.js";
 import type { ToolDefinition } from "#public/tools/index.js";
 import { toInterruptibleModelOutput, type InterruptedOutput } from "#tools/provided/interrupted.js";
 import {

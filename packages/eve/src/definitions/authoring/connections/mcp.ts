@@ -11,7 +11,7 @@ import type { Approval } from "#definitions/authoring/approval.js";
 import {
   connectionDefinitionKey,
   stampDefinitionKey,
-} from "#internal/authored-definition/source-identity.js";
+} from "#definitions/authoring/source-identity.js";
 
 /**
  * Public definition for an MCP client connection authored in

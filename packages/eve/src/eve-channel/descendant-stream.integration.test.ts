@@ -22,7 +22,7 @@ import { eventsOfLine, linesOf } from "#protocol/session-lines.js";
 import { convertLegacyEvents } from "#backcompat/v26/history.js";
 import { KITCHEN_SINK } from "#testing/v26-history.fixtures.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { RemoteChildBinding } from "#channel/types.js";
 import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
 

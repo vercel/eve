@@ -1,30 +1,28 @@
 import type { ModelMessage } from "ai";
 
-import { getAdapterKind } from "#channel/deserialize-adapter.js";
-import { buildCallbackContext, sandboxOf } from "#context/build-callback-context.js";
-import type { AlsContext, ContextContainer } from "#context/container.js";
-import { ContextKey, type ContextReader } from "#context/key.js";
+import { sandboxOf } from "#context/build-callback-context.js";
+import type { ContextContainer } from "#context/container.js";
+import type { ContextReader } from "#context/key.js";
 import * as K from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
-import { sessionHarness } from "#definitions/agent.js";
 import {
-  REACTIONS_STATE_KEY,
-  type Continuation,
-  type SessionEndRequest,
-} from "#definitions/continuation.js";
+  DefinitionsStateKey,
+  readDefinitionsState,
+  readDynamicMemos,
+  writeDefinitionsState,
+  type DefinitionsState,
+  type DynamicRecord,
+  type PendingIntent,
+} from "#definitions/definitions-state.js";
 import { sessionFrameOf } from "#definitions/frame.js";
 import {
-  chooseModel,
   DefinitionFailedError,
   deleteLiveSessionKeys,
   effectiveModelId,
   forgetHarnessLive,
-  harnessStepDraft,
-  invalidateHarnessCaches,
   liveSessionKeyOf,
   touchLiveSession,
   type HarnessLayer,
-  type HarnessStack,
   type InternalLayerRun,
   type ModelChoice,
   type Section,
@@ -34,71 +32,37 @@ import {
 } from "#definitions/harness/stack.js";
 import { digestOf, MEMOS_CAP, memoBytes } from "#definitions/memo-version.js";
 import { openMemos } from "#definitions/memos.js";
-import {
-  bindOpeningCancel,
-  isCompiledHookLayer,
-  runHookLayer,
-  settleHookCommands,
-} from "#compiler/stack/hooks.js";
-import { staticUserInstructions } from "#execution/instructions/layer.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import type { CatalogSkill } from "#execution/catalog/skills.js";
-import { announcementDigest, type Announcement } from "#harness/announcements.js";
-import { withUsageInEffect } from "#harness/usage-sink.js";
+import type { Announcement } from "#harness/announcements.js";
 import type { WrittenEvent } from "#protocol/session-event.js";
-import { ChannelKey } from "#execution/session/channel-key.js";
-import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { isNonEmptyString } from "#shared/guards.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
 
-export { digestOf, MEMOS_CAP, memoBytes };
+export {
+  DefinitionsStateKey,
+  digestOf,
+  MEMOS_CAP,
+  memoBytes,
+  readDefinitionsState,
+  readDynamicMemos,
+  writeDefinitionsState,
+  type DefinitionsState,
+  type DynamicRecord,
+  type PendingIntent,
+};
 
 const log = /*#__PURE__*/ createLogger("definitions");
 const neverAborted = new AbortController().signal;
 
-export type DynamicRecord = {
-  readonly digest: string;
-  readonly live?: true;
-  readonly modelId?: string;
-  readonly since: number;
-  readonly value: JsonValue;
-};
-export type PendingIntent = {
-  readonly occurrence: string;
-  readonly reactionId: string;
-  readonly reason?: string;
-  readonly turnId?: string;
-  readonly type: "cancel" | "fail";
-};
-export type DefinitionsState = {
-  readonly at?: string;
-  readonly cancelledBy?: string;
-  readonly cancelledOpening?: { readonly by: string; readonly deliveryIds: readonly string[] };
-  readonly cancelledTurnId?: string;
-  readonly continuation?: Continuation;
-  readonly discarded?: readonly string[];
-  readonly intents?: readonly PendingIntent[];
-  readonly latest: Readonly<Record<string, number>>;
-  readonly memos?: Readonly<Record<string, Readonly<Record<string, JsonValue>>>>;
-  readonly revision?: string;
-  readonly sessionEnd?: SessionEndRequest;
-  readonly slots?: Readonly<Record<string, DynamicRecord>>;
-};
 export type Kept = { readonly digest?: string; readonly live?: unknown; readonly value: JsonValue };
 export interface InternalContext extends DynamicContext {
   readonly abortSignal: AbortSignal;
   readonly ctx: ContextContainer;
   readonly history: readonly ModelMessage[] | undefined;
 }
-export type RunEffectsInput = {
-  readonly abortSignal?: AbortSignal;
-  readonly cancelBeforeTurn?: (cancel: { readonly hook: string; readonly reason?: string }) => void;
-  readonly cancelTurn?: (cancel: { readonly hook: string; readonly reason?: string }) => void;
-  readonly conversation?: readonly ModelMessage[];
-  readonly written: readonly WrittenEvent[];
-};
 export interface DynamicLayerSpec {
   readonly id: string;
   readonly install?: (ctx: ContextContainer) => Promise<void> | void;
@@ -106,16 +70,6 @@ export interface DynamicLayerSpec {
 }
 
 type Reader = Pick<ContextReader, "get">;
-const EMPTY_STATE: DefinitionsState = { latest: {} };
-export const DefinitionsStateKey = /*#__PURE__*/ new ContextKey<DefinitionsState>(
-  REACTIONS_STATE_KEY,
-);
-export const readDefinitionsState = (ctx: Reader): DefinitionsState =>
-  ctx.get(DefinitionsStateKey) ?? EMPTY_STATE;
-export const writeDefinitionsState = (ctx: AlsContext, state: DefinitionsState): void =>
-  void ctx.set(DefinitionsStateKey, state);
-export const readDynamicMemos = (ctx: Reader, scope: string) =>
-  readDefinitionsState(ctx).memos?.[scope];
 
 const liveSessions = /*#__PURE__*/ eveGlobal(
   "eve.cached-slot.live-sessions",
@@ -538,166 +492,6 @@ export function dynamicLayer<TRaw = Kept | null>(
       resolveTools: async (r, b) => contribute.tools!(await b(), await load(r), r),
     }),
   };
-}
-
-export async function runEffects(
-  ctx: ContextContainer,
-  input: RunEffectsInput,
-  resolvedStack?: HarnessStack,
-): Promise<void> {
-  if (!input.written.length) return;
-  const stack = resolvedStack ?? (await sessionHarness(ctx));
-  const cur = readDefinitionsState(ctx);
-  const latest = { ...cur.latest };
-  let at = cur.at;
-  for (const { event, position, progress } of input.written) {
-    latest[event.type] = position.line;
-    if (progress) continue;
-    latest["*"] = position.line;
-    at = event.meta?.at ?? at;
-    if (event.type === "context.started" || event.type === "context.settled") {
-      const kind = (event.data as { readonly kind?: string }).kind ?? "";
-      if (
-        event.type === "context.started" ||
-        (event.data as { readonly outcome?: string }).outcome === "completed"
-      ) {
-        latest[`${event.type}:${kind}`] = position.line;
-      }
-    }
-  }
-  writeDefinitionsState(
-    ctx,
-    bindOpeningCancel({ ...cur, ...(at !== undefined && { at }), latest }, input.written),
-  );
-  let cancelBeforeTurn: (() => void) | undefined;
-  const ordered = [...stack.layers].reverse();
-  const hookLayers = ordered.filter(isCompiledHookLayer);
-  if (hookLayers.length > 0) {
-    const identity = ctx.get(K.AgentIdentityKey);
-    const ch = ctx.get(K.ChannelDeliveryKey);
-    const resolveKind = () => {
-      const adapter = ctx.get(ChannelKey);
-      return (
-        ctx.get(K.ChannelInstrumentationKey)?.kind ??
-        ch?.channelKind ??
-        (adapter ? getAdapterKind(adapter) : undefined) ??
-        "api"
-      );
-    };
-    const boundAgent = ctx.get(SessionAgentKey);
-    const rtInput = {
-      agent: {
-        id: identity?.id ?? boundAgent?.id ?? "",
-        name: identity?.name ?? boundAgent?.name ?? "",
-      },
-      auth: ctx.get(K.AuthKey),
-      base: buildCallbackContext(),
-      ...(input.cancelBeforeTurn && {
-        cancelBeforeTurn: (c: { readonly hook: string; readonly reason?: string }) =>
-          (cancelBeforeTurn ??= () => input.cancelBeforeTurn!(c)),
-      }),
-      get channelKind() {
-        return resolveKind();
-      },
-      get channelName() {
-        return ch?.channelName ?? resolveKind();
-      },
-      ctx,
-      onEmitData: (entries: readonly { readonly data: any; readonly scope?: any }[]) => {
-        const pending = ctx.get(K.PendingDataPublicationsKey) ?? [];
-        pending.push(...entries);
-        ctx.setVirtualContext(K.PendingDataPublicationsKey, pending);
-      },
-      signal: input.abortSignal,
-      written: input.written,
-    };
-    for (const layer of hookLayers) await withUsageInEffect(() => runHookLayer(layer, rtInput));
-  }
-  settleHookCommands(ctx, ordered, input);
-  cancelBeforeTurn?.();
-}
-
-export async function restoreStack(
-  ctx: ContextContainer,
-  input: {
-    readonly abortSignal?: AbortSignal;
-    readonly conversation?: readonly ModelMessage[];
-    readonly harness?: HarnessStack;
-    readonly restoreLive?: boolean;
-    readonly revision?: string;
-  } = {},
-): Promise<void> {
-  const stack = input.harness ?? (await sessionHarness(ctx));
-  const history = ctx.get(K.HistoryStateKey) ?? {};
-  const unannounced = staticUserInstructions(ctx, stack).filter(
-    ({ key }) => history.announcements?.[key] === undefined,
-  );
-  if (unannounced.length > 0) {
-    const said = new Set(
-      (input.conversation ?? []).flatMap((m) =>
-        m.role !== "user"
-          ? []
-          : typeof m.content === "string"
-            ? [m.content]
-            : Array.isArray(m.content)
-              ? m.content.flatMap((p) => (p.type === "text" ? [p.text] : []))
-              : [],
-      ),
-    );
-    const announcements = { ...history.announcements };
-    const messages = { ...history.messages };
-    let changed = false;
-    for (const { content, key } of unannounced) {
-      if (said.has(content)) {
-        announcements[key] = digestOf(content);
-        messages[key] = announcementDigest("context.instruction", content);
-        changed = true;
-      }
-    }
-    if (changed) ctx.set(K.HistoryStateKey, { ...history, announcements, messages });
-  }
-  let cur = readDefinitionsState(ctx);
-  const invalidated = invalidateHarnessCaches(ctx, stack, input.revision ?? cur.revision);
-  const movedRevision = input.revision !== undefined && input.revision !== cur.revision;
-  if (movedRevision) {
-    const { memos: prevMemos, ...rest } = cur;
-    const moved = cur.revision !== undefined && prevMemos && Object.keys(prevMemos).length > 0;
-    if (cur.revision !== undefined)
-      log.info("The session moved to another deployment; its memos run again.");
-    cur = {
-      ...(moved ? rest : cur),
-      ...(moved && { discarded: Object.keys(prevMemos) }),
-      revision: input.revision,
-    };
-    writeDefinitionsState(ctx, cur);
-  }
-  const env = (
-    globalThis as { readonly process?: { readonly env?: Record<string, string | undefined> } }
-  ).process?.env;
-  const cold = env?.NODE_ENV !== "production" && env?.EVE_DEFINITIONS_COLD === "1";
-  const sessionId = ctx.get(K.SessionIdKey);
-  if ((invalidated || movedRevision || cold) && isNonEmptyString(sessionId))
-    forgetSessionLive(sessionId);
-  const activeIds = new Set(stack.layers.flatMap((l) => (l.id ? [l.id] : [])));
-  if (cur.slots) {
-    const slots = Object.fromEntries(Object.entries(cur.slots).filter(([id]) => activeIds.has(id)));
-    if (Object.keys(slots).length !== Object.keys(cur.slots).length)
-      writeDefinitionsState(ctx, { ...cur, slots });
-  }
-  if (input.restoreLive === false) return;
-  const where: StepWhere = { history: input.conversation, signal: input.abortSignal };
-  await chooseModel(stack, ctx, { container: ctx, mode: "read", where });
-  const draft = harnessStepDraft(stack, { container: ctx, mode: "read", where });
-  await draft.tools();
-  await draft.system();
-  await draft.announcements();
-}
-
-export async function installStack(ctx: ContextContainer, stack?: HarnessStack): Promise<void> {
-  for (const install of new Set(
-    [...(stack ?? (await sessionHarness(ctx))).layers].reverse().map((l) => l.install),
-  ))
-    await install?.(ctx);
 }
 
 const mergeNamed =

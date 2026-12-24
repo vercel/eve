@@ -127,11 +127,11 @@ import { getAdapterKind } from "#channel/adapter.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { eventsOf } from "#harness/publication.js";
 import { createTurnEventHandler } from "#execution/session/turn-event-handler.js";
+import { forgetSessionLive } from "#definitions/cached-slot.js";
 import {
-  forgetSessionLive,
   installStack as installDefinitions,
   restoreStack as restoreDefinitions,
-} from "#definitions/cached-slot.js";
+} from "#runtime-stack/runtime-effects.js";
 import { bindMemoryInstrumentation } from "#memory/definition.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";

@@ -4,7 +4,7 @@ import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { ContextContainer } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { defineMountedState, defineState } from "#definitions/authoring/state.js";
-import * as runtimeContextKeys from "#execution/session/runtime-context-keys.js";
+import * as sessionAgentResolution from "#execution/session/session-agent-resolution.js";
 import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
 import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
@@ -52,7 +52,9 @@ describe("deserializeContext", () => {
 describe("state layout admission", () => {
   it("rejects reserved mount names in an unmarked legacy context", async () => {
     const agent = bundledAgent();
-    const resolve = vi.spyOn(runtimeContextKeys, "resolveSessionAgent").mockResolvedValue(agent);
+    const resolve = vi
+      .spyOn(sessionAgentResolution, "resolveSessionAgent")
+      .mockResolvedValue(agent);
     try {
       new ContextKey("eve:mount.v1:extensions%2Freserved:requests");
       await expect(
@@ -73,7 +75,7 @@ describe("state layout admission", () => {
       ({ mountId, packageName: "@acme/crm" }) as (typeof hostMetadata.extensionMounts)[number];
     let mounts = [mount("extensions/crm")];
     const resolve = vi
-      .spyOn(runtimeContextKeys, "resolveSessionAgent")
+      .spyOn(sessionAgentResolution, "resolveSessionAgent")
       .mockImplementation(async () => {
         for (const { mountId } of mounts) defineMountedState(mountId, "requests", () => 0);
         return agent;
@@ -112,7 +114,7 @@ describe("state layout admission", () => {
     const agent = bundledAgent();
     const name = "test.legacy.app-owned";
     const resolve = vi
-      .spyOn(runtimeContextKeys, "resolveSessionAgent")
+      .spyOn(sessionAgentResolution, "resolveSessionAgent")
       .mockImplementation(async () => {
         defineState(name, () => 0);
         return agent;
@@ -148,7 +150,9 @@ describe("state layout admission", () => {
 
   it("drops an unknown application key in a current-layout checkpoint", async () => {
     const agent = bundledAgent();
-    const resolve = vi.spyOn(runtimeContextKeys, "resolveSessionAgent").mockResolvedValue(agent);
+    const resolve = vi
+      .spyOn(sessionAgentResolution, "resolveSessionAgent")
+      .mockResolvedValue(agent);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const restored = await deserializeContext({

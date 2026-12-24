@@ -36,7 +36,7 @@ import {
   flattenAgentConfigExtensions,
   skillEntriesOf,
 } from "#hosts/runtime/lower-agent-config.js";
-import { normalizeInlineSandbox } from "#hosts/runtime/inline-sandbox.js";
+import { normalizeInlineSandbox } from "#sandbox/inline-sandbox.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import { createCompiledSubagentNodeId, type HostBuildMetadata } from "#shared/host-metadata.js";
 import { createSandboxProviderFiles } from "#sandbox/runtime/provider-files.js";

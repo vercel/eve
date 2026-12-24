@@ -11,13 +11,12 @@ import {
   type HookEventKey,
 } from "#definitions/authoring/hook.js";
 import {
-  MEMOS_CAP,
-  memoBytes,
   readDefinitionsState,
   writeDefinitionsState,
   type DefinitionsState,
   type PendingIntent,
-} from "#definitions/cached-slot.js";
+} from "#definitions/definitions-state.js";
+import { MEMOS_CAP, memoBytes } from "#definitions/memo-version.js";
 import { continuationKey } from "#definitions/continuation.js";
 import { sessionFrameOf } from "#definitions/frame.js";
 import type { HarnessLayer } from "#definitions/harness/stack.js";

@@ -6,7 +6,7 @@ import { createChannelOperations } from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { installWorkflowHost } from "#hosts/workflow/host/host.js";
+import { installWorkflowHost } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { scheduleCollectionTools, scheduleScopesTools } from "#schedules/tools/collection.js";
 import { resolveInlineScheduleCollections } from "#schedules/tools/layers.js";
 import { z } from "zod";

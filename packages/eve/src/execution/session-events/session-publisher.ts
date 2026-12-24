@@ -5,7 +5,7 @@ import {
   type ChannelAdapterContext,
 } from "#channel/adapter.js";
 import { type ContextContainer } from "#context/container.js";
-import { runEffects, type RunEffectsInput } from "#definitions/cached-slot.js";
+import { runEffects, type RunEffectsInput } from "#runtime-stack/runtime-effects.js";
 import { sessionHarness } from "#definitions/agent.js";
 import { runHarnessObservers } from "#definitions/harness/stack.js";
 import { PendingDataPublicationsKey } from "#context/keys.js";
