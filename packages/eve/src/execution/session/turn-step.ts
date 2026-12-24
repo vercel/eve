@@ -529,8 +529,7 @@ async function runSessionStepBody(
       startedBetweenTurns,
     });
     if (postPrincipal.clearInitiator) ctx.delete(InitiatorAuthKey);
-    if (postPrincipal.turnAuth === undefined) ctx.delete(AuthKey);
-    else ctx.set(AuthKey, postPrincipal.turnAuth);
+    ctx.set(AuthKey, postPrincipal.turnAuth ?? null);
     if (postPrincipal.steeredBy !== undefined) setSteeredBy(ctx, postPrincipal.steeredBy);
     const shouldDeferCallerClear = postPrincipal.shouldDeferCallerClear;
     if (ignoredActiveDelivery) {
@@ -594,7 +593,7 @@ async function runSessionStepBody(
     const publishAdmission = async (runtime: ReturnType<typeof buildRuntimeIdentity>) => {
       const facts = admissionFacts(runtime);
       if (facts.length === 0) return;
-      const created = sessionProvider.create(ctx, initialSession);
+      const created = sessionProvider.create(ctx, initialSession, resolved?.metadata);
       ctx.setVirtualContext(SessionKey, created.value);
       const registry = await connectionProvider.create(ctx, initialSession);
       if (registry !== undefined) ctx.setVirtualContext(ConnectionRegistryKey, registry.value);

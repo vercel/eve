@@ -9,7 +9,10 @@ import type { ContextKey, ContextReader } from "#context/key.js";
 import {
   AuthKey,
   InitiatorAuthKey,
+  ParentSessionKey,
+  type Session,
   SessionKey,
+  SessionPredecessorKey,
   SteeredByKey,
   TurnDeliveryIdsKey,
 } from "#context/keys.js";
@@ -46,15 +49,40 @@ export function sessionAuthSummary(
   options: { readonly fallbackInitiatorToCurrent?: boolean } = {},
 ): SessionAuthSummary {
   const authority = readTurnAuthority(ctx);
+  const rawInitiator = ctx.get(InitiatorAuthKey);
   const initiator =
-    options.fallbackInitiatorToCurrent === true
-      ? (authority.initiator ?? authority.current)
-      : authority.initiator;
+    options.fallbackInitiatorToCurrent === true && rawInitiator === undefined
+      ? authority.current
+      : (rawInitiator ?? null);
   return {
     current: authority.current,
     initiator,
     ...(authority.steeredBy.length > 0 && { steeredBy: authority.steeredBy }),
   };
+}
+
+export function buildSessionValue(
+  ctx: Pick<ContextReader, "get">,
+  input: {
+    readonly metadata?: Session["turn"]["metadata"];
+    readonly sequence: number;
+    readonly sessionId: string;
+    readonly turnId: string;
+  },
+): Session {
+  const parent = ctx.get(ParentSessionKey);
+  const predecessor = ctx.get(SessionPredecessorKey);
+  return Object.freeze({
+    auth: sessionAuthSummary(ctx, { fallbackInitiatorToCurrent: true }),
+    ...(parent !== undefined && { parent }),
+    ...(predecessor !== undefined && { predecessor }),
+    sessionId: input.sessionId,
+    turn: {
+      id: input.turnId,
+      sequence: input.sequence,
+      ...(input.metadata !== undefined && { metadata: input.metadata }),
+    },
+  });
 }
 
 export function clearTurnSteeredBy(ctx: Pick<ContextContainer, "delete">): void {

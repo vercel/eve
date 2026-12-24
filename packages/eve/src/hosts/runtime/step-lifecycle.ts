@@ -204,7 +204,10 @@ export function createRuntimeStepLifecycle(
       }));
     }
 
-    ctx.setVirtualContext(SessionKey, sessionProvider.create(ctx, hydratedSession).value);
+    ctx.setVirtualContext(
+      SessionKey,
+      sessionProvider.create(ctx, hydratedSession, stepInput?.metadata).value,
+    );
     if (resources?.agentId !== undefined && resources.nodeId !== undefined) {
       ctx.setVirtualContext(McpToolCatalogAgentScopeKey, {
         agentId: resources.catalogScopeId ?? resources.agentId,

@@ -25,7 +25,11 @@ export function attributeAnswers(input: {
   const openIds = new Set(open.map((row) => row.interactionId));
   const foreign =
     input.owner !== undefined && principalOf(input.owner) !== principalOf(input.responder);
-  const kept = responses.filter((answer) => !foreign || openIds.has(answer.interactionId));
+  const kept = responses.filter(
+    (answer) =>
+      openIds.has(answer.interactionId) ||
+      (!foreign && view.interactions[answer.interactionId] !== undefined),
+  );
   if (kept.length === responses.length && !kept.some((answer) => own.has(answer.interactionId))) {
     return undefined;
   }
