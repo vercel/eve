@@ -402,7 +402,7 @@ describe("executeBashOnSandbox", () => {
     expect(result.stdout).toContain("[stdout truncated: showing last 3 lines");
     expect(result.stdout).toContain("line-8\nline-9\nline-10\n");
     expect(result.stdout).not.toContain("line-7");
-    expect(launched).toContain("tail -c 4096");
+    expect(launched).toContain("tail -c 8192");
   });
 
   it("skips the background job launcher and claimRunningJob when supportsBackgroundJobs is false", async () => {

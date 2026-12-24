@@ -314,10 +314,13 @@ export async function ensureSandboxAccess(
     }
     const state = snapshotValue(persisted.state);
     let loadedArtifact: SandboxJson | undefined;
-    if (provider.rotateOnTemplateChange === true) {
+    if (provider.rotateOnTemplateChange === true && input.ownsSandbox !== false) {
       loadedArtifact = await loadArtifact(provider);
       const currentFingerprint = templateArtifactFingerprint(loadedArtifact);
-      if (persisted.templateFingerprint !== currentFingerprint) {
+      if (persisted.templateFingerprint === undefined) {
+        persisted = { ...persisted, templateFingerprint: currentFingerprint };
+        touched = true;
+      } else if (persisted.templateFingerprint !== currentFingerprint) {
         discardPooled(provider);
         const recorded = await recordedProvider(provider);
         await recorded?.implementation
