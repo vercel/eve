@@ -38,7 +38,6 @@ export interface JustBashWorkerExecutor {
 }
 
 interface WorkerExecMessage {
-  readonly allPaths?: readonly string[];
   readonly baseEnv: Readonly<Record<string, string>>;
   readonly callEnv: Readonly<Record<string, string>>;
   readonly command: string;
@@ -96,7 +95,6 @@ const MUTATION_METHODS = new Set([
 
 let nextRpcId = 1;
 const pendingRpc = new Map();
-let cachedAllPaths = [];
 
 function callMain(payload) {
   return new Promise((resolve, reject) => {
@@ -139,7 +137,7 @@ function createProxyFilesystem() {
     realpath: asyncMethod("realpath"),
     utimes: asyncMethod("utimes"),
     resolvePath: (base, path) => posix.resolve(base, path),
-    getAllPaths: () => cachedAllPaths,
+    getAllPaths: () => [],
   };
   if (workerData.hasReaddirWithFileTypes) {
     fs.readdirWithFileTypes = asyncMethod("readdirWithFileTypes");
@@ -246,9 +244,6 @@ parentPort.on("message", async (message) => {
   }
   if (message.type !== "exec") return;
   try {
-    if (Array.isArray(message.allPaths)) {
-      cachedAllPaths = message.allPaths;
-    }
     const sandbox = await getSandbox(message.baseEnv);
     const finished = await sandbox.runCommand({
       args: [message.command],
@@ -568,9 +563,6 @@ export function createJustBashWorkerExecutor(
 
       const wrapped = `( cd ${shellQuote(spawnOptions.workingDirectory)} && {\n${spawnOptions.command}\n} )`;
       const execMessage: WorkerExecMessage = {
-        ...(options.filesystemRootPath === null && {
-          allPaths: safeGetAllPaths(options.filesystem),
-        }),
         baseEnv: currentEnv,
         callEnv: spawnOptions.env,
         command: wrapped,
@@ -592,14 +584,6 @@ export function createJustBashWorkerExecutor(
       };
     },
   };
-}
-
-function safeGetAllPaths(filesystem: JustBashFilesystem): string[] {
-  try {
-    return filesystem.getAllPaths();
-  } catch {
-    return [];
-  }
 }
 
 function serializeError(error: unknown): {
