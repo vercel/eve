@@ -1,5 +1,6 @@
 import type { Context, SpanContext } from "@opentelemetry/api";
 import { enteredView } from "#harness/session-machine/current.js";
+import { turnUsage } from "#harness/session-usage.js";
 import { contextStorage } from "#context/container.js";
 import { callTurn } from "#protocol/session-projection/selectors.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
@@ -204,22 +205,57 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
       const metadata = eveActivationMetadata({ session, turn, sessionId });
       const steps = ending?.steps ?? turn.steps ?? fallbackCounts?.steps;
       const toolCalls = ending?.toolCalls ?? turn.toolCalls ?? fallbackCounts?.toolCalls;
+      const view = currentEnteredView();
+      const usage = view === undefined ? undefined : turnUsage(view, turnId);
+      const hasUsage =
+        usage !== undefined &&
+        (usage.inputTokens > 0 ||
+          usage.outputTokens > 0 ||
+          usage.cacheReadTokens > 0 ||
+          usage.cacheWriteTokens > 0 ||
+          usage.costUsd !== undefined ||
+          usage.marketCostUsd !== undefined);
+      const turnTracingUsage = hasUsage
+        ? {
+            ...(usage.costUsd !== undefined && { costUsd: usage.costUsd }),
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            inputTokenDetails: {
+              cacheReadTokens: usage.cacheReadTokens,
+              cacheWriteTokens: usage.cacheWriteTokens,
+            },
+          }
+        : undefined;
       operation.attributes({
         ...metadata.attributes,
         ...(steps !== undefined && { "eve.turn.steps": steps }),
         ...(toolCalls !== undefined && { "eve.turn.tool_calls": toolCalls }),
+        ...(usage?.costUsd !== undefined && { "gen_ai.usage.cost": usage.costUsd }),
+        ...(usage?.marketCostUsd !== undefined && {
+          "gen_ai.usage.market_cost": usage.marketCostUsd,
+        }),
       });
       operation.links(activationLinks(turn) ?? []);
-      if (ending === undefined) await operation.complete({ outcomeUnknown: true });
-      else if (ending.outcome === "failed") {
+      if (ending === undefined) {
+        await operation.complete({
+          outcomeUnknown: true,
+          ...(turnTracingUsage !== undefined && { usage: turnTracingUsage }),
+        });
+      } else if (ending.outcome === "failed") {
         const error = ending.error;
         await operation.complete({
           outcome: "failed",
           failed: true,
           error,
           errorType: ending.errorCode ?? (error instanceof Error ? error.name : undefined),
+          ...(turnTracingUsage !== undefined && { usage: turnTracingUsage }),
         });
-      } else await operation.complete({ outcome: ending.outcome });
+      } else {
+        await operation.complete({
+          outcome: ending.outcome,
+          ...(turnTracingUsage !== undefined && { usage: turnTracingUsage }),
+        });
+      }
     }
     await input.stateStore.delete("turn", turnKey(sessionId, turnId));
   }
