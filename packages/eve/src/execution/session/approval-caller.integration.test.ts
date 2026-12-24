@@ -100,7 +100,7 @@ async function runWorkflowApprovalScenario(options: {
         toolStubs: { rules: options.stubs, token: `${options.name}-stubs` },
       }),
     });
-    const stream = captureEventStream(created.events);
+    const stream = captureEventStream(await sessionRuntime.getEventStream(created.sessionId));
     const next = async (label: string) => {
       const stage = await withTimeout(stream.nextTurn(), label);
       stages.push(stage);

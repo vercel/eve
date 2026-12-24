@@ -128,7 +128,7 @@ async function withDynamicRun(
       continuationToken,
       input: { message: "Use confirm_deploy for the api service." },
     });
-    const stream = captureEventStream(created.events);
+    const stream = captureEventStream(await sessionRuntime.getEventStream(created.sessionId));
     const nextDelivery = () =>
       createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" });
     try {

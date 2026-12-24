@@ -547,12 +547,19 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
   const context = splitSessionContext(snapshot.serializedContext);
   const projection = storedProjection(session.state);
   const ended = projection.view.session.status === "ended";
-  const id = deliveryIdOf(taken);
+  const takenDeliveryIds: string[] = [];
+  const primaryId = deliveryIdOf(taken);
+  if (primaryId !== undefined) takenDeliveryIds.push(primaryId);
+  for (const entry of taken?.deliveries ?? []) {
+    if (entry.deliveryId !== undefined && !takenDeliveryIds.includes(entry.deliveryId)) {
+      takenDeliveryIds.push(entry.deliveryId);
+    }
+  }
   let pendingInputs = ended ? [] : withoutTakenDelivery(latest.pendingInputs, taken);
   const deliveredIds =
-    id === undefined
+    takenDeliveryIds.length === 0
       ? latest.deliveredIds
-      : [...(latest.deliveredIds ?? []), id].slice(-DELIVERED_ID_LIMIT);
+      : [...(latest.deliveredIds ?? []), ...takenDeliveryIds].slice(-DELIVERED_ID_LIMIT);
   const activeTurn = activeTurnIdOf(projection);
   const hookEnd = !ended ? context.reactions?.sessionEnd : undefined;
   if (!ended && hookEnd === undefined && activeTurn === undefined && pendingInputs.length === 0) {

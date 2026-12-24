@@ -119,7 +119,7 @@ async function withSession(
       continuationToken,
       input: { message: input.message },
     });
-    const stream = captureEventStream(created.events);
+    const stream = captureEventStream(await sessionRuntime.getEventStream(created.sessionId));
     try {
       await body({
         deliverAuthorizationCallback: async (callback) => {
@@ -504,7 +504,7 @@ describe("principal policy (host, channel, and Workflow cache integration)", () 
         continuationToken,
         input: { message: "Alice turn 1" },
       });
-      const stream = captureEventStream(created.events);
+      const stream = captureEventStream(await sessionRuntime.getEventStream(created.sessionId));
       try {
         await withTimeout(stream.nextTurn(), "turn 1 settled");
         await sessionRuntime.dispatchSession({

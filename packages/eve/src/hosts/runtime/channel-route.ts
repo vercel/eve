@@ -419,10 +419,8 @@ export function createEmbeddedRuntime(
       );
       const before = snapshotValue(deliverState);
       const activeTurn =
-        existingRecord !== undefined &&
-        (existingRecord.ownerId !== undefined ||
-          (existingRecord.state !== undefined &&
-            activeTurnIdOf(storedProjection(existingRecord.state)) !== undefined));
+        existingRecord?.state !== undefined &&
+        activeTurnIdOf(storedProjection(existingRecord.state)) !== undefined;
       const existingTurnAuth =
         existingRecord?.auth?.current ?? existingRecord?.pendingInputs[0]?.auth;
       const retainedTurn =
