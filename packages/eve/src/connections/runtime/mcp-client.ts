@@ -18,9 +18,11 @@ import {
 import { resolveConnectionAuthorization } from "#connections/runtime/resolve-authorization.js";
 import {
   buildConnectionCallbackContext,
+  connectionRequestScope,
   hasConnectionApproval,
 } from "#connections/runtime/approval-scope.js";
 import { isObject } from "#shared/guards.js";
+import { sha256Base64Url } from "#shared/sha256.js";
 import { readHttpStatus, walkErrorChain } from "#shared/error-status.js";
 import { readTurnPrincipals } from "#context/turn-principals.js";
 import {
@@ -55,40 +57,67 @@ interface McpToolCatalog {
   tools?: ToolSet;
 }
 
+interface McpTransport {
+  active: number;
+  bearerDigest?: string;
+  client?: MCPClient;
+  credentials?: string;
+  kind?: "http" | "sse";
+  retired: boolean;
+}
+
+interface McpRequest {
+  allowTransportRefresh: boolean;
+  headers: ResolvedConnectionHeaders;
+}
+
+class McpSessionExpiredError extends Error {
+  readonly statusCode = 404;
+  readonly transport: McpTransport;
+
+  constructor(transport: McpTransport) {
+    super("MCP HTTP request failed (HTTP 404): session expired.");
+    this.transport = transport;
+  }
+}
+
 class McpUnauthorizedError extends Error {
   readonly statusCode = 401;
   readonly anonymous: boolean;
+  readonly transport: McpTransport;
 
-  constructor(anonymous: boolean) {
+  constructor(anonymous: boolean, transport: McpTransport) {
     super("MCP HTTP request failed (HTTP 401).");
     this.anonymous = anonymous;
+    this.transport = transport;
   }
 }
 
 async function checkAuthorizationResponse(
   response: Response,
   anonymous: boolean,
+  transport: McpTransport,
 ): Promise<Response> {
   if (response.status === 401) {
     await response.body?.cancel();
-    throw new McpUnauthorizedError(anonymous);
+    throw new McpUnauthorizedError(anonymous, transport);
   }
   return response;
 }
 
 export class McpConnectionClient implements ConnectionClient {
   #clientPromise: Promise<MCPClient> | undefined;
-  #client: MCPClient | undefined;
   #toolsPromise:
     | { readonly invalidated: boolean; readonly promise: Promise<McpToolCatalog> }
     | undefined;
   #catalog: McpToolCatalog | undefined;
   #catalogEpoch = 0;
+  readonly #request = connectionRequestScope<McpRequest>();
   readonly #catalogCache: McpToolCatalogCache | undefined;
   #connection: ResolvedConnectionDefinition;
   #failed = false;
-  #sessionExpired = false;
-  #transportKind: "http" | "sse" | undefined;
+  #transport: McpTransport | undefined;
+  readonly #transports = new Set<McpTransport>();
   readonly eventActions: ConnectionClient["eventActions"];
 
   constructor(
@@ -133,7 +162,11 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   get canRefreshConnection(): boolean {
-    return this.#transportKind !== "sse";
+    return this.#transport?.kind !== "sse";
+  }
+
+  get #credentialBound(): boolean {
+    return this.#connection.credentialBoundSessions === true;
   }
 
   hasConnection(connection: ResolvedConnectionDefinition): boolean {
@@ -149,27 +182,30 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   async connect(): Promise<MCPClient> {
-    if (this.#client !== undefined) {
-      return this.#client;
-    }
-
     if (this.#clientPromise !== undefined) {
-      return this.#clientPromise;
+      return await this.#clientPromise;
     }
 
-    const pending: Promise<MCPClient> = this.#createClient().then(
+    const transport: McpTransport = { active: 0, retired: false };
+    this.#transport = transport;
+    this.#transports.add(transport);
+    const pending: Promise<MCPClient> = this.#createClient(transport).then(
       async (client) => {
-        if (this.#clientPromise !== pending) {
+        if (!this.#transports.has(transport)) {
           await client.close().catch(() => {});
           throw new Error(
             `Connection "${this.#connection.connectionName}" was closed while connecting.`,
           );
         }
-        this.#client = client;
+        transport.client = client;
         return client;
       },
-      (error) => {
-        if (this.#clientPromise === pending) this.#clientPromise = undefined;
+      (error: unknown) => {
+        this.#transports.delete(transport);
+        if (this.#transport === transport) {
+          this.#transport = undefined;
+          this.#clientPromise = undefined;
+        }
         throw error;
       },
     );
@@ -177,15 +213,18 @@ export class McpConnectionClient implements ConnectionClient {
     return await pending;
   }
 
-  async #createClient(): Promise<MCPClient> {
-    const { headers } = await resolveConnectionHeaders(this.#connection, {
-      anonymousWhenAuthorizationRequired: true,
-    });
+  async #createClient(transport: McpTransport): Promise<MCPClient> {
+    const initial =
+      this.#request.current()?.headers ??
+      (await resolveConnectionHeaders(this.#connection, {
+        anonymousWhenAuthorizationRequired: true,
+      }));
+    const { headers } = initial;
     const url = this.#connection.url;
     const fetch = createMcpTraceFetch({
       connectionName: this.#connection.connectionName,
-      fetcher: this.#authorizedFetch(Object.keys(headers)),
-      getProtocolVersion: () => this.#client?.initializeResult?.protocolVersion,
+      fetcher: this.#authorizedFetch(initial, transport),
+      getProtocolVersion: () => transport.client?.initializeResult?.protocolVersion,
     });
 
     const { createMCPClient } = await import("@ai-sdk/mcp");
@@ -197,7 +236,7 @@ export class McpConnectionClient implements ConnectionClient {
         transport: { fetch, headers, type: "http", url },
         version,
       });
-      this.#transportKind = "http";
+      transport.kind = "http";
       return client;
     } catch (error) {
       if (!isMcpHttpFallbackRetryableError(error)) {
@@ -210,7 +249,7 @@ export class McpConnectionClient implements ConnectionClient {
           transport: { fetch, headers, type: "sse", url },
           version,
         });
-        this.#transportKind = "sse";
+        transport.kind = "sse";
         return client;
       } catch (fallbackError) {
         if (isMcpSseTransportUnsupportedError(fallbackError)) {
@@ -221,9 +260,9 @@ export class McpConnectionClient implements ConnectionClient {
     }
   }
 
-  #authorizedFetch(connectionHeaderNames: readonly string[]): typeof fetch {
+  #authorizedFetch(initial: ResolvedConnectionHeaders, transport: McpTransport): typeof fetch {
     const fetcher = this.#forwardingFetch() ?? globalThis.fetch;
-    const managedHeaderNames = new Set(connectionHeaderNames);
+    const managedHeaderNames = new Set(Object.keys(initial.headers));
     return async (request, init) => {
       const resolve = (rejectedToken?: string) =>
         resolveConnectionHeaders(this.#connection, {
@@ -237,29 +276,55 @@ export class McpConnectionClient implements ConnectionClient {
           managedHeaderNames.add(name);
           headers.set(name, value);
         }
+        if (transport.credentials && transport.credentials !== this.#credentialScope(resolved)) {
+          throw new McpSessionExpiredError(transport);
+        }
         const response = await fetcher(request, { ...init, headers });
-        if (response.status === 404 && headers.has("mcp-session-id")) this.#sessionExpired = true;
+        if (response.status === 404 && headers.has("mcp-session-id")) {
+          await response.body?.cancel();
+          throw new McpSessionExpiredError(transport);
+        }
+        if (
+          response.ok &&
+          (response.headers.has("mcp-session-id") ||
+            transport.kind === "sse" ||
+            init?.method === "GET")
+        ) {
+          if (this.#credentialBound) transport.credentials ??= this.#credentialScope(resolved);
+          if (resolved.token) transport.bearerDigest ??= sha256Base64Url(resolved.token);
+        }
         return response;
       };
 
-      const resolved = await resolve();
+      const scope = this.#request.current();
+      const initializing = this.#credentialBound && transport.client === undefined;
+      const resolved = scope?.headers ?? (initializing ? initial : await resolve());
       const response = await send(resolved);
       if (
+        scope?.allowTransportRefresh === false ||
         response.status !== 401 ||
         resolved.anonymous ||
         resolved.token === undefined ||
         this.#connection.authorization === undefined ||
         init?.signal?.aborted
       ) {
-        return await checkAuthorizationResponse(response, resolved.anonymous);
+        return await checkAuthorizationResponse(response, resolved.anonymous, transport);
       }
 
       const refreshed = await resolve(resolved.token);
       if (refreshed.anonymous) {
-        return await checkAuthorizationResponse(response, true);
+        return await checkAuthorizationResponse(response, true, transport);
       }
       await response.body?.cancel();
-      return await checkAuthorizationResponse(await send(refreshed), refreshed.anonymous);
+      if (scope !== undefined) {
+        scope.headers = refreshed;
+        scope.allowTransportRefresh = false;
+      }
+      return await checkAuthorizationResponse(
+        await send(refreshed),
+        refreshed.anonymous,
+        transport,
+      );
     };
   }
 
@@ -287,6 +352,14 @@ export class McpConnectionClient implements ConnectionClient {
     return catalog.metadata;
   }
 
+  #credentialScope(resolved: ResolvedConnectionHeaders): string {
+    const headers = new Headers();
+    for (const [key, value] of Object.entries(resolved.headers)) headers.set(key, value);
+    return sha256Base64Url(
+      JSON.stringify([this.#connection.instanceId, readTurnPrincipals(), [...headers]]),
+    );
+  }
+
   async invalidateToolMetadata(): Promise<void> {
     this.#catalogEpoch += 1;
     this.#catalog = undefined;
@@ -302,8 +375,9 @@ export class McpConnectionClient implements ConnectionClient {
       holdCallerIdentity(this.#connection.connectionName);
     }
     let result: unknown;
+    let transport: McpTransport | undefined;
     try {
-      let catalog: McpToolCatalog | undefined = await this.#ensureToolCatalog(toolName);
+      const catalog = await this.#ensureToolCatalog(toolName);
 
       const resolvedArgs = await resolveProvidedArguments({
         args,
@@ -312,45 +386,41 @@ export class McpConnectionClient implements ConnectionClient {
         toolName,
       });
 
-      result = await this.#retryExpiredSession(async () => {
-        const preloaded = catalog;
-        catalog = undefined;
-        if (options.onProgress !== undefined) {
-          const client = await this.#connectedClient(toolName, preloaded);
-          if (typeof client.callTool === "function") {
-            const onProgress = options.onProgress;
-            return await withMcpToolCallSpan({
-              arguments: args,
-              connectionName: this.#connection.connectionName,
-              execute: async () => {
-                options.abortSignal?.throwIfAborted();
-                return await client.callTool({
-                  arguments: resolvedArgs as Record<string, unknown>,
-                  name: toolName,
-                  options: {
-                    onProgress: (event) => {
-                      onProgress({
-                        ...(event.message !== undefined && { message: event.message }),
-                        progress: event.progress,
-                        ...(event.total !== undefined && { total: event.total }),
-                      });
-                    },
-                    signal: options.abortSignal,
+      result = await this.#retryExpiredSession(async (client, active) => {
+        transport = active;
+        const onProgress = options.onProgress;
+        if (onProgress !== undefined && typeof client.callTool === "function") {
+          return await withMcpToolCallSpan({
+            arguments: args,
+            connectionName: this.#connection.connectionName,
+            execute: async () => {
+              options.abortSignal?.throwIfAborted();
+              return await client.callTool({
+                arguments: resolvedArgs as Record<string, unknown>,
+                name: toolName,
+                options: {
+                  onProgress: (event) => {
+                    onProgress({
+                      ...(event.message !== undefined && { message: event.message }),
+                      progress: event.progress,
+                      ...(event.total !== undefined && { total: event.total }),
+                    });
                   },
-                });
-              },
-              protocolVersion: this.#client?.initializeResult?.protocolVersion,
-              toolName,
-            });
-          }
+                  signal: options.abortSignal,
+                },
+              });
+            },
+            protocolVersion: client.initializeResult?.protocolVersion,
+            toolName,
+          });
         }
-        const execute = await this.#sdkTool(toolName, preloaded);
+        const execute = this.#sdkTool(toolName, client, catalog);
         return await withMcpToolCallSpan({
           arguments: args,
           connectionName: this.#connection.connectionName,
           execute: async () =>
             await execute(resolvedArgs, { abortSignal: options.abortSignal } as never),
-          protocolVersion: this.#client?.initializeResult?.protocolVersion,
+          protocolVersion: client.initializeResult?.protocolVersion,
           toolName,
         });
       });
@@ -366,7 +436,11 @@ export class McpConnectionClient implements ConnectionClient {
       return await this.#rethrowClassified(error, options.abortSignal?.aborted === true);
     }
     if (isMcpAuthChallengeResult(result)) {
-      return await this.#requireAuthorization(`the server asked for sign-in to call "${toolName}"`);
+      return await this.#requireAuthorization(
+        `the server asked for sign-in to call "${toolName}"`,
+        undefined,
+        transport,
+      );
     }
     return result;
   }
@@ -400,37 +474,12 @@ export class McpConnectionClient implements ConnectionClient {
     return catalog;
   }
 
-  async #connectedClient(toolName: string, preloaded?: McpToolCatalog): Promise<MCPClient> {
-    let catalog = preloaded ?? (await this.#ensureToolCatalog(toolName));
-    if (catalog.client !== undefined && catalog.client !== this.#client) {
-      catalog = await this.#ensureToolCatalog(toolName);
-    }
-    while (catalog.client === undefined || catalog.client !== this.#client) {
-      const client = await this.connect();
-      if (this.#catalog === catalog) {
-        catalog.client = client;
-      } else {
-        catalog = await this.#ensureToolCatalog(toolName);
-      }
-    }
-    return catalog.client;
-  }
-
-  async #sdkTool(toolName: string, preloaded?: McpToolCatalog) {
-    let catalog = preloaded ?? (await this.#ensureToolCatalog(toolName));
-    if (catalog.tools !== undefined && catalog.client !== this.#client) {
-      catalog = await this.#ensureToolCatalog(toolName);
-    }
-    while (catalog.tools === undefined || catalog.client !== this.#client) {
-      const client = await this.connect();
-      if (this.#catalog === catalog) {
-        catalog.client = client;
-        catalog.tools = client.toolsFromDefinitions({
-          tools: catalog.metadata as ListToolsResult["tools"],
-        }) as ToolSet;
-      } else {
-        catalog = await this.#ensureToolCatalog(toolName);
-      }
+  #sdkTool(toolName: string, client: MCPClient, catalog: McpToolCatalog) {
+    if (catalog.tools === undefined || catalog.client !== client) {
+      catalog.client = client;
+      catalog.tools = client.toolsFromDefinitions({
+        tools: catalog.metadata as ListToolsResult["tools"],
+      }) as ToolSet;
     }
     const execute = catalog.tools[toolName]?.execute;
     if (execute === undefined) {
@@ -442,19 +491,51 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   async #retryExpiredSession<T>(
-    operation: () => Promise<T>,
-    options?: { readonly preserveToolsPromise?: boolean },
+    operation: (client: MCPClient, transport: McpTransport) => Promise<T>,
   ): Promise<T> {
-    try {
-      return await operation();
-    } catch (error) {
-      if (!this.#sessionExpired) throw error;
-      if (options?.preserveToolsPromise === true) {
-        await this.#resetTransport();
-      } else {
-        await this.close();
+    if (!this.#credentialBound || this.#request.current() !== undefined) {
+      return await this.#runOnTransport(operation);
+    }
+    const headers = await resolveConnectionHeaders(this.#connection, {
+      anonymousWhenAuthorizationRequired: true,
+    });
+    return await this.#request.run({ allowTransportRefresh: true, headers }, () =>
+      this.#runOnTransport(operation),
+    );
+  }
+
+  async #runOnTransport<T>(
+    operation: (client: MCPClient, transport: McpTransport) => Promise<T>,
+  ): Promise<T> {
+    const request = this.#request.current();
+    let retried = false;
+    for (;;) {
+      const credentials = request && this.#credentialScope(request.headers);
+      const prior = this.#transport;
+      const replaced =
+        prior?.credentials && credentials && prior.credentials !== credentials ? prior : undefined;
+      if (replaced !== undefined) this.#retireTransport(replaced);
+      const pending = this.connect();
+      const transport = this.#transport;
+      if (transport === undefined) throw new Error("MCP transport is unavailable.");
+      if (replaced !== undefined) transport.credentials = credentials;
+      transport.active += 1;
+      try {
+        const client = await pending;
+        if (credentials && transport.credentials && transport.credentials !== credentials) continue;
+        return await operation(client, transport);
+      } catch (error) {
+        const expired = [...walkErrorChain(error)].find(
+          (candidate) => candidate instanceof McpSessionExpiredError,
+        );
+        if (retried || expired === undefined) throw error;
+        retried = true;
+        this.#retireTransport(expired.transport);
+      } finally {
+        transport.active -= 1;
+        if (replaced !== undefined) await this.#closeRetiredTransport(replaced);
+        await this.#closeRetiredTransport(transport);
       }
-      return await operation();
     }
   }
 
@@ -503,9 +584,7 @@ export class McpConnectionClient implements ConnectionClient {
     readonly writeCache: boolean;
   }): Promise<McpToolCatalog> {
     try {
-      return await this.#retryExpiredSession(() => this.#fetchToolsInner(options), {
-        preserveToolsPromise: true,
-      });
+      return await this.#retryExpiredSession((client) => this.#fetchToolsInner(options, client));
     } catch (error) {
       return await this.#rethrowClassified(error);
     }
@@ -516,7 +595,9 @@ export class McpConnectionClient implements ConnectionClient {
   ): Promise<void> {
     const epoch = this.#catalogEpoch;
     try {
-      const fresh = await this.#fetchToolsInner({ writeCache: false });
+      const fresh = await this.#retryExpiredSession((client) =>
+        this.#fetchToolsInner({ writeCache: false }, client),
+      );
       if (this.#catalogEpoch !== epoch) return;
       this.#catalog = fresh;
       if (
@@ -529,11 +610,13 @@ export class McpConnectionClient implements ConnectionClient {
     } catch {}
   }
 
-  async #fetchToolsInner(options: {
-    readonly epoch?: number;
-    readonly writeCache: boolean;
-  }): Promise<McpToolCatalog> {
-    const client = await this.connect();
+  async #fetchToolsInner(
+    options: {
+      readonly epoch?: number;
+      readonly writeCache: boolean;
+    },
+    client: MCPClient,
+  ): Promise<McpToolCatalog> {
     const listedTools = await this.#listAllTools(client);
 
     const providedArgumentNames = Object.keys(this.#connection.toolCall?.providedArguments ?? {});
@@ -601,23 +684,32 @@ export class McpConnectionClient implements ConnectionClient {
     );
   }
 
-  async #resetTransport(): Promise<void> {
+  #retireTransport(transport: McpTransport): void {
+    transport.retired = true;
+    if (this.#transport !== transport) return;
+    this.#failed = false;
+    this.#clientPromise = undefined;
+    this.#transport = undefined;
+    this.#catalog = undefined;
+  }
+
+  async #closeRetiredTransport(transport: McpTransport): Promise<void> {
+    if (!transport.retired || transport.active !== 0 || !this.#transports.delete(transport)) return;
     try {
-      await this.#client?.close();
-    } finally {
-      this.#client = undefined;
-      this.#clientPromise = undefined;
-      this.#failed = false;
-      this.#sessionExpired = false;
-      this.#transportKind = undefined;
-    }
+      await transport.client?.close();
+    } catch {}
   }
 
   async close(): Promise<void> {
     this.#catalogEpoch += 1;
     this.#toolsPromise = undefined;
     this.#catalog = undefined;
-    await this.#resetTransport();
+    this.#clientPromise = undefined;
+    this.#transport = undefined;
+    this.#failed = false;
+    const transports = [...this.#transports];
+    this.#transports.clear();
+    await Promise.all(transports.map(async (transport) => await transport.client?.close()));
   }
 
   async #rethrowClassified(error: unknown, aborted = false): Promise<never> {
@@ -633,7 +725,7 @@ export class McpConnectionClient implements ConnectionClient {
       );
     }
     if (!isMcpAuthRequiredError(error)) {
-      if (this.#sessionExpired || (!aborted && isTransportFailure(error))) this.#failed = true;
+      if (!aborted && isTransportFailure(error)) this.#failed = true;
       throw error;
     }
     const requestError = [...walkErrorChain(error)].find(
@@ -649,32 +741,49 @@ export class McpConnectionClient implements ConnectionClient {
     return await this.#requireAuthorization(
       anonymous ? "the server requires sign-in" : "the server rejected the token",
       anonymous,
+      requestError?.transport,
     );
   }
 
-  async #requireAuthorization(reason: string, anonymous?: boolean): Promise<never> {
+  async #requireAuthorization(
+    reason: string,
+    anonymous?: boolean,
+    transport = this.#transport,
+  ): Promise<never> {
     anonymous ??= (
       await resolveConnectionHeaders(this.#connection, { anonymousWhenAuthorizationRequired: true })
     ).anonymous;
-    if (!anonymous) {
-      await this.#evictCachedToken();
+    if (transport === this.#transport) {
+      if (transport !== undefined) this.#retireTransport(transport);
+      this.#toolsPromise = undefined;
+      await this.invalidateToolMetadata();
+      if (!anonymous) await this.#evictCachedToken();
+      if (transport !== undefined) await this.#closeRetiredTransport(transport);
+    } else if (
+      !anonymous &&
+      transport?.bearerDigest !== undefined &&
+      (await this.#evictCachedToken(transport.bearerDigest))
+    ) {
+      this.#toolsPromise = undefined;
+      await this.invalidateToolMetadata();
     }
-    await this.invalidateToolMetadata();
-    await this.close();
     throw new ConnectionAuthorizationRequiredError(this.#connection.connectionName, {
       message: `Connection "${this.#connection.connectionName}" requires authorization (${reason}).`,
     });
   }
 
-  async #evictCachedToken(): Promise<void> {
+  async #evictCachedToken(bearer?: string): Promise<boolean> {
     const authorization = await resolveConnectionAuthorization(this.#connection);
-    if (authorization === undefined) return;
-    await evictScopedToken({
-      authorization,
-      connection: { url: this.#connection.url },
-      instanceId: this.#connection.instanceId,
-      scope: this.#connection.connectionName,
-    });
+    if (authorization === undefined) return false;
+    return await evictScopedToken(
+      {
+        authorization,
+        connection: { url: this.#connection.url },
+        instanceId: this.#connection.instanceId,
+        scope: this.#connection.connectionName,
+      },
+      bearer === undefined ? undefined : (token) => sha256Base64Url(token) === bearer,
+    );
   }
 }
 
