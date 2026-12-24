@@ -33,11 +33,44 @@ export type SandboxNetworkPolicy =
       };
     };
 
-/** Exactly one of `transform` (inject headers) or `forwardURL` (proxy the request). */
+/**
+ * Exactly one of `transform` (inject headers), `forwardURL` (proxy the
+ * request), or `response` (answer directly from the proxy without contacting
+ * the destination).
+ */
 export type SandboxNetworkRule = { readonly match?: SandboxNetworkMatch } & (
-  | { readonly transform: readonly { readonly headers?: Readonly<Record<string, string>> }[] }
-  | { readonly forwardURL: string }
+  | {
+      readonly transform: readonly { readonly headers?: Readonly<Record<string, string>> }[];
+      readonly forwardURL?: never;
+      readonly response?: never;
+    }
+  | {
+      readonly forwardURL: string;
+      readonly transform?: never;
+      readonly response?: never;
+    }
+  | {
+      readonly response: SandboxNetworkResponse;
+      readonly transform?: never;
+      readonly forwardURL?: never;
+    }
 );
+
+/**
+ * A response the sandbox network proxy returns directly without contacting the
+ * destination. Use it to deny requests on an allowed domain that earlier rules
+ * did not claim.
+ */
+export interface SandboxNetworkResponse {
+  /** HTTP status code to answer with, between 200 and 599. */
+  readonly statusCode: number;
+  /** Response headers. Proxy-managed headers and case-insensitive duplicates are rejected. */
+  readonly headers?: Readonly<Record<string, string>>;
+  /** Response body. Requires `contentType`, and is not allowed on status codes 204, 205, or 304. */
+  readonly body?: string;
+  /** Content type for `body`. Required whenever `body` is set. */
+  readonly contentType?: string;
+}
 
 /** Which requests a {@link SandboxNetworkRule} applies to. */
 export interface SandboxNetworkMatch {
@@ -79,13 +112,25 @@ function isNetworkAllowList(value: unknown): boolean {
   );
 }
 
+const PROXY_MANAGED_RESPONSE_HEADERS = new Set([
+  "connection",
+  "content-length",
+  "transfer-encoding",
+]);
+
+const BODYLESS_STATUS_CODES = new Set([204, 205, 304]);
+
 function isNetworkPolicyRule(value: unknown): boolean {
-  if (!isRecord(value) || !hasOnlyKeys(value, ["forwardURL", "match", "transform"])) return false;
+  if (!isRecord(value) || !hasOnlyKeys(value, ["forwardURL", "match", "response", "transform"])) {
+    return false;
+  }
   if (value.match !== undefined && !isNetworkPolicyMatch(value.match)) return false;
-  const hasTransform = value.transform !== undefined;
-  const hasForwardUrl = value.forwardURL !== undefined;
-  if (hasTransform === hasForwardUrl) return false;
-  if (hasForwardUrl) return typeof value.forwardURL === "string";
+  const actions = [value.transform, value.forwardURL, value.response].filter(
+    (action) => action !== undefined,
+  );
+  if (actions.length !== 1) return false;
+  if (value.forwardURL !== undefined) return typeof value.forwardURL === "string";
+  if (value.response !== undefined) return isNetworkPolicyResponse(value.response);
   return (
     Array.isArray(value.transform) &&
     value.transform.every(
@@ -95,6 +140,41 @@ function isNetworkPolicyRule(value: unknown): boolean {
         (transform.headers === undefined || isStringRecord(transform.headers)),
     )
   );
+}
+
+function isNetworkPolicyResponse(value: unknown): boolean {
+  if (!isRecord(value) || !hasOnlyKeys(value, ["body", "contentType", "headers", "statusCode"])) {
+    return false;
+  }
+  const { body, contentType, headers, statusCode } = value;
+  if (
+    typeof statusCode !== "number" ||
+    !Number.isInteger(statusCode) ||
+    statusCode < 200 ||
+    statusCode > 599
+  ) {
+    return false;
+  }
+  if (headers !== undefined && !isResponseHeaders(headers)) return false;
+  if (contentType !== undefined && typeof contentType !== "string") return false;
+  if (
+    body !== undefined &&
+    (typeof body !== "string" || contentType === undefined || BODYLESS_STATUS_CODES.has(statusCode))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isResponseHeaders(value: unknown): boolean {
+  if (!isStringRecord(value)) return false;
+  const seen = new Set<string>();
+  for (const name of Object.keys(value)) {
+    const lower = name.toLowerCase();
+    if (PROXY_MANAGED_RESPONSE_HEADERS.has(lower) || seen.has(lower)) return false;
+    seen.add(lower);
+  }
+  return true;
 }
 
 function isNetworkPolicyMatch(value: unknown): boolean {
