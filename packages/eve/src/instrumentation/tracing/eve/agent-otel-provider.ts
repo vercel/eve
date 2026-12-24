@@ -279,7 +279,8 @@ export function createAgentOtelInstrumentation(
 
   const onStepTerminal = async (event: InstrumentationModelTerminalEvent): Promise<void> => {
     const key = attemptIdempotencyKey(event.scope);
-    const rawErrorName = event.error instanceof Error ? event.error.name : undefined;
+    const rawErrorName =
+      event.errorType ?? (event.error instanceof Error ? event.error.name : undefined);
     const errorName =
       rawErrorName !== undefined && SAFE_MODEL_ERROR_TYPES.has(rawErrorName)
         ? rawErrorName

@@ -97,7 +97,7 @@ describe("instrumentationEventForTraceDecision", () => {
     ).toMatchObject({ input: undefined });
   });
 
-  it("preserves only allowlisted error class names via errorCode without synthetic errors when recordOutputs is false", () => {
+  it("preserves only allowlisted error class names via errorType while keeping errorCode stable when recordOutputs is false", () => {
     const safeError = new Error("secret response body");
     safeError.name = "AI_APICallError";
     const unsafeError = new Error("secret response body");
@@ -107,17 +107,19 @@ describe("instrumentationEventForTraceDecision", () => {
         { error: safeError, errorCode: "MODEL_CALL_FAILED", outcome: "failed", type } as never,
         { action: "record", recordInputs: false, recordOutputs: false },
         contentContext("public"),
-      ) as { error?: Error; errorCode?: string };
+      ) as { error?: Error; errorCode?: string; errorType?: string };
       expect(allowed.error).toBeUndefined();
-      expect(allowed.errorCode).toBe("AI_APICallError");
+      expect(allowed.errorCode).toBe("MODEL_CALL_FAILED");
+      expect(allowed.errorType).toBe("AI_APICallError");
 
       const blocked = instrumentationEventForTraceDecision(
         { error: unsafeError, errorCode: "MODEL_CALL_FAILED", outcome: "failed", type } as never,
         { action: "record", recordInputs: false, recordOutputs: false },
         contentContext("public"),
-      ) as { error?: Error; errorCode?: string };
+      ) as { error?: Error; errorCode?: string; errorType?: string };
       expect(blocked.error).toBeUndefined();
       expect(blocked.errorCode).toBe("MODEL_CALL_FAILED");
+      expect(blocked.errorType).toBeUndefined();
     }
   });
 });

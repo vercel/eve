@@ -753,8 +753,9 @@ describe("interactions", () => {
       emitted,
       { action: "record", recordInputs: false, recordOutputs: false },
       { audience: "public", environment: "production" },
-    ) as { error?: unknown; errorCode?: string };
+    ) as { error?: unknown; errorCode?: string; errorType?: string };
     expect(redacted.error).toBeUndefined();
-    expect(redacted.errorCode).toBe("AI_APICallError");
+    expect(redacted.errorCode).toBe("MODEL_CALL_FAILED");
+    expect(redacted.errorType).toBe("AI_APICallError");
   });
 });
