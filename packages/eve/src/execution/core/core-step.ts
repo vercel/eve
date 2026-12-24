@@ -107,11 +107,11 @@ import {
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { copyView } from "#protocol/session-projection/fold.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
 import type {
   AuthorizationCallbackInput,
   HarnessSession,
   HarnessStepInput,
-  KernelConfig,
   SessionPublication,
   StepOutcome,
 } from "#harness/types.js";
