@@ -6,7 +6,21 @@ import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import { mergeCoreHost, type HostPorts } from "#context/core-host.js";
 import { finalizeInteractionOpening } from "#definitions/harness/stack.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
+import { ContextContainer } from "#context/container.js";
+import { AuthKey, InitiatorAuthKey } from "#context/keys.js";
+import { stackOf } from "#definitions/harness/stack.js";
+import {
+  authContextToJson,
+  MISSING_DETACHED_OWNER_AUTH_REASON,
+  resolveInteractionOwnerAuth,
+} from "#execution/core/continuation-auth.js";
+import { initiatorAuthOf } from "#execution/core/interaction-stage.js";
 import { createInteractionTimeoutHarness } from "#execution/core/interaction-timeout-harness.js";
+import { admitHumanInput } from "#execution/hitl/intake.js";
+import { sessionView } from "#harness/session-machine/commit.js";
+import { EMPTY_TURN_STATE, writeTurnState } from "#harness/session-machine/state.js";
+import type { SessionView } from "#harness/session-machine/view.js";
+import { emptySessionView } from "#protocol/session-projection/fold.js";
 import { relayedInteractionEvents } from "#execution/hitl/interaction-relay.js";
 import { eveModelErrorsPort } from "#execution/model-port/call/gateway-errors.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -976,5 +990,243 @@ describe("defineHarness({ interaction: { open, respond } })", () => {
       RangeError,
     );
     expect(() => createInteractionTimeoutHarness({ budgetMs: 0 })).toThrow(RangeError);
+  });
+
+  it("resolves detached question and relayed workflow ask initiators from the owning detached snapshot instead of foreground caller", async () => {
+    const aliceJson = authContextToJson(ALICE);
+    const turn: SessionView["turn"] = {
+      ...EMPTY_TURN_STATE,
+      batches: [
+        {
+          assistant: [],
+          key: { sequence: 1, stepIndex: 0, turnId: "turn-bg" },
+          owner: "call-detached-root",
+          work: {
+            "call-nested-child": {
+              call: { input: {}, toolName: "ask_user" },
+              phase: {
+                kind: "running_driver",
+                driver: { kind: "resumable", onSteer: "keep", state: {}, version: 1 },
+              },
+            },
+          },
+        },
+      ],
+      detached: [
+        {
+          callId: "call-detached-root",
+          canBackground: true,
+          detached: true,
+          kind: "resumable",
+          onSteer: "keep",
+          startedAtMs: 1_000,
+          state: { runId: "wrun-alice-detached" },
+          task: {
+            authSnapshot: { current: aliceJson, initiator: aliceJson },
+            holdsTurn: false,
+            status: "working",
+            taskId: "task-alice-1",
+            taskKind: "tool",
+            toolName: "ask_user",
+          },
+          version: 1,
+        },
+        {
+          callId: "call-detached-no-auth",
+          canBackground: true,
+          detached: true,
+          kind: "resumable",
+          onSteer: "keep",
+          startedAtMs: 1_000,
+          state: {},
+          task: {
+            holdsTurn: false,
+            status: "working",
+            taskId: "task-missing-auth",
+            taskKind: "tool",
+            toolName: "ask_user",
+          },
+          version: 1,
+        },
+      ],
+    };
+
+    expect(
+      resolveInteractionOwnerAuth({
+        interaction: { subject: { callId: "call-detached-root" } },
+        turn,
+      }),
+    ).toEqual({ auth: ALICE, kind: "resolved" });
+
+    expect(
+      resolveInteractionOwnerAuth({
+        interaction: { subject: { callId: "call-nested-child" } },
+        turn,
+      }),
+    ).toEqual({ auth: ALICE, kind: "resolved" });
+
+    expect(
+      resolveInteractionOwnerAuth({
+        interaction: { subject: { turnId: "turn-bg" } },
+        routeRunId: "wrun-alice-detached",
+        turn,
+      }),
+    ).toEqual({ auth: ALICE, kind: "resolved" });
+
+    expect(
+      resolveInteractionOwnerAuth({
+        interaction: { subject: { callId: "call-detached-no-auth" } },
+        turn,
+      }),
+    ).toEqual({ kind: "missing-detached-auth" });
+
+    const steeredCtx = new ContextContainer();
+    steeredCtx.set(AuthKey, BOB);
+    steeredCtx.set(InitiatorAuthKey, ALICE);
+    expect(initiatorAuthOf(steeredCtx)).toEqual(ALICE);
+
+    const observed: { readonly initiator?: string; readonly responder: string }[] = [];
+    const initiatorOnly = stackOf([
+      {
+        harness: defineHarness({
+          interaction: {
+            respond(ctx, below) {
+              observed.push({ initiator: ctx.initiator?.id, responder: ctx.responder.id });
+              if (ctx.initiator?.id !== ctx.responder.id) {
+                return { reason: "Only the task initiator may answer", status: "rejected" };
+              }
+              return below();
+            },
+          },
+        }),
+        label: "initiator-only",
+      },
+    ]);
+
+    const bobForegroundCtx = new ContextContainer();
+    bobForegroundCtx.set(AuthKey, BOB);
+    bobForegroundCtx.set(InitiatorAuthKey, BOB);
+
+    const view = emptySessionView();
+    const openQuestion = {
+      interactionId: "int-alice-q",
+      introducedAt: 1,
+      request: { kind: "question" as const, prompt: "Which env?" },
+      startedAt: "2026-12-23T00:00:00.000Z",
+      status: "open" as const,
+      subject: { callId: "call-nested-child" },
+    };
+    const openMissingAuthQuestion = {
+      interactionId: "int-no-auth-q",
+      introducedAt: 2,
+      request: { kind: "question" as const, prompt: "Orphan?" },
+      startedAt: "2026-12-23T00:00:00.000Z",
+      status: "open" as const,
+      subject: { callId: "call-detached-no-auth" },
+    };
+    const projectionView = {
+      ...view,
+      interactions: {
+        [openQuestion.interactionId]: openQuestion,
+        [openMissingAuthQuestion.interactionId]: openMissingAuthQuestion,
+      },
+    };
+    const applied: {
+      readonly events?: readonly { readonly data?: unknown; readonly type: string }[];
+    }[] = [];
+    const builtView = sessionView(
+      { counters: { changes: 0, runs: 0 }, view: projectionView },
+      writeTurnState({ state: {} }, turn).state,
+    );
+    const store = {
+      apply: async (t: {
+        readonly events?: readonly { readonly data?: unknown; readonly type: string }[];
+      }) => {
+        applied.push(t);
+      },
+      session: () => ({ history: [], outputSchema: undefined, sessionId: "ses-detached-auth" }),
+      view: () => builtView,
+    };
+    const runtime = {
+      config: { harness: initiatorOnly },
+      consumeDeferCallerSteeredClear: () => false,
+      ctx: bobForegroundCtx,
+      finalReplyOnly: false,
+      now: () => 2_000,
+    };
+
+    await admitHumanInput(
+      runtime as never,
+      store as never,
+      {
+        answers: [
+          {
+            deliveryId: "del-bob-1",
+            interactionId: "int-alice-q",
+            responseId: "resp-bob",
+            responder: BOB,
+            text: "prod",
+          },
+          {
+            deliveryId: "del-bob-2",
+            interactionId: "int-no-auth-q",
+            responseId: "resp-no-auth",
+            responder: BOB,
+            text: "prod",
+          },
+        ],
+        auth: BOB,
+        message: "",
+      },
+      { takeQueued: false },
+    );
+    const bobEvents = applied.flatMap((t) => t.events ?? []);
+    expect(bobEvents.filter((e) => e.type === "response.admitted")).toEqual([]);
+    expect(bobEvents.filter((e) => e.type === "response.settled")).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({
+          outcome: "refused",
+          reason: "Only the task initiator may answer",
+          responseId: "resp-bob",
+        }),
+      }),
+      expect.objectContaining({
+        data: expect.objectContaining({
+          outcome: "refused",
+          reason: MISSING_DETACHED_OWNER_AUTH_REASON,
+          responseId: "resp-no-auth",
+        }),
+      }),
+    ]);
+    expect(observed).toEqual([{ initiator: "alice", responder: "bob" }]);
+
+    applied.length = 0;
+    await admitHumanInput(
+      runtime as never,
+      store as never,
+      {
+        answers: [
+          {
+            deliveryId: "del-alice-1",
+            interactionId: "int-alice-q",
+            responseId: "resp-alice",
+            responder: ALICE,
+            text: "prod",
+          },
+        ],
+        auth: ALICE,
+        message: "",
+      },
+      { takeQueued: false },
+    );
+    const aliceEvents = applied.flatMap((t) => t.events ?? []);
+    expect(aliceEvents.filter((e) => e.type === "response.settled")).toEqual([]);
+    expect(aliceEvents.filter((e) => e.type === "response.admitted")).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({
+          responseId: "resp-alice",
+        }),
+      }),
+    ]);
   });
 });

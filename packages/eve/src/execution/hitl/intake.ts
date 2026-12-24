@@ -33,6 +33,10 @@ import {
   type StepRuntime,
 } from "#execution/core/step-session.js";
 import {
+  MISSING_DETACHED_OWNER_AUTH_REASON,
+  resolveInteractionOwnerAuth,
+} from "#execution/core/continuation-auth.js";
+import {
   answerValueOf,
   evaluateInteractionRespond,
   initiatorAuthOf,
@@ -329,10 +333,21 @@ async function applyInteractionRespondStage(
       priorReason !== undefined
         ? ({ reason: priorReason, status: "rejected" } as const)
         : ({ status: "allowed" } as const);
+    const ownerAuth = resolveInteractionOwnerAuth({
+      ...(found?.batch !== undefined && { batch: found.batch }),
+      interaction: row,
+      turn: currentView.turn,
+    });
+    if (ownerAuth.kind === "missing-detached-auth") {
+      admit.delete(responseId);
+      refusedById.set(responseId, MISSING_DETACHED_OWNER_AUTH_REASON);
+      continue;
+    }
     const decision = await evaluateInteractionRespond(runtime, store, {
       answer: answerValueOf(response),
       coreDecision,
-      initiator: initiatorAuthOf(runtime.ctx, found?.batch),
+      initiator:
+        ownerAuth.kind === "resolved" ? ownerAuth.auth : initiatorAuthOf(runtime.ctx, found?.batch),
       interactionId: response.interactionId,
       request: row.request,
       responder: responderAuth,
@@ -432,17 +447,35 @@ export async function admitHumanInput(
   const weighed = await weighResponders(view(), {
     ctx,
     ...(hasInteractionRespondStage(config.harness) && {
-      evaluateRespond: async ({ answer, batch, coreDecision, interactionId, request, responder }) =>
-        await evaluateInteractionRespond(runtime, store, {
+      evaluateRespond: async ({
+        answer,
+        batch,
+        coreDecision,
+        interactionId,
+        request,
+        responder,
+      }) => {
+        const currentView = view();
+        const row = currentView.projection.view.interactions[interactionId];
+        const ownerAuth = resolveInteractionOwnerAuth({
+          batch,
+          ...(row !== undefined && { interaction: row }),
+          turn: currentView.turn,
+        });
+        if (ownerAuth.kind === "missing-detached-auth") {
+          return { reason: MISSING_DETACHED_OWNER_AUTH_REASON, status: "rejected" } as const;
+        }
+        return await evaluateInteractionRespond(runtime, store, {
           answer,
           coreDecision,
-          initiator: initiatorAuthOf(ctx, batch),
+          initiator: ownerAuth.kind === "resolved" ? ownerAuth.auth : initiatorAuthOf(ctx, batch),
           interactionId,
-          request: view().projection.view.interactions[interactionId]?.request ?? request.request,
+          request: row?.request ?? request.request,
           responder,
           toolInput: request.call.input,
           toolName: request.call.toolName,
-        }),
+        });
+      },
     }),
     now,
     tools: () => toolsOf(runtime, store),

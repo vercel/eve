@@ -49,9 +49,9 @@ export function initiatorAuthOf(
   if (ctx === undefined) return null;
   const session = ctx.get(SessionKey);
   return (
-    ctx.get(AuthKey) ??
     ctx.get(InitiatorAuthKey) ??
     session?.auth.initiator ??
+    ctx.get(AuthKey) ??
     session?.auth.current ??
     null
   );

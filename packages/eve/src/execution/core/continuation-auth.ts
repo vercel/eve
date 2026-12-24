@@ -1,6 +1,11 @@
-import { detachedOwnerOfCall, type SessionView } from "#harness/session-machine/view.js";
+import {
+  detachedOwnerOfCall,
+  type Batch,
+  type SessionView,
+} from "#harness/session-machine/view.js";
 import type { DetachedTaskAuthSnapshot, ToolContinuation } from "#kernel/continuation.js";
 import { taintSteeredBy } from "#kernel/principal.js";
+import type { InteractionSubject } from "#protocol/session-events/families/interaction.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -154,4 +159,130 @@ export function taintContinuationsForQuestionResponder(
     ...(detachedNextSteered !== undefined && { nextSteered: detachedNextSteered }),
     updates: [...updates.values()],
   };
+}
+
+export const MISSING_DETACHED_OWNER_AUTH_REASON =
+  "Interaction cannot be authorized because its owning detached task has no authentication snapshot.";
+
+export type InteractionOwnerAuthResolution =
+  | { readonly auth: SessionAuthContext; readonly kind: "resolved" }
+  | { readonly kind: "missing-detached-auth" }
+  | { readonly kind: "foreground" };
+
+export function collectInteractionOwnerTargetIds(input: {
+  readonly batchOwner?: string;
+  readonly interaction?: {
+    readonly origin?: unknown;
+    readonly subject?: InteractionSubject;
+  };
+  readonly routeRunId?: string;
+  readonly turn: Pick<SessionView["turn"], "batches" | "detached">;
+}): readonly string[] {
+  const targetIds: string[] = [];
+  const { batchOwner, interaction, routeRunId, turn } = input;
+  if (isObject(interaction?.origin)) {
+    if (typeof interaction.origin.callId === "string") targetIds.push(interaction.origin.callId);
+    if (typeof interaction.origin.taskId === "string") targetIds.push(interaction.origin.taskId);
+  }
+  if (interaction?.subject !== undefined) {
+    if ("callId" in interaction.subject) targetIds.push(interaction.subject.callId);
+    if ("taskId" in interaction.subject) targetIds.push(interaction.subject.taskId);
+  }
+  if (batchOwner !== undefined) targetIds.push(batchOwner);
+  if (routeRunId !== undefined) {
+    for (const entry of turn.detached ?? []) {
+      if (isObject(entry.state) && entry.state.runId === routeRunId) {
+        targetIds.push(entry.callId);
+        if (entry.task?.taskId !== undefined) targetIds.push(entry.task.taskId);
+      }
+    }
+    for (const batch of turn.batches) {
+      for (const [workCallId, work] of Object.entries(batch.work)) {
+        if (
+          work.phase.kind === "running_driver" &&
+          isObject(work.phase.driver.state) &&
+          work.phase.driver.state.runId === routeRunId
+        ) {
+          targetIds.push(workCallId);
+        }
+      }
+    }
+  }
+  return targetIds;
+}
+
+function authFromSnapshot(
+  snapshot: DetachedTaskAuthSnapshot | undefined,
+): SessionAuthContext | undefined {
+  if (snapshot === undefined) return undefined;
+  if (isAuthContext(snapshot.initiator)) return snapshot.initiator;
+  if (isAuthContext(snapshot.current)) return snapshot.current;
+  return undefined;
+}
+
+export function resolveInteractionOwnerAuth(input: {
+  readonly batch?: Pick<Batch, "owner" | "requester">;
+  readonly interaction?: {
+    readonly origin?: unknown;
+    readonly subject?: InteractionSubject;
+  };
+  readonly routeRunId?: string;
+  readonly turn: Pick<SessionView["turn"], "batches" | "detached">;
+}): InteractionOwnerAuthResolution {
+  const { batch, interaction, routeRunId, turn } = input;
+  const targetIds = collectInteractionOwnerTargetIds({
+    ...(batch?.owner !== undefined && { batchOwner: batch.owner }),
+    ...(interaction !== undefined && { interaction }),
+    ...(routeRunId !== undefined && { routeRunId }),
+    turn,
+  });
+
+  if (targetIds.length > 0) {
+    const detachedByCall = detachedOwnerOfCall(turn);
+    for (const targetId of targetIds) {
+      const directDetached = (turn.detached ?? []).find(
+        (entry) => entry.callId === targetId || entry.task?.taskId === targetId,
+      );
+      const owner = directDetached ?? detachedByCall.get(targetId);
+      if (owner !== undefined) {
+        const snapshot =
+          owner.task?.authSnapshot ??
+          (isObject(owner.state) && isObject(owner.state.authSnapshot)
+            ? readSnapshotRecord(owner.state.authSnapshot as JsonObject)
+            : undefined);
+        const auth = authFromSnapshot(snapshot);
+        return auth !== undefined ? { auth, kind: "resolved" } : { kind: "missing-detached-auth" };
+      }
+    }
+
+    for (const targetId of targetIds) {
+      const visited = new Set<string>();
+      let curId: string | undefined = targetId;
+      while (curId !== undefined && !visited.has(curId)) {
+        visited.add(curId);
+        const ownerBatch = turn.batches.find((b) => Object.hasOwn(b.work, curId!));
+        if (ownerBatch === undefined) break;
+        const work = ownerBatch.work[curId];
+        if (
+          work?.phase.kind === "running_driver" &&
+          isObject(work.phase.driver.state) &&
+          isObject(work.phase.driver.state.authSnapshot)
+        ) {
+          const auth = authFromSnapshot(
+            readSnapshotRecord(work.phase.driver.state.authSnapshot as JsonObject),
+          );
+          if (auth !== undefined) return { auth, kind: "resolved" };
+        }
+        if (ownerBatch.requester !== undefined && ownerBatch.requester !== null) {
+          return { auth: ownerBatch.requester, kind: "resolved" };
+        }
+        curId = ownerBatch.owner;
+      }
+    }
+  }
+
+  if (batch?.requester !== undefined && batch.requester !== null) {
+    return { auth: batch.requester, kind: "resolved" };
+  }
+  return { kind: "foreground" };
 }

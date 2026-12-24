@@ -35,7 +35,12 @@ import { AuthKey, SteeredByKey } from "#context/keys.js";
 import { appendSerializedTurnDeliveryIds } from "#context/turn-authority-host.js";
 import { setChannelContext } from "#execution/channel-context.js";
 import { coalesceDeliverPayloads } from "#execution/deliver-payloads.js";
-import { taintContinuationsForQuestionResponder } from "#execution/core/continuation-auth.js";
+import {
+  collectInteractionOwnerTargetIds,
+  MISSING_DETACHED_OWNER_AUTH_REASON,
+  resolveInteractionOwnerAuth,
+  taintContinuationsForQuestionResponder,
+} from "#execution/core/continuation-auth.js";
 import {
   type DurableSessionState,
   readDurableSession,
@@ -43,7 +48,6 @@ import {
 } from "#execution/durable-session-store.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { saveContinuations } from "#harness/session-machine/transitions.js";
-import { isObject } from "#shared/guards.js";
 import { isSteeringDelivery } from "#execution/session/input-queue.js";
 import { continueTurnAuth, resolveTurnPrincipal } from "#execution/session/principal.js";
 import {
@@ -180,9 +184,10 @@ export async function routeProxiedDeliver(
     for (const forChild of routed.forChildren) {
       if (forChild.workflowAsk !== undefined) {
         const now = Date.now();
-        const coreDecision = isUnauthenticatedQuestionResponder(turnAuth, responderAuth)
-          ? ({ reason: UNAUTHENTICATED_QUESTION_FEEDBACK, status: "rejected" } as const)
-          : ({ status: "allowed" } as const);
+        const turnState = sessionView(
+          storedProjection(durableSession.state),
+          durableSession.state,
+        ).turn;
         const { ctx: wfCtx, stack: wfStack } = await loadWorkflowRespondScope();
         const hasRespond = hasInteractionRespondStage(wfStack);
         const acceptedAnswers: Answer[] = [];
@@ -193,6 +198,20 @@ export async function routeProxiedDeliver(
             refusedAnswers.push({ answer, reason: INTERACTION_EXPIRED_REASON });
             continue;
           }
+          const ownerAuth = resolveInteractionOwnerAuth({
+            ...(row !== undefined && { interaction: row }),
+            ...(requests.get(answer.interactionId)?.runId !== undefined && {
+              routeRunId: requests.get(answer.interactionId)!.runId,
+            }),
+            turn: turnState,
+          });
+          const effectiveInitiator =
+            ownerAuth.kind === "resolved"
+              ? ownerAuth.auth
+              : (initiatorAuthOf(wfCtx) ?? turnAuth ?? null);
+          const coreDecision = isUnauthenticatedQuestionResponder(effectiveInitiator, responderAuth)
+            ? ({ reason: UNAUTHENTICATED_QUESTION_FEEDBACK, status: "rejected" } as const)
+            : ({ status: "allowed" } as const);
           if (!hasRespond || row === undefined || row.status !== "open") {
             if (coreDecision.status === "rejected") {
               refusedAnswers.push({ answer, reason: coreDecision.reason });
@@ -201,10 +220,14 @@ export async function routeProxiedDeliver(
             }
             continue;
           }
+          if (ownerAuth.kind === "missing-detached-auth") {
+            refusedAnswers.push({ answer, reason: MISSING_DETACHED_OWNER_AUTH_REASON });
+            continue;
+          }
           const decision = await evaluateInteractionRespondOnStack(wfStack, wfCtx, {
             answer: answerValueOf(answer),
             coreDecision,
-            initiator: initiatorAuthOf(wfCtx) ?? turnAuth ?? null,
+            initiator: effectiveInitiator,
             interactionId: answer.interactionId,
             request: row.request,
             responder: responderAuth,
@@ -418,38 +441,14 @@ export async function routeProxiedDeliver(
     const targetIds: string[] = [];
     for (const interactionId of answeredQuestionInteractionIds) {
       const row = tables.interactions[interactionId];
-      if (row?.origin !== undefined) {
-        if ("callId" in row.origin && typeof row.origin.callId === "string") {
-          targetIds.push(row.origin.callId);
-        }
-        if ("taskId" in row.origin && typeof row.origin.taskId === "string") {
-          targetIds.push(row.origin.taskId);
-        }
-      }
-      if (row?.subject !== undefined) {
-        if ("callId" in row.subject) targetIds.push(row.subject.callId);
-        if ("taskId" in row.subject) targetIds.push(row.subject.taskId);
-      }
       const routeRunId = requests.get(interactionId)?.runId;
-      if (routeRunId !== undefined) {
-        for (const entry of turn.detached ?? []) {
-          if (isObject(entry.state) && entry.state.runId === routeRunId) {
-            targetIds.push(entry.callId);
-            if (entry.task?.taskId !== undefined) targetIds.push(entry.task.taskId);
-          }
-        }
-        for (const batch of turn.batches) {
-          for (const [workCallId, work] of Object.entries(batch.work)) {
-            if (
-              work.phase.kind === "running_driver" &&
-              isObject(work.phase.driver.state) &&
-              work.phase.driver.state.runId === routeRunId
-            ) {
-              targetIds.push(workCallId);
-            }
-          }
-        }
-      }
+      targetIds.push(
+        ...collectInteractionOwnerTargetIds({
+          ...(row !== undefined && { interaction: row }),
+          ...(routeRunId !== undefined && { routeRunId }),
+          turn,
+        }),
+      );
     }
     const tainted = taintContinuationsForQuestionResponder(turn, targetIds, authenticatedResponder);
     if (tainted.updates.length > 0) {
