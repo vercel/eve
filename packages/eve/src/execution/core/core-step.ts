@@ -12,15 +12,14 @@ import {
   CapabilitiesKey,
   InitiatorAuthKey,
   LiveCacheScopeKey,
-  ParentSessionKey,
   PendingDataPublicationsKey,
   SessionIdKey,
   SessionKey,
-  SessionPredecessorKey,
   SteeredByKey,
   UploadPolicyKey,
   type AgentIdentity,
 } from "#context/keys.js";
+import { buildSessionValue } from "#context/turn-authority.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import {
   assertCompatibleStateLayout,
@@ -381,7 +380,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         }
       }
       let hasMatchingAnswers = false;
-      let hasConvertedStaleAnswers = false;
+      let hasKeptStaleAnswers = false;
       let ignoredDroppedAnswerDelivery = false;
       if (rawAnswers?.length && effectiveInput !== undefined) {
         if (
@@ -405,7 +404,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                   (explicitResponder === undefined && (prevAuth === undefined || prevAuth === null))
               : responder !== null && principalOf(responder) === principalOf(prevAuth);
           });
-          hasConvertedStaleAnswers = !hasMatchingAnswers && keptStale.length > 0;
+          hasKeptStaleAnswers = keptStale.length > 0;
           const nextAnswers = [...matched, ...keptStale];
           if (nextAnswers.length > 0) {
             effectiveInput = { ...effectiveInput, answers: nextAnswers };
@@ -421,7 +420,6 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         }
       }
       const hasMsg =
-        hasConvertedStaleAnswers ||
         effectiveInput?.message !== undefined ||
         (effectiveInput?.context !== undefined && effectiveInput.context.length > 0);
       const position = turnPosition(proj);
@@ -430,7 +428,10 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         deliverySteeredBy: effectiveInput?.steeredBy,
         hasDelivery:
           effectiveInput !== undefined &&
-          (hasMsg || hasMatchingAnswers || (effectiveInput.deliveries?.length ?? 0) > 0),
+          (hasMsg ||
+            hasMatchingAnswers ||
+            hasKeptStaleAnswers ||
+            (effectiveInput.deliveries?.length ?? 0) > 0),
         preserveAuthAttributes: effectiveInput?.preserveAuthAttributes,
         principalPolicy: effectiveInput?.principalPolicy ?? ("match" as const),
         previousAuth: prevAuth,
@@ -472,28 +473,18 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         if (steered.length === 0) ctx.delete(SteeredByKey);
         else ctx.set(SteeredByKey, steered);
       }
-      const currentSteeredBy = ctx.get(SteeredByKey);
-      const parent = ctx.get(ParentSessionKey);
-      const predecessor = ctx.get(SessionPredecessorKey);
       const activeTurn = activeTurnId(position);
       const turnMetadata =
         proj.view.turns[activeTurn]?.metadata ?? (between ? effectiveInput?.metadata : undefined);
-      ctx.setVirtualContext(SessionKey, {
-        auth: {
-          current: auth,
-          initiator: ctx.has(InitiatorAuthKey) ? (ctx.get(InitiatorAuthKey) ?? null) : auth,
-          ...(currentSteeredBy !== undefined &&
-            currentSteeredBy.length > 0 && { steeredBy: currentSteeredBy }),
-        },
-        ...(parent !== undefined && { parent }),
-        ...(predecessor !== undefined && { predecessor }),
-        sessionId: input.session.sessionId,
-        turn: {
-          id: activeTurn,
+      ctx.setVirtualContext(
+        SessionKey,
+        buildSessionValue(ctx, {
+          metadata: turnMetadata,
           sequence: position.sequence,
-          ...(turnMetadata !== undefined && { metadata: turnMetadata }),
-        },
-      });
+          sessionId: input.session.sessionId,
+          turnId: activeTurn,
+        }),
+      );
       const effectiveUploadPolicy = between
         ? effectiveInput?.uploadPolicy
         : mergeUploadPolicies(input.uploadPolicy, effectiveInput?.uploadPolicy);

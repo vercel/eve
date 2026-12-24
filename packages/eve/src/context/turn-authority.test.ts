@@ -5,6 +5,7 @@ import { ContextKey } from "#context/key.js";
 import { AuthKey, InitiatorAuthKey, SteeredByKey, TurnDeliveryIdsKey } from "#context/keys.js";
 import { serializeContext } from "#execution/session/serialize-context.js";
 import {
+  buildSessionValue,
   clearTurnSteeredBy,
   isTurnSteered,
   readTurnAuthority,
@@ -72,6 +73,37 @@ describe("TurnAuthority", () => {
 
     setTurnSteeredBy(ctx, []);
     expect(ctx.has(SteeredByKey)).toBe(false);
+  });
+
+  it("preserves explicit null InitiatorAuthKey when fallbackInitiatorToCurrent is enabled and omits undefined lineage in buildSessionValue", () => {
+    const unsetCtx = new ContextContainer();
+    unsetCtx.set(AuthKey, alice);
+    expect(sessionAuthSummary(unsetCtx, { fallbackInitiatorToCurrent: true })).toEqual({
+      current: alice,
+      initiator: alice,
+    });
+
+    const explicitNullCtx = new ContextContainer();
+    explicitNullCtx.set(AuthKey, alice);
+    explicitNullCtx.set(InitiatorAuthKey, null);
+    expect(sessionAuthSummary(explicitNullCtx, { fallbackInitiatorToCurrent: true })).toEqual({
+      current: alice,
+      initiator: null,
+    });
+
+    const session = buildSessionValue(explicitNullCtx, {
+      metadata: { tier: "pro" },
+      sequence: 0,
+      sessionId: "sess-1",
+      turnId: "turn_0",
+    });
+    expect("parent" in session).toBe(false);
+    expect("predecessor" in session).toBe(false);
+    expect(session).toEqual({
+      auth: { current: alice, initiator: null },
+      sessionId: "sess-1",
+      turn: { id: "turn_0", metadata: { tier: "pro" }, sequence: 0 },
+    });
   });
 
   it("copies and updates serialized checkpoint authority without dropping or leaking steeredBy", () => {
