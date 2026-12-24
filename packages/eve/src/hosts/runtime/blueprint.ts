@@ -55,7 +55,7 @@ import type { SandboxAccess } from "#shared/sandbox-session.js";
 import type { NamedSkillDefinition } from "#shared/skill-definition.js";
 import type { CatalogChannel } from "#shared/step-catalog.js";
 import { lowerPortableTool } from "#tools/core-default-tools.js";
-import type { ToolDefinition } from "#tools/definition.js";
+import { registerStaticToolSource, type ToolDefinition } from "#tools/definition.js";
 import type { DynamicToolEntry } from "#tools/dynamic.js";
 import {
   isWebSearchToolDefinition,
@@ -396,8 +396,9 @@ function prepareBrowserNode(input: {
         `Agent "${name}" uses webSearch() tool "${toolName}", which requires the server runtime ("eve/experimental/agent").`,
       );
     }
-    staticTools[toolName] =
-      lowerPortableTool(toolName, entry) ?? (entry as ToolDefinition<any, any>);
+    const resolvedTool = lowerPortableTool(toolName, entry) ?? (entry as ToolDefinition<any, any>);
+    registerStaticToolSource(toolName, entry);
+    staticTools[toolName] = resolvedTool;
   }
   const localSubagents: Record<string, RuntimeAgentDefinition> = {};
   for (const [subName, subEntry] of Object.entries(def.subagents ?? {})) {

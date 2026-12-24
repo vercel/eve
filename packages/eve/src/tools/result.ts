@@ -3,6 +3,7 @@ import type { McpClientConnectionDefinition } from "#definitions/authoring/conne
 import type { OpenAPIConnectionDefinition } from "#definitions/authoring/connections/openapi.js";
 import { matchDefinitionSource } from "#internal/authored-definition/source-identity.js";
 import type { ToolDefinition } from "#tools/definition.js";
+import type { WorkflowToolDefinition } from "#tools/workflow-definition.js";
 
 /**
  * Narrowed tool result returned by {@link toolResultFrom} when the
@@ -48,6 +49,11 @@ export interface ToolResultFromFn {
     tool: ToolDefinition<TInput, TOutput>,
   ): MatchedToolResult<TOutput> | undefined;
 
+  <TInput, TOutput>(
+    result: ToolResultSource,
+    tool: WorkflowToolDefinition<TInput, TOutput>,
+  ): MatchedToolResult<TOutput> | undefined;
+
   (result: ToolResultSource, connection: ConnectionDefinition): MatchedConnectionResult | undefined;
 }
 
@@ -81,13 +87,20 @@ function toolResultFromImpl<TInput, TOutput>(
   result: ToolResultSource,
   tool: ToolDefinition<TInput, TOutput>,
 ): MatchedToolResult<TOutput> | undefined;
+function toolResultFromImpl<TInput, TOutput>(
+  result: ToolResultSource,
+  tool: WorkflowToolDefinition<TInput, TOutput>,
+): MatchedToolResult<TOutput> | undefined;
 function toolResultFromImpl(
   result: ToolResultSource,
   connection: ConnectionDefinition,
 ): MatchedConnectionResult | undefined;
 function toolResultFromImpl(
   source: ToolResultSource,
-  definition: ToolDefinition<unknown, unknown> | ConnectionDefinition,
+  definition:
+    | ToolDefinition<unknown, unknown>
+    | WorkflowToolDefinition<unknown, unknown>
+    | ConnectionDefinition,
 ): MatchedToolResult<unknown> | MatchedConnectionResult | undefined {
   const result = completedToolCall(source);
   if (result === undefined) return undefined;
