@@ -176,6 +176,8 @@ export interface TelegramChannelConfig {
     ctx: TelegramContext,
     message: TelegramMessage,
   ) => TelegramInboundResult | Promise<TelegramInboundResult>;
+  /** Auth attribute keys that may differ between one person's messages without splitting queued or steering turns. Defaults to `["message_id"]`; `[]` compares every key. */
+  readonly preserveAuthAttributes?: readonly string[];
   /** Override the default webhook route path (`/eve/v1/telegram`). */
   readonly route?: string;
   /** Policy for accepted messages that arrive while a turn is active. */
@@ -229,7 +231,10 @@ export interface TelegramChannel extends Channel<
 export function telegramChannel(config: TelegramChannelConfig = {}): TelegramChannel {
   const uploadPolicy = mergeUploadPolicy(config.uploadPolicy);
   const onMessage = config.onMessage ?? defaultOnMessage;
-  const mergedEvents: TelegramChannelEvents = { ...defaultEvents, ...config.events };
+  const mergedEvents: TelegramChannelEvents = {
+    ...defaultEvents,
+    ...config.events,
+  };
 
   const channel = defineChannel<
     TelegramChannelState,
@@ -238,6 +243,7 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
     TelegramInstrumentationMetadata
   >({
     turnPolicy: config.turnPolicy,
+    preserveAuthAttributes: config.preserveAuthAttributes ?? ["message_id"],
     uploadPolicy: config.uploadPolicy,
     state: initialTelegramState(config.botUsername),
     ...telegramInstrumentation,
@@ -248,7 +254,10 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
     }),
 
     context(state, { continuation }) {
-      return { state, telegram: buildTelegramHandle({ config, continuation, state }) };
+      return {
+        state,
+        telegram: buildTelegramHandle({ config, continuation, state }),
+      };
     },
 
     routes: [
@@ -428,7 +437,10 @@ function buildTelegramHandle(input: {
     },
     postEphemeral(userId, message, options) {
       const body = typeof message === "string" ? { text: message } : message;
-      const ephemeralParams: { callback_query_id?: string; receiver_user_id: string | number } = {
+      const ephemeralParams: {
+        callback_query_id?: string;
+        receiver_user_id: string | number;
+      } = {
         receiver_user_id: userId,
       };
       if (options?.callbackQueryId !== undefined) {
@@ -467,7 +479,9 @@ function buildTelegramHandle(input: {
           messageThreadId: state.messageThreadId ?? undefined,
         });
       } catch (error) {
-        logError(log, "Telegram typing indicator failed — swallowed", error, { chatId });
+        logError(log, "Telegram typing indicator failed — swallowed", error, {
+          chatId,
+        });
       }
     },
   };
@@ -487,7 +501,10 @@ async function postTelegramMessage(
         ? { ...body, text }
         : body.ephemeral_message_parameters === undefined
           ? { text }
-          : { ephemeral_message_parameters: body.ephemeral_message_parameters, text };
+          : {
+              ephemeral_message_parameters: body.ephemeral_message_parameters,
+              text,
+            };
     const posted = await sendOne(chunk);
     if (first === undefined) first = posted;
   }
@@ -610,10 +627,17 @@ async function dispatchCallbackQuery(input: {
                   ),
                 )
                 .respond([telegramCallbackAnswer(data, message.messageId)], {
-                  auth: defaultTelegramAuth({ ...message, from: input.query.from }),
-                  state: { triggeringUserName: telegramUserName(input.query.from) },
+                  auth: defaultTelegramAuth({
+                    ...message,
+                    from: input.query.from,
+                  }),
+                  state: {
+                    triggeringUserName: telegramUserName(input.query.from),
+                  },
                 }),
-            { retirePrompt: (label) => retireInactivePrompt(telegram, message, label) },
+            {
+              retirePrompt: (label) => retireInactivePrompt(telegram, message, label),
+            },
             log,
           )
         : undefined;
@@ -644,7 +668,9 @@ async function dispatchCallbackQuery(input: {
       text: "Unsupported action.",
     });
   } catch (error) {
-    log.warn("Telegram unsupported callback-query acknowledgement failed", { error });
+    log.warn("Telegram unsupported callback-query acknowledgement failed", {
+      error,
+    });
   }
 }
 
@@ -655,7 +681,10 @@ async function retireInactivePrompt(
 ): Promise<void> {
   const replyMarkup = { inline_keyboard: [] };
   if (message.text === undefined) {
-    await telegram.telegram.editMessageReplyMarkup({ messageId: message.messageId, replyMarkup });
+    await telegram.telegram.editMessageReplyMarkup({
+      messageId: message.messageId,
+      replyMarkup,
+    });
     return;
   }
   await telegram.telegram.editMessageText({
@@ -696,7 +725,10 @@ function recordTelegramName(
 ): void {
   if (caller === null || typeof name !== "string" || name === "") return;
   if (state.namesByPrincipal?.[caller.principalId] === name) return;
-  state.namesByPrincipal = { ...state.namesByPrincipal, [caller.principalId]: name };
+  state.namesByPrincipal = {
+    ...state.namesByPrincipal,
+    [caller.principalId]: name,
+  };
 }
 
 function readChatId(value: unknown): string | undefined {
