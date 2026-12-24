@@ -108,7 +108,7 @@ export function vercelScheduleProvider(
           throw new Error("Invalid schedule dispatch payload.");
         return parsed.data.payload;
       } catch (error) {
-        if (isNotFoundError(error)) return null;
+        if (isNotFoundScheduleError(error)) return null;
         throw error;
       }
     },
@@ -143,7 +143,7 @@ export function vercelScheduleProvider(
         await (await client(context.abortSignal)).delete({ name, namespace: context.namespace });
         return true;
       } catch (error) {
-        if (isNotFoundError(error) || isSingleAtPassedError(error)) return false;
+        if (isNotFoundScheduleError(error) || isSingleAtPassedScheduleError(error)) return false;
         throw error;
       }
     },
@@ -248,12 +248,12 @@ async function getScheduleOrNull(
   try {
     return await client.get({ name, namespace });
   } catch (error) {
-    if (isNotFoundError(error)) return null;
+    if (isNotFoundScheduleError(error)) return null;
     throw error;
   }
 }
 
-function isNotFoundError(error: unknown): boolean {
+export function isNotFoundScheduleError(error: unknown): boolean {
   return (
     typeof error === "object" &&
     error !== null &&
@@ -262,7 +262,7 @@ function isNotFoundError(error: unknown): boolean {
   );
 }
 
-function isSingleAtPassedError(error: unknown): boolean {
+export function isSingleAtPassedScheduleError(error: unknown): boolean {
   return (
     typeof error === "object" &&
     error !== null &&

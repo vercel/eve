@@ -9,7 +9,9 @@ import {
 } from "#approval/definition.js";
 import { requesterOnlyResponse } from "#approval/requester-only.js";
 import { loadContext } from "#context/container.js";
-import { ContextKey } from "#context/key.js";
+import { ContextKey, type ContextReader } from "#context/key.js";
+import { ParentSessionKey, ScheduleNamespaceKey } from "#context/keys.js";
+import { readSessionSchedule } from "#context/session-schedule.js";
 import {
   inheritApprovalContext,
   isApprovalRecheck,
@@ -22,7 +24,10 @@ import type {
   ScheduleCreateApproval,
   ScheduleTiming,
 } from "#schedules/subscription.js";
-import type { PreparedScheduleWrite } from "#schedules/runtime/collection-client.js";
+import {
+  disableCurrentSchedule,
+  type PreparedScheduleWrite,
+} from "#schedules/runtime/collection-client.js";
 import { turnSteeredMessage } from "#connections/runtime/identity-hold.js";
 import { scheduleDisplayName } from "#schedules/runtime/record.js";
 import { MAX_SCHEDULE_DELAY_MINUTES } from "#schedules/runtime/validation.js";
@@ -37,6 +42,7 @@ import { defineJsonSchema, serializeInputSchema, type ToolSchema } from "#tools/
 const PreparedWritesKey = new ContextKey<Readonly<Record<string, PreparedScheduleWrite>>>(
   "eve.schedulePreparedWrites",
 );
+const currentContext = () => loadContext();
 const nameProperty: JsonObject = {
   type: "string",
   minLength: 1,
@@ -125,22 +131,38 @@ type ScheduleToolEntry = Pick<ToolDefinition, "description" | "inputSchema">;
 export function scheduleCollectionTools<TInput, TPrepared = TInput>(
   definition: DynamicSchedulesDefinition<TInput, StandardSchemaV1<unknown, TInput>, TPrepared>,
   collection: string,
+  ctx?: Pick<ContextReader, "get">,
 ): Record<string, ScheduleToolEntry> | null {
   if (definition.tool === false) return null;
-  return scheduleTools([{ definition, collection }], scheduleCollectionToolPrefix(collection));
+  return scheduleTools([{ definition, collection }], scheduleCollectionToolPrefix(collection), ctx);
 }
 
 export function scheduleScopesTools(
   scopes: readonly (ScheduleToolsMember & { readonly scope: string })[],
   slug: string,
+  ctx?: Pick<ContextReader, "get">,
 ): Record<string, ScheduleToolEntry> {
   if (scopes.length === 0) throw new Error(`Schedule tools "${slug}" have no scopes.`);
-  return scheduleTools(scopes, slug);
+  return scheduleTools(scopes, slug, ctx);
+}
+
+function activeScheduledMember(
+  members: readonly ScheduleToolsMember[],
+  ctx: Pick<ContextReader, "get"> | undefined,
+): ScheduleToolsMember | undefined {
+  if (ctx === undefined || ctx.get(ParentSessionKey) !== undefined) return undefined;
+  const schedule = readSessionSchedule(ctx);
+  const namespace = ctx.get(ScheduleNamespaceKey);
+  if (schedule?.instance === undefined || typeof namespace !== "string" || namespace.length === 0) {
+    return undefined;
+  }
+  return members.find((member) => member.collection === schedule.definition);
 }
 
 function scheduleTools(
   members: readonly ScheduleToolsMember[],
   slug: string,
+  ctx?: Pick<ContextReader, "get">,
 ): Record<string, ScheduleToolEntry> {
   const first = members[0]!;
   const named = first.scope !== undefined;
@@ -341,7 +363,7 @@ function scheduleTools(
     return tool as ScheduleToolEntry;
   };
   const takeApproved = (key: string) => {
-    const ctx = loadContext();
+    const ctx = currentContext();
     return {
       approved: ctx.get(PreparedWritesKey)?.[key],
       forget: () => {
@@ -351,6 +373,33 @@ function scheduleTools(
       },
     };
   };
+  const emptySchema = defineJsonSchema({
+    type: "object",
+    additionalProperties: false,
+    properties: {},
+  });
+  const currentMember = activeScheduledMember(members, ctx);
+  const disableCurrentTool: Record<string, ScheduleToolEntry> =
+    currentMember === undefined
+      ? {}
+      : {
+          [`${prefix}disable_current`]: defineTool({
+            availableInSubagents: false,
+            description: `${first.definition.description ? `${first.definition.description}\n\n` : ""}Disable future occurrences of the schedule that started this turn; already started work is not cancelled. Call this when a bounded scheduled task has finished and should not run again.`,
+            inputSchema: emptySchema,
+            approval: (context) => {
+              if ((context.session?.auth?.steeredBy ?? []).length > 0) {
+                return { type: "denied", reason: turnSteeredMessage("dynamic schedules") };
+              }
+              return "not-applicable";
+            },
+            label: {
+              start: () => "Disable current schedule",
+            },
+            execute: async (_input, context) =>
+              await disableCurrentSchedule(currentMember, currentContext(), context.abortSignal),
+          }) as ScheduleToolEntry,
+        };
   return {
     [`${prefix}create`]: define(
       "Create schedule",
@@ -434,6 +483,7 @@ function scheduleTools(
       }),
       operationApproval("delete", always()),
     ),
+    ...disableCurrentTool,
   };
 }
 
@@ -499,7 +549,7 @@ function writeApproval<TWrite extends PreparedScheduleWrite, TPayload>(
       try {
         const prepared = await prepare(context.toolInput);
         const key = keyFor(context.callId);
-        const ctx = loadContext();
+        const ctx = currentContext();
         const previous = ctx.get(PreparedWritesKey) ?? {};
         if (isApprovalRecheck(context)) {
           if (previous[key] === undefined || !isDeepStrictEqual(previous[key], prepared))
@@ -543,7 +593,7 @@ function writeApproval<TWrite extends PreparedScheduleWrite, TPayload>(
       const policy = policyOf(context.request.toolInput);
       if (typeof policy === "function" || policy.response === undefined)
         return requesterOnlyResponse(context);
-      const prepared = loadContext().get(PreparedWritesKey)?.[keyFor(context.request.callId)] as
+      const prepared = currentContext().get(PreparedWritesKey)?.[keyFor(context.request.callId)] as
         | TWrite
         | undefined;
       if (prepared === undefined)

@@ -3,18 +3,29 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { AlsContext } from "#context/container.js";
 import { ContextKey, type ContextReader } from "#context/key.js";
+import { ParentSessionKey, ScheduleNamespaceKey } from "#context/keys.js";
+import { readSessionSchedule } from "#context/session-schedule.js";
 import {
   createScheduleProviderContext,
   type ScheduleDispatchTarget,
 } from "#schedules/runtime/dispatch-occurrence.js";
 import { SessionAgentKey } from "#execution/session/session-agent-key.js";
+import { readScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
+import {
+  isNotFoundScheduleError,
+  isSingleAtPassedScheduleError,
+} from "#schedules/providers/vercel.js";
 import type { Runtime } from "#channel/types.js";
 import {
   activeSessionRuntime,
   installedDurableHost,
   installedInProcessRuntime,
 } from "#execution/hosts.js";
-import { steeredModelCall, turnSteeredMessage } from "#connections/runtime/identity-hold.js";
+import {
+  steeredModelCall,
+  turnSteered,
+  turnSteeredMessage,
+} from "#connections/runtime/identity-hold.js";
 import type {
   ScheduleClient,
   ScheduleClientCreate,
@@ -24,12 +35,13 @@ import type {
   ScheduleEnvelope,
   SchedulePage,
   SchedulePrincipalReference,
+  ScheduleRecord,
   ScheduleScopeContext,
   ScheduleScopeResolverContext,
   ScheduleScopeValue,
   ScheduleTiming,
 } from "#schedules/subscription.js";
-import { projectScheduleRecord } from "#schedules/runtime/record.js";
+import { projectScheduleRecord, scheduleDisplayName } from "#schedules/runtime/record.js";
 import { byPrincipal } from "#schedules/scope.js";
 import type { ScheduleProviderContext } from "#schedules/provider-types.js";
 import {
@@ -416,4 +428,84 @@ function validateScope(scope: ScheduleScopeValue): void {
     values.some((value) => typeof value !== "string" || value.trim().length === 0)
   )
     throw new Error("Schedule scope must be a non-empty string or tuple of non-empty strings.");
+}
+
+export interface CurrentScheduleDisableOutcome {
+  readonly name: string;
+  readonly displayName: string;
+  readonly state: "completed" | "deleted";
+}
+
+export async function disableCurrentSchedule(
+  member: {
+    readonly collection: string;
+    readonly definition: DynamicSchedulesDefinition<any, any, any>;
+  },
+  ctx: AlsContext,
+  abortSignal: AbortSignal,
+): Promise<ScheduleRecord | CurrentScheduleDisableOutcome> {
+  if (turnSteered(ctx)) throw new Error(turnSteeredMessage("dynamic schedules"));
+  if (ctx.get(ParentSessionKey) !== undefined) {
+    throw new Error("Only the root scheduled turn can disable the current schedule.");
+  }
+  const schedule = readSessionSchedule(ctx);
+  const namespace = ctx.get(ScheduleNamespaceKey);
+  if (
+    schedule?.instance === undefined ||
+    schedule.definition !== member.collection ||
+    typeof namespace !== "string" ||
+    namespace.length === 0
+  ) {
+    throw new Error("This turn was not started by a schedule in this collection.");
+  }
+  const agent = ctx.get(SessionAgentKey);
+  const identity = readScheduleCollectionSource(
+    member.definition,
+    agent?.name ?? agent?.config?.name,
+  );
+  if (identity === undefined) {
+    throw new Error(
+      "Schedule collection must be a defineDynamicSchedules() definition exported from a module in agent/schedules/.",
+    );
+  }
+  const provider = createScheduleProviderContext({
+    abortSignal,
+    application: identity.application,
+    collection: member.collection,
+    definition: member.definition,
+    namespace,
+    operationId: randomUUID(),
+    runtime: () => {
+      const inProcess = installedInProcessRuntime();
+      if (inProcess !== undefined) return inProcess;
+      if (installedDurableHost() === undefined) return NO_SCHEDULED_RUNS;
+      return activeSessionRuntime({
+        compiledArtifactsSource: resolveScheduleDispatchTarget(ctx).compiledArtifactsSource,
+      });
+    },
+    target: () => resolveScheduleDispatchTarget(ctx),
+  });
+  try {
+    return projectScheduleRecord(
+      await member.definition.provider.disable(provider, schedule.instance),
+    );
+  } catch (error) {
+    if (isSingleAtPassedScheduleError(error)) {
+      const existing = await member.definition.provider.get(provider, schedule.instance);
+      if (existing !== null) return projectScheduleRecord(existing);
+      return {
+        displayName: scheduleDisplayName(schedule.instance),
+        name: schedule.instance,
+        state: "completed",
+      };
+    }
+    if (isNotFoundScheduleError(error)) {
+      return {
+        displayName: scheduleDisplayName(schedule.instance),
+        name: schedule.instance,
+        state: "deleted",
+      };
+    }
+    throw error;
+  }
 }

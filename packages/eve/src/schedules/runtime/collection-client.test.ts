@@ -1,12 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ContextContainer } from "#context/container.js";
+import {
+  ParentSessionKey,
+  ScheduleIdKey,
+  ScheduleInstanceKey,
+  ScheduleNamespaceKey,
+  SteeredByKey,
+} from "#context/keys.js";
 import { defineDynamicSchedules } from "#schedules/subscription.js";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
 import {
   createScheduleCollectionClient,
+  disableCurrentSchedule,
   type ScheduleBoundCallContext,
 } from "#schedules/runtime/collection-client.js";
+import { deriveScheduleNamespace } from "#schedules/runtime/queue-namespace.js";
+import { scheduleCollectionTools } from "#schedules/tools/collection.js";
+import { stampScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
 
 const callContext: ScheduleBoundCallContext = {
   abortSignal: new AbortController().signal,
@@ -305,5 +316,159 @@ describe("dynamic schedules client", () => {
     await client.update(created.name, { payload });
     await client.update(created.name, { payload, expression: input.expression });
     expect(timings).toEqual([cron, cron, input.expression]);
+  });
+
+  it("disables the firing schedule without calling scope and refuses subagents, steered turns, and mismatched contexts", async () => {
+    const provider = inMemoryScheduleProvider();
+    const scopeSpy = vi.fn(() => "alice-scope");
+    const definition = defineDynamicSchedules({
+      provider,
+      tool: "deferred",
+      scope: scopeSpy,
+      inputSchema: z
+        .object({ task: z.string().min(1), destination: z.enum(["my-dm", "team-channel"]) })
+        .strict(),
+      auth: () => null,
+      run: async () => {},
+    });
+    stampScheduleCollectionSource(definition, {
+      application: "fixture",
+      collection: "requests",
+      logicalPath: "schedules/requests.ts",
+      sourceId: "schedules/requests.ts",
+    });
+    const client = createScheduleCollectionClient(definition, callContext);
+    const created = await client.create({
+      ...input,
+      expression: { type: "cron", cron: "0 9 * * 1" },
+    });
+    const sibling = await client.create({
+      ...input,
+      name: "other",
+      expression: { type: "cron", cron: "0 10 * * 1" },
+    });
+    scopeSpy.mockClear();
+
+    const namespace = deriveScheduleNamespace("fixture", "requests", "alice-scope");
+    const scheduledCtx = new ContextContainer();
+    scheduledCtx.set(ScheduleIdKey, "requests");
+    scheduledCtx.set(ScheduleInstanceKey, created.name);
+    scheduledCtx.set(ScheduleNamespaceKey, namespace);
+
+    const tools = scheduleCollectionTools(definition, "requests", scheduledCtx)!;
+    expect(tools.schedule__requests__disable_current).toBeDefined();
+    expect(
+      (tools.schedule__requests__disable_current as { deferred?: boolean }).deferred,
+    ).toBeFalsy();
+    expect(
+      (tools.schedule__requests__disable_current as { availableInSubagents?: boolean })
+        .availableInSubagents,
+    ).toBe(false);
+
+    const wrongCollectionCtx = new ContextContainer();
+    wrongCollectionCtx.set(ScheduleIdKey, "other");
+    wrongCollectionCtx.set(ScheduleInstanceKey, created.name);
+    wrongCollectionCtx.set(ScheduleNamespaceKey, namespace);
+    expect(
+      scheduleCollectionTools(definition, "requests", wrongCollectionCtx)!
+        .schedule__requests__disable_current,
+    ).toBeUndefined();
+
+    const subagentCtx = new ContextContainer();
+    subagentCtx.set(ScheduleIdKey, "requests");
+    subagentCtx.set(ScheduleInstanceKey, created.name);
+    subagentCtx.set(ScheduleNamespaceKey, namespace);
+    subagentCtx.set(ParentSessionKey, {
+      callId: "call_sub",
+      rootSessionId: "root",
+      sessionId: "root",
+      turn: { id: "turn_1", sequence: 1 },
+    });
+    expect(
+      scheduleCollectionTools(definition, "requests", subagentCtx)!
+        .schedule__requests__disable_current,
+    ).toBeUndefined();
+    await expect(
+      disableCurrentSchedule(
+        { collection: "requests", definition },
+        subagentCtx,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("root scheduled turn");
+
+    const steeredCtx = new ContextContainer();
+    steeredCtx.set(ScheduleIdKey, "requests");
+    steeredCtx.set(ScheduleInstanceKey, created.name);
+    steeredCtx.set(ScheduleNamespaceKey, namespace);
+    steeredCtx.set(SteeredByKey, [
+      { attributes: {}, authenticator: "test", principalId: "bob", principalType: "user" },
+    ]);
+    await expect(
+      disableCurrentSchedule(
+        { collection: "requests", definition },
+        steeredCtx,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("dynamic schedules");
+
+    const disabled = await disableCurrentSchedule(
+      { collection: "requests", definition },
+      scheduledCtx,
+      new AbortController().signal,
+    );
+    expect(disabled).toMatchObject({ name: created.name, state: "inactive" });
+    expect(scopeSpy).not.toHaveBeenCalled();
+    await expect(client.get(created.name)).resolves.toMatchObject({ state: "inactive" });
+    await expect(client.get(sibling.name)).resolves.toMatchObject({ state: "active" });
+  });
+
+  it("handles already-passed single-shot and deleted schedules cleanly in disableCurrentSchedule", async () => {
+    const provider = inMemoryScheduleProvider();
+    const apiError = (status: number, code: string) =>
+      Object.assign(new Error(code), { name: "SchedulesApiError", status, code });
+    const definition = defineDynamicSchedules({
+      provider,
+      inputSchema: z.object({ task: z.string() }).strict(),
+      auth: () => null,
+      run: async () => {},
+    });
+    stampScheduleCollectionSource(definition, {
+      application: "fixture",
+      collection: "requests",
+      logicalPath: "schedules/requests.ts",
+      sourceId: "schedules/requests.ts",
+    });
+    const ctx = new ContextContainer();
+    const instance = "once--11111111-1111-4111-8111-111111111111";
+    ctx.set(ScheduleIdKey, "requests");
+    ctx.set(ScheduleInstanceKey, instance);
+    ctx.set(ScheduleNamespaceKey, "eve-ns");
+
+    vi.spyOn(provider, "disable").mockRejectedValueOnce(apiError(409, "schedule_single_at_passed"));
+    await expect(
+      disableCurrentSchedule(
+        { collection: "requests", definition },
+        ctx,
+        new AbortController().signal,
+      ),
+    ).resolves.toEqual({ displayName: "once", name: instance, state: "completed" });
+
+    vi.spyOn(provider, "disable").mockRejectedValueOnce(apiError(404, "not_found"));
+    await expect(
+      disableCurrentSchedule(
+        { collection: "requests", definition },
+        ctx,
+        new AbortController().signal,
+      ),
+    ).resolves.toEqual({ displayName: "once", name: instance, state: "deleted" });
+
+    vi.spyOn(provider, "disable").mockRejectedValueOnce(apiError(500, "internal_error"));
+    await expect(
+      disableCurrentSchedule(
+        { collection: "requests", definition },
+        ctx,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("internal_error");
   });
 });

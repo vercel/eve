@@ -1,12 +1,13 @@
 import type { ScheduleOperation } from "#schedules/subscription.js";
 
-const operations: Record<ScheduleOperation, true> = {
+const operations: Record<ScheduleOperation | "disable_current", true> = {
   create: true,
   get: true,
   list: true,
   update: true,
   enable: true,
   disable: true,
+  disable_current: true,
   invoke: true,
   delete: true,
 };

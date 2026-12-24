@@ -107,6 +107,8 @@ export type SessionCommand =
       readonly title?: string;
       readonly kind: "send";
       readonly schedule?: import("#context/session-schedule.js").SessionSchedule;
+      /** @internal */
+      readonly scheduleNamespace?: string;
       readonly payload: DeliverPayload;
       readonly delivery?: ChannelDeliveryMetadata;
       readonly requestId?: string;
@@ -193,6 +195,8 @@ export interface DispatchSessionInput<TCommand extends SessionCommand = SessionC
 export interface DeliverHookPayload {
   readonly idempotencyKey?: string;
   readonly schedule?: import("#context/session-schedule.js").SessionSchedule;
+  /** @internal */
+  readonly scheduleNamespace?: string;
   readonly title?: string;
   readonly auth?: SessionAuthContext | null;
   /** @internal */
@@ -283,6 +287,8 @@ export interface RunInput {
   /** @internal */
   readonly toolStubs?: StubScope;
   readonly schedule?: import("#context/session-schedule.js").SessionSchedule;
+  /** @internal */
+  readonly scheduleNamespace?: string;
   readonly adapter: ChannelAdapter<any>;
   readonly channelName?: string;
   readonly channelMetadata?: ChannelInstrumentationProjection;

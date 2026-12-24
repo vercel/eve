@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { scheduleDisplayName } from "#schedules/runtime/record.js";
 import { ScheduleDispatcher } from "#channel/schedule.js";
 import type { Runtime } from "#channel/types.js";
@@ -9,6 +9,7 @@ import type {
 } from "#schedules/subscription.js";
 import type { ScheduleCollectionPayload } from "#schedules/runtime/payload.js";
 import type { ScheduleProviderContext } from "#schedules/provider-types.js";
+import { deriveScheduleNamespace } from "#schedules/runtime/queue-namespace.js";
 import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { ResolvedChannelDefinition } from "#compiler/types.js";
 
@@ -34,6 +35,13 @@ export async function dispatchScheduledOccurrence(input: {
   const { provider } = input.definition;
   const channels = input.target?.channels ?? [];
   const resolvedTarget: ScheduleDispatchTarget = input.target ?? { channels };
+  const namespace =
+    input.namespace ??
+    deriveScheduleNamespace(
+      input.payload.eve.application,
+      input.collection,
+      input.payload.envelope.scope,
+    );
   const providerContext = () =>
     createScheduleProviderContext({
       abortSignal: new AbortController().signal,
@@ -42,7 +50,7 @@ export async function dispatchScheduledOccurrence(input: {
       collection: input.collection,
       runtime: () => input.runtime,
       definition: input.definition,
-      namespace: input.namespace,
+      namespace,
       operationId: randomUUID(),
       scope: input.payload.envelope.scope,
     });
@@ -52,6 +60,7 @@ export async function dispatchScheduledOccurrence(input: {
   }).triggerCollection({
     collectionId: input.collection,
     definition: input.definition,
+    namespace,
     occurrence,
     payload: input.payload,
     schedule: {
@@ -86,13 +95,20 @@ export function createScheduleProviderContext(input: {
   readonly runtime: () => Runtime;
   readonly namespace?: string;
   readonly operationId: string;
-  readonly scope: ScheduleScopeValue;
+  readonly scope?: ScheduleScopeValue;
 }): ScheduleProviderContext {
+  const namespace =
+    input.namespace ??
+    (input.scope === undefined
+      ? undefined
+      : deriveScheduleNamespace(input.application, input.collection, input.scope));
+  if (namespace === undefined) {
+    throw new Error("Schedule provider context requires a namespace or scope.");
+  }
   return {
     abortSignal: input.abortSignal,
     collection: input.collection,
-    namespace:
-      input.namespace ?? deriveScheduleNamespace(input.application, input.collection, input.scope),
+    namespace,
     operationId: input.operationId,
     target: {
       key: input.application,
@@ -108,16 +124,4 @@ export function createScheduleProviderContext(input: {
       },
     },
   };
-}
-
-function deriveScheduleNamespace(
-  application: string,
-  collection: string,
-  scope: ScheduleScopeValue,
-): string {
-  if (application.trim().length === 0) throw new Error("Schedule application must not be empty.");
-  const digest = createHash("sha256")
-    .update(JSON.stringify(["eve-schedule-namespace-v2", application, collection, scope]))
-    .digest("base64url");
-  return `eve-${digest}`;
 }
