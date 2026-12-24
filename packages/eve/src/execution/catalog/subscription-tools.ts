@@ -24,7 +24,6 @@ import { connectionEventActionApproval, runConnectionEventAction } from "./conne
 import type { Callable } from "./step-catalog.js";
 
 export type SubscriptionCallable = {
-  readonly agentApproval?: Approval;
   readonly channels: Callable["channels"];
   readonly connections: Callable["connections"];
   readonly registry?: Callable["registry"];
@@ -70,16 +69,24 @@ export const SUBSCRIBE_INPUT_SCHEMA = defineJsonSchema<SubscribeInput>({
   },
 });
 
-export function subscribeToolSpec(resolveCallable: () => SubscriptionCallable) {
-  const gate = connectionGate(resolveCallable);
+export function subscribeToolSpec(
+  resolveCallable: () => SubscriptionCallable,
+  agentApproval?: Approval,
+) {
+  const gate = connectionGate(resolveCallable, agentApproval);
   const connectionNamed = (source: unknown): string | undefined =>
     typeof source === "string" &&
     subscriptionSources(resolveCallable()).connections.some((c) => c.connectionName === source)
       ? source
       : undefined;
+  const agentPrompt = typeof agentApproval === "object" ? agentApproval.prompt : undefined;
   const subscribePrompt: ApprovalPrompt = (context) => {
     const conn = connectionNamed(context.input.source);
-    return (conn && gate.authoredPrompt(conn)?.(context)) ?? defaultSubscribePrompt(context.input);
+    return (
+      (conn && gate.authoredPrompt(conn)?.(context)) ??
+      agentPrompt?.(context) ??
+      defaultSubscribePrompt(context.input)
+    );
   };
   return {
     approval: gate.approval(
@@ -117,12 +124,13 @@ export function defaultSubscribePrompt(input: Record<string, unknown>): string {
 
 export function connectionGate(
   source:
-    | Pick<SubscriptionCallable, "agentApproval" | "connections" | "registry">
-    | (() => Pick<SubscriptionCallable, "agentApproval" | "connections" | "registry">),
+    | Pick<SubscriptionCallable, "connections" | "registry">
+    | (() => Pick<SubscriptionCallable, "connections" | "registry">),
+  agentApproval?: Approval,
 ): ConnectionSubscriptionGate {
   const read = typeof source === "function" ? source : () => source;
   const approvalOf = (name: string | undefined) => {
-    const { agentApproval, connections, registry } = read();
+    const { connections, registry } = read();
     const connection = connections.find(({ connectionName }) => connectionName === name);
     return connection === undefined || registry === undefined
       ? undefined
@@ -138,7 +146,6 @@ export function connectionGate(
       request: async (context) => {
         const connection = await connectionOf(context.toolInput);
         const approval = approvalOf(connection);
-        const { agentApproval } = read();
         if (approval === undefined) {
           return agentApproval === undefined
             ? undefined
@@ -155,26 +162,22 @@ export function connectionGate(
         const approval: Approval | undefined = approvalOf(
           await connectionOf(context.request.toolInput),
         );
-        const ownResponse =
-          typeof approval === "object" && approval.response !== undefined
-            ? approval.response
-            : undefined;
-        const { agentApproval } = read();
+        if (approval !== undefined) {
+          return typeof approval === "object" && approval.response !== undefined
+            ? await approval.response(context)
+            : requesterOnlyResponse(context);
+        }
         const agentResponse =
           typeof agentApproval === "object" && agentApproval.response !== undefined
             ? agentApproval.response
             : undefined;
-        if (agentResponse !== undefined) {
-          const agentDecision = await agentResponse(context);
-          if (agentDecision.status === "rejected") return agentDecision;
-        }
-        if (ownResponse !== undefined) return await ownResponse(context);
-        if (agentResponse !== undefined) return { status: "allowed" };
-        return requesterOnlyResponse(context);
+        return agentResponse !== undefined
+          ? await agentResponse(context)
+          : requesterOnlyResponse(context);
       },
     }),
     run: (connectionName, action, input, options) => {
-      const { agentApproval, connections, registry } = read();
+      const { connections, registry } = read();
       const connection = connections.find((entry) => entry.connectionName === connectionName);
       if (connection === undefined || registry === undefined) {
         throw new Error("Unknown subscription for this caller.");

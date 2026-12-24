@@ -1,4 +1,4 @@
-import { withAgentApproval } from "#approval/agent.js";
+import { composeCatalogEntry } from "#approval/agent.js";
 import type { ContextReader } from "#context/key.js";
 import type { LazyToolSource, ToolEntry, ToolTable } from "#definitions/harness/stack-model.js";
 import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -107,38 +107,29 @@ export function buildCoreStepCatalog(
   const routeDefs = new Map<string, HarnessToolDefinition>();
   const sources = new Map<string, string>();
   const visible: [string, ToolEntry][] = [];
-  for (const pair of table.entries) {
-    const [name, e] = pair;
+  const wrapIf = (d?: HarnessToolDefinition) =>
+    d && hooks?.wrapDefinition ? hooks.wrapDefinition(d) : d;
+  for (const [name, e] of table.entries) {
     if ((subagent && isRootOnlyTool(e.definition)) || excluded?.has(name)) continue;
-    visible.push(pair);
     if (e.source !== undefined) sources.set(name, e.source);
     if (e.route) {
+      visible.push([name, e]);
       routes.set(name, e.route);
       routeDefs.set(name, e.definition);
     } else {
-      entries.set(name, e.definition);
-      if (hooks?.defer !== false && e.definition.deferred) deferred.set(name, e.definition);
+      const definition = wrapIf(composeCatalogEntry(e.definition, table.agentApproval))!;
+      visible.push([name, definition === e.definition ? e : { ...e, definition }]);
+      entries.set(name, definition);
+      if (hooks?.defer !== false && definition.deferred) deferred.set(name, definition);
     }
   }
   const advertised = new Map<string, HarnessToolDefinition>();
-  const wrapIf = (d?: HarnessToolDefinition) =>
-    d && hooks?.wrapDefinition ? hooks.wrapDefinition(d) : d;
   const callableGet = (name: string) => {
     const direct = entries.get(name);
     if (direct) return wrapIf(direct);
     if (excluded?.has(name)) return undefined;
     const d = lazySource?.get?.(name);
-    return wrapIf(
-      !d ||
-        hooks ||
-        !table.agentApproval ||
-        d.agentApprovalIncluded ||
-        d.behavior?.handling?.kind === "provider-tool" ||
-        d.frameworkAction !== undefined ||
-        d.interactionOnly
-        ? d
-        : { ...d, approval: withAgentApproval(table.agentApproval, d.approval) },
-    );
+    return wrapIf(d === undefined ? undefined : composeCatalogEntry(d, table.agentApproval));
   };
   const get = (name: string) => wrapIf(advertised.get(name)) ?? callableGet(name);
   const base: CoreCallable & { readonly channels?: readonly CatalogChannel[] } = {

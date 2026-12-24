@@ -15,8 +15,11 @@ import {
   createSubscriptionsHarness,
   createSubscriptionsSearchSource,
 } from "#execution/subscriptions/harness.js";
+import { buildStepCatalog } from "./step-catalog.js";
 import { subscriptionSources } from "./subscription-tools.js";
 import type { Callable } from "./step-catalog.js";
+import type { Approval, ApprovalResponseContext } from "#approval/definition.js";
+import { attachApprovalContext } from "#harness/tools.js";
 
 const held = vi.hoisted(() => ({ bindings: new Map<string, unknown>() }));
 vi.mock("#execution/hosts.js", () => ({
@@ -331,4 +334,338 @@ it("reports a connection subscription unknown when the session has no such conne
       ),
     ),
   ).rejects.toThrow("Unknown subscription for this caller.");
+});
+
+async function serverSubscriptionTools(input: {
+  agentApproval?: Approval;
+  channels?: unknown[];
+  connections?: unknown[];
+}) {
+  const c = callable(input);
+  const harness = createSubscriptionsHarness({ access: () => c });
+  const stack = stackOf([{ harness, label: "subs" }]);
+  const ctx = new ContextContainer();
+  ctx.set(SessionIdKey, "sess_sub_server_test");
+  ensureSessionProjection(ctx, undefined);
+  const baseCatalog = await contextStorage.run(ctx, () =>
+    stepCatalog({
+      config: { harness: stack },
+      ctx,
+      finalReplyOnly: false,
+      session: { rootSessionId: undefined },
+    }),
+  );
+  const built = buildStepCatalog({
+    ctx,
+    endsTurn: false,
+    session: { rootSessionId: undefined },
+    table: {
+      ...(input.agentApproval !== undefined && { agentApproval: input.agentApproval }),
+      channels: c.channels,
+      connections: c.connections,
+      entries: new Map(
+        [...baseCatalog.advertised].map(([name, definition]) => [name, { definition }]),
+      ),
+      skills: new Map(),
+    },
+  });
+  return { catalog: built, ctx };
+}
+
+it("evaluates agent approval exactly once on eve__subscribe and eve__subscription_stop while preserving connection memory scoping and pins", async () => {
+  let agentRequestCalls = 0;
+  let connRequestCalls = 0;
+  const onceAgent = once();
+  const countingAgent: Approval = (approvalCtx) => {
+    agentRequestCalls += 1;
+    return onceAgent(approvalCtx);
+  };
+  let trackerInstance = "inst-1";
+  const trackedConn = (name: string) => ({
+    ...tracker,
+    approval: () => {
+      connRequestCalls += 1;
+      return "approved" as const;
+    },
+    connectionName: name,
+    get instanceId() {
+      return trackerInstance;
+    },
+  });
+  const { catalog, ctx } = await serverSubscriptionTools({
+    agentApproval: countingAgent,
+    channels: [channel("github")],
+    connections: [trackedConn("a"), trackedConn("b")],
+  });
+
+  const evalCall = (
+    toolName: string,
+    callId: string,
+    toolInput: unknown,
+    remembered: Record<string, { outcome: "accepted"; interactionId: string }> = {},
+  ) =>
+    contextStorage.run(ctx, () =>
+      evaluateApproval(
+        resolveApprovalPolicy(catalog.get(toolName)!.approval!),
+        attachApprovalContext(
+          {
+            abortSignal: new AbortController().signal,
+            callId,
+            toolInput,
+            toolName,
+          } as never,
+          ctx,
+        ),
+        { memory: { pending: [], remembered } },
+      ),
+    );
+
+  const subA = { source: "a", event: "issue.closed", input: {}, ttlMs: null };
+  const askedSubA = await evalCall("eve__subscribe", "call-sub-a", subA);
+  expect(askedSubA.awaitsPerson).toBe(true);
+  expect(agentRequestCalls).toBe(1);
+  expect(connRequestCalls).toBe(1);
+
+  const rememberedSubA = {
+    [askedSubA.remember!.key]: { outcome: "accepted" as const, interactionId: "i1" },
+  };
+  const reusedSubA = await evalCall("eve__subscribe", "call-sub-a-2", subA, rememberedSubA);
+  expect(reusedSubA.awaitsPerson).toBeFalsy();
+  expect(reusedSubA.denied).toBe(false);
+  expect(agentRequestCalls).toBe(2);
+  expect(connRequestCalls).toBe(2);
+
+  const subB = { ...subA, source: "b" };
+  expect((await evalCall("eve__subscribe", "call-sub-b", subB, rememberedSubA)).awaitsPerson).toBe(
+    true,
+  );
+  expect(agentRequestCalls).toBe(3);
+
+  const subOtherEvent = { ...subA, event: "issue.opened" };
+  expect(
+    (await evalCall("eve__subscribe", "call-sub-ev", subOtherEvent, rememberedSubA)).awaitsPerson,
+  ).toBe(true);
+  expect(agentRequestCalls).toBe(4);
+
+  const chanSub = { source: "github", event: "push", input: {}, ttlMs: null };
+  expect((await evalCall("eve__subscribe", "call-chan", chanSub)).awaitsPerson).toBe(true);
+  expect(agentRequestCalls).toBe(5);
+  expect(connRequestCalls).toBe(4);
+
+  held.bindings.set("sub-pin", { id: "sub-pin", source: { kind: "connection", name: "a" } });
+  held.bindings.set("sub-other", { id: "sub-other", source: { kind: "connection", name: "a" } });
+  const askedStop = await evalCall("eve__subscription_stop", "call-stop-1", { id: "sub-pin" });
+  expect(askedStop.awaitsPerson).toBe(true);
+  expect(agentRequestCalls).toBe(6);
+  expect(connRequestCalls).toBe(5);
+
+  const rememberedStop = {
+    [askedStop.remember!.key]: { outcome: "accepted" as const, interactionId: "i2" },
+  };
+  expect(
+    (await evalCall("eve__subscription_stop", "call-stop-2", { id: "sub-pin" }, rememberedStop))
+      .awaitsPerson,
+  ).toBeFalsy();
+  expect(
+    (await evalCall("eve__subscription_stop", "call-stop-3", { id: "sub-other" }, rememberedStop))
+      .awaitsPerson,
+  ).toBe(true);
+  expect(agentRequestCalls).toBe(8);
+
+  trackerInstance = "inst-2";
+  const agentResp = {
+    request: () => "user-approval" as const,
+    response: () => ({ status: "allowed" as const }),
+  };
+  const pinned = await serverSubscriptionTools({
+    agentApproval: agentResp,
+    connections: [trackedConn("a")],
+  });
+  const subscribeApproval = pinned.catalog.get("eve__subscribe")!.approval as {
+    request: (c: never) => Promise<unknown>;
+    response: (c: ApprovalResponseContext) => Promise<{ status: string; reason?: string }>;
+  };
+  await contextStorage.run(pinned.ctx, () =>
+    subscribeApproval.request(
+      attachApprovalContext(
+        {
+          abortSignal: new AbortController().signal,
+          callId: "call-pin",
+          toolInput: subA,
+          toolName: "eve__subscribe",
+        } as never,
+        pinned.ctx,
+      ) as never,
+    ),
+  );
+  const alice = { principalId: "alice", principalType: "user" as const, authenticator: "a" };
+  const makeRespCtx = (callId: string, toolInput: unknown) =>
+    attachApprovalContext(
+      {
+        request: { callId, principal: alice, toolInput, toolName: "eve__subscribe" },
+        response: { decision: "approve" as const, principal: alice },
+      } as never,
+      pinned.ctx,
+    );
+  expect(await subscribeApproval.response(makeRespCtx("call-pin", subA))).toEqual({
+    status: "allowed",
+  });
+  trackerInstance = "inst-3";
+  expect(await subscribeApproval.response(makeRespCtx("call-pin", subA))).toMatchObject({
+    status: "rejected",
+  });
+});
+
+it("evaluates subscription response policies once across the agent x connection responder matrix", async () => {
+  const alice = { principalId: "alice", principalType: "user" as const, authenticator: "a" };
+  const bob = { principalId: "bob", principalType: "user" as const, authenticator: "a" };
+  const subConn = { source: "tracker", event: "issue.closed", input: {}, ttlMs: null };
+  const subChan = { source: "github", event: "push", input: {}, ttlMs: null };
+
+  const runCase = async (options: {
+    agentDecision?: "allowed" | "rejected";
+    connDecision?: "allowed" | "rejected";
+    responder: typeof alice;
+    toolInput: unknown;
+  }) => {
+    let agentRespCalls = 0;
+    let connRespCalls = 0;
+    const agentApproval: Approval =
+      options.agentDecision === undefined
+        ? () => "user-approval"
+        : {
+            request: () => "user-approval",
+            response: () => {
+              agentRespCalls += 1;
+              return options.agentDecision === "allowed"
+                ? { status: "allowed" }
+                : { reason: "agent rejected", status: "rejected" };
+            },
+          };
+    const connApproval: Approval =
+      options.connDecision === undefined
+        ? () => "user-approval"
+        : {
+            request: () => "user-approval",
+            response: () => {
+              connRespCalls += 1;
+              return options.connDecision === "allowed"
+                ? { status: "allowed" }
+                : { reason: "conn rejected", status: "rejected" };
+            },
+          };
+    const { catalog, ctx } = await serverSubscriptionTools({
+      agentApproval,
+      channels: [channel("github")],
+      connections: [{ ...tracker, approval: connApproval, instanceId: "i1" }],
+    });
+    const approval = catalog.get("eve__subscribe")!.approval as {
+      request: (c: never) => Promise<unknown>;
+      response: (c: ApprovalResponseContext) => Promise<{ status: string; reason?: string }>;
+    };
+    await contextStorage.run(ctx, () =>
+      approval.request(
+        attachApprovalContext(
+          {
+            abortSignal: new AbortController().signal,
+            callId: "c-matrix",
+            toolInput: options.toolInput,
+            toolName: "eve__subscribe",
+          } as never,
+          ctx,
+        ) as never,
+      ),
+    );
+    const result = await approval.response(
+      attachApprovalContext(
+        {
+          request: {
+            callId: "c-matrix",
+            principal: alice,
+            toolInput: options.toolInput,
+            toolName: "eve__subscribe",
+          },
+          response: { decision: "approve" as const, principal: options.responder },
+        } as never,
+        ctx,
+      ),
+    );
+    return { agentRespCalls, connRespCalls, result };
+  };
+
+  const neitherOther = await runCase({ responder: bob, toolInput: subConn });
+  expect(neitherOther).toMatchObject({
+    agentRespCalls: 0,
+    connRespCalls: 0,
+    result: { status: "rejected" },
+  });
+
+  const agentOnlyOther = await runCase({
+    agentDecision: "allowed",
+    responder: bob,
+    toolInput: subConn,
+  });
+  expect(agentOnlyOther).toEqual({
+    agentRespCalls: 1,
+    connRespCalls: 0,
+    result: { status: "allowed" },
+  });
+
+  const connOnlyOther = await runCase({
+    connDecision: "allowed",
+    responder: bob,
+    toolInput: subConn,
+  });
+  expect(connOnlyOther).toEqual({
+    agentRespCalls: 0,
+    connRespCalls: 1,
+    result: { status: "allowed" },
+  });
+
+  const bothAllow = await runCase({
+    agentDecision: "allowed",
+    connDecision: "allowed",
+    responder: bob,
+    toolInput: subConn,
+  });
+  expect(bothAllow).toEqual({
+    agentRespCalls: 1,
+    connRespCalls: 1,
+    result: { status: "allowed" },
+  });
+
+  const agentRejects = await runCase({
+    agentDecision: "rejected",
+    connDecision: "allowed",
+    responder: alice,
+    toolInput: subConn,
+  });
+  expect(agentRejects).toEqual({
+    agentRespCalls: 1,
+    connRespCalls: 0,
+    result: { reason: "agent rejected", status: "rejected" },
+  });
+
+  const connRejects = await runCase({
+    agentDecision: "allowed",
+    connDecision: "rejected",
+    responder: alice,
+    toolInput: subConn,
+  });
+  expect(connRejects).toEqual({
+    agentRespCalls: 1,
+    connRespCalls: 1,
+    result: { reason: "conn rejected", status: "rejected" },
+  });
+
+  const channelAgentOnly = await runCase({
+    agentDecision: "allowed",
+    responder: bob,
+    toolInput: subChan,
+  });
+  expect(channelAgentOnly).toEqual({
+    agentRespCalls: 1,
+    connRespCalls: 0,
+    result: { status: "allowed" },
+  });
 });

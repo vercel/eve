@@ -1,7 +1,8 @@
 import type { WorkflowRunAddress } from "#context/core-host.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
-import { callsEndTurn, settleTurn } from "#execution/step/after-model.js";
+import { callsEndTurn } from "#execution/model-port/call/ends-turn.js";
+import { settleTurn } from "#execution/step/after-model.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
 import {
   consumeContinuationWakes,

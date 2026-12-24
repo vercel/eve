@@ -96,6 +96,18 @@ export async function connectionToolOutputSchema(
   return undefined;
 }
 
+export function composeConnectionApproval(input: {
+  readonly agentApproval?: Approval;
+  readonly annotations: () => Promise<ConnectionToolAnnotations | undefined>;
+  readonly connection: ResolvedConnectionDefinition;
+}): Approval | undefined {
+  return connectionApproval(
+    input.connection,
+    withAgentApproval(input.agentApproval, input.connection.approval),
+    input.annotations,
+  );
+}
+
 export function connectionEntry(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
@@ -104,11 +116,31 @@ export function connectionEntry(
   excluded?: ReadonlySet<string>,
 ): HarnessToolDefinition {
   const label = `${displayProperName(connection.connectionName)}: ${displayTitle(toolName)}`;
-  const approval = withAgentApproval(agentApproval, connection.approval);
+  const annotations = () => toolAnnotations(registry, connection, toolName);
+  const approval = composeConnectionApproval({ agentApproval, annotations, connection });
   return {
-    approval: connectionApproval(connection, approval, () =>
-      toolAnnotations(registry, connection, toolName),
-    ),
+    approval,
+    ...(agentApproval === undefined && {
+      composeAgentApproval: (agent: Approval) => {
+        const composed = composeConnectionApproval({
+          agentApproval: agent,
+          annotations,
+          connection,
+        });
+        return {
+          approval: composed,
+          execute: (input: unknown, options: ToolExecuteOptions) =>
+            callConnectionTool(
+              registry,
+              connection,
+              toolName,
+              input,
+              options,
+              composed !== undefined,
+            ),
+        };
+      },
+    }),
     deferred: true,
     description: "",
     execute: (input: unknown, options: ToolExecuteOptions) =>
@@ -148,11 +180,11 @@ export function connectionEventActionApproval(
   connection: ResolvedConnectionDefinition,
   agentApproval?: Approval,
 ): Approval | undefined {
-  return connectionApproval(
+  return composeConnectionApproval({
+    agentApproval,
+    annotations: async () => undefined,
     connection,
-    withAgentApproval(agentApproval, connection.approval),
-    async () => undefined,
-  );
+  });
 }
 
 export async function runConnectionEventAction(
@@ -197,6 +229,7 @@ export function connectionSignInEntry(
   const displayName = displayProperName(connection.connectionName);
   const signIn = `Sign in to use the ${displayName} tools`;
   return {
+    composeAgentApproval: () => ({}),
     deferred: true,
     description:
       connection.description === "" ? `${signIn}.` : `${signIn}: ${connection.description}`,

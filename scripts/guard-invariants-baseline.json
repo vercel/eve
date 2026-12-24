@@ -126,7 +126,6 @@
     ],
     ["discover/discover-agent.ts", "discover/discover-subagent.ts"],
     ["discover/grammar.ts", "discover/named-source-directory.ts"],
-    ["execution/core/harness-next.ts", "execution/step/after-model.ts"],
     ["execution/session/ingest-delivery.ts", "hosts/workflow/session/ingest-delivery-step.ts"]
   ]
 }

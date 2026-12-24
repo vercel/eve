@@ -126,7 +126,6 @@ export const connectionsLayer: HarnessLayer = {
             connections,
             run.container.get(ConnectionRegistryKey),
             run.container,
-            tools.agentApproval,
           ),
         }),
       };
@@ -138,12 +137,7 @@ export const connectionsLayer: HarnessLayer = {
       ...tools,
       connections,
       ...(connections.length > 0 && {
-        lazySource: createConnectionLazySource(
-          connections,
-          registry,
-          run.container,
-          tools.agentApproval,
-        ),
+        lazySource: createConnectionLazySource(connections, registry, run.container),
       }),
     };
   },
