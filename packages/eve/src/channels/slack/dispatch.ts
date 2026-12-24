@@ -266,6 +266,7 @@ export async function dispatchSlackMessage(input: {
       name: options.name,
       request,
       resolveSession: input.resolveSession,
+      sessionKey: input.sessionKey,
     });
   };
   const isMentionedNow =
@@ -356,6 +357,7 @@ export async function openCodeChannelFromMessage(input: {
   readonly name: string | undefined;
   readonly request: SlackRequest;
   readonly resolveSession: ChannelResolveSession;
+  readonly sessionKey?: SlackChannelConfig["sessionKey"];
 }): Promise<SlackOpenedCodeChannel> {
   const opened = await openSlackCodeChannel({
     ...(input.appId !== undefined && { appId: input.appId }),
@@ -365,6 +367,7 @@ export async function openCodeChannelFromMessage(input: {
     originChannelId: input.message.channelId,
     originTs: input.message.ts,
     request: input.request,
+    sessionKey: input.sessionKey,
     teamId: input.message.teamId,
     triggeringUserId: input.message.author?.userId,
   });
@@ -676,6 +679,7 @@ export async function receiveInNewCodeChannel(
     originChannelId,
     originTs: codeChannel.originTs,
     request,
+    sessionKey: deps.sessionKey,
     teamId: deps.teamId,
     triggeringUserId: deps.triggeringUserId ?? slackUserIdFromAuthContext(input.auth),
   });
@@ -694,6 +698,7 @@ export async function openSlackCodeChannel(input: {
   readonly originChannelId: string;
   readonly originTs: string;
   readonly request: SlackRequest;
+  readonly sessionKey?: SlackChannelConfig["sessionKey"];
   readonly teamId: string | undefined;
   readonly triggeringUserId: string | undefined;
 }): Promise<{
@@ -711,8 +716,25 @@ export async function openSlackCodeChannel(input: {
     request: input.request,
     teamId: input.installationTeamId ?? input.teamId,
   });
+  const defaultKey = slackCodeChannelContinuationToken(channelId);
+  const address = applyResolvedSessionKey(
+    input.sessionKey === undefined
+      ? undefined
+      : await input.sessionKey({
+          appId: input.appId,
+          channelId,
+          codeChannel: true,
+          defaultKey,
+          installationTeamId: input.installationTeamId,
+          source: "message",
+          teamId: input.teamId,
+          threadTs: "",
+          userId: input.triggeringUserId,
+        }),
+    defaultKey,
+  );
   return {
-    address: slackCodeChannelContinuationToken(channelId),
+    address,
     auth: codeChannelAuth(input.auth, channelId),
     channelId,
     state: {
@@ -750,6 +772,7 @@ export async function receiveOnSlack(
     readonly codeChannels: boolean;
     readonly credentials: SlackChannelCredentials | undefined;
     readonly installationTeamId?: string;
+    readonly sessionKey?: SlackChannelConfig["sessionKey"];
     readonly teamId?: string;
     readonly triggeringUserId?: string;
   },

@@ -577,17 +577,19 @@ async function dispatchMessage(input: {
   const channelContext = result.context ?? [];
 
   try {
-    const defaultKey = await resolveTelegramContinuationToken(
-      state,
-      state.replyToBotMessageId,
-      input.resolveSession,
-    );
-    const token = applyResolvedSessionKey(
+    const baseDefaultKey = telegramContinuationTokenFromState(state);
+    const customKey =
       input.config.sessionKey === undefined
         ? undefined
-        : await input.config.sessionKey({ defaultKey, message: input.message }),
-      defaultKey,
-    );
+        : await input.config.sessionKey({ defaultKey: baseDefaultKey, message: input.message });
+    const token =
+      customKey !== null && customKey !== undefined && customKey.trim().length > 0
+        ? applyResolvedSessionKey(customKey, baseDefaultKey)
+        : await resolveTelegramContinuationToken(
+            state,
+            state.replyToBotMessageId,
+            input.resolveSession,
+          );
     await input.from(token).send(turnMessage, {
       auth: result.auth,
       context: [contextBlock, ...channelContext],

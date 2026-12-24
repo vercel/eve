@@ -313,6 +313,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
         api,
         codeChannels: config.codeChannels === true,
         credentials: config.credentials,
+        sessionKey: config.sessionKey,
       });
     },
 

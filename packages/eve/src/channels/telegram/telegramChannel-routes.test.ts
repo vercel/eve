@@ -16,6 +16,7 @@ async function firePost(
   channel: unknown,
   body: unknown,
   send: Mock<(...args: any[]) => Promise<unknown>>,
+  resolveSession: (token: string) => Promise<unknown> = async () => undefined,
 ): Promise<void> {
   if (!isCompiledChannel(channel)) throw new Error("Expected a compiled channel.");
   const post = channel.routes.find((route) => route.method === "POST");
@@ -31,7 +32,7 @@ async function firePost(
       ...mockAgentRouteArgs(),
       attachSession: vi.fn() as never,
       ...mockChannelContext(send),
-      resolveSession: async () => undefined,
+      resolveSession: resolveSession as never,
       to: vi.fn() as never,
       params: {},
       requestIp: null,
@@ -232,5 +233,39 @@ describe("telegramChannel press no session takes", () => {
       send,
     );
     expect(send.mock.calls.at(-1)?.[0]).toBe("42::");
+  });
+
+  it("keeps sessionKey defaultKey stable when replying to a bot message with a registered message alias", async () => {
+    const send = vi.fn().mockResolvedValue(undefined);
+    const seenDefaultKeys: string[] = [];
+    const channel = telegramChannel({
+      api: {
+        fetch: vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, result: {} }))),
+      },
+      botUsername: BOT.username,
+      credentials: { botToken: "bot-token", webhookSecretToken: SECRET },
+      sessionKey: ({ defaultKey }) => {
+        seenDefaultKeys.push(defaultKey);
+        return `app:${defaultKey}`;
+      },
+    });
+
+    await firePost(
+      channel,
+      {
+        message: {
+          chat: { id: 42, type: "private" },
+          from: ALICE,
+          message_id: 201,
+          reply_to_message: { from: BOT, message_id: 199, text: "bot reply" },
+          text: "follow up via reply",
+        },
+      },
+      send,
+      async (token) => (token === "message:42:199" ? "session_existing" : undefined),
+    );
+
+    expect(seenDefaultKeys).toEqual(["42::"]);
+    expect(send.mock.calls.at(-1)?.[0]).toBe("app:42::");
   });
 });
