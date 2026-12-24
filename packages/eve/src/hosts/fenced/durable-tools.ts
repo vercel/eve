@@ -60,7 +60,10 @@ import {
   type ToolWakeEvent,
 } from "#execution/core/tool-registration.js";
 import { raceAbort } from "#execution/tool-port/call-executor.js";
-import { saveContinuations } from "#harness/session-machine/transitions.js";
+import {
+  saveContinuations,
+  settle as settleBatchCalls,
+} from "#harness/session-machine/transitions.js";
 import { detachedOwnerOfCall } from "#harness/session-machine/view.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import { SessionLimitDeclinedError } from "#harness/turn-cancellation.js";
@@ -486,6 +489,7 @@ export function createResumableToolDriver(
                 cur.onSteer !== "keep" &&
                 stepRt.config.steeringSignal && { steeringSignal: stepRt.config.steeringSignal }),
               ...(yieldSignal !== undefined && { yieldSignal }),
+              ...(rec.programCall === true && { programCall: true }),
               tasks: boundTasksOf(stepRt, store, afterSettle),
             },
             { runtime: stepRt, store },
@@ -617,12 +621,50 @@ export function createResumableToolDriver(
               }
               if ("detach" in tr) {
                 await withdrawAsks(store, asksAbout(store, callId), "asker-ended");
-                if (!detached) await settle(tr.detach.receipt, false);
-                await store.apply(
-                  saveContinuations(store.view(), [
-                    packResumableContinuation(callId, "keep", rec, tr, maxBytes, stepRt.ctx),
-                  ]),
+                const packed = packResumableContinuation(
+                  callId,
+                  "keep",
+                  rec,
+                  tr,
+                  maxBytes,
+                  stepRt.ctx,
                 );
+                await store.apply(saveContinuations(store.view(), [packed]));
+                if (!detached) {
+                  const projectedReceipt = await cd.projectContinuationOutput(
+                    stepRt,
+                    store,
+                    callId,
+                    rec.toolName,
+                    def,
+                    tr.detach.receipt,
+                    false,
+                  );
+                  await store.apply(
+                    settleBatchCalls(
+                      store.view(),
+                      {
+                        results: [
+                          {
+                            part: {
+                              output: projectedReceipt,
+                              toolCallId: callId,
+                              toolName: rec.toolName,
+                              type: "tool-result",
+                            },
+                            result: {
+                              callId,
+                              kind: "tool-result",
+                              output: tr.detach.receipt,
+                              toolName: rec.toolName,
+                            },
+                          },
+                        ],
+                      },
+                      stepRt.config.continuations,
+                    ),
+                  );
+                }
                 return cont();
               }
               const { state: nextState, wait } = tr;

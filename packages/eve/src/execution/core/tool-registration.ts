@@ -158,6 +158,7 @@ export interface ResumableToolContext {
   readonly getSandbox?: SessionContext["getSandbox"];
   readonly now: () => number;
   readonly pendingBatchCalls?: readonly DurableBatchCallRecord[];
+  readonly programCall?: boolean;
   readonly runOpenTool?: (
     name: string,
     input: unknown,
@@ -167,6 +168,7 @@ export interface ResumableToolContext {
   readonly steeringSignal?: AbortSignal;
   readonly tasks?: DetachedTasksPort;
   readonly toolDirectory: ToolDirectory;
+  readonly toolName?: string;
   readonly toolPolicy?: (name: string) => "excluded" | "gated" | "open";
   readonly yieldSignal?: AbortSignal;
 }
@@ -375,6 +377,7 @@ export type ResumableContinuationRecord = JsonObject & {
   readonly excludedTools?: readonly string[];
   readonly input: JsonValue;
   readonly pending?: JsonObject;
+  readonly programCall?: boolean;
   readonly reentries?: number;
   readonly round?: number;
   readonly started?: boolean;

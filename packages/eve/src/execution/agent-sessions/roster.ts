@@ -54,7 +54,9 @@ export interface AgentRoster {
   ): SessionRuntimeConfig;
   runtimeOverrides(
     name: string,
-    selection: AgentSessionOptions,
+    selection: Omit<AgentSessionOptions, "model"> & {
+      readonly model?: AgentSessionModelSelection | RuntimeModelReference;
+    },
     toolName?: string,
   ): Promise<AgentSessionRuntimeOverrides>;
   readonly graph?: SubagentSandboxGraph;
@@ -107,6 +109,12 @@ export function agentConfigRoster(
       if (selection.model === undefined) {
         return { reasoning: selection.reasoning };
       }
+      if (isRuntimeModelReference(selection.model)) {
+        return {
+          model: selection.model,
+          ...(selection.reasoning !== undefined && { reasoning: selection.reasoning }),
+        };
+      }
       const tool = loadAgentModelsToolFromList(source.tools, toolName);
       if (tool !== undefined) {
         return await resolveAgentToolOverrides(
@@ -158,15 +166,23 @@ interface AgentModelsTool {
   readonly models: AgentToolModelsConfig;
 }
 
+function isRuntimeModelReference(value: unknown): value is RuntimeModelReference {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { readonly id?: unknown }).id === "string" &&
+    !("model" in value)
+  );
+}
+
 function loadAgentModelsToolFromList(
   tools: readonly ResolvedToolDefinition[] | undefined,
   toolName: string | undefined,
 ): AgentModelsTool | undefined {
   const definition =
     toolName === undefined ? undefined : tools?.find((candidate) => candidate.name === toolName);
-  if (definition?.behavior?.handling?.kind !== "workflow-tool") return undefined;
-  const models = definition.agentToolModels;
-  return models === undefined ? undefined : { definition, models };
+  const models = definition?.agentToolModels;
+  return definition === undefined || models === undefined ? undefined : { definition, models };
 }
 
 async function resolveAgentToolOverrides(
