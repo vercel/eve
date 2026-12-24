@@ -51,6 +51,14 @@ export function createJustBashSandboxProvider(
   options: JustBashSandboxCreateOptions = {},
 ): SandboxProviderImplementation<undefined, JustBashPreparedArtifact, JustBashSessionState, {}> {
   const autoInstall = options.autoInstall ?? true;
+  if (
+    options.commandTimeoutMs !== undefined &&
+    (!Number.isFinite(options.commandTimeoutMs) || options.commandTimeoutMs <= 0)
+  ) {
+    throw new RangeError(
+      `JustBashSandbox commandTimeoutMs must be a positive finite number, but received ${String(options.commandTimeoutMs)}.`,
+    );
+  }
   const interpreters = {
     ...(options.javascript === true && { javascript: true }),
     ...(options.python === true && { python: true }),
@@ -59,8 +67,10 @@ export function createJustBashSandboxProvider(
   const connect = async (context: SandboxSessionContext, rootPath: string, storagePath: string) =>
     createBashSandbox({
       ...interpreters,
+      commandTimeoutMs: options.commandTimeoutMs,
       experimental: options.experimental,
       justBash: await importJustBashModule(context.resolveProjectPath(".")),
+      network: options.network,
       resolveProjectPath: (path) => context.resolveProjectPath(path),
       rootPath,
       storagePath,
@@ -121,10 +131,12 @@ export function createJustBashSandboxProvider(
       let published = false;
       const templateSandbox = await createBashSandbox({
         ...interpreters,
+        commandTimeoutMs: options.commandTimeoutMs,
         justBash: await installJustBashModule({
           appRoot: context.resolveProjectPath("."),
           autoInstall,
         }),
+        network: options.network,
         resolveProjectPath: (path) => context.resolveProjectPath(path),
         rootPath: temporaryRootPath,
         storagePath: context.storagePath,

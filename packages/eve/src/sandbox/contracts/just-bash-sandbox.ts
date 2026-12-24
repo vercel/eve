@@ -115,6 +115,46 @@ export interface JustBashFilesystemContext {
   readonly justBash: typeof import("just-bash");
 }
 
+/** HTTP methods allowed by {@link JustBashNetworkOptions.allowedMethods}. */
+export type JustBashHttpMethod = "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "PATCH" | "OPTIONS";
+
+/** Header transform applied at the fetch boundary in {@link JustBashNetworkOptions}. */
+export interface JustBashRequestTransform {
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+/** Allowed URL prefix entry in {@link JustBashNetworkOptions.allowedUrlPrefixes}. */
+export type JustBashAllowedUrlEntry =
+  | string
+  | {
+      readonly transform?: readonly JustBashRequestTransform[];
+      readonly url: string;
+    };
+
+/**
+ * Network policy options for {@link JustBashSandboxCreateOptions.network}.
+ * Pass `false` on `network` to disable network commands (`curl`, `wget`) altogether.
+ */
+export interface JustBashNetworkOptions {
+  /** Allowed HTTP methods when an allow-list is configured. Defaults to `["GET", "HEAD"]`. */
+  readonly allowedMethods?: readonly JustBashHttpMethod[];
+  /** Allowed URL origin or origin+path prefixes, optionally with header transforms. */
+  readonly allowedUrlPrefixes?: readonly JustBashAllowedUrlEntry[];
+  /**
+   * Allows unrestricted outbound HTTP requests across all URLs and methods.
+   * Set to `false` (or pass `network: false`) to disable general internet access.
+   */
+  readonly dangerouslyAllowFullInternetAccess?: boolean;
+  /** Rejects private/loopback IP addresses, including via DNS resolution checks. */
+  readonly denyPrivateRanges?: boolean;
+  /** Maximum number of HTTP redirects to follow. */
+  readonly maxRedirects?: number;
+  /** Maximum HTTP response body size in bytes. */
+  readonly maxResponseSize?: number;
+  /** Per-request HTTP timeout in milliseconds. */
+  readonly timeoutMs?: number;
+}
+
 /**
  * Options accepted by just-bash environment constructors.
  *
@@ -131,6 +171,20 @@ export interface JustBashSandboxCreateOptions {
    * actionable install error instead. Defaults to `true`.
    */
   readonly autoInstall?: boolean;
+  /**
+   * Hard per-command execution timeout in milliseconds. Commands run in an
+   * isolated worker thread so synchronous work (such as large regex searches)
+   * cannot block the server event loop and is interrupted at the deadline with
+   * exit code `124`.
+   */
+  readonly commandTimeoutMs?: number;
+  /**
+   * Network configuration for commands like `curl` and `wget`. Pass `false` to
+   * disable network access completely, or a {@link JustBashNetworkOptions}
+   * object to restrict allowed URLs and methods. Defaults to full internet
+   * access for backward compatibility.
+   */
+  readonly network?: JustBashNetworkOptions | false;
   /**
    * Enables just-bash's bundled `python3` and `python` commands, a
    * stdlib-only CPython compiled to WebAssembly. Available in template

@@ -214,6 +214,7 @@ export function createConnectionSession<Extensions extends object>(
   const connectionRunFast = fastPaths?.runFast;
   const connectionSkillsRoot = connection.skillsRoot ?? fastPaths?.skillsRoot;
   const connectionSpawnBounded = fastPaths?.spawnBounded;
+  const connectionSupportsBackgroundJobs = fastPaths?.supportsBackgroundJobs;
   const connectionWriteCanonicalFiles = fastPaths?.writeCanonicalFiles;
   if (connectionHomeDir !== undefined && !posix.isAbsolute(connectionHomeDir)) {
     throw new Error(
@@ -292,6 +293,9 @@ export function createConnectionSession<Extensions extends object>(
             workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
           }),
         ),
+    }),
+    ...(connectionSupportsBackgroundJobs !== undefined && {
+      supportsBackgroundJobs: connectionSupportsBackgroundJobs,
     }),
     ...(connectionWriteCanonicalFiles !== undefined && {
       writeCanonicalFiles: async (options) => {

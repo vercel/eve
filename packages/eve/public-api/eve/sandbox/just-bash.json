@@ -1,1 +1,8 @@
-["JustBashEnvironmentOptions", "JustBashSandbox"]
+[
+  "JustBashAllowedUrlEntry",
+  "JustBashEnvironmentOptions",
+  "JustBashHttpMethod",
+  "JustBashNetworkOptions",
+  "JustBashRequestTransform",
+  "JustBashSandbox"
+]
