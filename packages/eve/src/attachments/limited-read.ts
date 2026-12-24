@@ -18,6 +18,9 @@ export async function readBoundedBytes(
   }
   if (source.body === null) return Buffer.alloc(0);
 
+  // With a declared length, fill one buffer of that size as chunks arrive so the
+  // whole file is never held twice; fall back to collecting chunks otherwise.
+  let filled = Number.isFinite(declared) && declared > 0 ? Buffer.alloc(declared) : undefined;
   const reader = source.body.getReader();
   const chunks: Uint8Array[] = [];
   let received = 0;
@@ -25,17 +28,25 @@ export async function readBoundedBytes(
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      received += value.byteLength;
-      if (received > maxBytes) {
+      if (received + value.byteLength > maxBytes) {
         await reader.cancel().catch(() => undefined);
         throw createOverLimitError(maxBytes);
       }
-      chunks.push(value);
+      if (filled !== undefined && received + value.byteLength <= filled.byteLength) {
+        filled.set(value, received);
+      } else {
+        if (filled !== undefined) {
+          chunks.push(filled.subarray(0, received));
+          filled = undefined;
+        }
+        chunks.push(value);
+      }
+      received += value.byteLength;
     }
   } finally {
     reader.releaseLock();
   }
-  return Buffer.concat(chunks);
+  return filled !== undefined ? filled.subarray(0, received) : Buffer.concat(chunks);
 }
 
 export async function readLimitedBytes(

@@ -159,7 +159,7 @@ export function createConnectionSession<Extensions extends object>(
       await write(options, await streamToBuffer(options.content));
     },
     async writeBinaryFile(options: SandboxWriteBinaryFileOptions) {
-      await write(options, Buffer.from(options.content));
+      await write(options, options.content);
     },
     async writeTextFile(options: SandboxWriteTextFileOptions) {
       const encoding = (options.encoding ?? "utf-8") as BufferEncoding;
