@@ -159,11 +159,10 @@ export async function runModelStep(
         (store.view().turn.next?.steps ?? 0) > 0));
   const prefetchController = new AbortController();
   const outerAbortSignal = runtime.config.abortSignal;
-  const onOuterPrefetchAbort = () => prefetchController.abort(outerAbortSignal?.reason);
-  if (outerAbortSignal !== undefined) {
-    if (outerAbortSignal.aborted) prefetchController.abort(outerAbortSignal.reason);
-    else outerAbortSignal.addEventListener("abort", onOuterPrefetchAbort, { once: true });
-  }
+  const prefetchSignal =
+    outerAbortSignal !== undefined
+      ? AbortSignal.any([outerAbortSignal, prefetchController.signal])
+      : prefetchController.signal;
   let prefetchedModel: Promise<PendingResolvedModel> | undefined;
   let prefetchConsumed = false;
   let turnContext: readonly EveModelMessage[] = [];
@@ -183,7 +182,7 @@ export async function runModelStep(
         },
         ...(hasNativeAsyncContext && {
           onModelChosen: (choice) => {
-            prefetchedModel = prefetchModel(runtime, choice, prefetchController.signal);
+            prefetchedModel = prefetchModel(runtime, choice, prefetchSignal);
           },
         }),
       },
@@ -197,7 +196,6 @@ export async function runModelStep(
     if (overBudget !== undefined) return overBudget;
     prefetchConsumed = true;
   } finally {
-    outerAbortSignal?.removeEventListener("abort", onOuterPrefetchAbort);
     if (!prefetchConsumed) prefetchController.abort();
   }
 

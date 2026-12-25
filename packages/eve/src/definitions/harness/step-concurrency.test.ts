@@ -13,7 +13,12 @@ import { defineMcpClientConnection } from "#definitions/authoring/connections/mc
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineSkill } from "#definitions/authoring/skill.js";
 import { defineState } from "#definitions/authoring/state.js";
-import { readDefinitionsState, runEffects, slotsOf } from "#definitions/cached-slot.js";
+import {
+  dynamicLayer,
+  readDefinitionsState,
+  runEffects,
+  slotsOf,
+} from "#definitions/cached-slot.js";
 import {
   DefinitionFailedError,
   resolveStep,
@@ -53,7 +58,10 @@ const PIPELINE_NODES = [
 ] as const;
 
 type PipelineNode = (typeof PIPELINE_NODES)[number];
-type WorkCounts = Record<PipelineNode | "prepareWebSearch", number>;
+type WorkCounts = Record<
+  PipelineNode | "dynamicInstallRuns" | "dynamicMemoRuns" | "prepareWebSearch",
+  number
+>;
 type Edge = `${PipelineNode} -> ${PipelineNode}`;
 type NodeHook = (node: PipelineNode, signal?: AbortSignal) => Promise<void>;
 
@@ -100,7 +108,10 @@ const BASH_TOOL = defineTool({
 });
 const countsOf = (fill: number, overrides: Partial<WorkCounts> = {}): WorkCounts => ({
   ...(Object.fromEntries(
-    [...PIPELINE_NODES, "prepareWebSearch"].map((k) => [k, fill]),
+    [...PIPELINE_NODES, "dynamicInstallRuns", "dynamicMemoRuns", "prepareWebSearch"].map((k) => [
+      k,
+      fill,
+    ]),
   ) as WorkCounts),
   ...overrides,
 });
@@ -229,10 +240,18 @@ const makeMemory = (
     sourceKind: "module",
   });
 
-const makeTool = (slug: string, name: string, onRun: () => Promise<void>) =>
+const makeTool = (slug: string, name: string, onRun: () => Promise<void>, onMemo?: () => void) =>
   toolLayerFor({
     ...meta("tool", slug),
-    evaluate: async () => {
+    evaluate: async (ctx: {
+      readonly memo: (k: string, fn: () => Promise<string>) => Promise<string>;
+    }) => {
+      if (onMemo !== undefined) {
+        await ctx.memo("stable-key", async () => {
+          onMemo();
+          return "cached";
+        });
+      }
       await onRun();
       return {
         [name]: defineTool({
@@ -355,6 +374,8 @@ function createInstrumentedSession(
     readonly extraModels?: Readonly<Record<string, LanguageModelV4>>;
     readonly includeApprovalTool?: boolean;
     readonly includeWebSearch?: boolean;
+    readonly onDynamicInstall?: () => void;
+    readonly onDynamicMemo?: () => void;
     readonly onPrepareWebSearch?: () => void;
     readonly steps?: readonly ScriptedModelStep[];
   } = {},
@@ -422,7 +443,26 @@ function createInstrumentedSession(
     },
     sandboxProvider: "host",
     skills: { dynamic: [makeSkill("guide", "guide-skill", () => hook("dynamic:skill"))] },
-    tools: { dynamic: [makeTool("ping", "dyn_ping", () => hook("dynamic:tool"))] },
+    tools: {
+      dynamic: [
+        makeTool("ping", "dyn_ping", () => hook("dynamic:tool"), options.onDynamicMemo),
+        ...(options.onDynamicInstall !== undefined
+          ? [
+              dynamicLayer(
+                {
+                  id: "test:install-probe",
+                  install: async () => {
+                    options.onDynamicInstall?.();
+                  },
+                  label: "test/install.ts",
+                },
+                async () => ({ value: "v1" }),
+                { tools: (lower) => lower },
+              ),
+            ]
+          : []),
+      ],
+    },
   });
   const hostPorts: HostPorts = {
     auth: {
@@ -762,6 +802,51 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
     expect(tcFail.hung).toBe(PR1_BASELINES.turnContextWaitsOnSystem);
     expect(tcFail.abortedAtRejection).toBe(true);
     expect(tcFail.persistedWrites).toBe(PR1_BASELINES.turnContextStateLeaksOnFailure ? 1 : 0);
+
+    const turnAbort = new AbortController();
+    let capturedSignal: AbortSignal | undefined;
+    const okStep = await openStepContext(
+      makePlan({
+        harness: defineHarness({
+          selectTools: async (ctx, below) => {
+            capturedSignal = ctx.abortSignal;
+            return await below();
+          },
+        }),
+      }),
+    );
+    await runStep(okStep.ctx, okStep.stack, turnAbort.signal);
+    expect(capturedSignal?.aborted).toBe(false);
+    turnAbort.abort(new Error("turn-cancelled"));
+    expect(capturedSignal?.aborted).toBe(true);
+
+    const lateGate = Promise.withResolvers<void>();
+    const fencedStep = await openStepContext(
+      makePlan({
+        harness: defineHarness({
+          instructions: () => [],
+          turnContext: async () => {
+            await Promise.resolve();
+            throw new Error("turnContext-rejects-early");
+          },
+        }),
+        instructions: {
+          dynamic: [
+            dynamicInstructionsLayer({
+              ...meta("instructions", "late"),
+              evaluate: async () => {
+                await lateGate.promise;
+                return defineInstructions({ content: "Late dynamic instruction." });
+              },
+            }),
+          ],
+        },
+      }),
+    );
+    await expect(runStep(fencedStep.ctx, fencedStep.stack)).rejects.toThrow();
+    lateGate.resolve();
+    await flush();
+    expect(slotsOf(fencedStep.ctx, "instructions")).toEqual([]);
   });
 
   it("matches exact deterministic virtual-clock critical-path makespan and formats diffs clearly", async () => {
@@ -894,6 +979,12 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
         {
           ...options,
           includeWebSearch: true,
+          onDynamicInstall: () => {
+            counts.dynamicInstallRuns += 1;
+          },
+          onDynamicMemo: () => {
+            counts.dynamicMemoRuns += 1;
+          },
           onPrepareWebSearch: () => {
             counts.prepareWebSearch += 1;
           },
@@ -925,6 +1016,8 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
     };
     const oneStep = countsOf(1);
     const twoStep = countsOf(2, {
+      dynamicInstallRuns: 1,
+      dynamicMemoRuns: 1,
       "memory:compaction": 1,
       "memory:recall": 1,
       "user:turnContext": 1,
