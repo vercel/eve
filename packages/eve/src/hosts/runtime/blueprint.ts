@@ -585,7 +585,13 @@ export function lowerAgentConfigNode(
       ? prepared.staticInstructionsSystem
       : undefined,
     limits: Object.keys(limits).length > 0 ? limits : undefined,
-    model: prepared.modelLayers.length ? undefined : (def.model as string | LanguageModel),
+    model:
+      typeof def.model === "string" ||
+      (def.model !== undefined &&
+        !isDefinedModel(def.model) &&
+        !isDynamicModelDefinition(def.model))
+        ? (def.model as string | LanguageModel)
+        : undefined,
     modelContextWindowTokens: def.modelContextWindowTokens,
     modelOptions: def.modelOptions,
     name: def.name ?? name,

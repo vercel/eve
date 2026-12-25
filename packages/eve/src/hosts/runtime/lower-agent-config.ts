@@ -114,6 +114,7 @@ import { normalizeSkillPackage, writeSkillPackagesToSandbox } from "#sandbox/ski
 import { resolveInlineScheduleCollections, scheduleToolsLayers } from "#schedules/tools/layers.js";
 import {
   isDynamicModelDefinition,
+  type EveLanguageModel,
   type PublicAgentModelSelectionDefinition,
   type RuntimeModelReference,
 } from "#shared/agent-definition.js";
@@ -507,6 +508,13 @@ function normalizeInlineInstructions(
   return { dynamic, staticSystem, staticUser };
 }
 
+function staticModelIdOf(target: string | EveLanguageModel): string {
+  if (typeof target === "string") return target;
+  return target.provider.split(".")[0] === "gateway"
+    ? String(target.modelId || "custom-model")
+    : formatLanguageModelGatewayId(target);
+}
+
 function resolveCompactionModelReference(
   compaction: AgentDefinition["compaction"],
 ): RuntimeModelReference | undefined {
@@ -519,7 +527,7 @@ function resolveCompactionModelReference(
   if (!isDefinedModel(target) && isRuntimeLanguageModel(target)) {
     return definedFields<RuntimeModelReference>({
       contextWindowTokens,
-      id: formatLanguageModelGatewayId(target) ?? String(target.modelId || "compaction-model"),
+      id: staticModelIdOf(target),
       sourceField: "compaction.model",
     });
   }
@@ -568,55 +576,59 @@ function collectAgentModelRosterTools(
   return rosterTools;
 }
 
-async function lookupStaticModelLimits(
-  target: unknown,
-  modelMetadata: () => Promise<ModelMetadata>,
-): Promise<{ readonly contextWindowTokens?: number; readonly maxOutputTokens?: number }> {
-  try {
-    const metadata = await modelMetadata();
-    if (typeof target === "string") {
-      const entry = lookupCatalogModelBySlug(metadata, formatLanguageModelGatewayId(target));
-      return entry === null
-        ? {}
-        : definedFields({
-            contextWindowTokens: entry.contextWindowTokens,
-            maxOutputTokens: entry.maxOutputTokens,
-          });
-    }
-    if (isRuntimeLanguageModel(target)) {
-      const routesThroughGateway = target.provider.split(".")[0] === "gateway";
-      const entry = routesThroughGateway
-        ? lookupCatalogModelBySlug(metadata, target.modelId)
-        : lookupCatalogModelByProviderModelId(metadata, target.provider, target.modelId);
-      return entry === null
-        ? {}
-        : definedFields({
-            contextWindowTokens: entry.contextWindowTokens,
-            maxOutputTokens: entry.maxOutputTokens,
-          });
-    }
-  } catch {}
-  return {};
-}
-
-function memoizeStaticModelReference(
-  target: unknown,
-  base: RuntimeModelReference,
-  modelMetadata: () => Promise<ModelMetadata>,
-): () => Promise<RuntimeModelReference> {
-  if (base.contextWindowTokens !== undefined) {
-    return () => Promise.resolve(base);
-  }
+function hydratedStaticModelLayer(input: {
+  readonly base: RuntimeModelReference;
+  readonly id: string;
+  readonly label: string;
+  readonly modelMetadata: () => Promise<ModelMetadata>;
+  readonly purpose: "compaction" | "turn";
+  readonly target: string | EveLanguageModel;
+}): HarnessLayer {
+  const { base, id, label, modelMetadata, purpose, target } = input;
+  const model = typeof target === "string" ? undefined : toAiSdkLanguageModel(target);
   let cached: Promise<RuntimeModelReference> | undefined;
-  return () => {
-    cached ??= lookupStaticModelLimits(target, modelMetadata).then((limits) =>
-      definedFields<RuntimeModelReference>({
-        ...base,
-        contextWindowTokens: base.contextWindowTokens ?? limits.contextWindowTokens,
-        maxOutputTokens: base.maxOutputTokens ?? limits.maxOutputTokens,
-      }),
-    );
-    return cached;
+  const hydrate = (): Promise<RuntimeModelReference> => {
+    if (base.contextWindowTokens !== undefined) return Promise.resolve(base);
+    if (cached !== undefined) return cached;
+    const pending = Promise.resolve()
+      .then(() => modelMetadata())
+      .then(
+        (metadata) => {
+          if (metadata.models.length === 0) {
+            if (cached === pending) cached = undefined;
+            return base;
+          }
+          const entry =
+            typeof target === "string"
+              ? lookupCatalogModelBySlug(metadata, target)
+              : target.provider.split(".")[0] === "gateway"
+                ? lookupCatalogModelBySlug(metadata, target.modelId)
+                : lookupCatalogModelByProviderModelId(metadata, target.provider, target.modelId);
+          if (entry === null) return base;
+          return definedFields<RuntimeModelReference>({
+            ...base,
+            contextWindowTokens: entry.contextWindowTokens,
+            maxOutputTokens: base.maxOutputTokens ?? entry.maxOutputTokens,
+          });
+        },
+        () => {
+          if (cached === pending) cached = undefined;
+          return base;
+        },
+      );
+    cached = pending;
+    return pending;
+  };
+  return {
+    id,
+    label,
+    resolveModel: async (run, below) => {
+      if ((purpose === "compaction") !== (run.where.model?.purpose === "compaction")) {
+        return await below();
+      }
+      const reference = await hydrate();
+      return model === undefined ? { reference } : { model, reference };
+    },
   };
 }
 
@@ -653,35 +665,17 @@ function buildInlineModelLayers(
   };
   const layers: HarnessLayer[] = [];
   const compactionModelRef = resolveCompactionModelReference(def.compaction);
-  if (def.compaction?.model !== undefined) {
-    const target = def.compaction.model;
-    if (typeof target === "string" && compactionModelRef !== undefined) {
-      const hydrated = memoizeStaticModelReference(target, compactionModelRef, modelMetadata);
-      layers.push({
+  if (compactionModelRef !== undefined) {
+    layers.push(
+      hydratedStaticModelLayer({
+        base: compactionModelRef,
         id: "eve.model.compaction",
         label: "agent.ts#compaction.model",
-        resolveModel: async (run, below) =>
-          run.where.model?.purpose !== "compaction"
-            ? await below()
-            : { reference: await hydrated() },
-      });
-    } else if (!isDefinedModel(target) && isRuntimeLanguageModel(target)) {
-      const baseRef = compactionModelRef ?? {
-        id: String(target.modelId || "compaction-model"),
-      };
-      const hydrated = memoizeStaticModelReference(target, baseRef, modelMetadata);
-      layers.push({
-        id: "eve.model.compaction",
-        label: "agent.ts#compaction.model",
-        resolveModel: async (run, below) =>
-          run.where.model?.purpose !== "compaction"
-            ? await below()
-            : {
-                model: toAiSdkLanguageModel(target),
-                reference: await hydrated(),
-              },
-      });
-    }
+        modelMetadata,
+        purpose: "compaction",
+        target: def.compaction!.model as string | EveLanguageModel,
+      }),
+    );
   }
   if (isDefinedModel(def.model)) {
     const definedSelection = definedFields<PublicAgentModelSelectionDefinition<any>>({
@@ -702,28 +696,21 @@ function buildInlineModelLayers(
     typeof def.model === "string" ||
     (!isDynamicModelDefinition(def.model) && isRuntimeLanguageModel(def.model))
   ) {
-    const target = def.model;
-    const baseRef = definedFields<RuntimeModelReference>({
-      ...def.modelOptions,
-      contextWindowTokens: def.modelContextWindowTokens,
-      id:
-        typeof target === "string"
-          ? target
-          : (formatLanguageModelGatewayId(target) ?? String(target.modelId || "custom-model")),
-      reasoning: def.reasoning,
-    });
-    const hydrated = memoizeStaticModelReference(target, baseRef, modelMetadata);
-    layers.push({
-      id: "eve.model",
-      label: "agent.ts#model",
-      resolveModel: async (run, below) => {
-        if (run.where.model?.purpose === "compaction") return await below();
-        const reference = await hydrated();
-        return typeof target === "string"
-          ? { reference }
-          : { model: toAiSdkLanguageModel(target), reference };
-      },
-    });
+    layers.push(
+      hydratedStaticModelLayer({
+        base: definedFields<RuntimeModelReference>({
+          ...def.modelOptions,
+          contextWindowTokens: def.modelContextWindowTokens,
+          id: staticModelIdOf(def.model),
+          reasoning: def.reasoning,
+        }),
+        id: "eve.model",
+        label: "agent.ts#model",
+        modelMetadata,
+        purpose: "turn",
+        target: def.model,
+      }),
+    );
   }
   if (isDynamicModelDefinition(def.model)) {
     layers.push(

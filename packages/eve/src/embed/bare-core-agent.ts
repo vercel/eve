@@ -248,12 +248,15 @@ export function assembleCoreAgent(
           const dynamicCompaction = run.container.get(DynamicSubagentAgentConfigKey)?.compaction
             ?.model;
           if (dynamicCompaction !== undefined) return { reference: dynamicCompaction };
-          const lower = await below();
-          if (lower !== undefined) return lower;
-          return compaction?.model !== undefined ? { reference: compaction.model } : undefined;
+          return (
+            (await below()) ??
+            (compaction?.model !== undefined ? { reference: compaction.model } : undefined)
+          );
         }
+        const lower = await below();
+        if (lower !== undefined) return lower;
         return model === undefined
-          ? await below()
+          ? undefined
           : typeof model === "string"
             ? { reference: modelReference }
             : { model, reference: modelReference };

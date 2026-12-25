@@ -4,8 +4,9 @@ import {
   readSandboxRefMeta,
   type MediaMetadata,
 } from "#shared/attachments/media-metadata.js";
-import { isDeeplyFrozenData } from "#shared/value-delta.js";
 import { base64ToBytes, utf8ByteLength } from "#shared/bytes.js";
+import { isObject } from "#shared/guards.js";
+import { isDeeplyFrozenData } from "#shared/value-delta.js";
 
 const HEADER_BASE64_CHARS = 96 * 1024;
 const REMOTE_URL = /^https?:\/\//i;
@@ -41,7 +42,6 @@ function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown
   const prototype = Object.getPrototypeOf(value);
   return (
     (prototype === Object.prototype || prototype === null) &&
-    !isOpaqueProviderPart(value) &&
     estimateFilePartTokens(value) === undefined
   );
 }
@@ -243,7 +243,7 @@ function stringifyIterative(
 function measure(value: unknown): Measurement {
   let mediaTokens = 0;
   const replacer = (key: string, candidate: unknown): unknown => {
-    if (key === "providerOptions" && isRecord(candidate)) {
+    if (key === "providerOptions" && isObject(candidate)) {
       return withoutOpaqueProviderPayloads(candidate);
     }
     const media = estimateFilePartTokens(candidate);
@@ -342,41 +342,19 @@ const OPAQUE_PROVIDER_OPTION_KEYS = new Set([
   "thoughtSignature",
 ]);
 
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isOpaqueProviderPart(value: unknown): boolean {
-  return isRecord(value) && isRecord(value.providerOptions);
-}
-
 function withoutOpaqueProviderPayloads(
   providerOptions: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
-  let changed = false;
-  const out: Record<string, unknown> = {};
-  for (const [provider, options] of Object.entries(providerOptions)) {
-    if (!isRecord(options)) {
-      out[provider] = options;
-      continue;
-    }
-    let innerChanged = false;
-    const cleaned: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(options)) {
-      if (OPAQUE_PROVIDER_OPTION_KEYS.has(key)) {
-        innerChanged = true;
-        continue;
-      }
-      cleaned[key] = value;
-    }
-    if (innerChanged) {
-      changed = true;
-      out[provider] = cleaned;
-    } else {
-      out[provider] = options;
-    }
-  }
-  return changed ? out : providerOptions;
+  return Object.fromEntries(
+    Object.entries(providerOptions).map(([provider, options]) => [
+      provider,
+      isObject(options)
+        ? Object.fromEntries(
+            Object.entries(options).filter(([key]) => !OPAQUE_PROVIDER_OPTION_KEYS.has(key)),
+          )
+        : options,
+    ]),
+  );
 }
 
 function estimateFilePartTokens(value: unknown): number | undefined {
