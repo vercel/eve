@@ -26,6 +26,26 @@ export async function flushQuiescence(turns = 4): Promise<void> {
 
 export type CausalEdge = `${string} -> ${string}`;
 
+export function transitiveReduction<T extends string>(
+  nodes: readonly T[],
+  reach: ReadonlyMap<T, ReadonlySet<T>>,
+): `${T} -> ${T}`[] {
+  const edges: `${T} -> ${T}`[] = [];
+  for (const from of nodes) {
+    const direct = reach.get(from);
+    if (!direct) continue;
+    for (const to of direct) {
+      if (
+        from !== to &&
+        ![...direct].some((mid) => mid !== from && mid !== to && reach.get(mid)?.has(to))
+      ) {
+        edges.push(`${from} -> ${to}`);
+      }
+    }
+  }
+  return edges.sort();
+}
+
 export async function extractCausalDag(
   nodes: readonly string[],
   runOnce: (enter: (node: string) => Promise<void>) => Promise<unknown>,
@@ -60,17 +80,7 @@ export async function extractCausalDag(
       if (!entered.has(node)) throw new Error(`extractCausalDag: node "${node}" was not entered.`);
     }
   }
-  const edges: CausalEdge[] = [];
-  for (const from of nodes) {
-    const direct = reach.get(from);
-    if (!direct) continue;
-    for (const to of direct) {
-      if (![...direct].some((mid) => mid !== to && reach.get(mid)?.has(to))) {
-        edges.push(`${from} -> ${to}`);
-      }
-    }
-  }
-  return edges.sort();
+  return transitiveReduction(nodes, reach);
 }
 
 export interface WaveTracker {
