@@ -147,7 +147,8 @@ function acceptedStartIndex(
   deliveryId: string | undefined,
   info: ActorAccepted | undefined,
 ): number | undefined {
-  return deliveryId !== undefined && info?.duplicate !== false ? 0 : info?.nextLineSeq;
+  if (deliveryId === undefined) return info?.nextLineSeq;
+  return info?.duplicate === false ? (info.nextLineSeq ?? 0) : 0;
 }
 
 export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntime>(options: {
