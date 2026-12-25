@@ -411,6 +411,9 @@ export function evaluateDynamic<TRaw>(
     const prepared = await prepareDynamic(run, spec, evaluate, options);
     if (prepared.kind === "skip") return undefined;
     if (prepared.kind === "reuse") return prepared.kept;
+    if (run.where.signal?.aborted) {
+      throw run.where.signal.reason ?? new Error("Step aborted.");
+    }
     const ctx = run.container as ContextContainer;
     if (prepared.kind === "failed") {
       mergeMemos(ctx, spec.id, prepared.memos);
@@ -422,8 +425,14 @@ export function evaluateDynamic<TRaw>(
         ? await options.finalize(prepared.raw, ctx)
         : (prepared.raw as Kept | null | undefined);
     } catch (error) {
+      if (run.where.signal?.aborted) {
+        throw run.where.signal.reason ?? error;
+      }
       mergeMemos(ctx, spec.id, prepared.memos);
       return failDynamic(spec, prepared.mode, prepared.prev, error);
+    }
+    if (run.where.signal?.aborted) {
+      throw run.where.signal.reason ?? new Error("Step aborted.");
     }
     const value = parseJsonValue(kept?.value ?? null);
     const digest = kept?.digest ?? digestOf(value);

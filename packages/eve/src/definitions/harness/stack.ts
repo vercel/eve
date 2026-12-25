@@ -789,16 +789,15 @@ export async function resolveStep(
     return { draft, turnContext: [] };
   }
   if (options?.keepModel !== true) await chooseModel(stack, container, input);
-  const stepController = new AbortController();
+  const failController = new AbortController();
   const outerSignal = input.where.signal;
-  const onOuterAbort = () => stepController.abort(outerSignal?.reason);
-  if (outerSignal !== undefined) {
-    if (outerSignal.aborted) stepController.abort(outerSignal.reason);
-    else outerSignal.addEventListener("abort", onOuterAbort, { once: true });
-  }
+  const stepSignal =
+    outerSignal !== undefined
+      ? AbortSignal.any([outerSignal, failController.signal])
+      : failController.signal;
   const stepInput: RunInput = {
     ...input,
-    where: { ...input.where, signal: stepController.signal },
+    where: { ...input.where, signal: stepSignal },
   };
   const draft = harnessStepDraft(stack, definedFields({ ...stepInput, model: options?.model }));
   const withTurnContext = options?.evaluateTurnContext !== false;
@@ -816,10 +815,8 @@ export async function resolveStep(
     }
     return { draft, turnContext: withTurnContext ? await draft.turnContext() : [] };
   } catch (error) {
-    stepController.abort(error);
+    failController.abort(error);
     throw error;
-  } finally {
-    outerSignal?.removeEventListener("abort", onOuterAbort);
   }
 }
 
