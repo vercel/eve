@@ -2,4 +2,4 @@
 "eve": minor
 ---
 
-Add optional `casMany()` batch compare-and-swap method to `SessionStorage` and use it in `drainPendingLines()`.
+Flush pending session events in a single batch on storage adapters that implement the optional `SessionStorage.casMany()` method.

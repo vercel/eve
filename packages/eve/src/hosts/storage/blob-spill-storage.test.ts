@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { createBlobSpillStorage } from "#hosts/storage/blob-spill-storage.js";
@@ -28,6 +28,33 @@ describe("createBlobSpillStorage", () => {
     await storage.delete("session:s1");
     expect(await storage.get("session:s1")).toBeUndefined();
     expect(await inner.list("blob:")).toEqual([]);
+  });
+
+  it("forwards inline insert batches and preserves blob cleanup and order in mixed batches", async () => {
+    const inner = createMemoryStorage();
+    const casMany = vi.fn<NonNullable<typeof inner.casMany>>(async (ops) =>
+      Promise.all(
+        ops.map(({ key, expectedVersion, value }) => inner.cas(key, expectedVersion, value)),
+      ),
+    );
+    const blobs = createChunkedKvBlobStore(inner, { chunkBytes: 32 });
+    const storage = createBlobSpillStorage({ ...inner, casMany }, blobs, { thresholdBytes: 40 });
+    const key = "session:s-batch";
+    await expect(
+      storage.casMany!([{ key, expectedVersion: null, value: "inline" }]),
+    ).resolves.toEqual([{ ok: true, version: "1" }]);
+    expect(casMany).toHaveBeenCalledOnce();
+
+    const large = "L".repeat(120);
+    await expect(
+      storage.casMany!([
+        { key, expectedVersion: "1", value: large },
+        { key, expectedVersion: "1", value: large },
+        { key, expectedVersion: "2", value: "small again" },
+      ]),
+    ).resolves.toEqual([{ ok: true, version: "2" }, { ok: false }, { ok: true, version: "3" }]);
+    await expect(storage.get(key)).resolves.toEqual({ value: "small again", version: "3" });
+    await expect(inner.list("blob:")).resolves.toEqual([]);
   });
 
   it("cleans up superseded blobs on overwrite, cleans up on deletePrefix, and preserves blobs if delete fails", async () => {

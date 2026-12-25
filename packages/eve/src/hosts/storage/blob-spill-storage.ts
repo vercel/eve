@@ -44,7 +44,11 @@ export function createBlobSpillStorage(
     await blobs.delete?.(ref.id, { context: "kv-spill", sessionId }).catch(() => undefined);
   };
 
-  return {
+  const isInline = (key: string, value: string) =>
+    key.startsWith(blobKeyPrefix) ||
+    (utf8ByteLength(value) <= thresholdBytes && !value.startsWith(BLOB_REF_PREFIX));
+
+  const storage: SessionStorage = {
     async cas(key, expectedVersion, value) {
       let prevRef: BlobRef | undefined;
       if (!key.startsWith(blobKeyPrefix) && expectedVersion !== null) {
@@ -53,10 +57,7 @@ export function createBlobSpillStorage(
           prevRef = parseBlobRef(existing.value);
         }
       }
-      if (
-        key.startsWith(blobKeyPrefix) ||
-        (utf8ByteLength(value) <= thresholdBytes && !value.startsWith(BLOB_REF_PREFIX))
-      ) {
+      if (isInline(key, value)) {
         const result = await inner.cas(key, expectedVersion, value);
         if (result.ok && prevRef !== undefined) {
           await deleteBlobBestEffort(key, prevRef);
@@ -74,6 +75,22 @@ export function createBlobSpillStorage(
       }
       return result;
     },
+    ...(inner.casMany !== undefined && {
+      async casMany(ops) {
+        if (
+          ops.every(
+            ({ key, expectedVersion, value }) => expectedVersion === null && isInline(key, value),
+          )
+        ) {
+          return inner.casMany!(ops);
+        }
+        const results = [];
+        for (const { key, expectedVersion, value } of ops) {
+          results.push(await storage.cas(key, expectedVersion, value));
+        }
+        return results;
+      },
+    }),
     close: inner.close?.bind(inner),
     async delete(key) {
       let ref: BlobRef | undefined;
@@ -125,4 +142,5 @@ export function createBlobSpillStorage(
     },
     list: (prefix) => inner.list(prefix),
   };
+  return storage;
 }

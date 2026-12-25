@@ -131,36 +131,30 @@ export async function drainPendingLines(
   record: SessionRecord,
 ): Promise<void> {
   const pending = record.pendingLines ?? [];
+  let remaining = pending;
   if (typeof storage.casMany === "function" && pending.length > 1) {
-    const ops = pending.map(({ seq, encoded }) => ({
-      expectedVersion: null,
-      key: chunkKey(sessionId, seq),
-      value: encoded,
-    }));
-    const results = await storage.casMany(ops);
-    for (let i = 0; i < pending.length; i += 1) {
-      if (results[i]?.ok === true) continue;
-      const { seq, encoded } = pending[i]!;
-      if ((await storage.get(ops[i]!.key))?.value !== encoded) {
-        throw new Error(
-          `Session "${sessionId}" already stores a different line at sequence ${seq}; refusing to drop committed line ${seq}.`,
-        );
-      }
-    }
-  } else {
-    for (let start = 0; start < pending.length; start += DRAIN_CONCURRENCY) {
-      await Promise.all(
-        pending.slice(start, start + DRAIN_CONCURRENCY).map(async ({ seq, encoded }) => {
-          const key = chunkKey(sessionId, seq);
-          if ((await storage.cas(key, null, encoded)).ok) return;
-          if ((await storage.get(key))?.value !== encoded) {
-            throw new Error(
-              `Session "${sessionId}" already stores a different line at sequence ${seq}; refusing to drop committed line ${seq}.`,
-            );
-          }
-        }),
-      );
-    }
+    const results = await storage.casMany(
+      pending.map(({ seq, encoded }) => ({
+        expectedVersion: null,
+        key: chunkKey(sessionId, seq),
+        value: encoded,
+      })),
+    );
+    remaining = pending.filter((_, index) => results[index]?.ok !== true);
+  }
+
+  for (let start = 0; start < remaining.length; start += DRAIN_CONCURRENCY) {
+    await Promise.all(
+      remaining.slice(start, start + DRAIN_CONCURRENCY).map(async ({ seq, encoded }) => {
+        const key = chunkKey(sessionId, seq);
+        if ((await storage.cas(key, null, encoded)).ok) return;
+        if ((await storage.get(key))?.value !== encoded) {
+          throw new Error(
+            `Session "${sessionId}" already stores a different line at sequence ${seq}; refusing to drop committed line ${seq}.`,
+          );
+        }
+      }),
+    );
   }
   if (record.linesClosed === true) await storage.cas(closedKey(sessionId), null, "closed");
 }

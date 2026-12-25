@@ -27,8 +27,11 @@ export interface SessionStorage {
     value: string,
   ): Promise<{ readonly ok: true; readonly version: string } | { readonly ok: false }>;
   /**
-   * Optional batch compare-and-swap hook executing independent CAS operations in one roundtrip
-   * or transaction, returning one result per input operation in the same order.
+   * Optional batched CAS. Each operation succeeds or fails independently, as with a separate
+   * `cas()` call. A failed comparison must not abort or roll back any sibling operation.
+   * Return one result per operation in input order (an empty array for an empty batch).
+   * Operations on the same key must execute in input order and observe earlier writes to that
+   * key in the batch. Operations on distinct keys may execute in any order.
    */
   casMany?(
     ops: readonly {
