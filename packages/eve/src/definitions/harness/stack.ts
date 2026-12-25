@@ -80,9 +80,17 @@ export { DefinitionFailedError };
 const log = /*#__PURE__*/ createLogger("harness.step");
 const blockingFailures = new WeakMap<object, unknown>();
 
+function tryPromise<T>(fn: () => T | Promise<T>): Promise<T> {
+  try {
+    return Promise.resolve(fn());
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
 export function once<T>(fn: () => T | Promise<T>): () => Promise<T> {
   let made: Promise<T> | undefined;
-  return () => (made ??= Promise.resolve().then(fn));
+  return () => (made ??= tryPromise(fn));
 }
 
 export interface LazyToolSource {
@@ -213,17 +221,12 @@ export type HarnessLayer = {
   readonly id?: string;
   readonly install?: (ctx: ContextContainer) => Promise<void> | void;
   readonly label: string;
-  readonly prepareAnnouncements?: (run: InternalLayerRun) => Promise<unknown>;
-  readonly prepareSystem?: (run: InternalLayerRun) => Promise<unknown>;
-  readonly prepareTools?: (run: InternalLayerRun) => Promise<unknown>;
   readonly prepareTurnContext?: (run: InternalLayerRun) => (() => void) | undefined;
   readonly resolveAnnouncements?: Resolver<Readonly<Record<string, Announcement>>>;
   readonly resolveHarnessModel?: ResolveHarnessModel;
-  readonly resolveMessages?: Resolver<readonly AnchoredEntry[]>;
   readonly resolveModel?: Resolver<ModelChoice | undefined>;
   readonly resolveSystem?: Resolver<readonly Section[]>;
   readonly resolveTools?: Resolver<ToolTable>;
-  readonly resolveTurnContext?: Resolver<readonly EveModelMessage[]>;
   readonly staticTools?: ReadonlyMap<string, ToolEntry>;
 };
 export type HarnessStack = {
@@ -490,7 +493,7 @@ export const runOnion = <TLayer, TState, TResult>(
   const runAt = (i: number, s: TState): Promise<TResult> => {
     const hit = cache?.get(i);
     if (hit !== undefined) return hit;
-    const p = Promise.resolve().then(() =>
+    const p = tryPromise(() =>
       i >= layers.length
         ? bottom(s)
         : invoke(layers[i]!, s, (ov) => runAt(i + 1, ov === undefined ? s : ov), i),
@@ -631,43 +634,14 @@ export function harnessStepDraft(
     once(() =>
       withCtx(async () => {
         const resolved = await makeRun();
-        const prepareKey = stage === "TurnContext" ? undefined : (`prepare${stage}` as const);
         const stageLayers = stack.layers.flatMap((layer) => {
           const fn = layerStageResolver<T>(layer, stage);
-          return fn === undefined
-            ? []
-            : [{ fn, layer, prepare: prepareKey === undefined ? undefined : layer[prepareKey] }];
+          return fn === undefined ? [] : [fn];
         });
-        let batchedUntil = 0;
-        return runOnion<(typeof stageLayers)[number], undefined, T>(
+        return runOnion<Resolver<T>, undefined, T>(
           stageLayers,
           undefined,
-          async ({ fn, prepare }, _, below, index) => {
-            if (!hasNativeAsyncContext || prepare === undefined || index < batchedUntil) {
-              return await fn(resolved, () => below());
-            }
-            let end = index;
-            while (end < stageLayers.length && stageLayers[end]!.layer.definition === undefined) {
-              end += 1;
-            }
-            batchedUntil = end;
-            const pending: Promise<unknown>[] = [];
-            for (let j = end - 1; j >= index; j -= 1) {
-              const sibling = stageLayers[j]!.prepare;
-              if (sibling !== undefined) {
-                pending.push(
-                  Promise.resolve()
-                    .then(() => sibling(resolved))
-                    .catch(() => {}),
-                );
-              }
-            }
-            try {
-              return await fn(resolved, () => below());
-            } finally {
-              await Promise.all(pending);
-            }
-          },
+          (fn, _, below) => fn(resolved, () => below()),
           () => empty,
         );
       }),
@@ -810,25 +784,43 @@ export async function resolveStep(
       run: options?.evaluate,
     }),
   };
-  if (mode === "evaluate" && options?.keepModel !== true)
-    await chooseModel(stack, container, input);
-  const draft = harnessStepDraft(stack, definedFields({ ...input, model: options?.model }));
-  if (mode !== "evaluate") return { draft, turnContext: [] };
-  await draft.tools();
-  const withTurnContext = options?.evaluateTurnContext !== false;
-  const stages = [
-    draft.system,
-    draft.announcements,
-    ...(withTurnContext ? [draft.turnContext] : []),
-  ];
-  if (!hasNativeAsyncContext) {
-    for (const s of stages) await s();
-  } else {
-    for (const r of await Promise.allSettled(stages.map((s) => s()))) {
-      if (r.status === "rejected") throw r.reason;
-    }
+  if (mode !== "evaluate") {
+    const draft = harnessStepDraft(stack, definedFields({ ...input, model: options?.model }));
+    return { draft, turnContext: [] };
   }
-  return { draft, turnContext: withTurnContext ? await draft.turnContext() : [] };
+  if (options?.keepModel !== true) await chooseModel(stack, container, input);
+  const stepController = new AbortController();
+  const outerSignal = input.where.signal;
+  const onOuterAbort = () => stepController.abort(outerSignal?.reason);
+  if (outerSignal !== undefined) {
+    if (outerSignal.aborted) stepController.abort(outerSignal.reason);
+    else outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+  }
+  const stepInput: RunInput = {
+    ...input,
+    where: { ...input.where, signal: stepController.signal },
+  };
+  const draft = harnessStepDraft(stack, definedFields({ ...stepInput, model: options?.model }));
+  const withTurnContext = options?.evaluateTurnContext !== false;
+  try {
+    await draft.tools();
+    const stages = [
+      draft.system,
+      draft.announcements,
+      ...(withTurnContext ? [draft.turnContext] : []),
+    ];
+    if (!hasNativeAsyncContext) {
+      for (const s of stages) await s();
+    } else {
+      await Promise.all(stages.map((s) => s()));
+    }
+    return { draft, turnContext: withTurnContext ? await draft.turnContext() : [] };
+  } catch (error) {
+    stepController.abort(error);
+    throw error;
+  } finally {
+    outerSignal?.removeEventListener("abort", onOuterAbort);
+  }
 }
 
 const runStepModel = (step: StepSource, mode: "evaluate" | "read", run?: ValueRun) =>

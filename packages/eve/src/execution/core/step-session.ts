@@ -11,8 +11,12 @@ import {
 } from "#context/keys.js";
 import {
   DefinitionFailedError,
+  evaluateStepModel,
   isDynamicModelSelectionError,
   resolveStep,
+  type CallInput,
+  type HarnessStepDraft,
+  type ModelChoice,
   type StepSource,
 } from "#definitions/harness/stack.js";
 import { CoreHostKey, resolveCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
@@ -282,23 +286,33 @@ export async function prepareModelCall(
   store: SessionStore,
   preview: Prompt,
   onTurnContext?: (messages: readonly EveModelMessage[]) => void,
-): Promise<StepResult | undefined> {
+  options?: {
+    readonly call?: CallInput;
+    readonly onModelChosen?: (choice: ModelChoice | undefined) => void;
+  },
+): Promise<{ readonly draft: HarnessStepDraft } | { readonly failed: StepResult }> {
   throwIfTurnAborted(runtime.config.abortSignal);
   const conversation = validateHarnessModelMessages(withClientContext(preview));
+  const step = stepSourceOf(runtime, store);
+  const evaluate = {
+    abortSignal: runtime.config.abortSignal,
+    conversation,
+  };
   try {
-    const { turnContext } = await resolveStep(stepSourceOf(runtime, store), {
-      evaluate: {
-        abortSignal: runtime.config.abortSignal,
-        conversation,
-      },
+    const choice = await evaluateStepModel(step, evaluate);
+    options?.onModelChosen?.(choice);
+    const { draft, turnContext } = await resolveStep(step, {
+      ...(options?.call !== undefined && { call: options.call }),
+      evaluate,
       evaluateTurnContext: onTurnContext !== undefined,
+      keepModel: true,
     });
     onTurnContext?.(turnContext);
+    return { draft };
   } catch (error) {
     if (!(error instanceof DefinitionFailedError)) throw error;
-    return failTurn(runtime, store, error, "REACTION_FAILED");
+    return { failed: await failTurn(runtime, store, error, "REACTION_FAILED") };
   }
-  return undefined;
 }
 
 export async function failTurnForEffect(
