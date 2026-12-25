@@ -1,0 +1,40 @@
+{
+  "name": "agent-provider-quirks",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "eve build",
+    "dev": "eve dev",
+    "start": "eve start",
+    "typecheck": "tsc",
+    "test:e2e": "eve eval --strict"
+  },
+  "dependencies": {
+    "@eve-e2e/config": "workspace:*",
+    "@workflow/world-postgres": "catalog:",
+    "eve": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  },
+  "engines": {
+    "node": "26.x"
+  },
+  "e2e": {
+    "modelMatrix": "full",
+    "additionalModels": [
+      {
+        "name": "gemini-helium",
+        "id": "google/gemini-helium"
+      },
+      {
+        "name": "gemini-4-neon",
+        "id": "google/gemini-4-neon"
+      }
+    ],
+    "worlds": []
+  }
+}
