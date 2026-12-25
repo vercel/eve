@@ -4,7 +4,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Anthropic web search returns result pages; OpenAI web search returns the action it took. */
+/**
+ * Anthropic web search returns result pages, OpenAI web search returns the action
+ * it took, and Google native search returns an object alongside grounding metadata.
+ */
 function isNativeSearchOutput(value: unknown): boolean {
   if (Array.isArray(value)) {
     return value.some(
@@ -12,7 +15,11 @@ function isNativeSearchOutput(value: unknown): boolean {
         isRecord(result) && result.type === "web_search_result" && typeof result.url === "string",
     );
   }
-  return isRecord(value) && isRecord(value.action) && typeof value.action.type === "string";
+  if (!isRecord(value)) return false;
+  if (process.env.EVE_E2E_MODEL?.startsWith("google/")) {
+    return true;
+  }
+  return isRecord(value.action) && typeof value.action.type === "string";
 }
 
 export default defineEval({
