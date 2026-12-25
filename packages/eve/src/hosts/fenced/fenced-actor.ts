@@ -146,6 +146,7 @@ export interface ActorDeliverResult {
 }
 
 export interface ActorAccepted {
+  readonly duplicate?: boolean;
   readonly nextLineSeq?: number;
 }
 
@@ -928,7 +929,10 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             if (!detached) pending?.waiter.reject(error);
           });
         }
-        options?.onAccepted?.({ nextLineSeq: claim.record.nextLineSeq });
+        options?.onAccepted?.({
+          duplicate: claim.duplicate === true,
+          nextLineSeq: claim.record.nextLineSeq,
+        });
         if (!claim.acquired) {
           if (claim.ended === true) {
             pending?.leave();
