@@ -24,7 +24,21 @@ const sessions = ((globalThis as Record<symbol, unknown>)[
 function extractText(content: EveModelMessage["content"]): string {
   if (typeof content === "string") return content;
   return content
-    .map((part) => (part.type === "text" && typeof part.text === "string" ? part.text : ""))
+    .map((part) => {
+      if (part.type === "text" && typeof part.text === "string") return part.text;
+      if (
+        part.type === "provider-opaque" &&
+        typeof part.payload === "object" &&
+        part.payload !== null &&
+        "type" in part.payload &&
+        part.payload.type === "text" &&
+        "text" in part.payload &&
+        typeof part.payload.text === "string"
+      ) {
+        return part.payload.text;
+      }
+      return "";
+    })
     .join("");
 }
 
