@@ -170,18 +170,18 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.0006161429451632779,
+          "estimateRatio": 0.0005268703898840885,
           "lastKnownInputTokens": 1,
           "lastKnownPromptMessageCount": 2,
           "measurementsByModel": {
             "openai/layout": {
               "inputTokens": 1,
               "promptMessageCount": 2,
-              "requestEnvelopeTokens": 1564
+              "requestEnvelopeTokens": 1839
             }
           },
           "recentRewrite": true,
-          "requestEnvelopeTokens": 1564
+          "requestEnvelopeTokens": 1839
         },
         "continuationToken": "http:layout-native-compaction",
         "sandboxState": {
