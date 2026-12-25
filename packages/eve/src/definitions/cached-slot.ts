@@ -2,7 +2,11 @@ import type { ModelMessage } from "ai";
 
 import { getAdapterKind } from "#channel/deserialize-adapter.js";
 import { buildCallbackContext, sandboxOf } from "#context/build-callback-context.js";
-import type { AlsContext, ContextContainer } from "#context/container.js";
+import {
+  hasNativeAsyncContext,
+  type AlsContext,
+  type ContextContainer,
+} from "#context/container.js";
 import { ContextKey, type ContextReader } from "#context/key.js";
 import * as K from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
@@ -517,25 +521,35 @@ export function dynamicLayer<TRaw = Kept | null>(
 ): HarnessLayer {
   const prepare = (run: InternalLayerRun) => prepareDynamic(run, spec, evaluate, contribute);
   const load = (run: InternalLayerRun) => evaluateDynamic(run, spec, evaluate, contribute);
+  const resolveWith =
+    <T>(apply: (lower: T, kept: Kept | undefined, run: InternalLayerRun) => T) =>
+    async (run: InternalLayerRun, below: () => Promise<T>): Promise<T> => {
+      if (!hasNativeAsyncContext) return apply(await below(), await load(run), run);
+      const lowerPromise = below();
+      const prepared = prepare(run);
+      try {
+        const lower = await lowerPromise;
+        return apply(lower, await load(run), run);
+      } finally {
+        await prepared.catch(() => {});
+      }
+    };
   return {
     id: spec.id,
     ...(spec.install && { install: spec.install }),
     label: spec.label,
     ...(contribute.announcements && {
-      prepareAnnouncements: prepare,
-      resolveAnnouncements: async (r, b) => contribute.announcements!(await b(), await load(r), r),
+      resolveAnnouncements: resolveWith(contribute.announcements),
     }),
     ...(contribute.model && {
       resolveModel: async (r, b) =>
         r.where.model?.purpose === "compaction" ? b() : contribute.model!(b, await load(r), r),
     }),
     ...(contribute.system && {
-      prepareSystem: prepare,
-      resolveSystem: async (r, b) => contribute.system!(await b(), await load(r), r),
+      resolveSystem: resolveWith(contribute.system),
     }),
     ...(contribute.tools && {
-      prepareTools: prepare,
-      resolveTools: async (r, b) => contribute.tools!(await b(), await load(r), r),
+      resolveTools: resolveWith(contribute.tools),
     }),
   };
 }

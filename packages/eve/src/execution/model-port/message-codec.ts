@@ -131,7 +131,18 @@ function copySafeRecord(
   return out;
 }
 
+const fromAiSdkCache = new WeakMap<ModelMessage, EveModelMessage>();
+const toAiSdkCache = new WeakMap<EveModelMessage, ModelMessage>();
+
 export function fromAiSdkMessage(message: ModelMessage): EveModelMessage {
+  const cached = fromAiSdkCache.get(message);
+  if (cached !== undefined) return cached;
+  const decoded = decodeFromAiSdkMessage(message);
+  fromAiSdkCache.set(message, decoded);
+  return decoded;
+}
+
+function decodeFromAiSdkMessage(message: ModelMessage): EveModelMessage {
   const raw = message as RawMessageEnvelope;
   const rawMeta = isObject(raw.metadata) ? raw.metadata : undefined;
   const origin: EveMessageOrigin | undefined =
@@ -170,6 +181,14 @@ export function fromAiSdkMessage(message: ModelMessage): EveModelMessage {
 }
 
 export function toAiSdkMessage(message: EveModelMessage): ModelMessage {
+  const cached = toAiSdkCache.get(message);
+  if (cached !== undefined) return cached;
+  const encoded = encodeToAiSdkMessage(message);
+  toAiSdkCache.set(message, encoded);
+  return encoded;
+}
+
+function encodeToAiSdkMessage(message: EveModelMessage): ModelMessage {
   const isUser = message.role === "user";
   const builtinKind =
     isUser && message.kind !== undefined && isUserMessageKind(message.kind)

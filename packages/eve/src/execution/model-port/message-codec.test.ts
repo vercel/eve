@@ -1178,4 +1178,16 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
     expect(folded[3]).toMatchObject({ content: "Loaded memory", kind: "memory.load" });
     expect(folded[4]).toMatchObject({ content: "Actual user prompt", kind: "user" });
   });
+
+  it("caches per-message codec conversions by message identity without cross-linking directions", () => {
+    const sdk: ModelMessage = { content: [{ text: "hello", type: "text" }], role: "user" };
+    const decodedFirst = fromAiSdkMessage(sdk);
+    expect(fromAiSdkMessage(sdk)).toBe(decodedFirst);
+    expect(fromAiSdkMessages([sdk])[0]).toBe(decodedFirst);
+
+    const encodedFirst = toAiSdkMessage(decodedFirst);
+    expect(toAiSdkMessage(decodedFirst)).toBe(encodedFirst);
+    expect(toAiSdkMessages([decodedFirst])[0]).toBe(encodedFirst);
+    expect(encodedFirst).not.toBe(sdk);
+  });
 });
