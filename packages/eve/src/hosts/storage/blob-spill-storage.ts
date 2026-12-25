@@ -6,6 +6,7 @@ import { sessionIdOfStorageKey } from "./encryption.js";
 export const DEFAULT_BLOB_SPILL_THRESHOLD_BYTES = 64 * 1024;
 const BLOB_REF_PREFIX = "blobref1:";
 const BLOB_KEY_PREFIX = "blob:";
+const SPILL_UPLOAD_CONCURRENCY = 16;
 const utf8 = new TextEncoder();
 const text = new TextDecoder();
 
@@ -52,17 +53,18 @@ export function createBlobSpillStorage(
     op: Parameters<NonNullable<SessionStorage["casMany"]>>[0][number],
   ) => {
     const { key, expectedVersion, value } = op;
-    let prevRef: BlobRef | undefined;
+    let prev: { pointer: string; ref: BlobRef } | undefined;
     if (!key.startsWith(blobKeyPrefix) && expectedVersion !== null) {
       const existing = await inner.get(key);
       if (existing !== undefined && existing.version === expectedVersion) {
-        prevRef = parseBlobRef(existing.value);
+        const ref = parseBlobRef(existing.value);
+        if (ref !== undefined) prev = { pointer: existing.value, ref };
       }
     }
-    if (isInline(key, value)) return { op, prevRef, ref: undefined };
+    if (isInline(key, value)) return { op, prev, ref: undefined };
     const sessionId = sessionIdOfStorageKey(key) ?? "global";
     const ref = await blobs.put(utf8.encode(value), { context: "kv-spill", sessionId });
-    return { op: { ...op, value: `${BLOB_REF_PREFIX}${JSON.stringify(ref)}` }, prevRef, ref };
+    return { op: { ...op, value: `${BLOB_REF_PREFIX}${JSON.stringify(ref)}` }, prev, ref };
   };
 
   type PreparedWrite = Awaited<ReturnType<typeof prepareWrite>>;
@@ -81,15 +83,9 @@ export function createBlobSpillStorage(
   const storage: SessionStorage = {
     async cas(key, expectedVersion, value) {
       const write = await prepareWrite({ key, expectedVersion, value });
-      const { ref, prevRef } = write;
-      let result;
-      try {
-        result = await inner.cas(key, expectedVersion, write.op.value);
-      } catch (error) {
-        await deleteUnpublished(write);
-        throw error;
-      }
-      const orphan = result.ok ? prevRef : ref;
+      const { ref, prev } = write;
+      const result = await inner.cas(key, expectedVersion, write.op.value);
+      const orphan = result.ok ? prev?.ref : ref;
       if (orphan !== undefined && (!result.ok || orphan.id !== ref?.id)) {
         await deleteBlobBestEffort(key, orphan);
       }
@@ -104,30 +100,42 @@ export function createBlobSpillStorage(
         ) {
           return inner.casMany!(ops);
         }
-        const preparations = new Map<string, Promise<PreparedWrite>>();
-        const settled = await Promise.allSettled(
-          ops.map((op) => {
-            const previous = preparations.get(op.key);
-            const next =
-              previous === undefined ? prepareWrite(op) : previous.then(() => prepareWrite(op));
-            preparations.set(op.key, next);
-            return next;
-          }),
-        );
-        const writes = settled.flatMap((entry) =>
-          entry.status === "fulfilled" ? [entry.value] : [],
-        );
-        const failure = settled.find((entry) => entry.status === "rejected");
-        if (failure !== undefined) {
-          await Promise.all(writes.map(deleteUnpublished));
-          throw failure.reason;
+        const writes: PreparedWrite[] = [];
+        for (let start = 0; start < ops.length; start += SPILL_UPLOAD_CONCURRENCY) {
+          const preparations = new Map<string, Promise<PreparedWrite>>();
+          const settled = await Promise.allSettled(
+            ops.slice(start, start + SPILL_UPLOAD_CONCURRENCY).map((op) => {
+              const previous = preparations.get(op.key);
+              const next =
+                previous === undefined ? prepareWrite(op) : previous.then(() => prepareWrite(op));
+              preparations.set(op.key, next);
+              return next;
+            }),
+          );
+          for (const entry of settled) {
+            if (entry.status === "fulfilled") writes.push(entry.value);
+          }
+          const failure = settled.find((entry) => entry.status === "rejected");
+          if (failure !== undefined) {
+            await Promise.all(writes.map(deleteUnpublished));
+            throw failure.reason;
+          }
         }
 
         let results;
         try {
           results = await inner.casMany!(writes.map(({ op }) => op));
         } catch (error) {
-          await Promise.all(writes.map(deleteUnpublished));
+          const uploadedIds = new Set(writes.map(({ ref }) => ref?.id));
+          await Promise.allSettled(
+            writes.map(async ({ op: { key, expectedVersion }, prev }) => {
+              if (prev === undefined || uploadedIds.has(prev.ref.id)) return;
+              const entry = await inner.get(key);
+              if (entry?.version !== expectedVersion && entry?.value !== prev.pointer) {
+                await deleteBlobBestEffort(key, prev.ref);
+              }
+            }),
+          );
           throw error;
         }
 
@@ -138,7 +146,7 @@ export function createBlobSpillStorage(
           {
             op: { key, expectedVersion },
             ref,
-            prevRef,
+            prev,
           },
         ] of writes.entries()) {
           const result = results[index]!;
@@ -148,7 +156,7 @@ export function createBlobSpillStorage(
             orphan =
               previous !== undefined && previous.version === expectedVersion
                 ? previous.ref
-                : prevRef;
+                : prev?.ref;
             latest.set(key, { version: result.version, ref });
           }
           if (orphan !== undefined) orphans.push({ key, ref: orphan });
