@@ -449,14 +449,9 @@ export async function runModelStep(
       prev: { instructions: initialInstructions, messages: prevMessages },
     });
   };
-  const updateEntryTokens = () => {
+  const estimateEntryTokens = (envelope = requestEnvelopeTokens) => {
     const comp = store.session().compaction;
-    entryEstimatedInputTokens = getInputTokenCount(
-      request.history,
-      comp,
-      requestEnvelopeTokens,
-      comp.requestEnvelopeTokens,
-    );
+    return getInputTokenCount(request.history, comp, envelope, comp.requestEnvelopeTokens);
   };
 
   let result: HarnessStepResult | undefined;
@@ -487,10 +482,9 @@ export async function runModelStep(
     const hasCompactStage = hasStage(stack, "compact");
     const getEstimatedInputTokens = async (): Promise<number | undefined> => {
       if (entryEstimatedInputTokens === undefined) {
-        requestEnvelopeTokens = envelopeOf(
-          (await prepare(baseRequest, baseTurnTarget())).envelopeTokens,
+        entryEstimatedInputTokens = estimateEntryTokens(
+          envelopeOf((await prepare(baseRequest, baseTurnTarget())).envelopeTokens),
         );
-        updateEntryTokens();
       }
       return entryEstimatedInputTokens;
     };
@@ -617,7 +611,7 @@ export async function runModelStep(
             }
             await prepareMessages(compactedDraft);
             initialMessages = fromAiSdkMessages(request.nonSystemMessages);
-            updateEntryTokens();
+            entryEstimatedInputTokens = estimateEntryTokens();
             refresh({
               next: {
                 instructions: initialInstructions,

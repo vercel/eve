@@ -848,6 +848,24 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
     lateGate.resolve();
     await flush();
     expect(slotsOf(fencedStep.ctx, "instructions")).toEqual([]);
+
+    const handleA = defineState("test/shared-turn-state", () => 0);
+    const handleB = defineState("test/shared-turn-state", () => 0);
+    const sharedStep = await openStepContext(
+      makePlan({
+        harness: defineHarness({
+          turnContext: async (_ctx, below) => {
+            handleA.update((n) => n + 1);
+            expect(handleB.get()).toBe(1);
+            handleB.update((n) => n + 1);
+            return await below();
+          },
+        }),
+      }),
+    );
+    await runStep(sharedStep.ctx, sharedStep.stack);
+    expect(contextStorage.run(sharedStep.ctx, () => handleA.get())).toBe(2);
+    expect(contextStorage.run(sharedStep.ctx, () => handleB.get())).toBe(2);
   });
 
   it("matches exact deterministic virtual-clock critical-path makespan and formats diffs clearly", async () => {

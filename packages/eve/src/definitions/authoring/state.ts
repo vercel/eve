@@ -83,8 +83,8 @@ function createStateHandle<T>(name: string, initial: () => T): StateHandle<T> {
       const staged = activeStagedStateWrites();
       if (staged !== undefined) {
         const value = readStaged(ctx, staged, key, initial);
-        if (!staged.has(key as ContextKey<unknown>)) {
-          staged.set(key as ContextKey<unknown>, value);
+        if (!staged.has(key.name)) {
+          staged.set(key.name, { key: key as ContextKey<unknown>, value });
         }
         return value;
       }
@@ -103,7 +103,10 @@ function createStateHandle<T>(name: string, initial: () => T): StateHandle<T> {
       const ctx = loadStateContext();
       const staged = activeStagedStateWrites();
       if (staged !== undefined) {
-        staged.set(key as ContextKey<unknown>, fn(readStaged(ctx, staged, key, initial)));
+        staged.set(key.name, {
+          key: key as ContextKey<unknown>,
+          value: fn(readStaged(ctx, staged, key, initial)),
+        });
         return;
       }
       const current = editableState(ctx, key, initial);
@@ -118,9 +121,9 @@ function readStaged<T>(
   key: ContextKey<T>,
   initial: () => T,
 ): T {
-  const k = key as ContextKey<unknown>;
-  return staged.has(k)
-    ? (staged.get(k) as T)
+  const entry = staged.get(key.name);
+  return entry !== undefined
+    ? (entry.value as T)
     : ctx.has(key)
       ? snapshotValue(ctx.require(key))
       : initial();

@@ -9,7 +9,10 @@ import type { ContextKey } from "#context/key.js";
 const READ_ONLY_STATE = Symbol.for("eve.readOnlyState");
 const STAGED_STATE_WRITES = Symbol.for("eve.stagedStateWrites");
 
-export type StagedStateWrites = Map<ContextKey<unknown>, unknown>;
+export type StagedStateWrites = Map<
+  string,
+  { readonly key: ContextKey<unknown>; readonly value: unknown }
+>;
 
 function readScope<T>(key: symbol): T | undefined {
   return contextScopeValue(key) as T | undefined;
@@ -51,7 +54,7 @@ export function activeStagedStateWrites(): StagedStateWrites | undefined {
 }
 
 export function commitStagedState(ctx: AlsContext, writes: StagedStateWrites): void {
-  for (const [key, value] of writes) {
+  for (const { key, value } of writes.values()) {
     ctx.set(key, value);
   }
 }

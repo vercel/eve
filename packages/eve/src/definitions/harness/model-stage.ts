@@ -301,7 +301,7 @@ async function layerModel(
         if (live !== undefined) live = choice;
       }
     }
-    if (purpose === "turn") {
+    if (purpose === "turn" && !run.where.signal?.aborted) {
       (run.container as ContextContainer).set(ModelCacheKey, {
         ...run.container.get(ModelCacheKey),
         [id]: definedFields({
@@ -371,7 +371,7 @@ export async function chooseModel(
       ),
     () => undefined,
   );
-  if (choice && (input.where.model?.purpose ?? "turn") === "turn")
+  if (choice && (input.where.model?.purpose ?? "turn") === "turn" && !input.where.signal?.aborted)
     ctx.set(ChosenModelKey, { reference: choice.reference });
   return choice;
 }
