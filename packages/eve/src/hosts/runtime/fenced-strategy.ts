@@ -64,6 +64,7 @@ export interface StorageStrategyOptions {
   readonly handoverReserveMs?: number;
   readonly leaseMs?: number;
   readonly maxDurationMs?: number;
+  readonly maxStepsPerSlice?: number;
   readonly onHandover?: (sessionId: string, wakeAt?: number) => Promise<void> | void;
   readonly shutdownSignal?: AbortSignal;
   readonly wrapStorage?: (storage: SessionStorage, blobs: PlatformBlobStore) => SessionStorage;
@@ -129,6 +130,7 @@ async function buildActorRuntime(
     leaseMs: options.leaseMs,
     lines,
     maxDurationMs: options.maxDurationMs,
+    maxStepsPerSlice: options.maxStepsPerSlice,
     now: init.now,
     onHandover: options.onHandover,
     ownerId: liveness?.ownerId,
@@ -141,8 +143,18 @@ async function buildActorRuntime(
 export function createStorageStrategy(
   kind: string,
   openStorage: () => SessionStorage,
-  options: StorageStrategyOptions = {},
+  input: StorageStrategyOptions = {},
 ): SessionStrategy {
+  const options = { ...input };
+  const { maxStepsPerSlice } = options;
+  if (
+    maxStepsPerSlice !== undefined &&
+    (!Number.isSafeInteger(maxStepsPerSlice) || maxStepsPerSlice < 1)
+  ) {
+    throw new RangeError(
+      `maxStepsPerSlice must be a positive safe integer (received ${String(maxStepsPerSlice)}).`,
+    );
+  }
   const encryption = validateKvEncryption(options.encryption);
   return registerSessionStrategy({
     createBackend(init: StrategyInit): RuntimeBackend {
@@ -316,8 +328,14 @@ export interface SessionPubSub {
   close?(): Promise<void> | void;
 }
 
+/** Options accepted by `memory()`. */
+export interface MemoryOptions {
+  /** Maximum model steps per execution slice. Must be a positive safe integer; defaults to `1`. */
+  readonly maxStepsPerSlice?: number;
+}
+
 /** Options accepted by `kv()` when adapting a custom {@link SessionStorage} backend. */
-export interface CustomStorageStrategyOptions {
+export interface CustomStorageStrategyOptions extends MemoryOptions {
   /** Optional external blob store for spilled large values and binary attachments. */
   readonly blobs?: PlatformBlobStore;
   /** Optional encryption wrapper applied to stored KV rows and spilled blobs. */
@@ -372,6 +390,7 @@ export function storage(
     handoverReserveMs: options.handoverReserveMs,
     leaseMs: options.leaseMs,
     maxDurationMs: options.maxDurationMs,
+    maxStepsPerSlice: options.maxStepsPerSlice,
     onHandover: options.onHandover,
     shutdownSignal: options.shutdownSignal,
     ...(thresholdBytes !== undefined && {
@@ -384,8 +403,10 @@ export function storage(
 /**
  * In-memory session strategy for tests, prototypes, and ephemeral agents.
  */
-export function memory(): SessionStrategy {
-  return createStorageStrategy("memory", () => createMemoryStorage());
+export function memory(options: MemoryOptions = {}): SessionStrategy {
+  return createStorageStrategy("memory", () => createMemoryStorage(), {
+    maxStepsPerSlice: options.maxStepsPerSlice,
+  });
 }
 
 interface BroadcastChannelLike {

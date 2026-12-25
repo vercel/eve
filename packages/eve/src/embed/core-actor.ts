@@ -56,6 +56,7 @@ export interface CoreSubagentDriverOptions {
   readonly leaseMs?: number;
   readonly lines?: FencedActorConfig["lines"];
   readonly maxDurationMs?: number;
+  readonly maxStepsPerSlice?: number;
   readonly now?: () => number;
   readonly onChildUsage?: (attribution: ChildUsageAttribution) => void;
   readonly onEvent?: FencedActorConfig["onEvent"];
