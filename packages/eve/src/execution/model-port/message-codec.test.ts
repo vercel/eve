@@ -1110,11 +1110,12 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
       agent: {
         harness: defineHarness({
           compact: async (ctx) => {
+            const history = await ctx.getHistory();
             seenHistoryShapes.push(
-              ctx.history.map((m) => (m.role === "user" ? `user:${m.kind ?? ""}` : m.role)),
+              history.map((m) => (m.role === "user" ? `user:${m.kind ?? ""}` : m.role)),
             );
             if (!ctx.requested) return undefined;
-            const keptUser = ctx.history.find((m) => m.role === "user" && m.kind === "user");
+            const keptUser = history.find((m) => m.role === "user" && m.kind === "user");
             return [
               {
                 content: "Compacted summary.",

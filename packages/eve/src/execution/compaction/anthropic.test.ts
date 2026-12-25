@@ -39,7 +39,17 @@ function unsignedBlock(): ModelMessage {
   };
 }
 
-function makeCtx(overrides: Partial<HarnessCompactContext> = {}): HarnessCompactContext {
+function makeCtx(
+  overrides: Partial<HarnessCompactContext> & {
+    readonly history?: readonly EveModelMessage[];
+  } = {},
+): HarnessCompactContext {
+  const { history, ...rest } = overrides;
+  const messages: readonly EveModelMessage[] = history ?? [
+    { content: "Earlier request.", kind: "user", role: "user" },
+    { content: "Earlier answer.", role: "assistant" },
+    { content: "Current request.", kind: "user", role: "user" },
+  ];
   return {
     abortSignal: new AbortController().signal,
     call: vi.fn(async () => ({
@@ -48,15 +58,14 @@ function makeCtx(overrides: Partial<HarnessCompactContext> = {}): HarnessCompact
       text: "Compacted summary.",
     })),
     channel: { kind: "unknown", metadata: {} },
-    estimate: (messages) => messages.length * 100,
+    estimate: (msgs) => msgs.length * 100,
     fixedTokens: 0,
-    history: [
-      { content: "Earlier request.", kind: "user", role: "user" },
-      { content: "Earlier answer.", role: "assistant" },
-      { content: "Current request.", kind: "user", role: "user" },
-    ],
+    getHistory: async () => messages,
+    getInstructions: async () => [],
+    getPromptMessages: async () => undefined,
+    getTasks: async () => undefined,
+    getTools: async () => ({}),
     input: "",
-    instructions: [],
     model: {
       contextWindowTokens: 1_000,
       id: "anthropic/claude-sonnet-4-6",
@@ -67,11 +76,10 @@ function makeCtx(overrides: Partial<HarnessCompactContext> = {}): HarnessCompact
     requested: true,
     session: { id: "s1" } as never,
     tokens: 950,
-    tools: {},
     tuning: { estimateRatio: 1, recompacting: false, summaryRatio: 1 },
     turn: null,
     view: {} as never,
-    ...overrides,
+    ...rest,
   };
 }
 
@@ -105,17 +113,18 @@ describe("anthropic native compaction", () => {
 
   it("requests compaction with turn prefix and preserves trailing user messages", async () => {
     const ctx = makeCtx();
+    const history = await ctx.getHistory();
     const kept = await anthropicNativeCompaction.compact(ctx, 0.9);
 
     expect(ctx.call).toHaveBeenCalledWith({
-      messages: ctx.history.slice(0, 2),
+      messages: history.slice(0, 2),
       promptCache: "turn",
       providerOptions: { anthropic: { compaction: { type: "summarize" } } },
       tools: "turn",
     });
     expect(kept).toHaveLength(2);
     expect(holdsAnthropicCompaction(toAiSdkMessages([kept![0]!])[0])).toBe(true);
-    expect(kept![1]).toEqual(ctx.history[2]);
+    expect(kept![1]).toEqual(history[2]);
   });
 
   it("rejects compaction replies without a compaction block or with an unsigned block", async () => {
@@ -340,7 +349,7 @@ describe("anthropic native compaction", () => {
       history: [block, { content: "After.", kind: "user", role: "user" }],
     });
     const fallback = vi.fn(async (inner: HarnessCompactContext): Promise<EveModelMessage[]> => {
-      expect(inner.history).toEqual([{ content: "After.", kind: "user", role: "user" }]);
+      expect(await inner.getHistory()).toEqual([{ content: "After.", kind: "user", role: "user" }]);
       expect(inner.fixedTokens).toBe(100);
       return [{ content: "Text summary.", kind: "context.compaction", role: "user" }];
     });

@@ -17,6 +17,7 @@ import { defineHarness, type Harness } from "#shared/harness-definition.js";
 export interface DefaultRuntimeHarnessOptions {
   readonly extraCapabilityHarnesses?: readonly Harness[];
   readonly extraSearchSources?: readonly SearchableSource[];
+  readonly hasDynamicSkills?: boolean;
   readonly hasDynamicSubagents?: boolean;
   readonly readSkills?: () => AuthoredSkillsSnapshot;
   readonly resolveHostCwd?: () => Promise<string | undefined>;
@@ -69,6 +70,7 @@ export function createRuntimeCapabilityHarness(
   options?: Pick<
     DefaultRuntimeHarnessOptions,
     | "extraCapabilityHarnesses"
+    | "hasDynamicSkills"
     | "hasDynamicSubagents"
     | "readSkills"
     | "resolveHostCwd"
@@ -79,7 +81,14 @@ export function createRuntimeCapabilityHarness(
 ): Harness {
   return defineHarness([
     createSkillsHarness(
-      options?.readSkills !== undefined ? { readSkills: options.readSkills } : undefined,
+      options?.readSkills !== undefined || options?.hasDynamicSkills !== undefined
+        ? {
+            ...(options.hasDynamicSkills !== undefined && {
+              hasDynamicSkills: options.hasDynamicSkills,
+            }),
+            ...(options.readSkills !== undefined && { readSkills: options.readSkills }),
+          }
+        : undefined,
     ),
     ...(options?.extraCapabilityHarnesses ?? []),
     createBackgroundTasksHarness({

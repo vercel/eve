@@ -75,9 +75,12 @@ function context(
     channel: { kind: "unknown", metadata: {} },
     estimate: (messages) => estimateTokens(toAiSdkMessages(messages)),
     fixedTokens: window.fixedTokens,
-    history: [],
+    getHistory: async () => [],
+    getInstructions: async () => [],
+    getPromptMessages: async () => undefined,
+    getTasks: async () => undefined,
+    getTools: async () => ({}),
     input: "",
-    instructions: [],
     model: {
       contextWindowTokens: window.contextWindowTokens,
       id: "gpt-5",
@@ -88,7 +91,6 @@ function context(
     requested: kind === "manual",
     session: { id: "session" } as never,
     tokens,
-    tools: {},
     tuning: { estimateRatio: 1, recompacting, summaryRatio: 1 },
     turn: null,
     view: {} as never,
@@ -99,7 +101,7 @@ function context(
 const withHistory = (
   ctx: HarnessCompactContext,
   history: readonly EveModelMessage[],
-): HarnessCompactContext => ({ ...ctx, history });
+): HarnessCompactContext => ({ ...ctx, getHistory: async () => history });
 
 const compact = async (history: readonly EveModelMessage[], ctx: HarnessCompactContext) => [
   ...(await runText()(withHistory(ctx, history)))!,

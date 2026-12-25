@@ -24,7 +24,7 @@ import { captureLogRecords } from "#testing/log-records.js";
 import { writeDefinitionsState } from "#definitions/cached-slot.js";
 import { sessionHarness } from "#definitions/agent.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
-import { harnessContext } from "#definitions/harness/context.js";
+import { harnessObserverContext } from "#definitions/harness/context.js";
 import { resolveStep, runCallStage } from "#definitions/harness/stack.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { ConnectionRegistryKey, SessionKey, ToolStubsKey } from "#context/keys.js";
@@ -291,8 +291,9 @@ describe("buildStepCatalog", () => {
         runCallStage(
           activeHarness,
           {
-            ...harnessContext(ctx, { history: [], instructions: [], tools: advertisedTools }),
+            ...harnessObserverContext(ctx, { history: [] }),
             compact: async () => false,
+            getEstimatedInputTokens: async () => undefined,
             hasEmittedOutput: false,
             model: { id: "test-model" },
             purpose: "turn",

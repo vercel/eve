@@ -28,14 +28,15 @@ import { foldingHandler } from "#testing/session-machine.js";
 
 const SUMMARIZE: HarnessCompactionStrategy = async (ctx) => {
   if (!ctx.requested && !ctx.overflow && ctx.tokens <= 80) return undefined;
+  const history = await ctx.getHistory();
   const { text } = await ctx.call({
-    messages: withoutInjected(ctx.history),
+    messages: withoutInjected(history),
     providerOptions: { openai: { store: false } },
   });
   return [
     { content: "Summary:", kind: "context.compaction", role: "user" },
     { content: text, role: "assistant" },
-    ...ctx.history.slice(-1),
+    ...history.slice(-1),
   ] satisfies EveModelMessage[];
 };
 const SUMMARIZE_PUBLIC = SUMMARIZE;
@@ -185,7 +186,7 @@ describe("a strategy that calls the model with ctx.call()", () => {
     });
     const compact: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return;
-      await ctx.call({ messages: withoutInjectedEve(ctx.history), tools: "turn" });
+      await ctx.call({ messages: withoutInjectedEve(await ctx.getHistory()), tools: "turn" });
     };
     await withHarness(openaiWithFetch(bodies), harness, compact, true)();
     expect(bodies).toHaveLength(1);
@@ -219,7 +220,7 @@ describe("a strategy that calls the model with ctx.call()", () => {
     });
     const compact: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return;
-      const sendable = withoutInjectedEve(ctx.history);
+      const sendable = withoutInjectedEve(await ctx.getHistory());
       await ctx.call({
         instructions: [],
         maxOutputTokens: 1_024,
@@ -349,7 +350,7 @@ it("sends compacted history on overflow even when call middleware copied the ori
   const harness = defineHarness({
     call: (ctx, below) => below({ messages: [...(ctx.request.messages ?? [])] }),
   });
-  const compact: HarnessCompactionStrategy = (ctx) =>
+  const compact: HarnessCompactionStrategy = async (ctx) =>
     ctx.overflow
       ? [
           {
@@ -357,7 +358,7 @@ it("sends compacted history on overflow even when call middleware copied the ori
             kind: "context.compaction",
             role: "user",
           },
-          ...ctx.history.slice(-1),
+          ...(await ctx.getHistory()).slice(-1),
         ]
       : undefined;
   const session = await withHarness(model, harness, compact)("Is the report done yet?");
@@ -382,12 +383,12 @@ it("keeps compacted history and call middleware instruction overrides across a t
       below({ instructions: [...(ctx.request.instructions ?? []), "KEEP-CASE-NAMES"] }),
   });
   let compactedOnce = false;
-  const compact: HarnessCompactionStrategy = (ctx) => {
+  const compact: HarnessCompactionStrategy = async (ctx) => {
     if (compactedOnce) return undefined;
     compactedOnce = true;
     return [
       { content: "CHECKPOINT-A", kind: "context.compaction", role: "user" },
-      ...ctx.history.slice(-1),
+      ...(await ctx.getHistory()).slice(-1),
     ];
   };
 
@@ -555,15 +556,16 @@ describe("unified model stage with purpose: compaction", () => {
         defaultTools: false,
         harness: defineHarness({
           compact: async (ctx) => {
-            if (ctx.history.some((m) => m.kind === "context.compaction")) return undefined;
+            const history = await ctx.getHistory();
+            if (history.some((m) => m.kind === "context.compaction")) return undefined;
             const result = await ctx.call({
               instructions: "turn",
-              messages: ctx.history,
+              messages: history,
               tools: "turn",
             });
             return [
               { content: result.text, kind: "context.compaction", role: "user" },
-              ...ctx.history.slice(-1),
+              ...history.slice(-1),
             ];
           },
           tools: {
@@ -826,7 +828,7 @@ describe("unified model stage with purpose: compaction", () => {
     const compact: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return undefined;
       const messages: EveModelMessage[] = [
-        ...(ctx.promptMessages ?? ctx.history),
+        ...((await ctx.getPromptMessages()) ?? (await ctx.getHistory())),
         { content: "Summarize the conversation so far.", kind: "user", role: "user" },
       ];
       await ctx.call({ messages, promptCache: "turn", tools: "turn" });
@@ -888,8 +890,8 @@ describe("unified model stage with purpose: compaction", () => {
     } = {};
     const compact: HarnessCompactionStrategy = async (ctx) => {
       if (seen.promptMessages !== undefined) return undefined;
-      seen.history = ctx.history;
-      seen.promptMessages = ctx.promptMessages;
+      seen.history = await ctx.getHistory();
+      seen.promptMessages = await ctx.getPromptMessages();
       return undefined;
     };
 

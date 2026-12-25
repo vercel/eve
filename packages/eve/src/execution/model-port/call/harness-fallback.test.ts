@@ -93,11 +93,11 @@ describe("harness fallback, request redaction, and output sizing regressions", (
       },
       use: [downstream],
       async selectTools(ctx, below) {
-        const all = await below();
-        const allowed = ctx.model?.id === "backup-model" ? "backup_only" : "primary_only";
+        const [all, model] = await Promise.all([below(), ctx.getModel()]);
+        const allowed = model?.id === "backup-model" ? "backup_only" : "primary_only";
         return all[allowed] !== undefined ? { [allowed]: all[allowed] } : {};
       },
-      instructions: (ctx) => [`mode:${ctx.model?.id ?? "none"}`],
+      instructions: async (ctx) => [`mode:${(await ctx.getModel())?.id ?? "none"}`],
       turnContext() {
         turnContextCalls += 1;
         return [{ content: "anchored-once", role: "user" }];
@@ -278,7 +278,7 @@ describe("harness fallback, request redaction, and output sizing regressions", (
         harness: defineHarness({
           async compact(ctx) {
             if (!ctx.overflow) return undefined;
-            seenLengths.push(ctx.history.length);
+            seenLengths.push((await ctx.getHistory()).length);
             return [{ content: "shortened first input", kind: "user", role: "user" }];
           },
         }),
@@ -347,7 +347,7 @@ describe("harness fallback, request redaction, and output sizing regressions", (
             call: (_ctx, below) => below({ model: modelA.model }),
             instructions: async (ctx, below) => [
               ...(await below()),
-              `INSTRUCTION_FOR_${ctx.model?.id ?? "none"}`,
+              `INSTRUCTION_FOR_${(await ctx.getModel())?.id ?? "none"}`,
             ],
             tools: {
               tool_a: defineTool({
@@ -362,8 +362,8 @@ describe("harness fallback, request redaction, and output sizing regressions", (
               }),
             },
             selectTools: async (ctx, below) => {
-              const all = await below();
-              const wanted = ctx.model?.id === "model-b" ? "tool_b" : "tool_a";
+              const [all, model] = await Promise.all([below(), ctx.getModel()]);
+              const wanted = model?.id === "model-b" ? "tool_b" : "tool_a";
               return all[wanted] !== undefined ? { [wanted]: all[wanted] } : {};
             },
           },

@@ -404,7 +404,8 @@ export function buildDirectoryHarness(options?: DirectoryHarnessOptions): Harnes
     async request(ctx, below) {
       const req = await below();
       if (ctx.purpose === "turn") {
-        for (const entry of announcementsFromDirectory(ctx.toolDirectory, {
+        const toolDirectory = await ctx.getToolDirectory();
+        for (const entry of announcementsFromDirectory(toolDirectory, {
           callToolName,
           searchToolName,
           sources,
@@ -416,8 +417,9 @@ export function buildDirectoryHarness(options?: DirectoryHarnessOptions): Harnes
       return req;
     },
     async selectTools(ctx, below) {
-      const lower = { ...(await below()) };
-      const state = offeringsFor(Object.values(lower), ctx.namespaces, availableSourcesFor(lower));
+      const [base, namespaces] = await Promise.all([below(), ctx.getNamespaces()]);
+      const lower = { ...base };
+      const state = offeringsFor(Object.values(lower), namespaces, availableSourcesFor(lower));
       generatedSearchDescriptions.add(state.nextSearchDescription);
       if (lower[searchToolName] !== undefined) {
         const updatedSearch: HarnessTool = {
@@ -480,7 +482,7 @@ export function createDirectoryPruneHarness(options: DirectoryHarnessOptions = {
 
   return defineHarness({
     async selectTools(ctx, below) {
-      const lower = await below();
+      const [lower, namespaces] = await Promise.all([below(), ctx.getNamespaces()]);
       const existingSearch = lower[searchToolName];
       const existingCall = includeCallTool ? lower[callToolName] : undefined;
       if (existingSearch === undefined && existingCall === undefined) return lower;
@@ -490,9 +492,9 @@ export function createDirectoryPruneHarness(options: DirectoryHarnessOptions = {
         (t) => t.name !== searchToolName && t.name !== callToolName && t.visibility === "deferred",
       );
       const hasConnections =
-        ctx.namespaces.some((ns) => ns.kind === "connection") ||
+        namespaces.some((ns) => ns.kind === "connection") ||
         entries.some((t) => t.source?.startsWith("connection:") === true);
-      const hasLazySources = ctx.namespaces.length > 0;
+      const hasLazySources = namespaces.length > 0;
       const prev = offered.read();
       const offerTools = hasHidden || hasConnections || hasLazySources || prev.tools;
       const hasCustomSearch =

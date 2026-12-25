@@ -17,7 +17,7 @@ import type { DynamicDefinitionKind, ResolvedConnectionDefinition } from "#compi
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { authoredEvaluate, dynamicLayer } from "#definitions/cached-slot.js";
 import { sessionHarness } from "#definitions/agent.js";
-import { harnessContext, toPublicTools } from "#definitions/harness/context.js";
+import { harnessObserverContext, toPublicTools } from "#definitions/harness/context.js";
 import {
   DynamicModelSelectionError,
   resolveStep,
@@ -304,23 +304,24 @@ export async function announcedNext(
     const shaped = await runRequestStage(
       activeHarness,
       () => ({
-        ...harnessContext(ctx, { history: base.record, instructions: [], tools }),
+        ...harnessObserverContext(ctx, { history: base.record }),
         announce: (entry) => {
           pending.push(entry);
         },
         attempt: 1,
+        getToolDirectory: async () => catalog.directory,
         model: { id: "test-model" },
         purpose: "turn",
         step: 0,
-        toolDirectory: catalog.directory,
       }),
       async () => baseRequest,
     );
     await runCallStage(
       activeHarness,
       {
-        ...harnessContext(ctx, { history: base.record, instructions: [], tools }),
+        ...harnessObserverContext(ctx, { history: base.record }),
         compact: async () => false,
+        getEstimatedInputTokens: async () => undefined,
         hasEmittedOutput: false,
         model: { id: "test-model" },
         purpose: "turn",

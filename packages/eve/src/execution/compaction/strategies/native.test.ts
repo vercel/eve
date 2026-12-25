@@ -26,9 +26,12 @@ function context(nativeCompact?: HarnessNativeCompaction["compact"]): HarnessCom
     channel: { kind: "unknown", metadata: {} },
     estimate: (messages) => estimateTokens(toAiSdkMessages(messages)),
     fixedTokens: 0,
-    history,
+    getHistory: async () => history,
+    getInstructions: async () => [],
+    getPromptMessages: async () => undefined,
+    getTasks: async () => undefined,
+    getTools: async () => ({}),
     input: "",
-    instructions: [],
     model: { contextWindowTokens: 100_000, id: "gpt-5", provider: "openai.responses" },
     ...(nativeCompact !== undefined && {
       native: {
@@ -42,7 +45,6 @@ function context(nativeCompact?: HarnessNativeCompaction["compact"]): HarnessCom
     requested: false,
     session: { id: "session" } as never,
     tokens: 95_000,
-    tools: {},
     turn: null,
     view: {} as never,
   };

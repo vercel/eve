@@ -266,28 +266,32 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
       ),
     },
     async request(ctx, below) {
-      if (ctx.purpose === "turn" && ctx.toolDirectory.has(SUBSCRIBE_TOOL)) {
-        const access = resolveAccess({
-          allowedConnections: allowedConnectionsOf(ctx.toolDirectory.namespaces),
-        });
-        if (hasAnySource(access)) {
-          ctx.announce(subscribableSourcesAnnouncement(access));
-        } else {
-          ctx.announce({
-            initial: "",
-            key: "subscriptions",
-            kind: "context.state",
-            render: () => "Available subscription sources: none.",
-            value: "",
+      if (ctx.purpose === "turn") {
+        const toolDirectory = await ctx.getToolDirectory();
+        if (toolDirectory.has(SUBSCRIBE_TOOL)) {
+          const access = resolveAccess({
+            allowedConnections: allowedConnectionsOf(toolDirectory.namespaces),
           });
+          if (hasAnySource(access)) {
+            ctx.announce(subscribableSourcesAnnouncement(access));
+          } else {
+            ctx.announce({
+              initial: "",
+              key: "subscriptions",
+              kind: "context.state",
+              render: () => "Available subscription sources: none.",
+              value: "",
+            });
+          }
         }
       }
       return await below();
     },
     async selectTools(ctx, below) {
-      const lower = { ...(await below()) };
+      const [base, namespaces] = await Promise.all([below(), ctx.getNamespaces()]);
+      const lower = { ...base };
       const access = resolveAccess({
-        allowedConnections: allowedConnectionsOf(ctx.namespaces, lower),
+        allowedConnections: allowedConnectionsOf(namespaces, lower),
         subagent: ctx.isSubagent,
       });
       if (!hasAnySource(access) && !offered.read()) {

@@ -283,7 +283,9 @@ describe("dynamic web_search and guarded Exa web_fetch (createAgent)", () => {
         harness: defineHarness({
           compact: async (ctx) => {
             if (!ctx.requested) return undefined;
-            const keptUser = ctx.history.find((m) => m.role === "user" && m.kind === "user");
+            const keptUser = (await ctx.getHistory()).find(
+              (m) => m.role === "user" && m.kind === "user",
+            );
             return [
               {
                 content: "Summary mentioned https://compacted-only.example/secret from earlier.",

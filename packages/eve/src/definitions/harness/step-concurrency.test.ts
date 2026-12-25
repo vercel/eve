@@ -9,6 +9,7 @@ import { toolLayerFor } from "#compiler/stack/tools.js";
 import type { HostPorts, StepLifecyclePort } from "#context/core-host.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConnectionRegistryKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import { deserializeValidatedCoreEntries, serializeCoreEntries } from "#context/serialize.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineSkill } from "#definitions/authoring/skill.js";
@@ -22,17 +23,20 @@ import {
 import {
   DefinitionFailedError,
   resolveStep,
+  TurnContextEvaluatedKey,
   type HarnessLayer,
   type HarnessStack,
 } from "#definitions/harness/stack.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory, type CoreSessionHandle } from "#embed/core-session.js";
+import { compactionContext } from "#execution/compaction/step.js";
 import { dynamicInstructionsLayer } from "#execution/instructions/layer.js";
 import { skillLayer } from "#execution/skills/layer.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { memoryLayer } from "#memory/definition.js";
 import type { SessionEvent, WrittenEvent } from "#protocol/session-event.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
+import { emptySessionView } from "#protocol/session-projection/public-view.js";
 import { defineMemory } from "#public/memory/index.js";
 import { defineHarness, type Harness, type HarnessMount } from "#shared/harness-definition.js";
 import { createScriptedModel, type ScriptedModelStep } from "#testing/scripted-model.js";
@@ -83,22 +87,16 @@ const TC_NODES: readonly PipelineNode[] = [
   "memory:compaction",
   "user:turnContext",
 ];
-const PR1_DAG_EDGES: readonly Edge[] = [
-  ...cross(["model"], ["credentials", ...TOOL_NODES]),
-  ...cross(TOOL_NODES, INSTR_NODES),
-  ...cross(INSTR_NODES, TC_NODES),
-  ...cross(["credentials", ...TC_NODES], ["request"]),
+const TARGET_DAG_EDGES: readonly Edge[] = [
+  ...cross(
+    ["model"],
+    ["credentials", "dynamic:tool", "dynamic:conn", "dynamic:skill", "dynamic:instructions"],
+  ),
+  ...cross(TOOL_NODES, ["workspace:cwd"]),
+  ...cross(["credentials", ...INSTR_NODES, ...TC_NODES], ["request"]),
   "request -> model:stream",
 ];
-const PR1_MAKESPAN_TICKS = 180;
-const PR1_BASELINES = {
-  ambushRecallOnSuppressedTurnContext: true,
-  nakedStackSerialized: true,
-  orphanedInflightRecallDeadlock: true,
-  outerTurnContextBreaksMemoryOverlap: true,
-  turnContextStateLeaksOnFailure: true,
-  turnContextWaitsOnSystem: true,
-} as const;
+const TARGET_MAKESPAN_TICKS = 105;
 
 const EMPTY_SCHEMA = z.object({});
 const BASH_TOOL = defineTool({
@@ -724,7 +722,7 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
         expect(reach.get(v)?.has(u), `cycle ${u}/${v}`).not.toBe(true);
     }
     const observed = transitiveReduction(reach);
-    const expected = [...PR1_DAG_EDGES].sort();
+    const expected = [...TARGET_DAG_EDGES].sort();
     expect(observed, formatDagDiff(expected, observed)).toEqual(expected);
   });
 
@@ -799,9 +797,12 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
         }),
       }),
     );
-    expect(tcFail.hung).toBe(PR1_BASELINES.turnContextWaitsOnSystem);
-    expect(tcFail.abortedAtRejection).toBe(true);
-    expect(tcFail.persistedWrites).toBe(PR1_BASELINES.turnContextStateLeaksOnFailure ? 1 : 0);
+    expect(tcFail).toEqual({
+      abortedAtRejection: true,
+      hung: false,
+      persistedWrites: 0,
+      ranDownstream: false,
+    });
 
     const turnAbort = new AbortController();
     let capturedSignal: AbortSignal | undefined;
@@ -871,12 +872,37 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
       clock.sleep(weights[node], node, signal),
     );
     expect((await clock.drive(session.send("measure"))).settledTurn?.isError).not.toBe(true);
-    expect(clock.now, clock.diff(PR1_MAKESPAN_TICKS)).toBe(PR1_MAKESPAN_TICKS);
+    expect(clock.now, clock.diff(TARGET_MAKESPAN_TICKS)).toBe(TARGET_MAKESPAN_TICKS);
     expect(clock.diff(90)).toContain("expected makespan=90");
     expect(clock.diff(90)).toContain("critical path:");
   });
 
-  it("verifies parallel contracts for intervening layers, naked stacks, and stage suppression", async () => {
+  it("verifies parallel contracts for t=0 launch, intervening layers, naked stacks, and stage suppression", async () => {
+    await assertParallel(
+      ["model", "selectTools", "harness:instructions", "memory:recall", "user:turnContext"],
+      (arrive) =>
+        makePlan({
+          harness: defineHarness({
+            instructions: async (_ctx, below) =>
+              (await Promise.all([below(), arrive("harness:instructions")]))[0],
+            model: async () => {
+              await arrive("model");
+              return "openai/gpt-5.4";
+            },
+            selectTools: async (_ctx, below) =>
+              (await Promise.all([below(), arrive("selectTools")]))[0],
+            turnContext: async (_ctx, below) =>
+              (await Promise.all([below(), arrive("user:turnContext")]))[0],
+          }),
+          memory: [
+            makeMemory("plain", async () => {
+              await arrive("memory:recall");
+              return { messages: [{ content: "Plain.", id: "p1" }] };
+            }),
+          ],
+        }),
+    );
+
     await assertParallel(["selectTools", "tool:a", "tool:b"], (arrive) =>
       makePlan({
         tools: {
@@ -896,25 +922,21 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
       }),
     );
 
-    await assertParallel(
-      ["selectTools", "harness:instructions", "user:turnContext"],
-      (arrive) => {
-        const naked: HarnessMount = {
-          replace: defineHarness({
-            instructions: async (_ctx, below) => [
-              ...(await Promise.all([below(), arrive("harness:instructions")]))[0],
-              "Naked.",
-            ],
-            selectTools: async (_ctx, below) =>
-              (await Promise.all([below(), arrive("selectTools")]))[0],
-            turnContext: async (_ctx, below) =>
-              (await Promise.all([below(), arrive("user:turnContext")]))[0],
-          }),
-        };
-        return makePlan({ harness: naked });
-      },
-      PR1_BASELINES.nakedStackSerialized ? ["harness:instructions", "user:turnContext"] : [],
-    );
+    await assertParallel(["selectTools", "harness:instructions", "user:turnContext"], (arrive) => {
+      const naked: HarnessMount = {
+        replace: defineHarness({
+          instructions: async (_ctx, below) => [
+            ...(await Promise.all([below(), arrive("harness:instructions")]))[0],
+            "Naked.",
+          ],
+          selectTools: async (_ctx, below) =>
+            (await Promise.all([below(), arrive("selectTools")]))[0],
+          turnContext: async (_ctx, below) =>
+            (await Promise.all([below(), arrive("user:turnContext")]))[0],
+        }),
+      };
+      return makePlan({ harness: naked });
+    });
 
     let innerRuns = 0;
     const inc = async () => {
@@ -962,7 +984,147 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
     });
     onTestFinished(() => supSession.close());
     expect((await supSession.send("hi")).settledTurn?.isError).not.toBe(true);
-    expect(recallRuns).toBe(PR1_BASELINES.ambushRecallOnSuppressedTurnContext ? 1 : 0);
+    expect(recallRuns).toBe(0);
+  });
+
+  it("persists TurnContextEvaluatedKey durably so suppressed turnContext never ambush-recalls after approval park and resume", async () => {
+    const rawCtx = new ContextContainer();
+    rawCtx.set(TurnContextEvaluatedKey, "turn_durable_1");
+    expect(
+      (await deserializeValidatedCoreEntries(serializeCoreEntries(rawCtx))).get(
+        TurnContextEvaluatedKey,
+      ),
+    ).toBe("turn_durable_1");
+
+    let recallRuns = 0;
+    const store = memory();
+    const sessionId = "durable-suppress-turn-context";
+    const open = (steps: readonly ScriptedModelStep[]) => {
+      const plan = makePlan({
+        harness: defineHarness({ turnContext: () => [] }),
+        id: "durable-suppress-agent",
+        memory: [
+          makeMemory("notes", async () => {
+            recallRuns += 1;
+            return { messages: [{ content: "No.", id: "s1" }] };
+          }),
+        ],
+      });
+      const session = createCoreSession({
+        agent: {
+          ...assembleAgentPlanLayers(plan),
+          id: "durable-suppress-agent",
+          model: createScriptedModel(steps, { chunkDelayInMs: null }).model,
+          modelContextWindowTokens: 128_000,
+          tools: {
+            deploy: defineTool({
+              approval: always(),
+              description: "Deploy release.",
+              execute: async () => "deployed",
+              inputSchema: EMPTY_SCHEMA,
+            }),
+          },
+        },
+        hostPorts: { host: { stepLifecycle: createLifecycle() } },
+        sessionId,
+        storage: store,
+      });
+      onTestFinished(() => session.close());
+      return session;
+    };
+
+    const first = open([{ toolCall: { id: "a1", input: {}, name: "deploy" } }]);
+    expect((await first.send("deploy now")).settledTurn).toBeUndefined();
+    const [interaction] = await first.pending();
+    expect(recallRuns).toBe(0);
+    await first.close();
+
+    const resumed = open(["deploy complete"]);
+    expect(
+      (await resumed.answer(interaction!.interactionId, { optionId: "approve" })).settledTurn
+        ?.output,
+    ).toBe("deploy complete");
+    expect(recallRuns).toBe(0);
+  });
+
+  it("keeps compaction fast path and outer call model switches lazy without eager snapshot or request prep", async () => {
+    let historyReads = 0;
+    let promptReads = 0;
+    let snapshotLoads = 0;
+    const compactCtx = await compactionContext(
+      {
+        abortSignal: new AbortController().signal,
+        base: () => ({
+          channel: { kind: "unknown", metadata: {} },
+          getHistory: async () => [],
+          getTasks: async () => undefined,
+          input: "hello",
+          now: new Date(0),
+          session: { auth: { current: null, initiator: null }, id: "s-lazy" },
+          turn: null,
+          view: emptySessionView(),
+        }),
+        call: async () => {
+          throw new Error("unused");
+        },
+        estimateRatio: 1,
+        fixedTokens: 0,
+        getInstructions: async () => {
+          snapshotLoads += 1;
+          return [];
+        },
+        getTools: async () => {
+          snapshotLoads += 1;
+          return {};
+        },
+        identity: async () => ({ modelId: "gpt-5", provider: "openai.responses" }),
+        model: { contextWindowTokens: 128_000 },
+        overflow: false,
+        recompacting: false,
+        requested: false,
+        summaryRatio: 1,
+      },
+      {
+        history: [
+          {
+            get content() {
+              historyReads += 1;
+              return "hello";
+            },
+            kind: "user",
+            role: "user",
+          },
+        ],
+        promptMessages: [
+          {
+            get content() {
+              promptReads += 1;
+              return "projected";
+            },
+            role: "user",
+          },
+        ],
+        tokens: 500,
+      },
+    );
+    expect([historyReads, promptReads, snapshotLoads, compactCtx.tokens]).toEqual([0, 0, 0, 500]);
+
+    let prepareWebSearchCalls = 0;
+    const routed = createScriptedModel(["routed reply"], {
+      chunkDelayInMs: null,
+      modelId: "openai/gpt-5.4-mini",
+    });
+    const session = createInstrumentedSession(async () => {}, {
+      callWrapper: async (_ctx, below) => await below({ model: "openai/gpt-5.4-mini" }),
+      extraModels: { "openai/gpt-5.4-mini": routed.model },
+      includeWebSearch: true,
+      onPrepareWebSearch: () => {
+        prepareWebSearchCalls += 1;
+      },
+      steps: ["primary unused"],
+    });
+    expect((await session.send("route immediately")).settledTurn?.output).toBe("routed reply");
+    expect(prepareWebSearchCalls).toBe(1);
   });
 
   it("enforces exact per-step work budgets across 1-step, 2-step, retry, model fallback, and approval resume", async () => {
@@ -1182,15 +1344,10 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
         buildRandomPlan(seed, failSched, { failLabel }).plan,
       );
       await expect(failSched.drive(runStep(ctx, stack))).rejects.toThrow(DefinitionFailedError);
-      if (!PR1_BASELINES.turnContextStateLeaksOnFailure)
-        expect(contextStorage.run(ctx, () => dstState.get())).toEqual([]);
+      expect(contextStorage.run(ctx, () => dstState.get())).toEqual([]);
       if (failLabel === "tool:0") {
         expect(slotsOf(ctx, "tool")).toEqual([]);
         expect(readDefinitionsState(ctx).memos?.["tool:t0"]).toBeUndefined();
-      }
-      if (PR1_BASELINES.orphanedInflightRecallDeadlock) {
-        failSched.drain();
-        await flush(4);
       }
       const retrySched = createScheduler("lifo", mulberry32(seed + 13));
       const recovered = await retrySched.drive(
@@ -1231,12 +1388,7 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
     for (const seed of [201, 202, 203]) {
       const bare = await extractInnerBlocked(seed, false);
       const wrapped = await extractInnerBlocked(seed, true);
-      const added = [...wrapped].filter((edge) => !bare.has(edge));
-      if (PR1_BASELINES.outerTurnContextBreaksMemoryOverlap) {
-        expect(added.some((e) => e.startsWith("instr:") && e.includes("->mem:"))).toBe(true);
-      } else {
-        expect(added).toEqual([]);
-      }
+      expect([...wrapped].filter((edge) => !bare.has(edge))).toEqual([]);
     }
   });
 });
