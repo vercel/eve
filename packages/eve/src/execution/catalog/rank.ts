@@ -152,13 +152,18 @@ function matchesWord(word: string, term: string): boolean {
 }
 
 function tokenize(text: string): string[] {
-  return text
-    .replaceAll(/([A-Z]+)([A-Z][a-z])/gu, "$1 $2")
-    .replaceAll(/([a-z0-9])([A-Z])/gu, "$1 $2")
-    .toLowerCase()
-    .split(/[^a-z0-9]+/u)
-    .filter((word) => word !== "");
+  return (
+    text
+      .replaceAll(/([A-Z]+)([A-Z][a-z])/gu, "$1 $2")
+      .replaceAll(/([a-z0-9])([A-Z])/gu, "$1 $2")
+      .toLowerCase()
+      .match(WORD) ?? []
+  );
 }
+
+// Runs of a-z0-9 split exactly as before; runs of letters, marks, and numbers
+// from any other script (Hangul, Kana, Cyrillic, ...) are words too.
+const WORD = /[a-z0-9]+|(?:(?![a-z0-9])[\p{L}\p{M}\p{N}])+/gu;
 
 function proseWords(text: string): string[] {
   return tokenize(text).filter((word) => word.length > 1);
