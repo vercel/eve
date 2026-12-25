@@ -67,4 +67,17 @@ describe("formatLanguageModelGatewayId", () => {
       ),
     ).toBe("anthropic/claude-sonnet-4.5");
   });
+
+  it("does not prepend gateway/ to resolved AI Gateway LanguageModel instances", () => {
+    expect(
+      formatLanguageModelGatewayId(
+        new MockLanguageModelV3({ provider: "gateway", modelId: "google/gemini-helium" }),
+      ),
+    ).toBe("google/gemini-helium");
+    expect(
+      formatLanguageModelGatewayId(
+        new MockLanguageModelV3({ provider: "gateway", modelId: "anthropic/claude-opus-5.5" }),
+      ),
+    ).toBe("anthropic/claude-opus-5.5");
+  });
 });
