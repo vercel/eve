@@ -26,6 +26,7 @@ import { createSimulatedWorld } from "#testing/simulated-world.js";
 import { steered } from "#tools/approval/policies.js";
 import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#tools/core-default-tools.js";
 import { defineTool } from "#tools/definition.js";
+import { defineDynamic } from "#tools/dynamic.js";
 import { askQuestion } from "#tools/provided/ask-question.js";
 import { sleep as providedSleep } from "#tools/provided/sleep.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
@@ -1541,6 +1542,44 @@ describe("eve/experimental/agent (browser-safe core)", () => {
       await session.clear();
       await (await session.send("Turn three")).result();
       expect(countIn(2)).toBe(1);
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("supports defineDynamic() tools in portable createAgent()", async () => {
+    const scripted = createScriptedModel([
+      { toolCall: { id: "c1", input: { key: "alpha" }, name: "lookup" } },
+      "Found alpha",
+      "No tools here",
+    ]);
+    const agent = createAgent(
+      {
+        defaultTools: false,
+        model: scripted.model,
+        tools: {
+          scoped: defineDynamic((ctx) => {
+            if (ctx.session.id !== "sess-with-tool") return null;
+            return {
+              lookup: defineTool({
+                description: "Look up a key",
+                execute: async ({ key }) => `val:${key}`,
+                inputSchema: z.object({ key: z.string() }),
+              }),
+            };
+          }),
+        },
+      },
+      { storage: memory() },
+    );
+    try {
+      const r1 = await (await agent.session("sess-with-tool").send("Find alpha")).result();
+      expect(r1).toMatchObject({ reply: "Found alpha", status: "completed" });
+      expect(scripted.calls[0]?.tools?.map((t) => t.name)).toEqual(["lookup"]);
+
+      const r2 = await (await agent.session("sess-without-tool").send("Hi")).result();
+      expect(r2).toMatchObject({ reply: "No tools here", status: "completed" });
+      expect(scripted.calls[2]?.tools ?? []).toEqual([]);
     } finally {
       await agent.close();
     }

@@ -23,8 +23,10 @@ import type {
 import type { RemoteAgentDefinition } from "#definitions/authoring/remote-agent.js";
 import type { ScheduleDefinition } from "#definitions/authoring/schedule.js";
 import type { DynamicSkillResult, SkillDefinition } from "#definitions/authoring/skill.js";
+import { coreToolDefinition, harnessObserverContext } from "#definitions/harness/context.js";
 import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { isDynamicSentinel, type DynamicSentinel } from "#dynamic/definition.js";
+import { DYNAMIC_SENTINEL, type DynamicContext } from "#shared/dynamic-sentinel.js";
 import {
   bindCoreAgentStepLifecycle,
   type CoreAgentInput,
@@ -385,11 +387,67 @@ function prepareBrowserNode(input: {
   }
   const { staticSystem, staticUser } = toBrowserStaticInstructions(def.instructions, name);
   const staticTools: Record<string, ToolDefinition<any, any>> = {};
+  const dynamicTools: HarnessLayer[] = [];
   for (const [toolName, entry] of Object.entries(def.tools ?? {})) {
     if (isDynamicSentinel(entry)) {
-      throw new Error(
-        `Agent "${name}" uses dynamic tool "${toolName}", which requires the server runtime ("eve/experimental/agent").`,
-      );
+      const resolver = entry[DYNAMIC_SENTINEL];
+      const staticModelId = typeof def.model === "string" ? def.model : "custom";
+      dynamicTools.push({
+        id: `inline:${name}:dynamic-tool:${toolName}`,
+        label: `${name}#dynamic-tool:${toolName}`,
+        resolveTools: async (run, below) => {
+          const lower = await below();
+          const history = run.where.history ?? [];
+          const observer = harnessObserverContext(run.container, {
+            ...run.where,
+            history,
+          });
+          const dynamicCtx: DynamicContext = {
+            channel: observer.channel,
+            getSandbox: () => {
+              throw new Error(
+                `Agent "${name}" called ctx.getSandbox() inside dynamic tool "${toolName}", which requires the server runtime ("eve/experimental/agent").`,
+              );
+            },
+            memo: async (_key, fn) =>
+              fn({
+                abortSignal: new AbortController().signal,
+                idempotencyKey: `${observer.session.id}:${toolName}`,
+              }),
+            messages: async () => history,
+            model: { id: staticModelId },
+            now: observer.now,
+            session: observer.session,
+            turn: observer.turn,
+            view: observer.view,
+          };
+          const resolved = await resolver(dynamicCtx);
+          if (resolved === null || resolved === undefined) return lower;
+          const entries = new Map(lower.entries);
+          if (typeof resolved === "object" && "execute" in resolved) {
+            const lowered =
+              lowerPortableTool(toolName, resolved as ToolDefinition<any, any>) ??
+              (resolved as ToolDefinition<any, any>);
+            entries.set(toolName, {
+              definition: coreToolDefinition(toolName, lowered),
+              source: "tool",
+            });
+          } else if (typeof resolved === "object") {
+            for (const [k, v] of Object.entries(resolved as Record<string, unknown>)) {
+              if (v === null || v === undefined) continue;
+              const lowered =
+                lowerPortableTool(k, v as ToolDefinition<any, any>) ??
+                (v as ToolDefinition<any, any>);
+              entries.set(k, {
+                definition: coreToolDefinition(k, lowered),
+                source: "tool",
+              });
+            }
+          }
+          return { ...lower, entries };
+        },
+      });
+      continue;
     }
     if (isWebSearchToolDefinition(entry)) {
       throw new Error(
@@ -417,7 +475,7 @@ function prepareBrowserNode(input: {
     dynamicInstructions: [],
     dynamicSkills: [],
     dynamicSubagents: [],
-    dynamicTools: [],
+    dynamicTools,
     hasConnections: false,
     hooks: [],
     memory: [],
