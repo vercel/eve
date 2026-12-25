@@ -29,7 +29,12 @@ import type { DynamicSkillResult, SkillDefinition } from "#definitions/authoring
 import { sessionFrameOf } from "#definitions/frame.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
 import { DefinitionFailedError, type HarnessLayer } from "#definitions/harness/stack.js";
-import { digestOf, overrideDeclarationVersion } from "#definitions/memo-version.js";
+import {
+  digestOf,
+  MEMOS_CAP,
+  memoBytes,
+  overrideDeclarationVersion,
+} from "#definitions/memo-version.js";
 import { openMemos } from "#definitions/memos.js";
 import { namedEntries } from "#definitions/named.js";
 import { isDynamicSentinel, type DynamicSentinel } from "#dynamic/definition.js";
@@ -482,6 +487,13 @@ function portableDynamicToolLayer(input: {
           ? lower
           : { ...lower, catalog: undefined, entries };
       } catch (error) {
+        const used = memos.used();
+        if (Object.keys(used).length > 0) {
+          const scopes = ctx.get(PortableToolMemosKey);
+          const merged = { ...scopes?.[scope], ...used };
+          if (memoBytes(merged) <= MEMOS_CAP)
+            ctx.set(PortableToolMemosKey, { ...scopes, [scope]: merged });
+        }
         if (run.mode === "evaluate") throw new DefinitionFailedError(label, error);
         log.warn(`Dynamic tool "${label}" could not be rebuilt.`, { error: toErrorMessage(error) });
         return lower;

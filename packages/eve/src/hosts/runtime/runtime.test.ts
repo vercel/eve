@@ -1708,6 +1708,56 @@ describe("eve/experimental/agent (browser-safe core)", () => {
     }
   });
 
+  it("reuses a completed dynamic tool memo after a failed turn and runtime restart", async () => {
+    const db = createMemoryStorage();
+    const scripted = createScriptedModel(["Found results"]);
+    const load = vi.fn(async () => "original");
+    let fail = true;
+    const config = {
+      defaultTools: false,
+      model: scripted.model,
+      tools: {
+        lookup: defineDynamic(async (ctx) => {
+          const value = await ctx.memo("k", load);
+          if (fail) throw new Error("Could not finish defining lookup");
+          return defineTool({
+            description: `Look up ${value}`,
+            execute: async () => value,
+            inputSchema: z.object({}),
+          });
+        }),
+      },
+    } satisfies RuntimeAgentDefinition;
+    const start = () => createAgent(config, { storage: storageStrategy(db) });
+    const sessionId = "failed-memo-session";
+    const first = start();
+    try {
+      expect(await first.run("Find results", { sessionId })).toMatchObject({
+        error: { message: expect.stringContaining("Could not finish defining lookup") },
+        status: "failed",
+      });
+      expect(scripted.calls).toHaveLength(0);
+      expect(load).toHaveBeenCalledTimes(1);
+    } finally {
+      await first.close();
+    }
+    fail = false;
+    load.mockResolvedValue("updated");
+    const restarted = start();
+    try {
+      expect(await restarted.run("Try again", { sessionId })).toMatchObject({
+        reply: "Found results",
+        status: "completed",
+      });
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(scripted.calls[0]?.tools).toContainEqual(
+        expect.objectContaining({ description: "Look up original", name: "lookup" }),
+      );
+    } finally {
+      await restarted.close();
+    }
+  });
+
   it.each([false, true])(
     "checks the memo snapshot before running an approved dynamic tool (changed: %s)",
     async (changed) => {
