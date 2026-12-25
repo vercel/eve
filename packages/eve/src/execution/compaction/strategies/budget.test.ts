@@ -24,8 +24,8 @@ describe("thresholdTokens", () => {
     expect(thresholdTokens(1_001, 0.5)).toBe(500);
   });
 
-  it("is 100k tokens for a model whose window it doesn't know", () => {
-    expect(thresholdTokens(undefined, 0.9)).toBe(100_000);
+  it("is 200k tokens for a model whose window it doesn't know", () => {
+    expect(thresholdTokens(undefined, 0.9)).toBe(200_000);
   });
 
   it("is at least one token", () => {
@@ -36,7 +36,7 @@ describe("thresholdTokens", () => {
     expect(thresholdTokens(1_000_000, 0.9, 400_000)).toBe(400_000);
     expect(thresholdTokens(200_000, 0.9, 400_000)).toBe(180_000);
     expect(thresholdTokens(undefined, 0.9, 40_000)).toBe(40_000);
-    expect(thresholdTokens(undefined, 0.9, 400_000)).toBe(100_000);
+    expect(thresholdTokens(undefined, 0.9, 400_000)).toBe(200_000);
   });
 });
 
@@ -56,8 +56,8 @@ describe("budgetAt", () => {
     expect(budgetAt(200_000, 0.9, 400_000)).toEqual({ target: 100_000, threshold: 180_000 });
   });
 
-  it("aims for 50k tokens when the window is unknown", () => {
-    expect(budgetAt(undefined, 0.9)).toEqual({ target: 50_000, threshold: 100_000 });
+  it("aims for 100k tokens when the window is unknown", () => {
+    expect(budgetAt(undefined, 0.9)).toEqual({ target: 100_000, threshold: 200_000 });
   });
 });
 
@@ -256,8 +256,8 @@ describe("textCompaction() budget", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it("sends the request as it is when the window is unknown and the fixed part exceeds 100k", async () => {
-    const { call, ctx } = context({ fixedTokens: 100_000, tokens: 101_000, window: null });
+  it("sends the request as it is when the window is unknown and the fixed part exceeds 200k", async () => {
+    const { call, ctx } = context({ fixedTokens: 200_000, tokens: 201_000, window: null });
 
     expect(await run(textCompaction(), ctx)).toBeUndefined();
     expect(call).not.toHaveBeenCalled();

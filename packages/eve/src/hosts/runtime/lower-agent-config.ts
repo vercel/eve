@@ -17,11 +17,14 @@ import { extractSandboxProviderName } from "#compiler/assemble-agent-config.js";
 import { createCompiledChannelRoutePlan } from "#compiler/channel-route-plan.js";
 import { createDefaultRootChannels } from "#compiler/default-channels.js";
 import {
+  lookupCatalogModelByProviderModelId,
+  lookupCatalogModelBySlug,
+} from "#internal/model-catalog.js";
+import {
   createCompiledRuntimeModelCatalogLoader,
   type ModelMetadata,
 } from "#compiler/model-catalog.js";
 import {
-  compactionModelLayer,
   dynamicModelSlotLayer,
   memoryLayer,
   memoryToolsLayer,
@@ -565,6 +568,58 @@ function collectAgentModelRosterTools(
   return rosterTools;
 }
 
+async function lookupStaticModelLimits(
+  target: unknown,
+  modelMetadata: () => Promise<ModelMetadata>,
+): Promise<{ readonly contextWindowTokens?: number; readonly maxOutputTokens?: number }> {
+  try {
+    const metadata = await modelMetadata();
+    if (typeof target === "string") {
+      const entry = lookupCatalogModelBySlug(metadata, formatLanguageModelGatewayId(target));
+      return entry === null
+        ? {}
+        : definedFields({
+            contextWindowTokens: entry.contextWindowTokens,
+            maxOutputTokens: entry.maxOutputTokens,
+          });
+    }
+    if (isRuntimeLanguageModel(target)) {
+      const routesThroughGateway = target.provider.split(".")[0] === "gateway";
+      const entry = routesThroughGateway
+        ? lookupCatalogModelBySlug(metadata, target.modelId)
+        : lookupCatalogModelByProviderModelId(metadata, target.provider, target.modelId);
+      return entry === null
+        ? {}
+        : definedFields({
+            contextWindowTokens: entry.contextWindowTokens,
+            maxOutputTokens: entry.maxOutputTokens,
+          });
+    }
+  } catch {}
+  return {};
+}
+
+function memoizeStaticModelReference(
+  target: unknown,
+  base: RuntimeModelReference,
+  modelMetadata: () => Promise<ModelMetadata>,
+): () => Promise<RuntimeModelReference> {
+  if (base.contextWindowTokens !== undefined) {
+    return () => Promise.resolve(base);
+  }
+  let cached: Promise<RuntimeModelReference> | undefined;
+  return () => {
+    cached ??= lookupStaticModelLimits(target, modelMetadata).then((limits) =>
+      definedFields<RuntimeModelReference>({
+        ...base,
+        contextWindowTokens: base.contextWindowTokens ?? limits.contextWindowTokens,
+        maxOutputTokens: base.maxOutputTokens ?? limits.maxOutputTokens,
+      }),
+    );
+    return cached;
+  };
+}
+
 function buildInlineModelLayers(
   def: AgentDefinition,
   _agentName: string,
@@ -600,10 +655,21 @@ function buildInlineModelLayers(
   const compactionModelRef = resolveCompactionModelReference(def.compaction);
   if (def.compaction?.model !== undefined) {
     const target = def.compaction.model;
-    if (typeof target === "string") {
-      const layer = compactionModelLayer(compactionModelRef);
-      if (layer !== undefined) layers.push(layer);
+    if (typeof target === "string" && compactionModelRef !== undefined) {
+      const hydrated = memoizeStaticModelReference(target, compactionModelRef, modelMetadata);
+      layers.push({
+        id: "eve.model.compaction",
+        label: "agent.ts#compaction.model",
+        resolveModel: async (run, below) =>
+          run.where.model?.purpose !== "compaction"
+            ? await below()
+            : { reference: await hydrated() },
+      });
     } else if (!isDefinedModel(target) && isRuntimeLanguageModel(target)) {
+      const baseRef = compactionModelRef ?? {
+        id: String(target.modelId || "compaction-model"),
+      };
+      const hydrated = memoizeStaticModelReference(target, baseRef, modelMetadata);
       layers.push({
         id: "eve.model.compaction",
         label: "agent.ts#compaction.model",
@@ -612,9 +678,7 @@ function buildInlineModelLayers(
             ? await below()
             : {
                 model: toAiSdkLanguageModel(target),
-                reference: compactionModelRef ?? {
-                  id: String(target.modelId || "compaction-model"),
-                },
+                reference: await hydrated(),
               },
       });
     }
@@ -633,6 +697,32 @@ function buildInlineModelLayers(
         run.where.model?.purpose === "compaction"
           ? await below()
           : (await resolveChoice(definedSelection, defaults)).choice,
+    });
+  } else if (
+    typeof def.model === "string" ||
+    (!isDynamicModelDefinition(def.model) && isRuntimeLanguageModel(def.model))
+  ) {
+    const target = def.model;
+    const baseRef = definedFields<RuntimeModelReference>({
+      ...def.modelOptions,
+      contextWindowTokens: def.modelContextWindowTokens,
+      id:
+        typeof target === "string"
+          ? target
+          : (formatLanguageModelGatewayId(target) ?? String(target.modelId || "custom-model")),
+      reasoning: def.reasoning,
+    });
+    const hydrated = memoizeStaticModelReference(target, baseRef, modelMetadata);
+    layers.push({
+      id: "eve.model",
+      label: "agent.ts#model",
+      resolveModel: async (run, below) => {
+        if (run.where.model?.purpose === "compaction") return await below();
+        const reference = await hydrated();
+        return typeof target === "string"
+          ? { reference }
+          : { model: toAiSdkLanguageModel(target), reference };
+      },
     });
   }
   if (isDynamicModelDefinition(def.model)) {

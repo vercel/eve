@@ -187,6 +187,30 @@ describe("estimateTokens", () => {
       providerOptions: { openai: { encryptedContent: "x".repeat(5000), itemId: "i" } },
     };
     expect(estimateTokens([opaque])).toBeLessThan(100);
+    const geminiToolCall = {
+      role: "assistant",
+      content: [
+        {
+          type: "tool-call",
+          toolCallId: "call_1",
+          toolName: "read_file",
+          input: { filePath: "a.ts" },
+          providerOptions: {
+            googleVertex: { thoughtSignature: "A".repeat(80_000) },
+            vertex: { thoughtSignature: "A".repeat(80_000) },
+          },
+        },
+        {
+          type: "reasoning",
+          text: "ok",
+          providerOptions: {
+            anthropic: { signature: "B".repeat(20_000) },
+            openai: { reasoningEncryptedContent: "C".repeat(20_000) },
+          },
+        },
+      ],
+    };
+    expect(estimateTokens([geminiToolCall])).toBeLessThan(200);
     const file = { type: "file", mediaType: "application/pdf", data: "QUJD".repeat(4000) };
     const media = estimateTokens([file]) - estimateTokens([]);
     expect(

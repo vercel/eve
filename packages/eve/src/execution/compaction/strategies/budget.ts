@@ -1,7 +1,7 @@
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import type { HarnessCompactContext } from "#shared/harness-definition.js";
 
-const UNKNOWN_WINDOW_THRESHOLD = 100_000;
+const UNKNOWN_WINDOW_THRESHOLD = 200_000;
 const TARGET_SHARE = 0.5;
 const REMAINING_TARGET_SHARE = 0.6;
 

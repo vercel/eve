@@ -242,8 +242,10 @@ function stringifyIterative(
 
 function measure(value: unknown): Measurement {
   let mediaTokens = 0;
-  const replacer = (_key: string, candidate: unknown): unknown => {
-    if (isOpaqueProviderPart(candidate)) return withoutEncryptedContent(candidate);
+  const replacer = (key: string, candidate: unknown): unknown => {
+    if (key === "providerOptions" && isRecord(candidate)) {
+      return withoutOpaqueProviderPayloads(candidate);
+    }
     const media = estimateFilePartTokens(candidate);
     if (media === undefined) return candidate;
     mediaTokens += media;
@@ -332,35 +334,49 @@ function denseTextTokens(
   return bonus >= minBonus ? bonus : 0;
 }
 
-interface OpaqueProviderPart {
-  readonly type: "custom";
-  readonly providerOptions: Readonly<Record<string, unknown>>;
+const OPAQUE_PROVIDER_OPTION_KEYS = new Set([
+  "encryptedContent",
+  "reasoningEncryptedContent",
+  "redactedData",
+  "signature",
+  "thoughtSignature",
+]);
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function isOpaqueProviderPart(value: unknown): value is OpaqueProviderPart {
-  if (value === null || typeof value !== "object") return false;
-  const part = value as { readonly type?: unknown; readonly providerOptions?: unknown };
-  return (
-    part.type === "custom" &&
-    part.providerOptions !== null &&
-    typeof part.providerOptions === "object"
-  );
+function isOpaqueProviderPart(value: unknown): boolean {
+  return isRecord(value) && isRecord(value.providerOptions);
 }
 
-function withoutEncryptedContent(part: OpaqueProviderPart): unknown {
-  return {
-    ...part,
-    providerOptions: Object.fromEntries(
-      Object.entries(part.providerOptions).map(([provider, options]) => [
-        provider,
-        options !== null && typeof options === "object"
-          ? Object.fromEntries(
-              Object.entries(options).filter(([key]) => key !== "encryptedContent"),
-            )
-          : options,
-      ]),
-    ),
-  };
+function withoutOpaqueProviderPayloads(
+  providerOptions: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  let changed = false;
+  const out: Record<string, unknown> = {};
+  for (const [provider, options] of Object.entries(providerOptions)) {
+    if (!isRecord(options)) {
+      out[provider] = options;
+      continue;
+    }
+    let innerChanged = false;
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(options)) {
+      if (OPAQUE_PROVIDER_OPTION_KEYS.has(key)) {
+        innerChanged = true;
+        continue;
+      }
+      cleaned[key] = value;
+    }
+    if (innerChanged) {
+      changed = true;
+      out[provider] = cleaned;
+    } else {
+      out[provider] = options;
+    }
+  }
+  return changed ? out : providerOptions;
 }
 
 function estimateFilePartTokens(value: unknown): number | undefined {
