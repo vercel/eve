@@ -185,9 +185,55 @@ export async function searchDirectoryCatalog(input: {
   const hidden = directory.entries.filter(
     (entry) => entry.visibility === "deferred" && inScope(entry.name),
   );
-  const described = await Promise.all(
+  const connectionNamespaces = directory.namespaces.filter((ns) => ns.kind === "connection");
+  const allowedConnections = new Set(connectionNamespaces.map((ns) => ns.name));
+  const registry = ctx?.get(ConnectionRegistryKey);
+  const visibleConnections =
+    registry === undefined
+      ? []
+      : registry
+          .getConnections()
+          .filter(({ connectionName }) => allowedConnections.has(connectionName));
+
+  const describePromise = Promise.all(
     hidden.map(async (entry) => (await directory.describe(entry.name)) ?? entry),
   );
+  const collectorsPromise =
+    extraCollectors !== undefined && extraCollectors.length > 0
+      ? Promise.all(
+          extraCollectors.map(
+            async (collect) => await collect({ ctx, directory, inScope, namespace, query }),
+          ),
+        )
+      : Promise.resolve<SearchCandidateBatch[]>([]);
+  const connectionsPromise =
+    registry !== undefined
+      ? Promise.all(
+          visibleConnections
+            .filter(
+              ({ connectionName }) =>
+                namespace === undefined || mayOwnNamespace(connectionName, namespace),
+            )
+            .map((connection) =>
+              searchConnection(registry, connection, directory.has(SKILL_TOOL_NAME), ctx),
+            ),
+        ).then((found) => ({ found, kind: "registry" as const }))
+      : connectionNamespaces.length > 0
+        ? (async () => ({
+            kind: "listed" as const,
+            listed: await directory.list({
+              ...(namespace !== undefined && { namespace }),
+              visibility: "deferred",
+            }),
+          }))()
+        : Promise.resolve<{ readonly kind: "none" }>({ kind: "none" });
+
+  const [described, batches, connectionSearch] = await Promise.all([
+    describePromise,
+    collectorsPromise,
+    connectionsPromise,
+  ]);
+
   const candidateKey = (c: SearchCandidate) => `${c.kind ?? "tool"}:${c.fullName}`;
   const candidates = described.map(directoryEntryCandidate);
   const known = new Set(candidates.map(candidateKey));
@@ -205,45 +251,18 @@ export async function searchDirectoryCatalog(input: {
     candidates.push(candidate);
   };
 
-  const batches =
-    extraCollectors !== undefined && extraCollectors.length > 0
-      ? await Promise.all(
-          extraCollectors.map((collect) => collect({ ctx, directory, inScope, namespace, query })),
-        )
-      : [];
   for (const batch of batches) {
     for (const item of batch.unavailable ?? []) reportUnavailable(item);
     for (const candidate of batch.candidates) addCandidate(candidate);
   }
 
-  const connectionNamespaces = directory.namespaces.filter((ns) => ns.kind === "connection");
-  const allowedConnections = new Set(connectionNamespaces.map((ns) => ns.name));
-  const registry = ctx?.get(ConnectionRegistryKey);
-  const visibleConnections =
-    registry === undefined
-      ? []
-      : registry
-          .getConnections()
-          .filter(({ connectionName }) => allowedConnections.has(connectionName));
-
-  if (registry !== undefined) {
-    const connections = visibleConnections.filter(
-      ({ connectionName }) => namespace === undefined || mayOwnNamespace(connectionName, namespace),
-    );
-    const found = await Promise.all(
-      connections.map((connection) =>
-        searchConnection(registry, connection, directory.has(SKILL_TOOL_NAME), ctx),
-      ),
-    );
-    for (const connection of found) {
+  if (connectionSearch.kind === "registry") {
+    for (const connection of connectionSearch.found) {
       if (connection.unavailable) reportUnavailable(connection.unavailable);
       for (const candidate of connection.candidates) addCandidate(candidate);
     }
-  } else if (connectionNamespaces.length > 0) {
-    for (const entry of await directory.list({
-      ...(namespace !== undefined && { namespace }),
-      visibility: "deferred",
-    })) {
+  } else if (connectionSearch.kind === "listed") {
+    for (const entry of connectionSearch.listed) {
       addCandidate(directoryEntryCandidate(entry));
     }
   }
