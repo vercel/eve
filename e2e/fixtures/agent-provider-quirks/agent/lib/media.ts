@@ -117,7 +117,7 @@ export function buildEvidenceProse(section: "media" | "appendix"): string {
     "Prepared for Alice and Bob's release readiness review.",
     "",
   ];
-  const entryCount = section === "media" ? 200 : 300;
+  const entryCount = section === "media" ? 200 : 460;
   for (let index = 0; index < entryCount; index += 1) {
     const service = SERVICES[(index + offset) % SERVICES.length]!;
     const region = REGIONS[(index * 3 + offset) % REGIONS.length]!;

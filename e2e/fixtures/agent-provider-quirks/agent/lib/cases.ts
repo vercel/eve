@@ -11,7 +11,7 @@ export const MEDIA_CANARY_CODE = "MEDIA-CANARY-6184";
 export const MEDIA_PDF_CODE = "MEDIA-PDF-3917";
 export const APPENDIX_CANARY_CODE = "APPENDIX-CANARY-5529";
 
-export const MEDIA_COMPACTION_THRESHOLD_TOKENS = 18_000;
+export const MEDIA_COMPACTION_THRESHOLD_TOKENS = 24_000;
 export const MEDIA_COMPACTION_KEEP_RECENT_TOKENS = 4_000;
 
 export function crossProviderSequence(startModel: string): readonly [string, string, string] {
