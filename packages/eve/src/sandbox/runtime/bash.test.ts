@@ -337,6 +337,39 @@ describe("executeBashOnSandbox", () => {
     }
   });
 
+  it("never fabricates a head+tail split from a tail-only overflowed failure slice", async () => {
+    const tailOnly =
+      Array.from({ length: 2200 }, (_, i) => `tail-line-${i + 5000}`).join("\n") + "\n";
+    const sandbox: SandboxSession = {
+      ...createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
+      run: async ({ command }) => {
+        const marker = /eve-bash-poll:[a-f0-9]+/u.exec(command)?.[0];
+        if (marker === undefined) throw new Error("missing poll marker");
+        const fakeTotalBytes = Buffer.byteLength(tailOnly) + 40_000;
+        return {
+          exitCode: 0,
+          stderr: "",
+          stdout: `${marker} done 2 ${fakeTotalBytes} 0 0 0 \n${tailOnly}`,
+        };
+      },
+    };
+
+    const polled = await pollBashJobOnSandbox(sandbox, {
+      directory: "/tmp/.eve/jobs/tail-only",
+      pid: 9999,
+    });
+    expect(polled.status).toBe("completed");
+    if (polled.status !== "completed") return;
+    expect(polled.result.exitCode).toBe(2);
+    expect(polled.result.truncated).toBe(true);
+    expect(polled.result.stdout).toMatch(
+      /^\[output truncated: showing last 2000 lines; full output unavailable\]\n/u,
+    );
+    expect(polled.result.stdout).not.toContain("showing first ");
+    expect(polled.result.stdout).not.toContain("lines omitted");
+    expect(polled.result.stdout).toContain("tail-line-7199\n");
+  });
+
   it("yields a running command via yieldSignal without killing its process group", async () => {
     const runCommands: string[] = [];
     const yieldController = new AbortController();

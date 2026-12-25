@@ -228,6 +228,10 @@ function createSlowFakeSandbox() {
       if (poll !== undefined) {
         return { exitCode: 0, stderr: "", stdout: `${poll} running\n` };
       }
+      const timeout = /eve-bash-timeout:[a-f0-9]+/.exec(command)?.[0];
+      if (timeout !== undefined) {
+        return { exitCode: 0, stderr: "", stdout: `${timeout} done 124 8 0 0 0 \nworking\n` };
+      }
       const marker = /eve-bash:[a-f0-9]+/.exec(command)?.[0];
       if (marker !== undefined) {
         return { exitCode: 0, stderr: "", stdout: `${marker} 4242 8 0\nworking\n` };
@@ -402,6 +406,67 @@ describe("bash timeout mode", () => {
         effectiveWaitSeconds: 30,
         timeoutClamped: false,
       });
+    }
+  });
+
+  it("preserves timeout clamping metadata when a yieldSignal-yielded job completes on resume before detaching", async () => {
+    const yieldController = new AbortController();
+    yieldController.abort();
+    const sandbox = {
+      run: async ({ command }: { readonly command: string }) => {
+        const poll = /eve-bash-poll:[a-f0-9]+/.exec(command)?.[0];
+        if (poll !== undefined) {
+          return { exitCode: 0, stderr: "", stdout: `${poll} done 0 5 0 0 0 \ndone\n` };
+        }
+        const marker = /eve-bash:[a-f0-9]+/.exec(command)?.[0];
+        if (marker !== undefined) {
+          return { exitCode: 0, stderr: "", stdout: `${marker} 4242 0 0\n` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+      spawn: async () => ({
+        kill: async () => {},
+        pid: 4242,
+        stderr: new ReadableStream({ start() {} }),
+        stdout: new ReadableStream({ start() {} }),
+        wait: () => new Promise<{ exitCode: number }>(() => {}),
+      }),
+    };
+    const fastBash = createBashTool({ yieldSeconds: 30 });
+    const spec = specOf(fastBash);
+    let clock = 1_000;
+    const ctx = {
+      callId: "c-yield-clamp",
+      getSandbox: async () => sandbox,
+      now: () => clock,
+      signal: new AbortController().signal,
+      toolDirectory: { descriptions: {}, names: [] },
+      yieldSignal: yieldController.signal,
+    } as never;
+
+    const yielded = await spec.start({ command: "sleep 1", timeout: 120000 }, ctx);
+    expect("wait" in yielded).toBe(true);
+    if (!("wait" in yielded)) return;
+
+    clock = 3_000;
+    const resumed = await spec.resume(yielded.state, { kind: "wake", now: clock }, ctx);
+    expect("done" in resumed).toBe(true);
+    if (!("done" in resumed)) return;
+    expect(getBashExecutionMetadata(resumed.done)).toMatchObject({
+      disposition: "background",
+      effectiveWaitSeconds: 30,
+      requestedTimeoutSeconds: 120000,
+      timeoutClamped: true,
+    });
+    const rendered = await fastBash.toModelOutput!(
+      resumed.done,
+      toolOutputContext("bash", "c-yield-clamp"),
+    );
+    expect(rendered).toMatchObject({ type: "text" });
+    if (rendered.type === "text") {
+      expect(rendered.value).toContain("timeout is in seconds, not milliseconds");
+      expect(rendered.value).toContain("effective foreground wait is 30s");
+      expect(rendered.value).not.toContain("continued in background");
     }
   });
 
