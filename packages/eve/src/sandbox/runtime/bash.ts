@@ -999,7 +999,8 @@ function launchCommand(
     `  set -- ${shellQuote(directory)} ${shellQuote(command)} ${shellQuote(metaMarker)} ${shellQuote(splitMarker)} ${shellQuote(initBody)}`,
     `  eval ${shellQuote(buildLauncherScript(maxSpillFileBytes))}`,
     `fi`,
-    `{ eval ${shellQuote(command)}; } 2>&1`,
+    `exec 2>&1`,
+    `eval ${shellQuote(command)}`,
   ].join("\n");
 }
 
