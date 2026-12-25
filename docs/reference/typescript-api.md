@@ -173,6 +173,8 @@ try {
 
 Use `agent.session(sessionId).send(message)` for conversations (`stream()` / `result()` on the delivery), or pass `(sessionId) => definition` to select an agent per session. Sessions default to in-memory; pass `{ storage: memory() | vercel() | kv() | indexedDb() }` from `eve/experimental/agent/storage` (import `createAgent` from `eve/experimental/agent/browser` in browsers; keep credentials server-side). Expose HTTP transport routes with `createFetchHandler(agent, { authorize, canAccessSession })` (or `{ public: true }`; fail-closed by default), mount channel routes with `channels: { chat: channel }` and `createChannelHandler(agent, "chat")`, and handle durable queue wake webhooks with `createQueueHandler(agent)`.
 
+For single-owner runtimes, use `memory({ maxStepsPerSlice: 8 })` or `kv(adapter, { maxStepsPerSlice: 8 })` to let multiple model steps share one execution slice. The option must be a positive safe integer and defaults to `1`. Tool-start checkpoints and pauses for steering or approval still apply.
+
 In `eve/experimental/agent/browser`, inline `tools` entries can use `defineDynamic()` from `eve/tools`. Return one `defineTool()` to use the entry's name, a map of named tools, or `null` or `undefined` to omit the entry. `ctx.memo()` keeps JSON results in session storage and binds approvals to the memo values used by the tool. `ctx.getSandbox()` and `webSearch()` still require the server runtime.
 
 ## Stability policy
