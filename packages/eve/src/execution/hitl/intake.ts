@@ -501,37 +501,53 @@ async function projectSettledDenials<T extends Transition>(
 ): Promise<T> {
   let changed = false;
   let scope: ReturnType<typeof toolOutputScope> | undefined;
-  const batches = await Promise.all(
-    settled.turn.batches.map(async (batch, index) => {
-      if (batch.owner !== undefined) return batch;
-      const prior = priorBatches[index];
-      let nextBatch = batch;
-      for (const [callId, work] of Object.entries(batch.work)) {
-        if (
-          work.phase.kind !== "settled" ||
-          work.phase.result.type !== "execution-denied" ||
-          prior?.work[callId]?.phase.kind === "settled"
-        ) {
-          continue;
-        }
-        const output = await projectAndFinalizeToolOutput(
-          (scope ??= toolOutputScope(runtime, store)),
-          {
-            callId,
-            definition: tools.get(work.call.toolName),
-            output: work.phase.result,
-            toolInput: work.call.input,
-            toolName: work.call.toolName,
-          },
-        );
-        if (output !== work.phase.result) {
-          changed = true;
-          nextBatch = setWorkPhase(nextBatch, callId, () => settledPhase(output));
-        }
+  const projectBatch = async (batch: Batch, index: number): Promise<Batch> => {
+    if (batch.owner !== undefined) return batch;
+    const prior = priorBatches[index];
+    const denials = Object.entries(batch.work).flatMap(([callId, work]) =>
+      work.phase.kind === "settled" &&
+      work.phase.result.type === "execution-denied" &&
+      prior?.work[callId]?.phase.kind !== "settled"
+        ? [{ callId, result: work.phase.result, work }]
+        : [],
+    );
+    if (denials.length === 0) return batch;
+    const activeScope = (scope ??= toolOutputScope(runtime, store));
+    const projectDenial = ({ callId, result, work }: (typeof denials)[number]) =>
+      projectAndFinalizeToolOutput(activeScope, {
+        callId,
+        definition: tools.get(work.call.toolName),
+        output: result,
+        toolInput: work.call.input,
+        toolName: work.call.toolName,
+      });
+    let outputs: Awaited<ReturnType<typeof projectAndFinalizeToolOutput>>[];
+    if (hasNativeAsyncContext) {
+      outputs = await Promise.all(denials.map(projectDenial));
+    } else {
+      outputs = [];
+      for (const denial of denials) outputs.push(await projectDenial(denial));
+    }
+    let nextBatch = batch;
+    for (let i = 0; i < denials.length; i += 1) {
+      const { callId, result } = denials[i]!;
+      const output = outputs[i]!;
+      if (output !== result) {
+        changed = true;
+        nextBatch = setWorkPhase(nextBatch, callId, () => settledPhase(output));
       }
-      return nextBatch;
-    }),
-  );
+    }
+    return nextBatch;
+  };
+  let batches: Batch[];
+  if (hasNativeAsyncContext) {
+    batches = await Promise.all(settled.turn.batches.map(projectBatch));
+  } else {
+    batches = [];
+    for (let i = 0; i < settled.turn.batches.length; i += 1) {
+      batches.push(await projectBatch(settled.turn.batches[i]!, i));
+    }
+  }
   return changed ? { ...settled, turn: { ...settled.turn, batches } } : settled;
 }
 
