@@ -70,10 +70,10 @@ const providerQuirksHarness = defineHarness({
     const mode = resolveMode(ctx.session.id, ctx.input, ctx.history);
     if (ctx.purpose === "turn" && mode === "cross-provider") {
       if (ctx.input.includes(RELAY_TURN_2_MARKER)) {
-        return { model: relayModels[1], reasoning: "high" };
+        return { model: relayModels[1], reasoning: "medium" };
       }
       if (ctx.input.includes(RELAY_TURN_3_MARKER)) {
-        return { model: relayModels[2], reasoning: "high" };
+        return { model: relayModels[2], reasoning: "medium" };
       }
     }
     return await below();
@@ -114,7 +114,7 @@ const providerQuirksHarness = defineHarness({
 export default defineAgent({
   ...base,
   defaultTools: false,
-  reasoning: "high",
+  reasoning: "medium",
   experimental: {
     ...base.experimental,
     harness: providerQuirksHarness,
