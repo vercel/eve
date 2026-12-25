@@ -4,7 +4,7 @@ export const LIVE_COMPACTION_CASE = "[case: live-compaction]";
 export const PACKET_ALPHA_CODE = "AUDIT-ALPHA-7391";
 export const PACKET_BETA_CODE = "AUDIT-BETA-4826";
 
-export const LIVE_COMPACTION_THRESHOLD_TOKENS = 20_000;
+export const LIVE_COMPACTION_THRESHOLD_TOKENS = 24_000;
 export const LIVE_COMPACTION_KEEP_RECENT_TOKENS = 4_000;
 
 const SERVICES = [
