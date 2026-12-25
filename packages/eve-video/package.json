@@ -1,6 +1,6 @@
 {
   "name": "@eve/video",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "eve extension for generating videos with AI SDK and AI Gateway video models and provider-agnostic storage",
   "keywords": [
     "ai-sdk",
