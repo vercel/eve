@@ -13,6 +13,7 @@ describe("canonical routes", () => {
       benchmarks: "/benchmarks",
       challenge: "/challenge",
       changelog: "/changelog",
+      enterprise: "/enterprise",
       eves: "/eves",
       integrations: "/integrations",
     });
