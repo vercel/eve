@@ -361,6 +361,22 @@ describe("SessionStore acceptance and observation", () => {
     expect(server.reads).toHaveLength(1);
   });
 
+  it("shows a consumed message without optimistic echoes before its POST acknowledgement", async () => {
+    const receipt = Promise.withResolvers<void>();
+    const server = agent(() => receipt.promise);
+    const current = store({ initialSession, optimistic: false });
+    const sending = current.send({ message: "sunny." });
+    server.append(testTurnFacts(0, "Sunny.", ["d_0"]));
+    await vi.waitFor(() => expect(turn(current.snapshot.view, "turn_0")?.status).toBe("settled"));
+    const before = current.snapshot.messages.filter((message) => message.role === "user");
+    receipt.resolve();
+    await sending;
+    const after = current.snapshot.messages.filter((message) => message.role === "user");
+    expect(before).toHaveLength(1);
+    expect(after).toHaveLength(1);
+    expect(after[0]!.id).toBe(before[0]!.id);
+  });
+
   it("shares session creation and sends a steering message without waiting for an earlier turn", async () => {
     const created = Promise.withResolvers<void>();
     const server = agent((id) => (id === "d_0" ? created.promise : undefined));

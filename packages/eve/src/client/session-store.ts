@@ -220,7 +220,9 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
       retract = undefined;
       if (lifetime === this.#controller) {
         if (submissionId !== undefined) {
-          this.#conversationClient.confirmSubmission(submissionId, deliveryId);
+          // Without echoes, the consumed message keeps its delivery-based id.
+          if (this.#messageSubmissions.optimistic)
+            this.#conversationClient.confirmSubmission(submissionId, deliveryId);
           this.#messageSubmissions.correlate(submissionId, deliveryId);
         }
         this.#acceptReceipt(deliveryId);
