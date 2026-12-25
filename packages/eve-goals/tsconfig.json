@@ -1,0 +1,4 @@
+{
+  "extends": "../tsconfig.extension.json",
+  "include": ["extension/**/*.ts", "test/**/*.ts"]
+}

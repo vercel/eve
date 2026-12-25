@@ -1,0 +1,1 @@
+How to execute autonomous outcome goals: classify experiment vs. setup failures, diagnose and fix slow or broken measurement/harness bottlenecks before escalating, and follow the shared goal protocol.

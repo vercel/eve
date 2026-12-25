@@ -1,0 +1,15 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "tags": ["ci"]
+    },
+    "test": {
+      "dependsOn": ["eve#build"],
+      "tags": ["$TURBO_EXTENDS$", "ci:cpus:4"]
+    },
+    "typecheck": {
+      "dependsOn": ["eve#build"]
+    }
+  }
+}

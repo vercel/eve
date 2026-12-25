@@ -16,6 +16,7 @@
     "@eve/agent-browser": "workspace:*",
     "@eve/agent-desktop": "workspace:*",
     "@eve/board": "workspace:*",
+    "@eve/goals": "workspace:*",
     "@eve/recall": "workspace:*",
     "@eve/self-improvement": "workspace:*",
     "@eve/video": "workspace:*",

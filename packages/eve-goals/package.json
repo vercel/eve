@@ -1,0 +1,95 @@
+{
+  "name": "@eve/goals",
+  "version": "0.1.0",
+  "description": "Autonomous outcome goals extension for eve agents with zero-config local storage and pluggable host/transport adapters",
+  "keywords": [
+    "autonomous-agents",
+    "eve",
+    "eve-extension",
+    "goals"
+  ],
+  "homepage": "https://eve.dev",
+  "bugs": {
+    "url": "https://github.com/vercel/eve/issues"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vercel/eve.git",
+    "directory": "packages/eve-goals"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "NOTICE"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.mjs"
+    },
+    "./package.json": "./package.json",
+    "./tools": {
+      "types": "./dist/tools/index.d.ts",
+      "default": "./dist/tools/index.mjs"
+    },
+    "./stores/memory": {
+      "types": "./dist/extension/lib/stores/memory.d.ts",
+      "default": "./dist/extension/lib/stores/memory.mjs"
+    },
+    "./stores/file": {
+      "types": "./dist/extension/lib/stores/file.d.ts",
+      "default": "./dist/extension/lib/stores/file.mjs"
+    },
+    "./internal/lib/*": {
+      "types": "./dist/extension/lib/*.d.ts",
+      "default": "./dist/extension/lib/*.mjs"
+    },
+    "./internal/tools/*": {
+      "types": "./dist/extension/tools/*.d.ts",
+      "default": "./dist/extension/tools/*.mjs"
+    },
+    "./internal/hooks/*": {
+      "types": "./dist/extension/hooks/*.d.ts",
+      "default": "./dist/extension/hooks/*.mjs"
+    },
+    "./internal/instructions/*": {
+      "types": "./dist/extension/instructions/*.d.ts",
+      "default": "./dist/extension/instructions/*.mjs"
+    },
+    "./internal/skills/*": {
+      "types": "./dist/extension/skills/*.d.ts",
+      "default": "./dist/extension/skills/*.mjs"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "eve extension build && node ../../scripts/copy-package-license.mjs .",
+    "test": "node --test \"test/*.test.ts\"",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "eve": "workspace:*",
+    "typescript": "catalog:"
+  },
+  "peerDependencies": {
+    "eve": ">=1.19.0"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "eve": {
+    "extension": {
+      "source": "./extension",
+      "dist": "./dist/extension"
+    }
+  }
+}
