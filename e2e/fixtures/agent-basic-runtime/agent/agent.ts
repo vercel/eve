@@ -1,8 +1,10 @@
 import { e2eAgentConfig } from "@eve-e2e/config";
 import { defineAgent } from "eve";
 import { mockModel } from "eve/evals";
+import { defineHarness } from "eve/experimental/harness";
 import { defineDynamic, type DynamicModelContext } from "eve/models";
 import { KEEP_GOING_CONTINUATION } from "./lib/keep-going";
+import { recordAuditedModelCall } from "./lib/request-audit";
 
 const DISABLED_AGENT_TOOL_REQUEST = "E2E_DISABLED_ROOT_AGENT_TOOL";
 const CHILD_REQUEST = 'Call eve__reply exactly once with {"answer":"client-recursion-ok"}.';
@@ -83,6 +85,13 @@ function hasUserText(
   });
 }
 
+const requestAuditHarness = defineHarness({
+  call: async (ctx, below) => {
+    recordAuditedModelCall(ctx.sessionId, ctx.step, ctx.purpose, ctx.request.messages);
+    return await below();
+  },
+});
+
 export default defineAgent({
   ...agentConfig,
   // This child exercises traced HTTP cleanup; schema-following has separate model evals.
@@ -96,6 +105,9 @@ export default defineAgent({
     }
     return { model, modelContextWindowTokens };
   }),
-  experimental: config.experimental,
+  experimental: {
+    ...config.experimental,
+    harness: requestAuditHarness,
+  },
   reasoning: "high",
 });
