@@ -211,6 +211,21 @@ describe("estimateTokens", () => {
       ],
     };
     expect(estimateTokens([geminiToolCall])).toBeLessThan(200);
+    const modelVisibleToolResult = {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: "call_1",
+          toolName: "read_file",
+          output: {
+            type: "json",
+            value: { providerOptions: { googleVertex: { thoughtSignature: "A".repeat(40_000) } } },
+          },
+        },
+      ],
+    };
+    expect(estimateTokens([modelVisibleToolResult])).toBeGreaterThan(9_000);
     const file = { type: "file", mediaType: "application/pdf", data: "QUJD".repeat(4000) };
     const media = estimateTokens([file]) - estimateTokens([]);
     expect(

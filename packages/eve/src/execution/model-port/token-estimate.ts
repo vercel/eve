@@ -242,10 +242,8 @@ function stringifyIterative(
 
 function measure(value: unknown): Measurement {
   let mediaTokens = 0;
-  const replacer = (key: string, candidate: unknown): unknown => {
-    if (key === "providerOptions" && isObject(candidate)) {
-      return withoutOpaqueProviderPayloads(candidate);
-    }
+  const target = stripMessageOpaqueProviderPayloads(value);
+  const replacer = (_key: string, candidate: unknown): unknown => {
     const media = estimateFilePartTokens(candidate);
     if (media === undefined) return candidate;
     mediaTokens += media;
@@ -257,11 +255,11 @@ function measure(value: unknown): Measurement {
   };
   let serialized: string | undefined;
   try {
-    serialized = JSON.stringify(value, replacer);
+    serialized = JSON.stringify(target, replacer);
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
     mediaTokens = 0;
-    serialized = stringifyIterative(value, replacer);
+    serialized = stringifyIterative(target, replacer);
   }
   const bytes = utf8ByteLength(serialized ?? "");
   const densityTokens =
@@ -355,6 +353,40 @@ function withoutOpaqueProviderPayloads(
         : options,
     ]),
   );
+}
+
+function stripPartProviderOptions(part: unknown): unknown {
+  if (!isObject(part)) return part;
+  if (isObject(part.providerOptions)) {
+    return { ...part, providerOptions: withoutOpaqueProviderPayloads(part.providerOptions) };
+  }
+  if (
+    part.type === "provider-opaque" &&
+    isObject(part.payload) &&
+    isObject(part.payload.providerOptions)
+  ) {
+    return {
+      ...part,
+      payload: {
+        ...part.payload,
+        providerOptions: withoutOpaqueProviderPayloads(part.payload.providerOptions),
+      },
+    };
+  }
+  return part;
+}
+
+function stripMessageOpaqueProviderPayloads(value: unknown): unknown {
+  if (!isObject(value)) return value;
+  const cleaned = stripPartProviderOptions(value) as Readonly<Record<string, unknown>>;
+  const { content } = cleaned;
+  if (typeof cleaned.role === "string" && Array.isArray(content)) {
+    const nextContent = content.map(stripPartProviderOptions);
+    if (nextContent.some((part, index) => part !== content[index])) {
+      return { ...cleaned, content: nextContent };
+    }
+  }
+  return cleaned;
 }
 
 function estimateFilePartTokens(value: unknown): number | undefined {
