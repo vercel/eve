@@ -4,6 +4,18 @@ import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { createBlobSpillStorage } from "#hosts/storage/blob-spill-storage.js";
 import { createChunkedKvBlobStore } from "#hosts/storage/blobs.js";
 
+function createBatchStorage() {
+  const inner = createMemoryStorage();
+  const casMany = vi.fn<NonNullable<typeof inner.casMany>>(async (ops) => {
+    const results = [];
+    for (const { key, expectedVersion, value } of ops) {
+      results.push(await inner.cas(key, expectedVersion, value));
+    }
+    return results;
+  });
+  return { ...inner, casMany };
+}
+
 describe("createBlobSpillStorage", () => {
   it("keeps small values inline and spills oversized values into chunked blobs with orphan cleanup on CAS miss", async () => {
     const inner = createMemoryStorage();
@@ -30,31 +42,117 @@ describe("createBlobSpillStorage", () => {
     expect(await inner.list("blob:")).toEqual([]);
   });
 
-  it("forwards inline insert batches and preserves blob cleanup and order in mixed batches", async () => {
-    const inner = createMemoryStorage();
-    const casMany = vi.fn<NonNullable<typeof inner.casMany>>(async (ops) =>
-      Promise.all(
-        ops.map(({ key, expectedVersion, value }) => inner.cas(key, expectedVersion, value)),
-      ),
-    );
-    const blobs = createChunkedKvBlobStore(inner, { chunkBytes: 32 });
-    const storage = createBlobSpillStorage({ ...inner, casMany }, blobs, { thresholdBytes: 40 });
-    const key = "session:s-batch";
-    await expect(
-      storage.casMany!([{ key, expectedVersion: null, value: "inline" }]),
-    ).resolves.toEqual([{ ok: true, version: "1" }]);
-    expect(casMany).toHaveBeenCalledOnce();
+  it("overlaps distinct-key blob uploads and batches inline and spilled writes together", async () => {
+    const inner = createBatchStorage();
+    const blobs = createChunkedKvBlobStore(inner);
+    const release = Promise.withResolvers<void>();
+    let inFlight = 0;
+    let peak = 0;
+    const put = vi.fn<typeof blobs.put>(async (bytes, meta) => {
+      peak = Math.max(peak, ++inFlight);
+      await release.promise;
+      try {
+        return await blobs.put(bytes, meta);
+      } finally {
+        inFlight--;
+      }
+    });
+    const storage = createBlobSpillStorage(inner, { ...blobs, put }, { thresholdBytes: 40 });
+    const first = "A".repeat(120);
+    const second = "B".repeat(120);
+    const pending = storage.casMany!([
+      { key: "session:first", expectedVersion: null, value: first },
+      { key: "session:inline", expectedVersion: null, value: "inline" },
+      { key: "session:second", expectedVersion: null, value: second },
+    ]);
+    await Promise.resolve();
+    release.resolve();
 
+    await expect(pending).resolves.toEqual(
+      Array.from({ length: 3 }, () => ({ ok: true, version: "1" })),
+    );
+    expect(peak).toBe(2);
+    expect(inner.casMany).toHaveBeenCalledExactlyOnceWith([
+      { key: "session:first", expectedVersion: null, value: expect.stringMatching(/^blobref1:/) },
+      { key: "session:inline", expectedVersion: null, value: "inline" },
+      { key: "session:second", expectedVersion: null, value: expect.stringMatching(/^blobref1:/) },
+    ]);
+    await expect(storage.get("session:first")).resolves.toEqual({ value: first, version: "1" });
+    await expect(storage.get("session:second")).resolves.toEqual({ value: second, version: "1" });
+  });
+
+  it("keeps duplicate keys in input order and deletes only missed or superseded blobs", async () => {
+    const inner = createBatchStorage();
+    const blobs = createChunkedKvBlobStore(inner);
+    const storage = createBlobSpillStorage(inner, blobs, { thresholdBytes: 40 });
+    const key = "session:s-batch";
+    const large = "L".repeat(120);
+    const winner = "W".repeat(120);
+    await storage.cas(key, null, large);
+    const liveBlobKeys = await inner.list("blob:");
+
+    await expect(
+      storage.casMany!([
+        { key, expectedVersion: "1", value: "inline" },
+        { key, expectedVersion: "1", value: large },
+        { key: "session:other", expectedVersion: null, value: "other" },
+        { key, expectedVersion: "2", value: large },
+        { key, expectedVersion: "3", value: winner },
+      ]),
+    ).resolves.toEqual([
+      { ok: true, version: "2" },
+      { ok: false },
+      { ok: true, version: "1" },
+      { ok: true, version: "3" },
+      { ok: true, version: "4" },
+    ]);
+    expect(inner.casMany).toHaveBeenCalledOnce();
+    await expect(storage.get(key)).resolves.toEqual({ value: winner, version: "4" });
+    const keys = await inner.list("blob:");
+    expect(keys).toHaveLength(liveBlobKeys.length);
+    expect(keys.some((key) => liveBlobKeys.includes(key))).toBe(false);
+  });
+
+  it("cleans up an uncommitted spill without deleting a committed pointer when a batch throws", async () => {
+    const inner = createBatchStorage();
+    const blobs = createChunkedKvBlobStore(inner);
+    const storage = createBlobSpillStorage(inner, blobs, { thresholdBytes: 40 });
+    const error = new Error("batch write failed");
+    inner.casMany.mockImplementationOnce(async ([first]) => {
+      const { key, expectedVersion, value } = first!;
+      await inner.cas(key, expectedVersion, value);
+      throw error;
+    });
     const large = "L".repeat(120);
     await expect(
       storage.casMany!([
-        { key, expectedVersion: "1", value: large },
-        { key, expectedVersion: "1", value: large },
-        { key, expectedVersion: "2", value: "small again" },
+        { key: "session:committed", expectedVersion: null, value: large },
+        { key: "session:uncommitted", expectedVersion: null, value: large },
       ]),
-    ).resolves.toEqual([{ ok: true, version: "2" }, { ok: false }, { ok: true, version: "3" }]);
-    await expect(storage.get(key)).resolves.toEqual({ value: "small again", version: "3" });
-    await expect(inner.list("blob:")).resolves.toEqual([]);
+    ).rejects.toBe(error);
+    await expect(storage.get("session:committed")).resolves.toEqual({ value: large, version: "1" });
+    await expect(storage.get("session:uncommitted")).resolves.toBeUndefined();
+    expect(await inner.list("blob:")).toHaveLength(2);
+  });
+
+  it("cleans up successful uploads when another upload fails before the batch is sent", async () => {
+    const inner = createBatchStorage();
+    const blobs = createChunkedKvBlobStore(inner);
+    const error = new Error("upload failed");
+    const storage = createBlobSpillStorage(
+      inner,
+      { ...blobs, put: vi.fn(blobs.put).mockRejectedValueOnce(error) },
+      { thresholdBytes: 40 },
+    );
+    const large = "L".repeat(120);
+    await expect(
+      storage.casMany!([
+        { key: "session:first", expectedVersion: null, value: large },
+        { key: "session:second", expectedVersion: null, value: large },
+      ]),
+    ).rejects.toBe(error);
+    expect(inner.casMany).not.toHaveBeenCalled();
+    expect(await inner.list("blob:")).toEqual([]);
   });
 
   it("cleans up superseded blobs on overwrite, cleans up on deletePrefix, and preserves blobs if delete fails", async () => {
