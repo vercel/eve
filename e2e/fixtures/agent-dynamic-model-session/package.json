@@ -25,6 +25,12 @@
   },
   "e2e": {
     "modelMatrix": "full",
-    "modelSuiteEvals": "all"
+    "modelSuiteEvals": "all",
+    "additionalModels": [
+      {
+        "name": "gemini-helium",
+        "id": "google/gemini-helium"
+      }
+    ]
   }
 }
