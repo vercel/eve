@@ -41,7 +41,7 @@ export function createStickyState<T>(key: string, initial: () => T): StickyState
 export async function commitAfterTurnCall<T>(
   ctx: HarnessCallContext,
   below: (overrides?: HarnessCallOverrides) => Promise<T>,
-  commit: () => void,
+  commit: () => void | Promise<void>,
 ): Promise<T> {
   if (ctx.purpose !== "turn") return await below();
   let ok = false;
@@ -50,7 +50,7 @@ export async function commitAfterTurnCall<T>(
     ok = true;
     return result;
   } finally {
-    if (ok || ctx.hasEmittedOutput) commit();
+    if (ok || ctx.hasEmittedOutput) await commit();
   }
 }
 

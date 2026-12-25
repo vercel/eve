@@ -106,16 +106,18 @@ export function createWorkspaceHarness(options?: WorkspaceHarnessOptions): Harne
   const provider = options?.sandboxProvider;
   return defineHarness({
     async instructions(ctx, below) {
-      const hasSandboxTool = Object.keys(ctx.tools).some((name) => SANDBOX_TOOL_NAMES.has(name));
-      const cwdPromise = hasSandboxTool
-        ? provider === undefined
-          ? undefined
-          : STATIC_WORKSPACE_ROOT_PROVIDERS.has(provider)
-            ? WORKSPACE_ROOT
-            : provider === "host"
-              ? options?.resolveHostCwd?.()
-              : undefined
-        : undefined;
+      const cwdPromise = ctx.getTools().then((tools) => {
+        const hasSandboxTool = Object.keys(tools).some((name) => SANDBOX_TOOL_NAMES.has(name));
+        return hasSandboxTool
+          ? provider === undefined
+            ? undefined
+            : STATIC_WORKSPACE_ROOT_PROVIDERS.has(provider)
+              ? WORKSPACE_ROOT
+              : provider === "host"
+                ? options?.resolveHostCwd?.()
+                : undefined
+          : undefined;
+      });
       const [blocks, cwd] = await Promise.all([below(), cwdPromise]);
       const parts = [
         ...(cwd === undefined ? [] : [`Current working directory: ${cwd}`]),

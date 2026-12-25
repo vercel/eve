@@ -76,7 +76,8 @@ export function createMaxStepsHarness(
         return action;
       }
       const turnId = ctx.turn?.id ?? "";
-      const key = `${ctx.reason}:${ctx.history.length}:${ctx.calls.length}`;
+      const history = await ctx.getHistory();
+      const key = `${ctx.reason}:${history.length}:${ctx.calls.length}`;
       const cur = maxStepsState.get();
       let count = cur && cur.turnId === turnId ? cur.count : 0;
       const isCallAction = effectiveAction.call !== undefined;

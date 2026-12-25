@@ -9,11 +9,10 @@ import { assertThreshold } from "#execution/compaction/strategies/budget.js";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { CompactionOverflowError, DEFAULT_COMPACTION_THRESHOLD } from "#shared/compaction.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
-import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
+import { harnessObserverContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
   chooseModel,
   hasStage,
-  modelSnapshotOf,
   once,
   runOnion,
   resolveStep,
@@ -24,9 +23,9 @@ import {
   type HarnessCompactContext,
   type HarnessCompactionCallRequest,
   type HarnessCompactionCallResult,
-  type HarnessContext,
   type HarnessModelSnapshot,
   type HarnessNativeCompaction,
+  type HarnessObserverContext,
   type HarnessTool,
   type InstructionBlock,
 } from "#shared/harness-definition.js";
@@ -76,9 +75,11 @@ export interface StrategyRun extends Pick<
   | "requested"
   | "triggerInputTokens"
 > {
-  readonly base: () => Promise<HarnessContext>;
+  readonly base: () => HarnessObserverContext;
   readonly defaultThreshold?: number;
   readonly estimateRatio: number;
+  readonly getInstructions: () => Promise<readonly InstructionBlock[]>;
+  readonly getTools: () => Promise<Readonly<Record<string, HarnessTool>>>;
   readonly summaryRatio: number;
   readonly model: Pick<
     HarnessModelSnapshot,
@@ -107,15 +108,21 @@ export async function compactionContext(
     throw new Error("A compaction is either requested or an overflow retry, never both.");
   }
   const { allowNative, isNativeEnabled, modelId, provider } = await run.identity();
-  const base = await run.base();
+  const base = run.base();
   const baseNative =
     allowNative === false ? undefined : run.nativeCompaction?.nativeFor({ modelId, provider });
   const nativeCompaction =
     baseNative === undefined || isNativeEnabled === undefined
       ? baseNative
       : { ...baseNative, isEnabled: isNativeEnabled };
-  let history: EveModelMessage[] | undefined;
-  let promptMessages: EveModelMessage[] | undefined;
+  const getHistory = once((): readonly EveModelMessage[] =>
+    cloneValue(fromAiSdkMessages(input.history)),
+  );
+  const getPromptMessages = once((): readonly EveModelMessage[] | undefined =>
+    input.promptMessages === undefined
+      ? undefined
+      : cloneValue(fromAiSdkMessages(input.promptMessages)),
+  );
   const native: HarnessNativeCompaction | undefined = nativeCompaction && {
     compact: async (options) => {
       const fraction = options?.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
@@ -133,10 +140,11 @@ export async function compactionContext(
     estimate: (messages) =>
       estimateTokens(toAiSdkMessages(messages) as HarnessModelMessage[], run.estimateRatio),
     fixedTokens: run.fixedTokens,
+    getHistory,
+    getInstructions: run.getInstructions,
+    getPromptMessages,
     ...(run.getSandbox !== undefined && { getSandbox: run.getSandbox }),
-    get history() {
-      return (history ??= cloneValue(fromAiSdkMessages(input.history)));
-    },
+    getTools: run.getTools,
     model: {
       ...run.model,
       id: modelId,
@@ -154,16 +162,6 @@ export async function compactionContext(
       summaryRatio: run.summaryRatio,
     },
   };
-  if (input.promptMessages !== undefined) {
-    const sourcePromptMessages = input.promptMessages;
-    Object.defineProperty(ctx, "promptMessages", {
-      configurable: true,
-      enumerable: true,
-      get() {
-        return (promptMessages ??= cloneValue(fromAiSdkMessages(sourcePromptMessages)));
-      },
-    });
-  }
   return ctx;
 }
 
@@ -595,23 +593,21 @@ export async function decideHistory(
       tools: toPublicTools(await draft.tools(), store.session().rootSessionId !== undefined),
     };
   });
+  const getInstructions = once(async () => (await loadSnapshot()).instructions);
+  const getTools = once(async () => (await loadSnapshot()).tools);
   const defaultThreshold = agentSettings(runtime).thresholdPercent;
   const nativeCompaction = runtime.hostPorts.provider.nativeCompaction;
   const runAt = (run: DecideRun, history: readonly HarnessModelMessage[]): StrategyRun =>
     definedFields<StrategyRun>({
       abortSignal: config.abortSignal ?? new AbortController().signal,
-      base: async () => {
-        const { instructions, tools } = await loadSnapshot();
+      base: () => {
         const session = store.session();
-        return harnessContext(
+        return harnessObserverContext(
           ctx,
           definedFields({
             history,
-            instructions,
-            model: modelSnapshotOf(turnReference),
             outputSchema: session.outputSchema,
             sessionId: session.sessionId,
-            tools,
             view: store.view().projection.view,
           }),
         );
@@ -621,6 +617,8 @@ export async function decideHistory(
       defaultThreshold,
       estimateRatio: scale,
       fixedTokens,
+      getInstructions,
+      getTools,
       triggerInputTokens: change.triggerInputTokens,
       getSandbox: async (options) => {
         const access = ctx.get(SandboxKey);

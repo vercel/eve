@@ -358,7 +358,17 @@ export async function chooseModel(
     fns,
     undefined,
     (fn, _, below) =>
-      fn({ ...input, model: undefined, system: [], tools: EMPTY_TOOLS }, () => below()),
+      fn(
+        {
+          ...input,
+          getModel: async () => undefined,
+          getTools: async () => ({}),
+          model: undefined,
+          system: [],
+          tools: EMPTY_TOOLS,
+        },
+        () => below(),
+      ),
     () => undefined,
   );
   if (choice && (input.where.model?.purpose ?? "turn") === "turn")

@@ -47,6 +47,8 @@ function makeTurnCallCtx(
   const { request, ...rest } = overrides;
   return {
     compact: async () => true,
+    getEstimatedInputTokens: async () => undefined,
+    getTasks: async () => undefined,
     hasEmittedOutput: false,
     model: { id: "anthropic/claude-sonnet-4" },
     purpose: "turn",
@@ -66,6 +68,8 @@ function makeCompactionCallCtx(
 ): HarnessCompactionCallContext {
   const { request, ...rest } = overrides;
   return {
+    getEstimatedInputTokens: async () => undefined,
+    getTasks: async () => undefined,
     hasEmittedOutput: false,
     model: { id: "anthropic/claude-sonnet-4" },
     purpose: "compaction",
@@ -344,7 +348,7 @@ describe("policy-as-harness default model-call layers", () => {
     expect(
       await capFor(
         makeTurnCallCtx({
-          estimatedInputTokens: 197_000,
+          getEstimatedInputTokens: async () => 197_000,
           model: { contextWindowTokens: 200_000, id: "anthropic/claude-sonnet-4" },
           request: { messages: [{ content: "short", role: "user" }] },
         }),

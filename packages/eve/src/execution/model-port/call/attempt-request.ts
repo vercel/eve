@@ -65,13 +65,7 @@ export async function shapeAttemptRequest(
   projectedMessages: readonly ModelMessage[],
   turnMessages: readonly HarnessModelMessage[],
 ) {
-  const {
-    active,
-    catalog: activeCatalog,
-    instructions: activeInitialInstructions,
-    snapshot: activeSnapshot,
-    tools: activeDraftTools,
-  } = target;
+  const { active, catalog: activeCatalog, snapshot: activeSnapshot } = target;
   const nativeCompaction = runtime.hostPorts.provider.nativeCompaction;
   let catalog = activeCatalog;
   let instructions = prepared.instructions;
@@ -124,8 +118,6 @@ export async function shapeAttemptRequest(
       attempt + 1,
       activeSnapshot,
       request.history,
-      activeInitialInstructions,
-      activeDraftTools,
       activeCatalog.directory,
       baseRequest,
       (a) => pendingAnnouncements.push(a),

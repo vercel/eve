@@ -140,13 +140,15 @@ describe("model-port and compaction wire invariants (seeded property fuzzer)", (
     const overLimitSession = createCoreSession({
       agent: {
         harness: defineHarness({
-          compact: (ctx) =>
-            ctx.history.length >= 2
+          compact: async (ctx) => {
+            const history = await ctx.getHistory();
+            return history.length >= 2
               ? [
-                  ...ctx.history,
+                  ...history,
                   { content: "oversized payload ".repeat(500), kind: "user", role: "user" },
                 ]
-              : undefined,
+              : undefined;
+          },
         }),
         model: overLimitModel.model,
         modelContextWindowTokens: 500,
