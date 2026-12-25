@@ -4,8 +4,9 @@ import {
   readSandboxRefMeta,
   type MediaMetadata,
 } from "#shared/attachments/media-metadata.js";
-import { isDeeplyFrozenData } from "#shared/value-delta.js";
 import { base64ToBytes, utf8ByteLength } from "#shared/bytes.js";
+import { isObject } from "#shared/guards.js";
+import { isDeeplyFrozenData } from "#shared/value-delta.js";
 
 const HEADER_BASE64_CHARS = 96 * 1024;
 const REMOTE_URL = /^https?:\/\//i;
@@ -41,7 +42,6 @@ function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown
   const prototype = Object.getPrototypeOf(value);
   return (
     (prototype === Object.prototype || prototype === null) &&
-    !isOpaqueProviderPart(value) &&
     estimateFilePartTokens(value) === undefined
   );
 }
@@ -242,8 +242,8 @@ function stringifyIterative(
 
 function measure(value: unknown): Measurement {
   let mediaTokens = 0;
+  const target = stripMessageOpaqueProviderPayloads(value);
   const replacer = (_key: string, candidate: unknown): unknown => {
-    if (isOpaqueProviderPart(candidate)) return withoutEncryptedContent(candidate);
     const media = estimateFilePartTokens(candidate);
     if (media === undefined) return candidate;
     mediaTokens += media;
@@ -255,11 +255,11 @@ function measure(value: unknown): Measurement {
   };
   let serialized: string | undefined;
   try {
-    serialized = JSON.stringify(value, replacer);
+    serialized = JSON.stringify(target, replacer);
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
     mediaTokens = 0;
-    serialized = stringifyIterative(value, replacer);
+    serialized = stringifyIterative(target, replacer);
   }
   const bytes = utf8ByteLength(serialized ?? "");
   const densityTokens =
@@ -332,35 +332,61 @@ function denseTextTokens(
   return bonus >= minBonus ? bonus : 0;
 }
 
-interface OpaqueProviderPart {
-  readonly type: "custom";
-  readonly providerOptions: Readonly<Record<string, unknown>>;
-}
+const OPAQUE_PROVIDER_OPTION_KEYS = new Set([
+  "encryptedContent",
+  "reasoningEncryptedContent",
+  "redactedData",
+  "signature",
+  "thoughtSignature",
+]);
 
-function isOpaqueProviderPart(value: unknown): value is OpaqueProviderPart {
-  if (value === null || typeof value !== "object") return false;
-  const part = value as { readonly type?: unknown; readonly providerOptions?: unknown };
-  return (
-    part.type === "custom" &&
-    part.providerOptions !== null &&
-    typeof part.providerOptions === "object"
+function withoutOpaqueProviderPayloads(
+  providerOptions: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  return Object.fromEntries(
+    Object.entries(providerOptions).map(([provider, options]) => [
+      provider,
+      isObject(options)
+        ? Object.fromEntries(
+            Object.entries(options).filter(([key]) => !OPAQUE_PROVIDER_OPTION_KEYS.has(key)),
+          )
+        : options,
+    ]),
   );
 }
 
-function withoutEncryptedContent(part: OpaqueProviderPart): unknown {
-  return {
-    ...part,
-    providerOptions: Object.fromEntries(
-      Object.entries(part.providerOptions).map(([provider, options]) => [
-        provider,
-        options !== null && typeof options === "object"
-          ? Object.fromEntries(
-              Object.entries(options).filter(([key]) => key !== "encryptedContent"),
-            )
-          : options,
-      ]),
-    ),
-  };
+function stripPartProviderOptions(part: unknown): unknown {
+  if (!isObject(part)) return part;
+  if (isObject(part.providerOptions)) {
+    return { ...part, providerOptions: withoutOpaqueProviderPayloads(part.providerOptions) };
+  }
+  if (
+    part.type === "provider-opaque" &&
+    isObject(part.payload) &&
+    isObject(part.payload.providerOptions)
+  ) {
+    return {
+      ...part,
+      payload: {
+        ...part.payload,
+        providerOptions: withoutOpaqueProviderPayloads(part.payload.providerOptions),
+      },
+    };
+  }
+  return part;
+}
+
+function stripMessageOpaqueProviderPayloads(value: unknown): unknown {
+  if (!isObject(value)) return value;
+  const cleaned = stripPartProviderOptions(value) as Readonly<Record<string, unknown>>;
+  const { content } = cleaned;
+  if (typeof cleaned.role === "string" && Array.isArray(content)) {
+    const nextContent = content.map(stripPartProviderOptions);
+    if (nextContent.some((part, index) => part !== content[index])) {
+      return { ...cleaned, content: nextContent };
+    }
+  }
+  return cleaned;
 }
 
 function estimateFilePartTokens(value: unknown): number | undefined {

@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { buildStaticManifest } from "#compiler/build-manifest.js";
 import { resolveCompiledRuntimeModelCatalogCachePath } from "#compiler/model-catalog.js";
+import { ContextContainer } from "#context/container.js";
+import { chooseModel } from "#definitions/harness/stack.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import {
   createDiskRuntimeCompiledArtifactsSource,
@@ -270,6 +272,28 @@ describe("buildStaticManifest end-to-end", () => {
     );
     expect(onlineAgent.settings.compaction?.thresholdPercent).toBe(70);
     expect(onlineAgent.settings.compaction?.model?.id).toBe("openai/gpt-5.4");
+    const onlineStack = await onlineAgent.harness();
+    const onlineCtx = new ContextContainer();
+    const onlineTurnChoice = await chooseModel(onlineStack, onlineCtx, {
+      container: onlineCtx,
+      mode: "evaluate",
+      where: { model: { purpose: "turn" } },
+    });
+    expect(onlineTurnChoice?.reference).toMatchObject({
+      contextWindowTokens: 300_000,
+      id: "openai/gpt-5.4-thinking",
+      maxOutputTokens: 32_000,
+    });
+    const onlineCompactionChoice = await chooseModel(onlineStack, onlineCtx, {
+      container: onlineCtx,
+      mode: "evaluate",
+      where: { model: { purpose: "compaction" } },
+    });
+    expect(onlineCompactionChoice?.reference).toMatchObject({
+      contextWindowTokens: 300_000,
+      id: "openai/gpt-5.4",
+      maxOutputTokens: 32_000,
+    });
     const hydratedMain = await resolveRuntimeModelSelection({
       durability: "durable",
       modelMetadata: onlineAgent.modelMetadata!,

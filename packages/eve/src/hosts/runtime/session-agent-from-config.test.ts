@@ -1,15 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { assembleNodeConfig } from "#compiler/assemble-agent-config.js";
+import { ContextContainer } from "#context/container.js";
+import { SessionIdKey } from "#context/keys.js";
+import { chooseModel } from "#definitions/harness/stack.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
+import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { toCoreAgentInput } from "#hosts/runtime/blueprint.js";
 import {
   sessionAgentFromConfig,
   toServerCoreAgentInput,
 } from "#hosts/runtime/lower-agent-config.js";
+import { createModelMetadata } from "#internal/model-catalog.js";
 import { call } from "#public/events/index.js";
 import { askQuestion as browserAskQuestion } from "#public/tools/ask-question-browser.js";
 import { askQuestion as serverAskQuestion } from "#public/tools/ask-question.js";
@@ -409,4 +414,136 @@ describe("static toolResultFrom registration", () => {
       }
     },
   );
+});
+
+describe("static model metadata hydration", () => {
+  it("hydrates static turn and compaction models, preserves identity and overrides, and recovers from transient catalog errors", async () => {
+    const metadata = createModelMetadata({
+      catalog: {
+        models: [
+          {
+            providers: [
+              {
+                contextWindowTokens: 1_000_000,
+                maxOutputTokens: 1_000_000,
+                provider: "google",
+                providerModelId: "gemini-4-neon",
+              },
+            ],
+            slug: "google/gemini-4-neon",
+          },
+          {
+            providers: [
+              {
+                contextWindowTokens: 300_000,
+                maxOutputTokens: 32_000,
+                provider: "openai",
+                providerModelId: "gpt-5.4",
+              },
+            ],
+            slug: "openai/gpt-5.4",
+          },
+        ],
+        providerAliases: {},
+      },
+      fetchedAt: "2026-12-25T00:00:00.000Z",
+    });
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "static-model-hydration");
+    enterSessionProjection(ctx, undefined);
+    const pick = async (
+      stack: Awaited<ReturnType<ReturnType<typeof sessionAgentFromConfig>["harness"]>>,
+      purpose: "turn" | "compaction" = "turn",
+    ) =>
+      chooseModel(stack, ctx, {
+        container: ctx,
+        mode: "evaluate",
+        where: { model: { purpose } },
+      });
+
+    let attempts = 0;
+    const flakyMetadata = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("transient catalog outage");
+      return metadata;
+    });
+    const staticDef = {
+      compaction: { model: "openai/gpt-5.4" },
+      model: "google/gemini-4-neon",
+      reasoning: "high" as const,
+    };
+    const core = createCoreAgent(
+      toServerCoreAgentInput(staticDef, "gemini-agent", undefined, undefined, {
+        modelMetadata: flakyMetadata,
+      }),
+    );
+    expect(core.agentIdentity.defaultModelId).toBe("google/gemini-4-neon");
+    expect((await pick(core.harness))?.reference.contextWindowTokens).toBeUndefined();
+    const hydratedTurn = await pick(core.harness);
+    expect(hydratedTurn?.reference).toMatchObject({
+      contextWindowTokens: 1_000_000,
+      id: "google/gemini-4-neon",
+      maxOutputTokens: 1_000_000,
+      reasoning: "high",
+    });
+    await pick(core.harness);
+    expect(flakyMetadata).toHaveBeenCalledTimes(2);
+    expect((await pick(core.harness, "compaction"))?.reference).toMatchObject({
+      contextWindowTokens: 300_000,
+      id: "openai/gpt-5.4",
+      maxOutputTokens: 32_000,
+    });
+
+    const directSdk = createScriptedModel(["ok"], {
+      modelId: "gemini-4-neon",
+      provider: "google.generative-ai",
+    }).model;
+    const directChoice = await pick(
+      await sessionAgentFromConfig(
+        { model: directSdk },
+        { modelMetadata: async () => metadata },
+      ).harness(),
+    );
+    expect(directChoice?.model).toBe(directSdk);
+    expect(directChoice?.reference).toMatchObject({
+      contextWindowTokens: 1_000_000,
+      id: "google/gemini-4-neon",
+    });
+
+    const gatewaySdk = createScriptedModel(["ok"], {
+      modelId: "google/gemini-4-neon",
+      provider: "gateway",
+    }).model;
+    const gatewayChoice = await pick(
+      await sessionAgentFromConfig(
+        { model: gatewaySdk },
+        { modelMetadata: async () => metadata },
+      ).harness(),
+    );
+    expect(gatewayChoice?.reference).toMatchObject({
+      contextWindowTokens: 1_000_000,
+      id: "google/gemini-4-neon",
+    });
+
+    const unusedMetadata = vi.fn(async () => metadata);
+    const explicitChoice = await pick(
+      await sessionAgentFromConfig(
+        { model: "google/gemini-4-neon", modelContextWindowTokens: 96_000 },
+        { modelMetadata: unusedMetadata },
+      ).harness(),
+    );
+    expect(explicitChoice?.reference.contextWindowTokens).toBe(96_000);
+    expect(unusedMetadata).not.toHaveBeenCalled();
+
+    const overriddenChoice = await pick(
+      await sessionAgentFromConfig(
+        {
+          harness: defineHarness({ model: () => "openai/gpt-5.4" }),
+          model: "google/gemini-4-neon",
+        },
+        { modelMetadata: async () => metadata },
+      ).harness(),
+    );
+    expect(overriddenChoice?.reference.id).toBe("openai/gpt-5.4");
+  });
 });

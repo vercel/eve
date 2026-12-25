@@ -236,18 +236,6 @@ export const staticModelLayer = (bundle: {
             : { reference: bundle.turnAgent.model! },
       };
 
-export const compactionModelLayer = (
-  reference: RuntimeModelReference | undefined,
-): HarnessLayer | undefined =>
-  reference === undefined
-    ? undefined
-    : {
-        id: "eve.model.compaction",
-        label: "agent.ts#compaction.model",
-        resolveModel: (run, below) =>
-          run.where.model?.purpose === "compaction" ? { reference } : below(),
-      };
-
 export function dynamicModelSlotLayer(
   slot: { readonly id: string; readonly label: string },
   choose: (ctx: Parameters<Parameters<typeof dynamicLayer>[1]>[0]) => Promise<unknown> | unknown,

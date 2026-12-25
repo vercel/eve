@@ -14,7 +14,7 @@ import { defineModel } from "#models/definition.js";
 import { agent } from "#public/tools/agent.js";
 import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
-import { compactionModelLayer, parentModelLayerFor } from "#compiler/stack/compiled-stack.js";
+import { parentModelLayerFor } from "#compiler/stack/compiled-stack.js";
 import { chooseModel, currentModel, stackOf } from "./harness/stack.js";
 import { defineHarness } from "#shared/harness-definition.js";
 
@@ -336,7 +336,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
 });
 
 describe("chooseModel with purpose: compaction", () => {
-  it("composes user defineHarness({ model }) over compactionModelLayer without overwriting ChosenModelKey", async () => {
+  it("composes user defineHarness({ model }) over a compaction model layer without overwriting ChosenModelKey", async () => {
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, "s-compaction-model");
     enterSessionProjection(ctx, undefined);
@@ -367,7 +367,17 @@ describe("chooseModel with purpose: compaction", () => {
       layers: [
         parentModelLayerFor(),
         ...userHarness.layers,
-        compactionModelLayer({ id: "anthropic/claude-haiku-4.5" })!,
+        {
+          id: "eve.model.compaction",
+          label: "agent.ts#compaction.model",
+          resolveModel: (
+            run: { readonly where: { readonly model?: { readonly purpose: string } } },
+            below: () => Promise<unknown>,
+          ) =>
+            run.where.model?.purpose === "compaction"
+              ? { reference: { id: "anthropic/claude-haiku-4.5" } }
+              : (below() as never),
+        },
         {
           id: "eve.model",
           label: "agent.ts#model",
