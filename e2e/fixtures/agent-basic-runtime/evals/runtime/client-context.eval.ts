@@ -1,15 +1,23 @@
+import assert from "node:assert/strict";
 import { defineEval } from "eve/evals";
 import { satisfies } from "eve/evals/expect";
+import type { AuditedModelCall, AuditedSessionCalls } from "../../agent/lib/request-audit";
+
 const FIRST_CLIENT_CONTEXT_TOKEN = "clientctx-first-W7R2";
 const SECOND_CLIENT_CONTEXT_TOKEN = "clientctx-second-P9K4";
-const CLIENT_CONTEXT_TOKEN_PATTERN = /\bclientctx-[A-Za-z0-9-]+\b/g;
+
+function messageTextOf(call: AuditedModelCall): string {
+  return call.messages.map((message) => message.text).join("\n");
+}
 
 /**
  * Core session-route runtime behavior: per-turn client context delivery.
  *
- * The first reply omits its context token. The second turn then asks the model
- * to enumerate the token currently visible, proving that only fresh context
- * reaches the model while ordinary session history remains durable.
+ * Verifies turn-local omission directly on the outbound model messages rather
+ * than asking a reasoning model to self-report what it sees (replayed encrypted
+ * thought signatures can otherwise recall an earlier turn's token even when the
+ * wire messages omit it), while still exercising the real provider turn and
+ * verifying the model receives the fresh token and durable session history.
  */
 export default defineEval({
   tags: ["real-model"],
@@ -20,30 +28,66 @@ export default defineEval({
       clientContext: [`The client context token is ${FIRST_CLIENT_CONTEXT_TOKEN}.`],
     });
     const session = first.session;
+    first.expectOk();
     first.messageIncludes("READY");
 
     const second = await session.send(
-      "Reply with every token beginning with clientctx- that is visible anywhere in your model input, one per line, and nothing else.",
+      "Reply with the current client context token from this turn, and nothing else.",
       {
         clientContext: [`The client context token is ${SECOND_CLIENT_CONTEXT_TOKEN}.`],
       },
     );
 
     t.succeeded();
-    const tokens = second.reply?.match(CLIENT_CONTEXT_TOKEN_PATTERN) ?? [];
+    second.expectOk();
+    second.messageIncludes(SECOND_CLIENT_CONTEXT_TOKEN);
+
+    const auditResponse = await t.target.fetch(
+      `/request-audit?sessionId=${encodeURIComponent(session.id)}`,
+      { signal: t.abortSignal },
+    );
+    assert.equal(auditResponse.ok, true, `request-audit route failed (${auditResponse.status})`);
+    const { calls } = (await auditResponse.json()) as AuditedSessionCalls;
+    const turnCalls = calls.filter((call) => call.purpose === "turn");
+    assert(
+      turnCalls.length >= 2,
+      `expected at least 2 outbound model calls, saw ${turnCalls.length}`,
+    );
+
+    const firstCallText = messageTextOf(turnCalls[0]!);
+    const secondCall = turnCalls.at(-1)!;
+    const secondCallText = messageTextOf(secondCall);
+
     await t.require(
-      tokens,
-      satisfies<readonly string[]>(
-        (observed) =>
-          observed.filter((token) => token === SECOND_CLIENT_CONTEXT_TOKEN).length === 1,
-        "contains the fresh client context token exactly once",
+      firstCallText,
+      satisfies<string>(
+        (text) =>
+          text.includes(FIRST_CLIENT_CONTEXT_TOKEN) && !text.includes(SECOND_CLIENT_CONTEXT_TOKEN),
+        "turn 1 outbound model input contains only the first client context token",
       ),
     );
     await t.require(
-      tokens,
-      satisfies<readonly string[]>(
-        (observed) => !observed.includes(FIRST_CLIENT_CONTEXT_TOKEN),
-        "does not contain the first turn's client context token",
+      secondCallText,
+      satisfies<string>(
+        (text) => text.includes(SECOND_CLIENT_CONTEXT_TOKEN),
+        "turn 2 outbound model input contains the fresh client context token",
+      ),
+    );
+    await t.require(
+      secondCallText,
+      satisfies<string>(
+        (text) => !text.includes(FIRST_CLIENT_CONTEXT_TOKEN),
+        "turn 2 outbound model input omits the first turn's ephemeral client context token",
+      ),
+    );
+    await t.require(
+      secondCall.messages,
+      satisfies<AuditedModelCall["messages"]>(
+        (messages) =>
+          messages.some(
+            (message) => message.role === "assistant" && message.text.includes("READY"),
+          ),
+        "turn 2 outbound model input retains durable turn 1 session history",
       ),
     );
   },
