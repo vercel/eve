@@ -26,6 +26,17 @@ export interface SessionStorage {
     expectedVersion: string | null,
     value: string,
   ): Promise<{ readonly ok: true; readonly version: string } | { readonly ok: false }>;
+  /**
+   * Optional batch compare-and-swap hook executing independent CAS operations in one roundtrip
+   * or transaction, returning one result per input operation in the same order.
+   */
+  casMany?(
+    ops: readonly {
+      readonly key: string;
+      readonly expectedVersion: string | null;
+      readonly value: string;
+    }[],
+  ): Promise<readonly ({ readonly ok: true; readonly version: string } | { readonly ok: false })[]>;
   /** Deletes a single `key` if present (no-op when absent). */
   delete(key: string): Promise<void>;
   /** Optional bulk deletion removing every key starting with `prefix`. */

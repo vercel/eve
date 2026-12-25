@@ -310,6 +310,61 @@ describe("the session line store over SessionStorage", () => {
     expect(textDecoder.decode(second.value)).toBe("line-1\n");
     expect((await reader.read()).done).toBe(true);
   });
+
+  it("batches pending line writes through optional storage.casMany while preserving conflict detection", async () => {
+    const inner = createMemoryStorage();
+    let casCalls = 0;
+    let casManyCalls = 0;
+    const storage = {
+      ...inner,
+      cas: async (key: string, expectedVersion: string | null, value: string) => {
+        casCalls += 1;
+        return inner.cas(key, expectedVersion, value);
+      },
+      casMany: async (
+        ops: readonly {
+          readonly key: string;
+          readonly expectedVersion: string | null;
+          readonly value: string;
+        }[],
+      ) => {
+        casManyCalls += 1;
+        return Promise.all(ops.map((op) => inner.cas(op.key, op.expectedVersion, op.value)));
+      },
+    };
+
+    const pendingLines = [
+      { encoded: encodeText("l0\n"), seq: 0 },
+      { encoded: encodeText("l1\n"), seq: 1 },
+      { encoded: encodeText("l2\n"), seq: 2 },
+    ];
+    await drainPendingLines(storage, "s-batch", {
+      ...createInitialSessionRecord("s-batch", 0),
+      nextLineSeq: 3,
+      pendingLines,
+    });
+    expect(casManyCalls).toBe(1);
+    expect(casCalls).toBe(0);
+    await expect(storedLineCount(storage, "s-batch")).resolves.toBe(3);
+
+    await drainPendingLines(storage, "s-batch", {
+      ...createInitialSessionRecord("s-batch", 0),
+      nextLineSeq: 3,
+      pendingLines,
+    });
+    expect(casManyCalls).toBe(2);
+
+    await expect(
+      drainPendingLines(storage, "s-batch", {
+        ...createInitialSessionRecord("s-batch", 0),
+        nextLineSeq: 3,
+        pendingLines: [
+          { encoded: encodeText("l0\n"), seq: 0 },
+          { encoded: encodeText("corrupted\n"), seq: 1 },
+        ],
+      }),
+    ).rejects.toThrow(/already stores a different line at sequence 1/);
+  });
 });
 
 function encodeText(text: string): string {
