@@ -15,10 +15,14 @@ import {
   assertChannelBindingMatch,
   canAdmitDuringActiveTurn,
   createInitialSessionRecord,
+  deleteHistoryChunks,
   fromPendingDelivery,
+  HISTORY_CHUNK_SIZE,
   joinSessionContext,
+  loadHistoryChunks,
   parseSessionRecord,
   projectChannelBinding,
+  saveHistoryChunks,
   splitSessionContext,
   toPendingDelivery,
   type SessionRecord,
@@ -574,5 +578,60 @@ describe("SessionRecord v1 schema & context split", () => {
         alice,
       ),
     ).toBe(false);
+  });
+
+  it("caches immutable history chunks per storage instance and evicts on delete", async () => {
+    const inner = createMemoryStorage();
+    let getCalls = 0;
+    const storage = {
+      ...inner,
+      get: async (key: string) => {
+        getCalls += 1;
+        return inner.get(key);
+      },
+    };
+    const prefix = Array.from({ length: HISTORY_CHUNK_SIZE }, (_, i) => ({
+      content: `msg-${i}`,
+      kind: "user" as const,
+      role: "user" as const,
+    }));
+    const extra = [{ content: "msg-extra", role: "assistant" as const }];
+
+    const ids1 = await saveHistoryChunks(storage, "s-cache", prefix);
+    expect(ids1).toHaveLength(1);
+
+    const loaded1 = await loadHistoryChunks(storage, ids1);
+    expect(loaded1).toEqual(prefix);
+    expect(getCalls).toBe(1);
+
+    const loaded2 = await loadHistoryChunks(storage, ids1);
+    expect(loaded2).toEqual(prefix);
+    expect(getCalls).toBe(1);
+
+    const ids2 = await saveHistoryChunks(storage, "s-cache", [...loaded1, ...extra], ids1);
+    expect(ids2[0]).toBe(ids1[0]);
+    expect(ids2).toHaveLength(2);
+
+    const mutated = [
+      { content: "mutated", kind: "user" as const, role: "user" as const },
+      ...loaded1.slice(1),
+    ];
+    const ids3 = await saveHistoryChunks(storage, "s-cache", mutated, ids1);
+    expect(ids3[0]).not.toBe(ids1[0]);
+
+    let otherGets = 0;
+    const otherStorage = {
+      ...inner,
+      get: async (key: string) => {
+        otherGets += 1;
+        return inner.get(key);
+      },
+    };
+    const coldLoaded = await loadHistoryChunks(otherStorage, ids1);
+    expect(coldLoaded).toEqual(prefix);
+    expect(otherGets).toBe(1);
+
+    await deleteHistoryChunks(storage, ids1);
+    await expect(loadHistoryChunks(storage, ids1)).rejects.toThrow(/Missing history chunk/);
   });
 });
