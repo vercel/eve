@@ -242,7 +242,24 @@ export function createBashTool(
         resume: async (state, _event, ctx) => {
           const sandbox = await ctx.getSandbox!();
           const polled = await pollBashJobOnSandbox(sandbox, state as BashJobHandoff);
-          if (polled.status === "completed") return { done: polled.result };
+          if (polled.status === "completed") {
+            if (state.timeoutClamped === true && state.yieldDeadlineMs !== undefined) {
+              const prev = getBashExecutionMetadata(polled.result);
+              withBashExecutionMetadata(polled.result, {
+                disposition: prev?.disposition ?? "background",
+                effectiveWaitSeconds: state.waitSeconds ?? yieldSeconds,
+                ...(prev?.outPath !== undefined && { outPath: prev.outPath }),
+                ...(prev?.outVar !== undefined && { outVar: prev.outVar }),
+                pipestatus: prev?.pipestatus ?? null,
+                ...(state.requestedTimeoutSeconds !== undefined && {
+                  requestedTimeoutSeconds: state.requestedTimeoutSeconds,
+                }),
+                timedOut: prev?.timedOut ?? false,
+                timeoutClamped: true,
+              });
+            }
+            return { done: polled.result };
+          }
           const nowMs = ctx.now();
           const deadlineMs = state.deadlineMs ?? nowMs + MAX_BASH_TASK_MS;
           if (nowMs >= deadlineMs) {

@@ -56,7 +56,7 @@ const MEASURE_STREAM = `_eve_keep=0
 _eve_measure_stream() {
   [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] || return 1
   _eve_bytes=$(wc -c 2>/dev/null < "$1") || { _eve_bytes=0; _eve_keep=1; }
-  if [ "$_eve_bytes" -ge ${MAX_OUTPUT_BYTES} ]; then
+  if [ "$_eve_bytes" -gt ${MAX_OUTPUT_BYTES} ]; then
     _eve_keep=1
   elif [ "$_eve_keep" -eq 0 ] && [ "$_eve_bytes" -gt ${Math.min(MAX_OUTPUT_LINES, MAX_LINE_LENGTH)} ]; then
     LC_ALL=C awk 'NR > ${MAX_OUTPUT_LINES} || length($0) > ${MAX_LINE_LENGTH} { exit 1 }' 2>/dev/null < "$1" || _eve_keep=1
@@ -522,7 +522,7 @@ function buildStreamReadCommands(
     `    head -c ${INTERNAL_HEAD_SLICE_BYTES} stdout 2>/dev/null`,
     `    printf '%s' ${shellQuote(splitMarker)}`,
     `    tail -c ${INTERNAL_TAIL_SLICE_BYTES} stdout 2>/dev/null`,
-    `  elif [ "$out_bytes" -gt ${MAX_OUTPUT_BYTES} ]; then`,
+    `  elif [ ${codeExpr} -eq 0 ] && [ "$out_bytes" -gt ${MAX_OUTPUT_BYTES} ]; then`,
     `    tail -c ${MAX_OUTPUT_BYTES} stdout 2>/dev/null`,
     `  else`,
     `    cat stdout 2>/dev/null`,
@@ -703,22 +703,17 @@ export async function pollBashJobOnSandbox(
 export async function cancelBashJobOnSandbox(
   sandbox: SandboxSession,
   handoff: BashJobHandoff,
-  options: { readonly keepOutputDirectory?: boolean; readonly makeReadOnly?: boolean } = {},
+  options: { readonly keepOutputDirectory?: boolean } = {},
 ): Promise<void> {
   const pid = assertValidPid(handoff.pid);
-  const quoted = shellQuote(handoff.directory);
-  const suffix =
-    options.keepOutputDirectory === true
-      ? options.makeReadOnly === true
-        ? `; rm -f ${quoted}/init.sh ${quoted}/pipestatus ${quoted}/pid ${quoted}/launcher 2>/dev/null || true; [ -f ${quoted}/stdout ] && [ ! -L ${quoted}/stdout ] && chmod 0444 ${quoted}/stdout 2>/dev/null || true`
-        : ""
-      : `; rm -rf ${quoted}`;
+  const remove =
+    options.keepOutputDirectory === true ? "" : `; rm -rf ${shellQuote(handoff.directory)}`;
   try {
     await runInternalCommand(
       sandbox,
       Object.assign(
         {
-          command: `${killProcessGroupShell(pid)}${suffix}`,
+          command: `${killProcessGroupShell(pid)}${remove}`,
           maxOutputBytes: MAX_BASH_CONTROL_OUTPUT_BYTES,
         },
         { [Symbol.for("eve.sandbox.cleanup")]: true },
@@ -731,7 +726,13 @@ export async function timeoutBashJobOnSandbox(
   sandbox: SandboxSession,
   handoff: BashJobHandoff,
   message: string,
-  options: { readonly spillLimits?: Partial<BashSpillLimits> } = {},
+  options: {
+    readonly disposition?: "background" | "kill";
+    readonly effectiveWaitSeconds?: number;
+    readonly requestedTimeoutSeconds?: number;
+    readonly spillLimits?: Partial<BashSpillLimits>;
+    readonly timeoutClamped?: boolean;
+  } = {},
 ): Promise<BashCompletedResult> {
   const pid = assertValidPid(handoff.pid);
   const id = randomUUID();
@@ -739,6 +740,9 @@ export async function timeoutBashJobOnSandbox(
   const splitMarker = `eve-bash-split:${id}`;
   const quoted = shellQuote(handoff.directory);
   const limits = resolveSpillLimits(options.spillLimits);
+  const disposition = options.disposition ?? "background";
+  const effectiveWaitSeconds = options.effectiveWaitSeconds ?? BASH_YIELD_SECONDS;
+  const timeoutClamped = options.timeoutClamped ?? false;
   try {
     const raw = await runInternalCommand(sandbox, {
       command: [
@@ -766,13 +770,16 @@ export async function timeoutBashJobOnSandbox(
           truncated: parsed.streams.truncated,
         },
         {
-          disposition: "background",
-          effectiveWaitSeconds: BASH_YIELD_SECONDS,
+          disposition,
+          effectiveWaitSeconds,
           ...(parsed.outPath !== undefined && { outPath: parsed.outPath }),
           ...(parsed.outVar !== undefined && { outVar: parsed.outVar }),
           pipestatus: null,
+          ...(options.requestedTimeoutSeconds !== undefined && {
+            requestedTimeoutSeconds: options.requestedTimeoutSeconds,
+          }),
           timedOut: true,
-          timeoutClamped: false,
+          timeoutClamped,
         },
       );
     }
@@ -786,11 +793,14 @@ export async function timeoutBashJobOnSandbox(
       truncated: false,
     },
     {
-      disposition: "background",
-      effectiveWaitSeconds: BASH_YIELD_SECONDS,
+      disposition,
+      effectiveWaitSeconds,
       pipestatus: null,
+      ...(options.requestedTimeoutSeconds !== undefined && {
+        requestedTimeoutSeconds: options.requestedTimeoutSeconds,
+      }),
       timedOut: true,
-      timeoutClamped: false,
+      timeoutClamped,
     },
   );
 }
@@ -853,9 +863,7 @@ async function runCommand(
       });
     }
     let yielded = waited.kind === "yielded";
-    let claimed = await claimRunningJob(sandbox, directory, jobId, waitSeconds, {
-      includeHead: !yielded && onTimeout === "kill",
-    });
+    let claimed = await claimRunningJob(sandbox, directory, jobId, waitSeconds);
     if (claimed === undefined && yielded) {
       const remainingMs = Math.max(0, waitSeconds * 1000 - (Date.now() - startedAt));
       const finishedAfterYield = await waitUpTo(finished, remainingMs);
@@ -867,9 +875,7 @@ async function runCommand(
         });
       }
       yielded = false;
-      claimed = await claimRunningJob(sandbox, directory, jobId, waitSeconds, {
-        includeHead: onTimeout === "kill",
-      });
+      claimed = await claimRunningJob(sandbox, directory, jobId, waitSeconds);
     }
     if (claimed === undefined) {
       const raced = await waitUpTo(finished, FALLBACK_FINISH_GRACE_MS);
@@ -937,49 +943,17 @@ async function runCommand(
     }
     void finished.catch(() => {});
     if (!yielded && onTimeout === "kill") {
-      const oversized =
-        claimed.stdoutStream.totalBytes !== undefined &&
-        claimed.stdoutStream.totalBytes > limits.maxTotalBytes;
-      const previewCheck = formatStreamPreview(claimed.stdoutStream, undefined, true);
-      const shouldRetain = previewCheck.truncated && !oversized;
-      await cancelBashJobOnSandbox(
+      return await timeoutBashJobOnSandbox(
         sandbox,
         { directory: claimed.directory, pid: claimed.pid },
-        { keepOutputDirectory: shouldRetain, makeReadOnly: shouldRetain },
-      );
-      const formatted = await formatFinalizedStreams(
-        sandbox,
-        {
-          stderr: claimed.stderrStream,
-          stdout: { ...claimed.stdoutStream, fileRetained: shouldRetain, oversized },
-        },
-        {
-          directory: shouldRetain ? claimed.directory : undefined,
-          failureMode: true,
-          limits: spillLimits,
-        },
-      );
-      return withBashExecutionMetadata(
-        {
-          exitCode: 124,
-          status: "completed",
-          stderr: formatted.streams.stderr,
-          stdout: appendLine(
-            formatted.streams.stdout,
-            `Command timed out after ${waitSeconds} seconds and was killed.`,
-          ),
-          truncated: formatted.streams.truncated,
-        },
+        `Command timed out after ${waitSeconds} seconds and was killed.`,
         {
           disposition: "kill",
           effectiveWaitSeconds: clamping.effectiveWaitSeconds,
-          ...(formatted.outPath !== undefined && { outPath: formatted.outPath }),
-          ...(formatted.outVar !== undefined && { outVar: formatted.outVar }),
-          pipestatus: null,
           ...(clamping.requestedTimeoutSeconds !== undefined && {
             requestedTimeoutSeconds: clamping.requestedTimeoutSeconds,
           }),
-          timedOut: true,
+          spillLimits,
           timeoutClamped: clamping.timeoutClamped,
         },
       );
@@ -1018,7 +992,7 @@ function launchCommand(
   maxSpillFileBytes: number,
 ): string {
   const psFile = `${directory}/pipestatus`;
-  const trapBody = `printf "%s\\n" "\${PIPESTATUS[@]}" > ${shellQuote(psFile)} 2>/dev/null`;
+  const trapBody = `{ builtin printf "%s\\n" "\${PIPESTATUS[@]}" >| ${shellQuote(psFile)}; } 2>/dev/null`;
   const initBody = `unset BASH_ENV\ntrap ${shellQuote(trapBody)} EXIT\n`;
   return [
     `if command -v bash >/dev/null 2>&1 && kill -0 "$$" 2>/dev/null; then`,
@@ -1042,11 +1016,8 @@ async function claimRunningJob(
   directory: string,
   jobId: string,
   waitSeconds: number,
-  options: { readonly includeHead?: boolean } = {},
 ): Promise<ClaimedRunningJob | undefined> {
   const marker = `eve-bash:${jobId}`;
-  const splitMarker = `eve-bash-split:${jobId}-${randomUUID().slice(0, 8)}`;
-  const includeHead = options.includeHead === true;
   const raw = await runInternalCommand(sandbox, {
     command: [
       `cd ${shellQuote(directory)} 2>/dev/null || exit 0`,
@@ -1059,17 +1030,7 @@ async function claimRunningJob(
       `out_bytes="$(($(wc -c < stdout)))"`,
       `err_bytes=0; [ -f stderr ] && [ ! -L stderr ] && err_bytes="$(($(wc -c < stderr)))"`,
       `printf '%s %s %s %s\\n' ${marker} "$job_pid" "$out_bytes" "$err_bytes"`,
-      ...(includeHead
-        ? [
-            `if [ "$out_bytes" -gt ${INTERNAL_SPLIT_THRESHOLD_BYTES} ]; then`,
-            `  head -c ${INTERNAL_HEAD_SLICE_BYTES} stdout`,
-            `  printf '%s' ${shellQuote(splitMarker)}`,
-            `  tail -c ${INTERNAL_TAIL_SLICE_BYTES} stdout`,
-            `else`,
-            `  cat stdout`,
-            `fi`,
-          ]
-        : [`tail -c ${MAX_OUTPUT_BYTES} stdout`]),
+      `tail -c ${MAX_OUTPUT_BYTES} stdout`,
       `[ -f stderr ] && [ ! -L stderr ] && tail -c ${MAX_OUTPUT_BYTES} stderr >&2`,
     ].join("\n"),
     maxOutputBytes: MAX_BASH_INTERNAL_OUTPUT_BYTES,
@@ -1094,7 +1055,7 @@ async function claimRunningJob(
       oversized: false,
       pipestatus: null,
     }),
-    stdoutStream: buildBoundedFromRaw(stdoutText, outBytes, includeHead ? splitMarker : undefined, {
+    stdoutStream: buildBoundedFromRaw(stdoutText, outBytes, undefined, {
       fileRetained: false,
       oversized: false,
       pipestatus: null,
@@ -1480,6 +1441,15 @@ async function formatFinalizedStreams(
         : "",
   );
 
+  if (
+    options.directory !== undefined &&
+    (streams.stdout.fileRetained || streams.stderr.fileRetained) &&
+    stdoutSpill === undefined &&
+    stderrSpill === undefined
+  ) {
+    await cleanupEvictedSpills(sandbox, [options.directory]);
+  }
+
   return {
     ...(outPath !== undefined && { outPath }),
     ...(outVar !== undefined && { outVar }),
@@ -1541,6 +1511,17 @@ function formatStreamBody(stream: BoundedStream, failureMode: boolean): Formatte
           truncated: true,
         };
       }
+    }
+    if (stream.overflowed && stream.headText.length === 0) {
+      const tailResult = truncateTail(stream.tailText);
+      return {
+        headLines: 0,
+        kind: "tail",
+        output: tailResult.output,
+        outputLines: tailResult.outputLines,
+        tailLines: tailResult.outputLines,
+        truncated: true,
+      };
     }
     const result = truncateHeadTail(stream.tailText);
     if (!stream.overflowed && !result.truncated) {

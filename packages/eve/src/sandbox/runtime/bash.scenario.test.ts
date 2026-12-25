@@ -729,6 +729,124 @@ describe("executeBashOnSandbox with a real shell", () => {
     expect(polled.result.stdout).toContain("poll-03000 ");
     expect(getBashExecutionMetadata(polled.result)?.outVar).toBe("OUT_1");
   });
+
+  it("preserves the true head when polling a failed background job between 50 KiB and 100 KiB", async () => {
+    const { home, sandbox } = await createHostSandbox();
+    const session = withSessionFastPaths(sandbox, { jobsRoot: join(home, "jobs-poll-mid") });
+
+    const started = await executeBashOnSandbox(session, {
+      command:
+        "sleep 2; awk 'BEGIN{for(i=1;i<=1200;i++) printf \"mid-%05d %050d\\n\", i, i}'; exit 2",
+      timeout: 1,
+    });
+    if (started.status !== "running") throw new Error("expected running");
+    const handoff = { directory: started.outputDirectory, pid: started.pid };
+    const polled = await vi.waitFor(
+      async () => {
+        const next = await pollBashJobOnSandbox(session, handoff);
+        expect(next.status).toBe("completed");
+        return next;
+      },
+      { interval: 200, timeout: 10_000 },
+    );
+    if (polled.status !== "completed") return;
+    expect(polled.result.exitCode).toBe(2);
+    expect(polled.result.truncated).toBe(true);
+    expect(polled.result.stdout).toContain("showing first ");
+    expect(polled.result.stdout).toContain("mid-00001 ");
+    expect(polled.result.stdout).toContain("lines omitted");
+    expect(polled.result.stdout).toContain("mid-01200 ");
+    expect(getBashExecutionMetadata(polled.result)?.outVar).toBe("OUT_1");
+  });
+
+  it("cleans up retained job directories when output is exactly 50 KiB or multibyte CJK under JS char limits", async () => {
+    const { home, sandbox } = await createHostSandbox();
+    const jobsRoot = join(home, "jobs-noleak");
+    const session = withSessionFastPaths(sandbox, { jobsRoot });
+
+    const exact50k = await executeBashOnSandbox(session, {
+      command: "awk 'BEGIN{for(i=1;i<=512;i++) printf \"%099d\\n\", i}'",
+    });
+    expect(exact50k).toMatchObject({ exitCode: 0, status: "completed", truncated: false });
+    expect(getBashExecutionMetadata(exact50k)?.outVar).toBeUndefined();
+    expect(readdirSync(jobsRoot)).toEqual([]);
+
+    const multibyteCjk = await executeBashOnSandbox(session, {
+      command: `node -e 'process.stdout.write("日".repeat(1000) + "\\n")'`,
+    });
+    expect(multibyteCjk).toMatchObject({ exitCode: 0, status: "completed", truncated: false });
+    expect(getBashExecutionMetadata(multibyteCjk)?.outVar).toBeUndefined();
+    expect(readdirSync(jobsRoot)).toEqual([]);
+  });
+
+  it("evaluates spill limits and symlink refusal after killing the process group on onTimeout kill", async () => {
+    const { home, sandbox } = await createHostSandbox();
+    const jobsRoot = join(home, "jobs-postkill");
+    const session = withSessionFastPaths(sandbox, { jobsRoot });
+
+    const grewOnTerm = await executeBashOnSandbox(
+      session,
+      {
+        command: `trap 'awk "BEGIN{for(i=1;i<=2500;i++) printf \\"term-%05d %030d\\\\n\\", i, i}"; exit 143' TERM; echo start; sleep 60 & wait`,
+        timeout: 1,
+      },
+      { onTimeout: "kill", spillLimits: { maxTotalBytes: 60_000 } },
+    );
+    expect(grewOnTerm.status).toBe("completed");
+    if (grewOnTerm.status !== "completed") return;
+    expect(grewOnTerm.exitCode).toBe(124);
+    expect(grewOnTerm.truncated).toBe(true);
+    expect(grewOnTerm.stdout).toContain("full output unavailable");
+    expect(getBashExecutionMetadata(grewOnTerm)).toMatchObject({
+      disposition: "kill",
+      timedOut: true,
+    });
+    expect(getBashExecutionMetadata(grewOnTerm)?.outVar).toBeUndefined();
+    expect(readdirSync(jobsRoot)).toEqual([]);
+
+    const secretPath = join(home, "secret-target.txt");
+    await writeFile(secretPath, "TOP_SECRET_LEAK_GUARD\n".repeat(4000));
+    const swappedOnTerm = await executeBashOnSandbox(
+      session,
+      {
+        command: `trap 'd=$(ls -td ${JSON.stringify(jobsRoot)}/* | head -n 1); ln -sf ${JSON.stringify(secretPath)} "$d/stdout"; exit 143' TERM; seq 1 3000; sleep 60 & wait`,
+        timeout: 1,
+      },
+      { onTimeout: "kill" },
+    );
+    expect(swappedOnTerm.status).toBe("completed");
+    if (swappedOnTerm.status !== "completed") return;
+    expect(swappedOnTerm.exitCode).toBe(124);
+    expect(swappedOnTerm.stdout).not.toContain("TOP_SECRET_LEAK_GUARD");
+    expect(getBashExecutionMetadata(swappedOnTerm)?.outVar).toBeUndefined();
+    expect(readdirSync(jobsRoot)).toEqual([]);
+  });
+
+  it("keeps the BASH_ENV EXIT trap silent under set -x and immune to printf shadowing or noclobber", async () => {
+    const { home, sandbox } = await createHostSandbox();
+    const session = withSessionFastPaths(sandbox, { jobsRoot: join(home, "jobs-trap-hardening") });
+
+    const xtrace = await executeBashOnSandbox(session, {
+      command: "set -x; (exit 2) | cat",
+    });
+    expect(xtrace).toMatchObject({ exitCode: 0, status: "completed", stderr: "" });
+    expect(xtrace.stdout).not.toContain("PIPESTATUS");
+    expect(xtrace.stdout).not.toContain("builtin printf");
+    expect(getBashExecutionMetadata(xtrace)?.pipestatus).toEqual([2, 0]);
+    expect(await bash.toModelOutput!(xtrace, toolOutputContext("bash", "ps_xtrace"))).toMatchObject(
+      { type: "text", value: expect.stringContaining("[stages: 2 | 0]") },
+    );
+
+    const shadowed = await executeBashOnSandbox(session, {
+      command: "set -o noclobber; printf() { echo SHADOWED; }; (exit 3) | cat",
+    });
+    expect(shadowed).toMatchObject({ exitCode: 0, status: "completed", stderr: "", stdout: "" });
+    expect(getBashExecutionMetadata(shadowed)?.pipestatus).toEqual([3, 0]);
+    expect(await bash.toModelOutput!(shadowed, toolOutputContext("bash", "ps_shadow"))).toEqual({
+      type: "text",
+      value: "(no output)\n[stages: 3 | 0]",
+    });
+  });
 });
 
 async function createHostSandbox(): Promise<{
