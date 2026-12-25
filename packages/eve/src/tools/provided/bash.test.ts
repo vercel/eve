@@ -8,7 +8,12 @@ import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import { readTurnState } from "#harness/session-machine/state.js";
 import { parseSessionRecord, sessionStorageKey } from "#hosts/fenced/session-record.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
-import { BASH_MAX_YIELD_SECONDS, BASH_YIELD_SECONDS } from "#sandbox/runtime/bash.js";
+import {
+  BASH_MAX_YIELD_SECONDS,
+  BASH_YIELD_SECONDS,
+  getBashExecutionMetadata,
+  withBashExecutionMetadata,
+} from "#sandbox/runtime/bash.js";
 import {
   defineHarness,
   type HarnessSteerWorkContext,
@@ -21,7 +26,15 @@ import { toolOutputContext } from "#testing/tool-output-context.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 import { askQuestion } from "./ask-question.js";
-import { bash, createBashTool, type BashToolOutput } from "./bash.js";
+import {
+  bash,
+  BASH_GUIDANCE_REVISION,
+  BASH_INPUT_SCHEMA,
+  BASH_OUTPUT_SCHEMA,
+  BASH_QUOTING_GUIDANCE,
+  createBashTool,
+  type BashToolOutput,
+} from "./bash.js";
 import { sleep } from "./sleep.js";
 
 const finished: BashToolOutput = {
@@ -101,6 +114,102 @@ describe("bash model output", () => {
       await bash.toModelOutput!(output as BashToolOutput, toolOutputContext("bash", "call_1")),
     ).toEqual(expected);
   });
+
+  it("exposes vanilla { command, timeout? } schema and verbatim asec.guidance.v1 quoting guidance (ASEC-T06, ASEC-T07)", () => {
+    expect(BASH_GUIDANCE_REVISION).toBe("asec.guidance.v1");
+    const jsonSchema = BASH_INPUT_SCHEMA["~standard"].jsonSchema.input({
+      target: "draft-2020-12",
+    }) as {
+      additionalProperties?: unknown;
+      properties: Record<string, unknown>;
+      required?: unknown;
+      type?: unknown;
+    };
+    expect(jsonSchema).toMatchObject({
+      additionalProperties: false,
+      required: ["command"],
+      type: "object",
+    });
+    expect(Object.keys(jsonSchema.properties).sort()).toEqual(["command", "timeout"]);
+    expect(
+      "issues" in BASH_INPUT_SCHEMA["~standard"].validate({ command: "echo ok", timeout: 10 }),
+    ).toBe(false);
+    for (const extra of ["args", "env", "files", "outputFile", "mergeStderr"]) {
+      expect(
+        "issues" in BASH_INPUT_SCHEMA["~standard"].validate({ command: "echo ok", [extra]: "x" }),
+      ).toBe(true);
+    }
+    expect(bash.description).toContain(BASH_QUOTING_GUIDANCE);
+    expect(bash.description).toContain("$OUT_1");
+    expect(bash.description).toContain("[stages: ...]");
+    expect(bash.description).not.toContain("then any stderr under `[stderr]`");
+    expect(
+      BASH_OUTPUT_SCHEMA["~standard"].jsonSchema.output({ target: "draft-2020-12" }),
+    ).toBeDefined();
+  });
+
+  it("renders [stages: ...] and timeout clamping notices from internal metadata without breaking BASH_OUTPUT_SCHEMA wire keys", async () => {
+    const withStages: BashToolOutput = withBashExecutionMetadata(
+      { exitCode: 0, status: "completed", stderr: "", stdout: "rows\n", truncated: false },
+      {
+        disposition: "background",
+        effectiveWaitSeconds: 120,
+        pipestatus: [2, 0],
+        timedOut: false,
+        timeoutClamped: false,
+      },
+    );
+    expect(Object.keys(withStages).sort()).toEqual([
+      "exitCode",
+      "status",
+      "stderr",
+      "stdout",
+      "truncated",
+    ]);
+    expect(await bash.toModelOutput!(withStages, toolOutputContext("bash", "c_stages"))).toEqual({
+      type: "text",
+      value: "rows\n[stages: 2 | 0]",
+    });
+
+    const sigpipeSuppressed: BashToolOutput = withBashExecutionMetadata(
+      { exitCode: 0, status: "completed", stderr: "", stdout: "top\n", truncated: false },
+      {
+        disposition: "background",
+        effectiveWaitSeconds: 120,
+        pipestatus: [141, 0],
+        timedOut: false,
+        timeoutClamped: false,
+      },
+    );
+    expect(
+      await bash.toModelOutput!(sigpipeSuppressed, toolOutputContext("bash", "c_141")),
+    ).toEqual({
+      type: "text",
+      value: "top\n",
+    });
+
+    const earlyClampedMs: BashToolOutput = withBashExecutionMetadata(
+      { exitCode: 0, status: "completed", stderr: "", stdout: "done\n", truncated: false },
+      {
+        disposition: "background",
+        effectiveWaitSeconds: 30,
+        pipestatus: null,
+        requestedTimeoutSeconds: 120000,
+        timedOut: false,
+        timeoutClamped: true,
+      },
+    );
+    const earlyRendered = await bash.toModelOutput!(
+      earlyClampedMs,
+      toolOutputContext("bash", "c_clamp_early"),
+    );
+    expect(earlyRendered).toMatchObject({ type: "text" });
+    if (earlyRendered.type === "text") {
+      expect(earlyRendered.value).toContain("timeout is in seconds, not milliseconds");
+      expect(earlyRendered.value).toContain("effective foreground wait is 30s");
+      expect(earlyRendered.value).not.toContain("continued in background");
+    }
+  });
 });
 
 function createSlowFakeSandbox() {
@@ -158,7 +267,12 @@ describe("bash timeout mode", () => {
     const result = await pending;
 
     expect(result).toMatchObject({
-      done: { exitCode: 124, status: "completed", stdout: "working\n" },
+      done: {
+        exitCode: 124,
+        status: "completed",
+        stderr: "",
+        stdout: "working\nCommand timed out after 120 seconds and was killed.\n",
+      },
     });
     expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
   });
@@ -222,9 +336,73 @@ describe("bash timeout mode", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     const killed = await killedPending;
     expect(killed).toMatchObject({
-      done: { exitCode: 124, status: "completed", stdout: "working\n" },
+      done: {
+        exitCode: 124,
+        status: "completed",
+        stderr: "",
+        stdout: "working\nCommand timed out after 30 seconds and was killed.\n",
+      },
     });
     expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
+  });
+
+  it("emits timeout clamping notices for timeout=300 and timeout=120000 without killing early (ASEC-T15, ASEC-T16)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { runCommands, sandbox } = createSlowFakeSandbox();
+    const ctx = {
+      callId: "c-clamp",
+      getSandbox: async () => sandbox,
+      now: () => 1_000,
+      signal: new AbortController().signal,
+      toolDirectory: { descriptions: {}, names: [] },
+    } as never;
+    const fastBash = createBashTool({ yieldSeconds: 30 });
+    const spec = specOf(fastBash);
+
+    const p300 = Promise.resolve(spec.start({ command: "sleep 300", timeout: 300 }, ctx));
+    await vi.advanceTimersByTimeAsync(30_000);
+    const r300 = await p300;
+    expect("detach" in r300).toBe(true);
+    if ("detach" in r300) {
+      expect(r300.detach.receipt).toContain("waited 30s in foreground and continued in background");
+      expect(r300.detach.receipt).not.toContain("not milliseconds");
+      expect(getBashExecutionMetadata(r300.pendingOutput)).toMatchObject({
+        disposition: "background",
+        effectiveWaitSeconds: 30,
+        requestedTimeoutSeconds: 300,
+        timeoutClamped: true,
+      });
+    }
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(false);
+
+    const pMs = Promise.resolve(spec.start({ command: "sleep 300", timeout: 120000 }, ctx));
+    await vi.advanceTimersByTimeAsync(30_000);
+    const rMs = await pMs;
+    expect("detach" in rMs).toBe(true);
+    if ("detach" in rMs) {
+      expect(rMs.detach.receipt).toContain("timeout is in seconds, not milliseconds");
+      expect(rMs.detach.receipt).toContain("waited 30s in foreground and continued in background");
+      expect(getBashExecutionMetadata(rMs.pendingOutput)).toMatchObject({
+        disposition: "background",
+        effectiveWaitSeconds: 30,
+        requestedTimeoutSeconds: 120000,
+        timeoutClamped: true,
+      });
+    }
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(false);
+
+    const pDefault = Promise.resolve(spec.start({ command: "sleep 300" }, ctx));
+    await vi.advanceTimersByTimeAsync(30_000);
+    const rDefault = await pDefault;
+    expect("detach" in rDefault).toBe(true);
+    if ("detach" in rDefault) {
+      expect(rDefault.detach.receipt).not.toContain("[note: timeout=");
+      expect(getBashExecutionMetadata(rDefault.pendingOutput)).toMatchObject({
+        disposition: "background",
+        effectiveWaitSeconds: 30,
+        timeoutClamped: false,
+      });
+    }
   });
 
   it("promotes a slow bash call to a task with Started task receipt, runs a follow-up bash, and stops via eve__task_cancel", async () => {

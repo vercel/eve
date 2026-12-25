@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -8,11 +8,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
+import { bash } from "#tools/provided/bash.js";
+import { toolOutputContext } from "#testing/tool-output-context.js";
 
+import { bindSandboxAbortSignal } from "./abort-bound-session.js";
 import {
   BASH_YIELD_SECONDS,
   cancelBashJobOnSandbox,
   executeBashOnSandbox,
+  getBashExecutionMetadata,
   pollBashJobOnSandbox,
   timeoutBashJobOnSandbox,
 } from "./bash.js";
@@ -43,23 +47,44 @@ describe("executeBashOnSandbox with a real shell", () => {
     });
   });
 
-  it("returns a fast command's exit code and separate streams", async () => {
+  it("returns a fast command's exit code and chronologically merged streams (ASEC-T08)", async () => {
     const { sandbox } = await createHostSandbox();
 
     const result = await executeBashOnSandbox(sandbox, {
-      command: "echo out; echo err >&2; exit 3",
+      command: "{ printf 'A\\n'; printf 'B\\n' >&2; printf 'C\\n'; }; exit 3",
     });
 
     expect(result).toEqual({
       exitCode: 3,
       status: "completed",
-      stderr: "err\n",
-      stdout: "out\n",
+      stderr: "",
+      stdout: "A\nB\nC\n",
       truncated: false,
     });
+
+    const suppressed = await executeBashOnSandbox(sandbox, {
+      command: "{ printf 'X\\n'; printf 'Y\\n' >&2; } 2>/dev/null",
+    });
+    expect(suppressed).toEqual({
+      exitCode: 0,
+      status: "completed",
+      stderr: "",
+      stdout: "X\n",
+      truncated: false,
+    });
+
+    const pipedJson = await executeBashOnSandbox(sandbox, {
+      command: `{ printf '{"ok":true}\\n'; printf 'warn\\n' >&2; } | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log("parsed:" + d.ok)'`,
+    });
+    expect(pipedJson.status).toBe("completed");
+    if (pipedJson.status !== "completed") return;
+    expect(pipedJson.exitCode).toBe(0);
+    expect(pipedJson.stderr).toBe("");
+    expect(pipedJson.stdout).toContain("parsed:true");
+    expect(pipedJson.stdout).toContain("warn");
   });
 
-  it("names a file with the full output of a truncated stream without a second sandbox call", async () => {
+  it("saves truncated output as $OUT_1 / $OUT_2 without a second sandbox call (ASEC-T12)", async () => {
     const { sandbox } = await createHostSandbox();
     const runSpy = vi.spyOn(sandbox, "run");
 
@@ -75,28 +100,46 @@ describe("executeBashOnSandbox with a real shell", () => {
     expect(runSpy).not.toHaveBeenCalled();
     if (large.status !== "completed") throw new Error(`expected completed: ${large.status}`);
     if (huge.status !== "completed") throw new Error(`expected completed: ${huge.status}`);
-    const largePath = /^\[stdout truncated: showing last \d+ lines; full output: (\S+)\]\n/u.exec(
-      large.stdout,
-    )?.[1];
-    const hugePath = /^\[stdout truncated: showing last \d+ lines; full output: (\S+)\]\n/u.exec(
-      huge.stdout,
-    )?.[1];
+    const largeMatch =
+      /^\[output truncated: showing last \d+ lines; saved as \$(OUT_\d+) \((\S+)\)\]\n/u.exec(
+        large.stdout,
+      );
+    const hugeMatch =
+      /^\[output truncated: showing last \d+ lines; saved as \$(OUT_\d+) \((\S+)\)\]\n/u.exec(
+        huge.stdout,
+      );
+    expect(largeMatch?.[1]).toBe("OUT_1");
+    expect(hugeMatch?.[1]).toBe("OUT_2");
+    const largePath = largeMatch?.[2];
+    const hugePath = hugeMatch?.[2];
     expect(largePath).toBeDefined();
     expect(hugePath).toBeDefined();
     try {
-      expect(readFileSync(largePath!, "utf8").split("\n")).toHaveLength(5001);
-      expect(large.stdout.endsWith("4999\n5000\n")).toBe(true);
-      const stderrPath = join(largePath!, "..", "stderr");
-      expect(large.stderr).toContain(`full output: ${stderrPath}`);
-      expect(readFileSync(stderrPath, "utf8").split("\n")).toHaveLength(5001);
-      expect(large.stderr.endsWith("2\n1\n")).toBe(true);
+      expect(readFileSync(largePath!, "utf8").split("\n")).toHaveLength(10001);
+      expect(large.stderr).toBe("");
+      expect(large.stdout.endsWith("2\n1\n")).toBe(true);
       expect(huge.stderr).toBe("");
+      expect(statSync(largePath!).mode & 0o777).toBe(0o444);
+      expect(statSync(hugePath!).mode & 0o777).toBe(0o444);
+
+      const wrapped = bindSandboxAbortSignal(sandbox, new AbortController().signal);
+      const reused = await executeBashOnSandbox(wrapped, {
+        command:
+          'printf "%s|%s|%s\\n" "$(head -n 1 "$OUT_1")" "$(wc -l < "$OUT_2" | tr -d " ")" "$OUT_1"',
+      });
+      expect(reused).toMatchObject({
+        exitCode: 0,
+        status: "completed",
+        stderr: "",
+        stdout: `1|9000|${largePath}\n`,
+        truncated: false,
+      });
     } finally {
       await rm(join(largePath!, ".."), { force: true, recursive: true });
       await rm(join(hugePath!, ".."), { force: true, recursive: true });
     }
     expect(small).toMatchObject({ exitCode: 0, truncated: false });
-    expect(small.stdout).not.toContain("full output");
+    expect(small.stdout).not.toContain("saved as");
   });
 
   it("cleans up lines at the limit and retains a clipped final line without a newline", async () => {
@@ -119,12 +162,12 @@ describe("executeBashOnSandbox with a real shell", () => {
       truncated: true,
     });
     expect(clipped.stdout).toContain("[truncated]");
-    const path = /full output: (.+)\]\n/u.exec(clipped.stdout)?.[1];
+    const path = /saved as \$OUT_1 \((.+)\)\]\n/u.exec(clipped.stdout)?.[1];
     expect(path).toBeDefined();
     expect(readFileSync(path!, "utf8")).toBe(" ".repeat(MAX_LINE_LENGTH) + "x");
   });
 
-  it("retains a clipped multibyte stderr line when polling a completed job", async () => {
+  it("refuses symlinked stdout and retains a clipped multibyte legacy stderr line when polling a completed job (ASEC-T13)", async () => {
     const { home, sandbox } = await createHostSandbox();
     const directory = join(home, "completed-job");
     const stderr = "🌍".repeat(MAX_LINE_LENGTH / 2 + 1) + "\n";
@@ -136,11 +179,28 @@ describe("executeBashOnSandbox with a real shell", () => {
     const polled = await pollBashJobOnSandbox(sandbox, { directory, pid: process.pid });
     if (polled.status !== "completed") throw new Error("expected completed job");
     expect(polled.result).toMatchObject({ exitCode: 0, stdout: "", truncated: true });
-    expect(polled.result.stderr).toContain(`full output: ${directory}/stderr`);
+    expect(polled.result.stderr).toContain(`saved as $OUT_1 (${directory}/stderr)`);
     expect(readFileSync(join(directory, "stderr"), "utf8")).toBe(stderr);
+
+    const fifoDir = join(home, "fifo-job");
+    await mkdir(fifoDir);
+    await writeFile(join(fifoDir, "exit"), "0\n");
+    await runHostBash(`mkfifo ${JSON.stringify(join(fifoDir, "stdout"))}`, home);
+    const fifoPolled = await pollBashJobOnSandbox(sandbox, {
+      directory: fifoDir,
+      pid: process.pid,
+    });
+    if (fifoPolled.status !== "completed") throw new Error("expected completed fifo job");
+    expect(fifoPolled.result).toMatchObject({
+      exitCode: 0,
+      stderr: "",
+      stdout: "",
+      truncated: false,
+    });
+    expect(getBashExecutionMetadata(fifoPolled.result)?.outVar).toBeUndefined();
   });
 
-  it("returns truncated output without a full output path when the jobs directory cannot be created", async () => {
+  it("returns head+tail truncated output marked unavailable when the jobs directory cannot be created", async () => {
     const { home, sandbox } = await createHostSandbox();
     const jobsRoot = join(home, "not-a-directory");
     await writeFile(jobsRoot, "");
@@ -150,7 +210,11 @@ describe("executeBashOnSandbox with a real shell", () => {
     });
 
     expect(result).toMatchObject({ status: "completed", exitCode: 3, stderr: "", truncated: true });
-    expect(result.stdout).toMatch(/^\[stdout truncated: showing last \d+ lines\]\n/u);
+    expect(result.stdout).toMatch(
+      /^\[output truncated: showing first \d+ and last \d+ lines; full output unavailable\]\n/u,
+    );
+    expect(result.stdout).toContain("\n1\n2\n");
+    expect(result.stdout).toContain("lines omitted");
     expect(result.stdout.endsWith("4999\n5000\n")).toBe(true);
   });
 
@@ -278,8 +342,13 @@ describe("executeBashOnSandbox with a real shell", () => {
     expect(result.status).toBe("completed");
     if (result.status !== "completed") return;
     expect(result.exitCode).toBe(124);
+    expect(result.stderr).toBe("");
     expect(result.stdout).toContain("partial-line");
-    expect(result.stderr).toContain("Command timed out after 1 seconds and was killed.");
+    expect(result.stdout).toContain("Command timed out after 1 seconds and was killed.");
+    expect(getBashExecutionMetadata(result)).toMatchObject({
+      disposition: "kill",
+      timedOut: true,
+    });
     const childPid = Number(readFileSync(pidFile, "utf8").trim());
     await vi.waitFor(() => expect(isProcessAlive(childPid)).toBe(false), { timeout: 10_000 });
   });
@@ -306,10 +375,11 @@ describe("executeBashOnSandbox with a real shell", () => {
     if (finalPoll.status !== "completed") return;
     expect(finalPoll.result.exitCode).toBe(0);
     expect(finalPoll.result.truncated).toBe(false);
+    expect(finalPoll.result.stderr).toBe("");
     expect(finalPoll.result.stdout).toContain("step-one");
     expect(finalPoll.result.stdout).toContain("step-two");
-    expect(finalPoll.result.stderr).toContain("warn-one");
-    expect(finalPoll.result.stderr).toContain("warn-two");
+    expect(finalPoll.result.stdout).toContain("warn-one");
+    expect(finalPoll.result.stdout).toContain("warn-two");
     expect(existsSync(handoff.directory)).toBe(false);
 
     const pidFile = join(home, "cancel-child.pid");
@@ -336,7 +406,7 @@ describe("executeBashOnSandbox with a real shell", () => {
     expect(existsSync(longRunning.outputDirectory)).toBe(false);
   });
 
-  it("keeps the saved output file on disk when onTimeout kill truncates output", async () => {
+  it("keeps the saved output file on disk as read-only $OUT_1 with head+tail when onTimeout kill truncates output", async () => {
     const { sandbox } = await createHostSandbox();
 
     const result = await executeBashOnSandbox(
@@ -351,20 +421,25 @@ describe("executeBashOnSandbox with a real shell", () => {
     expect(result.status).toBe("completed");
     if (result.status !== "completed") return;
     expect(result.exitCode).toBe(124);
+    expect(result.stderr).toBe("");
     expect(result.truncated).toBe(true);
-    const path = /^\[stdout truncated: showing last \d+ lines; full output: (\S+)\]\n/u.exec(
-      result.stdout,
-    )?.[1];
+    expect(result.stdout).toContain("\n1\n2\n");
+    expect(result.stdout).toContain("5000\n");
+    const path =
+      /^\[output truncated: showing first \d+ and last \d+ lines; saved as \$OUT_1 \((\S+)\)\]\n/u.exec(
+        result.stdout,
+      )?.[1];
     expect(path).toBeDefined();
     try {
       expect(existsSync(path!)).toBe(true);
+      expect(statSync(path!).mode & 0o777).toBe(0o444);
       expect(readFileSync(path!, "utf8")).toContain("5000\n");
     } finally {
       await rm(join(path!, ".."), { force: true, recursive: true });
     }
   });
 
-  it("reports truncation when polled output has 2001 lines without a trailing newline", async () => {
+  it("reports truncation with $OUT_1 when polled output has 2001 lines without a trailing newline", async () => {
     const { sandbox } = await createHostSandbox();
 
     const started = await executeBashOnSandbox(sandbox, {
@@ -386,14 +461,15 @@ describe("executeBashOnSandbox with a real shell", () => {
     if (polled.status !== "completed") return;
     try {
       expect(polled.result.truncated).toBe(true);
-      expect(polled.result.stdout).toContain("showing last 2000 lines; full output:");
+      expect(polled.result.stdout).toContain("showing last 2000 lines; saved as $OUT_1");
       expect(existsSync(join(handoff.directory, "stdout"))).toBe(true);
+      expect(statSync(join(handoff.directory, "stdout")).mode & 0o777).toBe(0o444);
     } finally {
       await rm(handoff.directory, { force: true, recursive: true });
     }
   });
 
-  it("captures the final output tail when timeoutBashJobOnSandbox kills a running job", async () => {
+  it("captures the final merged output when timeoutBashJobOnSandbox kills a running job", async () => {
     const { home, sandbox } = await createHostSandbox();
     const pidFile = join(home, "timeout-tail.pid");
 
@@ -414,9 +490,11 @@ describe("executeBashOnSandbox with a real shell", () => {
     expect(timedOut.status).toBe("completed");
     expect(timedOut.exitCode).toBe(124);
     expect(timedOut.truncated).toBe(false);
+    expect(timedOut.stderr).toBe("");
     expect(timedOut.stdout).toContain("before-timeout");
-    expect(timedOut.stderr).toContain("err-before-timeout");
-    expect(timedOut.stderr).toContain("Command timed out after 30 minutes and was killed.");
+    expect(timedOut.stdout).toContain("err-before-timeout");
+    expect(timedOut.stdout).toContain("Command timed out after 30 minutes and was killed.");
+    expect(getBashExecutionMetadata(timedOut)?.timedOut).toBe(true);
     await vi.waitFor(() => expect(isProcessAlive(childPid)).toBe(false), { timeout: 10_000 });
     expect(existsSync(started.outputDirectory)).toBe(false);
   });
@@ -466,6 +544,191 @@ describe("executeBashOnSandbox with a real shell", () => {
       status: "completed",
     });
   });
+
+  it("observes terminal Bash PIPESTATUS safely without enabling pipefail (ASEC-T05, ASEC-T09, ASEC-T10)", async () => {
+    const { home, sandbox } = await createHostSandbox();
+    const quotedJobsRoot = join(home, "dir's jobs");
+    const session = withSessionFastPaths(sandbox, { jobsRoot: quotedJobsRoot });
+
+    const literal = await executeBashOnSandbox(session, {
+      command: "printf '%s\\n' '$args.literal'",
+    });
+    expect(literal).toMatchObject({ exitCode: 0, stdout: "$args.literal\n" });
+
+    const upstreamFail = await executeBashOnSandbox(session, {
+      command: "(echo before; exit 2) | cat",
+    });
+    expect(upstreamFail).toMatchObject({ exitCode: 0, stderr: "", stdout: "before\n" });
+    expect(getBashExecutionMetadata(upstreamFail)?.pipestatus).toEqual([2, 0]);
+    expect(await bash.toModelOutput!(upstreamFail, toolOutputContext("bash", "ps_1"))).toEqual({
+      type: "text",
+      value: "before\n[stages: 2 | 0]",
+    });
+
+    const sigpipe = await executeBashOnSandbox(session, {
+      command: "(exit 141) | cat",
+    });
+    expect(sigpipe).toMatchObject({ exitCode: 0, stderr: "", stdout: "" });
+    expect(getBashExecutionMetadata(sigpipe)?.pipestatus).toEqual([141, 0]);
+    expect(await bash.toModelOutput!(sigpipe, toolOutputContext("bash", "ps_2"))).toEqual({
+      type: "text",
+      value: "(no output)",
+    });
+
+    const ifsComma = await executeBashOnSandbox(session, {
+      command: "IFS=,; (exit 2) | cat",
+    });
+    expect(getBashExecutionMetadata(ifsComma)?.pipestatus).toEqual([2, 0]);
+    expect(await bash.toModelOutput!(ifsComma, toolOutputContext("bash", "ps_3"))).toEqual({
+      type: "text",
+      value: "(no output)\n[stages: 2 | 0]",
+    });
+
+    const guestTrap = await executeBashOnSandbox(session, {
+      command: `trap 'printf "custom\\n"' EXIT; (exit 2) | cat`,
+    });
+    expect(guestTrap).toMatchObject({ exitCode: 0, stderr: "", stdout: "custom\n" });
+    expect(getBashExecutionMetadata(guestTrap)?.pipestatus).toBeNull();
+    expect(await bash.toModelOutput!(guestTrap, toolOutputContext("bash", "ps_4"))).toEqual({
+      type: "text",
+      value: "custom\n",
+    });
+
+    const degradedExec = await executeBashOnSandbox(session, { command: "exec true" });
+    expect(degradedExec).toMatchObject({ exitCode: 0, stderr: "", stdout: "" });
+    expect(getBashExecutionMetadata(degradedExec)?.pipestatus).toBeNull();
+
+    const degradedEval = await executeBashOnSandbox(session, {
+      command: "eval '(exit 2) | cat'",
+    });
+    expect(degradedEval).toMatchObject({ exitCode: 0 });
+    expect(await bash.toModelOutput!(degradedEval, toolOutputContext("bash", "ps_5"))).toEqual({
+      type: "text",
+      value: "(no output)",
+    });
+
+    const syntaxErr = await executeBashOnSandbox(session, { command: "if then" });
+    expect(syntaxErr.status).toBe("completed");
+    if (syntaxErr.status === "completed") {
+      expect(syntaxErr.exitCode).not.toBe(0);
+      expect(syntaxErr.stdout).toMatch(/line [01]:/u);
+      const rendered = await bash.toModelOutput!(syntaxErr, toolOutputContext("bash", "ps_syn"));
+      expect(rendered).toMatchObject({ type: "error-text" });
+      if (rendered.type === "error-text") {
+        expect(rendered.value).not.toContain("[stages:");
+      }
+    }
+
+    const leadingDash = await executeBashOnSandbox(session, { command: "-not-a-bash-flag" });
+    expect(leadingDash.status).toBe("completed");
+    if (leadingDash.status === "completed") {
+      expect(leadingDash.exitCode).toBe(127);
+      expect(leadingDash.stdout).not.toContain("invalid option");
+    }
+
+    const nestedBashEnv = await executeBashOnSandbox(session, {
+      command: 'bash -c \'printf "env=%s\\n" "${BASH_ENV:-}"\'',
+    });
+    expect(nestedBashEnv).toMatchObject({ exitCode: 0, stdout: "env=\n" });
+  });
+
+  it("uses head+tail above the 512 KiB launcher threshold on nonzero exit and tail-only on exit 0 (ASEC-T11, ASEC-T19)", async () => {
+    const { home, sandbox } = await createHostSandbox();
+    const session = withSessionFastPaths(sandbox, { jobsRoot: join(home, "jobs-big") });
+
+    const okBig = await executeBashOnSandbox(session, {
+      command: "awk 'BEGIN{for(i=1;i<=12000;i++) printf \"row-%05d %050d\\n\", i, i}'",
+    });
+    expect(okBig).toMatchObject({ exitCode: 0, status: "completed", stderr: "", truncated: true });
+    expect(okBig.stdout).toContain("showing last ");
+    expect(okBig.stdout).not.toContain("row-00001 ");
+    expect(okBig.stdout).toContain("row-12000 ");
+
+    const failBig = await executeBashOnSandbox(session, {
+      command: "awk 'BEGIN{for(i=1;i<=12000;i++) printf \"row-%05d %050d\\n\", i, i}'; exit 124",
+    });
+    expect(failBig).toMatchObject({
+      exitCode: 124,
+      status: "completed",
+      stderr: "",
+      truncated: true,
+    });
+    expect(failBig.stdout).toContain("showing first ");
+    expect(failBig.stdout).toContain("row-00001 ");
+    expect(failBig.stdout).toContain("omitted");
+    expect(failBig.stdout).toContain("row-12000 ");
+    expect(getBashExecutionMetadata(failBig)).toMatchObject({
+      outVar: "OUT_2",
+      timedOut: false,
+    });
+  });
+
+  it("enforces bounded monotonic $OUT_N eviction, oversized rejection, and concurrent allocation (ASEC-T12)", async () => {
+    const { home, sandbox } = await createHostSandbox();
+    const jobsRoot = join(home, "jobs-evict");
+    const session = withSessionFastPaths(sandbox, { jobsRoot });
+    const limits = { maxFiles: 2, maxTotalBytes: 250_000 };
+
+    const [first, second] = await Promise.all([
+      executeBashOnSandbox(session, { command: "seq 1 3000" }, { spillLimits: limits }),
+      executeBashOnSandbox(session, { command: "seq 10001 13000" }, { spillLimits: limits }),
+    ]);
+    const meta1 = getBashExecutionMetadata(first);
+    const meta2 = getBashExecutionMetadata(second);
+    expect([meta1?.outVar, meta2?.outVar].sort()).toEqual(["OUT_1", "OUT_2"]);
+    const oldestPath = meta1?.outVar === "OUT_1" ? meta1.outPath! : meta2!.outPath!;
+    expect(existsSync(oldestPath)).toBe(true);
+
+    const third = await executeBashOnSandbox(
+      session,
+      { command: "seq 20001 23000" },
+      { spillLimits: limits },
+    );
+    expect(getBashExecutionMetadata(third)?.outVar).toBe("OUT_3");
+    expect(existsSync(oldestPath)).toBe(false);
+
+    const checkEnv = await executeBashOnSandbox(session, {
+      command: 'printf "1=%s 2=%s 3=%s\\n" "${OUT_1:-}" "${OUT_2:+set}" "${OUT_3:+set}"',
+    });
+    expect(checkEnv).toMatchObject({ exitCode: 0, stdout: "1= 2=set 3=set\n" });
+
+    const oversized = await executeBashOnSandbox(
+      session,
+      { command: "awk 'BEGIN{for(i=1;i<=3000;i++) printf \"%030d\\n\", i}'" },
+      { spillLimits: { maxFiles: 2, maxTotalBytes: 60_000 } },
+    );
+    expect(oversized).toMatchObject({ exitCode: 0, truncated: true });
+    expect(oversized.stdout).toContain("full output unavailable");
+    expect(getBashExecutionMetadata(oversized)?.outVar).toBeUndefined();
+  });
+
+  it("preserves head+tail when polling a failed background job above 100 KiB", async () => {
+    const { home, sandbox } = await createHostSandbox();
+    const session = withSessionFastPaths(sandbox, { jobsRoot: join(home, "jobs-poll-big") });
+
+    const started = await executeBashOnSandbox(session, {
+      command:
+        "sleep 2; awk 'BEGIN{for(i=1;i<=3000;i++) printf \"poll-%05d %040d\\n\", i, i}'; exit 2",
+      timeout: 1,
+    });
+    if (started.status !== "running") throw new Error("expected running");
+    const handoff = { directory: started.outputDirectory, pid: started.pid };
+    const polled = await vi.waitFor(
+      async () => {
+        const next = await pollBashJobOnSandbox(session, handoff);
+        expect(next.status).toBe("completed");
+        return next;
+      },
+      { interval: 200, timeout: 10_000 },
+    );
+    if (polled.status !== "completed") return;
+    expect(polled.result.exitCode).toBe(2);
+    expect(polled.result.truncated).toBe(true);
+    expect(polled.result.stdout).toContain("poll-00001 ");
+    expect(polled.result.stdout).toContain("middle output omitted");
+    expect(polled.result.stdout).toContain("poll-03000 ");
+    expect(getBashExecutionMetadata(polled.result)?.outVar).toBe("OUT_1");
+  });
 });
 
 async function createHostSandbox(): Promise<{
@@ -486,7 +749,7 @@ async function createHostSandbox(): Promise<{
     async spawn(options) {
       const child = spawn("bash", ["-lc", options.command], {
         cwd: home,
-        env: { ...process.env, HOME: home },
+        env: { ...process.env, ...options.env, HOME: home },
         stdio: ["ignore", "pipe", "pipe"],
       });
       const exited = new Promise<{ exitCode: number }>((resolve, reject) => {

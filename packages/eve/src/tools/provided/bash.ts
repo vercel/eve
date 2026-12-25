@@ -4,10 +4,15 @@ import {
   cancelBashJobOnSandbox,
   executeBashOnSandbox,
   formatBashPromotionPreview,
+  formatPipestatusNote,
+  formatTimeoutClampingNote,
+  getBashExecutionMetadata,
   pollBashJobOnSandbox,
+  resolveBashTimeoutClamping,
   resolveBashWaitSeconds,
   resolveBashYieldSeconds,
   timeoutBashJobOnSandbox,
+  withBashExecutionMetadata,
   type BashInput,
   type BashJobHandoff,
 } from "#sandbox/runtime/bash.js";
@@ -23,6 +28,16 @@ import type { ToolDefinition } from "#tools/definition.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
 export { BASH_MAX_YIELD_SECONDS, BASH_YIELD_SECONDS, resolveBashYieldSeconds };
+
+export const BASH_GUIDANCE_REVISION = "asec.guidance.v1";
+
+export const BASH_QUOTING_GUIDANCE = [
+  "When passing multiline text, Markdown, JSON, code blocks, scripts, or strings containing quotes, backticks, `$VAR`, `$(...)`, backslashes, or leading `-` characters in `bash`:",
+  '- Never embed backticks, `$VAR`, or `$(...)` inside double-quoted strings (`"..."`) or unquoted heredocs (`<<EOF`) when you want literal text — Bash executes backticks and expands `$VAR` silently.',
+  "- Use a single-quoted heredoc with a unique delimiter (`<<'UNIQUE_EOF'`, never plain `EOF` if the text may contain `EOF`) piped into `--body-file -`, `git commit -F -`, or `gh api --input -`.",
+  "- Run inline scripts via single-quoted heredocs (`python3 - <<'PY'`, `node - <<'JS'`) or single-quoted `jq '...'` expressions — never double-quote inline scripts containing `$` or quotes.",
+  "- Use `--` before positional values that may start with `-` (and `printf '%s\\n'` instead of `echo`) so leading `-` lines are never parsed as flags.",
+].join("\n");
 
 /** Input to the provided `bash` tool: the command to run and how long to wait for it. */
 export interface BashToolInput {
@@ -132,6 +147,8 @@ export function createBashTool(
           readonly pid: number;
           readonly previewStderr?: string;
           readonly previewStdout?: string;
+          readonly requestedTimeoutSeconds?: number;
+          readonly timeoutClamped?: boolean;
           readonly waitSeconds?: number;
           readonly yieldDeadlineMs?: number;
         },
@@ -139,7 +156,7 @@ export function createBashTool(
       >({
         builtinId: "eve:bash",
         canBackground: true,
-        description: `Execute a shell command in the workspace. Pass an explicit \`timeout\` (up to ${BASH_MAX_YIELD_SECONDS}s) to kill on expiry, or omit / pass >${BASH_MAX_YIELD_SECONDS}s to wait up to ${yieldSeconds}s then continue as a background task whose result arrives on completion. Returns stdout, then any stderr under \`[stderr]\` (or \`(no output)\`); non-zero exits end with \`[exit code: N]\`.`,
+        description: `Execute a shell command in the workspace. Pass an explicit \`timeout\` in seconds (up to ${BASH_MAX_YIELD_SECONDS}s) to kill on expiry, or omit / pass >${BASH_MAX_YIELD_SECONDS}s to wait up to ${yieldSeconds}s then continue as a background task whose result arrives on completion. Returns merged stdout and stderr chronologically (or \`(no output)\`); non-zero exits end with \`[exit code: N]\`, and zero-exit pipelines with an upstream failure include \`[stages: ...]\`. Truncated outputs are saved out-of-repo and exposed as \`$OUT_1\`, \`$OUT_2\`, ... in subsequent calls.\n\n${BASH_QUOTING_GUIDANCE}`,
         detaches: true,
         execute: async (input, ctx) => {
           const bridged = readActiveResumableStart(ctx);
@@ -170,7 +187,15 @@ export function createBashTool(
             .filter((stream) => stream.length > 0)
             .map((stream) => (stream.endsWith("\n") ? stream : `${stream}\n`))
             .join("\n");
-          const receipt = `${renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "bash" })}\n${streams}Still running (pid ${state.pid}, output in ${state.directory}). Stop it with ${TASK_CANCEL_TOOL_NAME} if it appears hung.`;
+          const clampLine =
+            state.timeoutClamped === true && state.requestedTimeoutSeconds !== undefined
+              ? `\n${formatTimeoutClampingNote({
+                  completedEarly: false,
+                  effectiveWaitSeconds: state.waitSeconds ?? yieldSeconds,
+                  requestedTimeoutSeconds: state.requestedTimeoutSeconds,
+                })}`
+              : "";
+          const receipt = `${renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "bash" })}\n${streams}Still running (pid ${state.pid}, output in ${state.directory}). Stop it with ${TASK_CANCEL_TOOL_NAME} if it appears hung.${clampLine}`;
           return {
             receipt,
             state: nextState,
@@ -242,6 +267,15 @@ export function createBashTool(
                 truncated: false,
               },
               state.waitSeconds ?? yieldSeconds,
+              state.timeoutClamped === true
+                ? {
+                    effectiveWaitSeconds: state.waitSeconds ?? yieldSeconds,
+                    ...(state.requestedTimeoutSeconds !== undefined && {
+                      requestedTimeoutSeconds: state.requestedTimeoutSeconds,
+                    }),
+                    timeoutClamped: true,
+                  }
+                : undefined,
             );
             const receipt = `${renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "bash" })}\n${preview}`;
             return {
@@ -266,6 +300,7 @@ export function createBashTool(
           const bashInput = input as BashInput;
           const startedAtMs = ctx.now();
           const onTimeout = bashOnTimeout(bashInput.timeout);
+          const clamping = resolveBashTimeoutClamping(bashInput.timeout, yieldSeconds);
           const result = await executeBashOnSandbox(await ctx.getSandbox!(), bashInput, {
             abortSignal: ctx.signal,
             onTimeout,
@@ -275,6 +310,10 @@ export function createBashTool(
           });
           if (result.status === "completed") return { done: result };
           const { yieldedBySignal, ...runningOutput } = result;
+          const resultMeta = getBashExecutionMetadata(result);
+          if (resultMeta !== undefined) {
+            withBashExecutionMetadata(runningOutput, resultMeta);
+          }
           const waitSeconds = resolveBashWaitSeconds(bashInput.timeout, yieldSeconds);
           const nowMs = ctx.now();
           const deadlineMs = nowMs + MAX_BASH_TASK_MS;
@@ -288,6 +327,10 @@ export function createBashTool(
                 pid: result.pid,
                 ...(result.stderr.length > 0 && { previewStderr: result.stderr }),
                 ...(result.stdout.length > 0 && { previewStdout: result.stdout }),
+                ...(clamping.timeoutClamped && {
+                  requestedTimeoutSeconds: clamping.requestedTimeoutSeconds,
+                  timeoutClamped: true,
+                }),
                 waitSeconds,
                 yieldDeadlineMs,
               },
@@ -296,7 +339,7 @@ export function createBashTool(
           }
           return {
             detach: {
-              receipt: `${renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "bash" })}\n${formatBashPromotionPreview(result, waitSeconds)}`,
+              receipt: `${renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "bash" })}\n${formatBashPromotionPreview(result, waitSeconds, clamping)}`,
               state: { deadlineMs, directory: result.outputDirectory, pid: result.pid },
               wait: { wakeAt: Math.min(nowMs + 2_000, deadlineMs) },
             },
@@ -329,13 +372,34 @@ const BASH_OUTPUT_KEYS = new Set([
 function bashModelOutput(output: unknown): ToolModelOutput {
   if (typeof output === "string") return toolOutput.text(output);
   if (!isBashResult(output)) return toolOutput.json(output);
+  const meta = getBashExecutionMetadata(output);
   const text = [output.stdout, output.stderr && `[stderr]\n${output.stderr}`]
     .filter((stream) => stream.length > 0)
     .map((stream) => (stream.endsWith("\n") ? stream : `${stream}\n`))
     .join("\n");
-  if (output.status === "running") return toolOutput.text(`${text}${output.message}`);
-  if (output.exitCode !== 0) return toolOutput.errorText(`${text}[exit code: ${output.exitCode}]`);
-  return toolOutput.text(text === "" ? "(no output)" : text);
+  const clampNote =
+    meta?.timeoutClamped === true && meta.requestedTimeoutSeconds !== undefined
+      ? formatTimeoutClampingNote({
+          completedEarly: output.status === "completed",
+          effectiveWaitSeconds: meta.effectiveWaitSeconds,
+          requestedTimeoutSeconds: meta.requestedTimeoutSeconds,
+        })
+      : undefined;
+  if (output.status === "running") {
+    const suffix = clampNote === undefined ? "" : `\n${clampNote}`;
+    return toolOutput.text(`${text}${output.message}${suffix}`);
+  }
+  if (output.exitCode !== 0) {
+    const noteBlock = clampNote === undefined ? "" : `${clampNote}\n`;
+    return toolOutput.errorText(`${text}${noteBlock}[exit code: ${output.exitCode}]`);
+  }
+  const stagesNote = formatPipestatusNote(meta?.pipestatus, output.exitCode, meta?.timedOut);
+  const annotations = [stagesNote, clampNote].filter((note): note is string => note !== undefined);
+  if (annotations.length === 0) {
+    return toolOutput.text(text === "" ? "(no output)" : text);
+  }
+  const body = text === "" ? "(no output)\n" : text;
+  return toolOutput.text(`${body}${annotations.join("\n")}`);
 }
 
 function isBashResult(output: unknown): output is BashToolOutput {

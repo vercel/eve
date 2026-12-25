@@ -81,6 +81,11 @@ export interface SessionFastPaths {
 
 const connectionFastPaths = new WeakMap<SandboxConnection<object>, ConnectionFastPaths>();
 const sessionFastPaths = new WeakMap<object, SessionFastPaths>();
+const sessionIdentities = new WeakMap<object, object>();
+
+export function getSessionIdentity(sandbox: object): object {
+  return sessionIdentities.get(sandbox) ?? sandbox;
+}
 
 export function withConnectionFastPaths<Connection extends SandboxConnection<object>>(
   connection: Connection,
@@ -117,6 +122,7 @@ export function forwardSessionFastPaths<Target extends object>(
   target: Target,
   wrapSignal?: (signal: AbortSignal | undefined) => AbortSignal,
 ): Target {
+  sessionIdentities.set(target, getSessionIdentity(source));
   const paths = sessionFastPaths.get(source);
   if (paths === undefined) return target;
   if (wrapSignal === undefined) {
