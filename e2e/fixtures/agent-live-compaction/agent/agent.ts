@@ -79,7 +79,7 @@ const base = e2eAgentConfig();
 export default defineAgent({
   ...base,
   defaultTools: false,
-  reasoning: "high",
+  reasoning: "medium",
   experimental: {
     ...base.experimental,
     harness: telemetryAndCompactionHarness,
