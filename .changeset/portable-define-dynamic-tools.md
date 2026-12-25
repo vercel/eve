@@ -2,4 +2,4 @@
 "eve": minor
 ---
 
-Support `defineDynamic()` tools in the portable `createAgent()` runtime (`prepareBrowserNode`).
+Support `defineDynamic()` tools with session-scoped `ctx.memo()` in `createAgent()` from `eve/experimental/agent/browser`.

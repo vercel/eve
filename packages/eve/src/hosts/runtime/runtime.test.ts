@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { SessionStore } from "#client/session-store.js";
+import { defineDynamic as defineDynamicValue } from "#dynamic/definition.js";
 import {
   createIndexedDbStorage,
   type IndexedDbFactory,
@@ -29,6 +30,7 @@ import { defineTool } from "#tools/definition.js";
 import { defineDynamic } from "#tools/dynamic.js";
 import { askQuestion } from "#tools/provided/ask-question.js";
 import { sleep as providedSleep } from "#tools/provided/sleep.js";
+import { webSearch } from "#tools/provided/web-search.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 
 function createFakeIdbFactory(): IndexedDbFactory {
@@ -1551,22 +1553,24 @@ describe("eve/experimental/agent (browser-safe core)", () => {
     const scripted = createScriptedModel([
       { toolCall: { id: "c1", input: { key: "alpha" }, name: "lookup" } },
       "Found alpha",
-      "No tools here",
+      "Single tool here",
+      "Null omits tools",
+      "Undefined omits tools",
     ]);
     const agent = createAgent(
       {
         defaultTools: false,
         model: scripted.model,
         tools: {
-          scoped: defineDynamic((ctx) => {
-            if (ctx.session.id !== "sess-with-tool") return null;
-            return {
-              lookup: defineTool({
-                description: "Look up a key",
-                execute: async ({ key }) => `val:${key}`,
-                inputSchema: z.object({ key: z.string() }),
-              }),
-            };
+          scoped: defineDynamicValue((ctx) => {
+            if (ctx.session.id === "sess-null") return null;
+            if (ctx.session.id === "sess-undefined") return undefined;
+            const lookup = defineTool({
+              description: "Look up a key",
+              execute: async ({ key }) => `val:${key}`,
+              inputSchema: z.object({ key: z.string() }),
+            });
+            return ctx.session.id === "sess-single" ? lookup : { lookup, execute: lookup };
           }),
         },
       },
@@ -1575,13 +1579,188 @@ describe("eve/experimental/agent (browser-safe core)", () => {
     try {
       const r1 = await (await agent.session("sess-with-tool").send("Find alpha")).result();
       expect(r1).toMatchObject({ reply: "Found alpha", status: "completed" });
-      expect(scripted.calls[0]?.tools?.map((t) => t.name)).toEqual(["lookup"]);
+      expect(scripted.calls[0]?.tools?.map((t) => t.name).sort()).toEqual(["execute", "lookup"]);
+      expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain("val:alpha");
 
-      const r2 = await (await agent.session("sess-without-tool").send("Hi")).result();
-      expect(r2).toMatchObject({ reply: "No tools here", status: "completed" });
-      expect(scripted.calls[2]?.tools ?? []).toEqual([]);
+      for (const [id, reply, tools] of [
+        ["sess-single", "Single tool here", ["scoped"]],
+        ["sess-null", "Null omits tools", []],
+        ["sess-undefined", "Undefined omits tools", []],
+      ] as const) {
+        expect(await agent.run("Hi", { sessionId: id })).toMatchObject({
+          reply,
+          status: "completed",
+        });
+        expect(scripted.calls.at(-1)?.tools?.map((t) => t.name) ?? []).toEqual(tools);
+      }
     } finally {
       await agent.close();
     }
   });
+
+  const tool = defineTool({
+    description: "A tool",
+    execute: async () => "ok",
+    inputSchema: z.object({}),
+  });
+
+  it.each([
+    [
+      "a single webSearch tool",
+      webSearch({ provider: "exa" }),
+      /webSearch\(\).*requires the server runtime/,
+    ],
+    [
+      "a mapped webSearch tool",
+      { search: webSearch({ provider: "exa" }) },
+      /webSearch\(\).*"search".*requires the server runtime/,
+    ],
+    ["a primitive", 42, /must return defineTool\(\)/],
+    ["a non-map object", new Date(0), /must return defineTool\(\)/],
+    [
+      "an unbranded executor",
+      { execute: async () => "no" },
+      /returned "execute" without defineTool\(\)/,
+    ],
+    ["a null map entry", { missing: null }, /returned "missing" without defineTool\(\)/],
+    ["an illegal name", { "bad name!": tool }, /illegal tool name "bad name!"/],
+    ["a reserved name", { eve__custom: tool }, /reserved tool name "eve__custom"/],
+  ] as const)("fails the turn with a clear error for %s", async (_case, value, message) => {
+    const scripted = createScriptedModel(["Do not call the model"]);
+    const agent = createAgent({
+      model: scripted.model,
+      tools: { scoped: defineDynamicValue(() => value) },
+    });
+    try {
+      expect(await agent.run("Hi")).toMatchObject({
+        status: "failed",
+        error: { message: expect.stringMatching(message) },
+      });
+      expect(scripted.calls).toHaveLength(0);
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("keeps memo values across model calls and runtime instances, scoped by session and memo key", async () => {
+    const db = createMemoryStorage();
+    const scripted = createScriptedModel([
+      { toolCall: { id: "memo-call", input: {}, name: "lookup" } },
+      "Found results",
+      "Same session",
+      "Different session",
+    ]);
+    const recordMemo = vi.fn((key: string, idempotencyKey: string) => `${key}:${idempotencyKey}`);
+    let reverseKeyOrder = false;
+    const config = {
+      defaultTools: false,
+      model: scripted.model,
+      tools: {
+        lookup: defineDynamic(async ({ memo }) => {
+          const first = await memo("first", ({ idempotencyKey }) =>
+            recordMemo("first", idempotencyKey),
+          );
+          const key = reverseKeyOrder ? { b: 2, a: 1 } : { a: 1, b: 2 };
+          const second = await memo(key, ({ idempotencyKey }) =>
+            recordMemo("second", idempotencyKey),
+          );
+          return defineTool({
+            description: "Look up results",
+            execute: async () => [first, second],
+            inputSchema: z.object({}),
+          });
+        }),
+      },
+    } satisfies RuntimeAgentDefinition;
+    const start = () => createAgent(config, { storage: storageStrategy(db) });
+    const first = start();
+    try {
+      expect(await first.run("Find results", { sessionId: "memo-session" })).toMatchObject({
+        reply: "Found results",
+        status: "completed",
+      });
+      expect(recordMemo).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain("first:");
+      expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain("second:");
+    } finally {
+      await first.close();
+    }
+    reverseKeyOrder = true;
+    const restarted = start();
+    try {
+      expect(await restarted.run("Check again", { sessionId: "memo-session" })).toMatchObject({
+        reply: "Same session",
+        status: "completed",
+      });
+      expect(recordMemo).toHaveBeenCalledTimes(2);
+      expect(
+        await restarted.run("Check another session", { sessionId: "new-session" }),
+      ).toMatchObject({ reply: "Different session", status: "completed" });
+      expect(recordMemo.mock.calls.map(([key]) => key)).toEqual([
+        "first",
+        "second",
+        "first",
+        "second",
+      ]);
+      expect(new Set(recordMemo.mock.calls.map(([, id]) => id)).size).toBe(4);
+    } finally {
+      await restarted.close();
+    }
+  });
+
+  it.each([false, true])(
+    "checks the memo snapshot before running an approved dynamic tool (changed: %s)",
+    async (changed) => {
+      const scripted = createScriptedModel([
+        { toolCall: { id: "preview-call", input: {}, name: "preview" } },
+        "Finished preview request",
+      ]);
+      const execute = vi.fn();
+      const loadLabel = vi.fn(() => "original");
+      let includeLabel = true;
+      const agent = createAgent({
+        defaultTools: false,
+        model: scripted.model,
+        tools: {
+          preview: defineDynamic(async ({ memo }) => {
+            const label = includeLabel ? await memo("label", loadLabel) : "default";
+            return defineTool({
+              approval: () => "user-approval",
+              description: "Preview a report",
+              execute: async () => {
+                execute(label);
+                return label;
+              },
+              inputSchema: z.object({}),
+            });
+          }),
+        },
+      });
+      try {
+        const session = agent.session("approved-dynamic");
+        const pending = await (await session.send("Preview the report")).result();
+        expect(pending.status).toBe("awaiting-input");
+        expect(execute).not.toHaveBeenCalled();
+        loadLabel.mockReturnValue("updated");
+        includeLabel = !changed;
+        const result = await (
+          await session.respond([
+            { interactionId: pending.interactions[0]!.interactionId, optionId: "approve" },
+          ])
+        ).result();
+        expect(result.status).toBe("completed");
+        expect(loadLabel).toHaveBeenCalledTimes(1);
+        if (changed) {
+          expect(execute).not.toHaveBeenCalled();
+          expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain(
+            "changed since it was offered",
+          );
+        } else {
+          expect(execute.mock.calls).toEqual([["original"]]);
+        }
+      } finally {
+        await agent.close();
+      }
+    },
+  );
 });

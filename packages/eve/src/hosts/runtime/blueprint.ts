@@ -4,7 +4,10 @@ import { combineApproval } from "#approval/agent.js";
 import type { Approval } from "#approval/definition.js";
 import { assembleAgentPlanLayers, type AgentPlan } from "#compiler/stack/agent-plan.js";
 import type { MemoryDefinition } from "#compiler/types.js";
+import { ContextContainer } from "#context/container.js";
 import type { StepLifecyclePort } from "#context/core-host.js";
+import { ContextKey } from "#context/key.js";
+import { createLogger } from "#context/logging.js";
 import type { SandboxEnvironment, SandboxSelector } from "#context/sandbox-environment.js";
 import type { DynamicSubagentResult } from "#definitions/authoring/agent.js";
 import type { DynamicConnectionResult } from "#definitions/authoring/connections/dynamic.js";
@@ -23,10 +26,13 @@ import type {
 import type { RemoteAgentDefinition } from "#definitions/authoring/remote-agent.js";
 import type { ScheduleDefinition } from "#definitions/authoring/schedule.js";
 import type { DynamicSkillResult, SkillDefinition } from "#definitions/authoring/skill.js";
-import { coreToolDefinition, harnessObserverContext } from "#definitions/harness/context.js";
-import type { HarnessLayer } from "#definitions/harness/stack.js";
+import { sessionFrameOf } from "#definitions/frame.js";
+import { coreToolDefinition } from "#definitions/harness/context.js";
+import { DefinitionFailedError, type HarnessLayer } from "#definitions/harness/stack.js";
+import { digestOf, overrideDeclarationVersion } from "#definitions/memo-version.js";
+import { openMemos } from "#definitions/memos.js";
+import { namedEntries } from "#definitions/named.js";
 import { isDynamicSentinel, type DynamicSentinel } from "#dynamic/definition.js";
-import { DYNAMIC_SENTINEL, type DynamicContext } from "#shared/dynamic-sentinel.js";
 import {
   bindCoreAgentStepLifecycle,
   type CoreAgentInput,
@@ -50,7 +56,11 @@ import {
   type PublicAgentStaticModelDefinition,
   type RuntimeModelReference,
 } from "#shared/agent-definition.js";
+import { DYNAMIC_SENTINEL, isBrandedToolEntry } from "#shared/dynamic-sentinel.js";
+import { toErrorMessage } from "#shared/errors.js";
+import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#shared/grammar.js";
 import type { Harness, HarnessMount } from "#shared/harness-definition.js";
+import type { JsonValue } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import type { SandboxAccess } from "#shared/sandbox-session.js";
@@ -59,6 +69,7 @@ import type { CatalogChannel } from "#shared/step-catalog.js";
 import { lowerPortableTool } from "#tools/core-default-tools.js";
 import { registerStaticToolSource, type ToolDefinition } from "#tools/definition.js";
 import type { DynamicToolEntry } from "#tools/dynamic.js";
+import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
 import {
   isWebSearchToolDefinition,
   type WebSearchToolDefinition,
@@ -363,9 +374,128 @@ function toBrowserStaticInstructions(
   return { staticSystem, staticUser };
 }
 
+type ToolMemos = Readonly<Record<string, JsonValue>>;
+const PortableToolMemosKey = new ContextKey<Readonly<Record<string, ToolMemos>>>(
+  "eve.portable-tool-memos",
+);
+const log = createLogger("runtime.portable-tools");
+const neverAborted = new AbortController().signal;
+
+const portableToolKind = {
+  is: (entry: unknown) => isBrandedToolEntry(entry) || isWebSearchToolDefinition(entry),
+  made: "defineTool()",
+  noun: "tool",
+  pattern: TOOL_SLUG_PATTERN,
+  qualifiedPattern: TOOL_SLUG_PATTERN,
+  rule: TOOL_SLUG_RULE,
+};
+
+function portableNamedTools(slug: string, label: string, value: unknown) {
+  if (typeof value === "object" && value !== null && !portableToolKind.is(value)) {
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      throw new Error(
+        `The defineDynamic() in "${label}" must return defineTool(), a map of defineTool() values, or null.`,
+      );
+    }
+  }
+  return namedEntries({ logicalPath: label, slug }, value, portableToolKind);
+}
+
+function portableWebSearchError(agent: string, tool: string): Error {
+  return new Error(
+    `Agent "${agent}" uses webSearch() tool "${tool}", which requires the server runtime ("eve/experimental/agent").`,
+  );
+}
+
+function portableDynamicToolLayer(input: {
+  readonly name: string;
+  readonly nodeId: string;
+  readonly modelId: string;
+  readonly reserved: ReadonlySet<string>;
+  readonly toolName: string;
+  readonly entry: DynamicSentinel;
+}): HarnessLayer {
+  const { name, nodeId, modelId, reserved, toolName, entry } = input;
+  const resolve = entry[DYNAMIC_SENTINEL];
+  const label = `${name}#dynamic-tool:${toolName}`;
+  const scope = `tool:portable:${digestOf([nodeId, toolName])}`;
+  return {
+    id: scope,
+    label,
+    resolveTools: async (run, below) => {
+      const lower = await below();
+      const ctx = run.container;
+      if (!(ctx instanceof ContextContainer)) return lower;
+      const kept = ctx.get(PortableToolMemosKey)?.[scope];
+      if (run.mode === "read" && kept === undefined) return lower;
+      const frame = sessionFrameOf(ctx);
+      const memos = openMemos({
+        abortSignal: run.where.signal ?? neverAborted,
+        kept,
+        label,
+        scope,
+        sessionId: frame.session.id,
+        ...(run.mode === "read" && {
+          restoring: "cannot run a new ctx.memo while rebuilding tools outside a model step",
+        }),
+      });
+      try {
+        const value = await resolve({
+          ...frame,
+          getSandbox: () => {
+            throw new Error(
+              `Agent "${name}" called ctx.getSandbox() inside dynamic tool "${toolName}", which requires the server runtime ("eve/experimental/agent").`,
+            );
+          },
+          memo: memos.memo,
+          messages: async () => run.where.history ?? [],
+          model: { id: run.model?.id ?? modelId },
+        });
+        memos.close();
+        const snapshot = { ...memos.used() };
+        const memoVersion = digestOf(snapshot);
+        const entries = new Map(lower.entries);
+        for (const { entry: authored, name: slug } of portableNamedTools(toolName, label, value)) {
+          if (isWebSearchToolDefinition(authored)) throw portableWebSearchError(name, slug);
+          if (reserved.has(slug)) {
+            throw new Error(
+              `Dynamic tool "${slug}" from "${label}" collides with the subagent tool "${slug}". Rename the map key.`,
+            );
+          }
+          const tool = lowerPortableTool(slug, authored) ?? (authored as ToolDefinition<any, any>);
+          const definition = coreToolDefinition(slug, tool);
+          if (!entries.has(slug)) {
+            entries.set(slug, {
+              definition: {
+                ...definition,
+                version: overrideDeclarationVersion(definition.version, { memoVersion, scope }),
+              },
+              source: scope,
+            });
+          }
+        }
+        if (run.mode === "evaluate") {
+          ctx.set(PortableToolMemosKey, (scopes) => ({ ...scopes, [scope]: snapshot }));
+        }
+        return entries.size === lower.entries.size
+          ? lower
+          : { ...lower, catalog: undefined, entries };
+      } catch (error) {
+        if (run.mode === "evaluate") throw new DefinitionFailedError(label, error);
+        log.warn(`Dynamic tool "${label}" could not be rebuilt.`, { error: toErrorMessage(error) });
+        return lower;
+      } finally {
+        memos.close();
+      }
+    },
+  };
+}
+
 function prepareBrowserNode(input: {
   readonly def: RuntimeAgentDefinition;
   readonly name: string;
+  readonly nodeId: string;
 }): PreparedAgentNode {
   const { def, name } = input;
   const serverOnly = (
@@ -386,79 +516,8 @@ function prepareBrowserNode(input: {
     );
   }
   const { staticSystem, staticUser } = toBrowserStaticInstructions(def.instructions, name);
-  const staticTools: Record<string, ToolDefinition<any, any>> = {};
-  const dynamicTools: HarnessLayer[] = [];
-  for (const [toolName, entry] of Object.entries(def.tools ?? {})) {
-    if (isDynamicSentinel(entry)) {
-      const resolver = entry[DYNAMIC_SENTINEL];
-      const staticModelId = typeof def.model === "string" ? def.model : "custom";
-      dynamicTools.push({
-        id: `inline:${name}:dynamic-tool:${toolName}`,
-        label: `${name}#dynamic-tool:${toolName}`,
-        resolveTools: async (run, below) => {
-          const lower = await below();
-          const history = run.where.history ?? [];
-          const observer = harnessObserverContext(run.container, {
-            ...run.where,
-            history,
-          });
-          const dynamicCtx: DynamicContext = {
-            channel: observer.channel,
-            getSandbox: () => {
-              throw new Error(
-                `Agent "${name}" called ctx.getSandbox() inside dynamic tool "${toolName}", which requires the server runtime ("eve/experimental/agent").`,
-              );
-            },
-            memo: async (_key, fn) =>
-              fn({
-                abortSignal: new AbortController().signal,
-                idempotencyKey: `${observer.session.id}:${toolName}`,
-              }),
-            messages: async () => history,
-            model: { id: staticModelId },
-            now: observer.now,
-            session: observer.session,
-            turn: observer.turn,
-            view: observer.view,
-          };
-          const resolved = await resolver(dynamicCtx);
-          if (resolved === null || resolved === undefined) return lower;
-          const entries = new Map(lower.entries);
-          if (typeof resolved === "object" && "execute" in resolved) {
-            const lowered =
-              lowerPortableTool(toolName, resolved as ToolDefinition<any, any>) ??
-              (resolved as ToolDefinition<any, any>);
-            entries.set(toolName, {
-              definition: coreToolDefinition(toolName, lowered),
-              source: "tool",
-            });
-          } else if (typeof resolved === "object") {
-            for (const [k, v] of Object.entries(resolved as Record<string, unknown>)) {
-              if (v === null || v === undefined) continue;
-              const lowered =
-                lowerPortableTool(k, v as ToolDefinition<any, any>) ??
-                (v as ToolDefinition<any, any>);
-              entries.set(k, {
-                definition: coreToolDefinition(k, lowered),
-                source: "tool",
-              });
-            }
-          }
-          return { ...lower, entries };
-        },
-      });
-      continue;
-    }
-    if (isWebSearchToolDefinition(entry)) {
-      throw new Error(
-        `Agent "${name}" uses webSearch() tool "${toolName}", which requires the server runtime ("eve/experimental/agent").`,
-      );
-    }
-    const resolvedTool = lowerPortableTool(toolName, entry) ?? (entry as ToolDefinition<any, any>);
-    registerStaticToolSource(toolName, entry);
-    staticTools[toolName] = resolvedTool;
-  }
   const localSubagents: Record<string, RuntimeAgentDefinition> = {};
+  const reserved = new Set<string>();
   for (const [subName, subEntry] of Object.entries(def.subagents ?? {})) {
     if (isRemoteAgentDefinition(subEntry) || isDynamicSentinel(subEntry)) {
       throw new Error(
@@ -466,8 +525,32 @@ function prepareBrowserNode(input: {
       );
     }
     localSubagents[subName] = subEntry;
+    if (def.tool !== false && subEntry.tool !== false) reserved.add(subName);
   }
-  toStaticModel(def.model, name);
+  if (reserved.size > 0) reserved.add(AGENT_TOOL_NAME);
+  const model = toStaticModel(def.model, name);
+  const modelId = typeof model === "string" ? model : model.modelId;
+  const staticTools: Record<string, ToolDefinition<any, any>> = {};
+  const dynamicTools: HarnessLayer[] = [];
+  for (const [toolName, entry] of Object.entries(def.tools ?? {})) {
+    if (isDynamicSentinel(entry)) {
+      dynamicTools.push(
+        portableDynamicToolLayer({
+          name,
+          nodeId: input.nodeId,
+          modelId,
+          reserved,
+          toolName,
+          entry,
+        }),
+      );
+      continue;
+    }
+    if (isWebSearchToolDefinition(entry)) throw portableWebSearchError(name, toolName);
+    const resolvedTool = lowerPortableTool(toolName, entry) ?? (entry as ToolDefinition<any, any>);
+    registerStaticToolSource(toolName, entry);
+    staticTools[toolName] = resolvedTool;
+  }
   return {
     agentId: name,
     ...(def.disabledTools !== undefined && { disabledTools: def.disabledTools }),
@@ -525,7 +608,7 @@ export function lowerAgentConfigNode(
           nodeId: resolvedNodeId,
           runtimeInstanceId,
         })
-      : prepareBrowserNode({ def, name });
+      : prepareBrowserNode({ def, name, nodeId: resolvedNodeId });
 
   const localSubagents = prepared.subagents ?? {};
   const willMountCoreSubagentsHarness =
