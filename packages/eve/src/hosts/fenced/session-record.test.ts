@@ -8,12 +8,14 @@ import { contextStorage } from "#context/container.js";
 import { UploadPolicyKey } from "#context/keys.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import type { HarnessModelMessage } from "#harness/messages.js";
 import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
 import {
   assertChannelBindingMatch,
   canAdmitDuringActiveTurn,
+  chunkStorageKey,
   createInitialSessionRecord,
   deleteHistoryChunks,
   fromPendingDelivery,
@@ -694,25 +696,85 @@ describe("SessionRecord v1 schema & context split", () => {
     expect((await readUrl()).href).toBe("https://example.com/original");
   });
 
-  it("evicts the least recently used chunk when the cache exceeds its UTF-8 byte budget", async () => {
+  it("loads deeply nested JSON tool results on cold and warm history reads and hydration", async () => {
     const storage = createMemoryStorage();
+    const depth = 2_500;
+    let value: JsonObject = { leaf: "result" };
+    for (let i = 0; i < depth; i += 1) value = { child: value };
+    const historyChunkIds = await saveHistoryChunks(storage, "s-deep", [
+      {
+        content: [
+          {
+            output: { type: "json", value },
+            toolCallId: "call",
+            toolName: "read",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ]);
+    const record = { ...createInitialSessionRecord("s-deep", 0), historyChunkIds };
     const get = vi.spyOn(storage, "get");
-    const ids = await Promise.all(
-      ["a", "b", "c"].map((id) =>
-        saveHistoryChunks(storage, id, [
-          { content: "界".repeat(1024 * 1024), kind: "user", role: "user" },
-        ]),
-      ),
-    );
-    const [a, b, c] = ids;
-    await loadHistoryChunks(storage, [...a!, ...b!]);
-    await loadHistoryChunks(storage, a!);
-    await loadHistoryChunks(storage, c!);
-    expect(get).toHaveBeenCalledTimes(3);
-    await loadHistoryChunks(storage, [...a!, ...c!]);
-    expect(get).toHaveBeenCalledTimes(3);
-    await loadHistoryChunks(storage, b!);
-    expect(get).toHaveBeenCalledTimes(4);
+    const readLeaf = ([message]: readonly HarnessModelMessage[]) => {
+      const part = message?.role === "tool" ? message.content[0] : undefined;
+      if (part?.type !== "tool-result" || part.output.type !== "json") {
+        throw new Error("Expected a JSON tool result.");
+      }
+      let node = part.output.value as JsonObject;
+      for (let i = 0; i < depth; i += 1) node = node.child as JsonObject;
+      return node;
+    };
+
+    const cold = await loadHistoryChunks(storage, historyChunkIds);
+    expect(readLeaf(cold)).toEqual({ leaf: "result" });
+    Object.assign(readLeaf(cold), { leaf: "edited" });
+    const warm = await loadHistoryChunks(storage, historyChunkIds);
+    expect(readLeaf(warm)).toEqual({ leaf: "result" });
+    const { history } = await hydrateHarnessSession(storage, record);
+    expect(readLeaf(history)).toEqual({ leaf: "result" });
+    expect(Object.isFrozen(readLeaf(history))).toBe(true);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const coldHydrated = await hydrateHarnessSession({ ...storage }, record);
+    expect(readLeaf(coldHydrated.history)).toEqual({ leaf: "result" });
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares a UTF-8 byte budget across stores without sharing chunks with the same ID", async () => {
+    const chunkId = "same-chunk-id";
+    const ids = [chunkId];
+    const suffix = "界".repeat(1024 * 1024);
+    const makeStore = async (label: string) => {
+      const storage = createMemoryStorage();
+      const get = vi.spyOn(storage, "get");
+      const content = label + suffix;
+      await storage.cas(
+        chunkStorageKey(chunkId),
+        null,
+        JSON.stringify([{ content, role: "user" }]),
+      );
+      return { content, get, storage };
+    };
+    const [a, b, c] = await Promise.all([makeStore("a"), makeStore("b"), makeStore("c")]);
+    const read = async ({ content, storage }: typeof a) => {
+      expect((await loadHistoryChunks(storage, ids))[0]?.content).toBe(content);
+    };
+    await read(a);
+    await read(b);
+    await read(a);
+    await read(c);
+    await read(a);
+    await read(c);
+    expect(a.get).toHaveBeenCalledTimes(1);
+    expect(c.get).toHaveBeenCalledTimes(1);
+    await read(b);
+    expect(b.get).toHaveBeenCalledTimes(2);
+
+    await deleteHistoryChunks(b.storage, ids);
+    await expect(loadHistoryChunks(b.storage, ids)).rejects.toThrow(/Missing history chunk/);
+    await read(c);
+    expect(c.get).toHaveBeenCalledTimes(1);
   });
 
   it("leaves existing entries cached when a single history chunk exceeds the byte budget", async () => {
