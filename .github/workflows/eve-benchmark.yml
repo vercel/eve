@@ -199,9 +199,9 @@ jobs:
       actions: read
       pull-requests: write
     # Trials run in interleaved waves behind a shared sandbox pool; each trial can take up to
-    # its dataset's agent timeout (20 minutes on deepswe-lean@v2, 35 x 3 = 105 trials/harness)
-    # plus preparation and verification.
-    timeout-minutes: 180
+    # its dataset's agent timeout (20 minutes on deepswe-lean@v2, 35 x 3 = 105 trials/harness,
+    # 420 trials total across 4 harnesses) plus preparation, verification, and retries.
+    timeout-minutes: 360
     steps:
       # Same-repo PRs test the branch's apps/eve-bench; issue_comment/main runs execute the
       # trusted base commit's runner.
