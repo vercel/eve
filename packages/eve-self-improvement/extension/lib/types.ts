@@ -193,6 +193,26 @@ export interface AnalysisContext {
   otherFindings: Finding[];
   history: { id: string; finding: Finding; status: Experiment["status"]; reason?: string }[];
 }
+/** Aggregated, pseudonymous per-turn attribution for explicitly corrected or reported root turns. */
+export interface CorrectionAttribution {
+  turns: number;
+  sessions: number;
+  principals: number;
+  concentration: { topSessionShare: number; topPrincipalShare: number };
+  outcomes: { completed: number; failed: number; cancelled: number; unknown: number };
+  revisions: { revision: string; turns: number; corrections: number; principals: number }[];
+  tools: {
+    target: string;
+    turns: number;
+    failedTurns: number;
+    principals: number;
+    totalTurns: number;
+  }[];
+  failures: { key: string; turns: number; principals: number }[];
+  transcripts: Record<string, number>;
+  targets: { target: string; turns: number }[];
+  baseline?: { turns: number; corrections: number; principals: number };
+}
 /** Aggregated, pseudonymous evidence behind one finding, for the analyst and the ledger. */
 export interface FindingEvidence {
   target: string;
@@ -232,6 +252,8 @@ export interface FindingEvidence {
   revisions: { revision: string; calls: number; failures: number }[];
   latencyMs?: { p50: number; p95: number; max: number };
   feedback: { corrections: number; failures: number; successes: number };
+  /** Per-turn breakdown of explicitly corrected or reported root turns, omitted on partial windows. */
+  correctionAttribution?: CorrectionAttribution;
   baseline?: { window: Window; samples: number; failures: number };
   signatures: {
     signature: string;

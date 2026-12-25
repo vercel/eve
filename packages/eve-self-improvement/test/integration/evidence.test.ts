@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { describeFinding, rankFindings, summarizeUsage } from "../../extension/lib/analyze.js";
+import {
+  describeFinding,
+  isFindingCooledDown,
+  rankFindings,
+  summarizeUsage,
+} from "../../extension/lib/analyze.js";
 import { compareMetrics } from "../../extension/lib/gates.js";
 import { readAgentRuns, minimizeRun, sourceCursor } from "../../extension/lib/agent-runs.js";
 import {
@@ -14,7 +19,7 @@ import {
 } from "../../extension/lib/config.js";
 import { pseudonym, fingerprint } from "../../extension/lib/observe.js";
 import { authorizeCycle, windowSeconds } from "../../extension/lib/controller.js";
-import { config, cohort, observation, evidence, requestFixture } from "./fixtures.js";
+import { config, cohort, experiment, observation, evidence, requestFixture } from "./fixtures.js";
 
 test("quality gains can justify higher spend; savings alone cannot qualify", () => {
   assert.equal(
@@ -800,4 +805,122 @@ test("learn a code association on prior roots and test it on fresh roots without
   assert.notEqual(nextFamily[0].id, gap.id);
   const mixed = evidence([...unknown.slice(0, 4), sample(15, undefined, "SECOND_CODE")]);
   assert.ok(!rankFindings(mixed).some((f) => f.metric === "classification"));
+});
+
+test("repeatedly rejected findings cool down across bases unless they materially worsen", () => {
+  const day = 86_400_000;
+  const now = 20 * day;
+  const finding = {
+    id: "agent-correction",
+    target: "agent",
+    metric: "correction" as const,
+    count: 25,
+    samples: 1000,
+    principals: 10,
+    summary: "25/1000 corrected",
+  };
+  const rejected = (daysAgo: number, base: string, count = 25, samples = 1000) => ({
+    ...experiment(),
+    id: `rej-${daysAgo}-${base}`,
+    base,
+    status: "rejected" as const,
+    createdAt: now - daysAgo * day,
+    updatedAt: now - daysAgo * day,
+    finding: { ...finding, count, samples },
+  });
+
+  assert.equal(
+    isFindingCooledDown(finding, [rejected(10, "base-1")], "base-1", now),
+    true,
+    "same base always stays skipped",
+  );
+  assert.equal(
+    isFindingCooledDown(finding, [rejected(1, "base-1")], "base-2", now),
+    true,
+    "single rejection cools down for 2 days",
+  );
+  assert.equal(
+    isFindingCooledDown(finding, [rejected(2, "base-1")], "base-2", now),
+    false,
+    "single rejection expires after 2 days",
+  );
+  assert.equal(
+    isFindingCooledDown(finding, [rejected(3, "base-2"), rejected(5, "base-1")], "base-3", now),
+    true,
+    "two consecutive rejections cool down for 4 days",
+  );
+  assert.equal(
+    isFindingCooledDown(finding, [rejected(4, "base-2"), rejected(6, "base-1")], "base-3", now),
+    false,
+    "two consecutive rejections expire after 4 days",
+  );
+  assert.equal(
+    isFindingCooledDown(
+      finding,
+      [rejected(6, "base-3"), rejected(8, "base-2"), rejected(10, "base-1")],
+      "base-4",
+      now,
+    ),
+    true,
+    "three or more consecutive rejections cap cooldown at 7 days",
+  );
+  assert.equal(
+    isFindingCooledDown(
+      finding,
+      [rejected(7, "base-3"), rejected(9, "base-2"), rejected(11, "base-1")],
+      "base-4",
+      now,
+    ),
+    false,
+  );
+  assert.equal(
+    isFindingCooledDown(
+      finding,
+      [{ ...rejected(1, "base-2"), status: "shipped" }, rejected(2, "base-1")],
+      "base-3",
+      now,
+    ),
+    false,
+    "a newer non-rejected outcome clears rejection cooldown",
+  );
+  assert.equal(
+    isFindingCooledDown(
+      { ...finding, count: 38, samples: 1000 },
+      [rejected(1, "base-1", 25, 1000)],
+      "base-2",
+      now,
+    ),
+    false,
+    "1.5x rate jump with 3+ more events breaks out early",
+  );
+  assert.equal(
+    isFindingCooledDown(
+      { ...finding, count: 50, samples: 2000 },
+      [rejected(1, "base-1", 25, 1000)],
+      "base-2",
+      now,
+    ),
+    true,
+    "higher traffic at the same rate stays in cooldown",
+  );
+  assert.equal(
+    isFindingCooledDown(
+      { ...finding, count: 5, samples: 100 },
+      [rejected(1, "base-1", 3, 100)],
+      "base-2",
+      now,
+    ),
+    true,
+    "fewer than 3 additional events stays in cooldown",
+  );
+  assert.equal(
+    isFindingCooledDown(
+      { ...finding, metric: "latency", count: 500, samples: 500 },
+      [rejected(1, "base-1", 100, 100)],
+      "base-2",
+      now,
+    ),
+    true,
+    "latency count changes never bypass cooldown",
+  );
 });

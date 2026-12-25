@@ -5,6 +5,7 @@ export type {
   ChangeProof,
   Check,
   Cohort,
+  CorrectionAttribution,
   Deployment,
   Finding,
   FindingEvidence,

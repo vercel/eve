@@ -8,6 +8,7 @@ import {
   correctionOutcomes,
   describeFinding,
   failureStudy,
+  isFindingCooledDown,
   overview,
   rankFindings,
   summarizeUsage,
@@ -414,13 +415,13 @@ export async function prepare(
       );
     }
     const base = await new GitHub(c).main();
-    const attempted = new Set(history.filter((e) => e.base === base).map((e) => e.finding.id));
+    const now = Date.now();
     const findings = rankFindings(
       evidence,
       baseline,
       extraFindings,
       excludedRoots,
-      attempted,
+      (finding) => isFindingCooledDown(finding, history, base, now),
       study,
     );
     let selected;

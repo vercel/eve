@@ -1864,3 +1864,103 @@ test("cycle reports keep correction outcomes separate from opt-in, person-weight
     c.telemetry.transcripts = undefined;
   }
 });
+
+test("recently rejected correction findings cool down across bases so classification findings can run, and break out on a spike", async (t) => {
+  const { digest } = await import("../../extension/lib/config.js");
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(GitHub.prototype, "main", async () => MERGED);
+
+  const makeWindow = (correctionCount: number, totalTurns: number) => {
+    const turns = Array.from({ length: totalTurns }, (_, i) =>
+      observation(i, {
+        kind: "turn",
+        target: "agent",
+        session: `s-${i}`,
+        turn: `t-${i}`,
+        principal: `PRIVATE-p-${i % 4}`,
+        revision: MERGED,
+      }),
+    );
+    const feedbackObs = Array.from({ length: correctionCount }, (_, i) =>
+      observation(100 + i, {
+        kind: "feedback",
+        target: "agent",
+        session: `s-${i}`,
+        turn: `t-${i}`,
+        principal: `PRIVATE-p-${i % 4}`,
+        feedback: "correction",
+        confidence: 1,
+      }),
+    );
+    const toolObs = Array.from({ length: 6 }, (_, i) =>
+      observation(200 + i, {
+        kind: "tool",
+        target: "slack",
+        session: `s-${i}`,
+        turn: `t-${i}`,
+        principal: `PRIVATE-p-${i % 4}`,
+        outcome: "failed",
+        error: { code: "CALL_FAILED" },
+        attributes: { errorShape: "shape-unavailable", status: "unavailable" },
+      }),
+    );
+    return [...turns, ...feedbackObs, ...toolObs];
+  };
+
+  reset(experiment());
+  active.experiment = null;
+  const correctionId = digest(["agent", "correction"]).slice(0, 24);
+  records.set("experiment:prior-rejection", {
+    ...experiment(),
+    id: "prior-rejection",
+    base: BASE,
+    status: "rejected",
+    createdAt: now - 12 * 3600 * 1000,
+    updatedAt: now - 12 * 3600 * 1000,
+    finding: {
+      id: correctionId,
+      target: "agent",
+      metric: "correction",
+      count: 4,
+      samples: 40,
+      principals: 4,
+      summary: "4/40 corrected",
+    },
+  });
+  observationWindow = { complete: true, values: makeWindow(4, 40) };
+  const cooled = await prepare(ctx);
+  assert.equal(cooled.action, "analyze");
+  assert.equal(active.experiment!.finding.metric, "classification");
+  assert.equal(active.experiment!.finding.target, "slack");
+
+  reset(experiment());
+  active.experiment = null;
+  records.set("experiment:prior-rejection", {
+    ...experiment(),
+    id: "prior-rejection",
+    base: BASE,
+    status: "rejected",
+    createdAt: now - 12 * 3600 * 1000,
+    updatedAt: now - 12 * 3600 * 1000,
+    finding: {
+      id: correctionId,
+      target: "agent",
+      metric: "correction",
+      count: 4,
+      samples: 40,
+      principals: 4,
+      summary: "4/40 corrected",
+    },
+  });
+  observationWindow = { complete: true, values: makeWindow(8, 40) };
+  const spiked = await prepare({ ...ctx, callId: "spike" });
+  assert.equal(spiked.action, "analyze");
+  assert.equal(active.experiment!.finding.metric, "correction");
+  const payload = JSON.parse(spiked.payload!);
+  assert.equal(payload.experiment.evidence.correctionAttribution.turns, 8);
+  assert.equal(payload.experiment.evidence.correctionAttribution.tools[0].target, "slack");
+  assert.equal(payload.experiment.evidence.correctionAttribution.tools[0].failedTurns, 6);
+  assert.equal(payload.experiment.evidence.correctionAttribution.revisions[0].corrections, 8);
+  assert.ok(!spiked.payload!.includes("PRIVATE"));
+});
