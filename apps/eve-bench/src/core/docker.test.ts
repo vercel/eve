@@ -7,6 +7,7 @@ import {
   composeProjectName,
   createBoundedWritable,
   createComposeOverride,
+  effectiveContainerMemoryMb,
   isTransientPullError,
 } from "./docker.ts";
 
@@ -105,4 +106,13 @@ test("isTransientPullError detects registry rate limits and network flakes but n
     isTransientPullError("docker pull exit 1: manifest for example/missing:latest not found"),
     false,
   );
+});
+
+test("effectiveContainerMemoryMb clamps container memory to leave host VM headroom", () => {
+  const gib = 1024 * 1024 * 1024;
+  assert.equal(effectiveContainerMemoryMb(undefined, 8 * gib), undefined);
+  assert.equal(effectiveContainerMemoryMb(8192, 16 * gib), 8192);
+  assert.equal(effectiveContainerMemoryMb(8192, 8 * gib), 6656);
+  assert.equal(effectiveContainerMemoryMb(2048, 8 * gib), 2048);
+  assert.equal(effectiveContainerMemoryMb(4096, 1 * gib), 512);
 });

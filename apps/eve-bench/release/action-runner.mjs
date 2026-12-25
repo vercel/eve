@@ -1503,6 +1503,7 @@ export function trialArchiveSink(root) {
     }
     const destination = join(root, trial.harness, trial.task, String(trial.attempt));
     try {
+      await rm(destination, { recursive: true, force: true });
       const { skipped } = await extractTrialArchive(archive, { task: trial.task, destination });
       return skipped
         ? { archived: true, note: `skipped ${skipped} link or special member(s)` }
