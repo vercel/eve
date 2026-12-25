@@ -1745,7 +1745,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         accept(
           report(claim.record, !claim.acquired, { deliveryId }),
           claim.record.nextLineSeq,
-          claim.duplicate === true,
+          claim.duplicate ?? (claim.acquired && !posted ? false : undefined),
         );
         if (claim.acquired) {
           waiter.fence = claim.record.fence;

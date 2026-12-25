@@ -1,7 +1,7 @@
 import { pickTurnDeliveryFields } from "#shared/delivery.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import type { AuthorizationCallbackInput } from "#harness/types.js";
-import type { FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
+import type { ActorAccepted, FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { Delivery } from "#shared/delivery.js";
 import { attachInputText } from "#shared/input-text.js";
@@ -143,6 +143,13 @@ async function awaitAcceptance(
   }
 }
 
+function acceptedStartIndex(
+  deliveryId: string | undefined,
+  info: ActorAccepted | undefined,
+): number | undefined {
+  return deliveryId !== undefined && info?.duplicate !== false ? 0 : info?.nextLineSeq;
+}
+
 export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntime>(options: {
   readonly sessionId: string;
   readonly input: RuntimeStepDeliveryInput;
@@ -162,8 +169,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
   }
   const deliveryId = input.deliveryId ?? `d_${crypto.randomUUID()}`;
   const rt = await runtimeFor(sessionId);
-  let acceptedNextLineSeq: number | undefined;
-  let acceptedDuplicate: boolean | undefined;
+  let acceptedInfo: ActorAccepted | undefined;
   let resolveAccepted!: () => void;
   const accepted = new Promise<void>((resolve) => {
     resolveAccepted = resolve;
@@ -210,8 +216,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
             ...(targetSessionId === sessionId &&
               input.channelMeta !== undefined && { channelMeta: input.channelMeta }),
             onAccepted(info) {
-              acceptedNextLineSeq = info?.nextLineSeq;
-              acceptedDuplicate = info?.duplicate;
+              acceptedInfo = info;
               resolveAccepted();
             },
           },
@@ -225,10 +230,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
       input.waitUntil,
     );
     await awaitAcceptance(accepted, drivePromise, input.signal);
-    const startIndex =
-      input.deliveryId !== undefined && acceptedDuplicate !== false
-        ? 0
-        : (acceptedNextLineSeq ?? 0);
+    const startIndex = acceptedStartIndex(input.deliveryId, acceptedInfo) ?? 0;
     return createTrackedDelivery({
       deliveryId,
       drivePromise,
@@ -263,8 +265,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
       .deliver(sessionId, stepPayload, {
         ...(input.channelMeta !== undefined && { channelMeta: input.channelMeta }),
         onAccepted(info) {
-          acceptedNextLineSeq = info?.nextLineSeq;
-          acceptedDuplicate = info?.duplicate;
+          acceptedInfo = info;
           resolveAccepted();
         },
       })
@@ -277,8 +278,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
     input.waitUntil,
   );
   await awaitAcceptance(accepted, drivePromise, input.signal);
-  const startIndex =
-    input.deliveryId !== undefined && acceptedDuplicate !== false ? 0 : (acceptedNextLineSeq ?? 0);
+  const startIndex = acceptedStartIndex(input.deliveryId, acceptedInfo) ?? 0;
   return createTrackedDelivery({
     deliveryId,
     drivePromise,
@@ -408,8 +408,7 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
           `session.respond() cannot mix answers targeting different sessions (${[...targets].join(", ")}). Call session.respond() separately per target session.`,
         );
       }
-      let acceptedNextLineSeq: number | undefined;
-      let acceptedDuplicate: boolean | undefined;
+      let acceptedInfo: ActorAccepted | undefined;
       let resolveAccepted!: () => void;
       const accepted = new Promise<void>((resolve) => {
         resolveAccepted = resolve;
@@ -428,8 +427,7 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
             },
             {
               onAccepted(info) {
-                acceptedNextLineSeq = info?.nextLineSeq;
-                acceptedDuplicate = info?.duplicate;
+                acceptedInfo = info;
                 resolveAccepted();
               },
             },
@@ -444,9 +442,8 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
       );
       await awaitAcceptance(accepted, drivePromise, respondOptions?.signal);
       const startIndex =
-        respondOptions?.deliveryId !== undefined && acceptedDuplicate !== false
-          ? 0
-          : (acceptedNextLineSeq ?? (await fallbackStartIndex(targetSessionId, rt)));
+        acceptedStartIndex(respondOptions?.deliveryId, acceptedInfo) ??
+        (await fallbackStartIndex(targetSessionId, rt));
       return createTrackedDelivery({
         deliveryId,
         drivePromise,
@@ -461,8 +458,7 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
       }
       const deliveryId = sendOptions?.deliveryId ?? `d_${crypto.randomUUID()}`;
       const rt = await getRuntime();
-      let acceptedNextLineSeq: number | undefined;
-      let acceptedDuplicate: boolean | undefined;
+      let acceptedInfo: ActorAccepted | undefined;
       let resolveAccepted!: () => void;
       const accepted = new Promise<void>((resolve) => {
         resolveAccepted = resolve;
@@ -485,8 +481,7 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
             },
             {
               onAccepted(info) {
-                acceptedNextLineSeq = info?.nextLineSeq;
-                acceptedDuplicate = info?.duplicate;
+                acceptedInfo = info;
                 resolveAccepted();
               },
             },
@@ -501,9 +496,8 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
       );
       await awaitAcceptance(accepted, drivePromise, sendOptions?.signal);
       const startIndex =
-        sendOptions?.deliveryId !== undefined && acceptedDuplicate !== false
-          ? 0
-          : (acceptedNextLineSeq ?? (await fallbackStartIndex(sessionId, rt)));
+        acceptedStartIndex(sendOptions?.deliveryId, acceptedInfo) ??
+        (await fallbackStartIndex(sessionId, rt));
       return createTrackedDelivery({
         deliveryId,
         drivePromise,

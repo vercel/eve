@@ -930,7 +930,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           });
         }
         options?.onAccepted?.({
-          duplicate: claim.duplicate === true,
+          ...(claim.ended !== true && { duplicate: claim.duplicate === true }),
           nextLineSeq: claim.record.nextLineSeq,
         });
         if (!claim.acquired) {
