@@ -30,10 +30,6 @@ export const nav = [
     href: "/benchmarks",
   },
   {
-    label: "Changelog",
-    href: "/changelog",
-  },
-  {
     label: "Deploy",
     href: "https://vercel.com/new/agent",
   },
