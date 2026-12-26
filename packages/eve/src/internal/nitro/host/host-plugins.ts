@@ -254,7 +254,7 @@ function createWorkflowQuickJSStubPlugin(): NitroBuildPlugin {
       handler(_id: string, importer?: string) {
         if (
           importer !== undefined &&
-          /\/(?:vendor\/(?:workflow-core|_chunks)|node_modules\/.*@workflow\/core)\//.test(
+          /\/(?:vendor\/(?:workflow-core(?:[./-]|$)|_chunks\/)|node_modules\/.*@workflow\/core\/)/.test(
             normalizePath(importer),
           )
         ) {
