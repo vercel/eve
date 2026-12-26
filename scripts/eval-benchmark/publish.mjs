@@ -180,7 +180,7 @@ export function listFiles(dir) {
 }
 
 export function contentTypeOf(path) {
-  if (path.endsWith(".json")) return "application/json";
+  if (path.endsWith(".json") || path.endsWith(".cpuprofile")) return "application/json";
   if (path.endsWith(".ndjson") || path.endsWith(".jsonl")) return "application/x-ndjson";
   return "application/octet-stream";
 }
