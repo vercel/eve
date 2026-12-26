@@ -90,7 +90,7 @@ export interface ContinuationTransitionHooks {
     options?: { readonly fullProjection?: true },
   ): ToolContinuation;
 }
-import { activeTurnId, turnPosition, type SessionView } from "./view.js";
+import { activeTurnId, aliveDetachedIds, turnPosition, type SessionView } from "./view.js";
 import {
   addBatch,
   batchApprovalAsks,
@@ -512,11 +512,14 @@ export function saveContinuations(
   continuations: readonly ToolContinuation[],
 ): Transition {
   const foreground = new Map<string, Omit<ToolContinuation, "callId">>();
+  const detachedIds = new Set<string>();
   const events: SessionEvent[] = [];
   const turnId = activeTurnIdOf(view.projection);
   let detached = view.turn.detached;
   for (const entry of continuations) {
     if (entry.detached) {
+      foreground.delete(entry.callId);
+      detachedIds.add(entry.callId);
       const taskId = entry.task?.taskId ?? entry.callId;
       const existed =
         detached?.some((e) => e.callId === entry.callId) ||
@@ -536,23 +539,39 @@ export function saveContinuations(
         });
       }
     } else {
+      detachedIds.delete(entry.callId);
       const { callId, ...driver } = entry;
       foreground.set(callId, driver);
     }
   }
-  const batches = foreground.size
-    ? view.turn.batches.map((batch) => {
-        let next = batch;
-        for (const [callId, driver] of foreground) {
-          if (Object.hasOwn(next.work, callId)) {
-            next = setWorkPhase(next, callId, (work) =>
-              reduceWorkPhase(work.phase, { driver, type: "start_driver" }),
-            );
+  const activatedForeground = new Set<string>();
+  const batches =
+    foreground.size || detachedIds.size
+      ? view.turn.batches.map((batch) => {
+          let next = batch;
+          for (const [callId, driver] of foreground) {
+            if (Object.hasOwn(next.work, callId)) {
+              next = setWorkPhase(next, callId, (work) =>
+                reduceWorkPhase(work.phase, { driver, type: "start_driver" }),
+              );
+              if (inWorkPhase(next.work[callId], "running_driver")) {
+                activatedForeground.add(callId);
+              }
+            }
           }
-        }
-        return next;
-      })
-    : view.turn.batches;
+          for (const callId of detachedIds) {
+            if (Object.hasOwn(next.work, callId)) {
+              next = setWorkPhase(next, callId, (work) =>
+                reduceWorkPhase(work.phase, { type: "end_driver" }),
+              );
+            }
+          }
+          return next;
+        })
+      : view.turn.batches;
+  if (activatedForeground.size > 0 && detached !== undefined) {
+    detached = detached.filter((entry) => !activatedForeground.has(entry.callId));
+  }
   return transition({
     events,
     turn: { ...view.turn, batches, detached: detached?.length ? detached : undefined },
@@ -941,30 +960,33 @@ export function orphanedChildBatches(
   detached?: readonly ToolContinuation[],
 ): readonly Batch[] {
   const removed = new Set(removedParents);
-  const aliveDetached = new Set(
-    (detached ?? [])
-      .filter((entry) => entry.task?.status !== "idle" && entry.task?.status !== "cancelled")
-      .map((entry) => entry.callId),
-  );
+  const aliveDetached = aliveDetachedIds(detached);
   const droppedOwners = new Set(
     removedParents
       .flatMap((batch) => Object.keys(batch.work))
       .filter((ownerId) => !aliveDetached.has(ownerId)),
   );
+  if (droppedOwners.size === 0) return [];
+
+  const batchesByOwner = new Map<string, Batch[]>();
+  for (const batch of batches) {
+    if (batch.owner === undefined || removed.has(batch)) continue;
+    const list = batchesByOwner.get(batch.owner);
+    if (list === undefined) batchesByOwner.set(batch.owner, [batch]);
+    else list.push(batch);
+  }
+
   const orphaned: Batch[] = [];
-  let grew = droppedOwners.size > 0;
-  while (grew) {
-    grew = false;
-    for (const batch of batches) {
+  const queue = [...droppedOwners];
+  for (let i = 0; i < queue.length; i += 1) {
+    for (const batch of batchesByOwner.get(queue[i]!) ?? []) {
       if (removed.has(batch)) continue;
-      if (batch.owner !== undefined && droppedOwners.has(batch.owner)) {
-        removed.add(batch);
-        orphaned.push(batch);
-        for (const key of Object.keys(batch.work)) {
-          if (!aliveDetached.has(key) && !droppedOwners.has(key)) {
-            droppedOwners.add(key);
-            grew = true;
-          }
+      removed.add(batch);
+      orphaned.push(batch);
+      for (const key of Object.keys(batch.work)) {
+        if (!aliveDetached.has(key) && !droppedOwners.has(key)) {
+          droppedOwners.add(key);
+          queue.push(key);
         }
       }
     }
