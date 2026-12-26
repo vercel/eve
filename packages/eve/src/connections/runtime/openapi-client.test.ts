@@ -1,5 +1,37 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("#execution/public-destination.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("#execution/public-destination.js")>();
+  const viaFetch = async (
+    url: string | URL,
+    init: {
+      readonly body?: string;
+      readonly headers?: Readonly<Record<string, string>>;
+      readonly method?: string;
+      readonly redirect?: "error" | "manual";
+      readonly signal?: AbortSignal;
+    },
+  ) =>
+    await globalThis.fetch(url instanceof URL ? url : new URL(url), {
+      ...(init.body !== undefined && { body: init.body }),
+      ...(init.headers !== undefined && { headers: { ...init.headers } }),
+      ...(init.method !== undefined && { method: init.method }),
+      ...(init.redirect !== undefined && { redirect: init.redirect }),
+      ...(init.signal !== undefined && { signal: init.signal }),
+    });
+  return {
+    ...actual,
+    requestConfiguredDestination: vi.fn(async (url, init) => ({
+      resolvedAddresses: [],
+      response: await viaFetch(url, init),
+    })),
+    requestPublicDestination: vi.fn(async (url, policy, init) => {
+      actual.assertPublicHostname((url instanceof URL ? url : new URL(url)).hostname, policy);
+      return await viaFetch(url, init);
+    }),
+  };
+});
+
 import { contextStorage, ContextContainer } from "#context/container.js";
 import { AuthKey, SessionKey, type SessionAuthContext } from "#context/keys.js";
 import type { SessionContext } from "#context/session-context.js";
@@ -1586,14 +1618,27 @@ describe("OpenApiConnectionClient", () => {
     "https://169.254.169.254/latest",
     "https://[::ffff:169.254.169.254]/latest",
     "https://10.0.0.1/api",
-  ])("blocks spec servers pointing to reserved/metadata destination %s", async (serverUrl) => {
-    const spec: Record<string, unknown> = {
-      ...SPEC,
-      servers: [{ url: serverUrl }],
-    };
-    const client = new OpenApiConnectionClient(makeConnection({ spec, url: "" }));
-    await expect(client.getToolMetadata()).rejects.toThrow(/blocked host/);
-  });
+  ])(
+    "blocks remote spec servers pointing to reserved/metadata destination %s",
+    async (serverUrl) => {
+      const remoteSpec: Record<string, unknown> = {
+        ...SPEC,
+        servers: [{ url: serverUrl }],
+      };
+      const fetchMock = vi.fn(
+        async () =>
+          new Response(JSON.stringify(remoteSpec), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const client = new OpenApiConnectionClient(
+        makeConnection({ spec: "https://specs.example.com/openapi.json", url: "" }),
+      );
+      await expect(client.getToolMetadata()).rejects.toThrow(/blocked host/);
+    },
+  );
 
   it("rejects credentials in spec or base URLs without leaking them in errors", async () => {
     const client = new OpenApiConnectionClient(
