@@ -1285,7 +1285,7 @@ async function claimTask(wake: Wake, match: BoardMatch): Promise<boolean> {
         wake,
         record,
         task,
-        formatTaskContext(claimed, boardKey, { omitReply: wake.omitReply }),
+        formatTaskContext(claimed, boardKey, { allowRelease: false, omitReply: wake.omitReply }),
         `${keyPrefix(wake)}:task:${task.id}:${claim.epoch}`,
         { reply: false, task: claim },
       ),
@@ -1515,7 +1515,7 @@ export async function settleAfterCall(
     await keepBoardClaim(client, state);
     return;
   }
-  const { problem } = await settleClaim(client, claim, settlement);
+  const { problem } = await settleClaim(client, claim, settlement, state.profile);
   state.task = null;
   stopClaimRenewal(claim.token);
   if (problem !== undefined) {
@@ -1534,16 +1534,19 @@ export async function releaseIdleClaim(
   if (claim == null || state.releaseOnIdle !== true) return;
   const holder = await client();
   if (holder === null) return;
-  if (state.profile != null) {
-    await holder.label(claim.taskId, { set: { [releasedByLabel(state.profile)]: "1" } });
+  stopClaimRenewal(claim.token);
+  const { claimLost, problem } = await settleClaim(
+    holder,
+    claim,
+    { settled: "released", task: claim.taskId },
+    state.profile,
+  );
+  if (problem !== undefined) {
+    if (claimLost) state.task = null;
+    log.warn(problem, { task: claim.taskId });
+    return;
   }
   state.task = null;
-  stopClaimRenewal(claim.token);
-  const { problem } = await settleClaim(holder, claim, {
-    settled: "released",
-    task: claim.taskId,
-  });
-  if (problem !== undefined) log.warn(problem, { task: claim.taskId });
 }
 
 function threadHandle(

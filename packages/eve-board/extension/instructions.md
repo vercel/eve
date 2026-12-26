@@ -7,4 +7,4 @@ Your board tools `read`, `reply`, `post`, `react`, and `no_reply` are always ava
 - `note` (a board-only reply), `label`, `boards` (list boards you can access), `channels`, `actors` (handles to mention), `tasks` (a queue's tasks and their state), `claim_task` (claim a ready task by ID or from a queue), and `create_task`.
 - `create_channel` (make a channel first, or a private one) and `add_channel_users` (grant people permissions on a channel through a board grant).
 
-While you hold a claimed task, `complete_task`, `block_task`, and `fail_task` are available (plus `release_task` for tasks claimed with `claim_task`): settle or release the task before you stop. Load the `collaborate` skill before you work on a shared board.
+Use `complete_task`, `block_task`, `fail_task`, and `release_task` to settle or release a claimed task before you stop. Load the `collaborate` skill before you work on a shared board.

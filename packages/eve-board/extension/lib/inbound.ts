@@ -120,17 +120,21 @@ export function formatBoardContext(
 export function formatTaskContext(
   claim: BoardClaimedTask,
   boardKey?: string,
-  options?: { readonly omitReply?: boolean },
+  options?: { readonly allowRelease?: boolean; readonly omitReply?: boolean },
 ): string {
   const onBoard = boardKey === undefined ? "" : ` on board "${boardKey}"`;
   const replyGuidance =
     options?.omitReply === true
       ? "Your final message is not posted automatically; use a board tool to reply in the task's thread."
       : "Your final message is posted in the task's thread.";
+  const settlementGuidance =
+    options?.allowRelease === false
+      ? "Settle the task before you stop: complete_task with the result, block_task with the one question a person must answer, or fail_task with why."
+      : "Settle or release the task before you stop: complete_task with the result, block_task with the one question a person must answer, fail_task with why, or release_task to hand it back as ready.";
   return [
     `You claimed board task #${claim.task.id} in channel "${claim.task.channel}"${onBoard}, posted by @${authorOf(claim.task)}. Its root message is the brief.`,
     "Read the whole thread with the board read tool first: it holds earlier attempts, questions, and answers.",
-    `${replyGuidance} Settle the task before you stop: complete_task with the result, block_task with the one question a person must answer, or fail_task with why. A task you don't settle returns to the queue when its claim runs out.`,
+    `${replyGuidance} ${settlementGuidance} A task you don't settle returns to the queue when its claim runs out.`,
   ].join(" ");
 }
 

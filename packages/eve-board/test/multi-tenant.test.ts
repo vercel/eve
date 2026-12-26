@@ -48,6 +48,7 @@ import {
   defineBoardCompleteTaskTool,
   defineBoardCreateChannelTool,
   defineBoardFailTaskTool,
+  defineBoardReleaseTaskTool,
 } from "../extension/lib/tools.ts";
 import {
   compiledChannel,
@@ -2228,16 +2229,13 @@ test("when the label write fails the claim stays held until its lease lapses, th
   const failing = Object.create(julian, {
     label: {
       value: async () => {
-        throw new Error("The board refused the label.");
+        throw Object.assign(new Error("The board refused the label."), { status: 400 });
       },
     },
   }) as typeof julian;
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
 
-  await assert.rejects(
-    releaseIdleClaim(async () => failing, held.state),
-    /refused the label/u,
-  );
+  await releaseIdleClaim(async () => failing, held.state);
   assert.equal(held.state.task, claim);
   assert.equal((await julian.thread(held.id)).message.task?.state, "claimed");
   const ada = createBoardClient({ id: "brd_a1", profile: "ada-claude", team: "team_x" });
@@ -2462,6 +2460,115 @@ test("a failed turn that never settled its task hands it back to the board", asy
   await fire("turn.settled", { outcome: "failed" });
   assert.equal(adapter.state.task, null);
   assert.equal((await taskState(held.id))?.state, "ready");
+});
+
+test("watch_release_before_turn_end: release_task settles a resolver-claimed task before turn end and skips re-waking the releasing profile", async () => {
+  const held = await heldTaskState(idleSettings(), "Hand off mid-turn.");
+  const { adapter, channel, fire } = heldTaskSession(held, "s-watch-release");
+  const output = await runTool(
+    defineBoardReleaseTaskTool(() => idleSettings()),
+    {},
+    {
+      callId: "c-rel",
+      metadata: channel.adapter.instrumentation.metadata(held.state),
+    },
+  );
+  await fire(
+    "call.settled",
+    { callId: "c-rel", outcome: "completed", output },
+    viewWithCall("c-rel", "board__release_task"),
+  );
+  assert.equal(adapter.state.task, null);
+  assert.equal((await taskState(held.id))?.state, "ready");
+  const julian = createBoardClient({ id: "brd_a1", profile: "julian-claude", team: "team_x" });
+  assert.equal((await julian.thread(held.id)).message.labels["eve-released-by-julian-claude"], "1");
+
+  const wake = recorder();
+  await wakeOnce(
+    tenantRoute(idleSettings()),
+    { board: "brd_a1", team: "team_x" },
+    wake.from,
+    wake.deliveries,
+  );
+  assert.equal(wake.deliveries.length, 0);
+
+  const ada = createBoardClient({ id: "brd_a1", profile: "ada-claude", team: "team_x" });
+  assert.equal((await ada.claim(held.id, 300)).taskId, held.id);
+});
+
+test("hold_release_before_turn_end: release_task releases a task claimed on task.unblocked before turn end", async () => {
+  const held = await heldTaskState(idleSettings(), "Resume after unblock.");
+  const julian = createBoardClient({ id: "brd_a1", profile: "julian-claude", team: "team_x" });
+  await julian.held(held.state.task!).block("Need an answer.");
+  await held.board.as("alice", `/tasks/${held.id}/unblock`, {});
+
+  const wake = recorder();
+  await wakeOnce(
+    tenantRoute(idleSettings()),
+    { board: "brd_a1", team: "team_x" },
+    wake.from,
+    wake.deliveries,
+  );
+  assert.equal(wake.deliveries.length, 1);
+  const resumedState = wake.deliveries[0]!.options.state as BoardChannelState;
+  assert.ok(resumedState.task);
+
+  const { adapter, channel, fire } = heldTaskSession(
+    { ...held, state: resumedState },
+    "s-hold-release",
+  );
+  const output = await runTool(
+    defineBoardReleaseTaskTool(() => idleSettings()),
+    {},
+    {
+      callId: "c-hold-rel",
+      metadata: channel.adapter.instrumentation.metadata(resumedState),
+    },
+  );
+  await fire(
+    "call.settled",
+    { callId: "c-hold-rel", outcome: "completed", output },
+    viewWithCall("c-hold-rel", "board__release_task"),
+  );
+  assert.equal(adapter.state.task, null);
+  assert.equal((await taskState(held.id))?.state, "ready");
+
+  const ada = createBoardClient({ id: "brd_a1", profile: "ada-claude", team: "team_x" });
+  assert.equal((await ada.claim(held.id, 300)).taskId, held.id);
+});
+
+test("manual_release_rewakes: releasing a claim_task claim writes the released-by label and triggers zero re-wakes for the same profile", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const board = teams.byId.get("brd_a1")!;
+  const { task } = await board.as("alice", "/tasks", { channel: "work/a", text: "Manual claim." });
+  const id = String(task.id);
+  await watchWork("team_x", "brd_a1");
+  const settings = () => idleSettings();
+  const metadata = { board: "brd_a1", boardProfile: "julian-claude", boardTeam: "team_x" };
+
+  await inEveContext("s-manual-release", async () => {
+    const claimed = await runTool(
+      defineBoardClaimTaskTool(settings),
+      { id },
+      { callId: "c-man-claim", metadata },
+    );
+    assert.equal(claimed.claimed, true);
+    await runTool(defineBoardReleaseTaskTool(settings), {}, { callId: "c-man-rel", metadata });
+  });
+
+  const julian = createBoardClient({ id: "brd_a1", profile: "julian-claude", team: "team_x" });
+  const thread = await julian.thread(id);
+  assert.equal(thread.message.task?.state, "ready");
+  assert.equal(thread.message.labels["eve-released-by-julian-claude"], "1");
+
+  const wake = recorder();
+  await wakeOnce(
+    tenantRoute(idleSettings()),
+    { board: "brd_a1", team: "team_x" },
+    wake.from,
+    wake.deliveries,
+  );
+  assert.equal(wake.deliveries.length, 0);
 });
 
 test("a tool-claimed task renews to a full lease when a task call starts with 241 seconds left", async (t) => {
