@@ -30,6 +30,7 @@ import {
   defineBoardUnwatchTool,
   defineBoardWatchesTool,
   defineBoardWatchTool,
+  authorizedBoardTools,
   gateBoardTool,
   holdsSessionTask,
   holdsTask,
@@ -1535,4 +1536,80 @@ test("schedule supports channel-targeted posts with can, watchChannel, authorize
     run(scopedSchedule, { channel: "ops/digest", in: "10m", text: "Escape" }, "cs7"),
     /Channel schedules are not allowed/u,
   );
+});
+
+test("boards instructions omit guidance when all board tools are denied and share per-tool decisions while persisting per-slot memos", async () => {
+  const calls = new Map<string, number>();
+  const authorize = ({ tool }: { tool: string }) => {
+    calls.set(tool, (calls.get(tool) ?? 0) + 1);
+    return tool === "reply" || tool === "react" ? { attachments: false, thread: "42" } : false;
+  };
+  const makeSlotMemo = () => {
+    const kept = new Map<string, unknown>();
+    return {
+      kept,
+      memo: async <T>(key: unknown, fn: () => T | Promise<T>): Promise<T> => {
+        const k = JSON.stringify(key);
+        if (kept.has(k)) return kept.get(k) as T;
+        const value = await fn();
+        kept.set(k, value);
+        return value;
+      },
+    };
+  };
+  const resolveDynamic = async (
+    sentinel: unknown,
+    turnId: string,
+    slotMemo = makeSlotMemo(),
+    sessionId = "sess-1",
+  ) =>
+    await (sentinel as Record<symbol, (ctx: unknown) => Promise<unknown>>)[
+      Symbol.for("eve.dynamic")
+    ]!({
+      channel: { kind: "eve", metadata: {} },
+      memo: slotMemo.memo,
+      session: { auth: { current: null }, id: sessionId },
+      turn: { id: turnId },
+    });
+
+  extension({ authorizeTool: authorize, omitReply: true });
+  try {
+    const boardsInstructionsMod = (await import("../extension/instructions/boards.ts")).default;
+    const replyMod = (await import("../extension/tools/reply.ts")).default;
+    const readMod = (await import("../extension/tools/read.ts")).default;
+
+    const boardsMemo = makeSlotMemo();
+    const replyMemo = makeSlotMemo();
+    const readMemo = makeSlotMemo();
+
+    const [boardsInst, replyTool, readTool] = await Promise.all([
+      resolveDynamic(boardsInstructionsMod, "turn-a", boardsMemo),
+      resolveDynamic(replyMod, "turn-a", replyMemo),
+      resolveDynamic(readMod, "turn-a", readMemo),
+    ]);
+    assert.equal(calls.get("reply"), 1);
+    assert.equal(calls.get("read"), 1);
+    assert.equal(boardsMemo.kept.size, BOARD_TOOL_NAMES.length);
+    assert.equal(replyMemo.kept.size, 1);
+    assert.equal(readMemo.kept.size, 1);
+    assert.notEqual(replyTool, null);
+    assert.equal(readTool, null);
+    assert.notEqual(boardsInst, null);
+
+    await resolveDynamic(replyMod, "turn-a", replyMemo);
+    assert.equal(calls.get("reply"), 1);
+
+    await resolveDynamic(replyMod, "turn-b", replyMemo);
+    assert.equal(calls.get("reply"), 2);
+  } finally {
+    extension({});
+  }
+
+  extension({ authorizeTool: () => false });
+  try {
+    const boardsInstructionsMod = (await import("../extension/instructions/boards.ts")).default;
+    assert.equal(await resolveDynamic(boardsInstructionsMod, "turn-off"), null);
+  } finally {
+    extension({});
+  }
 });
