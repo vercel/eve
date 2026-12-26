@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { chmod, copyFile, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -102,7 +102,10 @@ export function mapOpenCodeModel(model: string): string {
  * when the session succeeds. Turning it off is that question's own "Disable web search" answer,
  * and keeps a search from finding a task's upstream fix.
  */
-export function renderOpenCodeConfig(mcpServers: readonly McpServer[]): string {
+export function renderOpenCodeConfig(
+  mcpServers: readonly McpServer[],
+  vercelModels?: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+): string {
   const mcp: Record<string, { type: "remote"; url: string }> = {};
   for (const server of mcpServers) {
     if (!server || typeof server !== "object") throw new Error("Invalid OpenCode MCP server");
@@ -127,12 +130,164 @@ export function renderOpenCodeConfig(mcpServers: readonly McpServer[]): string {
     }
     mcp[server.name] = { type: "remote", url: server.url };
   }
+  const provider: Record<string, unknown> = {
+    anthropic: { options: { baseURL: "https://ai-gateway.vercel.sh/v1" } },
+  };
+  if (vercelModels && Object.keys(vercelModels).length > 0) {
+    provider.vercel = { models: vercelModels };
+  }
   const config: Record<string, unknown> = {
     websearch: false,
-    provider: { anthropic: { options: { baseURL: "https://ai-gateway.vercel.sh/v1" } } },
+    provider,
   };
   if (Object.keys(mcp).length > 0) config.mcp = mcp;
   return `${JSON.stringify(config, null, 2)}\n`;
+}
+
+const MODELS_DEV_CATALOG_URL = "https://models.dev/api.json";
+const AI_GATEWAY_MODELS_URL = "https://ai-gateway.vercel.sh/v1/models";
+const CATALOG_FETCH_TIMEOUT_MS = 15_000;
+const MIN_COMPILED_OPENCODE_BINARY_BYTES = 1_000_000;
+
+/**
+ * Resolves a `provider.vercel.models[model]` definition for an AI Gateway model absent from the
+ * pinned OpenCode binary's compiled catalog. Prefers `models.dev` (OpenCode's native catalog
+ * format, including pricing and reasoning options) and falls back to AI Gateway's `/v1/models`.
+ */
+export async function fetchOpenCodeVercelModelEntry(
+  model: string,
+  fetchImpl: typeof globalThis.fetch = globalThis.fetch,
+): Promise<Record<string, unknown>> {
+  const fromModelsDev = await tryFetchModelsDevVercelEntry(model, fetchImpl);
+  if (fromModelsDev) return fromModelsDev;
+  const fromGateway = await tryFetchGatewayVercelEntry(model, fetchImpl);
+  if (fromGateway) return fromGateway;
+  throw new Error(
+    `OpenCode model "${model}" is not in the pinned binary's catalog and was not found in models.dev or AI Gateway`,
+  );
+}
+
+async function tryFetchModelsDevVercelEntry(
+  model: string,
+  fetchImpl: typeof globalThis.fetch,
+): Promise<Record<string, unknown> | undefined> {
+  try {
+    const response = await fetchImpl(MODELS_DEV_CATALOG_URL, {
+      signal: AbortSignal.timeout(CATALOG_FETCH_TIMEOUT_MS),
+    });
+    if (!response.ok) return undefined;
+    const payload: unknown = await response.json();
+    if (!isRecord(payload) || !isRecord(payload.vercel) || !isRecord(payload.vercel.models)) {
+      return undefined;
+    }
+    const entry = payload.vercel.models[model];
+    return isRecord(entry) ? entry : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function tryFetchGatewayVercelEntry(
+  model: string,
+  fetchImpl: typeof globalThis.fetch,
+): Promise<Record<string, unknown> | undefined> {
+  try {
+    const response = await fetchImpl(AI_GATEWAY_MODELS_URL, {
+      signal: AbortSignal.timeout(CATALOG_FETCH_TIMEOUT_MS),
+    });
+    if (!response.ok) return undefined;
+    const payload: unknown = await response.json();
+    if (!isRecord(payload) || !Array.isArray(payload.data)) return undefined;
+    const raw = payload.data.find((entry) => isRecord(entry) && entry.id === model);
+    if (!isRecord(raw)) return undefined;
+    const tags = Array.isArray(raw.tags)
+      ? raw.tags.filter((tag): tag is string => typeof tag === "string")
+      : [];
+    const context = numberValue(raw.context_window) ?? 1_000_000;
+    const maxTokens = numberValue(raw.max_tokens);
+    const output = maxTokens && maxTokens < context ? maxTokens : Math.min(context, 65_536);
+    const entry: Record<string, unknown> = {
+      id: model,
+      name: typeof raw.name === "string" && raw.name ? raw.name : model,
+      attachment: tags.includes("file-input") || tags.includes("vision"),
+      reasoning: tags.includes("reasoning") || Array.isArray(raw.reasoning_options),
+      tool_call: true,
+      structured_output: tags.includes("structured-output"),
+      limit: { context, output },
+      canonical_model_id: model,
+    };
+    if (Array.isArray(raw.reasoning_options)) entry.reasoning_options = raw.reasoning_options;
+    const pricing = isRecord(raw.pricing) ? raw.pricing : undefined;
+    const toPerMillion = (rawPrice: unknown): number | undefined => {
+      const value = typeof rawPrice === "string" ? Number(rawPrice) : numberValue(rawPrice);
+      return value !== undefined && Number.isFinite(value) && value >= 0
+        ? value * 1_000_000
+        : undefined;
+    };
+    const inputCost = toPerMillion(pricing?.input);
+    const outputCost = toPerMillion(pricing?.output);
+    const cacheReadCost = toPerMillion(pricing?.input_cache_read);
+    if (inputCost !== undefined && outputCost !== undefined) {
+      const cost: Record<string, number> = { input: inputCost, output: outputCost };
+      if (cacheReadCost !== undefined) cost.cache_read = cacheReadCost;
+      entry.cost = cost;
+    }
+    return entry;
+  } catch {
+    return undefined;
+  }
+}
+
+const VERCEL_MODELS_MARKER = '"vercel":{"models":{';
+
+/** Returns whether an OpenCode binary's embedded catalog lists `model` under `vercel.models`. */
+export function compiledOpenCodeHasVercelModel(binary: Buffer, model: string): boolean {
+  let pos = 0;
+  while ((pos = binary.indexOf(VERCEL_MODELS_MARKER, pos)) !== -1) {
+    const start = pos + VERCEL_MODELS_MARKER.length - 1;
+    const end = findJsonObjectEnd(binary, start);
+    if (end !== -1) {
+      try {
+        const models: unknown = JSON.parse(binary.subarray(start, end + 1).toString("utf8"));
+        if (isRecord(models)) return Object.hasOwn(models, model);
+      } catch {
+        // Not the JSON catalog object; keep scanning.
+      }
+    }
+    pos += VERCEL_MODELS_MARKER.length;
+  }
+  return false;
+}
+
+function findJsonObjectEnd(buffer: Buffer, start: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < buffer.length; i++) {
+    const byte = buffer[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (byte === 0x5c) escaped = true;
+      else if (byte === 0x22) inString = false;
+      continue;
+    }
+    if (byte === 0x22) inString = true;
+    else if (byte === 0x7b) depth++;
+    else if (byte === 0x7d && --depth === 0) return i;
+  }
+  return -1;
+}
+
+async function resolveSupplementalVercelModels(
+  opencodeBinaryPath: string,
+  model: string,
+): Promise<Readonly<Record<string, Readonly<Record<string, unknown>>>> | undefined> {
+  if (!mapOpenCodeModel(model).startsWith("vercel/")) return undefined;
+  const info = await stat(opencodeBinaryPath);
+  if (info.size < MIN_COMPILED_OPENCODE_BINARY_BYTES) return undefined;
+  const binary = await readFile(opencodeBinaryPath);
+  if (compiledOpenCodeHasVercelModel(binary, model)) return undefined;
+  return { [model]: await fetchOpenCodeVercelModelEntry(model) };
 }
 
 /** Returns the last completed assistant text part emitted by `opencode run --format json`. */
@@ -339,18 +494,27 @@ async function prepare(
   reasoning: OpenCodeHarnessOptions["reasoning"],
   ctx: HarnessPrepareContext,
 ): Promise<HarnessBundle> {
-  const key = (
-    await hashInputs(
-      `opencode:${version}`,
-      `reasoning:${reasoning}`,
-      `node:${NODE_VERSION}`,
-      JSON.stringify(RELEASES),
-      RUN_SH,
-      CONFIG_WRITER_MJS,
-      RESULT_MJS,
-      SUPERVISE_MJS,
-    )
-  ).slice(0, 16);
+  const [nodeRuntime, opencodeRuntime] = await Promise.all([
+    ensureNodeRuntime(ctx.cacheDir),
+    ensureOpenCodeRuntime(ctx.cacheDir, version),
+  ]);
+  const vercelModels = await resolveSupplementalVercelModels(
+    join(opencodeRuntime.x64, "opencode"),
+    ctx.model,
+  );
+  const vercelModelsJson = vercelModels ? `${JSON.stringify(vercelModels, null, 2)}\n` : undefined;
+  const keyInputs = [
+    `opencode:${version}`,
+    `reasoning:${reasoning}`,
+    `node:${NODE_VERSION}`,
+    JSON.stringify(RELEASES),
+    RUN_SH,
+    CONFIG_WRITER_MJS,
+    RESULT_MJS,
+    SUPERVISE_MJS,
+  ];
+  if (vercelModelsJson) keyInputs.push(`vercel-models:${vercelModelsJson}`);
+  const key = (await hashInputs(...keyInputs)).slice(0, 16);
   const provenance = {
     key,
     opencodeVersion: version,
@@ -360,14 +524,12 @@ async function prepare(
     releaseSha256: Object.fromEntries(ARCHES.map((arch) => [arch, RELEASES[arch].sha256])),
     provider:
       "anthropic/* through built-in anthropic on AI Gateway's Anthropic Messages API; others through built-in vercel (AI Gateway)",
-    modelsFetch: "disabled; the catalog compiled into the pinned binary",
+    modelsFetch: vercelModels
+      ? `disabled; compiled binary catalog supplemented with ${ctx.model} in opencode.json`
+      : "disabled; the catalog compiled into the pinned binary",
     instruction:
       "stdin, verbatim and once (argument messages are quote-wrapped, and arguments after -- are sent twice)",
   };
-  const [nodeRuntime, opencodeRuntime] = await Promise.all([
-    ensureNodeRuntime(ctx.cacheDir),
-    ensureOpenCodeRuntime(ctx.cacheDir, version),
-  ]);
   const arch = Object.fromEntries(
     await Promise.all(
       ARCHES.map(async (name) => {
@@ -387,6 +549,9 @@ async function prepare(
     await writeFile(join(building, "config-writer.mjs"), CONFIG_WRITER_MJS);
     await writeFile(join(building, "result.mjs"), RESULT_MJS);
     await writeFile(join(building, "supervise.mjs"), SUPERVISE_MJS);
+    if (vercelModelsJson) {
+      await writeFile(join(building, "vercel-models.json"), vercelModelsJson);
+    }
     await writeFile(join(building, "provenance.json"), `${JSON.stringify(provenance, null, 2)}\n`);
   });
   return {
@@ -479,7 +644,9 @@ function numberValue(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-const CONFIG_WRITER_MJS = `import { writeFile } from "node:fs/promises";
+const CONFIG_WRITER_MJS = `import { readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 ${renderOpenCodeConfig.toString()}
 
@@ -489,7 +656,13 @@ const reasoning = process.env.OPENCODE_REASONING || undefined;
 if (reasoning !== undefined && !${JSON.stringify(REASONING_LEVELS)}.includes(reasoning)) throw new Error("Unsupported OpenCode reasoning value");
 const mcpServers = JSON.parse(process.env.OPENCODE_MCP_SERVERS ?? "[]");
 if (!Array.isArray(mcpServers)) throw new Error("OPENCODE_MCP_SERVERS must be a JSON array");
-await writeFile(destination, renderOpenCodeConfig(mcpServers));
+let vercelModels;
+try {
+  vercelModels = JSON.parse(await readFile(join(dirname(fileURLToPath(import.meta.url)), "vercel-models.json"), "utf8"));
+} catch (error) {
+  if (error?.code !== "ENOENT") throw error;
+}
+await writeFile(destination, renderOpenCodeConfig(mcpServers, vercelModels));
 `;
 
 // --standalone gives the run a private server, so it never attaches to or starts the shared
