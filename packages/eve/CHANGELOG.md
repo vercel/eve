@@ -1,5 +1,13 @@
 # eve
 
+## 1.28.1
+
+Released 2026-12-26 · [Compare with 1.28.0](https://github.com/vercel/eve/compare/eve%401.28.0...eve%401.28.1)
+
+### Bug Fixes
+
+- Preserve the original `provider/model` ID without a duplicate `gateway/` prefix on compaction model events and telemetry when using resolved AI Gateway models. ([#8340](https://github.com/vercel/eve/pull/8340))
+
 ## 1.28.0
 
 Released 2026-12-25 · [Compare with 1.27.0](https://github.com/vercel/eve/compare/eve%401.27.0...eve%401.28.0)
