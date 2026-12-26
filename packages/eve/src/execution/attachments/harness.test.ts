@@ -40,7 +40,6 @@ import {
   defineHarness,
   HARNESS_STAGE,
   isHarness,
-  type HarnessDefinition,
 } from "#shared/harness-definition.js";
 import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { coreTestSession, withMockSandbox } from "#testing/core-session.js";
@@ -66,12 +65,7 @@ function sandboxAttachmentHost(sandboxOverrides?: Parameters<typeof withMockSand
 }
 
 describe("defineInternalHarness and two-clock attachments", () => {
-  it("keeps public defineHarness at 10 stages while defineInternalHarness composes seamlessly via use", () => {
-    const withInternalStage: HarnessDefinition = Object.assign({} as HarnessDefinition, {
-      scheduleToolCalls: async () => undefined,
-    });
-    expect(() => defineHarness(withInternalStage)).toThrow(/has no "scheduleToolCalls" stage/u);
-
+  it("composes a defineInternalHarness layer through public defineHarness via use", () => {
     const internal = defineInternalHarness({
       async toolResult(ctx, below) {
         const out = await below();

@@ -45,6 +45,7 @@ import type { CallRow } from "#protocol/session-projection/tables.js";
 import { earliestWakeAt, isRunnableContinuation } from "#kernel/continuation.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 import { dueContinuations } from "#kernel/wait.js";
+import { DefinitionFailedError } from "#shared/definition-error.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import type {
   HarnessAction,
@@ -407,11 +408,17 @@ async function executeHarnessCalls(
   const executableCalls: readonly ExecutableCall[] = toolCalls.map(
     ({ input, toolCallId: callId, toolName }) => ({ callId, input, toolName }),
   );
-  const schedulePromise = scheduleBatchIfConfigured(runtime.config.harness, store, executableCalls);
-  const schedule =
-    options.abortSignal === undefined
-      ? await schedulePromise
-      : await raceAbort(schedulePromise, options.abortSignal);
+  let schedule: Awaited<ReturnType<typeof scheduleBatchIfConfigured>>;
+  try {
+    const scheduled = scheduleBatchIfConfigured(runtime.config.harness, store, executableCalls);
+    schedule =
+      options.abortSignal === undefined
+        ? await scheduled
+        : await raceAbort(scheduled, options.abortSignal);
+  } catch (error) {
+    if (!(error instanceof DefinitionFailedError)) throw error;
+    return failTurn(runtime, store, error, "REACTION_FAILED");
+  }
 
   await store.publish(
     requestCalls(
