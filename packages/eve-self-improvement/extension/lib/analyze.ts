@@ -11,6 +11,8 @@ import type {
   FailureCoverage,
   Finding,
   FindingEvidence,
+  InvestigationRecord,
+  Metric,
   Observation,
   TelemetryOverview,
 } from "./types.js";
@@ -82,8 +84,12 @@ export function failureStudy(
 }
 
 const DAY_MS = 86_400_000;
+export const MAX_RANKED_FINDINGS = 10;
 
-function materiallyWorsened(current: Finding, prior: Finding): boolean {
+function materiallyWorsened(
+  current: Pick<Finding, "metric" | "count" | "samples">,
+  prior: Pick<Finding, "count" | "samples">,
+): boolean {
   if (current.metric === "latency") return false;
   if (current.count < prior.count + 3) return false;
   if (current.samples > 0 && prior.samples > 0)
@@ -96,8 +102,18 @@ export function isFindingCooledDown(
   history: readonly Experiment[],
   base: string,
   now = Date.now(),
+  investigations: readonly InvestigationRecord[] = [],
 ): boolean {
   if (history.some((e) => e.base === base && e.finding.id === finding.id)) return true;
+  const recorded = investigations.find((entry) => entry?.findingId === finding.id);
+  if (recorded) {
+    if (recorded.lastBase === base) return true;
+    if (recorded.lastOutcome !== "no-action" && recorded.lastOutcome !== "rejected") return false;
+    const streak = Math.max(1, recorded.consecutiveRejections);
+    const cooldownMs = Math.min(7, 1 << Math.min(streak, 3)) * DAY_MS;
+    if (now - recorded.lastCheckedAt >= cooldownMs) return false;
+    return !materiallyWorsened(finding, recorded.lastFinding);
+  }
   const prior = history
     .filter((e) => e.finding.id === finding.id)
     .sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
@@ -164,7 +180,37 @@ export function rankFindings(
     const failed = calls.filter(isFailure);
     const failures = failed.length;
     const degraded = failed.filter((o) => o.outcome !== "failed").length;
-    if (failures >= 2)
+    const signatureFindings: Finding[] = [];
+    let signatureFailures = 0;
+    if (target !== "agent" && failures >= 3) {
+      const bySignature = new Map<string, Observation[]>();
+      for (const o of failed) {
+        if (!o.attributes) continue;
+        const refined = refineFailureSignature(target, o.attributes);
+        const signature =
+          refined ?? (typeof o.attributes.failure === "string" ? o.attributes.failure : undefined);
+        if (!signature || signature.endsWith(":other")) continue;
+        const group = bySignature.get(signature) ?? [];
+        group.push(o);
+        bySignature.set(signature, group);
+      }
+      for (const [signature, group] of bySignature) {
+        const sigPrincipals = new Set(group.map((o) => o.principal));
+        if (group.length < 3 || sigPrincipals.size < 2) continue;
+        signatureFailures += group.length;
+        signatureFindings.push({
+          id: digest([target, "failure", signature]).slice(0, 24),
+          target,
+          metric: "failure",
+          count: group.length,
+          samples: calls.length,
+          principals: sigPrincipals.size,
+          summary: `${group.length}/${calls.length} ${target} executions failed with ${signature} across ${sigPrincipals.size} principals`,
+        });
+      }
+    }
+    findings.push(...signatureFindings);
+    if (failures >= 2 && (signatureFindings.length === 0 || failures - signatureFailures >= 2))
       findings.push(
         finding(
           "failure",
@@ -243,11 +289,35 @@ export function rankFindings(
     const existing = merged.get(item.id);
     if (!existing || item.count > existing.count) merged.set(item.id, item);
   }
-  const ranked = [...merged.values()]
-    .filter((item) => !skipped(item))
-    .sort((a, b) => metricPriority(b.metric) - metricPriority(a.metric) || b.count - a.count);
-  const coverage = ranked.find((f) => f.metric === "classification");
-  return ranked.filter((f) => f.metric !== "classification" || f === coverage).slice(0, 3);
+  const byMetric = new Map<Metric, Finding[]>();
+  const compareWithinMetric = (a: Finding, b: Finding) =>
+    b.principals - a.principals ||
+    b.count - a.count ||
+    Number(a.target === "agent") - Number(b.target === "agent");
+  for (const item of merged.values()) {
+    if (skipped(item)) continue;
+    const bucket = byMetric.get(item.metric) ?? [];
+    bucket.push(item);
+    byMetric.set(item.metric, bucket);
+  }
+  const metrics = [...byMetric.keys()].sort((a, b) => metricPriority(b) - metricPriority(a));
+  for (const metric of metrics) {
+    const bucket = byMetric.get(metric)!.sort(compareWithinMetric);
+    if (metric === "classification") byMetric.set(metric, bucket.slice(0, 1));
+  }
+  const diverse: Finding[] = [];
+  for (let round = 0; diverse.length < MAX_RANKED_FINDINGS; round++) {
+    let added = false;
+    for (const metric of metrics) {
+      const candidate = byMetric.get(metric)?.[round];
+      if (!candidate) continue;
+      diverse.push(candidate);
+      added = true;
+      if (diverse.length >= MAX_RANKED_FINDINGS) break;
+    }
+    if (!added) break;
+  }
+  return diverse;
 }
 export function summarizeUsage(evidence: Evidence) {
   const runs = evidence.runs.filter((r) => !r.scheduled);

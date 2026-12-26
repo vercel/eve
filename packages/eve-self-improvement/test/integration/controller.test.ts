@@ -1964,3 +1964,134 @@ test("recently rejected correction findings cool down across bases so classifica
   assert.equal(payload.experiment.evidence.correctionAttribution.revisions[0].corrections, 8);
   assert.ok(!spiked.payload!.includes("PRIVATE"));
 });
+
+test("no-action advances through the top-10 queue in the same cycle, records investigation memory, and skips declined findings on the next base", async (t) => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let currentBase = BASE;
+  t.mock.method(GitHub.prototype, "main", async () => currentBase);
+
+  const values = [
+    ...Array.from({ length: 10 }, (_, i) =>
+      observation(i, {
+        kind: "turn",
+        target: "agent",
+        session: `s-${i}`,
+        turn: `t-${i}`,
+        principal: `p-${i % 4}`,
+        revision: BASE,
+      }),
+    ),
+    ...Array.from({ length: 4 }, (_, i) =>
+      observation(100 + i, {
+        kind: "feedback",
+        target: "agent",
+        session: `s-${i}`,
+        turn: `t-${i}`,
+        principal: `p-${i % 4}`,
+        feedback: "correction",
+        confidence: 1,
+      }),
+    ),
+    ...Array.from({ length: 5 }, (_, i) =>
+      observation(200 + i, {
+        kind: "tool",
+        target: "slack",
+        session: `s-cls-${i}`,
+        turn: `t-cls-${i}`,
+        principal: `p-cls-${i}`,
+        outcome: "failed",
+        error: { code: "CALL_FAILED" },
+        attributes: { errorShape: "shape-slack-unavailable", status: "unavailable" },
+      }),
+    ),
+    ...Array.from({ length: 6 }, (_, i) =>
+      observation(300 + i, {
+        kind: "tool",
+        target: "git__gh",
+        session: `s-gh-${i}`,
+        turn: `t-gh-${i}`,
+        principal: `p-gh-${i}`,
+        outcome: "failed",
+        attributes: { failure: "gh api:jq_parse", errorCategory: "jq_parse" },
+      }),
+    ),
+  ];
+
+  reset(experiment());
+  active.experiment = null;
+  observationWindow = { complete: true, values };
+  const first = await prepare(ctx);
+  assert.equal(first.action, "analyze");
+  active.experiment!.coordinatorSession = "coord-session-1";
+  const firstFinding = active.experiment!.finding;
+  assert.equal(firstFinding.metric, "correction");
+  assert.ok((active.experiment!.queue?.length ?? 0) >= 2);
+  assert.equal(JSON.parse(first.payload!).experiment.queue, undefined);
+
+  const second = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: firstFinding.id,
+      decision: "no-action",
+      reason: "Corrections do not cluster on one cause.",
+    }),
+  );
+  assert.equal(second.action, "analyze");
+  assert.equal(active.experiment!.coordinatorSession, "coord-session-1");
+  const secondFinding = active.experiment!.finding;
+  assert.equal(secondFinding.metric, "classification");
+  assert.equal(secondFinding.target, "slack");
+  assert.equal(active.experiment!.triage?.length, 1);
+  assert.equal(active.experiment!.triage?.[0]?.finding.id, firstFinding.id);
+  const firstRecord = records.get(`investigation:${firstFinding.id}`) as {
+    lastOutcome: string;
+    consecutiveRejections: number;
+  };
+  assert.equal(firstRecord.lastOutcome, "no-action");
+  assert.equal(firstRecord.consecutiveRejections, 1);
+
+  const third = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: secondFinding.id,
+      decision: "no-action",
+      reason: "Cannot distinguish slack unavailable at boundary yet.",
+    }),
+  );
+  assert.equal(third.action, "analyze");
+  const thirdFinding = active.experiment!.finding;
+  assert.equal(thirdFinding.metric, "failure");
+  assert.equal(thirdFinding.target, "git__gh");
+  assert.equal(active.experiment!.triage?.length, 2);
+
+  const coding = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: thirdFinding.id,
+      hypothesis: "gh api calls pass invalid jq expressions.",
+      change: "Validate or guide jq expressions before invoking gh api.",
+      regression: "Synthetic invalid jq expression is rejected cleanly.",
+    }),
+  );
+  assert.equal(coding.action, "code");
+  assert.equal(active.experiment!.queue, undefined);
+  assert.equal(JSON.parse(coding.payload!).queue, undefined);
+  const report = await finish(active.lease);
+  assert.equal(report.triage?.length, 2);
+  assert.equal(report.findings.length, 3);
+
+  currentBase = MERGED;
+  const savedInvestigations = new Map(
+    [...records].filter(([key]) => key.startsWith("investigation:")),
+  );
+  reset(experiment());
+  for (const [key, value] of savedInvestigations) records.set(key, value);
+  active.experiment = null;
+  observationWindow = { complete: true, values };
+  const nextCycle = await prepare({ ...ctx, callId: "next-base" });
+  assert.equal(nextCycle.action, "analyze");
+  assert.notEqual(active.experiment!.finding.id, firstFinding.id);
+  assert.notEqual(active.experiment!.finding.id, secondFinding.id);
+  assert.equal(active.experiment!.finding.target, "git__gh");
+});

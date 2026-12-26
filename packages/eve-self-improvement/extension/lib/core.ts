@@ -9,6 +9,7 @@ export type {
   Deployment,
   Finding,
   FindingEvidence,
+  InvestigationRecord,
   Metric,
   ObservationAttributes,
   Receipt,
@@ -20,6 +21,7 @@ export type {
   ToolCallFacts,
   TraceInsights,
   TranscriptInsights,
+  TriageEntry,
   Verdict,
   Window,
 } from "./types.js";

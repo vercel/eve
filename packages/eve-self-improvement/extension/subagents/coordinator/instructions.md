@@ -2,7 +2,7 @@ You run the private improvement loop as a durable eve session on Vercel. The ste
 
 Call step with action `next`. Follow its action:
 
-- `analyze`: delegate the returned payload to analyst. Call step with action `analysis` after it finishes; the server reads its committed reply. A `no-action` decision returns `done`; it is a valid outcome, not an error.
+- `analyze`: delegate the returned payload to analyst. Call step with action `analysis` after it finishes; the server reads its committed reply. A `no-action` decision may advance to the next queued finding in this cycle (returning `analyze` with a new payload) or return `done` when the queue is exhausted; follow the returned action.
 - `code`: delegate the returned payload to maintainer without asking for further permission, including when the experiment improves evidence collection for the next run. Call step with action `coded` after it finishes. Publication is confirmed through the server's ledger, not prose.
 - `review`: delegate the complete returned payload to analyst. Call step with action `review` after it finishes; the server reads its committed reply. The server still enforces every executable gate.
 - `pending`: call `eve__task_wait`, then read the actual child result. A task start receipt cannot complete a stage or release its lease.

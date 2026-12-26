@@ -183,7 +183,7 @@ Only fixed labels or an unavailable marker remain. Reports count coverage and po
 
 Set `transcripts.includeFollowUps(caller, conversation)` to return `true` only for consenting private users. The same call can use two prior task and response labels for 30 minutes. **Cycle readers** can see recurring suspected corrections and stated limitations by distinct people, not verified product gaps. See [follow-up safeguards](https://github.com/vercel/eve/tree/main/packages/eve-self-improvement#follow-up-review).
 
-On complete windows, `Report.correctionOutcomes` groups explicit corrections by root outcome, and `FindingEvidence.correctionAttribution` links them to revisions, root tools, failures and transcript labels. Rejected findings cool down across bases (2–7 days) unless they spike.
+On complete windows, `Report.correctionOutcomes` groups corrections by root outcome, and `FindingEvidence.correctionAttribution` links them to revisions, root tools, failures and transcript labels. Cycles rank up to 10 diversified findings, advance on `no-action`, and cool down rejections across bases (2–7d) unless they spike.
 
 ## Choose who can run it
 

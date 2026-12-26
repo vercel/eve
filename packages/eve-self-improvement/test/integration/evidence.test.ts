@@ -923,4 +923,100 @@ test("repeatedly rejected findings cool down across bases unless they materially
     true,
     "latency count changes never bypass cooldown",
   );
+  const investigation = {
+    findingId: finding.id,
+    target: "agent",
+    metric: "correction" as const,
+    lastCheckedAt: now - 3 * day,
+    lastBase: "base-2",
+    lastOutcome: "no-action" as const,
+    consecutiveRejections: 2,
+    totalInvestigations: 2,
+    lastFinding: { count: 25, samples: 1000, principals: 10 },
+  };
+  assert.equal(
+    isFindingCooledDown(finding, [], "base-3", now, [investigation]),
+    true,
+    "durable investigation record enforces cooldown even when experiment history rolled over",
+  );
+  assert.equal(
+    isFindingCooledDown(finding, [], "base-3", now, [{ ...investigation, lastOutcome: "merged" }]),
+    false,
+    "merged investigation record does not stay in rejection cooldown",
+  );
+});
+
+test("rankFindings builds a diversified top-10 queue weighted by principals and splits named failure signatures", () => {
+  const frictionPatterns = [
+    "missed_intent",
+    "incomplete_action",
+    "excessive_detail",
+    "ignored_constraint",
+    "unnecessary_clarification",
+  ].map((label, i) => ({
+    id: `friction-${label}`,
+    target: `transcript:${label}`,
+    metric: "friction" as const,
+    count: 25 - i,
+    samples: 100,
+    principals: 15 - i,
+    summary: `Possible ${label}`,
+  }));
+  const observations = [
+    ...Array.from({ length: 5 }, (_, i) =>
+      observation(i, {
+        target: "slack",
+        session: `s-cls-${i}`,
+        turn: `t-cls-${i}`,
+        principal: `p-${i}`,
+        outcome: "failed",
+        error: { code: "CALL_FAILED" },
+        attributes: { errorShape: "unexplained-shape" },
+      }),
+    ),
+    ...Array.from({ length: 6 }, (_, i) =>
+      observation(100 + i, {
+        target: "git__gh",
+        session: `s-gh-${i}`,
+        turn: `t-gh-${i}`,
+        principal: `p-gh-${i}`,
+        outcome: "failed",
+        attributes: { failure: "gh api:jq_parse", errorCategory: "jq_parse" },
+      }),
+    ),
+    ...Array.from({ length: 12 }, (_, i) =>
+      observation(200 + i, {
+        target: "noisy_single",
+        session: "s-noisy",
+        turn: `t-noisy-${i}`,
+        principal: "p-only-one",
+        outcome: "failed",
+        error: { code: "TIMEOUT" },
+      }),
+    ),
+    ...[0, 1, 2].map((i) =>
+      observation(300 + i, {
+        target: "search",
+        session: "s-dup",
+        turn: "t-dup",
+        principal: `p-dup-${i}`,
+        fingerprint: "same-input",
+      }),
+    ),
+  ];
+  const ranked = rankFindings(evidence(observations), undefined, frictionPatterns);
+  assert.ok(ranked.length <= 10 && ranked.length >= 7);
+  assert.equal(ranked[0].metric, "friction");
+  assert.equal(ranked[1].metric, "classification");
+  assert.equal(ranked[2].metric, "failure");
+  assert.equal(
+    ranked[2].target,
+    "git__gh",
+    "widespread failure across 6 principals outranks 12 failures from 1 principal",
+  );
+  assert.equal(ranked[3].metric, "redundancy");
+  assert.ok(
+    ranked.some((f) => f.metric === "failure" && f.summary.includes("gh api:jq_parse")),
+    "recurring named failure signature becomes its own Sentry issue",
+  );
 });

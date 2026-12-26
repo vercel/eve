@@ -2,4 +2,4 @@
 "@eve/self-improvement": minor
 ---
 
-Cool down repeatedly rejected findings across advancing base commits so lower-priority classification, friction and failure findings can be investigated, reopening early if a finding materially worsens.
+Expand self-improvement cycles into an automated Sentry-style triage loop: rank up to 10 diversified findings weighted by distinct callers affected, split recurring named tool failure signatures into separate issues, advance through queued findings in the same cycle on `no-action`, and persist per-finding investigation memory with cross-base rejection cooldowns (`2`, `4`, then `7` days unless a finding spikes).

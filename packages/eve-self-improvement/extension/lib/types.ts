@@ -180,6 +180,32 @@ export interface TelemetryOverview {
   runs: Record<string, number>;
   telemetryGaps: number;
 }
+/** Durable per-finding investigation memory across cycles and base commits. */
+export interface InvestigationRecord {
+  findingId: string;
+  target: string;
+  metric: Metric;
+  lastCheckedAt: number;
+  lastBase: string;
+  lastOutcome:
+    | "no-action"
+    | "rejected"
+    | "proposed"
+    | "merged"
+    | "shipped"
+    | "blocked"
+    | "rolled-back";
+  consecutiveRejections: number;
+  totalInvestigations: number;
+  lastFinding: Pick<Finding, "count" | "samples" | "principals">;
+  lastReason?: string;
+}
+/** One candidate finding triaged during the current cycle before coding or stopping. */
+export interface TriageEntry {
+  finding: Finding;
+  outcome: "no-action";
+  reason: string;
+}
 /** What the analyst receives with a new finding, kept on the experiment until analysis ends. */
 export interface AnalysisContext {
   source: {
@@ -192,6 +218,7 @@ export interface AnalysisContext {
   overview: TelemetryOverview;
   otherFindings: Finding[];
   history: { id: string; finding: Finding; status: Experiment["status"]; reason?: string }[];
+  priorInvestigation?: InvestigationRecord;
 }
 /** Aggregated, pseudonymous per-turn attribution for explicitly corrected or reported root turns. */
 export interface CorrectionAttribution {
@@ -432,6 +459,8 @@ export interface Experiment {
   failureCoverage?: Report["failureCoverage"];
   correctionOutcomes?: Report["correctionOutcomes"];
   context?: AnalysisContext;
+  triage?: TriageEntry[];
+  queue?: { finding: Finding; evidence?: FindingEvidence }[];
   hypothesis?: Hypothesis;
   attempts: number;
   candidate?: Candidate;
@@ -478,6 +507,8 @@ export interface Report {
     | "interrupted";
   checks: Check[];
   findings: Finding[];
+  /** Earlier candidates triaged as no-action in this cycle before coding or stopping. */
+  triage?: TriageEntry[];
   /** Distinct turns with explicit negative feedback by execution outcome. Completion does not imply task success. */
   correctionOutcomes?: { completed: number; failed: number; cancelled: number; unknown: number };
   /** Failed tool calls and same-call classification changes, without individual error fingerprints. */
