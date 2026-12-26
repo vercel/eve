@@ -3432,4 +3432,55 @@ describe("Vercel active timeout", () => {
 
     expect(handle.connection.homeDir).toBeUndefined();
   });
+
+  it("reads initial and updated live network policies via getNetworkPolicy()", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    Object.assign(sessionSandbox, { networkPolicy: "deny-all" });
+
+    await expect(handle.sandbox.getNetworkPolicy()).resolves.toBe("deny-all");
+    await handle.sandbox.setNetworkPolicy({ allow: ["github.com"] }, { persist: false });
+    await expect(handle.sandbox.getNetworkPolicy()).resolves.toEqual({ allow: ["github.com"] });
+    await handle.sandbox.setNetworkPolicy("deny-all", { persist: false });
+    await expect(handle.sandbox.getNetworkPolicy()).resolves.toBe("deny-all");
+  });
+
+  it("does not substitute createOptions.networkPolicy on resume when the live policy has redacted headers", async () => {
+    const configured = {
+      allow: {
+        "api.example.com": [{ transform: [{ headers: { authorization: "Bearer old-token" } }] }],
+      },
+    };
+    const liveRedacted = {
+      allow: {
+        "api.example.com": [{ transform: [{ headers: { authorization: "<redacted>" } }] }],
+      },
+    };
+    const resumedSandbox = createMockSandbox({ name: "resume-redacted" });
+    Object.assign(resumedSandbox, { networkPolicy: liveRedacted });
+    const implementation = createVercelImplementation({
+      createOptions: { networkPolicy: configured },
+      loadSandboxModule: async () =>
+        ({
+          Sandbox: {
+            create: vi.fn(),
+            get: vi.fn(async () => resumedSandbox),
+          },
+        }) as never,
+    });
+    const connection = await implementation.resume(
+      {
+        kind: "session",
+        resolveProjectPath: (p) => p,
+        session: {
+          auth: { current: null, initiator: null },
+          id: "s1",
+          turn: { id: "t1", sequence: 0 },
+        },
+        storagePath: "/tmp",
+      },
+      {},
+      { sandboxName: "resume-redacted", version: 3 },
+    );
+    await expect(connection.extensions!.getNetworkPolicy()).resolves.toEqual(liveRedacted);
+  });
 });

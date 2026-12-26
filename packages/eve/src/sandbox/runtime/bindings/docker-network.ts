@@ -14,6 +14,26 @@ export function assertDockerNetworkPolicy(
   }
 }
 
+export async function getDockerNetworkPolicy(
+  cli: DockerCli,
+  containerName: string,
+): Promise<"allow-all" | "deny-all"> {
+  const inspect = await cli.run([
+    "container",
+    "inspect",
+    "--format",
+    "{{json .NetworkSettings.Networks}}",
+    containerName,
+  ]);
+  expectDockerSuccess(inspect, `inspect networks of sandbox container "${containerName}"`);
+  const networkSettings: unknown = JSON.parse(inspect.stdout.trim() === "" ? "{}" : inspect.stdout);
+  if (typeof networkSettings !== "object" || networkSettings === null) {
+    throw new Error(`Docker returned invalid network settings for "${containerName}".`);
+  }
+  const networks = Object.keys(networkSettings);
+  return networks.every((name) => name === "none") ? "deny-all" : "allow-all";
+}
+
 export async function setDockerNetworkPolicy(
   cli: DockerCli,
   containerName: string,

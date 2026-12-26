@@ -137,8 +137,14 @@ async function checkoutRepositoryForTurn(
   const { state } = channel;
   try {
     const sandbox = await ctx.getSandbox();
-    if (!("setNetworkPolicy" in sandbox)) {
-      throw new Error("GitHub checkout requires a sandbox provider with mutable network policy.");
+    if (
+      !("setNetworkPolicy" in sandbox) ||
+      !("getNetworkPolicy" in sandbox) ||
+      typeof sandbox.getNetworkPolicy !== "function"
+    ) {
+      throw new Error(
+        "GitHub checkout requires a sandbox provider with readable and mutable network policy.",
+      );
     }
     const checkout = await checkoutGitHubRepository(
       sandbox as RuntimeSandboxSession & NetworkPolicySandboxSession,

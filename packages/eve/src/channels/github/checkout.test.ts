@@ -80,10 +80,113 @@ describe("GitHub checkout", () => {
         allow: {
           "github.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
           "codeload.github.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
-          "*": [],
         },
       },
+      "allow-all",
     ]);
+  });
+
+  it("restores a configured deny-all networkPolicy after checkout succeeds and after fetch fails", async () => {
+    const headSha = "f".repeat(40);
+    const persistFlags: (boolean | undefined)[] = [];
+    const okSandbox = mockSandbox({
+      initialNetworkPolicy: "deny-all",
+      run(options) {
+        if (options.command.includes("git rev-parse HEAD 2>/dev/null")) {
+          return { exitCode: 128, stderr: "", stdout: "" };
+        }
+        if (options.command.includes("git rev-parse HEAD")) {
+          return { exitCode: 0, stderr: "", stdout: `${headSha}\n` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+    });
+    const origSet = okSandbox.session.setNetworkPolicy;
+    const trackedSession = {
+      ...okSandbox.session,
+      async setNetworkPolicy(
+        policy: Parameters<typeof origSet>[0],
+        opts?: { readonly persist?: boolean },
+      ) {
+        persistFlags.push(opts?.persist);
+        await origSet(policy, opts);
+      },
+    };
+
+    await checkoutGitHubRepository(trackedSession, {
+      credentials,
+      headSha,
+      installationId: 55,
+      owner: "vercel",
+      repo: "eve",
+    });
+
+    expect(okSandbox.networkPolicyUpdates).toHaveLength(2);
+    expect(okSandbox.networkPolicyUpdates[0]).not.toHaveProperty("allow.*");
+    expect(okSandbox.networkPolicyUpdates[1]).toBe("deny-all");
+    expect(persistFlags).toEqual([false, false]);
+    await expect(trackedSession.getNetworkPolicy?.()).resolves.toBe("deny-all");
+
+    const failingSandbox = mockSandbox({
+      initialNetworkPolicy: "deny-all",
+      run(options) {
+        if (options.command.includes("git fetch")) {
+          return { exitCode: 128, stderr: "fetch failed", stdout: "" };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+    });
+    await expect(
+      checkoutGitHubRepository(failingSandbox.session, {
+        credentials,
+        headSha,
+        installationId: 55,
+        owner: "vercel",
+        repo: "eve",
+      }),
+    ).rejects.toThrow(/fetch failed/);
+    expect(failingSandbox.networkPolicyUpdates).toHaveLength(2);
+    expect(failingSandbox.networkPolicyUpdates[1]).toBe("deny-all");
+    await expect(failingSandbox.session.getNetworkPolicy?.()).resolves.toBe("deny-all");
+  });
+
+  it("refuses to widen network policy when getNetworkPolicy() is unavailable", async () => {
+    const headSha = "1".repeat(40);
+    const sandbox = mockSandbox();
+    const { getNetworkPolicy: _omit, ...withoutGetter } = sandbox.session;
+
+    await expect(
+      checkoutGitHubRepository(withoutGetter, {
+        credentials,
+        headSha,
+        installationId: 55,
+        owner: "vercel",
+        repo: "eve",
+      }),
+    ).rejects.toThrow(/getNetworkPolicy\(\)/);
+    expect(sandbox.networkPolicyUpdates).toEqual([]);
+  });
+
+  it("refuses to overwrite a network policy whose credential-broker headers are redacted", async () => {
+    const headSha = "2".repeat(40);
+    const sandbox = mockSandbox({
+      initialNetworkPolicy: {
+        allow: {
+          "api.example.com": [{ transform: [{ headers: { authorization: "<redacted>" } }] }],
+        },
+      },
+    });
+
+    await expect(
+      checkoutGitHubRepository(sandbox.session, {
+        credentials,
+        headSha,
+        installationId: 55,
+        owner: "vercel",
+        repo: "eve",
+      }),
+    ).rejects.toThrow(/redacted/);
+    expect(sandbox.networkPolicyUpdates).toEqual([]);
   });
 
   it("skips fetch when the workspace is already at the target commit", async () => {

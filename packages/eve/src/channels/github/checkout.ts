@@ -10,7 +10,7 @@ import {
   resolveGitHubInstallationToken,
   type GitHubChannelCredentials,
 } from "#channels/github/auth.js";
-import { gitHubGitBrokerNetworkPolicy, gitHubRemoteUrl, isFullGitSha } from "#shared/git.js";
+import { gitHubCheckoutNetworkPolicy, gitHubRemoteUrl, isFullGitSha } from "#shared/git.js";
 import { shellQuote } from "#shared/shell-quote.js";
 
 const DEFAULT_CHECKOUT_DEPTH = 1;
@@ -77,62 +77,90 @@ export async function checkoutGitHubRepository(
   const remote = gitHubRemoteUrl({ owner: descriptor.owner, repo: descriptor.repo });
   const fetchedRef = isFullGitSha(checkoutRef) ? checkoutRef : "FETCH_HEAD";
 
-  await sandbox.setNetworkPolicy(gitHubGitBrokerNetworkPolicy(token));
+  if (typeof sandbox.getNetworkPolicy !== "function") {
+    throw new Error(
+      "GitHub checkout requires a sandbox provider that implements getNetworkPolicy() so the prior network policy can be restored after fetching.",
+    );
+  }
+  const priorNetworkPolicy = await sandbox.getNetworkPolicy();
+  if (hasRedactedNetworkPolicyHeader(priorNetworkPolicy)) {
+    throw new Error(
+      "GitHub checkout cannot safely restore the sandbox network policy because its credential-broker headers are redacted.",
+    );
+  }
+  const restorePolicy = priorNetworkPolicy ?? "allow-all";
 
-  await runCheckoutCommand({
-    command: `mkdir -p ${shellQuote(checkoutPath)}`,
-    label: "create checkout directory",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git init`,
-    label: "initialize git repository",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git remote remove origin >/dev/null 2>&1 || true`,
-    label: "reset git remote",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git remote add origin ${shellQuote(remote)}`,
-    label: "configure git remote",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(
-      checkoutRef,
-    )}`,
-    label: "fetch GitHub ref",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git checkout --detach ${shellQuote(fetchedRef)}`,
-    label: "checkout GitHub ref",
-    sandbox,
-  });
-  if (input.includeBase === true && descriptor.baseSha !== null) {
+  let failed = false;
+  let restoreError: unknown;
+  let checkoutResult: GitHubCheckout | undefined;
+  try {
+    await sandbox.setNetworkPolicy(gitHubCheckoutNetworkPolicy(token), { persist: false });
     await runCheckoutCommand({
-      command: `cd ${shellQuote(checkoutPath)} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(
-        descriptor.baseSha,
-      )}`,
-      label: "fetch GitHub base ref",
+      command: `mkdir -p ${shellQuote(checkoutPath)}`,
+      label: "create checkout directory",
       sandbox,
     });
-  }
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git init`,
+      label: "initialize git repository",
+      sandbox,
+    });
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git remote remove origin >/dev/null 2>&1 || true`,
+      label: "reset git remote",
+      sandbox,
+    });
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git remote add origin ${shellQuote(remote)}`,
+      label: "configure git remote",
+      sandbox,
+    });
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(
+        checkoutRef,
+      )}`,
+      label: "fetch GitHub ref",
+      sandbox,
+    });
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git checkout --detach ${shellQuote(fetchedRef)}`,
+      label: "checkout GitHub ref",
+      sandbox,
+    });
+    if (input.includeBase === true && descriptor.baseSha !== null) {
+      await runCheckoutCommand({
+        command: `cd ${shellQuote(checkoutPath)} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(
+          descriptor.baseSha,
+        )}`,
+        label: "fetch GitHub base ref",
+        sandbox,
+      });
+    }
 
-  const head = await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git rev-parse HEAD`,
-    label: "resolve checked out commit",
-    sandbox,
-  });
-  const sha = head.stdout.trim() || descriptor.headSha || checkoutRef;
-  return {
-    baseRef: descriptor.baseRef,
-    path: checkoutPath,
-    ref: checkoutRef,
-    sha,
-  };
+    const head = await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git rev-parse HEAD`,
+      label: "resolve checked out commit",
+      sandbox,
+    });
+    const sha = head.stdout.trim() || descriptor.headSha || checkoutRef;
+    checkoutResult = {
+      baseRef: descriptor.baseRef,
+      path: checkoutPath,
+      ref: checkoutRef,
+      sha,
+    };
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try {
+      await sandbox.setNetworkPolicy(restorePolicy, { persist: false });
+    } catch (error) {
+      if (!failed) restoreError = error;
+    }
+  }
+  if (restoreError !== undefined) throw restoreError;
+  return checkoutResult!;
 }
 
 interface ResolvedCheckoutDescriptor {
@@ -286,4 +314,27 @@ function normalizeCheckoutDepth(value: number | undefined): number {
 
 function readNonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function hasRedactedNetworkPolicyHeader(policy: unknown): boolean {
+  if (policy === null || typeof policy !== "object") return false;
+  const allow = Reflect.get(policy, "allow");
+  if (allow === null || typeof allow !== "object") return false;
+  for (const rules of Object.values(allow)) {
+    if (!Array.isArray(rules)) continue;
+    for (const rule of rules) {
+      if (rule === null || typeof rule !== "object") continue;
+      const transforms = Reflect.get(rule, "transform");
+      if (!Array.isArray(transforms)) continue;
+      for (const transform of transforms) {
+        if (transform === null || typeof transform !== "object") continue;
+        const headers = Reflect.get(transform, "headers");
+        if (headers === null || typeof headers !== "object") continue;
+        if (Object.values(headers).some((value) => value === "<redacted>")) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }

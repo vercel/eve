@@ -33,3 +33,9 @@ export function gitHubGitBrokerNetworkPolicy(token: string): SandboxNetworkPolic
   const rule = [{ transform: [{ headers: { Authorization: authorization } }] }];
   return { allow: { "*": [], "github.com": rule, "codeload.github.com": rule } };
 }
+
+export function gitHubCheckoutNetworkPolicy(token: string): SandboxNetworkPolicy {
+  const authorization = `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+  const rule = [{ transform: [{ headers: { Authorization: authorization } }] }];
+  return { allow: { "github.com": rule, "codeload.github.com": rule } };
+}

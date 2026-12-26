@@ -45,6 +45,8 @@ export type DefaultSandboxRuntimeOptions = SandboxNetworkOptions;
 
 /** Live sandbox capabilities exposed by a `DefaultSandbox` environment. */
 export interface DefaultSandboxSession extends SandboxSession {
+  /** Returns the network policy currently in force on the live sandbox, when available. */
+  getNetworkPolicy?(): Promise<SandboxNetworkPolicy | undefined>;
   /**
    * Applies a network policy to the live sandbox. Docker accepts only
    * `"allow-all"` and `"deny-all"`; just-bash accepts only `"allow-all"`.
@@ -64,7 +66,7 @@ type DefaultSandboxSessionState = {
   readonly stateProtocolVersion: number;
 };
 
-type NetworkPolicyExtensions = Pick<DefaultSandboxSession, "setNetworkPolicy">;
+type NetworkPolicyExtensions = Pick<DefaultSandboxSession, "getNetworkPolicy" | "setNetworkPolicy">;
 
 const SELECTED_PROVIDERS: readonly SelectedProvider[] = ["docker", "just-bash", "vercel"];
 
@@ -275,7 +277,11 @@ function withNetworkPolicy(connection: SandboxConnection<object>) {
   }
   return {
     ...connection,
-    extensions: { ...extensions, setNetworkPolicy: rejectJustBashNetworkPolicy },
+    extensions: {
+      ...extensions,
+      getNetworkPolicy: async () => "allow-all" as const,
+      setNetworkPolicy: rejectJustBashNetworkPolicy,
+    },
   } as SandboxConnection<NetworkPolicyExtensions>;
 }
 
