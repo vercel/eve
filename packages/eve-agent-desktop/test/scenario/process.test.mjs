@@ -172,3 +172,14 @@ test("a budget that runs out reports the budget, not the sandbox's abort reason"
   assert.match(error.message, /Read the live state/);
   assert.ok(gone(sandbox.children.at(-1)));
 });
+
+test("a configured budget is the one reported and the real child is killed", async () => {
+  const sandbox = createProcessSandbox();
+  const signal = AbortSignal.timeout(120);
+  const error = await runCommand(bindCallAbort(sandbox, signal), "sleep 30", signal, 60_000).then(
+    () => undefined,
+    (rejection) => rejection,
+  );
+  assert.match(error.message, /ran out of its 60s budget/);
+  assert.ok(gone(sandbox.children.at(-1)));
+});

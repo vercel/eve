@@ -38,6 +38,7 @@ type TerminationOutcome = "stopped" | "killed" | "unknown";
 export async function untilSettled<T>(
   work: PromiseLike<T>,
   signal: AbortSignal | undefined,
+  deadlineMs: number = CALL_DEADLINE_MS,
 ): Promise<T> {
   if (signal === undefined) return await work;
   const settled = Promise.resolve(work);
@@ -48,8 +49,9 @@ export async function untilSettled<T>(
   });
   const onAbort = (): void => {
     void gaveUpAfter(settled, ABORT_SETTLE_GRACE_MS).then(
-      () => rejectAborted(abortReason(signal)),
-      (error: unknown) => rejectAborted(error instanceof Error ? error : abortReason(signal)),
+      () => rejectAborted(abortReason(signal, deadlineMs)),
+      (error: unknown) =>
+        rejectAborted(error instanceof Error ? error : abortReason(signal, deadlineMs)),
     );
   };
   signal.addEventListener("abort", onAbort, { once: true });
@@ -65,16 +67,17 @@ export async function runCommand(
   sandbox: CommandSandbox,
   command: string,
   signal?: AbortSignal,
+  deadlineMs: number = CALL_DEADLINE_MS,
 ): Promise<SandboxCommandResult> {
   signal?.throwIfAborted();
   const spawning = Promise.resolve(sandbox.spawn({ command, signal }));
   let process: SandboxProcess;
   try {
-    process = await untilSettled(spawning, signal);
+    process = await untilSettled(spawning, signal, deadlineMs);
   } catch (error) {
     if (signal?.aborted !== true) throw error;
     void spawning.then(stopProcess, () => undefined);
-    throw stoppedError(abortReason(signal), "unknown");
+    throw stoppedError(abortReason(signal, deadlineMs), "unknown");
   }
   const output = collectCommandOutput(process);
   void output.result.catch(() => undefined);
@@ -86,7 +89,9 @@ export async function runCommand(
   });
   const onAbort = (): void => {
     output.close();
-    void stop().then((outcome) => reportAbort(stoppedError(abortReason(signal), outcome)));
+    void stop().then((outcome) =>
+      reportAbort(stoppedError(abortReason(signal, deadlineMs), outcome)),
+    );
   };
   if (signal !== undefined) {
     signal.addEventListener("abort", onAbort, { once: true });
@@ -100,7 +105,7 @@ export async function runCommand(
       }),
     ]);
     if (signal?.aborted !== true) return result;
-    throw stoppedError(abortReason(signal), await stop());
+    throw stoppedError(abortReason(signal, deadlineMs), await stop());
   } catch (error) {
     output.close();
     if (signal?.aborted === true) throw await aborted;
@@ -162,10 +167,13 @@ function gaveUpAfter<T>(work: Promise<T>, ms: number): Promise<T | typeof GAVE_U
   });
 }
 
-export function abortReason(signal: AbortSignal | undefined): Error {
+export function abortReason(
+  signal: AbortSignal | undefined,
+  deadlineMs: number = CALL_DEADLINE_MS,
+): Error {
   const reason: unknown = signal?.reason;
   if (reason instanceof DOMException && reason.name === "TimeoutError") {
-    return new Error(`The desktop tool call ran out of its ${CALL_DEADLINE_MS / 1000}s budget.`);
+    return new Error(`The desktop tool call ran out of its ${deadlineMs / 1000}s budget.`);
   }
   if (reason instanceof Error) return reason;
   return new Error("The tool call was cancelled.");

@@ -7,7 +7,7 @@ import {
   type DesktopSandbox,
 } from "./sandbox";
 
-import { CALL_DEADLINE_MS, runCommand, untilSettled } from "./process";
+import { runCommand, untilSettled } from "./process";
 import extension from "../extension";
 import type { ToolContext } from "eve/tools";
 import type { SandboxSession } from "eve/sandbox";
@@ -46,30 +46,35 @@ export async function withDesktopCall<T>(
   ctx: DesktopToolContext,
   work: (call: DesktopCall) => Promise<T>,
 ): Promise<T> {
-  const deadline = AbortSignal.timeout(CALL_DEADLINE_MS);
+  const deadlineMs = extension.config.callTimeoutMs;
+  const deadline = AbortSignal.timeout(deadlineMs);
   const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, deadline]) : deadline;
-  const sandbox = await untilSettled(ctx.getSandbox(), signal);
-  await prepareSandbox(sandbox, signal, ctx.session.id);
+  const sandbox = await untilSettled(ctx.getSandbox(), signal, deadlineMs);
+  await prepareSandbox(sandbox, signal, deadlineMs, ctx.session.id);
 
   const call: DesktopCall = {
     sandbox,
     signal,
-    run: (args) => runAgentDesktop(sandbox, args, signal),
+    run: (args) => runAgentDesktop(sandbox, args, signal, deadlineMs),
   };
-  return await untilSettled(work(call), signal);
+  return await untilSettled(work(call), signal, deadlineMs);
 }
 
 async function runAgentDesktop<TData = unknown>(
   sandbox: DesktopSandbox,
   args: readonly string[],
   signal: AbortSignal,
+  deadlineMs: number,
 ): Promise<TData> {
   const config = extension.config;
-  const command = [
-    desktopEnvPrefix(config.display, config.manageDesktop),
-    [config.binary, ...(config.headed ? ["--headed"] : []), ...args].map(quoteShellArg).join(" "),
-  ].join("; ");
-  const raw = await runCommand(sandbox, command, signal);
+  const invocation = [config.binary, ...(config.headed ? ["--headed"] : []), ...args]
+    .map(quoteShellArg)
+    .join(" ");
+  const command =
+    config.display === null
+      ? invocation
+      : [desktopEnvPrefix(config.display, config.manageDesktop), invocation].join("; ");
+  const raw = await runCommand(sandbox, command, signal, deadlineMs);
   return parseEnvelope<TData>(raw.stdout ?? "", raw.stderr ?? "", args[0] ?? "command");
 }
 
@@ -106,6 +111,7 @@ function parseEnvelope<TData>(stdout: string, stderr: string, name: string): TDa
 async function prepareSandbox(
   sandbox: DesktopSandbox,
   signal: AbortSignal,
+  deadlineMs: number,
   sessionId: string,
 ): Promise<void> {
   const previous = pendingSetups.get(sessionId) ?? Promise.resolve();
@@ -114,38 +120,48 @@ async function prepareSandbox(
     .catch(() => undefined)
     .then(async () => {
       signal.throwIfAborted();
-      await ensureInstalled(sandbox, signal);
-      if (config.manageDesktop) await ensureDesktop(sandbox, signal);
+      await ensureInstalled(sandbox, signal, deadlineMs);
+      if (config.manageDesktop) await ensureDesktop(sandbox, signal, deadlineMs);
     });
   pendingSetups.set(sessionId, pending);
   const clear = () => {
     if (pendingSetups.get(sessionId) === pending) pendingSetups.delete(sessionId);
   };
   void pending.then(clear, clear);
-  await untilSettled(pending, signal);
+  await untilSettled(pending, signal, deadlineMs);
 }
 
-async function ensureInstalled(sandbox: DesktopSandbox, signal: AbortSignal): Promise<void> {
-  const installed = await probeVersion(sandbox, signal);
+async function ensureInstalled(
+  sandbox: DesktopSandbox,
+  signal: AbortSignal,
+  deadlineMs: number,
+): Promise<void> {
+  const installed = await probeVersion(sandbox, signal, deadlineMs);
   if (installed !== undefined && matchesPackageMinor(installed)) return;
   throw notInstalledError(installed);
 }
 
-async function ensureDesktop(sandbox: DesktopSandbox, signal: AbortSignal): Promise<void> {
-  const display = extension.config.display;
-  const ready = await runCommand(sandbox, desktopReadyCommand(display), signal);
+async function ensureDesktop(
+  sandbox: DesktopSandbox,
+  signal: AbortSignal,
+  deadlineMs: number,
+): Promise<void> {
+  const display = extension.config.display ?? undefined;
+  const ready = await runCommand(sandbox, desktopReadyCommand(display), signal, deadlineMs);
   if ((ready.exitCode ?? 0) === 0) return;
-  await startDesktop(sandbox, { signal, display });
+  await startDesktop(sandbox, { signal, deadlineMs, display });
 }
 
 async function probeVersion(
   sandbox: DesktopSandbox,
   signal: AbortSignal,
+  deadlineMs: number,
 ): Promise<string | undefined> {
   const probe = await runCommand(
     sandbox,
     `${quoteShellArg(extension.config.binary)} --version 2>/dev/null`,
     signal,
+    deadlineMs,
   );
   if ((probe.exitCode ?? 0) !== 0) return undefined;
   return (probe.stdout ?? "").trim().split(/\s+/).at(-1) ?? "";
@@ -165,7 +181,9 @@ function notInstalledError(installed: string | undefined): Error {
   return new Error(
     [
       found,
-      "The tools do not install it. Call installAgentDesktop(sandbox) from @eve/agent-desktop/sandbox in the sandbox environment's prepare callback, and include AGENT_DESKTOP_REVALIDATION_KEY in the environment options so the template rebuilds when this package changes.",
+      extension.config.display === null && !extension.config.manageDesktop
+        ? `The tools do not install it. On the host, run npm install -g agent-desktop@${AGENT_DESKTOP_VERSION}, or set \`binary\` to its path.`
+        : "The tools do not install it. Call installAgentDesktop(sandbox) from @eve/agent-desktop/sandbox in the sandbox environment's prepare callback, and include AGENT_DESKTOP_REVALIDATION_KEY in the environment options so the template rebuilds when this package changes.",
       `See ${PREPARE_DOCS}`,
     ].join("\n"),
   );

@@ -64,7 +64,10 @@ export default desktop({
 
   // Desktop
   manageDesktop: true, // start Xvfb, a session bus, and openbox when they are not running; off uses the image's own session
-  display: ":100", // X display for agent-desktop and launched apps
+  display: ":100", // X display for agent-desktop and launched apps; null targets a host desktop such as macOS
+
+  // Limits
+  callTimeoutMs: 300_000, // one tool call's budget in ms (at most 2147483647); the call and its CLI process are killed past it
 
   // Output
   inlineScreenshots: true, // data URL in the tool output for channels/UIs and pixels for the model; off keeps the sandbox path
@@ -75,6 +78,10 @@ export default desktop({
 ```
 
 Headless is the default, matching agent-desktop: ref actions use semantic accessibility calls and never move the pointer. Turn on `headed` only when the agent may use physical input; the pointer tools (and `scroll`, which sends wheel input on Linux), `focus_window`, `clipboard_set`, and `clipboard_clear` refuse without it, before doing any sandbox work. Headless, `press` needs `app` or `windowId`, and `launch` returns once the app's process runs instead of bringing it forward (`activate` defaults to `headed`).
+
+For a host or non-X11 desktop such as macOS, set `manageDesktop: false` and `display: null`. The tools then run `agent-desktop` with no Linux `DISPLAY` or accessibility environment, and install the CLI yourself (`npm install -g agent-desktop@1.4.0`). `manageDesktop: true` with `display: null` is a configuration error.
+
+`callTimeoutMs` caps every tool call, including the install check and desktop start. A call that runs past it is aborted, its CLI process is killed, and the error reports the configured budget.
 
 The default display is `:100` so the extension can be mounted beside `eve/extensions/computer-use`, which runs its own desktop on `:99`.
 
