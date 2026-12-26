@@ -13,23 +13,16 @@ import {
 import { programFields } from "#execution/code-mode/harness.js";
 import { liveRegistrationFields, registrationOf } from "#execution/core/tool-registration.js";
 import { startsTasks } from "#harness/execute-tool.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
-import {
-  createPreparedWorkflowToolHarnessDefinition,
-  createWorkflowToolHarnessDefinition,
-} from "#execution/tools/workflow/harness-definition.js";
+import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { registerDynamicDefinitionSource } from "#internal/authored-definition/source-identity.js";
 import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import type { ResolvedDynamicDefinition } from "#compiler/types.js";
 import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#shared/grammar.js";
-import { STATIC_ONLY_TOOL } from "#shared/dynamic-sentinel.js";
-import { isObject } from "#shared/guards.js";
 import { parseJsonObject, parseJsonValue, type JsonObject } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
-import { readToolBehavior } from "#tools/behavior.js";
-import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
+import { attachAgentToolOrigin, readAgentToolModels } from "#tools/agent-models.js";
 import type { InternalToolDefinition, ToolDefinition } from "#tools/definition.js";
 import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
 import { isFrameworkTool, isInteractionOnly } from "#tools/provided/framework-tool.js";
@@ -74,61 +67,9 @@ import type { HarnessToolMap } from "#harness/types.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
 
 export interface DynamicToolNodeInfo {
-  readonly allowSelfAgent?: boolean;
   readonly nodeId?: string;
   readonly reservedWorkflowNames?: ReadonlySet<string>;
   readonly staticToolNames?: ReadonlySet<string>;
-}
-
-export function lowerSelfAgentFrameworkTool(
-  toolName: string,
-  entry: unknown,
-  nodeId: string,
-  options?: { readonly deferSelfAgent?: boolean; readonly logicalPath?: string },
-): HarnessToolDefinition | undefined {
-  if (!isObject(entry)) return undefined;
-  const behavior = readToolBehavior(entry);
-  if (behavior?.handling?.kind !== "dispatch" || behavior.handling.action !== "self-agent") {
-    return undefined;
-  }
-  const approval = Reflect.get(entry, "approval") as ToolDefinition["approval"] | undefined;
-  const description = Reflect.get(entry, "description");
-  const deferred = Reflect.get(entry, "deferred") as boolean | undefined;
-  const inputSchema = Reflect.get(entry, "inputSchema") as ToolSchemaSource | undefined;
-  const label = Reflect.get(entry, "label") as HarnessToolDefinition["label"] | undefined;
-  const outputSchema = Reflect.get(entry, "outputSchema") as ToolSchemaSource | undefined;
-  const toModelOutput = Reflect.get(entry, "toModelOutput") as
-    | ToolDefinition["toModelOutput"]
-    | undefined;
-  return {
-    ...createPreparedWorkflowToolHarnessDefinition({
-      behavior: {
-        availability: behavior.availability,
-        handling: {
-          kind: "dispatch",
-          target: {
-            kind: "self-agent-call",
-            nodeId: nodeId.startsWith("inline:") ? ROOT_RUNTIME_AGENT_NODE_ID : nodeId,
-            subagentName: AGENT_TOOL_NAME,
-          },
-        },
-      },
-      deferred: deferred ?? (options?.deferSelfAgent === true || undefined),
-      description: typeof description === "string" ? description : `Self-agent tool ${toolName}.`,
-      inputSchema: serializeInputSchema(inputSchema) ?? null,
-      kind: "authored-tool",
-      logicalPath: options?.logicalPath ?? `tools/${toolName}.ts`,
-      name: toolName,
-      outputSchema: outputSchema !== undefined ? serializeOutputSchema(outputSchema) : undefined,
-      owner: { feature: "eve:defaults", kind: "framework" },
-      rootOnly: true,
-      sourceId: `framework:tools/${toolName}.ts`,
-      ...(toModelOutput !== undefined && { toModelOutput }),
-    }),
-    ...(approval !== undefined && { approval }),
-    availableInSubagents: false,
-    ...(label !== undefined && { label }),
-  };
 }
 
 export function staticToolsLayerFor(tools?: HarnessToolMap): HarnessLayer {
@@ -285,9 +226,11 @@ export function toolEntries(
 }
 
 export interface ToolSource {
+  readonly exportName?: string;
   readonly extensionNamespace?: string;
   readonly logicalPath: string;
   readonly slug: string;
+  readonly sourceId?: string;
 }
 
 const MAX_CACHED_KEYS_PER_DEFINITION = 16;
@@ -305,13 +248,12 @@ function cachedBuiltTool(
   source: ToolSource,
   name: string,
   entry: DynamicToolEntry,
-  nodeId: string,
 ): CachedBuiltTool {
-  const key = `${source.logicalPath}\0${name}\0${nodeId}`;
+  const key = `${source.logicalPath}\0${name}`;
   let byKey = builtToolCache.get(entry);
   const hit = byKey?.get(key);
   if (hit !== undefined) return hit;
-  const tool = liveTool(source, name, entry, nodeId);
+  const tool = liveTool(source, name, entry);
   const decl = parseJsonValue(declaration(tool)) as JsonObject;
   const slotValue = [decl] as const;
   const built: CachedBuiltTool = {
@@ -338,13 +280,19 @@ export function contributeTools(
   readonly value: readonly JsonObject[] | null;
   readonly live?: readonly HarnessToolDefinition[];
 } {
-  const resolvedNodeId =
-    node?.nodeId ?? ctx.get(SessionAgentKey)?.nodeId ?? ROOT_RUNTIME_AGENT_NODE_ID;
-  const allowSelfAgent = node?.allowSelfAgent !== false;
-  const built = namedTools(source, result).flatMap(({ entry, name }) => {
-    if (!allowSelfAgent && isSelfAgentTool(entry)) return [];
+  const slotScope = `tool:${source.extensionNamespace ?? ""}:${source.slug}`;
+  const built = namedTools(source, result).map(({ entry, name }) => {
     assertToolNameAvailable(ctx, source, name, node);
-    return [{ ...cachedBuiltTool(source, name, entry, resolvedNodeId), entry, name }];
+    if (readAgentToolModels(entry) !== undefined) {
+      attachAgentToolOrigin(entry, {
+        ...(source.exportName !== undefined && { exportName: source.exportName }),
+        logicalPath: source.logicalPath,
+        slotScope,
+        sourceId: source.sourceId ?? `dynamic:${source.logicalPath}`,
+        toolName: name,
+      });
+    }
+    return { ...cachedBuiltTool(source, name, entry), entry, name };
   });
   if (built.length === 0) return { value: null };
   const staticToolNames =
@@ -390,18 +338,7 @@ interface CompiledWorkflow {
   readonly workflowId: string;
 }
 
-function isSelfAgentTool(entry: unknown): boolean {
-  if (!isObject(entry)) return false;
-  const behavior = readToolBehavior(entry);
-  return behavior?.handling?.kind === "dispatch" && behavior.handling.action === "self-agent";
-}
-
 function compiledWorkflow(source: ToolSource, name: string, entry: object): CompiledWorkflow {
-  if (Reflect.get(entry, STATIC_ONLY_TOOL) === true) {
-    throw new Error(
-      `The defineDynamic() in "${source.logicalPath}" returned eve's built-in workflow tool "${name}", which only works as a static tool. Export it from its own file under agent/tools/ instead.`,
-    );
-  }
   const [entryPoint] = readWorkflowToolEntryPoints(entry);
   const fn = entryPoint === undefined ? undefined : Reflect.get(entry, entryPoint);
   let workflowId = typeof fn === "function" ? readWorkflowFunctionId(fn) : undefined;
@@ -469,7 +406,6 @@ function liveTool(
   source: ToolSource,
   name: string,
   authored: DynamicToolEntry,
-  nodeId: string,
 ): HarnessToolDefinition {
   if (isWebSearchToolDefinition(authored)) {
     const selection = validateWebSearchSelectionWithOptions(
@@ -478,10 +414,6 @@ function liveTool(
     );
     return webSearchHarnessToolDefinition(name, selection);
   }
-  const selfAgentTool = lowerSelfAgentFrameworkTool(name, authored, nodeId, {
-    logicalPath: source.logicalPath,
-  });
-  if (selfAgentTool !== undefined) return selfAgentTool;
   const entry = authored as ToolDefinition<unknown, unknown>;
   const definition = entry as ToolDefinition<unknown, unknown> & Partial<InternalToolDefinition>;
   const common = {

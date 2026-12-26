@@ -35,39 +35,7 @@ export async function serveAgentTool(
   return await serveAgentLoop(await receive(), receive, ctx, (call) => sendToAgent(agent, call));
 }
 
-export async function agentModelsServeWorkflow(
-  receive: WorkflowServeReceive<AgentModelsToolInput>,
-  ctx: WorkflowServeContext<string>,
-): Promise<never> {
-  "use workflow";
-
-  const first = await receive();
-  const model = first.input.model;
-  const reasoning = first.input.reasoning;
-  const options =
-    model === undefined && reasoning === undefined
-      ? undefined
-      : {
-          ...(model !== undefined && { model }),
-          ...(reasoning !== undefined && { reasoning }),
-        };
-  const agent = ctx.agent("agent", options);
-  return await serveAgentLoop(first, receive, ctx, (call) => {
-    if (call.input.model !== undefined && call.input.model !== model) {
-      throw new Error(
-        "An agent task keeps the model it started with. This task has ended; start a new task to use another model.",
-      );
-    }
-    if (call.input.reasoning !== undefined && call.input.reasoning !== reasoning) {
-      throw new Error(
-        "An agent task keeps the reasoning effort it started with. This task has ended; start a new task to use another reasoning effort.",
-      );
-    }
-    return sendToAgent(agent, call);
-  });
-}
-
-async function serveAgentLoop<TCall extends AgentToolCall>(
+export async function serveAgentLoop<TCall extends AgentToolCall>(
   first: TCall,
   receive: () => Promise<TCall>,
   ctx: WorkflowServeContext<string>,
@@ -116,7 +84,7 @@ function turnReply(result: AgentMessageResult, toolName: string): string {
   }
 }
 
-function sendToAgent(agent: AgentSession, call: AgentToolCall): AgentTurn {
+export function sendToAgent(agent: AgentSession, call: AgentToolCall): AgentTurn {
   const result = agent
     .send(call.input.message, { signal: call.abortSignal })
     .then((response) => response.result());

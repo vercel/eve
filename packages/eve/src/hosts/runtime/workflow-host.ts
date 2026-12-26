@@ -111,6 +111,9 @@ export const workflowStorage = {
   async readFirstRunNamespaceValue(runId: string, namespace: string): Promise<unknown> {
     return await (await loadRunStorage()).readFirstRunNamespaceValue(runId, namespace);
   },
+  async readLatestRunNamespaceValue(runId: string, namespace: string): Promise<unknown> {
+    return await (await loadRunStorage()).readLatestRunNamespaceValue(runId, namespace);
+  },
   async writeRunNamespaceValue(runId: string, namespace: string, value: unknown): Promise<void> {
     await (await loadRunStorage()).writeRunNamespaceValue(runId, namespace, value);
   },

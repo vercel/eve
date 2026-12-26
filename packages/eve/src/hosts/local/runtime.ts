@@ -216,18 +216,22 @@ export function createLocalRuntime(
   });
   const signInCallbacks: SignInCallbacks | undefined =
     callbackBaseUrl === undefined ? undefined : { callbackBaseUrl, deliver: deliverRouted };
+  const recordRemoteBinding =
+    callbackBaseUrl === undefined
+      ? async () => unavailable("A remote agent")
+      : async (parentId: string, b: import("#execution/child-binding.js").RemoteChildBinding) =>
+          registerInProcessRemoteBinding(parentId, b.childSessionId, b);
   const runTurnStep = turnStepOn({
+    agentSessions: runs.agentSessions,
     createRuntime: () => NO_STEP_RUNTIME,
+    recordRemoteBinding,
     setAttributes: async () => {},
     startWorkflowRun: runs.startRun,
     toolStubs,
     ...signInCallbacks,
   });
   const applyMessages = applyRunMessagesOn({
-    recordRemoteBinding:
-      callbackBaseUrl === undefined
-        ? async () => unavailable("A remote agent")
-        : async (parentId, b) => registerInProcessRemoteBinding(parentId, b.childSessionId, b),
+    recordRemoteBinding,
     stopLate: runs.stopLate,
   });
   const sessionHost: SessionHost = {

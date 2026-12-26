@@ -1,3 +1,13 @@
+import { endOpenedWorkflowChildSessions } from "#execution/agent-sessions/child-teardown.js";
+import {
+  openWorkflowChildSessions,
+  readWorkflowChildSessionsState,
+  withdrawChildSessionInteractions,
+  WORKFLOW_CHILD_SESSIONS_SLOT,
+  type WorkflowChildSessionRecord,
+} from "#execution/agent-sessions/child-wake.js";
+import type { OpenedAgentSession } from "#execution/agent-sessions/start.js";
+import { BUILTIN_DURABLE_CONTINUATION_KIND } from "#execution/core/tool-registration.js";
 import {
   readDurableSession,
   replaceDurableSessionSnapshot,
@@ -31,8 +41,13 @@ import {
   endContinuation,
   finishRun,
   saveContinuations,
+  withdrawInteractions,
 } from "#harness/session-machine/transitions.js";
-import { storedProjection, type SessionView } from "#harness/session-machine/view.js";
+import {
+  detachedContinuations,
+  storedProjection,
+  type SessionView,
+} from "#harness/session-machine/view.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 
 export interface WorkflowWorkCancellationInput {
@@ -104,6 +119,22 @@ function removeFinishedRuns(
   };
 }
 
+function writeChildSessionsSnapshot(
+  state: DurableSessionState,
+  session: DurableSession,
+  childMap: Record<string, WorkflowChildSessionRecord>,
+): { readonly baseState: DurableSessionState; readonly preparedSession: DurableSession } {
+  const nextMapState = WORKFLOW_CHILD_SESSIONS_SLOT.write(session.state, childMap);
+  const preparedSession: DurableSession = {
+    ...session,
+    ...(nextMapState !== undefined && { state: nextMapState }),
+  };
+  return {
+    baseState: replaceDurableSessionSnapshot({ session: preparedSession, state }),
+    preparedSession,
+  };
+}
+
 export async function cancelWorkflowWork(
   input: SessionStepState & WorkflowWorkCancellationInput,
 ): Promise<PublishedSessionEvents> {
@@ -116,10 +147,56 @@ export async function cancelWorkflowWork(
   const outcome: TaskCallOutcome = { reason: input.reason, status: "cancelled" };
   const targets: RunStopTarget[] = [];
   const calls = input.turnCalls === true ? waitedCallRuns(session) : [];
+  const durableSessionsToEnd: OpenedAgentSession[] = [];
+  const durableDetached = detachedContinuations(session.state).filter(
+    (entry) => entry.kind === BUILTIN_DURABLE_CONTINUATION_KIND,
+  );
+  const durableByTaskId = new Map(
+    durableDetached.map((entry) => [entry.task?.taskId ?? entry.callId, entry]),
+  );
+  const childMap = { ...readWorkflowChildSessionsState(session.state) };
+  let childrenChanged = false;
 
   for (const taskId of input.taskIds) {
     const found = byTaskId.get(taskId);
-    if (found === undefined || found.state.cancelled === true) continue;
+    if (found === undefined || found.state.cancelled === true) {
+      const durable = durableByTaskId.get(taskId);
+      if (durable !== undefined) {
+        const childEntry =
+          childMap[taskId] !== undefined
+            ? ([taskId, childMap[taskId]!] as const)
+            : Object.entries(childMap).find(([, rec]) => rec.activeCallId === durable.callId);
+        if (childEntry !== undefined) {
+          settles.push((v) =>
+            endContinuation(v, durable.callId, "cancelled", { reason: input.reason }),
+          );
+          const [childName, rec] = childEntry;
+          if (rec.address !== undefined && rec.context !== undefined && rec.closed !== true) {
+            durableSessionsToEnd.push({
+              address: rec.address,
+              context: rec.context,
+              key: rec.key,
+            });
+            const childSessionId = rec.address.sessionId;
+            const withdrawReason =
+              input.reason === "superseded-by-message" ? "superseded-by-message" : "asker-ended";
+            withdraws.push(
+              (v) =>
+                withdrawChildSessionInteractions(v, childSessionId, withdrawReason) ??
+                withdrawInteractions(v, [], withdrawReason),
+            );
+          }
+          childMap[childName] = {
+            ...rec,
+            cancelled: true,
+            closed: true,
+            state: "closed",
+          };
+          childrenChanged = true;
+        }
+      }
+      continue;
+    }
     const { continuation, state } = found;
     const isToolServe = state.resumable && state.taskKind !== "agent";
     const address = { hookToken: state.hookToken, runId: state.runId };
@@ -157,7 +234,10 @@ export async function cancelWorkflowWork(
     targets.push({ ends: true, run: address });
   }
 
-  const nextState = saveUpdatedContinuations(input.sessionState, session, updatedEntries);
+  const { baseState, preparedSession } = childrenChanged
+    ? writeChildSessionsSnapshot(input.sessionState, session, childMap)
+    : { baseState: input.sessionState, preparedSession: session };
+  const nextState = saveUpdatedContinuations(baseState, preparedSession, updatedEntries);
   const relayed = await commitSessionStep(
     { ...input, sessionState: nextState },
     (v) => withdraws.map((d) => d(v)),
@@ -181,6 +261,9 @@ export async function cancelWorkflowWork(
       { waitForEnd: false },
     ),
     stopRuns(calls, { kind: "cancel", reason: TURN_CANCEL_REASON }),
+    durableSessionsToEnd.length > 0
+      ? endOpenedWorkflowChildSessions(durableSessionsToEnd)
+      : Promise.resolve(),
   ]);
   return removeFinishedRuns(committed, cancelledOutright);
 }
@@ -190,7 +273,15 @@ export async function retireIdleWorkflowTasks(
 ): Promise<PublishedSessionEvents> {
   const session = readDurableSession(step.sessionState);
   const idle = idleResumableWorkflowTasks(session.state);
-  if (idle.length === 0) {
+  const workingDetachedIds = new Set(
+    detachedContinuations(session.state)
+      .filter((entry) => entry.task?.status !== "idle" && entry.task?.status !== "cancelled")
+      .map((entry) => entry.task?.taskId ?? entry.callId),
+  );
+  const idleChildren = openWorkflowChildSessions(session.state).filter(
+    ({ name }) => !workingDetachedIds.has(name),
+  );
+  if (idle.length === 0 && idleChildren.length === 0) {
     return { serializedContext: step.serializedContext, sessionState: step.sessionState };
   }
   const idleIds = new Set(idle.map((task) => task.taskId));
@@ -207,16 +298,48 @@ export async function retireIdleWorkflowTasks(
       }),
     ];
   });
+  let baseState = step.sessionState;
+  let preparedSession = session;
+  if (idleChildren.length > 0) {
+    const updatedMap: Record<string, WorkflowChildSessionRecord> = {
+      ...readWorkflowChildSessionsState(session.state),
+    };
+    for (const { name } of idleChildren) {
+      const existing = updatedMap[name];
+      if (existing !== undefined) {
+        updatedMap[name] = { ...existing, closed: true, state: "closed" };
+      }
+    }
+    ({ baseState, preparedSession } = writeChildSessionsSnapshot(
+      step.sessionState,
+      session,
+      updatedMap,
+    ));
+  }
   const outcome: TaskCallOutcome = { reason: "deployment-handoff", status: "cancelled" };
+  const allEndedTaskIds = [
+    ...idle.map(({ taskId }) => taskId),
+    ...idleChildren.map(({ name }) => name),
+  ];
   const committed = await commitSessionStep(
-    { ...step, sessionState: saveUpdatedContinuations(step.sessionState, session, updates) },
-    (v) => idle.map(({ taskId }) => endTask(v, { outcome, taskId })),
+    { ...step, sessionState: saveUpdatedContinuations(baseState, preparedSession, updates) },
+    (v) =>
+      allEndedTaskIds.flatMap((taskId) =>
+        v.projection.view.tasks[taskId]?.status === "running"
+          ? [endTask(v, { outcome, taskId })]
+          : [],
+      ),
     { origin: "own" },
   );
-  const cancelledOutright = await stopRuns(
-    idle.map(({ hookToken, runId }) => ({ ends: true, run: { hookToken, runId } })),
-    { kind: "end", reason: DEPLOYMENT_HANDOFF_TASK_END_REASON },
-    { waitForEnd: false },
-  );
+  const [cancelledOutright] = await Promise.all([
+    stopRuns(
+      idle.map(({ hookToken, runId }) => ({ ends: true, run: { hookToken, runId } })),
+      { kind: "end", reason: DEPLOYMENT_HANDOFF_TASK_END_REASON },
+      { waitForEnd: false },
+    ),
+    idleChildren.length > 0
+      ? endOpenedWorkflowChildSessions(idleChildren.map((entry) => entry.session))
+      : Promise.resolve(),
+  ]);
   return removeFinishedRuns(committed, cancelledOutright);
 }

@@ -32,8 +32,6 @@ import { agentRouter } from "#public/tools/agent-router.js";
 import { askQuestion } from "#public/tools/ask-question.js";
 import { sleep } from "#public/tools/sleep.js";
 import { workflow } from "#public/tools/workflow.js";
-import { runAgentRouterTask } from "#execution/tools/agent-router.js";
-import { agentToolServeWorkflowReference } from "#subagents/workflow-reference.js";
 import { toolsLayer } from "./tools.js";
 import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
@@ -109,12 +107,6 @@ describe("dynamic tools", () => {
         }),
       {},
       'returned workflow tool "search" whose inputSchema declares "taskId"',
-    ],
-    [
-      "eve's built-in agent({ models }) tool",
-      () => agent({ models: { "openai/gpt-5.4": "Hard tasks" } }) as never,
-      {},
-      `returned eve's built-in workflow tool "search", which only works as a static tool`,
     ],
     [
       "an authored workflow tool's name",
@@ -928,83 +920,62 @@ describe("dynamic tools", () => {
   });
 
   it.each([
+    ["plain agent()", "agent", () => agent(), "eve:agent"],
     [
-      "plain agent()",
-      "agent",
-      () => agent(),
-      agentToolServeWorkflowReference.workflowId,
-      { kind: "self-agent-call", subagentName: "agent" },
+      "agent({ models })",
+      "agent_models",
+      () => agent({ models: { "openai/gpt-5.4": "Hard tasks" } }),
+      "eve:agent",
     ],
-    [
-      "agentRouter()",
-      "route_agent",
-      () => agentRouter(),
-      "workflow//eve-test//dynamic-agent-router",
-      {
-        entryPoint: "task",
-        kind: "workflow-tool-call",
-        workflowId: "workflow//eve-test//dynamic-agent-router",
-      },
-    ],
+    ["agentRouter()", "route_agent", () => agentRouter(), "eve:agent_router"],
   ])(
-    "lowers eve's built-in %s from defineDynamic() as a root-only task tool",
-    async (_label, slug, evaluate, workflowId, expectedTarget) => {
-      const previous = Object.getOwnPropertyDescriptor(runAgentRouterTask, "workflowId");
-      Object.defineProperty(runAgentRouterTask, "workflowId", {
-        configurable: true,
-        value: "workflow//eve-test//dynamic-agent-router",
-        writable: true,
+    "lowers eve's built-in %s from defineDynamic() as a root-only resumable task tool",
+    async (_label, slug, evaluate, expectedBuiltinId) => {
+      const { ctx, harness } = definitionSession({
+        tools: [{ evaluate, slug }],
       });
-      try {
-        const { ctx, harness } = definitionSession({
-          tools: [{ evaluate, slug }],
-        });
-        await beforeModelCall(ctx);
+      await beforeModelCall(ctx);
 
-        const { draft: rootDraft } = await contextStorage.run(ctx, () =>
-          resolveStep({
-            config: { harness },
-            ctx,
-            finalReplyOnly: false,
-            session: { history: [], state: {} } as never,
-          }),
-        );
-        const rootTable = await contextStorage.run(ctx, () => rootDraft.tools());
-        expect(rootTable.entries.get(slug)?.definition).toMatchObject({
-          availableInSubagents: false,
-          behavior: {
-            availability: ["root-session"],
-            handling: { kind: "dispatch", target: expectedTarget },
-          },
-          execute: undefined,
-          frameworkTool: true,
-          name: slug,
-          rootOnly: true,
-          workflowId,
-        });
-
-        const catalog = await nativeCatalog({
-          agentTools: new Map(),
+      const { draft: rootDraft } = await contextStorage.run(ctx, () =>
+        resolveStep({
+          config: { harness },
           ctx,
-          endsTurn: false,
-          harness,
-          session: {},
-        });
-        expect(catalog.advertised.has(TASK_WAIT_TOOL_NAME)).toBe(true);
-        expect(catalog.advertised.has(TASK_CANCEL_TOOL_NAME)).toBe(true);
+          finalReplyOnly: false,
+          session: { history: [], state: {} } as never,
+        }),
+      );
+      const rootTable = await contextStorage.run(ctx, () => rootDraft.tools());
+      const def = rootTable.entries.get(slug)?.definition;
+      expect(def).toMatchObject({
+        availableInSubagents: false,
+        frameworkTool: true,
+        name: slug,
+      });
+      expect(def && registrationOf(def)).toMatchObject({
+        builtinId: expectedBuiltinId,
+        detaches: true,
+        kind: "durable",
+        onSteer: "keep",
+      });
 
-        const subagentCatalog = await nativeCatalog({
-          agentTools: new Map(),
-          ctx,
-          endsTurn: false,
-          harness,
-          session: { rootSessionId: "root-session" },
-        });
-        expect(subagentCatalog.advertised.has(slug)).toBe(false);
-      } finally {
-        if (previous === undefined) Reflect.deleteProperty(runAgentRouterTask, "workflowId");
-        else Object.defineProperty(runAgentRouterTask, "workflowId", previous);
-      }
+      const catalog = await nativeCatalog({
+        agentTools: new Map(),
+        ctx,
+        endsTurn: false,
+        harness,
+        session: {},
+      });
+      expect(catalog.advertised.has(TASK_WAIT_TOOL_NAME)).toBe(true);
+      expect(catalog.advertised.has(TASK_CANCEL_TOOL_NAME)).toBe(true);
+
+      const subagentCatalog = await nativeCatalog({
+        agentTools: new Map(),
+        ctx,
+        endsTurn: false,
+        harness,
+        session: { rootSessionId: "root-session" },
+      });
+      expect(subagentCatalog.advertised.has(slug)).toBe(false);
     },
   );
 

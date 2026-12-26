@@ -1,6 +1,10 @@
 import { readDurableSession } from "#execution/durable-session-store.js";
 import type { OpenedAgentSession } from "#execution/agent-sessions/start.js";
-import type { RemoteChildBinding } from "#execution/child-binding.js";
+import {
+  childStreamPath,
+  remoteChildBindingFrom,
+  type RemoteChildBinding,
+} from "#execution/child-binding.js";
 import {
   publishSessionEvents,
   type SessionStepInput,
@@ -20,11 +24,7 @@ import { openChild, recordChildSent } from "#harness/session-machine/host-transi
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { Commit, SessionPublication } from "#harness/types.js";
 import type { Progress } from "#protocol/session-events/facts.js";
-import {
-  createEveSessionStreamRoutePath,
-  createEveSubagentStreamRoutePath,
-} from "#protocol/routes.js";
-import { parseJsonValue, type JsonValue } from "#shared/json.js";
+import type { JsonValue } from "#shared/json.js";
 
 function workflowToolRunReportEvents(
   state: SessionStepState,
@@ -42,27 +42,26 @@ async function childOpenedEvent(
   parentSessionId: string,
   { from, session }: WorkflowToolRunAgentStartedMessage,
 ): Promise<Commit> {
-  const stream =
-    session.kind === "remote"
-      ? createEveSubagentStreamRoutePath({
-          callId: from.callId,
-          childSessionId: session.sessionId,
-          parentSessionId,
-        })
-      : createEveSessionStreamRoutePath(session.sessionId);
+  const stream = childStreamPath({
+    callId: from.callId,
+    kind: session.kind,
+    parentSessionId,
+    sessionId: session.sessionId,
+  });
   if (session.kind === "remote") {
-    const binding: { -readonly [K in keyof RemoteChildBinding]: RemoteChildBinding[K] } = {
-      callId: from.callId,
-      childSessionId: session.sessionId,
-      name: session.name,
-      streamPath: stream,
-      url: session.url,
-    };
-    if (session.resolverId !== undefined) binding.resolverId = session.resolverId;
-    if (session.dynamicBinding !== undefined)
-      binding.dynamicBinding = parseJsonValue(session.dynamicBinding);
-    if (session.earlierProtocol !== undefined) binding.earlierProtocol = session.earlierProtocol;
-    await children.recordRemoteBinding(parentSessionId, binding);
+    await children.recordRemoteBinding(
+      parentSessionId,
+      remoteChildBindingFrom({
+        callId: from.callId,
+        dynamicBinding: session.dynamicBinding,
+        earlierProtocol: session.earlierProtocol,
+        name: session.name,
+        resolverId: session.resolverId,
+        sessionId: session.sessionId,
+        streamPath: stream,
+        url: session.url,
+      }),
+    );
   }
   return openChild(
     { name: session.name, owner: { callId: from.callId }, sessionId: session.sessionId, stream },

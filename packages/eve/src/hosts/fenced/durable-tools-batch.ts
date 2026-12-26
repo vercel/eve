@@ -23,11 +23,7 @@ import {
   type ToolWait,
 } from "#execution/core/tool-registration.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import {
-  endContinuation,
-  saveContinuations,
-  settle as settleBatchCalls,
-} from "#harness/session-machine/transitions.js";
+import { endContinuation, saveContinuations } from "#harness/session-machine/transitions.js";
 import { detachedOwnerOfCall } from "#harness/session-machine/view.js";
 import {
   asksAbout,
@@ -348,39 +344,17 @@ export async function detachResumableContinuation(
       started: rec.started === true,
     },
   );
-  const projectedReceipt = await cd.projectContinuationOutput(
+  await store.apply(saveContinuations(store.view(), [packed]));
+  await cd.settleProjectedContinuationCall(
     rt,
     store,
     callId,
     rec.toolName,
-    def,
+    def === undefined ? undefined : { ...def, toModelOutput: undefined },
     detached.receipt,
     false,
-  );
-  await store.apply(saveContinuations(store.view(), [packed]));
-  await store.apply(
-    settleBatchCalls(
-      store.view(),
-      {
-        results: [
-          {
-            part: {
-              output: projectedReceipt,
-              toolCallId: callId,
-              toolName: rec.toolName,
-              type: "tool-result",
-            },
-            result: {
-              callId,
-              kind: "tool-result",
-              output: detached.receipt,
-              toolName: rec.toolName,
-            },
-          },
-        ],
-      },
-      rt.config.continuations,
-    ),
+    undefined,
+    { keepContinuation: true },
   );
 }
 
@@ -416,6 +390,7 @@ export function startResumableContinuation(
     ...(event && { event }),
     ...(excludedTools?.length && { excludedTools }),
     input: (rawInput ?? null) as JsonValue,
+    ...(input.programCall === true && { programCall: true }),
     state: null,
     toolName,
     ...(event?.turnId && { turnId: event.turnId }),
@@ -462,7 +437,14 @@ export async function startInlineResumableContinuation(
     opts.ctx,
     opts.abortSignal,
     opts.toolDirectory,
-    canBackground && opts.yieldSignal !== undefined ? { yieldSignal: opts.yieldSignal } : undefined,
+    canBackground && opts.yieldSignal !== undefined
+      ? {
+          ...(base.programCall === true && { programCall: true }),
+          yieldSignal: opts.yieldSignal,
+        }
+      : base.programCall === true
+        ? { programCall: true }
+        : undefined,
     undefined,
     {
       ...(opts.messages !== undefined && { messages: opts.messages }),

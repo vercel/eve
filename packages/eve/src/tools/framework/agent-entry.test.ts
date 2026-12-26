@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { registrationOf } from "#execution/core/tool-registration.js";
 import agentDefault, { agent, type AgentToolModels } from "#public/tools/agent.js";
-import { agentModelsServeWorkflow } from "#hosts/workflow/subagents/workflow.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
 import { serializeInputSchema } from "#tools/schema.js";
 
@@ -32,12 +32,18 @@ describe("agent", () => {
       },
     });
 
-    expect(tool.serve).toBe(agentModelsServeWorkflow);
+    expect(registrationOf(tool)).toMatchObject({
+      builtinId: "eve:agent",
+      detaches: true,
+      kind: "durable",
+      onSteer: "keep",
+    });
     const schema = serializeInputSchema(tool.inputSchema);
     expect(schema).toMatchObject({
       properties: {
         message: { type: "string" },
         model: { type: "string", enum: ["openai/gpt-6-sol", "haiku"] },
+        taskId: { type: "string" },
       },
       required: ["message"],
     });
@@ -102,7 +108,12 @@ describe("agent", () => {
     (_label, modelsOption, expectedKind) => {
       const tool = agent({ models: modelsOption });
 
-      expect(tool.serve).toBe(agentModelsServeWorkflow);
+      expect(registrationOf(tool)).toMatchObject({
+        builtinId: "eve:agent",
+        detaches: true,
+        kind: "durable",
+        onSteer: "keep",
+      });
       expect(tool.availableInSubagents).toBe(false);
       const carrier = readAgentToolModels(tool);
       expect(carrier?.kind).toBe(expectedKind);

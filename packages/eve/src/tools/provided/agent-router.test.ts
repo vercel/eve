@@ -1,46 +1,65 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { registrationOf } from "#execution/core/tool-registration.js";
 import { coreTestSession } from "#testing/core-session.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 import { agentRouter } from "#tools/provided/agent-router.js";
-import { runAgentRouterTask } from "#execution/tools/agent-router.js";
 import { decideFor } from "#ai/decide.js";
-import type { WorkflowToolContext } from "#tools/workflow-definition.js";
 
 vi.mock("#ai/decide.js", () => ({ decideFor: vi.fn() }));
 
 describe("agentRouter", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("defines a task tool", () => {
+  it("defines a resumable detaching task tool", () => {
     const definition = agentRouter();
 
     expect(definition.availableInSubagents).toBe(false);
     expect(definition.description).toContain("best available subagent");
-    expect(definition.task).toBe(runAgentRouterTask);
+    expect(registrationOf(definition)).toMatchObject({
+      builtinId: "eve:agent_router",
+      detaches: true,
+      kind: "durable",
+      onSteer: "keep",
+    });
   });
 
-  it("routes through all workflow agent descriptions", async () => {
+  it("routes through all available subagent descriptions via decideFor", async () => {
     vi.mocked(decideFor).mockResolvedValue({
       answers: { route: { choice: "operator", type: "choice" } },
     } as never);
-    const { agent, send } = replyingAgent("operated");
-    const abortSignal = new AbortController().signal;
-    const ctx = workflowContext({
-      abortSignal,
-      agent,
-      agents: {
-        operator: { description: "Execute operational changes." },
-        researcher: { description: "Investigate and explain." },
+    const operatorModel = createScriptedModel(["operated"], { chunkDelayInMs: null });
+    const researcherModel = createScriptedModel(["researched"], { chunkDelayInMs: null });
+
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        subagents: {
+          operator: {
+            defaultTools: false,
+            description: "Execute operational changes.",
+            model: operatorModel.model,
+          },
+          researcher: {
+            defaultTools: false,
+            description: "Investigate and explain.",
+            model: researcherModel.model,
+          },
+        },
+        tools: { route: agentRouter() },
       },
+      sessionId: "agent-router-decide",
+      steps: [
+        { toolCall: { id: "route-1", input: { message: "Deploy the service" }, name: "route" } },
+        "All done.",
+      ],
     });
 
-    await expect(runAgentRouterTask({ message: "Deploy the service" }, ctx)).resolves.toBe(
-      "operated",
-    );
+    const result = await session.send("Deploy the service");
+    expect(result.status).toBe("idle");
     expect(decideFor).toHaveBeenCalledWith("agent-routing", {
-      signal: abortSignal,
+      signal: expect.any(AbortSignal),
       state: { message: "Deploy the service" },
       questions: {
         route: {
@@ -53,68 +72,113 @@ describe("agentRouter", () => {
         },
       },
     });
-    expect(agent).toHaveBeenCalledWith("operator");
-    expect(send).toHaveBeenCalledWith("Deploy the service", { signal: abortSignal });
+    expect(operatorModel.calls).toHaveLength(1);
+    expect(researcherModel.calls).toHaveLength(0);
+    const secondPrompt = JSON.stringify(session.calls[1]?.prompt ?? []);
+    expect(secondPrompt).toContain("operated");
   });
 
-  it("ignores agents without descriptions", async () => {
-    const { agent, send } = replyingAgent("researched");
-    const ctx = workflowContext({
-      agent,
-      agents: {
-        agent: { description: "" },
-        researcher: { description: "Investigate and explain." },
+  it("ignores agents without descriptions and invokes the only described target without decideFor", async () => {
+    const researcherModel = createScriptedModel(["researched"], { chunkDelayInMs: null });
+    const silentModel = createScriptedModel(["silent"], { chunkDelayInMs: null });
+
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        subagents: {
+          silent: {
+            defaultTools: false,
+            description: "   ",
+            model: silentModel.model,
+          },
+          researcher: {
+            defaultTools: false,
+            description: "Investigate and explain.",
+            model: researcherModel.model,
+          },
+        },
+        tools: { route: agentRouter() },
       },
+      sessionId: "agent-router-single",
+      steps: [
+        { toolCall: { id: "route-1", input: { message: "Investigate" }, name: "route" } },
+        "Done.",
+      ],
     });
 
-    await expect(runAgentRouterTask({ message: "Investigate" }, ctx)).resolves.toBe("researched");
+    const result = await session.send("Investigate");
+    expect(result.status).toBe("idle");
     expect(decideFor).not.toHaveBeenCalled();
-    expect(agent).toHaveBeenCalledWith("researcher");
-    expect(send).toHaveBeenCalledWith("Investigate", { signal: expect.any(AbortSignal) });
+    expect(researcherModel.calls).toHaveLength(1);
+    expect(silentModel.calls).toHaveLength(0);
+    expect(JSON.stringify(session.calls[1]?.prompt ?? [])).toContain("researched");
   });
 
-  it("invokes the only available described agent without decision", async () => {
-    const { agent, send } = replyingAgent("researched");
-    const ctx = workflowContext({
-      agent,
-      agents: { researcher: { description: "Investigate and explain." } },
+  it("rejects routing when no described subagent is available", async () => {
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        subagents: {
+          blank: {
+            defaultTools: false,
+            description: "  ",
+            model: createScriptedModel(["unused"], { chunkDelayInMs: null }).model,
+          },
+        },
+        tools: { route: agentRouter() },
+      },
+      sessionId: "agent-router-empty",
+      steps: [
+        { toolCall: { id: "route-1", input: { message: "Route me" }, name: "route" } },
+        "Handled error.",
+      ],
     });
 
-    await expect(runAgentRouterTask({ message: "Investigate" }, ctx)).resolves.toBe("researched");
+    const result = await session.send("Route me");
+    expect(result.status).toBe("idle");
     expect(decideFor).not.toHaveBeenCalled();
-    expect(agent).toHaveBeenCalledWith("researcher");
-    expect(send).toHaveBeenCalledWith("Investigate", { signal: expect.any(AbortSignal) });
-  });
-
-  it("rejects an agent map without descriptions before decision", async () => {
-    const ctx = workflowContext({
-      agent: vi.fn(),
-      agents: { agent: { description: "  " } },
-    });
-
-    await expect(runAgentRouterTask({ message: "Route me" }, ctx)).rejects.toThrow(
+    expect(JSON.stringify(session.calls[1]?.prompt ?? [])).toContain(
       "agentRouter requires at least one available agent with a description.",
     );
-    expect(decideFor).not.toHaveBeenCalled();
   });
 
-  it("fails when the routed agent's turn is cancelled on its own", async () => {
-    const send = vi.fn(async () => ({
-      result: async () => ({
-        data: undefined,
-        reply: undefined,
-        sessionEnded: false,
-        status: "cancelled" as const,
-      }),
-    }));
-    const ctx = workflowContext({
-      agent: vi.fn(() => ({ send })),
-      agents: { researcher: { description: "Investigate and explain." } },
+  it("reports failure when the routed agent fails", async () => {
+    const failingModel = createScriptedModel(
+      () => {
+        throw new Error("subagent crashed");
+      },
+      { chunkDelayInMs: null },
+    );
+
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        subagents: {
+          researcher: {
+            defaultTools: false,
+            description: "Investigate and explain.",
+            model: failingModel.model,
+          },
+        },
+        tools: { route: agentRouter() },
+      },
+      sessionId: "agent-router-fail",
+      steps: [
+        { toolCall: { id: "route-1", input: { message: "Investigate" }, name: "route" } },
+        "Reported failure.",
+      ],
     });
 
-    await expect(runAgentRouterTask({ message: "Investigate" }, ctx)).rejects.toThrow(
-      'Agent "researcher" was cancelled before completing.',
-    );
+    const result = await session.send("Investigate");
+    expect(result.status).toBe("idle");
+    const promptText = (session.calls[1]?.prompt ?? [])
+      .flatMap((m) =>
+        Array.isArray(m.content)
+          ? m.content.flatMap((p) => (p.type === "text" ? [p.text] : []))
+          : [],
+      )
+      .join("\n");
+    expect(promptText).toContain('Agent "researcher" failed to handle the task.');
   });
 
   it("hides root-only router tools from delegated subagents in coreTestSession", async () => {
@@ -143,6 +207,7 @@ describe("agentRouter", () => {
           },
         },
         tools: {
+          route: agentRouter(),
           router_only: defineTool({
             availableInSubagents: false,
             description: "Root-only tool.",
@@ -156,8 +221,8 @@ describe("agentRouter", () => {
         {
           toolCall: {
             id: "route-1",
-            input: { prompt: "Return the root-copy marker." },
-            name: "worker",
+            input: { message: "Return the root-copy marker." },
+            name: "route",
           },
         },
         "AGENT-ROUTER-ROOT-COPY-OK",
@@ -170,28 +235,6 @@ describe("agentRouter", () => {
     expect(session.calls[0]?.tools?.some((tool) => tool.name === "router_only")).toBe(true);
     expect(childToolNames).toHaveLength(1);
     expect(childToolNames[0]).not.toContain("router_only");
+    expect(childToolNames[0]).not.toContain("route");
   });
 });
-
-function replyingAgent(message: string) {
-  const send = vi.fn(async () => ({
-    result: async () => ({
-      data: undefined,
-      reply: message,
-      sessionEnded: false,
-      status: "completed" as const,
-    }),
-  }));
-  return { agent: vi.fn(() => ({ send })), send };
-}
-
-function workflowContext(
-  input: Pick<WorkflowToolContext, "agent" | "agents"> &
-    Partial<Pick<WorkflowToolContext, "abortSignal">>,
-): WorkflowToolContext {
-  return {
-    abortSignal: input.abortSignal ?? new AbortController().signal,
-    agent: input.agent,
-    agents: input.agents,
-  } as WorkflowToolContext;
-}

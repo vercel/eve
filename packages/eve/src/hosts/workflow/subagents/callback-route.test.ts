@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const resumeRunnableHook = vi.hoisted(() => vi.fn());
 vi.mock("#hosts/workflow/session-inbox/owner.js", () => ({ resumeRunnableHook }));
 
+import { recordRemoteReplySecret } from "#execution/child-binding.js";
 import { handleSessionCallbackRequest } from "#hosts/workflow/subagents/callback-route.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 
 const position = { sequence: 1, stepIndex: 0, turnId: "child-turn" };
 
@@ -212,5 +214,55 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
       error: "Session callback not pending.",
       ok: false,
     });
+  });
+
+  it("routes direct session callback tokens with colon-containing parentSessionIds and enforces bound callId", async () => {
+    const parentSessionId = "http:parent:1";
+    const secret = "11111111-2222-4333-8444-555555555555";
+    const token = `eve:reply:v1:session:${parentSessionId}:${secret}`;
+    await recordRemoteReplySecret(parentSessionId, secret, {
+      callId: "call-owned",
+      childSessionId: "child-owned",
+      name: "remote-helper",
+    });
+
+    const outcome = {
+      kind: "parked",
+      result: { kind: "succeeded", output: "ok" },
+      usageDelta: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 1, outputTokens: 1 },
+    };
+    const forged = await post(
+      {
+        callId: "call-sibling",
+        kind: "turn.completed",
+        outcome,
+        output: "forged",
+        subagentName: "remote-helper",
+      },
+      UNMARKED,
+      token,
+    );
+    expect(forged.status).toBe(404);
+    expect(resumeRunnableHook).not.toHaveBeenCalled();
+
+    const valid = await post(
+      {
+        callId: "call-owned",
+        kind: "turn.completed",
+        outcome,
+        output: "real",
+        subagentName: "remote-helper",
+      },
+      UNMARKED,
+      token,
+    );
+    expect(valid.status).toBe(202);
+    expect(resumeRunnableHook).toHaveBeenCalledWith(
+      sessionInboxHookToken(sessionCommandHookToken(parentSessionId)),
+      expect.objectContaining({
+        kind: "runtime-action-result",
+        results: [expect.objectContaining({ callId: "call-owned", output: "real" })],
+      }),
+    );
   });
 });

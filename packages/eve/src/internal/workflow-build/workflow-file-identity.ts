@@ -33,6 +33,8 @@ export function workflowTransformFilename(
 }
 
 const LEGACY_WORKFLOW_FILES = new Map([
+  ["backcompat/v26/legacy-agent-models/workflow", "runtime/subagents/workflow"],
+  ["backcompat/v26/legacy-agent-router/workflow", "execution/tools/agent-router-workflow"],
   ["hosts/workflow/agent-sessions/steps", "execution/agent-sessions/steps"],
   ["hosts/workflow/code-mode/agent-call", "execution/code-mode/agent-call"],
   ["hosts/workflow/dynamic-workflow/program-step", "execution/dynamic-workflow/program-step"],
@@ -89,7 +91,6 @@ const LEGACY_WORKFLOW_FILES = new Map([
   ["hosts/workflow/subscriptions/workflow", "runtime/subscriptions/workflow"],
   ["hosts/workflow/tasks/steps", "execution/tasks/steps"],
   ["hosts/workflow/tool-stubs/steps", "execution/tool-stubs/steps"],
-  ["hosts/workflow/tools/agent-router-workflow", "execution/tools/agent-router-workflow"],
   [
     "hosts/workflow/tools/apply-run-messages-step",
     "execution/tools/workflow/apply-run-messages-step",
@@ -103,7 +104,7 @@ const LEGACY_WORKFLOW_FILES = new Map([
 ]);
 
 export function preserveFrameworkWorkflowFilename(filename: string): string {
-  const match = /^(.*\bsrc\/)(hosts\/workflow\/.+?)(\.[cm]?[jt]sx?)$/.exec(filename);
+  const match = /^(.*\bsrc\/)((?:hosts\/workflow|backcompat)\/.+?)(\.[cm]?[jt]sx?)$/.exec(filename);
   if (match === null) return filename;
   const [, prefix, module, extension] = match;
   const legacy = LEGACY_WORKFLOW_FILES.get(module!);
@@ -113,5 +114,6 @@ export function preserveFrameworkWorkflowFilename(filename: string): string {
 export function compareFrameworkWorkflowFilenames(left: string, right: string): number {
   const a = preserveFrameworkWorkflowFilename(left.replaceAll("\\", "/"));
   const b = preserveFrameworkWorkflowFilename(right.replaceAll("\\", "/"));
-  return a < b ? -1 : a > b ? 1 : 0;
+  if (a !== b) return a < b ? -1 : 1;
+  return left < right ? -1 : left > right ? 1 : 0;
 }

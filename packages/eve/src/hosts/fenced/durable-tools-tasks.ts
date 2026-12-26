@@ -7,6 +7,7 @@ import type { SessionStore, StepRuntime } from "#execution/core/step-session.js"
 import {
   BUILTIN_DURABLE_CONTINUATION_KIND,
   DurableJournalLimitError,
+  registrationOf,
   type DetachedTaskCancelResult,
   type DetachedTasksPort,
   type DetachedTasksSnapshot,
@@ -46,6 +47,7 @@ import { taskRequestKindsFor } from "#protocol/session-projection/task-requests.
 import type { AwaitingTask } from "#protocol/task-calls.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
+import { TASK_ID_INPUT } from "#protocol/task-tools.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 
 const KIND = BUILTIN_DURABLE_CONTINUATION_KIND;
@@ -240,12 +242,31 @@ export async function checkpointStart(
   input: JsonValue,
   abortSig: AbortSignal | undefined,
 ): Promise<void> {
-  if (!def || tablesOf(store).calls[callId]?.status !== "requested") return;
+  const tables = tablesOf(store);
+  if (!def || tables.calls[callId]?.status !== "requested") return;
   const c =
-    approvedClearance(tablesOf(store), callId) ??
+    approvedClearance(tables, callId) ??
     (await decideApproval(def, { abortSignal: abortSig, callId, input })).clearance;
   if (c === undefined) return;
-  await store.apply(startCall(c));
+  const reg = registrationOf(def);
+  const rawTaskId =
+    reg?.kind === "durable" &&
+    reg.detaches === true &&
+    isObject(input) &&
+    typeof input[TASK_ID_INPUT] === "string"
+      ? input[TASK_ID_INPUT]
+      : undefined;
+  const taskRow = rawTaskId !== undefined ? tables.tasks[rawTaskId] : undefined;
+  if (rawTaskId !== undefined && (taskRow?.status !== "running" || taskRow.name !== def.name)) {
+    return;
+  }
+  const isWorking =
+    rawTaskId !== undefined &&
+    (store.view().turn.detached ?? []).some(
+      (entry) => (entry.task?.taskId ?? entry.callId) === rawTaskId,
+    );
+  const resumeTaskId = rawTaskId !== undefined && !isWorking ? rawTaskId : undefined;
+  await store.apply(startCall(c, resumeTaskId));
   await checkpointSession(rt, store);
 }
 

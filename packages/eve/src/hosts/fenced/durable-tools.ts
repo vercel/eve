@@ -60,7 +60,9 @@ import {
   type ToolWakeEvent,
 } from "#execution/core/tool-registration.js";
 import { raceAbort } from "#execution/tool-port/call-executor.js";
+import { settleCall } from "#harness/session-machine/calls.js";
 import { saveContinuations } from "#harness/session-machine/transitions.js";
+import { UNKNOWN_TASK_CODE } from "#protocol/task-tools.js";
 import { detachedOwnerOfCall } from "#harness/session-machine/view.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import { SessionLimitDeclinedError } from "#harness/turn-cancellation.js";
@@ -394,7 +396,35 @@ export function createResumableToolDriver(
                 v,
                 err,
               );
-            else if (raw)
+            else if (
+              err &&
+              isObject(v) &&
+              v.code === UNKNOWN_TASK_CODE &&
+              typeof v.message === "string"
+            ) {
+              const result = {
+                callId,
+                isError: true as const,
+                kind: "tool-result" as const,
+                output: v,
+                toolName: rec.toolName,
+              };
+              await store.apply(
+                settleCall(result, {
+                  cause: { policy: "task-unavailable" },
+                  rejected: store.view().projection.view.calls[callId]?.status !== "running",
+                }),
+              );
+              await cd.settleContinuationCall(
+                stepRt,
+                store,
+                callId,
+                rec.toolName,
+                { type: "error-json", value: v },
+                u,
+                result,
+              );
+            } else if (raw)
               await cd.settleContinuationCall(
                 stepRt,
                 store,
@@ -486,6 +516,7 @@ export function createResumableToolDriver(
                 cur.onSteer !== "keep" &&
                 stepRt.config.steeringSignal && { steeringSignal: stepRt.config.steeringSignal }),
               ...(yieldSignal !== undefined && { yieldSignal }),
+              ...(rec.programCall === true && { programCall: true }),
               tasks: boundTasksOf(stepRt, store, afterSettle),
             },
             { runtime: stepRt, store },
@@ -617,12 +648,28 @@ export function createResumableToolDriver(
               }
               if ("detach" in tr) {
                 await withdrawAsks(store, asksAbout(store, callId), "asker-ended");
-                if (!detached) await settle(tr.detach.receipt, false);
-                await store.apply(
-                  saveContinuations(store.view(), [
-                    packResumableContinuation(callId, "keep", rec, tr, maxBytes, stepRt.ctx),
-                  ]),
+                const packed = packResumableContinuation(
+                  callId,
+                  "keep",
+                  rec,
+                  tr,
+                  maxBytes,
+                  stepRt.ctx,
                 );
+                await store.apply(saveContinuations(store.view(), [packed]));
+                if (!detached) {
+                  await cd.settleProjectedContinuationCall(
+                    stepRt,
+                    store,
+                    callId,
+                    rec.toolName,
+                    def === undefined ? undefined : { ...def, toModelOutput: undefined },
+                    tr.detach.receipt,
+                    false,
+                    undefined,
+                    { keepContinuation: true },
+                  );
+                }
                 return cont();
               }
               const { state: nextState, wait } = tr;

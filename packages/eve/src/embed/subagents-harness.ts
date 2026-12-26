@@ -2,6 +2,7 @@ import type { Approval } from "#approval/definition.js";
 import * as BA from "#embed/bare-core-agent.js";
 import { builtinJsonSchema, objectSchema } from "#embed/builtin-schema.js";
 import type * as SP from "#execution/core/sessions-port.js";
+import { renderTaskCancelResult } from "#execution/tasks/render.js";
 import { defineResumableTool, type ToolTransition } from "#hosts/fenced/durable-tools.js";
 import * as TT from "#protocol/task-tools.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
@@ -148,20 +149,31 @@ export function subagentToolsHarness(subagents: SubagentsMap, parentApproval?: A
               };
         },
       }),
-      [BA.CORE_TASK_CANCEL_TOOL_NAME]: defineResumableTool<{ readonly taskId: string }, null>({
-        delegation,
-        description: TT.TASK_CANCEL_DESCRIPTION,
-        inputSchema: taskCancelInputSchema,
-        onSteer: "cancel",
-        resume: () => ({ done: "" }),
-        start: async ({ taskId }, ctx) => {
-          const s = sessionsOf(ctx.sessions, BA.CORE_TASK_CANCEL_TOOL_NAME);
-          if (!(await s.status(taskId)).length)
+      [BA.CORE_TASK_CANCEL_TOOL_NAME]: defineResumableTool<{ readonly taskId: string }, null>(
+        {
+          delegation,
+          description: TT.TASK_CANCEL_DESCRIPTION,
+          inputSchema: taskCancelInputSchema,
+          onSteer: "cancel",
+          resume: () => ({ done: "" }),
+          start: async ({ taskId }, ctx) => {
+            const cancelledTask = await ctx.tasks?.cancel(taskId);
+            if (cancelledTask?.status === "cancelled") {
+              return { done: renderTaskCancelResult(taskId, cancelledTask) };
+            }
+            const s = sessionsOf(ctx.sessions, BA.CORE_TASK_CANCEL_TOOL_NAME);
+            if ((await s.status(taskId)).length) {
+              await s.cancel(taskId);
+              return { done: `Cancelled task ${taskId}.` };
+            }
+            if (cancelledTask !== undefined) {
+              return { done: renderTaskCancelResult(taskId, cancelledTask) };
+            }
             return { done: `Unknown task "${taskId}".`, isError: true };
-          await s.cancel(taskId);
-          return { done: `Cancelled task ${taskId}.` };
+          },
         },
-      }),
+        { tasks: true },
+      ),
     },
   });
 }

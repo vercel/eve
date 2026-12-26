@@ -37,6 +37,8 @@ import { codeModeTool } from "#execution/code-mode/harness.js";
 import { registerBuiltinResumableFallback } from "#execution/core/tool-registration.js";
 import { eveLoggingTelemetrySink } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
 import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#tools/core-default-tools.js";
+import { agent as defaultAgentTool } from "#tools/framework/agent.js";
+import { agentRouter } from "#tools/provided/agent-router.js";
 import { bash } from "#tools/provided/bash.js";
 
 const registration = eveGlobal(`eve.core-host-registered${CORE_HOST_REALM}`, () => ({
@@ -100,6 +102,8 @@ export function ensureEveCoreHostRegistered(): void {
     registerBuiltinResumableFallback("eve:ask_question", () => DEFAULT_ASK_QUESTION);
     registerBuiltinResumableFallback("eve:sleep", () => DEFAULT_SLEEP);
     registerBuiltinResumableFallback("eve:bash", () => bash);
+    registerBuiltinResumableFallback("eve:agent", () => defaultAgentTool);
+    registerBuiltinResumableFallback("eve:agent_router", () => agentRouter());
     registerBuiltinResumableFallback("eve:code_mode", (meta) => {
       const exclude = Array.isArray(meta?.exclude)
         ? meta.exclude.filter((entry): entry is string => typeof entry === "string")

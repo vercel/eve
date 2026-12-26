@@ -21,6 +21,7 @@ import { isRootOnlyTool, startsTasks, type HarnessToolDefinition } from "#harnes
 import { appliedSession, currentView, enteredView } from "#harness/session-machine/current.js";
 import type { HarnessSession } from "#harness/types.js";
 import { holdingDetachedTaskIds } from "#kernel/continuation.js";
+import { SESSION_STATE_KEYS, sessionStateSlot } from "#kernel/session-state.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
 import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
 import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
@@ -151,14 +152,58 @@ export function tasksSnapshotOf(
       ...(hasWaitingOn && { waitingOn }),
     };
   });
+  const workingIds = new Set(working.map((entry) => entry.id));
   const idle: HarnessTaskEntry[] = idleEntries.map((entry) => ({
     id: entry.task?.taskId ?? entry.callId,
     status: "idle",
     tool: entry.task?.toolName ?? entry.kind,
   }));
+  const idleIds = new Set(idle.map((entry) => entry.id));
+  const childSessions = sessionStateSlot<
+    Readonly<
+      Record<
+        string,
+        {
+          readonly cancelled?: boolean;
+          readonly closed?: boolean;
+          readonly error?: string;
+          readonly resumable?: boolean;
+          readonly state?: string;
+          readonly target?: string;
+          readonly toolName?: string;
+        }
+      >
+    >
+  >(SESSION_STATE_KEYS.childSessions).read(session.state);
+  if (childSessions !== undefined) {
+    for (const [id, record] of Object.entries(childSessions)) {
+      if (
+        record?.resumable !== true ||
+        record.closed === true ||
+        record.cancelled === true ||
+        record.error !== undefined ||
+        (record.state !== undefined && record.state !== "idle") ||
+        workingIds.has(id) ||
+        idleIds.has(id)
+      ) {
+        continue;
+      }
+      idleIds.add(id);
+      idle.push({
+        id,
+        status: "idle",
+        tool:
+          typeof record.toolName === "string"
+            ? record.toolName
+            : typeof record.target === "string"
+              ? record.target
+              : "agent",
+      });
+    }
+  }
   return {
     ...(options?.finalReplyOnly !== undefined && { finalReplyOnly: options.finalReplyOnly }),
-    idle,
+    idle: idle.slice(-10),
     pendingResults: 0,
     working,
   };

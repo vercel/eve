@@ -421,6 +421,7 @@ describe("what eve sends the model", () => {
       const name = failEvaluation ? "layout-tasks-recovery" : "layout-tasks";
       const rootCalls: { dynamicMessages: string; modelMessages: string }[] = [];
       const projections: unknown[] = [];
+      const rootSawWorking = Promise.withResolvers<void>();
       const { calls, model } = recordingModel((options) => {
         const all = JSON.stringify(options.prompt.filter((message) => message.role !== "system"));
         if (!all.includes("Did QA pass?")) return textStreamResult("QA passed.");
@@ -428,8 +429,10 @@ describe("what eve sends the model", () => {
         if (all.includes("<task_result id=")) {
           return textStreamResult("QA passed, so we can ship.");
         }
-        if (options.prompt.some((message) => message.role === "tool"))
+        if (options.prompt.some((message) => message.role === "tool")) {
+          rootSawWorking.resolve();
           return textStreamResult("QA is still being checked.");
+        }
         return toolCallStreamResult({
           input: JSON.stringify({ message: "Check the QA status." }),
           toolCallId: "call-agent",
@@ -450,6 +453,8 @@ describe("what eve sends the model", () => {
                   failedPreview = dynamicMessages;
                   throw new Error("Could not choose the model for the QA result.");
                 }
+              } else {
+                await rootSawWorking.promise;
               }
               return { model, modelContextWindowTokens: 200_000 };
             }),

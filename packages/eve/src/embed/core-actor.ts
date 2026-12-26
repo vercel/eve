@@ -1,6 +1,8 @@
 import { combineApproval } from "#approval/agent.js";
 import type { Approval } from "#approval/definition.js";
+import { ContextContainer } from "#context/container.js";
 import { mergeCoreHost, type HostPorts } from "#context/core-host.js";
+import { AgentSessionRuntimeOverridesKey } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import {
   bindCoreAgentStepLifecycle,
@@ -19,10 +21,13 @@ import {
   SUBAGENT_SESSION_MARKER,
   type ChildUsageAttribution,
 } from "#execution/core/sessions-port.js";
-import { registrations } from "#execution/core/tool-registration.js";
+import { isAgentDelegationBuiltin, registrations } from "#execution/core/tool-registration.js";
+import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { defaultHitlHandlers } from "#execution/hitl/intake.js";
+import { readLiveRuntimeModelObject } from "#shared/live-models.js";
 import {
   addUsage,
+  childOverridesOf,
   createChildSessionsHost,
   createChildUsageLedger,
   listChildGroups,
@@ -31,6 +36,7 @@ import {
   readRecordDirect,
   unchargedChildUsage,
   withSubagentTasks,
+  type ChildSessionRuntimeOverrides,
   type CoreActorRuntime,
   type SubagentTaskRef,
 } from "#hosts/fenced/child-sessions.js";
@@ -75,6 +81,7 @@ export function createFencedChildSessionsHost(
   subagents: Readonly<Record<string, CoreSubagentDefinition>>,
   options: CoreSubagentDriverOptions,
   parentApproval?: Approval,
+  selfCopy?: () => CoreSubagentDefinition,
 ) {
   const ledger =
     childLedgerOf.get(options) ??
@@ -82,10 +89,74 @@ export function createFencedChildSessionsHost(
   const childOptions = { ...options, subagentRuntime: true as const };
   return createChildSessionsHost(subagents, {
     baseRoute: childRouteOf.get(options) ?? [],
-    child(target, def, route) {
+    child(target, def, route, overrides?: ChildSessionRuntimeOverrides) {
       const approval = combineApproval(parentApproval, def.approval);
+      const modelOverride = overrides?.model;
+      const overrideReference =
+        modelOverride === undefined
+          ? undefined
+          : {
+              ...(typeof modelOverride === "string" ? { id: modelOverride } : modelOverride),
+              ...(overrides?.reasoning !== undefined && { reasoning: overrides.reasoning }),
+            };
+      const resolvedOverrideModel =
+        overrideReference === undefined
+          ? undefined
+          : ((overrideReference.liveModelId !== undefined
+              ? readLiveRuntimeModelObject(overrideReference.liveModelId)
+              : undefined) ?? overrideReference.id);
+      const overrideModelLayer: HarnessLayer | undefined =
+        overrideReference === undefined && overrides?.reasoning === undefined
+          ? undefined
+          : {
+              id: "core.child-model-override",
+              label: "core#child-model-override",
+              resolveModel: async (run, below) => {
+                if (run.where.model?.purpose === "compaction") return below();
+                if (run.container instanceof ContextContainer) {
+                  run.container.set(AgentSessionRuntimeOverridesKey, {
+                    ...(overrideReference !== undefined && { model: overrideReference }),
+                    ...(overrides?.reasoning !== undefined && { reasoning: overrides.reasoning }),
+                  });
+                }
+                if (overrideReference === undefined) {
+                  const resolved = await below();
+                  if (resolved === undefined || overrides?.reasoning === undefined) return resolved;
+                  return {
+                    ...resolved,
+                    reference: { ...resolved.reference, reasoning: overrides.reasoning },
+                  };
+                }
+                if (overrideReference.sourceModelResolver === true) return await below();
+                return typeof resolvedOverrideModel === "string" ||
+                  resolvedOverrideModel === undefined
+                  ? { reference: overrideReference }
+                  : {
+                      model: resolvedOverrideModel as NonNullable<CoreAgentInput["model"]>,
+                      reference: overrideReference,
+                    };
+              },
+            };
       const childDef = bindCoreAgentStepLifecycle(
-        { ...def, ...(approval && { approval }), id: def.id ?? target, name: def.name ?? target },
+        {
+          ...def,
+          ...(approval && { approval }),
+          ...(overrideReference !== undefined && {
+            model: resolvedOverrideModel as CoreAgentInput["model"],
+            ...(overrideReference.contextWindowTokens !== undefined && {
+              modelContextWindowTokens: overrideReference.contextWindowTokens,
+            }),
+            ...(overrideReference.reasoning !== undefined && {
+              reasoning: overrideReference.reasoning,
+            }),
+          }),
+          ...(overrideModelLayer !== undefined && {
+            preLayers: [overrideModelLayer, ...(def.preLayers ?? [])],
+          }),
+          ...(overrides?.reasoning !== undefined && { reasoning: overrides.reasoning }),
+          id: def.id ?? target,
+          name: def.name ?? target,
+        },
         coreAgentStepLifecycleOf(def),
       );
       const opts: CoreSubagentDriverOptions = { ...childOptions };
@@ -98,6 +169,7 @@ export function createFencedChildSessionsHost(
     onUsageCharged: ledger ? (p, c, cid, u) => ledger.markCharged(p, c, cid, u) : undefined,
     parentRecord: (sid) => readRecordDirect(options.storage, sid),
     patchStoredChild: (sid, name, fn) => patchStoredChild(options.storage, sid, name, fn),
+    ...(selfCopy !== undefined && { selfCopy }),
   });
 }
 
@@ -136,6 +208,30 @@ export function createCoreActorRuntime(
   };
   childRouteOf.set(mergedOpts, baseRoute);
   childLedgerOf.set(mergedOpts, ledger);
+  const selfCopy =
+    options.subagentRuntime === true
+      ? undefined
+      : (): CoreSubagentDefinition => {
+          const filteredTools =
+            agent.tools === undefined
+              ? undefined
+              : Object.fromEntries(
+                  Object.entries(agent.tools).filter(
+                    ([, tool]) => tool.availableInSubagents !== false,
+                  ),
+                );
+          return bindCoreAgentStepLifecycle(
+            {
+              ...agent,
+              description: "",
+              ...(filteredTools !== undefined && { tools: filteredTools }),
+            },
+            coreAgentStepLifecycleOf(agent),
+          );
+        };
+  const hasDelegationTool = [...registrations(core.harness)].some(({ registration }) =>
+    isAgentDelegationBuiltin(registration),
+  );
   const sessionsHost = createFencedChildSessionsHost(
     defs ?? {},
     mergedOpts,
@@ -143,12 +239,14 @@ export function createCoreActorRuntime(
       agent.approval,
       combineApproval(extractedApproval, harnessOpts?.parentApproval),
     ),
+    selfCopy,
   );
   const stepLifecycle = coreAgentStepLifecycleOf(agent);
   const hostPorts = mergeCoreHost(options.hostPorts ?? {}, {
     host: { sessions: sessionsHost, ...(stepLifecycle && { stepLifecycle }) },
   });
-  const canHaveChildren = () => options.subagentRuntime === true || sessionsHost.hasTargets();
+  const canHaveChildren = () =>
+    options.subagentRuntime === true || sessionsHost.hasTargets() || hasDelegationTool;
   const effectiveExternalUsage: FencedActorConfig["externalUsage"] = async (sid) =>
     addUsage(
       await options.externalUsage?.(sid),
@@ -195,7 +293,16 @@ export function createCoreActorRuntime(
         if (rec.closed) continue;
         const route =
           rec.route.length > baseRoute.length ? rec.route.slice(baseRoute.length) : [rec.target];
-        const child = route.reduce<CoreActorRuntime | undefined>((c, s) => c?.subagent?.(s), self);
+        const childOverrides = childOverridesOf(rec);
+        const child = route.reduce<CoreActorRuntime | undefined>(
+          (c, s, idx) =>
+            c?.subagent?.(
+              s,
+              idx === route.length - 1 ? childOverrides : undefined,
+              idx === route.length - 1 ? rec.childSessionId : undefined,
+            ),
+          self,
+        );
         if (!child) continue;
         const orphanedManual =
           rec.onSettle === "manual" &&
@@ -232,7 +339,8 @@ export function createCoreActorRuntime(
       flushErrors: sessionsHost.flushErrors,
       now: options.now,
       rootOf,
-      subagent: (t) => sessionsHost.subagent(t) ?? sessionsHost.dynamicTarget(t),
+      subagent: (t, overrides, childSessionId) =>
+        sessionsHost.subagent(t, overrides, childSessionId) ?? sessionsHost.dynamicTarget(t),
       subagentRuntime: options.subagentRuntime === true,
       tasksOf,
     }),

@@ -23,8 +23,10 @@ import {
   completeSignIn,
   controlled,
   discardAttempt,
+  endContinuation,
   fail,
   runnableCalls,
+  saveContinuations,
   settle,
 } from "#harness/session-machine/transitions.js";
 import {
@@ -2009,4 +2011,57 @@ describe("stopInterruptedSteps", () => {
     expect(result.stopped).toHaveLength(2);
     expect(result.stopped.map((batch) => batch.owner)).toEqual([undefined, "prog-1"]);
   });
+
+  it.each([
+    { expectEnded: false, outcome: "completed" as const },
+    { expectEnded: true, outcome: "failed" as const },
+    { expectEnded: true, outcome: "cancelled" as const },
+  ])(
+    "endContinuation with keepTaskOpen=true emits task.ended=$expectEnded on $outcome",
+    ({ expectEnded, outcome }) => {
+      const opened = withPublished(withOpenTurn(BASE, { sequence: 0, stepIndex: 0, turnId }), [
+        {
+          data: { owner: { turnId }, runId: "run-open" },
+          scope: { turnId },
+          type: "model.requested",
+        },
+        {
+          data: {
+            callId: "call-open",
+            capability: { kind: "agent", name: "agent" },
+            owner: { runId: "run-open" },
+          },
+          scope: { runId: "run-open", turnId },
+          type: "call.requested",
+        },
+      ]);
+      const saved = saveContinuations(viewOf(opened), [
+        {
+          callId: "call-open",
+          detached: true,
+          kind: "builtin-durable",
+          onSteer: "keep",
+          state: {},
+          task: {
+            holdsTurn: true,
+            keepTaskOpen: true,
+            status: "working",
+            taskId: "task-open",
+            taskKind: "agent",
+            toolName: "agent",
+          },
+          version: 1,
+        },
+      ]);
+      const withTask = withPublished(saveTransition(opened, saved), saved.events);
+      const ended = endContinuation(viewOf(withTask), "call-open", outcome);
+      const taskEnded = ended.events.filter((e) => e.type === "task.ended");
+      expect(taskEnded).toEqual(
+        expectEnded
+          ? [{ data: { outcome, taskId: "task-open" }, scope: { turnId }, type: "task.ended" }]
+          : [],
+      );
+      expect(ended.turn.detached).toBeUndefined();
+    },
+  );
 });

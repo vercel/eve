@@ -350,31 +350,34 @@ describe("Workflow World relay and cancellation edge cases", () => {
         await waitForOwnerGate(session.send("Next turn."), "next turn delivery", session.events);
         await session.next("next turn");
         const taskId = ofType(session.events(), "task.ended")[0]!.data.taskId;
+        const childSessionId = ofType(session.events(), "child.opened")[0]!.data.sessionId;
         const runIds = (await workflowToolRunIds()).filter((id) => !earlierRuns.includes(id));
-        expect(runIds).toHaveLength(1);
+        expect(runIds).toHaveLength(0);
         await waitForOwnerGate(
           resumeRoutedHook(sessionInboxHookToken("http:edge-cancel-hung-task"), {
-            kind: "request",
-            from: {
-              callId: "call_agent",
-              input: { message: "CHILD: work" },
-              runId: runIds[0]!,
-              sequence: 0,
-              stepIndex: 0,
-              taskId,
-              toolName: "agent",
-              turnId: "turn_0",
-            },
-            replyTo: "late-question",
-            request: {
-              kind: "ask",
-              control: "late-control",
-              request: { prompt: "A late question", title: "Late question", options: [] },
-            },
+            callId: "call_agent",
+            childSessionId,
+            events: [
+              {
+                data: {
+                  interactionId: "late-question",
+                  request: {
+                    allowFreeform: true,
+                    kind: "question",
+                    prompt: "A late question",
+                  },
+                  subject: { callId: "call_agent" },
+                },
+                type: "interaction.opened",
+              },
+            ],
+            kind: "subagent-interaction",
+            subagentName: "agent",
           }),
           "late question delivery",
           session.events,
         );
+        expect(taskId).toBeTruthy();
         await session.send("One more update.");
         await session.next("later turn");
       },
@@ -462,7 +465,23 @@ describe("Workflow World relay and cancellation edge cases", () => {
                   event.eventData.payload,
                   session.runId,
                   undefined,
-                )) as WorkflowToolRunMessage | WorkflowToolRunMessageBatch | undefined;
+                )) as
+                  | WorkflowToolRunMessage
+                  | WorkflowToolRunMessageBatch
+                  | {
+                      readonly kind: "subagent-interaction";
+                      readonly events: readonly SessionStreamEvent[];
+                    }
+                  | undefined;
+                if (
+                  payload?.kind === "subagent-interaction" &&
+                  payload.events.some(
+                    (entry) =>
+                      entry.type === "interaction.opened" && entry.data.request.kind === "approval",
+                  )
+                ) {
+                  return;
+                }
                 const messages = payload?.kind === "workflow-batch" ? payload.messages : [payload];
                 if (
                   messages.some(

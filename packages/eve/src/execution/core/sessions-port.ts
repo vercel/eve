@@ -3,8 +3,10 @@ import type { CoreSubagentDefinition } from "#embed/bare-core-agent.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { ResumableStepEnv, ResumableWaitResult } from "#hosts/fenced/durable-tools.js";
 import type { ContinuationSummary } from "#kernel/continuation.js";
+import { principalOf, type PrincipalAuth } from "#kernel/principal.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
-import type { JsonValue } from "#shared/json.js";
+import type { AgentReasoningDefinition, RuntimeModelReference } from "#shared/agent-definition.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
 export const SUBAGENT_SESSION_MARKER = "::sub::";
@@ -22,9 +24,15 @@ export type ChildSettlePolicy = "deliver" | "manual";
 
 export interface OpenChildSessionOptions {
   readonly agent: CoreSubagentDefinition | string;
+  readonly metadata?: JsonObject;
+  readonly model?: string | RuntimeModelReference;
   readonly onSettle?: ChildSettlePolicy;
+  readonly outputSchema?: JsonObject;
+  readonly reasoning?: AgentReasoningDefinition;
   readonly relayApprovals?: ChildApprovalRelay;
+  readonly resumable?: boolean;
   readonly target?: string;
+  readonly toolName?: string;
 }
 
 export interface ChildSessionApprovalRequest {
@@ -38,9 +46,11 @@ export interface ChildSessionApprovalRequest {
 export interface ChildSessionStatus {
   readonly childSessionId: string;
   readonly error?: string;
+  readonly metadata?: JsonObject;
   readonly name: string;
   readonly output?: JsonValue;
   readonly pendingApprovals?: readonly ChildSessionApprovalRequest[];
+  readonly resumable?: boolean;
   readonly state:
     | "idle"
     | "working"
@@ -51,6 +61,7 @@ export interface ChildSessionStatus {
     | "cancelled"
     | "closed";
   readonly target: string;
+  readonly toolName?: string;
   readonly usage?: TokenUsage;
   readonly wakeAt?: number;
 }
@@ -90,6 +101,7 @@ export interface ChildSessionsPort {
   cancel(name: string): Promise<void>;
   close(name: string): Promise<void>;
   status(name?: string): Promise<readonly ChildSessionStatus[]>;
+  targets?(): Promise<Readonly<Record<string, { readonly description: string }>>>;
   ready(names?: readonly string[]): Promise<readonly ChildSessionEvent[]>;
   approve(
     name: string,
@@ -97,6 +109,24 @@ export interface ChildSessionsPort {
     answer?: { readonly optionId?: string; readonly text?: string },
   ): Promise<ChildSessionStatus>;
   deny(name: string, interactionId: string, reason?: string): Promise<ChildSessionStatus>;
+}
+
+export function assertSameSteeringPrincipal(
+  name: string,
+  ownerAuth: PrincipalAuth | null | undefined,
+  callerAuth: PrincipalAuth | null | undefined,
+  callerSteeredBy?: readonly (PrincipalAuth | null | undefined)[],
+): void {
+  const ownerPrincipal = principalOf(ownerAuth);
+  if (
+    principalOf(callerAuth ?? null) !== ownerPrincipal ||
+    (callerSteeredBy !== undefined &&
+      callerSteeredBy.some((entry) => principalOf(entry) !== ownerPrincipal))
+  ) {
+    throw new Error(
+      `Cannot steer running task "${name}" from a different principal. Wait for the task to finish or start a new task.`,
+    );
+  }
 }
 
 export interface ChildSessionsHostPort {
