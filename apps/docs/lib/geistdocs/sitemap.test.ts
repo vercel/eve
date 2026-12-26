@@ -13,6 +13,8 @@ const sources = [
   { pathname: "/eves" },
   { pathname: "/integrations" },
   { pathname: "/integrations/slack" },
+  { pathname: "/use-cases/support-agent-telegram" },
+  { pathname: "/use-cases/support-agent-telegram/extra" },
   { pathname: "/templates" },
   { pathname: "/templates/eve-chat-template" },
   { pathname: "/docs/channels" },
@@ -41,6 +43,7 @@ describe("createCanonicalSitemap", () => {
       "https://eve.dev/eves",
       "https://eve.dev/integrations",
       "https://eve.dev/integrations/slack",
+      "https://eve.dev/use-cases/support-agent-telegram",
     ]);
   });
 

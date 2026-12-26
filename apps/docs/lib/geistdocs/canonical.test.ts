@@ -4,6 +4,7 @@ import {
   canonicalPathname,
   canonicalRoutes,
   integrationPath,
+  useCasePath,
 } from "./canonical";
 
 describe("canonical routes", () => {
@@ -17,6 +18,7 @@ describe("canonical routes", () => {
       integrations: "/integrations",
     });
     expect(integrationPath("slack")).toBe("/integrations/slack");
+    expect(useCasePath("support-agent-telegram")).toBe("/use-cases/support-agent-telegram");
   });
 
   it("removes query and fragment variants from canonical paths", () => {
