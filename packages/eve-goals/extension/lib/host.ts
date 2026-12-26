@@ -93,9 +93,12 @@ export interface CreateGoalStoreRecord {
   readonly kickoffThread?: string;
   readonly state?: GoalStateValue;
   readonly deadlineAt?: string | null;
+  readonly timeoutSec?: number;
   readonly maxExperiments?: number | null;
+  readonly maxInflight?: number | null;
   readonly repo?: string | null;
   readonly metricCmd?: string | null;
+  readonly clientOptions?: GoalRecord["clientOptions"];
 }
 
 /** Minimal standalone storage port for goals: pure state + append-only event log + spend ledger + attempt claims. */

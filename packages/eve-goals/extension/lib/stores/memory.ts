@@ -34,11 +34,16 @@ export function createMemoryGoalStore(now: () => Date = () => new Date()): GoalS
         slug: input.slug,
         goal: input.goal,
         budgetUsd: input.budgetUsdMicros / 1_000_000,
-        timeoutSec: 3600,
+        timeoutSec: input.timeoutSec ?? 3600,
       };
       if (input.maxExperiments != null) request.maxExperiments = input.maxExperiments;
       if (input.repo) request.repo = input.repo;
       if (input.metricCmd) request.metricCmd = input.metricCmd;
+      const clientOptions: GoalRecord["clientOptions"] =
+        input.clientOptions || input.maxInflight != null ? { ...input.clientOptions } : null;
+      if (clientOptions && input.maxInflight != null) {
+        clientOptions.maxInflight = input.maxInflight;
+      }
       const record: GoalRecord = {
         slug: input.slug,
         goal: input.goal,
@@ -55,7 +60,7 @@ export function createMemoryGoalStore(now: () => Date = () => new Date()): GoalS
         spentUsdMicros: 0,
         deadlineAt: input.deadlineAt ?? null,
         options: null,
-        clientOptions: null,
+        clientOptions,
       };
       goals.set(input.slug, {
         record,

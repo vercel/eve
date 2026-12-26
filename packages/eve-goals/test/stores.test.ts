@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { createLocalGoalsHost } from "../extension/lib/default-host.ts";
+import { resolveGoalBundle } from "../extension/lib/goal-bundles.ts";
 import type { GoalStore } from "../extension/lib/host.ts";
+import { GoalInputError } from "../extension/lib/input-error.ts";
 import { createFileGoalStore } from "../extension/lib/stores/file.ts";
 import { createMemoryGoalStore } from "../extension/lib/stores/memory.ts";
 
@@ -116,6 +118,32 @@ function runGoalStoreSuite(
         await cleanup();
       }
     });
+
+    it("serializes concurrent recordUsage calls without losing spend", async () => {
+      const { store, cleanup } = await makeStore();
+      try {
+        await store.create({
+          slug: "goal-concurrent",
+          goal: "Concurrent spend",
+          ownerUserId: "user-1",
+          budgetUsdMicros: 10_000_000,
+        });
+        await Promise.all(
+          Array.from({ length: 10 }, (_, idx) =>
+            store.recordUsage({
+              idempotencyKey: `k-${idx}`,
+              goalSlug: "goal-concurrent",
+              sessionId: "sess-c",
+              costUsdMicros: 100,
+            }),
+          ),
+        );
+        const record = await store.get("goal-concurrent");
+        assert.equal(record?.spentUsdMicros, 1000);
+      } finally {
+        await cleanup();
+      }
+    });
   });
 }
 
@@ -158,6 +186,72 @@ describe("createLocalGoalsHost", () => {
         {} as never,
       );
       assert.equal(completed.state, "completed");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("backs runtime, resolves orchestrator bundle, enforces 404/409, propagates timeoutSec, and reads usage", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "eve-goals-host-reg-"));
+    try {
+      const host = createLocalGoalsHost({ dir });
+      const ctx = { session: { id: "sess-local-1" } } as never;
+
+      await host.runOperation(
+        "goal.create",
+        {
+          goal: "Local runtime test",
+          budgetUsd: 3,
+          startKey: "goal-reg-1",
+          timeoutSec: 60,
+          maxInflight: 2,
+          clientOptions: { maxInflight: 2 },
+        },
+        ctx,
+      );
+
+      const turn = await host.turnOf(ctx);
+      assert.equal(turn.goalSlug, "goal-reg-1");
+      assert.equal(resolveGoalBundle(turn.row, turn.goalSlug), "goal-orchestrator");
+
+      const rt = host.runtime();
+      assert.ok(rt);
+      const record = await rt.getGoal("goal-reg-1");
+      assert.equal(record?.request.timeoutSec, 60);
+      assert.ok(record?.deadlineAt);
+      assert.deepEqual(record?.clientOptions, { maxInflight: 2 });
+
+      const appended = await rt.appendProgress(turn, "goal-reg-1", {
+        schema: "goal.heartbeat",
+        data: { state: "running", summary: "ok" },
+      });
+      assert.ok(appended.seq >= 1);
+      assert.equal((await rt.listProgress("goal-reg-1")).length, 1);
+
+      const parsed = host.enforcement.readUsage(
+        { idempotencyKey: "u-1", costUsd: 0.25, inputTokens: 100, outputTokens: 50 },
+        { session: { id: "sess-local-1" } },
+      );
+      assert.deepEqual(parsed, {
+        sessionId: "sess-local-1",
+        idempotencyKey: "u-1",
+        counts: { costUsdMicros: 250_000, inputTokens: 100, outputTokens: 50 },
+      });
+
+      await assert.rejects(
+        () => host.runOperation("goal.stop", { slug: "does-not-exist" }, ctx),
+        (err: unknown) => err instanceof GoalInputError && err.status === 404,
+      );
+
+      await host.runOperation("goal.complete", { slug: "goal-reg-1" }, ctx);
+      await assert.rejects(
+        () => host.runOperation("goal.stop", { slug: "goal-reg-1" }, ctx),
+        (err: unknown) => err instanceof GoalInputError && err.status === 409,
+      );
+      await assert.rejects(
+        () => host.runOperation("goal.budget.update", { slug: "goal-reg-1", budgetUsd: 5 }, ctx),
+        (err: unknown) => err instanceof GoalInputError && err.status === 409,
+      );
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
