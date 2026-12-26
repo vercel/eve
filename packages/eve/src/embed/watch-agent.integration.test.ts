@@ -235,4 +235,73 @@ export default defineTool({
       delete (globalThis as Record<string, unknown>)[modelKey];
     }
   });
+  it("reloads when a local module imported from outside the agent root changes", async () => {
+    const modelKey = `__eveWatchAgentModel_${randomUUID()}`;
+    const app = await createAppRoot("eve-watch-agent-outside-", {
+      files: {
+        "agent/agent.ts": agentSource(modelKey),
+        "agent/instructions.md": "You are Ada.\n",
+        "agent/tools/greet.ts": `import { defineTool } from "eve/tools";
+import { MESSAGE } from "../../shared/message.ts";
+
+export default defineTool({
+  description: "Greet.",
+  execute: async () => ({ greeting: MESSAGE }),
+  inputSchema: { type: "object", properties: {} },
+});
+`,
+        "shared/message.ts": `export const MESSAGE = "shared v1";\n`,
+        "shared/unused.ts": `export const UNUSED = 1;\n`,
+      },
+    });
+    const reloads: (string | undefined)[] = [];
+    let notifyReload: (() => void) | undefined;
+    const watched = await watchAgent(app.agentRoot, {
+      appRoot: app.appRoot,
+      debounceMs: 10,
+      onReload: ({ changedPath }) => {
+        reloads.push(changedPath);
+        notifyReload?.();
+      },
+    });
+    const nextReload = (timeoutMs: number) =>
+      new Promise<boolean>((resolveReload) => {
+        const timer = setTimeout(() => resolveReload(false), timeoutMs);
+        notifyReload = () => {
+          clearTimeout(timer);
+          resolveReload(true);
+        };
+      });
+    try {
+      const sharedPath = join(app.appRoot, "shared", "message.ts");
+      const reloaded = nextReload(5_000);
+      await writeFile(sharedPath, `export const MESSAGE = "shared v2";\n`);
+      expect(await reloaded).toBe(true);
+      expect(reloads.at(-1)).toBe(sharedPath);
+
+      const ignored = nextReload(1_000);
+      await writeFile(join(app.appRoot, "shared", "unused.ts"), `export const UNUSED = 2;\n`);
+      expect(await ignored).toBe(false);
+
+      const toolReloaded = nextReload(5_000);
+      await writeFile(
+        join(app.agentRoot, "tools/greet.ts"),
+        `import { defineTool } from "eve/tools";
+
+export default defineTool({
+  description: "Greet.",
+  execute: async () => ({ greeting: "inline" }),
+  inputSchema: { type: "object", properties: {} },
+});
+`,
+      );
+      expect(await toolReloaded).toBe(true);
+      expect(reloads.at(-1)).toBe(join(app.agentRoot, "tools", "greet.ts"));
+      const dropped = nextReload(1_000);
+      await writeFile(sharedPath, `export const MESSAGE = "shared v3";\n`);
+      expect(await dropped).toBe(false);
+    } finally {
+      await watched.close();
+    }
+  });
 });
