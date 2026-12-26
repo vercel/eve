@@ -1510,6 +1510,55 @@ describe("FencedActor + chunked SessionRecord", () => {
     expect(await worker2.scanDueAlarms(clock)).toEqual([]);
   });
 
+  it("hands over between steps inside a slice when shutdownSignal aborts during a tool call", async () => {
+    const storage = createMemoryStorage();
+    const shutdown = new AbortController();
+    const scripted = createScriptedModel([
+      { toolCall: { id: "t-1", input: {}, name: "signal_shutdown" } },
+      "Done after handover.",
+    ]);
+    const core = createCoreAgent({
+      instructions: "Signal shutdown.",
+      model: scripted.model,
+      modelContextWindowTokens: 128_000,
+      name: "shutdown-slice-agent",
+      tools: {
+        signal_shutdown: defineTool({
+          description: "Abort shutdown.",
+          execute: async () => {
+            shutdown.abort();
+            return { aborted: true };
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+
+    const worker1 = createFencedActorRuntime({
+      ...core,
+      maxStepsPerSlice: 8,
+      ownerId: "worker-1",
+      shutdownSignal: shutdown.signal,
+      storage,
+    });
+
+    const first = await worker1.deliver("sess-shutdown-slice", { message: "Run pipeline" });
+    expect(first.handover).toBe(true);
+    expect(scripted.callCount()).toBe(1);
+    const midRecord = await worker1.getRecord("sess-shutdown-slice");
+    expect(midRecord?.ownerId).toBeUndefined();
+    expect(midRecord?.hasRunnableWork).toBe(true);
+
+    const worker2 = createFencedActorRuntime({
+      ...core,
+      ownerId: "worker-2",
+      storage,
+    });
+    const resumed = await worker2.wake("sess-shutdown-slice");
+    expect(resumed?.settledTurn?.output).toBe("Done after handover.");
+    expect(scripted.callCount()).toBe(2);
+  });
+
   it("keeps a successor's history when a paused writer deletes the chunks its failed commit staged", async () => {
     const storage = createMemoryStorage();
     const history = [anchorToTurn(createUserMessage("user", "Alice's first message"), "turn_1")];

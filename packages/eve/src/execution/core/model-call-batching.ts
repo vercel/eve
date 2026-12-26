@@ -13,12 +13,14 @@ interface SliceResult extends StepResult {
 export function canContinueModelCallBatch(input: {
   readonly lastCall: boolean;
   readonly steeringSignal?: AbortSignal;
+  readonly shouldStop?: () => boolean;
   readonly result: StepResult;
   readonly projection: SessionProjection;
 }): boolean {
   if (
     input.lastCall ||
     input.steeringSignal?.aborted === true ||
+    input.shouldStop?.() === true ||
     input.result.outcome.kind !== "continue" ||
     input.result.outcome.checkpoint === true
   ) {
@@ -39,6 +41,7 @@ export function canContinueModelCallBatch(input: {
 
 export async function runSlice(input: {
   readonly steeringSignal?: AbortSignal;
+  readonly shouldStop?: () => boolean;
   readonly initialInput: HarnessStepInput | undefined;
   readonly initialSession: HarnessSession;
   readonly maxSteps: number;
@@ -66,6 +69,7 @@ export async function runSlice(input: {
       !canContinueModelCallBatch({
         lastCall,
         steeringSignal: input.steeringSignal,
+        shouldStop: input.shouldStop,
         result,
         projection: storedProjection(result.session.state),
       })

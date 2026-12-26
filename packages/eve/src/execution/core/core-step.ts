@@ -211,6 +211,7 @@ export interface CoreStepInput {
   readonly capabilities?: SessionCapabilities;
   readonly abortSignal?: AbortSignal;
   readonly steeringSignal?: AbortSignal;
+  readonly shouldStop?: () => boolean;
   readonly session: HarnessSession;
   readonly serializedContext?: Record<string, unknown>;
   readonly input?: HarnessStepInput;
@@ -342,6 +343,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       priority,
       resolveModel,
       sessionUsageLimit,
+      shouldStop,
       steeringSignal,
       stop,
     } = input;
@@ -780,6 +782,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                 : session,
             maxSteps: maxSteps ?? DEFAULT_MAX_CORE_STEPS,
             runStep: ({ session: current, stepInput }) => activeStep(current, stepInput),
+            shouldStop,
             steeringSignal,
           });
         try {
