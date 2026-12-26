@@ -212,9 +212,10 @@ test("without schemas, concurrent approvals show one at a time, in the order a t
   ]);
   await showNextPrompt({}, { channel, view: done });
   assert.equal(state.shownPromptId, undefined);
+  assert.equal(state.shownPrompts, undefined);
 });
 
-test("with schemas, concurrent approvals show one card at a time, so a typed reply answers the one in view", async () => {
+test("with schemas, concurrent approvals are posted together as cards and not duplicated on committed", async () => {
   const { as } = await startBoard();
   await ensureInteractionSchemas({ createSchema: (input) => as("alice", "/schemas", input) });
   const { root, state } = await thread(as, "dev");
@@ -224,21 +225,14 @@ test("with schemas, concurrent approvals show one card at a time, so a typed rep
     approvalOpened("approval-b", "b", "List the files?"),
   ]);
   for (const pending of interactions(both)) await showRequest(channel, pending);
-  const [first] = await textsIn(root);
-  assert.equal((await textsIn(root)).length, 1);
-  assert.equal(parseInteractionCard(first!)?.title, "Delete the database?");
-  assert.equal(state.shownPromptId, "approval-a");
-
-  const afterFirst = viewWith([
-    approvalOpened("approval-a", "a", "Delete the database?"),
-    approvalOpened("approval-b", "b", "List the files?"),
-    settledFor("approval-a"),
-  ]);
-  await showNextPrompt({}, { channel, view: afterFirst });
   const shown = await textsIn(root);
   assert.equal(shown.length, 2);
+  assert.equal(parseInteractionCard(shown[0]!)?.title, "Delete the database?");
   assert.equal(parseInteractionCard(shown[1]!)?.title, "List the files?");
-  assert.equal(state.shownPromptId, "approval-b");
+  assert.deepEqual(Object.keys(state.cards ?? {}), ["approval-a", "approval-b"]);
+
+  await showNextPrompt({}, { channel, view: both });
+  assert.equal((await textsIn(root)).length, 2, "already-posted cards aren't shown twice");
 });
 
 const draftNames = (count: number) =>
@@ -493,13 +487,13 @@ test("a prompt whose first post failed is shown by the next committed callback",
   };
   const view = viewWith([approvalOpened("approval-a", "a", "Delete the database?")]);
   await assert.rejects(showRequest(flaky, interactions(view)[0]!), /board unavailable/);
-  assert.equal(state.shownPromptId, undefined);
+  assert.equal(state.cards?.["approval-a"], undefined);
 
   await showNextPrompt({}, { channel: flaky, view });
   const texts = await textsIn(root);
   assert.equal(texts.length, 1);
   assert.equal(parseInteractionCard(texts[0]!)?.title, "Delete the database?");
-  assert.equal(state.shownPromptId, "approval-a");
+  assert.ok(state.cards?.["approval-a"]);
 });
 
 test("returning to an approval after a budget prompt settles reuses its card and still settles it", async () => {
@@ -513,11 +507,11 @@ test("returning to an approval after a budget prompt settles reuses its card and
   const withBudget = viewWith([approval, budgetOpened("budget-1")]);
   assert.equal(nextPrompt(withBudget)?.interactionId, "budget-1");
   await showNextPrompt({}, { channel, view: withBudget });
-  assert.equal(state.shownPromptId, "budget-1");
+  assert.ok(state.cards?.["budget-1"]);
 
   const afterBudget = viewWith([approval, budgetOpened("budget-1"), settledFor("budget-1")]);
   await showNextPrompt({}, { channel, view: afterBudget });
-  assert.equal(state.shownPromptId, "approval-a");
+  assert.ok(state.cards?.["approval-a"]);
   assert.equal((await textsIn(root)).length, 2, "the approval's card is not posted a second time");
 
   await settleCard(channel, {
@@ -638,4 +632,25 @@ test("a sign-in that an approval click needs is delivered to the clicker, and a 
   const direct = (await as("bob", "/messages?channel=dm-bob")).messages ?? [];
   assert.equal(direct.length, 1);
   assert.match(direct[0].text, /sign-in\?t=1/u);
+});
+
+test("three parallel tool approvals in one step are posted immediately without waiting for serial answers", async () => {
+  const { as } = await startBoard();
+  await ensureInteractionSchemas({ createSchema: (input) => as("alice", "/schemas", input) });
+  const { root, state } = await thread(as, "dev");
+  const channel = contextOf(state);
+  const batch = viewWith([
+    approvalOpened("approval-a", "a", "Run tool A?"),
+    approvalOpened("approval-b", "b", "Run tool B?"),
+    approvalOpened("approval-c", "c", "Run tool C?"),
+  ]);
+  for (const pending of interactions(batch)) await showRequest(channel, pending);
+
+  const texts = await textsIn(root);
+  assert.equal(texts.length, 3);
+  assert.deepEqual(
+    texts.map((text) => parseInteractionCard(text)?.title),
+    ["Run tool A?", "Run tool B?", "Run tool C?"],
+  );
+  assert.deepEqual(Object.keys(state.cards ?? {}), ["approval-a", "approval-b", "approval-c"]);
 });

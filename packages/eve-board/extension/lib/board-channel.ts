@@ -15,7 +15,13 @@ import {
 import { mentionedActors } from "@vercel/board/schemas";
 import type { SessionAuthContext } from "eve/context";
 import { SessionNotActiveError } from "eve/sessions";
-import { call as callOf, nextPrompt, type Interaction, type SessionView } from "eve/events";
+import {
+  call as callOf,
+  nextPrompt,
+  openInteractions,
+  type Interaction,
+  type SessionView,
+} from "eve/events";
 import {
   createLogger,
   heldWithin,
@@ -177,8 +183,10 @@ export interface BoardChannelState {
   noSync?: boolean;
   /** Whether each answered interaction's answer was a board-only message, by interaction ID, until its card settles. */
   answeredNoSync?: Record<string, boolean>;
-  /** The request a typed reply answers: the one prompt shown now, while the others wait. */
+  /** The request a typed reply answers: the prompt queue head. */
   shownPromptId?: string;
+  /** Open prompts already posted as plain text (without a card ID in `cards`), by interaction ID. */
+  shownPrompts?: Record<string, string>;
   pendingSignIns?: Record<string, string>;
   /** The open approval, question, and budget cards in this thread, by interaction ID, for the edit when they settle. */
   cards?: Record<string, string>;
@@ -1663,21 +1671,43 @@ async function postCard(
   }
 }
 
-export async function showCard(channel: BoardEventContext, request: Interaction): Promise<boolean> {
+export async function showCard(
+  channel: BoardEventContext,
+  request: Interaction,
+  options: { readonly allowPlainText?: boolean } = {},
+): Promise<boolean> {
   const cards = postedIn(channel.state, "cards");
   if (cards.get(request.interactionId) !== undefined) return true;
+  const shown = postedIn(channel.state, "shownPrompts");
+  if (shown.get(request.interactionId) !== undefined) return false;
   const noSync = channel.state.noSync === true;
-  const id = cardId(
-    await postCard((text) => channel.board.reply({ noSync, text }), cardOf(request)),
-  );
+  const card = cardOf(request);
+  const send = (text: string) => channel.board.reply({ noSync, text });
+  if (options.allowPlainText === false) {
+    if (!fitsCard(card, BOARD_TEXT_LIMIT)) return false;
+    try {
+      const id = (await send(renderInteractionMessage(card))).id;
+      cards.set(request.interactionId, id);
+      return true;
+    } catch (error) {
+      if (boardErrorCode(error) === "schema_not_found") return false;
+      throw error;
+    }
+  }
+  const id = cardId(await postCard(send, card));
   if (id !== undefined) cards.set(request.interactionId, id);
+  else shown.set(request.interactionId, "1");
   return id !== undefined;
 }
 
 export async function showRequest(channel: BoardEventContext, request: Interaction): Promise<void> {
-  if (channel.state.shownPromptId !== undefined) return;
-  await showCard(channel, request);
-  channel.state.shownPromptId = request.interactionId;
+  const isHead =
+    channel.state.shownPromptId === undefined ||
+    channel.state.shownPromptId === request.interactionId;
+  await showCard(channel, request, { allowPlainText: isHead });
+  if (channel.state.shownPromptId === undefined) {
+    channel.state.shownPromptId = request.interactionId;
+  }
 }
 
 export async function showNextPrompt(
@@ -1687,11 +1717,27 @@ export async function showNextPrompt(
   const head = nextPrompt(view);
   if (head === undefined) {
     delete channel.state.shownPromptId;
-    return;
   }
-  if (head.interactionId === channel.state.shownPromptId) return;
-  await showCard(channel, head);
-  channel.state.shownPromptId = head.interactionId;
+  const open = openInteractions(view).filter((entry) => entry.request.kind !== "sign-in");
+  const openIds = new Set(open.map((entry) => entry.interactionId));
+  const shown = postedIn(channel.state, "shownPrompts");
+  for (const interactionId of Object.keys(channel.state.shownPrompts ?? {})) {
+    if (!openIds.has(interactionId)) shown.set(interactionId, undefined);
+  }
+  if (
+    channel.state.shownPrompts !== undefined &&
+    Object.keys(channel.state.shownPrompts).length === 0
+  ) {
+    delete channel.state.shownPrompts;
+  }
+  if (head !== undefined) {
+    await showCard(channel, head, { allowPlainText: true });
+    channel.state.shownPromptId = head.interactionId;
+  }
+  for (const request of open) {
+    if (request.interactionId === head?.interactionId) continue;
+    await showCard(channel, request, { allowPlainText: false });
+  }
 }
 
 function outcomeOf(kind: InteractionCard["kind"], outcome: string): InteractionCardOutcome {
