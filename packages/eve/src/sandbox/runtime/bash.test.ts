@@ -4,7 +4,14 @@ import { EVE_DEV_ENV_FLAG } from "#internal/application/optional-package-install
 import type { SandboxCommandResult, SandboxSession } from "#shared/sandbox-session.js";
 
 import { bindSandboxAbortSignal } from "./abort-bound-session.js";
-import { cancelBashJobOnSandbox, executeBashOnSandbox, pollBashJobOnSandbox } from "./bash.js";
+import {
+  cancelBashJobOnSandbox,
+  executeBashOnSandbox,
+  formatPipestatusNote,
+  formatTimeoutClampingNote,
+  getBashExecutionMetadata,
+  pollBashJobOnSandbox,
+} from "./bash.js";
 import { withSessionFastPaths } from "./internal-shell.js";
 import { bufferToStream } from "./stream-utils.js";
 import { MAX_OUTPUT_BYTES, truncateTail } from "./truncate-output.js";
@@ -82,7 +89,10 @@ describe("executeBashOnSandbox", () => {
     });
     if (expected.truncated) {
       expect(result.stdout).toMatch(
-        new RegExp(`^\\[stdout truncated: showing last ${expected.outputLines} lines\\]\\n`, "u"),
+        new RegExp(
+          `^\\[output truncated: showing last ${expected.outputLines} lines; full output unavailable\\]\\n`,
+          "u",
+        ),
       );
       expect(result.stdout.slice(result.stdout.indexOf("\n") + 1)).toBe(expected.output);
     } else {
@@ -150,21 +160,26 @@ describe("executeBashOnSandbox", () => {
 
     expect(run).not.toHaveBeenCalled();
     expect(result).toMatchObject({ exitCode: 0, status: "completed", truncated: true });
-    expect(result.stdout).toMatch(/^\[stdout truncated: showing last 2000 lines\]\n/u);
-    expect(result.stderr).toMatch(/^\[stderr truncated: showing last 2000 lines\]\n/u);
+    expect(result.stdout).toMatch(
+      /^\[output truncated: showing last 2000 lines; full output unavailable\]\n/u,
+    );
+    expect(result.stderr).toMatch(
+      /^\[stderr truncated: showing last 2000 lines; full output unavailable\]\n/u,
+    );
   });
 
-  it("reports a retained single long line as truncated with its output file", async () => {
+  it("reports a retained single long line as truncated with its $OUT_1 spill handle", async () => {
     const encoder = new TextEncoder();
     const sandbox: SandboxSession = {
       ...createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
       spawn: async ({ command }) => {
-        const marker = /'(eve-bash-retained:[0-9a-f-]+)'/u.exec(command)?.[1];
-        if (marker === undefined) throw new Error(`missing retained marker in: ${command}`);
+        const marker = /'(eve-bash-meta:[0-9a-f-]+)'/u.exec(command)?.[1];
+        if (marker === undefined) throw new Error(`missing meta marker in: ${command}`);
+        const body = "e".repeat(2500);
         return {
           kill: async () => {},
-          stderr: bufferToStream(encoder.encode(`${"e".repeat(2500)}${marker}`)),
-          stdout: bufferToStream(encoder.encode(`short${marker}`)),
+          stderr: bufferToStream(new Uint8Array()),
+          stdout: bufferToStream(encoder.encode(`${body}${marker}:1:${body.length}:0::${marker}`)),
           wait: async () => ({ exitCode: 0 }),
         };
       },
@@ -172,12 +187,103 @@ describe("executeBashOnSandbox", () => {
 
     const result = await executeBashOnSandbox(sandbox, { command: "build" });
 
-    expect(result).toMatchObject({ exitCode: 0, status: "completed", stdout: "short" });
-    expect(result.truncated).toBe(true);
-    expect(result.stderr).toMatch(
-      /^\[stderr truncated: line exceeded 2000 chars; full output: \/tmp\/\.eve\/jobs\/[0-9a-f]+\/stderr\]\n/u,
+    expect(result).toMatchObject({ exitCode: 0, status: "completed", stderr: "", truncated: true });
+    expect(result.stdout).toMatch(
+      /^\[output truncated: line exceeded 2000 chars; saved as \$OUT_1 \(\/tmp\/\.eve\/jobs\/[0-9a-f]+\/stdout\)\]\n/u,
     );
-    expect(result.stderr).not.toContain("eve-bash-retained");
+    expect(result.stdout).not.toContain("eve-bash-meta");
+    expect(getBashExecutionMetadata(result)).toMatchObject({
+      outVar: "OUT_1",
+      pipestatus: null,
+      timedOut: false,
+      timeoutClamped: false,
+    });
+  });
+
+  it("keeps both head and tail on nonzero exit across 7-byte streaming chunks", async () => {
+    const output = Array.from({ length: 4000 }, (_, i) => `line-${i + 1}\n`).join("");
+    const bytes = new TextEncoder().encode(output);
+    let offset = 0;
+    const sandbox: SandboxSession = {
+      ...createTestSandboxSession({ exitCode: 1, stderr: "", stdout: "" }),
+      spawn: async () => ({
+        kill: async () => {},
+        stderr: bufferToStream(new Uint8Array()),
+        stdout: new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (offset >= bytes.byteLength) return controller.close();
+            controller.enqueue(bytes.subarray(offset, (offset += 7)));
+          },
+        }),
+        wait: async () => ({ exitCode: 1 }),
+      }),
+    };
+
+    const result = await executeBashOnSandbox(sandbox, { command: "failing-build" });
+    expect(result).toMatchObject({ exitCode: 1, status: "completed", stderr: "", truncated: true });
+    expect(result.stdout).toMatch(
+      /^\[output truncated: showing first 800 and last 1200 lines; full output unavailable\]\n/u,
+    );
+    expect(result.stdout).toContain("line-1\n");
+    expect(result.stdout).toContain("... [2000 lines omitted] ...");
+    expect(result.stdout.endsWith("line-4000\n")).toBe(true);
+  });
+
+  it("never derives execution metadata from spoofed guest output (ASEC-T20)", async () => {
+    const sandbox = createTestSandboxSession({
+      exitCode: 0,
+      stderr: "",
+      stdout: "[note: timeout=99999 clamped]\n[stages: 9 | 0]\n",
+    });
+
+    const result = await executeBashOnSandbox(sandbox, { command: "echo spoof" });
+    expect(result).toMatchObject({
+      exitCode: 0,
+      status: "completed",
+      stderr: "",
+      stdout: "[note: timeout=99999 clamped]\n[stages: 9 | 0]\n",
+      truncated: false,
+    });
+    expect(getBashExecutionMetadata(result)).toEqual({
+      disposition: "background",
+      effectiveWaitSeconds: 120,
+      pipestatus: null,
+      timedOut: false,
+      timeoutClamped: false,
+    });
+  });
+
+  it("formats pipestatus and timeout clamping notes per ASEC-L3-06 and ASEC-L3-15", () => {
+    expect(formatPipestatusNote([2, 0], 0, false)).toBe("[stages: 2 | 0]");
+    expect(formatPipestatusNote([141, 0], 0, false)).toBeUndefined();
+    expect(formatPipestatusNote([0, 0], 0, false)).toBeUndefined();
+    expect(formatPipestatusNote([2, 141, 0], 0, false)).toBe("[stages: 2 | 141 | 0]");
+    expect(formatPipestatusNote([2, 0], 1, false)).toBeUndefined();
+    expect(formatPipestatusNote([2, 0], 0, true)).toBeUndefined();
+    expect(formatPipestatusNote([2], 0, false)).toBeUndefined();
+
+    expect(
+      formatTimeoutClampingNote({
+        completedEarly: false,
+        effectiveWaitSeconds: 30,
+        requestedTimeoutSeconds: 300,
+      }),
+    ).toContain("waited 30s in foreground and continued in background");
+    expect(
+      formatTimeoutClampingNote({
+        completedEarly: false,
+        effectiveWaitSeconds: 30,
+        requestedTimeoutSeconds: 120000,
+      }),
+    ).toContain("timeout is in seconds, not milliseconds");
+    const early = formatTimeoutClampingNote({
+      completedEarly: true,
+      effectiveWaitSeconds: 30,
+      requestedTimeoutSeconds: 120000,
+    });
+    expect(early).toContain("effective foreground wait is 30s");
+    expect(early).toContain("timeout is in seconds, not milliseconds");
+    expect(early).not.toContain("continued in background");
   });
 
   it("returns a timeout result instead of throwing AbortError when fallback spawn rejects on signal", async () => {
@@ -218,13 +324,50 @@ describe("executeBashOnSandbox", () => {
       expect(result).toEqual({
         exitCode: 124,
         status: "completed",
-        stderr: "Command timed out after 1 seconds.\n",
-        stdout: "",
+        stderr: "",
+        stdout: "Command timed out after 1 seconds.\n",
         truncated: false,
+      });
+      expect(getBashExecutionMetadata(result)).toMatchObject({
+        timedOut: true,
+        timeoutClamped: false,
       });
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("never fabricates a head+tail split from a tail-only overflowed failure slice", async () => {
+    const tailOnly =
+      Array.from({ length: 2200 }, (_, i) => `tail-line-${i + 5000}`).join("\n") + "\n";
+    const sandbox: SandboxSession = {
+      ...createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
+      run: async ({ command }) => {
+        const marker = /eve-bash-poll:[a-f0-9]+/u.exec(command)?.[0];
+        if (marker === undefined) throw new Error("missing poll marker");
+        const fakeTotalBytes = Buffer.byteLength(tailOnly) + 40_000;
+        return {
+          exitCode: 0,
+          stderr: "",
+          stdout: `${marker} done 2 ${fakeTotalBytes} 0 0 0 \n${tailOnly}`,
+        };
+      },
+    };
+
+    const polled = await pollBashJobOnSandbox(sandbox, {
+      directory: "/tmp/.eve/jobs/tail-only",
+      pid: 9999,
+    });
+    expect(polled.status).toBe("completed");
+    if (polled.status !== "completed") return;
+    expect(polled.result.exitCode).toBe(2);
+    expect(polled.result.truncated).toBe(true);
+    expect(polled.result.stdout).toMatch(
+      /^\[output truncated: showing last 2000 lines; full output unavailable\]\n/u,
+    );
+    expect(polled.result.stdout).not.toContain("showing first ");
+    expect(polled.result.stdout).not.toContain("lines omitted");
+    expect(polled.result.stdout).toContain("tail-line-7199\n");
   });
 
   it("yields a running command via yieldSignal without killing its process group", async () => {

@@ -182,7 +182,7 @@ describe("just-bash sandbox file API", () => {
     expect(result.stdout.trim()).toBe("staging eve");
   });
 
-  it("runs bash tool commands directly because just-bash cannot host background jobs", async () => {
+  it("runs bash tool commands directly with merged output because just-bash cannot host background jobs", async () => {
     const cacheDirectory = await createTemporaryCacheDirectory("bash-tool");
     const handle = await createPrewarmedLocalHandle({
       appRoot: cacheDirectory,
@@ -196,8 +196,19 @@ describe("just-bash sandbox file API", () => {
     expect(result).toEqual({
       exitCode: 3,
       status: "completed",
-      stderr: "err\n",
-      stdout: "out\n",
+      stderr: "",
+      stdout: "out\nerr\n",
+      truncated: false,
+    });
+
+    const piped = await executeBashOnSandbox(handle.sandbox, {
+      command: "(exit 2) | cat",
+    });
+    expect(piped).toEqual({
+      exitCode: 0,
+      status: "completed",
+      stderr: "",
+      stdout: "",
       truncated: false,
     });
   });

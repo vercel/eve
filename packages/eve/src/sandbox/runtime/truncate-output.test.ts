@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import {
   capLineLength,
+  formatHeadTailSlices,
+  HEAD_OUTPUT_LINES,
   MAX_LINE_LENGTH,
   MAX_OUTPUT_BYTES,
   MAX_OUTPUT_LINES,
+  TAIL_OUTPUT_LINES,
   truncateHead,
+  truncateHeadTail,
   truncateTail,
 } from "#sandbox/runtime/truncate-output.js";
 
@@ -108,5 +112,51 @@ describe("truncateHead", () => {
     const lines = result.output.split("\n");
     expect(lines[0]?.length).toBeLessThanOrEqual(MAX_LINE_LENGTH + 20);
     expect(lines[0]).toContain("[truncated]");
+  });
+});
+
+describe("truncateHeadTail", () => {
+  it("returns small text unchanged without a middle divider", () => {
+    const result = truncateHeadTail("line 1\nline 2\nline 3\n");
+    expect(result.truncated).toBe(false);
+    expect(result.output).toBe("line 1\nline 2\nline 3\n");
+    expect(result.totalLines).toBe(3);
+  });
+
+  it("preserves both leading and trailing lines with an omission divider on line overflow", () => {
+    const total = MAX_OUTPUT_LINES + 500;
+    const lines = Array.from({ length: total }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
+    const result = truncateHeadTail(lines);
+    expect(result.truncated).toBe(true);
+    expect(result.headLines).toBe(HEAD_OUTPUT_LINES);
+    expect(result.tailLines).toBe(TAIL_OUTPUT_LINES);
+    expect(result.output.startsWith("line 1\n")).toBe(true);
+    expect(result.output).toContain(`... [${total - MAX_OUTPUT_LINES} lines omitted] ...`);
+    expect(result.output.endsWith(`line ${total}\n`)).toBe(true);
+    expect(result.output).not.toContain(`line ${HEAD_OUTPUT_LINES + 1}\n`);
+  });
+
+  it("preserves both head and tail within MAX_OUTPUT_BYTES on byte overflow", () => {
+    const lines = Array.from({ length: 200 }, (_, i) => `${i}: ${"x".repeat(490)}`).join("\n");
+    const result = truncateHeadTail(lines);
+    expect(result.truncated).toBe(true);
+    expect(result.output).toContain("0: ");
+    expect(result.output).toContain("199: ");
+    expect(result.output).toContain("lines omitted");
+    expect(Buffer.byteLength(result.output, "utf8")).toBeLessThanOrEqual(MAX_OUTPUT_BYTES + 128);
+  });
+});
+
+describe("formatHeadTailSlices", () => {
+  it("trims partial boundary lines when assembling byte-sliced head and tail buffers", () => {
+    const result = formatHeadTailSlices({
+      headText: "first\nsecond\npartial-he",
+      tailText: "ad-frag\npenultimate\nlast\n",
+      trimPartialBoundaries: true,
+    });
+    expect(result.truncated).toBe(true);
+    expect(result.output).toBe(
+      "first\nsecond\n... [middle output omitted] ...\npenultimate\nlast\n",
+    );
   });
 });
