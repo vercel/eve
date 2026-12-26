@@ -172,7 +172,7 @@ describe("showSlackSignIn", () => {
     expect(JSON.stringify(sent[0]?.blocks)).not.toContain("This is for your request in");
   });
 
-  it("falls back to the channel when the DM can't be sent", async () => {
+  it("falls back to an ephemeral prompt in the channel when the DM can't be sent without posting publicly", async () => {
     const { channel, thread } = context({
       reply: (operation, body) =>
         operation === "chat.postMessage" && body.channel === "U777"
@@ -183,8 +183,8 @@ describe("showSlackSignIn", () => {
 
     await showSlackSignIn(signIn, channel);
 
-    expect(thread.post).toHaveBeenCalledWith("Paused: waiting for <@U777> to connect GitHub…");
     expect(thread.postEphemeral).toHaveBeenCalledOnce();
+    expect(thread.post).not.toHaveBeenCalled();
   });
 
   it("keeps the channel quiet when Slack's DM reply has no ts to edit", async () => {
@@ -201,27 +201,43 @@ describe("showSlackSignIn", () => {
     expect(state.pendingAuthDirectMessages).toBeUndefined();
   });
 
-  it("keeps the public status and private prompt in a thread", async () => {
+  it("sends only the private ephemeral prompt in a thread and posts no public status or settlement message", async () => {
     const { channel, request, thread } = context({ threadTs: "1700000000.000001" });
 
     await showSlackSignIn(signIn, channel);
 
     expect(directMessages(request)).toHaveLength(0);
-    expect(thread.post).toHaveBeenCalledWith("Paused: waiting for <@U777> to connect GitHub…");
     expect(thread.postEphemeral).toHaveBeenCalledOnce();
+    expect(thread.post).not.toHaveBeenCalled();
+
+    await settleSlackSignIn(signIn, settled("int_0", "accepted"), channel);
+
+    expect(thread.post).not.toHaveBeenCalled();
+    expect(calls(request, "chat.update")).toHaveLength(0);
   });
 
-  it("keeps the public status and private prompt in a code channel", async () => {
+  it("sends only the private ephemeral prompt in a code channel without posting publicly", async () => {
     const { channel, request, thread } = context({ codeChannel: true, threadTs: "" });
 
     await showSlackSignIn(signIn, channel);
 
     expect(directMessages(request)).toHaveLength(0);
-    expect(thread.post).toHaveBeenCalledWith("Paused: waiting for <@U777> to connect GitHub…");
     expect(thread.postEphemeral).toHaveBeenCalledOnce();
+    expect(thread.post).not.toHaveBeenCalled();
   });
 
-  it("delivers a second user's private ephemeral prompt without duplicating the public status post", async () => {
+  it("posts the public fallback notice only when private ephemeral delivery fails", async () => {
+    const { channel, thread } = context({ threadTs: "1700000000.000001" });
+    thread.postEphemeral.mockRejectedValueOnce(new Error("channel_not_found"));
+
+    await showSlackSignIn(signIn, channel);
+
+    expect(thread.post).toHaveBeenCalledWith(
+      "GitHub needs to be connected to continue, but the sign-in link couldn't be sent privately.",
+    );
+  });
+
+  it("delivers a second user's private ephemeral prompt without posting a public status", async () => {
     const { channel, state, thread } = context({ threadTs: "1700000000.000001" });
     state.slackUsersByPrincipal = Object.assign({}, state.slackUsersByPrincipal, {
       "slack:T1:U888": "U888",
@@ -238,7 +254,7 @@ describe("showSlackSignIn", () => {
       channel,
     );
 
-    expect(thread.post).toHaveBeenCalledOnce();
+    expect(thread.post).not.toHaveBeenCalled();
     expect(thread.postEphemeral).toHaveBeenCalledTimes(2);
     expect(thread.postEphemeral).toHaveBeenNthCalledWith(
       1,

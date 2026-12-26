@@ -143,9 +143,10 @@ describe("buildAuthEphemeralBlocks", () => {
     expect(actions.elements[0]!.text.text.length).toBeLessThanOrEqual(75);
   });
 
-  it("adds the device code as a quiet hint after the button", () => {
+  it("adds the device code as a quiet hint after the button and still tags removeOnConnect", () => {
     const blocks = buildAuthEphemeralBlocks({
       displayName: "Notion",
+      removeOnConnect: true,
       url: "https://connect.example.com/authorize/sca_abc",
       userCode: "OTB-DGO",
     });
@@ -161,18 +162,19 @@ describe("buildAuthEphemeralBlocks", () => {
       ],
     });
     const actions = blocks[1] as { elements: Array<Record<string, unknown>> };
-    expect(actions.elements[0]).not.toHaveProperty("action_id");
+    expect(actions.elements[0]).toMatchObject({ action_id: SIGN_IN_CONNECT_ACTION_ID });
   });
 
-  it("keeps the Connect button static when instructions are present", () => {
+  it("tags the Connect button for removal when instructions and userCode are present", () => {
     const blocks = buildAuthEphemeralBlocks({
       displayName: "Notion",
       instructions: "Pick the workspace named Acme.",
       removeOnConnect: true,
       url: "https://connect.example.com/authorize/sca_abc",
+      userCode: "OTB-DGO",
     });
     const actions = blocks[1] as { elements: Array<Record<string, unknown>> };
-    expect(actions.elements[0]).not.toHaveProperty("action_id");
+    expect(actions.elements[0]).toMatchObject({ action_id: SIGN_IN_CONNECT_ACTION_ID });
   });
 
   it("keeps the Connect button static when removeOnConnect is not enabled", () => {
