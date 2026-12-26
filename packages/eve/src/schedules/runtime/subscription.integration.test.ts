@@ -18,7 +18,7 @@ import {
 import { loadContext } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#testing/scripted-model.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { callableJsonSchema } from "#testing/callable-schema.js";
@@ -804,6 +804,262 @@ describe("schedule creation and invocation", () => {
         expect(dispatchedSessionIds).toEqual([scheduledSessionId, scheduledSessionId]);
         expect(prompts).toHaveLength(2);
         expect(posted).toHaveLength(2);
+      } finally {
+        await runtime.dispose();
+      }
+    });
+  });
+
+  it("exposes disable_current directly on a scheduled root turn without scope auth and removes it on human follow-up", async () => {
+    const signingSecret = "test-signing-secret";
+    const rootTs = "1700000001.000100";
+    const replyTs = "1700000001.000200";
+    const posted: Record<string, unknown>[] = [];
+    const seenToolNames: string[][] = [];
+    const dispatchedSessionIds: string[] = [];
+    const scopeCalls: string[] = [];
+
+    const provider = inMemoryScheduleProvider();
+    let step = 0;
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ tools }) => {
+          seenToolNames.push((tools ?? []).map((tool) => tool.name));
+          step += 1;
+          if (step === 1) {
+            return toolCallStreamResult({
+              input: "{}",
+              toolCallId: "call_disable_current",
+              toolName: "schedule__workflows__disable_current",
+            });
+          }
+          if (step === 2) {
+            return textStreamResult("Monitor finished and disabled itself.");
+          }
+          return textStreamResult("Follow-up acknowledged.");
+        },
+        modelId: "scheduled-disable-current-model",
+        provider: "eve-test",
+      }),
+    );
+
+    const slackFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = url.split("/").pop() ?? "";
+      const body = decodeSlackApiBody(
+        init?.body,
+        new Headers(init?.headers).get("content-type"),
+      ) as Record<string, unknown>;
+      if (method === "chat.postMessage") {
+        posted.push(body);
+        const ts = posted.length === 1 ? rootTs : replyTs;
+        return Response.json({ ok: true, ts, channel: body.channel ?? "C123" });
+      }
+      if (method === "conversations.info") {
+        return Response.json({
+          ok: true,
+          channel: { id: "C123", is_channel: true, is_private: false },
+        });
+      }
+      if (method === "conversations.replies") {
+        return Response.json({ ok: true, messages: [] });
+      }
+      if (method === "chat.getPermalink") {
+        return Response.json({
+          ok: true,
+          permalink: "https://example.slack.com/archives/C123/p1700000001000100",
+        });
+      }
+      return Response.json({ ok: true });
+    };
+
+    const slack = slackChannel({
+      api: { fetch: slackFetch },
+      credentials: { botToken: "xoxb-test", signingSecret },
+      async onMessage(ctx) {
+        return (await ctx.isSubscribed()) ? { auth: alice } : null;
+      },
+    });
+
+    const workflows = defineDynamicSchedules({
+      inputSchema: z.object({ channelId: z.string(), task: z.string() }).strict(),
+      provider,
+      tool: "deferred",
+      scopes: {
+        personal: {
+          resolve: (context) => {
+            scopeCalls.push(`personal:${context.operation}`);
+            return context.session.schedule ? null : "alice";
+          },
+        },
+        channel: {
+          resolve: (context) => {
+            scopeCalls.push(`channel:${context.operation}`);
+            return context.session.schedule ? null : ["T01", "C123"];
+          },
+        },
+      },
+      auth: () => alice,
+      async run({ occurrence, payload, to }) {
+        await to(slack, { channelId: payload.channelId }).send(payload.task, {
+          idempotencyKey: `${occurrence.executionId}:run`,
+        });
+      },
+      events: {
+        "occurrence.dispatched"(event) {
+          dispatchedSessionIds.push(...(event.sessionIds ?? []));
+        },
+      },
+    });
+
+    const app = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "scheduled-self-disable",
+      },
+      channels: {
+        slack,
+      },
+      schedules: {
+        workflows,
+      },
+    });
+
+    await app.run(async () => {
+      const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
+      const runtime = createLocalRuntime({ compiledArtifactsSource });
+      try {
+        const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
+        const resolved = resolveInlineScheduleCollections(
+          agent.config?.schedules,
+          agent.config?.name ?? "scheduled-self-disable",
+        );
+        const channelCollection = resolved.find((entry) => entry.name === "workflows/channel")!;
+        let targetRecord!: ScheduleRecord;
+        let siblingRecord!: ScheduleRecord;
+        await app.runAsSession(undefined, async () => {
+          loadContext().set(AuthKey, alice);
+          loadContext().set(SessionAgentKey, agent);
+          const channelClient = await schedules(workflows, { scope: "channel" });
+          targetRecord = await channelClient.create({
+            name: "pr-monitor",
+            expression: { type: "cron", cron: "*/15 * * * *", timezone: "UTC" },
+            payload: { channelId: "C123", task: "Check PR status and disable when merged." },
+          });
+          siblingRecord = await channelClient.create({
+            name: "daily-digest",
+            expression: { type: "cron", cron: "0 9 * * *", timezone: "UTC" },
+            payload: { channelId: "C123", task: "Send daily digest." },
+          });
+        });
+        scopeCalls.length = 0;
+
+        const target = { channels: agent.channels?.() ?? [] };
+        const storedPayload = createScheduleCollectionPayload({
+          application: "scheduled-self-disable",
+          collection: "workflows/channel",
+          envelope: {
+            version: 3,
+            payload: { channelId: "C123", task: "Check PR status and disable when merged." },
+            scope: ["T01", "C123"],
+            principal: {
+              type: "user",
+              authenticator: alice.authenticator,
+              principalId: alice.principalId,
+            },
+          },
+        });
+
+        await dispatchScheduledOccurrence({
+          target,
+          collection: "workflows/channel",
+          definition: channelCollection.definition,
+          occurrence: {
+            collection: "workflows/channel",
+            executionId: "exec-monitor-1",
+            name: targetRecord.name,
+            scheduleId: targetRecord.scheduleId,
+            scheduledAt: "2026-12-24T15:00:00Z",
+          },
+          payload: storedPayload,
+          runtime,
+        });
+
+        await runtime.idle();
+        expect(dispatchedSessionIds).toHaveLength(1);
+        expect(seenToolNames[0]).toContain("schedule__workflows__disable_current");
+        expect(seenToolNames[0]).not.toContain("schedule__workflows__delete");
+        expect(scopeCalls).toEqual([]);
+
+        await app.runAsSession(undefined, async () => {
+          loadContext().set(AuthKey, alice);
+          loadContext().set(SessionAgentKey, agent);
+          const channelClient = await schedules(workflows, { scope: "channel" });
+          await expect(channelClient.get(targetRecord.name)).resolves.toMatchObject({
+            name: targetRecord.name,
+            state: "inactive",
+          });
+          await expect(channelClient.get(siblingRecord.name)).resolves.toMatchObject({
+            name: siblingRecord.name,
+            state: "active",
+          });
+        });
+
+        if (!isCompiledChannel(slack)) throw new Error("expected compiled slack channel");
+        const postRoute = slack.routes.find(
+          (route) => isHttpRouteDefinition(route) && route.method === "POST",
+        );
+        if (!postRoute || !isHttpRouteDefinition(postRoute)) {
+          throw new Error("expected Slack POST route");
+        }
+        const rawBody = JSON.stringify({
+          api_app_id: "A01",
+          authorizations: [{ is_bot: true, user_id: "U_BOT" }],
+          event: {
+            channel: "C123",
+            channel_type: "channel",
+            text: "Thanks!",
+            thread_ts: rootTs,
+            ts: "1700000001.000150",
+            type: "message",
+            user: "U_ALICE",
+          },
+          event_id: "EvFollowUpDisable1",
+          team_id: "T01",
+          type: "event_callback",
+        });
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const signature = `v0=${createHmac("sha256", signingSecret)
+          .update(`v0:${timestamp}:${rawBody}`)
+          .digest("hex")}`;
+        const webhook = new Request("https://agent.example.com/eve/v1/slack", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-slack-request-timestamp": timestamp,
+            "x-slack-signature": signature,
+          },
+          body: rawBody,
+        });
+        const tasks: Promise<unknown>[] = [];
+        const response = await postRoute.handler(webhook, {
+          ...createChannelOperations({
+            adapter: slack.adapter,
+            channelName: "slack",
+            runtime,
+          }),
+          waitUntil: (task: Promise<unknown>) => {
+            tasks.push(task);
+          },
+        } as never);
+        expect(response.status).toBe(200);
+        await Promise.all(tasks);
+        await runtime.idle();
+
+        expect(seenToolNames).toHaveLength(3);
+        expect(seenToolNames[2]).not.toContain("schedule__workflows__disable_current");
       } finally {
         await runtime.dispose();
       }

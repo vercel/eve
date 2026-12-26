@@ -98,7 +98,10 @@ Each definition adds one tool for each operation: `create`, `get`, `list`, `upda
 | `create`             | `{ name, expression, payload }`                                             |
 | `update`             | `{ name, expression?, payload? }`, with an expression or a complete payload |
 | `list`               | Optional `{ cursor, limit }`, with `limit` from 1 through 100               |
+| `disable_current`    | `{}` — offered directly only on root scheduled turns of that collection     |
 | All other operations | `{ name }`, the unique name from receipts or reads                          |
+
+On a root scheduled turn, eve also exposes `schedule__<slug>__disable_current` directly (even when `tool` is `"deferred"`). It disables future occurrences of the firing schedule using its stored namespace without asking for approval or invoking `scope`, and is unavailable in subagents, steered turns, and follow-up human turns.
 
 Set `tool` to choose how the model reaches these operations:
 

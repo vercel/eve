@@ -112,6 +112,7 @@ export const LocalDevRequestKey = new ContextKey<LocalDevRequestProvenance>(
 export const OccurrenceIdKey = new ContextKey<string>("eve.scheduleOccurrenceId");
 export const ScheduleIdKey = new ContextKey<string>("eve.scheduleId");
 export const ScheduleInstanceKey = new ContextKey<string>("eve.scheduleInstance");
+export const ScheduleNamespaceKey = new ContextKey<string>("eve.scheduleNamespace");
 export const SessionTitleKey = new ContextKey<string>("eve.sessionTitle");
 export const ChannelDeliveryKey = new ContextKey<ChannelDeliveryMetadata>("eve.channelDelivery");
 export const TurnDeliveryIdsKey = new ContextKey<readonly string[]>("eve.turnDeliveryIds");

@@ -143,9 +143,9 @@ export function scheduleToolsLayers(
       layers.push(
         toolsLayer(
           source,
-          async () => {
+          async (ctx) => {
             const { scheduleCollectionTools } = await import("#schedules/tools/collection.js");
-            return scheduleCollectionTools(collection.definition, collection.name);
+            return scheduleCollectionTools(collection.definition, collection.name, ctx.ctx);
           },
           toolNode,
         ),
@@ -162,7 +162,7 @@ export function scheduleToolsLayers(
     layers.push(
       toolsLayer(
         source,
-        async () => {
+        async (ctx) => {
           const { scheduleScopesTools } = await import("#schedules/tools/collection.js");
           return scheduleScopesTools(
             opened.map((scope) => ({
@@ -172,6 +172,7 @@ export function scheduleToolsLayers(
               scope: scope.namedScope!.name,
             })),
             slug,
+            ctx.ctx,
           );
         },
         toolNode,

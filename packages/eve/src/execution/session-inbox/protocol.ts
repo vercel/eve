@@ -46,6 +46,9 @@ export function decodeSessionInboxPayload(value: unknown): DecodedSessionInbox {
         idempotencyKey: command.idempotencyKey,
         auth: command.auth,
         schedule: command.schedule,
+        ...(command.scheduleNamespace !== undefined && {
+          scheduleNamespace: command.scheduleNamespace,
+        }),
         title: command.title,
         caller: command.caller,
         deliveryMetadata:

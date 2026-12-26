@@ -20,6 +20,7 @@ import {
   ParentTraceContextKey,
   ScheduleIdKey,
   ScheduleInstanceKey,
+  ScheduleNamespaceKey,
   EarlierRemoteCallerKey,
   SessionCallbackKey,
   SessionTitleKey,
@@ -80,8 +81,8 @@ export function buildRunContext(input: {
     ctx.set(ContinuationTokenKey, run.continuationToken);
     ctx.set(ContinuationHookTokensKey, [run.continuationToken]);
   }
-  const occurrenceId =
-    run.schedule?.occurrenceId ?? contextStorage.getStore()?.get(OccurrenceIdKey);
+  const ambient = contextStorage.getStore();
+  const occurrenceId = run.schedule?.occurrenceId ?? ambient?.get(OccurrenceIdKey);
   if (occurrenceId !== undefined) ctx.set(OccurrenceIdKey, occurrenceId);
   ctx.set(AuthKey, auth);
   if (run.steeredBy !== undefined && run.steeredBy.length > 0) ctx.set(SteeredByKey, run.steeredBy);
@@ -105,9 +106,14 @@ export function buildRunContext(input: {
     ctx.set(ChannelRequestIdKey, run.requestId);
   }
 
-  const instance = run.schedule?.instance ?? contextStorage.getStore()?.get(ScheduleInstanceKey);
+  const instance = run.schedule?.instance ?? ambient?.get(ScheduleInstanceKey);
   if (instance !== undefined) ctx.set(ScheduleInstanceKey, instance);
-  const scheduleId = run.schedule?.definition ?? contextStorage.getStore()?.get(ScheduleIdKey);
+  const scheduleNamespace =
+    run.parent !== undefined
+      ? undefined
+      : (run.scheduleNamespace ?? ambient?.get(ScheduleNamespaceKey));
+  if (scheduleNamespace !== undefined) ctx.set(ScheduleNamespaceKey, scheduleNamespace);
+  const scheduleId = run.schedule?.definition ?? ambient?.get(ScheduleIdKey);
   if (scheduleId !== undefined) {
     ctx.set(ScheduleIdKey, scheduleId);
   }
