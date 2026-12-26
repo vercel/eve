@@ -353,6 +353,57 @@ describe("executeBashOnSandbox", () => {
     await cancelBashJobOnSandbox(fastBound, { directory: "/tmp/.eve/jobs/j2", pid: 43 });
     expect(fastSignals).toEqual([false]);
   });
+
+  it("reports provider-side output truncation from SandboxProcess.wait() omitted byte counts", async () => {
+    const encoder = new TextEncoder();
+    const sandbox: SandboxSession = {
+      ...createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
+      spawn: async () => ({
+        kill: async () => {},
+        stderr: bufferToStream(encoder.encode("")),
+        stdout: bufferToStream(encoder.encode("tail line 1\ntail line 2\n")),
+        wait: async () => ({ exitCode: 0, stdoutOmittedBytes: 120_000 }),
+      }),
+    };
+
+    const result = await executeBashOnSandbox(sandbox, { command: "dump-logs" });
+    expect(result.status).toBe("completed");
+    if (result.status !== "completed") return;
+    expect(result.truncated).toBe(true);
+    expect(result.stdout).toContain("[stdout truncated: showing last 2 lines");
+    expect(result.stdout).toContain("tail line 2");
+  });
+
+  it("enforces configurable bash output budgets on completed commands", async () => {
+    const lines = Array.from({ length: 10 }, (_, i) => `line-${i + 1}`).join("\n") + "\n";
+    let launched = "";
+    const encoder = new TextEncoder();
+    const sandbox: SandboxSession = {
+      ...createTestSandboxSession({ exitCode: 0, stderr: "", stdout: lines }),
+      spawn: async ({ command }) => {
+        launched = command;
+        return {
+          kill: async () => {},
+          stderr: bufferToStream(encoder.encode("")),
+          stdout: bufferToStream(encoder.encode(lines)),
+          wait: async () => ({ exitCode: 0 }),
+        };
+      },
+    };
+
+    const result = await executeBashOnSandbox(
+      sandbox,
+      { command: "seq 1 10" },
+      { maxOutputBytes: 4096, maxOutputLines: 3 },
+    );
+    expect(result.status).toBe("completed");
+    if (result.status !== "completed") return;
+    expect(result.truncated).toBe(true);
+    expect(result.stdout).toContain("[stdout truncated: showing last 3 lines");
+    expect(result.stdout).toContain("line-8\nline-9\nline-10\n");
+    expect(result.stdout).not.toContain("line-7");
+    expect(launched).toContain("tail -c 8192");
+  });
 });
 
 function createTestSandboxSession(result: SandboxCommandResult): SandboxSession {

@@ -1,4 +1,5 @@
 import { normalizeModelPath } from "#execution/tools/file-state.js";
+import { getSessionTextRangeReader } from "#sandbox/runtime/internal-shell.js";
 import { resolveAbsoluteFilePath } from "#sandbox/runtime/require-sandbox.js";
 import {
   detectImageMediaType,
@@ -43,6 +44,37 @@ export async function executeReadFileOnSandbox(
   const resolvedPath = await resolveAbsoluteFilePath(sandbox, filePath);
   const normalizedPath = normalizeModelPath(resolvedPath);
 
+  const effectiveOffset = offset ?? DEFAULT_OFFSET;
+  const effectiveLimit = limit ?? DEFAULT_LIMIT;
+
+  if (effectiveOffset < 1) {
+    throw new Error(`offset must be >= 1. Received: ${effectiveOffset}.`);
+  }
+
+  const rangeReader = getSessionTextRangeReader(sandbox);
+  if (rangeReader !== undefined) {
+    const ranged = await rangeReader({
+      limit: effectiveLimit,
+      maxBytes: MAX_OUTPUT_BYTES,
+      offset: effectiveOffset,
+      path: resolvedPath,
+    });
+    if (ranged === null) {
+      throw new Error(
+        `File not found: ${normalizedPath}. Verify the path exists and is accessible in the sandbox.`,
+      );
+    }
+    if (ranged !== undefined && !ranged.text.includes("\0") && !ranged.text.startsWith("%PDF-")) {
+      return formatReadFileLines({
+        effectiveOffset,
+        normalizedPath,
+        providerTruncated: ranged.truncated === true,
+        selectedLines: splitRangeLines(ranged.text, effectiveLimit),
+        totalLines: ranged.totalLines,
+      });
+    }
+  }
+
   const bytes = await readBoundedFile(sandbox, resolvedPath, normalizedPath);
 
   if (hasPdfHeader(bytes)) {
@@ -60,19 +92,38 @@ export async function executeReadFileOnSandbox(
     );
   }
 
-  const effectiveOffset = offset ?? DEFAULT_OFFSET;
-  const effectiveLimit = limit ?? DEFAULT_LIMIT;
-
-  if (effectiveOffset < 1) {
-    throw new Error(`offset must be >= 1. Received: ${effectiveOffset}.`);
-  }
-
   const allLines = rawContent.split("\n");
   const totalLines =
     allLines.length > 0 && allLines[allLines.length - 1] === ""
       ? allLines.length - 1
       : allLines.length;
 
+  const startIndex = effectiveOffset - 1;
+  const endIndex = Math.min(startIndex + effectiveLimit, totalLines);
+  return formatReadFileLines({
+    effectiveOffset,
+    normalizedPath,
+    providerTruncated: false,
+    selectedLines: totalLines === 0 ? [] : allLines.slice(startIndex, endIndex),
+    totalLines,
+  });
+}
+
+function splitRangeLines(text: string, limit: number): string[] {
+  if (text.length === 0) return [];
+  const raw = text.split("\n");
+  const lines = raw.length > 0 && raw[raw.length - 1] === "" ? raw.slice(0, -1) : raw;
+  return lines.slice(0, limit);
+}
+
+function formatReadFileLines(input: {
+  readonly effectiveOffset: number;
+  readonly normalizedPath: string;
+  readonly providerTruncated: boolean;
+  readonly selectedLines: readonly string[];
+  readonly totalLines: number;
+}): ReadFileResult {
+  const { effectiveOffset, normalizedPath, providerTruncated, selectedLines, totalLines } = input;
   if (totalLines === 0) {
     if (effectiveOffset > 1) {
       throw new Error(
@@ -80,11 +131,6 @@ export async function executeReadFileOnSandbox(
           "Use the default offset to read an empty file.",
       );
     }
-  } else if (effectiveOffset > totalLines) {
-    throw new Error(`offset ${effectiveOffset} is past the end of the file (${totalLines} lines).`);
-  }
-
-  if (totalLines === 0) {
     return {
       content: "",
       path: normalizedPath,
@@ -92,10 +138,9 @@ export async function executeReadFileOnSandbox(
       truncated: false,
     };
   }
-
-  const startIndex = effectiveOffset - 1;
-  const endIndex = Math.min(startIndex + effectiveLimit, totalLines);
-  const selectedLines = allLines.slice(startIndex, endIndex);
+  if (effectiveOffset > totalLines) {
+    throw new Error(`offset ${effectiveOffset} is past the end of the file (${totalLines} lines).`);
+  }
 
   const outputLines: string[] = [];
   let outputBytes = 0;
@@ -119,7 +164,7 @@ export async function executeReadFileOnSandbox(
   const content = outputLines.join("\n");
   const linesReturned = outputLines.length;
   const lastLineReturned = effectiveOffset + linesReturned - 1;
-  const isTruncated = lastLineReturned < totalLines || truncatedByBytes;
+  const isTruncated = lastLineReturned < totalLines || truncatedByBytes || providerTruncated;
 
   if (isTruncated) {
     return {

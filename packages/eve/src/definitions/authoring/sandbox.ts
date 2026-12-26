@@ -2,7 +2,9 @@ import type { SandboxSelector } from "#context/sandbox-environment.js";
 
 export type {
   SandboxCommandResult,
+  SandboxPortUrlOptions,
   SandboxProcess,
+  SandboxProcessWaitResult,
   SandboxReadBinaryFileOptions,
   SandboxReadFileOptions,
   SandboxRemovePathOptions,

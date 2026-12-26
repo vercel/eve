@@ -1,12 +1,15 @@
+import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
 import type { SandboxProviderRuntime } from "#sandbox/provider.js";
 import type { SandboxPreparedArtifact } from "#shared/sandbox-provider.js";
-import type {
-  SandboxAccess,
-  SandboxPreparation,
-  SandboxRunning,
-  SandboxSessionEndReason,
-  SandboxSessionState,
-  SandboxState,
+import {
+  SANDBOX_ENVIRONMENT_SYMBOL,
+  type SandboxAccess,
+  type SandboxEnvironmentIdentity,
+  type SandboxPreparation,
+  type SandboxRunning,
+  type SandboxSessionEndReason,
+  type SandboxSessionState,
+  type SandboxState,
 } from "#shared/sandbox-session.js";
 
 export type {
@@ -37,12 +40,22 @@ export function isRetiredSandboxSessionState(state: SandboxSessionState): boolea
   return state.providerName === undefined || state.providerName === "microsandbox";
 }
 
-type SandboxSessionStateAdopter = (
+/**
+ * Converts persisted session state recorded by another sandbox provider into
+ * state owned by the adopting provider, or returns `undefined` to leave the
+ * record unadopted.
+ */
+export type SandboxSessionStateAdopter = (
   state: SandboxSessionState,
 ) => SandboxPreparedArtifact | undefined;
 
 const adopters = new WeakMap<object, SandboxSessionStateAdopter>();
 
+/**
+ * Registers a persisted-state adopter on a {@link SandboxProviderImplementation}
+ * so existing sessions created under a previous provider name can resume
+ * without losing their sandbox across a provider migration.
+ */
 export function withAdoptedSandboxSessionStates<Implementation extends object>(
   implementation: Implementation,
   adopt: SandboxSessionStateAdopter,
@@ -51,20 +64,41 @@ export function withAdoptedSandboxSessionStates<Implementation extends object>(
   return implementation;
 }
 
+/**
+ * Target provider accepted by {@link resolvePersistedSandboxSessionState}: either a configured
+ * sandbox environment or a provider descriptor containing the registered implementation.
+ */
+export type SandboxSessionStateTarget =
+  | SandboxEnvironmentIdentity
+  | {
+      readonly implementation: object;
+      readonly providerName: string;
+      readonly stateProtocolVersion?: number;
+    };
+
+/**
+ * Resolves a persisted {@link SandboxSessionState} against the target sandbox
+ * environment or provider descriptor, applying any adopter registered with
+ * {@link withAdoptedSandboxSessionStates}.
+ */
 export function resolvePersistedSandboxSessionState(
   state: SandboxSessionState | null | undefined,
-  provider: SandboxProviderRuntime | undefined,
+  provider: SandboxSessionStateTarget | undefined,
 ): SandboxSessionState | null {
   if (state === null || state === undefined || isRetiredSandboxSessionState(state)) return null;
-  if (provider === undefined || state.providerName === provider.providerName) return state;
-  const adopted = adopters.get(provider.implementation)?.(state);
+  const runtime =
+    provider !== undefined && SANDBOX_ENVIRONMENT_SYMBOL in provider
+      ? getSandboxEnvironmentRuntime(provider)
+      : provider;
+  if (runtime === undefined || state.providerName === runtime.providerName) return state;
+  const adopted = adopters.get(runtime.implementation)?.(state);
   return adopted === undefined
     ? state
     : {
         ...state,
-        providerName: provider.providerName,
+        providerName: runtime.providerName,
         state: adopted,
-        stateProtocolVersion: provider.stateProtocolVersion,
+        stateProtocolVersion: runtime.stateProtocolVersion ?? 1,
       };
 }
 

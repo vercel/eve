@@ -179,23 +179,47 @@ export function createConnectionSession<Extensions extends object>(
         evict([path]);
       }
     },
+    ...(connection.ports !== undefined && {
+      get ports(): readonly number[] {
+        return connection.ports!;
+      },
+    }),
+    ...(connection.getPortUrl !== undefined && {
+      getPortUrl: (options) => connection.getPortUrl!(options),
+    }),
   };
   const extensions: object = connection.extensions ?? {};
   const collisions = Object.keys(extensions).filter(
-    (key) => Object.hasOwn(session, key) || key === "delete" || key === "stop",
+    (key) =>
+      (Object.hasOwn(session, key) && key !== "ports" && key !== "getPortUrl") ||
+      key === "delete" ||
+      key === "stop",
   );
   if (collisions.length > 0) {
     throw new Error(
       `Sandbox connection extensions cannot replace the session members eve provides: ${collisions.join(", ")}. Rename them.`,
     );
   }
-  const combined = { ...extensions, ...session } as SandboxSession & Extensions;
+  const combined = Object.defineProperties(
+    {},
+    {
+      ...Object.getOwnPropertyDescriptors(extensions),
+      ...Object.getOwnPropertyDescriptors(session),
+    },
+  ) as SandboxSession & Extensions;
+  const connectionHomeDir = connection.homeDir ?? fastPaths?.homeDir;
   const connectionJobsRoot = fastPaths?.jobsRoot;
+  const connectionReadTextRange = connection.readTextRange ?? fastPaths?.readTextRange;
   const connectionResolveCanonicalWorkspaceFile = fastPaths?.resolveCanonicalWorkspaceFile;
   const connectionRunFast = fastPaths?.runFast;
-  const connectionSkillsRoot = fastPaths?.skillsRoot;
+  const connectionSkillsRoot = connection.skillsRoot ?? fastPaths?.skillsRoot;
   const connectionSpawnBounded = fastPaths?.spawnBounded;
   const connectionWriteCanonicalFiles = fastPaths?.writeCanonicalFiles;
+  if (connectionHomeDir !== undefined && !posix.isAbsolute(connectionHomeDir)) {
+    throw new Error(
+      `Sandbox connection homeDir must be an absolute path, but received "${connectionHomeDir}".`,
+    );
+  }
   if (connectionJobsRoot !== undefined && !posix.isAbsolute(connectionJobsRoot)) {
     throw new Error(
       `Sandbox connection jobsRoot must be an absolute path, but received "${connectionJobsRoot}".`,
@@ -207,7 +231,15 @@ export function createConnectionSession<Extensions extends object>(
     );
   }
   withSessionFastPaths(combined, {
+    ...(connectionHomeDir !== undefined && { homeDir: connectionHomeDir }),
     ...(connectionJobsRoot !== undefined && { jobsRoot: connectionJobsRoot }),
+    ...(connectionReadTextRange !== undefined && {
+      readTextRange: (options) =>
+        connectionReadTextRange({
+          ...options,
+          path: resolveSandboxPath(options.path),
+        }),
+    }),
     ...(connectionResolveCanonicalWorkspaceFile !== undefined && {
       resolveCanonicalWorkspaceFile: (options) =>
         connectionResolveCanonicalWorkspaceFile({

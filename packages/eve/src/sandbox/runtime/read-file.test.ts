@@ -363,4 +363,57 @@ describe("read_file text model output", () => {
       value: wrapped,
     });
   });
+
+  it("uses connection readTextRange without calling readFile and falls back to readFile for binary or undefined", async () => {
+    let readFileCalls = 0;
+    const rangeCalls: { limit: number; maxBytes?: number; offset: number; path: string }[] = [];
+    const png = pngBytes(8, 8, 64);
+    const session = createConnectionSession({
+      homeDir: "/home/ranged",
+      readFile: async ({ path }) => {
+        readFileCalls += 1;
+        if (path === "/workspace/img.png") return png;
+        return null;
+      },
+      readTextRange: async ({ limit, maxBytes, offset, path }) => {
+        rangeCalls.push({ limit, maxBytes, offset, path });
+        if (path === "/workspace/missing.txt") return null;
+        if (path === "/workspace/img.png") return undefined;
+        return { text: "line-2\nline-3\n", totalLines: 5 };
+      },
+      removePath: async () => {},
+      spawn: async () => {
+        throw new Error("spawn should not be called");
+      },
+      stop: async () => {},
+      writeFiles: async () => {},
+    });
+
+    const page = await executeReadFileOnSandbox(session, {
+      filePath: "$HOME/big.csv",
+      limit: 2,
+      offset: 2,
+    });
+    expect(page).toEqual({
+      content: "2: line-2\n3: line-3",
+      nextOffset: 4,
+      path: "/home/ranged/big.csv",
+      totalLines: 5,
+      truncated: true,
+    });
+    expect(readFileCalls).toBe(0);
+    expect(rangeCalls).toHaveLength(1);
+    expect(rangeCalls[0]).toMatchObject({ limit: 2, offset: 2, path: "/home/ranged/big.csv" });
+
+    await expect(
+      executeReadFileOnSandbox(session, { filePath: "/workspace/missing.txt" }),
+    ).rejects.toThrow(/File not found/);
+    expect(readFileCalls).toBe(0);
+
+    const imageResult = await executeReadFileOnSandbox(session, {
+      filePath: "/workspace/img.png",
+    });
+    expect(imageResult.file).toMatchObject({ mediaType: "image/png", width: 8, height: 8 });
+    expect(readFileCalls).toBe(1);
+  });
 });

@@ -142,6 +142,7 @@ export function createDockerCli(): DockerCli {
       child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
 
       if (options.stdin !== undefined) {
+        child.stdin?.on("error", () => {});
         child.stdin?.end(options.stdin);
       }
 

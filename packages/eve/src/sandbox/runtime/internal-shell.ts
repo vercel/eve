@@ -1,4 +1,8 @@
-import type { SandboxConnection } from "#sandbox/provider.js";
+import type {
+  SandboxConnection,
+  SandboxReadTextRangeOptions,
+  SandboxReadTextRangeResult,
+} from "#sandbox/provider.js";
 import type {
   SandboxCommandResult,
   SandboxProcess,
@@ -7,6 +11,20 @@ import type {
   SandboxWriteFilesOptions,
   SandboxWriteTextFileOptions,
 } from "#shared/sandbox-session.js";
+
+export type SessionTextRangeReader = (
+  options: SandboxReadTextRangeOptions,
+) => Promise<SandboxReadTextRangeResult | null | undefined>;
+
+export function loginShellExecArgs(command: string, shell = "bash"): string[] {
+  const execExit = `exec "${shell === "bash" ? "bash" : "$0"}" --noprofile --norc -c "exit \\$1" bash`;
+  return [
+    "-lc",
+    `_eve_exec_exit() { ${execExit} "$1"; }; exit() { _eve_rc=\${1-$?}; [ "\${BASHPID:-$$}" = "$$" ] || builtin exit "$_eve_rc"; _eve_t=$(trap -p EXIT); trap - EXIT; if [ -n "$_eve_t" ]; then eval "set -- \${_eve_t#trap -- }"; _eve_ret() { return "$1"; }; _eve_ret "$_eve_rc"; eval "$1"; fi; _eve_exec_exit "$_eve_rc"; }; _eve_cmd=$1; shift; eval "$_eve_cmd"`,
+    shell,
+    command,
+  ];
+}
 
 export interface ConnectionCommandOptions {
   readonly signal?: AbortSignal;
@@ -40,7 +58,9 @@ export type CanonicalWorkspaceFileResolver = (options: {
 }) => Promise<CanonicalWorkspaceFileResolution>;
 
 export interface ConnectionFastPaths {
+  readonly homeDir?: string;
   readonly jobsRoot?: string;
+  readonly readTextRange?: SessionTextRangeReader;
   readonly resolveCanonicalWorkspaceFile?: CanonicalWorkspaceFileResolver;
   readonly runFast?: ConnectionCommandRunner;
   readonly runLogin?: ConnectionCommandRunner;
@@ -71,7 +91,9 @@ export interface CanonicalWriteTextFileOptions extends SandboxWriteTextFileOptio
 export type SessionCanonicalFileWriter = (options: CanonicalWriteFilesOptions) => Promise<void>;
 
 export interface SessionFastPaths {
+  readonly homeDir?: string;
   readonly jobsRoot?: string;
+  readonly readTextRange?: SessionTextRangeReader;
   readonly resolveCanonicalWorkspaceFile?: CanonicalWorkspaceFileResolver;
   readonly runFast?: SessionCommandRunner;
   readonly skillsRoot?: string;
@@ -104,12 +126,20 @@ export function withSessionFastPaths<Session extends object>(
   return session;
 }
 
+export function getSessionHomeDir(sandbox: object): string | undefined {
+  return sessionFastPaths.get(sandbox)?.homeDir;
+}
+
 export function getSessionJobsRoot(sandbox: object): string | undefined {
   return sessionFastPaths.get(sandbox)?.jobsRoot;
 }
 
 export function getSessionSkillsRoot(sandbox: object): string | undefined {
   return sessionFastPaths.get(sandbox)?.skillsRoot;
+}
+
+export function getSessionTextRangeReader(sandbox: object): SessionTextRangeReader | undefined {
+  return sessionFastPaths.get(sandbox)?.readTextRange;
 }
 
 export function forwardSessionFastPaths<Target extends object>(
@@ -124,7 +154,9 @@ export function forwardSessionFastPaths<Target extends object>(
     return target;
   }
   const {
+    homeDir,
     jobsRoot,
+    readTextRange,
     resolveCanonicalWorkspaceFile,
     runFast,
     skillsRoot,
@@ -132,7 +164,11 @@ export function forwardSessionFastPaths<Target extends object>(
     writeCanonicalFiles,
   } = paths;
   sessionFastPaths.set(target, {
+    ...(homeDir !== undefined && { homeDir }),
     ...(jobsRoot !== undefined && { jobsRoot }),
+    ...(readTextRange !== undefined && {
+      readTextRange: (options) => readTextRange({ ...options, signal: wrapSignal(options.signal) }),
+    }),
     ...(resolveCanonicalWorkspaceFile !== undefined && {
       resolveCanonicalWorkspaceFile: (options) =>
         resolveCanonicalWorkspaceFile({ ...options, signal: wrapSignal(options.signal) }),

@@ -3,6 +3,7 @@ import { createConnectionSession } from "#sandbox/runtime/session.js";
 import { executeWriteFileOnSandbox } from "#sandbox/runtime/write-file.js";
 import { bindSandboxAbortSignal } from "#sandbox/runtime/abort-bound-session.js";
 import {
+  loginShellExecArgs,
   runInternalCommand,
   spawnBoundedCommand,
   writeCanonicalFiles,
@@ -321,7 +322,13 @@ function createTestVercelSandbox(input: VercelTestInput = {}) {
   });
 }
 
-async function createTestVercelSession() {
+async function createTestVercelSession(
+  overrides: {
+    readonly createOptions?: NonNullable<
+      Parameters<typeof createTestVercelSandbox>[0]
+    >["createOptions"];
+  } = {},
+) {
   const templateSandbox = createMockSandbox({ name: "template" });
   const sessionSandbox = createMockSandbox({ name: "session" });
   const sandboxModule = {
@@ -331,6 +338,7 @@ async function createTestVercelSession() {
     },
   };
   const provider = createTestVercelSandbox({
+    ...overrides,
     loadSandboxModule: async () => sandboxModule as never,
   });
 
@@ -2102,7 +2110,7 @@ describe("createVercelSandbox", () => {
 
     expect(sessionSandbox.stop).toHaveBeenCalledTimes(1);
     expect(sessionSandbox.runCommand).toHaveBeenCalledWith(
-      expect.objectContaining({ args: ["-lc", "printf resumed"], cmd: "bash" }),
+      expect.objectContaining({ args: loginShellExecArgs("printf resumed"), cmd: "bash" }),
     );
   });
 
@@ -2518,7 +2526,7 @@ describe("createVercelSandbox", () => {
     expect(sessionSandbox.runCommand).toHaveBeenCalledTimes(1);
     expect(sessionSandbox.runCommand).toHaveBeenCalledWith(
       expect.objectContaining({
-        args: ["-lc", "printenv DEPLOY_ENV"],
+        args: loginShellExecArgs("printenv DEPLOY_ENV"),
         cmd: "bash",
         detached: true,
         env: { DEPLOY_ENV: "staging" },
@@ -2536,7 +2544,7 @@ describe("createVercelSandbox", () => {
     await expect(bounded.wait()).resolves.toEqual({ exitCode: 0 });
     expect(sessionSandbox.runCommand).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        args: ["-lc", "echo bounded"],
+        args: loginShellExecArgs("echo bounded"),
         cmd: "bash",
         detached: false,
         env: { DEPLOY_ENV: "staging" },
@@ -3390,5 +3398,38 @@ describe("Vercel active timeout", () => {
     await expect(reopened.removePath({ path: "old", force: true })).rejects.toThrow("gone");
     expect(pooling!.isReusable?.()).toBe(false);
     await sandboxConnectionDisposal(reopened)?.();
+  });
+
+  it("exposes live ports, getPortUrl, and static homeDir for the default eve base image", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    const routes = [
+      { port: 3000, subdomain: "sbx-3000", url: "https://sbx-3000.vercel.run" },
+      { port: 4000, subdomain: "sbx-4000", url: "https://sbx-4000.vercel.run" },
+    ];
+    Object.assign(sessionSandbox, {
+      domain: vi.fn((port: number) => {
+        const route = routes.find((r) => r.port === port);
+        if (route === undefined) throw new Error(`No route for port ${port}`);
+        return `https://${route.subdomain}.vercel.run`;
+      }),
+      routes,
+    });
+
+    expect(handle.connection.homeDir).toBe("/home/vercel-sandbox");
+    expect(handle.sandbox.ports).toEqual([3000, 4000]);
+    expect(handle.sandbox.getPortUrl({ port: 4000 })).toBe("https://sbx-4000.vercel.run");
+    expect(handle.sandbox.getPortUrl({ port: 3000, protocol: "http" })).toBe(
+      "http://sbx-3000.vercel.run",
+    );
+    routes.push({ port: 8080, subdomain: "sbx-8080", url: "https://sbx-8080.vercel.run" });
+    expect(handle.sandbox.ports).toEqual([3000, 4000, 8080]);
+  });
+
+  it("omits static homeDir for custom Vercel Sandbox images", async () => {
+    const { handle } = await createTestVercelSession({
+      createOptions: { image: "ubuntu:24.04" },
+    });
+
+    expect(handle.connection.homeDir).toBeUndefined();
   });
 });

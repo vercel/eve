@@ -2,7 +2,7 @@ import type {
   SandboxNetworkOptions,
   SandboxNetworkPolicy,
 } from "#shared/sandbox-network-policy.js";
-import type { SandboxSession } from "#shared/sandbox-session.js";
+import type { SandboxPortUrlOptions, SandboxSession } from "#shared/sandbox-session.js";
 
 /**
  * Options accepted by Vercel sandbox environment constructors. Forwarded to Vercel
@@ -129,6 +129,10 @@ export interface VercelSandboxNetworkPolicyOptions {
 export interface VercelSandboxSession extends SandboxSession {
   /** Name of the live Vercel Sandbox (stable across stop/resume for the session). */
   readonly name: string;
+  /** Exposed port numbers configured on the live Vercel Sandbox. */
+  readonly ports: readonly number[];
+  /** Resolves the public URL for an exposed port on the live Vercel Sandbox. */
+  getPortUrl(options: SandboxPortUrlOptions): string;
   /** Applies a firewall policy to the live Vercel Sandbox. */
   setNetworkPolicy(
     policy: SandboxNetworkPolicy,

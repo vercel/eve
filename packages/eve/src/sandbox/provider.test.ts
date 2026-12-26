@@ -3,7 +3,13 @@ import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import type * as Vercel from "@vercel/sandbox";
 import { createSandboxPrepareContext, type SandboxTemplateResources } from "#sandbox/prewarm.js";
-import { defineSandboxProvider, type SandboxConnection } from "#sandbox/provider.js";
+import {
+  defineSandboxProvider,
+  resolvePersistedSandboxSessionState,
+  withAdoptedSandboxSessionStates,
+  type SandboxConnection,
+  type SandboxSessionState,
+} from "#public/sandbox/provider.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 import { DockerSandbox } from "#sandbox/providers/docker.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -211,6 +217,55 @@ describe("defineSandboxProvider", () => {
     expect(copy).toContain("cp -a '/eve/res ources'/workspace/. '/srv/app'/");
     expect(copy).toContain(`cp -a '/eve/res ources'/skills/. "$HOME/.agents/skills/"`);
     expect(inline.calls).toEqual(["write /srv/app/seed.txt"]);
+  });
+
+  it("exports withAdoptedSandboxSessionStates and resolvePersistedSandboxSessionState for custom provider migrations", () => {
+    const provider = defineSandboxProvider({
+      name: "custom-wrapper",
+      stateProtocolVersion: 2,
+      environment() {
+        return withAdoptedSandboxSessionStates(
+          {
+            prepare: async () => ({}),
+            start: async () => {
+              throw new Error("unused");
+            },
+            resume: async () => {
+              throw new Error("unused");
+            },
+            onSessionEnd: async () => {},
+          },
+          (persisted: SandboxSessionState) =>
+            persisted.providerName === "default"
+              ? { migratedFrom: "default", inner: persisted.state }
+              : undefined,
+        );
+      },
+    });
+    const env = provider.environment();
+    const adopted = resolvePersistedSandboxSessionState(
+      {
+        generation: "gen-1",
+        providerName: "default",
+        state: { provider: "vercel", state: { sandboxName: "s1", version: 3 } },
+        stateProtocolVersion: 1,
+      },
+      env,
+    );
+    expect(adopted).toEqual({
+      generation: "gen-1",
+      providerName: "custom-wrapper",
+      state: {
+        migratedFrom: "default",
+        inner: { provider: "vercel", state: { sandboxName: "s1", version: 3 } },
+      },
+      stateProtocolVersion: 2,
+    });
+    const unadopted = resolvePersistedSandboxSessionState(
+      { providerName: "other", state: {}, stateProtocolVersion: 1 },
+      env,
+    );
+    expect(unadopted?.providerName).toBe("other");
   });
 });
 

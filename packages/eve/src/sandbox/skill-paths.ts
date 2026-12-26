@@ -1,4 +1,8 @@
-import { getSessionSkillsRoot, runInternalCommand } from "#sandbox/runtime/internal-shell.js";
+import {
+  getSessionHomeDir,
+  getSessionSkillsRoot,
+  runInternalCommand,
+} from "#sandbox/runtime/internal-shell.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 
 const MODEL_HOME_ROOT = "$HOME";
@@ -65,6 +69,10 @@ function replacePrefix(path: string, prefix: string, root: string): string {
 }
 
 async function resolveSandboxHome(sandbox: SandboxSession): Promise<string | null> {
+  const declared = getSessionHomeDir(sandbox);
+  if (declared !== undefined && isUsableSandboxDirectory(declared)) {
+    return normalizeSandboxDirectory(declared);
+  }
   const cached = sandboxHomeCache.get(sandbox);
   if (cached !== undefined) return await cached;
 

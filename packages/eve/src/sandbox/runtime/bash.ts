@@ -9,10 +9,10 @@ import {
 import { shellQuote } from "#shared/shell-quote.js";
 import {
   capLineLength,
-  MAX_LINE_LENGTH,
-  MAX_OUTPUT_BYTES,
-  MAX_OUTPUT_LINES,
+  resolveOutputTruncationBudget,
   truncateTail,
+  type OutputTruncationBudget,
+  type ResolvedOutputTruncationBudget,
 } from "#sandbox/runtime/truncate-output.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
@@ -29,25 +29,26 @@ export function resolveBashYieldSeconds(yieldSeconds: number | undefined): numbe
 
 const JOB_ROOT = "/tmp/.eve/jobs";
 const MAX_LOG_COMMAND_LENGTH = 240;
-const MAX_BASH_INTERNAL_OUTPUT_BYTES = MAX_OUTPUT_BYTES + 8 * 1024;
+const BASH_INTERNAL_OUTPUT_OVERHEAD_BYTES = 8 * 1024;
 const MAX_BASH_CONTROL_OUTPUT_BYTES = 4 * 1024;
-const STREAM_TAIL_THRESHOLD_BYTES = 512 * 1024;
-const STREAM_TAIL_BYTES = MAX_OUTPUT_BYTES * 2;
 const FALLBACK_KILL_GRACE_MS = 500;
 const FALLBACK_FINISH_GRACE_MS = 2_000;
 
-const MEASURE_STREAM = `_eve_keep=0
+function buildMeasureStream(budget: ResolvedOutputTruncationBudget): string {
+  return `_eve_keep=0
 _eve_measure_stream() {
   [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] || return 1
   _eve_bytes=$(wc -c 2>/dev/null < "$1") || { _eve_bytes=0; _eve_keep=1; }
-  if [ "$_eve_bytes" -ge ${MAX_OUTPUT_BYTES} ]; then
+  if [ "$_eve_bytes" -ge ${budget.maxBytes} ]; then
     _eve_keep=1
-  elif [ "$_eve_keep" -eq 0 ] && [ "$_eve_bytes" -gt ${Math.min(MAX_OUTPUT_LINES, MAX_LINE_LENGTH)} ]; then
-    LC_ALL=C awk 'NR > ${MAX_OUTPUT_LINES} || length($0) > ${MAX_LINE_LENGTH} { exit 1 }' 2>/dev/null < "$1" || _eve_keep=1
+  elif [ "$_eve_keep" -eq 0 ] && [ "$_eve_bytes" -gt ${Math.min(budget.maxLines, budget.maxLineLength)} ]; then
+    LC_ALL=C awk 'NR > ${budget.maxLines} || length($0) > ${budget.maxLineLength} { exit 1 }' 2>/dev/null < "$1" || _eve_keep=1
   fi
 }`;
+}
 
-const LAUNCHER = `_eve_d=$1 _eve_cmd=$2 _eve_retained=$3
+function buildLauncher(budget: ResolvedOutputTruncationBudget): string {
+  return `_eve_d=$1 _eve_cmd=$2 _eve_retained=$3
 shift 3
 mkdir -p "$_eve_d" 2>/dev/null || { unset _eve_retained; eval "$_eve_cmd"; exit; }
 trap 'exit 0' USR1
@@ -68,11 +69,11 @@ wait "$pid" 2> /dev/null
 code=$?
 trap - TERM HUP
 mkdir "$_eve_d/claimed" 2> /dev/null || exit 0
-${MEASURE_STREAM}
+${buildMeasureStream(budget)}
 for _eve_s in stdout stderr; do
   if _eve_measure_stream "$_eve_d/$_eve_s"; then
-    if [ "$_eve_bytes" -gt ${STREAM_TAIL_THRESHOLD_BYTES} ]; then
-      if [ "$_eve_s" = stdout ]; then tail -c ${STREAM_TAIL_BYTES} "$_eve_d/$_eve_s"; else tail -c ${STREAM_TAIL_BYTES} "$_eve_d/$_eve_s" >&2; fi
+    if [ "$_eve_bytes" -gt ${budget.maxBytes} ]; then
+      if [ "$_eve_s" = stdout ]; then tail -c ${budget.maxBytes * 2} "$_eve_d/$_eve_s"; else tail -c ${budget.maxBytes * 2} "$_eve_d/$_eve_s" >&2; fi
     else
       if [ "$_eve_s" = stdout ]; then cat "$_eve_d/$_eve_s"; else cat "$_eve_d/$_eve_s" >&2; fi
     fi
@@ -85,6 +86,7 @@ else
   [ -f "$_eve_d/stderr" ] && [ ! -L "$_eve_d/stderr" ] && printf '%s' "$_eve_retained" >&2
 fi
 exit "$code"`;
+}
 
 export interface BashInput {
   readonly command: string;
@@ -93,6 +95,9 @@ export interface BashInput {
 
 export interface BashExecutionOptions {
   readonly abortSignal?: AbortSignal;
+  readonly maxLineLength?: number;
+  readonly maxOutputBytes?: number;
+  readonly maxOutputLines?: number;
   readonly onTimeout?: "background" | "kill";
   readonly yieldSeconds?: number;
   readonly yieldSignal?: AbortSignal;
@@ -145,6 +150,7 @@ export async function executeBashOnSandbox(
   const command = formatCommand(args.command);
   logDevelopmentSandboxCommand(`eve: starting sandbox command: ${command}`);
   const waitSeconds = resolveBashWaitSeconds(args.timeout, options.yieldSeconds);
+  const budget = resolveBashBudget(options);
   const result = await withDevelopmentSandboxProgress(command, () =>
     runCommand(
       sandbox,
@@ -153,6 +159,7 @@ export async function executeBashOnSandbox(
       options.abortSignal,
       options.onTimeout,
       options.yieldSignal,
+      budget,
     ),
   );
   logDevelopmentSandboxCommand(
@@ -161,6 +168,16 @@ export async function executeBashOnSandbox(
       : `eve: sandbox command finished (exit ${result.exitCode}): ${command}`,
   );
   return result;
+}
+
+function resolveBashBudget(
+  options?: Pick<BashExecutionOptions, "maxLineLength" | "maxOutputBytes" | "maxOutputLines">,
+): ResolvedOutputTruncationBudget {
+  return resolveOutputTruncationBudget({
+    maxBytes: options?.maxOutputBytes,
+    maxLineLength: options?.maxLineLength,
+    maxLines: options?.maxOutputLines,
+  });
 }
 
 export function resolveBashWaitSeconds(
@@ -204,15 +221,20 @@ const byteTail = (text: string, totalBytes: number): BoundedTail => ({
   text,
 });
 
-function buildStreamReadCommands(marker: string, quotedDir: string, codeExpr: string): string[] {
+function buildStreamReadCommands(
+  marker: string,
+  quotedDir: string,
+  codeExpr: string,
+  budget: ResolvedOutputTruncationBudget,
+): string[] {
   return [
-    MEASURE_STREAM,
+    buildMeasureStream(budget),
     `out_bytes=0; err_bytes=0`,
     `_eve_measure_stream stdout && out_bytes=$_eve_bytes`,
     `_eve_measure_stream stderr && err_bytes=$_eve_bytes`,
     `printf '%s done %s %d %d %s\\n' ${marker} ${codeExpr} "$out_bytes" "$err_bytes" "$_eve_keep"`,
-    `[ -f stdout ] && [ ! -L stdout ] && tail -c ${MAX_OUTPUT_BYTES} stdout 2>/dev/null`,
-    `[ -f stderr ] && [ ! -L stderr ] && tail -c ${MAX_OUTPUT_BYTES} stderr >&2 2>/dev/null`,
+    `[ -f stdout ] && [ ! -L stdout ] && tail -c ${budget.maxBytes} stdout 2>/dev/null`,
+    `[ -f stderr ] && [ ! -L stderr ] && tail -c ${budget.maxBytes} stderr >&2 2>/dev/null`,
     `[ "$_eve_keep" -eq 0 ] && rm -rf ${quotedDir}`,
   ];
 }
@@ -221,6 +243,7 @@ function parseReadStreamsOutput(
   raw: { readonly stdout: string; readonly stderr: string },
   marker: string,
   directory: string,
+  budget: ResolvedOutputTruncationBudget,
 ): { readonly exitCode: number; readonly streams: BashStreams } | undefined {
   const match = new RegExp(`(?:^|\\n)${marker} done (\\d+) (\\d+) (\\d+) (\\d+)\\n`).exec(
     raw.stdout,
@@ -236,6 +259,7 @@ function parseReadStreamsOutput(
         stderr: byteTail(raw.stderr, Number(match[3])),
         stdout: byteTail(stdoutText, Number(match[2])),
       },
+      budget,
       match[4] === "1" ? directory : undefined,
     ),
   };
@@ -244,10 +268,12 @@ function parseReadStreamsOutput(
 export async function pollBashJobOnSandbox(
   sandbox: SandboxSession,
   handoff: BashJobHandoff,
+  outputBudget?: OutputTruncationBudget,
 ): Promise<
   | { readonly status: "running" }
   | { readonly result: BashCompletedResult; readonly status: "completed" }
 > {
+  const budget = resolveOutputTruncationBudget(outputBudget);
   const pid = assertValidPid(handoff.pid);
   const marker = `eve-bash-poll:${randomUUID().slice(0, 8)}`;
   const quoted = shellQuote(handoff.directory);
@@ -266,14 +292,14 @@ export async function pollBashJobOnSandbox(
       `    case "$raw_exit" in 0|[1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]) code="$raw_exit" ;; esac`,
       `  fi`,
       `fi`,
-      ...buildStreamReadCommands(marker, quoted, '"$code"'),
+      ...buildStreamReadCommands(marker, quoted, '"$code"', budget),
     ].join("\n"),
-    maxOutputBytes: MAX_BASH_INTERNAL_OUTPUT_BYTES,
+    maxOutputBytes: budget.maxBytes + BASH_INTERNAL_OUTPUT_OVERHEAD_BYTES,
   });
   if (new RegExp(`(?:^|\\n)${marker} running(?:\\n|$)`).test(raw.stdout)) {
     return { status: "running" };
   }
-  const parsed = parseReadStreamsOutput(raw, marker, handoff.directory);
+  const parsed = parseReadStreamsOutput(raw, marker, handoff.directory, budget);
   if (parsed === undefined) {
     return {
       result: {
@@ -318,7 +344,9 @@ export async function timeoutBashJobOnSandbox(
   sandbox: SandboxSession,
   handoff: BashJobHandoff,
   message: string,
+  outputBudget?: OutputTruncationBudget,
 ): Promise<BashCompletedResult> {
+  const budget = resolveOutputTruncationBudget(outputBudget);
   const pid = assertValidPid(handoff.pid);
   const marker = `eve-bash-timeout:${randomUUID().slice(0, 8)}`;
   const quoted = shellQuote(handoff.directory);
@@ -327,11 +355,11 @@ export async function timeoutBashJobOnSandbox(
       command: [
         killProcessGroupShell(pid),
         `cd ${quoted} 2>/dev/null || exit 0`,
-        ...buildStreamReadCommands(marker, quoted, "124"),
+        ...buildStreamReadCommands(marker, quoted, "124", budget),
       ].join("\n"),
-      maxOutputBytes: MAX_BASH_INTERNAL_OUTPUT_BYTES,
+      maxOutputBytes: budget.maxBytes + BASH_INTERNAL_OUTPUT_OVERHEAD_BYTES,
     });
-    const parsed = parseReadStreamsOutput(raw, marker, handoff.directory);
+    const parsed = parseReadStreamsOutput(raw, marker, handoff.directory, budget);
     if (parsed !== undefined) {
       return {
         exitCode: 124,
@@ -358,6 +386,7 @@ async function runCommand(
   signal: AbortSignal | undefined,
   onTimeout: "background" | "kill" = "background",
   yieldSignal?: AbortSignal,
+  budget: ResolvedOutputTruncationBudget = resolveOutputTruncationBudget(),
 ): Promise<BashResult> {
   signal?.throwIfAborted();
   const id = randomUUID();
@@ -382,28 +411,34 @@ async function runCommand(
   try {
     const child = await spawnBoundedCommand(sandbox, {
       signal: controller.signal,
-      command: launchCommand(command, directory, retainedMarker),
+      command: launchCommand(command, directory, retainedMarker, budget),
     });
     const finished = Promise.all([
-      readTail(child.stdout, retainedMarker),
-      readTail(child.stderr, retainedMarker),
+      readTail(child.stdout, retainedMarker, budget),
+      readTail(child.stderr, retainedMarker, budget),
       child.wait(),
-    ]).then(([stdout, stderr, { exitCode }]) => ({ exitCode, stderr, stdout }));
+    ]).then(([stdout, stderr, waitResult]) => ({
+      exitCode: waitResult.exitCode,
+      stderr: withOmittedBytes(stderr, waitResult.stderrOmittedBytes),
+      stdout: withOmittedBytes(stdout, waitResult.stdoutOmittedBytes),
+    }));
     const startedAt = Date.now();
     const waited = await waitUpToOrYield(finished, waitSeconds * 1000, yieldSignal);
-    if (waited.kind === "done") return completed(directory, waited.value);
+    if (waited.kind === "done") return completed(directory, waited.value, budget);
     let yielded = waited.kind === "yielded";
-    let running = await claimRunningJob(sandbox, directory, jobId, waitSeconds);
+    let running = await claimRunningJob(sandbox, directory, jobId, waitSeconds, budget);
     if (running === undefined && yielded) {
       const remainingMs = Math.max(0, waitSeconds * 1000 - (Date.now() - startedAt));
       const finishedAfterYield = await waitUpTo(finished, remainingMs);
-      if (finishedAfterYield !== undefined) return completed(directory, finishedAfterYield);
+      if (finishedAfterYield !== undefined) {
+        return completed(directory, finishedAfterYield, budget);
+      }
       yielded = false;
-      running = await claimRunningJob(sandbox, directory, jobId, waitSeconds);
+      running = await claimRunningJob(sandbox, directory, jobId, waitSeconds, budget);
     }
     if (running === undefined) {
       const raced = await waitUpTo(finished, FALLBACK_FINISH_GRACE_MS);
-      if (raced !== undefined) return completed(directory, raced);
+      if (raced !== undefined) return completed(directory, raced, budget);
       const settled = finished.catch(() => undefined);
       await Promise.resolve(child.kill()).catch(() => {});
       let aborted = await waitUpTo(settled, FALLBACK_KILL_GRACE_MS);
@@ -415,13 +450,16 @@ async function runCommand(
       const timeoutMsg = `Command timed out after ${waitSeconds} seconds.`;
       if (aborted !== undefined) {
         return {
-          ...formatStreams({
-            stderr: {
-              overflowed: aborted.stderr.overflowed,
-              text: appendLine(aborted.stderr.text, timeoutMsg),
+          ...formatStreams(
+            {
+              stderr: {
+                overflowed: aborted.stderr.overflowed,
+                text: appendLine(aborted.stderr.text, timeoutMsg),
+              },
+              stdout: aborted.stdout,
             },
-            stdout: aborted.stdout,
-          }),
+            budget,
+          ),
           exitCode: aborted.exitCode !== 0 ? aborted.exitCode : 124,
           status: "completed",
         };
@@ -458,11 +496,23 @@ async function runCommand(
   }
 }
 
-function launchCommand(command: string, directory: string, retainedMarker: string): string {
+function withOmittedBytes(tail: BoundedTail, omittedBytes: number | undefined): BoundedTail {
+  if (omittedBytes === undefined || !Number.isFinite(omittedBytes) || omittedBytes <= 0) {
+    return tail;
+  }
+  return { ...tail, overflowed: true };
+}
+
+function launchCommand(
+  command: string,
+  directory: string,
+  retainedMarker: string,
+  budget: ResolvedOutputTruncationBudget,
+): string {
   return [
     `if command -v bash >/dev/null 2>&1 && kill -0 "$$" 2>/dev/null; then`,
     `  set -- ${shellQuote(directory)} ${shellQuote(command)} ${shellQuote(retainedMarker)}`,
-    `  eval ${shellQuote(LAUNCHER)}`,
+    `  eval ${shellQuote(buildLauncher(budget))}`,
     `fi`,
     `eval ${shellQuote(command)}`,
   ].join("\n");
@@ -473,6 +523,7 @@ async function claimRunningJob(
   directory: string,
   jobId: string,
   waitSeconds: number,
+  budget: ResolvedOutputTruncationBudget,
 ): Promise<BashRunningResult | undefined> {
   const marker = `eve-bash:${jobId}`;
   const raw = await runInternalCommand(sandbox, {
@@ -485,10 +536,10 @@ async function claimRunningJob(
       `job_pid="$(head -c 16 pid 2>/dev/null)"`,
       `case "$job_pid" in ''|*[!0-9]*) exit 0 ;; esac`,
       `printf '%s %s %s %s\\n' ${marker} "$job_pid" "$(($(wc -c < stdout)))" "$(($(wc -c < stderr)))"`,
-      `tail -c ${MAX_OUTPUT_BYTES} stdout`,
-      `tail -c ${MAX_OUTPUT_BYTES} stderr >&2`,
+      `tail -c ${budget.maxBytes} stdout`,
+      `tail -c ${budget.maxBytes} stderr >&2`,
     ].join("\n"),
-    maxOutputBytes: MAX_BASH_INTERNAL_OUTPUT_BYTES,
+    maxOutputBytes: budget.maxBytes + BASH_INTERNAL_OUTPUT_OVERHEAD_BYTES,
   });
   const match = new RegExp(`(?:^|\\n)${marker} (\\d+) (\\d+) (\\d+)\\n`).exec(raw.stdout);
   if (match === null) return undefined;
@@ -500,6 +551,7 @@ async function claimRunningJob(
         stderr: byteTail(raw.stderr, Number(match[3])),
         stdout: byteTail(stdout, Number(match[2])),
       },
+      budget,
       directory,
     ),
     message:
@@ -517,6 +569,7 @@ async function claimRunningJob(
 async function readTail(
   stream: ReadableStream<Uint8Array>,
   retainedMarker: string,
+  budget: ResolvedOutputTruncationBudget,
 ): Promise<BoundedTail> {
   const decoder = new TextDecoder();
   const lines: { readonly text: string; readonly bytes: number }[] = [];
@@ -525,18 +578,18 @@ async function readTail(
   let current = "";
   let overflowed = false;
   const append = (text: string) => {
-    if (current.length <= MAX_LINE_LENGTH) {
-      current += text.slice(0, MAX_LINE_LENGTH + 1 - current.length);
+    if (current.length <= budget.maxLineLength) {
+      current += text.slice(0, budget.maxLineLength + 1 - current.length);
     }
   };
   const finishLine = () => {
-    const bytes = Buffer.byteLength(capLineLength(current)) + 1;
+    const bytes = Buffer.byteLength(capLineLength(current, budget.maxLineLength)) + 1;
     lines.push({ bytes, text: current });
     keptBytes += bytes;
     current = "";
     while (
-      keptBytes - lines[first]!.bytes > MAX_OUTPUT_BYTES ||
-      lines.length - first > MAX_OUTPUT_LINES
+      keptBytes - lines[first]!.bytes > budget.maxBytes ||
+      lines.length - first > budget.maxLines
     ) {
       keptBytes -= lines[first]!.bytes;
       first++;
@@ -623,9 +676,10 @@ async function waitUpTo<T>(promise: Promise<T>, ms: number): Promise<T | undefin
 function completed(
   directory: string,
   done: { readonly exitCode: number; readonly stderr: BoundedTail; readonly stdout: BoundedTail },
+  budget: ResolvedOutputTruncationBudget,
 ): BashCompletedResult {
   return {
-    ...formatStreams(done, directory),
+    ...formatStreams(done, budget, directory),
     exitCode: done.exitCode,
     status: "completed",
   };
@@ -633,10 +687,11 @@ function completed(
 
 function formatStreams(
   streams: { readonly stderr: BoundedTail; readonly stdout: BoundedTail },
+  budget: ResolvedOutputTruncationBudget,
   outputDirectory?: string,
 ): BashStreams {
-  const stdout = formatStream("stdout", streams.stdout, outputDirectory);
-  const stderr = formatStream("stderr", streams.stderr, outputDirectory);
+  const stdout = formatStream("stdout", streams.stdout, budget, outputDirectory);
+  const stderr = formatStream("stderr", streams.stderr, budget, outputDirectory);
   return {
     stderr: stderr.output,
     stdout: stdout.output,
@@ -647,9 +702,10 @@ function formatStreams(
 function formatStream(
   name: "stderr" | "stdout",
   tail: BoundedTail,
+  budget: ResolvedOutputTruncationBudget,
   outputDirectory: string | undefined,
 ): { readonly output: string; readonly truncated: boolean } {
-  const result = truncateTail(tail.text);
+  const result = truncateTail(tail.text, budget);
   const rest =
     outputDirectory === undefined || tail.fileRetained === false
       ? ""
@@ -657,7 +713,7 @@ function formatStream(
   if (!tail.overflowed && !result.truncated) {
     const note =
       result.lineTruncated && rest !== ""
-        ? `[${name} truncated: line exceeded ${MAX_LINE_LENGTH} chars${rest}]\n`
+        ? `[${name} truncated: line exceeded ${budget.maxLineLength} chars${rest}]\n`
         : "";
     return { output: note + result.output, truncated: result.lineTruncated };
   }

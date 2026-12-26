@@ -11,11 +11,18 @@
   "SandboxProviderDefinition",
   "SandboxProviderFiles",
   "SandboxProviderImplementation",
+  "SandboxReadTextRangeOptions",
+  "SandboxReadTextRangeResult",
   "SandboxSessionContext",
   "SandboxSessionEndOptions",
   "SandboxSessionGoneError",
   "SandboxSessionIdleOptions",
+  "SandboxSessionState",
+  "SandboxSessionStateAdopter",
+  "SandboxSessionStateTarget",
   "SandboxTemplateNotProvisionedError",
   "WithPrepareOption",
-  "defineSandboxProvider"
+  "defineSandboxProvider",
+  "resolvePersistedSandboxSessionState",
+  "withAdoptedSandboxSessionStates"
 ]

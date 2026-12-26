@@ -19,6 +19,7 @@ import { Readable, Writable } from "node:stream";
 
 import { resolveLocalProviderSessionRootPath } from "#sandbox/runtime/bindings/local-provider-utils.js";
 import {
+  loginShellExecArgs,
   type CanonicalWorkspaceFileResolution,
   withConnectionFastPaths,
 } from "#sandbox/runtime/internal-shell.js";
@@ -359,9 +360,15 @@ function createHostConnection(input: {
     shell,
     skillsDir,
   } = input;
-  const primaryArgs = loginShell ? ["-lc", "--"] : ["-c", "--"];
   const bashShell = basename(shell) === "bash";
-  const fastArgs = bashShell ? ["--noprofile", "--norc", "-c", "--"] : ["-c", "--"];
+  const primaryArgsFor = (command: string): string[] =>
+    loginShell
+      ? bashShell
+        ? loginShellExecArgs(command, shell)
+        : ["-lc", "--", command]
+      : ["-c", "--", command];
+  const fastArgsFor = (command: string): string[] =>
+    bashShell ? ["--noprofile", "--norc", "-c", "--", command] : ["-c", "--", command];
 
   const commandEnv = (callEnv: Readonly<Record<string, string>>) =>
     resolveHostEnvironment({
@@ -373,8 +380,18 @@ function createHostConnection(input: {
       skillsDir,
     });
 
+  const resolvedDefaultHome = commandEnv({}).HOME;
+  const declaredHomeDir =
+    resolvedDefaultHome !== undefined &&
+    posix.isAbsolute(resolvedDefaultHome) &&
+    !resolvedDefaultHome.includes("\0") &&
+    !resolvedDefaultHome.includes("\n") &&
+    !resolvedDefaultHome.includes("\r")
+      ? resolvedDefaultHome
+      : undefined;
+
   const spawnWithArgs = async (
-    argsPrefix: readonly string[],
+    argsFor: (command: string) => string[],
     options: {
       readonly command: string;
       readonly env: Readonly<Record<string, string>>;
@@ -384,7 +401,7 @@ function createHostConnection(input: {
     },
   ): Promise<SandboxProcess> => {
     options.signal?.throwIfAborted();
-    const child = spawn(shell, [...argsPrefix, options.command], {
+    const child = spawn(shell, argsFor(options.command), {
       cwd: options.workingDirectory,
       detached: true,
       env: commandEnv(options.env) as NodeJS.ProcessEnv,
@@ -412,6 +429,8 @@ function createHostConnection(input: {
   };
 
   const connection: SandboxConnection = {
+    ...(declaredHomeDir !== undefined && { homeDir: declaredHomeDir }),
+    skillsRoot: skillsDir,
     workspaceRoot: cwd,
     async readFile({ path, signal }) {
       signal?.throwIfAborted();
@@ -434,7 +453,7 @@ function createHostConnection(input: {
         recursive: options.recursive === true,
       });
     },
-    spawn: (options) => spawnWithArgs(primaryArgs, options),
+    spawn: (options) => spawnWithArgs(primaryArgsFor, options),
     stop: () => stopSessionProcesses(sessionKey, jobsDir),
     async writeFiles(options: SandboxWriteFilesOptions) {
       for (const file of options.files) {
@@ -451,7 +470,7 @@ function createHostConnection(input: {
       resolveCanonicalWorkspaceFile: resolveHostCanonicalWorkspaceFile,
       skillsRoot: skillsDir,
       async runFast(cmdOptions): Promise<SandboxCommandResult> {
-        const proc = await spawnWithArgs(fastArgs, cmdOptions);
+        const proc = await spawnWithArgs(fastArgsFor, cmdOptions);
         let overflowed = false;
         const onOverflow = () => {
           if (overflowed) return;
