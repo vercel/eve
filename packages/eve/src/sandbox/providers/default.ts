@@ -2,6 +2,7 @@ import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import type { DockerSandboxEnvironmentOptions } from "#sandbox/contracts/docker-sandbox.js";
 import type { SandboxSession } from "#public/sandbox/index.js";
+import type { JustBashNetworkOptions } from "#sandbox/contracts/just-bash-network.js";
 import type { JustBashSandboxCreateOptions } from "#sandbox/contracts/just-bash-sandbox.js";
 import {
   defineSandboxProvider,
@@ -31,6 +32,8 @@ export interface DefaultSandboxEnvironmentOptions extends SandboxIdleTimeoutOpti
   readonly docker?: Omit<DockerSandboxEnvironmentOptions, "idleTimeoutMs">;
   readonly justBash?: {
     readonly autoInstall?: boolean;
+    readonly commandTimeoutMs?: number;
+    readonly network?: JustBashNetworkOptions | false;
     readonly prepare?: (sandbox: SandboxSession) => Promise<void> | void;
   };
   readonly prepare?: (sandbox: SandboxSession) => Promise<void> | void;
@@ -88,12 +91,18 @@ export const DefaultSandbox: SandboxProvider<
 > = defineSandboxProvider({
   name: "default",
   environment(options: Omit<DefaultSandboxEnvironmentOptions, "prepare">) {
+    const ALLOWED_JUST_BASH_KEYS = new Set([
+      "autoInstall",
+      "commandTimeoutMs",
+      "network",
+      "prepare",
+    ]);
     if (
       options.justBash &&
-      Object.keys(options.justBash).some((key) => key !== "autoInstall" && key !== "prepare")
+      Object.keys(options.justBash).some((key) => !ALLOWED_JUST_BASH_KEYS.has(key))
     ) {
       throw new Error(
-        "DefaultSandbox justBash settings support autoInstall and prepare only. Use JustBashSandbox.environment({ experimental }) for customCommands or filesystem.",
+        "DefaultSandbox justBash settings support autoInstall, commandTimeoutMs, network, and prepare only. Use JustBashSandbox.environment({ experimental }) for customCommands or filesystem.",
       );
     }
     const providers = new Map<

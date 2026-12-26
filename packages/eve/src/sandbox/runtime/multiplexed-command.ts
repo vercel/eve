@@ -242,10 +242,13 @@ export function adaptMultiplexedCommandToSandboxProcess<
     stdout: stdout.stream,
     wait() {
       return (waitPromise ??= Promise.resolve().then(async () => {
-        const finished = await command.wait({ signal });
-        disarmKill();
-        await logsDone;
-        return { exitCode: finished.exitCode };
+        try {
+          const finished = await command.wait({ signal });
+          await logsDone;
+          return { exitCode: finished.exitCode };
+        } finally {
+          disarmKill();
+        }
       }));
     },
     kill,

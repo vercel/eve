@@ -4,6 +4,7 @@ import type { SandboxSession } from "#shared/sandbox-session.js";
 import {
   getSessionJobsRoot,
   runInternalCommand,
+  sessionSupportsBackgroundJobs,
   spawnBoundedCommand,
 } from "#sandbox/runtime/internal-shell.js";
 import { shellQuote } from "#shared/shell-quote.js";
@@ -393,9 +394,11 @@ async function runCommand(
   const jobId = id.slice(0, 8);
   const retainedMarker = `eve-bash-retained:${id}`;
   const directory = `${getSessionJobsRoot(sandbox) ?? JOB_ROOT}/${jobId}`;
+  const supportsBackground = sessionSupportsBackgroundJobs(sandbox);
   const controller = new AbortController();
   const cancel = () => {
     controller.abort(signal?.reason);
+    if (!supportsBackground) return;
     const quotedDir = shellQuote(directory);
     void Promise.resolve(
       runInternalCommand(sandbox, {
@@ -411,7 +414,9 @@ async function runCommand(
   try {
     const child = await spawnBoundedCommand(sandbox, {
       signal: controller.signal,
-      command: launchCommand(command, directory, retainedMarker, budget),
+      command: supportsBackground
+        ? launchCommand(command, directory, retainedMarker, budget)
+        : command,
     });
     const finished = Promise.all([
       readTail(child.stdout, retainedMarker, budget),
@@ -423,10 +428,16 @@ async function runCommand(
       stdout: withOmittedBytes(stdout, waitResult.stdoutOmittedBytes),
     }));
     const startedAt = Date.now();
-    const waited = await waitUpToOrYield(finished, waitSeconds * 1000, yieldSignal);
+    const waited = await waitUpToOrYield(
+      finished,
+      waitSeconds * 1000,
+      supportsBackground ? yieldSignal : undefined,
+    );
     if (waited.kind === "done") return completed(directory, waited.value, budget);
     let yielded = waited.kind === "yielded";
-    let running = await claimRunningJob(sandbox, directory, jobId, waitSeconds, budget);
+    let running = supportsBackground
+      ? await claimRunningJob(sandbox, directory, jobId, waitSeconds, budget)
+      : undefined;
     if (running === undefined && yielded) {
       const remainingMs = Math.max(0, waitSeconds * 1000 - (Date.now() - startedAt));
       const finishedAfterYield = await waitUpTo(finished, remainingMs);

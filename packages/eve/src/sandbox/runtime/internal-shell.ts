@@ -66,6 +66,7 @@ export interface ConnectionFastPaths {
   readonly runLogin?: ConnectionCommandRunner;
   readonly skillsRoot?: string;
   readonly spawnBounded?: ConnectionBoundedSpawner;
+  readonly supportsBackgroundJobs?: boolean;
   readonly writeCanonicalFiles?: ConnectionCanonicalFileWriter;
 }
 
@@ -98,6 +99,7 @@ export interface SessionFastPaths {
   readonly runFast?: SessionCommandRunner;
   readonly skillsRoot?: string;
   readonly spawnBounded?: SessionBoundedSpawner;
+  readonly supportsBackgroundJobs?: boolean;
   readonly writeCanonicalFiles?: SessionCanonicalFileWriter;
 }
 
@@ -142,6 +144,10 @@ export function getSessionTextRangeReader(sandbox: object): SessionTextRangeRead
   return sessionFastPaths.get(sandbox)?.readTextRange;
 }
 
+export function sessionSupportsBackgroundJobs(sandbox: object): boolean {
+  return sessionFastPaths.get(sandbox)?.supportsBackgroundJobs !== false;
+}
+
 export function forwardSessionFastPaths<Target extends object>(
   source: object,
   target: Target,
@@ -161,6 +167,7 @@ export function forwardSessionFastPaths<Target extends object>(
     runFast,
     skillsRoot,
     spawnBounded,
+    supportsBackgroundJobs,
     writeCanonicalFiles,
   } = paths;
   sessionFastPaths.set(target, {
@@ -187,6 +194,7 @@ export function forwardSessionFastPaths<Target extends object>(
     ...(spawnBounded !== undefined && {
       spawnBounded: (options) => spawnBounded({ ...options, signal: wrapSignal(options.signal) }),
     }),
+    ...(supportsBackgroundJobs !== undefined && { supportsBackgroundJobs }),
     ...(writeCanonicalFiles !== undefined && {
       writeCanonicalFiles: (options) =>
         writeCanonicalFiles({ ...options, signal: wrapSignal(options.signal) }),
