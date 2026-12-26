@@ -34,6 +34,10 @@ export const nav = [
     href: "/changelog",
   },
   {
+    label: "Enterprise",
+    href: "/enterprise",
+  },
+  {
     label: "Deploy",
     href: "https://vercel.com/new/agent",
   },
