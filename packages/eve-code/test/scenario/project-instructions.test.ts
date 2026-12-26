@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   type ProjectInstructionsFile,
@@ -61,4 +62,16 @@ test("caps a large file in the sandbox and points the model at the rest", async 
     const note = `\n\n[truncated: read ${join(root, "AGENTS.md")} for the rest]`;
     assert.equal(file?.content, `${"x".repeat(64_000)}${note}`);
   });
+});
+
+test("reports a failed read instead of returning partial content", async () => {
+  const sandbox = {
+    resolvePath: () => fileURLToPath(import.meta.url),
+    run: async ({ command }: { command: string }) =>
+      execFileAsync("bash", ["-c", `head() { echo denied >&2; return 1; }; ${command}`]).then(
+        ({ stderr, stdout }) => ({ exitCode: 0, stderr, stdout }),
+        ({ code, stderr, stdout }) => ({ exitCode: code as number, stderr, stdout }),
+      ),
+  };
+  await assert.rejects(readProjectInstructions(sandbox), /Could not read project instructions/);
 });
