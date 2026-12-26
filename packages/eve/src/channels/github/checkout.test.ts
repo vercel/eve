@@ -218,4 +218,103 @@ describe("GitHub checkout", () => {
       "GitHub checkout requires a GitHub App installation id or installation token.",
     );
   });
+
+  it("supports command-delivered checkout on non-firewall sandboxes and enterprise webBaseUrl hosts", async () => {
+    const headSha = "f".repeat(40);
+    const installationToken = vi.fn().mockResolvedValue("ghs_ghes_secret");
+    const runCalls: Array<{ command: string; env?: Readonly<Record<string, string>> }> = [];
+    const sandbox = mockSandbox({
+      run(options) {
+        runCalls.push({ command: options.command, env: options.env });
+        if (options.command.includes("git rev-parse HEAD 2>/dev/null")) {
+          return { exitCode: 128, stderr: "", stdout: "" };
+        }
+        if (options.command.includes("git rev-parse HEAD")) {
+          return { exitCode: 0, stderr: "", stdout: `${headSha}\n` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+    });
+    const { setNetworkPolicy: _removed, ...nonFirewallSession } = sandbox.session;
+
+    const checkout = await checkoutGitHubRepository(nonFirewallSession, {
+      api: {
+        apiBaseUrl: "https://github.acme.internal/api/v3",
+        webBaseUrl: "https://github.acme.internal",
+      },
+      credentials: { installationToken },
+      delivery: "command",
+      headSha,
+      owner: "acme",
+      repo: "core",
+    });
+
+    expect(checkout).toEqual({
+      baseRef: null,
+      path: "/workspace",
+      ref: headSha,
+      sha: headSha,
+    });
+    expect(installationToken).toHaveBeenCalledWith({ owner: "acme", repo: "core" });
+    expect(sandbox.networkPolicyUpdates).toEqual([]);
+    expect(sandbox.commandLog).toContain(
+      `cd '/workspace' && git remote add origin 'https://github.acme.internal/acme/core.git'`,
+    );
+    expect(sandbox.commandLog.some((cmd) => cmd.includes("ghs_ghes_secret"))).toBe(false);
+
+    const fetchCall = runCalls.find((call) => call.command.includes("git fetch"));
+    const expectedAuth = `Basic ${Buffer.from("x-access-token:ghs_ghes_secret").toString("base64")}`;
+    expect(fetchCall?.env).toEqual({
+      GIT_CONFIG_COUNT: "5",
+      GIT_CONFIG_KEY_0: "http.https://github.acme.internal/.extraheader",
+      GIT_CONFIG_VALUE_0: `Authorization: ${expectedAuth}`,
+      GIT_CONFIG_KEY_1: "core.hooksPath",
+      GIT_CONFIG_VALUE_1: "/dev/null",
+      GIT_CONFIG_KEY_2: "core.fsmonitor",
+      GIT_CONFIG_VALUE_2: "false",
+      GIT_CONFIG_KEY_3: "protocol.allow",
+      GIT_CONFIG_VALUE_3: "never",
+      GIT_CONFIG_KEY_4: "protocol.https.allow",
+      GIT_CONFIG_VALUE_4: "always",
+      GIT_TERMINAL_PROMPT: "0",
+    });
+    const nonFetchWithEnv = runCalls.filter(
+      (call) => !call.command.includes("git fetch") && call.env !== undefined,
+    );
+    expect(nonFetchWithEnv).toEqual([]);
+  });
+
+  it("redacts command-delivered checkout credentials from fetch failure errors", async () => {
+    const headSha = "9".repeat(40);
+    const token = "ghs_sensitive_checkout_token";
+    const authorization = `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+    const sandbox = mockSandbox({
+      run(options) {
+        if (options.command.includes("git rev-parse HEAD 2>/dev/null")) {
+          return { exitCode: 128, stderr: "", stdout: "" };
+        }
+        if (options.command.includes("git fetch")) {
+          return {
+            exitCode: 128,
+            stderr: `fatal: failed with ${token} and ${authorization}`,
+            stdout: "",
+          };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+    });
+
+    const err = await checkoutGitHubRepository(sandbox.session, {
+      credentials: { installationToken: token },
+      delivery: "command",
+      headSha,
+      owner: "acme",
+      repo: "core",
+    }).catch((error: unknown) => error);
+
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain("[redacted]");
+    expect((err as Error).message).not.toContain(token);
+    expect((err as Error).message).not.toContain(authorization);
+  });
 });

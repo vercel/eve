@@ -5,6 +5,7 @@ import {
   gitHubRemoteUrl,
   isFullGitSha,
   isValidGitRef,
+  normalizeGitHubWebBaseUrl,
 } from "./git.js";
 
 describe("Git helpers", () => {
@@ -34,5 +35,37 @@ describe("Git helpers", () => {
         "github.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
       },
     });
+  });
+
+  it("supports GitHub Enterprise Server and Data Residency webBaseUrl values", () => {
+    expect(
+      gitHubRemoteUrl({
+        owner: "acme",
+        repo: "web",
+        webBaseUrl: "https://github.acme.internal/",
+      }),
+    ).toBe("https://github.acme.internal/acme/web.git");
+
+    const authorization = `Basic ${Buffer.from("x-access-token:secret").toString("base64")}`;
+    expect(gitHubGitBrokerNetworkPolicy("secret", "https://github.acme.internal")).toEqual({
+      allow: {
+        "*": [],
+        "github.acme.internal": [{ transform: [{ headers: { Authorization: authorization } }] }],
+      },
+    });
+    expect(gitHubGitBrokerNetworkPolicy("secret", "https://acme.ghe.com")).toEqual({
+      allow: {
+        "*": [],
+        "acme.ghe.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
+        "codeload.acme.ghe.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
+      },
+    });
+
+    expect(() => normalizeGitHubWebBaseUrl("http://github.acme.internal")).toThrow(
+      /must use https/u,
+    );
+    expect(() => normalizeGitHubWebBaseUrl("https://user:pass@github.acme.internal")).toThrow(
+      /credentials/u,
+    );
   });
 });

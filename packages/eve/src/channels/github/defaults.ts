@@ -1,4 +1,3 @@
-import type { NetworkPolicySandboxSession } from "#shared/sandbox-session.js";
 import { postedIn, type SignInSurface } from "#channel/sign-in.js";
 import { surfaceEvents } from "#channel/surface.js";
 import { renderTextInteraction } from "#shared/resolve-text.js";
@@ -11,6 +10,7 @@ import { checkoutGitHubRepository } from "#channels/github/checkout.js";
 import { shouldDispatchGitHubComment, type GitHubComment } from "#channels/github/inbound.js";
 import type {
   GitHubChannelEvents,
+  GitHubCheckoutConfig,
   GitHubEventContext,
   GitHubInboundContext,
   GitHubInboundResult,
@@ -18,7 +18,6 @@ import type {
 } from "#channels/github/githubChannel.js";
 import { splitGitHubCommentBody } from "#channels/github/limits.js";
 import type { SessionContext } from "#definitions/authoring/callback-context.js";
-import type { RuntimeSandboxSession } from "#shared/sandbox-session.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import { startsReplyTurn } from "#channel/reply-turn.js";
 
@@ -76,6 +75,7 @@ export async function defaultOnComment(
 interface GitHubDefaultEventOptions {
   readonly api?: GitHubApiOptions;
   readonly botName?: GitHubBotNameResolver;
+  readonly checkout?: false | GitHubCheckoutConfig;
   readonly credentials?: GitHubChannelCredentials;
   readonly progress?: GitHubProgressConfig;
 }
@@ -107,7 +107,9 @@ export function createDefaultEvents(options: GitHubDefaultEventOptions = {}): Gi
         }
       }
 
-      await checkoutRepositoryForTurn(channel, ctx, options);
+      if (options.checkout !== false) {
+        await checkoutRepositoryForTurn(channel, ctx, options);
+      }
     },
   };
 }
@@ -137,26 +139,22 @@ async function checkoutRepositoryForTurn(
   const { state } = channel;
   try {
     const sandbox = await ctx.getSandbox();
-    if (!("setNetworkPolicy" in sandbox)) {
-      throw new Error("GitHub checkout requires a sandbox provider with mutable network policy.");
-    }
-    const checkout = await checkoutGitHubRepository(
-      sandbox as RuntimeSandboxSession & NetworkPolicySandboxSession,
-      {
-        api: options.api,
-        baseRef: state.baseRef,
-        baseSha: state.baseSha,
-        credentials: options.credentials,
-        defaultBranch: state.defaultBranch,
-        headRef: state.headRef,
-        headSha: state.headSha,
-        includeBase: state.pullRequestNumber !== null,
-        installationId: state.installationId,
-        owner: state.owner,
-        pullRequestNumber: state.pullRequestNumber,
-        repo: state.repo,
-      },
-    );
+    const delivery = options.checkout === false ? undefined : options.checkout?.delivery;
+    const checkout = await checkoutGitHubRepository(sandbox, {
+      api: options.api,
+      baseRef: state.baseRef,
+      baseSha: state.baseSha,
+      credentials: options.credentials,
+      defaultBranch: state.defaultBranch,
+      delivery,
+      headRef: state.headRef,
+      headSha: state.headSha,
+      includeBase: state.pullRequestNumber !== null,
+      installationId: state.installationId,
+      owner: state.owner,
+      pullRequestNumber: state.pullRequestNumber,
+      repo: state.repo,
+    });
     state.checkoutPath = checkout.path;
     state.headSha = checkout.sha;
     state.baseRef = checkout.baseRef;

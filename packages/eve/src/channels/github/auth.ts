@@ -15,13 +15,21 @@ export type GitHubPrivateKey = string | (() => string | Promise<string>);
 /** GitHub webhook secret, supplied directly or resolved lazily from a secret manager. */
 export type GitHubWebhookSecret = string | (() => string | Promise<string>);
 
+/** Repository target passed to a function-valued {@link GitHubInstallationToken}. */
+export interface GitHubTokenRepository {
+  readonly owner: string;
+  readonly repo: string;
+}
+
 /**
  * Pre-resolved GitHub installation access token, supplied directly or
  * resolved lazily from a secret manager. When present, eve skips the native
  * `appId`/`privateKey`/`installationId` JWT-minting path. Integrations such
  * as Connect derive the installation token out-of-band and set this field.
  */
-export type GitHubInstallationToken = string | (() => string | Promise<string>);
+export type GitHubInstallationToken =
+  | string
+  | ((repository?: GitHubTokenRepository) => string | Promise<string>);
 
 /**
  * The name the channel answers to in `@mentions` (the GitHub App slug,
@@ -68,6 +76,16 @@ export interface GitHubChannelCredentials {
 export interface GitHubAuthApiOptions {
   readonly apiBaseUrl?: string;
   readonly fetch?: typeof fetch;
+  /**
+   * GitHub web origin used for repository checkouts and Git broker rules, such as
+   * `https://github.acme.internal` for GitHub Enterprise Server or `https://acme.ghe.com`
+   * for GitHub Enterprise Cloud with data residency. Defaults to `https://github.com`.
+   */
+  readonly webBaseUrl?: string;
+}
+
+export function normalizeGitHubApiBaseUrl(apiBaseUrl?: string): string {
+  return (apiBaseUrl ?? "https://api.github.com").replace(/\/+$/u, "");
 }
 
 interface CachedInstallationToken {
@@ -192,10 +210,13 @@ export async function resolveGitHubInstallationToken(input: {
   readonly api?: GitHubAuthApiOptions;
   readonly credentials?: GitHubChannelCredentials;
   readonly installationId: number | undefined;
+  readonly repository?: GitHubTokenRepository;
 }): Promise<string> {
   const installationToken = input.credentials?.installationToken;
   if (installationToken !== undefined) {
-    return typeof installationToken === "function" ? await installationToken() : installationToken;
+    return typeof installationToken === "function"
+      ? await installationToken(input.repository)
+      : installationToken;
   }
 
   if (input.installationId === undefined) {
@@ -219,7 +240,7 @@ export async function createGitHubInstallationToken(input: {
   readonly privateKey?: GitHubPrivateKey;
 }): Promise<string> {
   const appId = await resolveGitHubAppId(input.appId);
-  const apiBaseUrl = input.api?.apiBaseUrl ?? "https://api.github.com";
+  const apiBaseUrl = normalizeGitHubApiBaseUrl(input.api?.apiBaseUrl);
   const cacheKey = `${apiBaseUrl}:${appId}:${input.installationId}`;
   const cached = installationTokenCache.get(cacheKey);
   if (cached !== undefined && Date.now() < cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS) {

@@ -280,4 +280,31 @@ describe("GitHub API helpers", () => {
     expect(new Headers(repoCalls[2]?.[1]?.headers).has("authorization")).toBe(false);
     expect(new Headers(repoCalls[3]?.[1]?.headers).has("authorization")).toBe(false);
   });
+
+  it("passes the target repository to function-valued installationToken on /repos/ paths and omits it elsewhere", async () => {
+    const installationToken = vi.fn().mockResolvedValue("ghs_per_repo");
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ ok: true }));
+    const api = { apiBaseUrl: "https://github.acme.internal/api/v3/", fetch: fetchMock };
+
+    await callGitHubApi({
+      api,
+      credentials: { installationToken },
+      method: "POST",
+      path: "/repos/acme/private-web/issues/1/comments",
+      body: { body: "hi" },
+    });
+    await callGitHubApi({
+      api,
+      credentials: { installationToken },
+      method: "GET",
+      path: "/apps/my-bot",
+    });
+
+    expect(installationToken).toHaveBeenNthCalledWith(1, { owner: "acme", repo: "private-web" });
+    expect(installationToken).toHaveBeenNthCalledWith(2, undefined);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "https://github.acme.internal/api/v3/repos/acme/private-web/issues/1/comments",
+    );
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("https://github.acme.internal/api/v3/apps/my-bot");
+  });
 });
