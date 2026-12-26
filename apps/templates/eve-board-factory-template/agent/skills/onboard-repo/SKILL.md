@@ -26,9 +26,11 @@ it, so work that out first, and say it in the pull request and in the thread.
      is `#factory-web` for a factory named factory, and say they can name another.
    - This factory isn't on Slack (the setup_steps tool shows its Slack step still asking for a
      connector): map none, and say the repo's threads will be on the board only.
-4. **Map both** in `channels.ts`: `"<owner>/<repo>": channel("<name>")` in `repoChannels`, the
-   repo written as GitHub writes it, and the Slack channel in `slackChannels`, pointing at the
-   same board channel.
+4. **Map both** in `channels.ts`: `"<owner>/<repo>": channel("<name>")` in `repoChannels` (or
+   `{ channel: channel("<name>"), public: true, prs: "board-only" }` for a public repo where you
+   want untrusted issue triage, isolated autofix sessions, and quiet PR reviews), the repo written
+   as GitHub writes it, and the Slack channel in `slackChannels`, pointing at the same board
+   channel.
 5. **Open the pull request** (the open-pr skill). Its title names the repo and where it will
    show: "Bring acme/web into #factory-web". Its description says, each in a line:
    - where the repo's pull requests and issues will show: the Slack channel, and the board

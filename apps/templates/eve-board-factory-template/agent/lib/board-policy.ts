@@ -39,6 +39,9 @@ export const TRUSTED_BOARD_TOOLS: ReadonlySet<BoardToolName> = new Set([
   "tasks",
 ]);
 
+/** Native tools allowed on an isolated public-issue session, confined to the session thread with attachments disabled. */
+export const PUBLIC_ISSUE_TOOLS: ReadonlySet<BoardToolName> = new Set(["react", "reply"]);
+
 type AuthLike = Pick<SessionAuthContext, "attributes"> | null | undefined;
 type ThreadView = {
   message: ThreadMessage & { by: { principal: string; profile: string | null } };
@@ -47,6 +50,7 @@ type ThreadView = {
 
 export type TurnBoardTrust =
   | { readonly kind: "denied" }
+  | { readonly kind: "public-issue"; readonly thread: string }
   | { readonly kind: "untrusted-github"; readonly thread: string; readonly canRead: boolean }
   | { readonly kind: "trusted"; readonly thread: string };
 
@@ -97,6 +101,7 @@ export async function resolveTurnBoardTrust(
 ): Promise<TurnBoardTrust> {
   const thread = threadOf({ auth: { current: auth, initiator: null } });
   if (!thread) return { kind: "denied" };
+  if (auth?.attributes?.boardMode === "public-issue") return { kind: "public-issue", thread };
 
   const activeDeps = deps ?? defaultDeps();
   const inFlight = inFlightLookups.get(thread);
@@ -122,6 +127,8 @@ export async function authorizeFactoryBoardTool(
   switch (trust.kind) {
     case "denied":
       return false;
+    case "public-issue":
+      return PUBLIC_ISSUE_TOOLS.has(tool) ? { thread: trust.thread, attachments: false } : false;
     case "untrusted-github":
       if (tool === "reply" || tool === "react") {
         return { thread: trust.thread, attachments: false };

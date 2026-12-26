@@ -206,11 +206,12 @@ test("hasRepoWritePermission requires verified write, maintain, or admin permiss
   );
 });
 
-test("eve channel queues GitHub/default wake-ups and steers Slack wake-ups into an active turn", () => {
+test("eve channel queues GitHub/default and public-issue wake-ups and steers Slack wake-ups into an active turn", () => {
   assert.equal((channel as { turnPolicy?: unknown }).turnPolicy, "queue");
   assert.equal(turnPolicyFor(null), "queue");
   assert.equal(turnPolicyFor({ board: { thread: "42" } }), "queue");
   assert.equal(turnPolicyFor({ board: { thread: "42", steer: true } }), "steer");
+  assert.equal(turnPolicyFor({ board: { thread: "42", publicIssue: true, steer: true } }), "queue");
   assert.equal(typeof credentialsHook.events["turn.started"], "function");
   assert.equal(typeof credentialsHook.events["delivery.consumed"], "function");
 });
@@ -409,6 +410,33 @@ test("syncCredentials caches by triggering message and downgrades immediately wh
   assert.equal(appliedPolicies.length, 10);
   assert.equal(apiHeader(appliedPolicies[9]), "Bearer ghs_write");
   assert.equal(cache.writeAuthorized, true);
+
+  // 7. publicIssue: true always forces read-only GitHub token even on force: true with a writer trigger.
+  await syncCredentials({
+    publicIssue: true,
+    thread: "msg_1",
+    force: true,
+    now: 6_400,
+    cache: {
+      get: () => cache,
+      set: (next) => {
+        cache = next;
+      },
+    },
+    readThread: async () => currentView as never,
+    readMe: async () => currentMe,
+    getSandbox: async () => ({
+      setNetworkPolicy: async (nextPolicy) => {
+        appliedPolicies.push(nextPolicy);
+      },
+      run: async () => ({ exitCode: 0, stderr: "" }),
+    }),
+    getToken,
+    configuredRepos: ["acme/web"],
+    checkWritePermission,
+  });
+  assert.equal(apiHeader(appliedPolicies.at(-1)), "Bearer ghs_read_only");
+  assert.equal(cache.writeAuthorized, false);
 
   // Also verify resolveGitHubAccess fails closed when deployment identity is missing.
   const failedAccess = await resolveGitHubAccess(

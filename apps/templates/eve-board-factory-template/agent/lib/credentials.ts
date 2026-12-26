@@ -21,7 +21,7 @@ import {
 import { isAgentOrWatcher, NAME } from "./identity.ts";
 import { policy } from "./policy.ts";
 import { threadServices } from "./services.ts";
-import { agentBoard } from "./board.ts";
+import { agentBoard, publicIssueTurn } from "./board.ts";
 import { stale } from "./tokens.ts";
 
 const GITHUB_MS = 30 * 60_000;
@@ -165,6 +165,7 @@ export async function syncCredentials(deps: {
   configuredRepos?: readonly string[];
   configuredServices?: typeof serviceChannels;
   checkWritePermission?: typeof hasRepoWritePermission;
+  publicIssue?: boolean;
 }): Promise<void> {
   const {
     thread,
@@ -196,7 +197,8 @@ export async function syncCredentials(deps: {
     return;
   }
   const sandbox = await getSandbox();
-  // Never escalate a verified-untrusted turn (writeAuthorized === false) mid-turn on force: false.
+  // Never escalate a verified-untrusted turn (writeAuthorized === false) mid-turn on force: false,
+  // and keep isolated public-issue turns strictly read-only with no service keys.
   // If turn.started (force: true) hit a transient read failure (writeAuthorized === undefined),
   // only allow recovery to write on force: false when the thread has no GitHub origin or messages
   // (pure Slack/Board), so a queued Slack reply on a GitHub thread can never escalate an untrusted
@@ -206,7 +208,8 @@ export async function syncCredentials(deps: {
     view !== null &&
     !view.message.origin?.thread?.startsWith("github:") &&
     [view.message, ...view.replies].every((m) => githubSender(m) === null);
-  const allowWrite = force || cached.writeAuthorized === true || unverifiedTrustedOnly;
+  const allowWrite =
+    !deps.publicIssue && (force || cached.writeAuthorized === true || unverifiedTrustedOnly);
   const { github, writeAuthorized } = await resolveGitHubAccess(
     getToken,
     thread,
@@ -234,13 +237,14 @@ export async function syncCredentials(deps: {
 
 /** Puts fresh tokens and git's identity in the sandbox: always with `force` (each turn's start, which also covers a sandbox eve recreated), else when the authorizing message changed or tokens are near their end. */
 export async function give(
-  ctx: Pick<ToolContext, "getSandbox">,
+  ctx: Pick<ToolContext, "getSandbox" | "session">,
   thread: string,
   { force = false } = {},
 ) {
   const { getToken } = await import("@vercel/connect");
   const board = agentBoard(factory);
   await syncCredentials({
+    publicIssue: publicIssueTurn(ctx.session),
     thread,
     force,
     now: Date.now(),

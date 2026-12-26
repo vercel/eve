@@ -1,12 +1,19 @@
 import type { WatcherContext } from "@vercel/board";
 import { githubSender } from "../../lib/github.ts";
-import { byAgent, ORIGIN, ownToken } from "./identity.ts";
+import { byAgent, ORIGIN, ownToken, WATCHER } from "./identity.ts";
+import { gateDeps, gateMessage, type GateDeps } from "./untrusted-gate.ts";
 
 // All the board sees of the agent: its watcher hands over every message posted where it tails, and
 // reactions to the agent's own messages. The agent reads the thread and decides what each needs.
 
 /** One wake-up: the thread it's about, the event's cursor, and what to tell the agent. */
-export type AgentMessage = { thread: string; key: string; text: string; steer?: true };
+export type AgentMessage = {
+  thread: string;
+  key: string;
+  text: string;
+  publicIssue?: true;
+  steer?: true;
+};
 
 export type Deliver = (message: AgentMessage) => Promise<void>;
 
@@ -42,16 +49,29 @@ const MAX_WAKE_TEXT_CHARS = 4_000;
 export async function wakeAgent(
   { event, board }: WatcherContext,
   deliver: Deliver = send,
+  gate: Partial<GateDeps> = {},
 ): Promise<void> {
   const message = event.message;
   if (!message) return;
   const thread = message.re ?? message.id;
   const me = await own(board);
   let text: string;
+  let publicIssue: true | undefined;
   let steer: true | undefined;
   if (event.type === "message.posted") {
     // Its own messages don't wake it, except the reminders it schedules for itself.
     if (byAgent(message.by, me) && message.schedule === undefined) return;
+    const isWatcher = message.by.principal === me && message.by.profile === WATCHER;
+    if (!byAgent(message.by, me) && !isWatcher) {
+      const decision = await gateMessage(message, { ...gateDeps(board), ...gate });
+      if (!decision.wake) return;
+      if (decision.text) {
+        const gated: AgentMessage = { thread, key: event.cursor, text: decision.text };
+        if (decision.publicIssue) gated.publicIssue = true;
+        await sendToAgent(board, gated, deliver);
+        return;
+      }
+    }
     if (githubSender(message) !== null) {
       // Include the public GitHub origin and text so an untrusted GitHub turn still knows which
       // repo/item and comment woke it even when `board__read` is hidden to protect internal replies.
@@ -80,6 +100,7 @@ export async function wakeAgent(
     text = `${event.actor?.name ?? "Someone"} reacted :${event.payload.emoji}: to your message #${message.id} in board thread #${thread}.`;
   } else return;
   const wake: AgentMessage = { thread, key: event.cursor, text };
+  if (publicIssue) wake.publicIssue = true;
   if (steer) wake.steer = true;
   await sendToAgent(board, wake, deliver);
 }
@@ -130,7 +151,7 @@ const READY_MS = [250, 500, 1_000, 2_000];
  * thread's events in order: two first wake-ups at the very same moment could each start a session.
  */
 export async function send(
-  { thread, key, text, steer }: AgentMessage,
+  { thread, key, text, publicIssue, steer }: AgentMessage,
   request: typeof fetch = fetch,
   oidc: () => Promise<string | null> = ownToken,
   readyMs = READY_MS,
@@ -159,13 +180,15 @@ export async function send(
     new Error(
       `eve answered ${answer.status} to ${what}${answer.code ? ` (${answer.code})` : ""}${answer.error ? `: ${answer.error}` : ""}`,
     );
+  const operationId = publicIssue ? `public-issue-${thread}` : `thread-${thread}`;
   const open = async () => {
-    const opened = await post("/eve/v1/session", { operationId: `thread-${thread}` });
+    const opened = await post("/eve/v1/session", { operationId });
     if (!opened.ok || !opened.sessionId) throw failed("opening the thread's session", opened);
     return opened.sessionId;
   };
   const deliver = (session: string) => {
-    const boardContext: { thread: string; steer?: true } = { thread };
+    const boardContext: { thread: string; publicIssue?: true; steer?: true } = { thread };
+    if (publicIssue) boardContext.publicIssue = true;
     if (steer) boardContext.steer = true;
     return post(`/eve/v1/session/${session}`, {
       message: text,
