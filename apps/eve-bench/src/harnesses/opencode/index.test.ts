@@ -13,6 +13,7 @@ import { exited } from "../test-processes.ts";
 import {
   createOpenCodeHarness,
   deriveOpenCodeResult,
+  fetchOpenCodeVercelModelEntry,
   findFinalOpenCodeAssistantText,
   findOpenCodeSessionId,
   mapOpenCodeModel,
@@ -44,6 +45,11 @@ test("OpenCode renders streamable HTTP MCP servers into a per-run config", () =>
     mcp: { "d0-fixture": { type: "remote", url: "http://d0:3000/mcp" } },
   });
   assert.deepEqual(JSON.parse(renderOpenCodeConfig([])), { websearch: false, provider: gateway });
+  const helium = { id: "google/gemini-helium", name: "Gemini Helium", reasoning: true };
+  assert.deepEqual(JSON.parse(renderOpenCodeConfig([], { "google/gemini-helium": helium })), {
+    websearch: false,
+    provider: { ...gateway, vercel: { models: { "google/gemini-helium": helium } } },
+  });
   assert.equal(
     createOpenCodeHarness({ reasoning: "high" }).env({
       model: "openai/gpt-5.4",
@@ -686,6 +692,75 @@ if (process.env.OPENCODE_TEST_HELPER_PID) {
     );
     assert.equal(unknownLevel.status, 1);
     assert.match(unknownLevel.stderr, /Unsupported OpenCode reasoning value/);
+    const supplementalDir = join(root, `supplemental-${reasoning}`);
+    await mkdir(supplementalDir);
+    await cp(join(bundle.dir, "config-writer.mjs"), join(supplementalDir, "config-writer.mjs"));
+    const heliumEntry = { id: "google/gemini-helium", name: "Gemini Helium", reasoning: true };
+    await writeFile(
+      join(supplementalDir, "vercel-models.json"),
+      JSON.stringify({ "google/gemini-helium": heliumEntry }),
+    );
+    const supplementalOut = join(supplementalDir, "opencode.json");
+    const supplementalRun = spawnSync(
+      process.execPath,
+      [join(supplementalDir, "config-writer.mjs"), supplementalOut],
+      { encoding: "utf8", env: { OPENCODE_REASONING: reasoning } },
+    );
+    assert.equal(supplementalRun.status, 0, supplementalRun.stderr);
+    assert.deepEqual(JSON.parse(await readFile(supplementalOut, "utf8")).provider.vercel, {
+      models: { "google/gemini-helium": heliumEntry },
+    });
   }
   assert.equal(keys.size, 3);
+});
+
+test("fetchOpenCodeVercelModelEntry prefers models.dev, falls back to AI Gateway, and fails when absent", async () => {
+  const modelsDevEntry = {
+    id: "google/gemini-helium",
+    name: "Gemini Helium",
+    limit: { context: 1_048_576, output: 65_536 },
+  };
+  const fromModelsDev = await fetchOpenCodeVercelModelEntry("google/gemini-helium", async (url) =>
+    String(url).includes("models.dev")
+      ? Response.json({ vercel: { models: { "google/gemini-helium": modelsDevEntry } } })
+      : new Response("unexpected", { status: 500 }),
+  );
+  assert.deepEqual(fromModelsDev, modelsDevEntry);
+
+  const fromGateway = await fetchOpenCodeVercelModelEntry("google/gemini-helium", async (url) =>
+    String(url).includes("models.dev")
+      ? new Response("down", { status: 503 })
+      : Response.json({
+          data: [
+            {
+              id: "google/gemini-helium",
+              name: "Gemini Helium",
+              context_window: 1_048_576,
+              max_tokens: 1_048_576,
+              tags: ["reasoning", "vision", "structured-output"],
+              reasoning_options: [{ type: "effort", values: ["low", "medium", "high"] }],
+              pricing: { input: "0.0000015", output: "0.0000075", input_cache_read: "0.000000075" },
+            },
+          ],
+        }),
+  );
+  assert.deepEqual(fromGateway, {
+    id: "google/gemini-helium",
+    name: "Gemini Helium",
+    attachment: true,
+    reasoning: true,
+    tool_call: true,
+    structured_output: true,
+    limit: { context: 1_048_576, output: 65_536 },
+    canonical_model_id: "google/gemini-helium",
+    reasoning_options: [{ type: "effort", values: ["low", "medium", "high"] }],
+    cost: { input: 1.5, output: 7.5, cache_read: 0.075 },
+  });
+
+  await assert.rejects(
+    fetchOpenCodeVercelModelEntry("google/does-not-exist", async () =>
+      Response.json({ data: [], vercel: { models: {} } }),
+    ),
+    /not found in models\.dev or AI Gateway/,
+  );
 });
