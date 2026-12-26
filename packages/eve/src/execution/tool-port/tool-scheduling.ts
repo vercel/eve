@@ -1,15 +1,17 @@
 import { runInReadOnlyState } from "#context/read-only-state.js";
 import { hasStage, type HarnessStack } from "#definitions/harness/stack.js";
 import type { SessionStore } from "#execution/core/step-session.js";
+import { DefinitionFailedError } from "#shared/definition-error.js";
 import { definedFields } from "#shared/objects.js";
+import { isPlainObject } from "#shared/value-delta.js";
 import type {
+  HarnessDefinition,
   HarnessModelSnapshot,
   HarnessToolScheduleContext,
   InternalHarnessDefinition,
   LengthCallAdmissionResult,
   ScheduledToolCallInput,
   ToolCallScheduleDirective,
-  ToolCallScheduleResult,
 } from "#shared/harness-definition.js";
 
 export interface LockQueue {
@@ -69,21 +71,50 @@ export function buildToolScheduleContext(
   };
 }
 
+function invalidSchedule(layer: string, message: string): never {
+  throw new DefinitionFailedError(layer, `Harness "${layer}" scheduleToolCalls: ${message}`);
+}
+
 function applyScheduleLayer(
   merged: Map<string, ToolCallScheduleDirective>,
   calls: readonly ScheduledToolCallInput[],
-  result: ToolCallScheduleResult | undefined,
+  result: unknown,
+  label: string,
 ): void {
-  if (!result) return;
-  const list = Array.isArray(result) ? result : undefined;
-  for (let i = 0; i < calls.length; i += 1) {
-    const id = calls[i]!.toolCallId;
-    const d = list
-      ? list[i]
-      : (result as Readonly<Record<string, ToolCallScheduleDirective | undefined>>)[id];
-    if (!d) continue;
-    const b = merged.get(id);
-    merged.set(id, b ? definedFields({ eager: d.eager ?? b.eager, lock: d.lock ?? b.lock }) : d);
+  const apply = (id: string, directive: unknown) => {
+    if (directive === undefined) return;
+    if (
+      !isPlainObject(directive) ||
+      Object.keys(directive).some((key) => key !== "eager" && key !== "lock")
+    ) {
+      invalidSchedule(
+        label,
+        `directive for call "${id}" must be an object with only "eager" and "lock" fields.`,
+      );
+    }
+    const { eager, lock } = directive;
+    if (eager !== undefined && typeof eager !== "boolean") {
+      invalidSchedule(label, `"eager" for call "${id}" must be a boolean.`);
+    }
+    if (lock !== undefined && typeof lock !== "string") {
+      invalidSchedule(label, `"lock" for call "${id}" must be a string.`);
+    }
+    const below = merged.get(id);
+    merged.set(id, definedFields({ eager: eager ?? below?.eager, lock: lock ?? below?.lock }));
+  };
+  if (Array.isArray(result)) {
+    if (result.length > calls.length) invalidSchedule(label, "more directives than tool calls.");
+    for (let i = 0; i < result.length; i += 1) {
+      if (Object.hasOwn(result, i)) apply(calls[i]!.toolCallId, result[i]);
+    }
+  } else if (isPlainObject(result)) {
+    const ids = new Set(calls.map((c) => c.toolCallId));
+    for (const [id, directive] of Object.entries(result)) {
+      if (!ids.has(id)) invalidSchedule(label, `unknown tool call ID "${id}".`);
+      apply(id, directive);
+    }
+  } else {
+    invalidSchedule(label, "return an array of directives or a record keyed by tool call ID.");
   }
 }
 
@@ -127,23 +158,29 @@ export function resolveSingleToolCallDirective(
   | undefined
   | Promise<ReadonlyMap<string, ToolCallScheduleDirective> | undefined> {
   if (!calls.length || !hasToolScheduleHook(stack)) return undefined;
-  const hooks = stack.layers
-    .map((l) => (l.definition as InternalHarnessDefinition | undefined)?.scheduleToolCalls)
-    .filter((fn): fn is NonNullable<InternalHarnessDefinition["scheduleToolCalls"]> => !!fn);
+  const hooks = stack.layers.flatMap(({ definition, label }) =>
+    definition?.scheduleToolCalls === undefined
+      ? []
+      : [{ fn: definition.scheduleToolCalls, label }],
+  );
   if (!hooks.length) return undefined;
   const merged = new Map<string, ToolCallScheduleDirective>();
-  const run = (fn: (typeof hooks)[number]) =>
+  const run = (fn: NonNullable<HarnessDefinition["scheduleToolCalls"]>) =>
     runInReadOnlyState(() => fn(ctx, calls), "scheduleToolCalls");
   for (let i = hooks.length - 1; i >= 0; i -= 1) {
-    const raw = run(hooks[i]!);
+    const { fn, label } = hooks[i]!;
+    const raw = run(fn);
     if (raw && typeof raw === "object" && "then" in raw && typeof raw.then === "function") {
       return (async () => {
-        applyScheduleLayer(merged, calls, await raw);
-        for (let j = i - 1; j >= 0; j -= 1) applyScheduleLayer(merged, calls, await run(hooks[j]!));
+        applyScheduleLayer(merged, calls, await raw, label);
+        for (let j = i - 1; j >= 0; j -= 1) {
+          const hook = hooks[j]!;
+          applyScheduleLayer(merged, calls, await run(hook.fn), hook.label);
+        }
         return merged.size ? merged : undefined;
       })();
     }
-    applyScheduleLayer(merged, calls, raw as ToolCallScheduleResult);
+    applyScheduleLayer(merged, calls, raw, label);
   }
   return merged.size ? merged : undefined;
 }

@@ -510,23 +510,29 @@ export interface HarnessToolResultContext extends HarnessObserverContext {
   readonly storage?: ToolOutputFileStorageControl;
 }
 
+/** A tool call eligible for scheduling, in the order eve received it. */
 export interface ScheduledToolCallInput {
   readonly toolCallId: string;
   readonly toolName: string;
   readonly input: unknown;
 }
 
+/** Scheduling options for one tool call; these do not change its approval policy. */
 export interface ToolCallScheduleDirective {
+  /** Calls sharing a nonempty key run in input order. A lock is not held across a pause for approval. */
   readonly lock?: string;
+  /** Set to `false` to defer execution until the model stream ends. `true` does not enable eager execution by itself. */
   readonly eager?: boolean;
 }
 
+/** Directives by input position or by tool call ID. Omit a directive to leave the call unchanged. */
 export type ToolCallScheduleResult =
   | readonly (ToolCallScheduleDirective | undefined)[]
   | Readonly<Record<string, ToolCallScheduleDirective | undefined>>;
 
 export type LengthCallAdmissionResult = boolean | readonly string[];
 
+/** Step metadata and a read-only session state snapshot for `scheduleToolCalls`. */
 export interface HarnessToolScheduleContext {
   readonly step: number;
   readonly model: HarnessModelSnapshot | undefined;
@@ -603,6 +609,15 @@ export interface HarnessDefinition {
     ctx: HarnessCallContext,
     below: (override?: HarnessCallOverrides) => Promise<TResult>,
   ) => Promise<TResult>;
+  /**
+   * Schedules tool calls without changing their inputs, membership, or approval requirements.
+   * Runs read-only, from inner to outer layers, with outer fields overriding inner fields.
+   * With eager execution enabled, it may also run on partial batches as calls arrive.
+   */
+  readonly scheduleToolCalls?: (
+    ctx: HarnessToolScheduleContext,
+    calls: readonly ScheduledToolCallInput[],
+  ) => Maybe<ToolCallScheduleResult>;
   readonly toolResult?: (
     ctx: HarnessToolResultContext,
     below: Below<ToolModelOutput>,
@@ -641,10 +656,6 @@ export interface HarnessSteerWorkContext {
 }
 
 export interface InternalHarnessDefinition extends HarnessDefinition {
-  readonly scheduleToolCalls?: (
-    ctx: HarnessToolScheduleContext,
-    calls: readonly ScheduledToolCallInput[],
-  ) => Maybe<ToolCallScheduleResult>;
   readonly admitLengthCalls?: (
     ctx: HarnessToolScheduleContext,
     completeCalls: readonly ScheduledToolCallInput[],
@@ -665,10 +676,7 @@ interface InternalHarness extends Harness {
 export type HarnessMount = Harness | { readonly replace: Harness } | false;
 
 const STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set(Object.keys(HARNESS_STAGE));
-const INTERNAL_STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set([
-  "admitLengthCalls",
-  "scheduleToolCalls",
-]);
+const INTERNAL_STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set(["admitLengthCalls"]);
 const STAGE_TYPES: Readonly<Record<string, readonly string[]>> = {
   instructions: ["function", "string"],
   on: ["object"],
