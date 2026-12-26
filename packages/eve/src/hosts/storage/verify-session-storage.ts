@@ -10,7 +10,7 @@ function assert(condition: boolean, message: string): asserts condition {
  * Framework-agnostic conformance suite verifying that a custom {@link SessionStorage}
  * implementation satisfies eve's KV+CAS contract: `get`, insert-if-absent `cas(key, null, value)`,
  * version mismatch rejection, strictly new version strings on update, single-winner concurrent
- * CAS races, literal `list(prefix)` filtering, `delete`, and optional `deletePrefix`.
+ * CAS races, literal `list(prefix)` filtering, `delete`, and optional `deletePrefix` and `casMany`.
  */
 export async function verifySessionStorage(
   createStorage: () => Promise<SessionStorage> | SessionStorage,
@@ -18,6 +18,7 @@ export async function verifySessionStorage(
   const storage = await createStorage();
   const runId = `verify_${crypto.randomUUID()}`;
   const key = `${runId}:doc`;
+  const batchKey = `${runId}:batch`;
   const raceInsertKey = `${runId}:race-insert`;
   const raceUpdateKey = `${runId}:race-update`;
   const prefix = `${runId}:a_1:`;
@@ -68,6 +69,42 @@ export async function verifySessionStorage(
 
     const staleRetry = await storage.cas(key, inserted.version, "v-stale");
     assert(staleRetry.ok === false, "cas() must reject the superseded version after an update.");
+
+    if (typeof storage.casMany === "function") {
+      assert((await storage.casMany([])).length === 0, "casMany([]) must return no results.");
+      const results = await storage.casMany([
+        { key: batchKey, expectedVersion: null, value: "batch-inserted" },
+        { key, expectedVersion: inserted.version, value: "batch-stale" },
+        { key, expectedVersion: updated.version, value: "batch-updated" },
+        { key: batchKey, expectedVersion: null, value: "batch-duplicate" },
+      ]);
+      const [batchInsert, stale, batchUpdate, duplicate] = results;
+      assert(
+        results.length === 4 &&
+          batchInsert?.ok === true &&
+          stale?.ok === false &&
+          batchUpdate?.ok === true &&
+          duplicate?.ok === false,
+        "casMany() must evaluate comparisons independently and return one result per operation in input order.",
+      );
+      const batchEntry = await storage.get(batchKey);
+      const updatedEntry = await storage.get(key);
+      assert(
+        batchEntry?.value === "batch-inserted" &&
+          batchEntry.version === batchInsert.version &&
+          typeof batchInsert.version === "string" &&
+          batchInsert.version.length > 0,
+        "casMany() must commit the insert before the failed comparison and apply duplicate keys in input order.",
+      );
+      assert(
+        updatedEntry?.value === "batch-updated" &&
+          updatedEntry.version === batchUpdate.version &&
+          typeof batchUpdate.version === "string" &&
+          batchUpdate.version.length > 0 &&
+          batchUpdate.version !== updated.version,
+        "casMany() must commit the update after the failed comparison with a new version.",
+      );
+    }
 
     const insertRace = await Promise.all(
       Array.from({ length: 8 }, (_, idx) => storage.cas(raceInsertKey, null, `winner-${idx}`)),
@@ -124,6 +161,7 @@ export async function verifySessionStorage(
     }
   } finally {
     await storage.delete(key).catch(() => undefined);
+    await storage.delete(batchKey).catch(() => undefined);
     await storage.delete(raceInsertKey).catch(() => undefined);
     await storage.delete(raceUpdateKey).catch(() => undefined);
     await storage.delete(p1).catch(() => undefined);

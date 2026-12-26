@@ -49,19 +49,40 @@ export function createSqliteStorage(filename: string): SessionStorage {
   const stmtDeletePrefix = db.prepare(`DELETE FROM eve_kv WHERE ${matchingPrefix}`);
   const stmtList = db.prepare(`SELECT key FROM eve_kv WHERE ${matchingPrefix}`);
 
+  const writeCas = (
+    key: string,
+    expectedVersion: string | null,
+    value: string,
+  ): Awaited<ReturnType<SessionStorage["cas"]>> => {
+    if (expectedVersion === null) {
+      const result = stmtInsert.run(key, value);
+      return Number(result.changes) === 1 ? { ok: true, version: "1" } : { ok: false };
+    }
+    const expected = Number(expectedVersion);
+    if (!Number.isInteger(expected)) return { ok: false };
+    const nextVersion = expected + 1;
+    const result = stmtUpdate.run(value, nextVersion, key, expected);
+    return Number(result.changes) === 1
+      ? { ok: true, version: String(nextVersion) }
+      : { ok: false };
+  };
   return {
     async cas(key, expectedVersion, value) {
-      if (expectedVersion === null) {
-        const result = stmtInsert.run(key, value);
-        return Number(result.changes) === 1 ? { ok: true, version: "1" } : { ok: false };
+      return writeCas(key, expectedVersion, value);
+    },
+    async casMany(ops) {
+      if (ops.length === 0) return [];
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const results = ops.map(({ key, expectedVersion, value }) =>
+          writeCas(key, expectedVersion, value),
+        );
+        db.exec("COMMIT");
+        return results;
+      } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        throw error;
       }
-      const expected = Number(expectedVersion);
-      if (!Number.isInteger(expected)) return { ok: false };
-      const nextVersion = expected + 1;
-      const result = stmtUpdate.run(value, nextVersion, key, expected);
-      return Number(result.changes) === 1
-        ? { ok: true, version: String(nextVersion) }
-        : { ok: false };
     },
     close() {
       db.close();

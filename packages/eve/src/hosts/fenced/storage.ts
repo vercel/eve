@@ -26,6 +26,20 @@ export interface SessionStorage {
     expectedVersion: string | null,
     value: string,
   ): Promise<{ readonly ok: true; readonly version: string } | { readonly ok: false }>;
+  /**
+   * Optional batched CAS. Each operation succeeds or fails independently, as with a separate
+   * `cas()` call. A failed comparison must not abort or roll back any sibling operation.
+   * Return one result per operation in input order (an empty array for an empty batch).
+   * Operations on the same key must execute in input order and observe earlier writes to that
+   * key in the batch. Operations on distinct keys may execute in any order.
+   */
+  casMany?(
+    ops: readonly {
+      readonly key: string;
+      readonly expectedVersion: string | null;
+      readonly value: string;
+    }[],
+  ): Promise<readonly ({ readonly ok: true; readonly version: string } | { readonly ok: false })[]>;
   /** Deletes a single `key` if present (no-op when absent). */
   delete(key: string): Promise<void>;
   /** Optional bulk deletion removing every key starting with `prefix`. */
