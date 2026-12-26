@@ -1,24 +1,31 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { contextStorage } from "#context/container.js";
 import { UploadPolicyKey } from "#context/keys.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import type { HarnessModelMessage } from "#harness/messages.js";
 import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
 import {
   assertChannelBindingMatch,
   canAdmitDuringActiveTurn,
+  chunkStorageKey,
   createInitialSessionRecord,
+  deleteHistoryChunks,
   fromPendingDelivery,
+  HISTORY_CHUNK_SIZE,
+  hydrateHarnessSession,
   joinSessionContext,
+  loadHistoryChunks,
   parseSessionRecord,
   projectChannelBinding,
+  saveHistoryChunks,
   splitSessionContext,
   toPendingDelivery,
   type SessionRecord,
@@ -574,5 +581,217 @@ describe("SessionRecord v1 schema & context split", () => {
         alice,
       ),
     ).toBe(false);
+  });
+
+  it("caches immutable history chunks per storage instance and evicts on delete", async () => {
+    const inner = createMemoryStorage();
+    let getCalls = 0;
+    const storage = {
+      ...inner,
+      get: async (key: string) => {
+        getCalls += 1;
+        return inner.get(key);
+      },
+    };
+    const prefix = Array.from({ length: HISTORY_CHUNK_SIZE }, (_, i) => ({
+      content: `msg-${i}`,
+      kind: "user" as const,
+      role: "user" as const,
+    }));
+    const extra = [{ content: "msg-extra", role: "assistant" as const }];
+
+    const ids1 = await saveHistoryChunks(storage, "s-cache", prefix);
+    expect(ids1).toHaveLength(1);
+
+    const { history: loaded1 } = await hydrateHarnessSession(storage, {
+      ...createInitialSessionRecord("s-cache", 0),
+      historyChunkIds: ids1,
+    });
+    expect(loaded1).toEqual(prefix);
+    expect(getCalls).toBe(1);
+
+    const loaded2 = await loadHistoryChunks(storage, ids1);
+    expect(loaded2).toEqual(prefix);
+    expect(getCalls).toBe(1);
+
+    const ids2 = await saveHistoryChunks(storage, "s-cache", [...loaded1, ...extra], ids1);
+    expect(ids2[0]).toBe(ids1[0]);
+    expect(ids2).toHaveLength(2);
+
+    const mutated = [
+      { content: "mutated", kind: "user" as const, role: "user" as const },
+      ...loaded1.slice(1),
+    ];
+    const ids3 = await saveHistoryChunks(storage, "s-cache", mutated, ids1);
+    expect(ids3[0]).not.toBe(ids1[0]);
+
+    let otherGets = 0;
+    const otherStorage = {
+      ...inner,
+      get: async (key: string) => {
+        otherGets += 1;
+        return inner.get(key);
+      },
+    };
+    const coldLoaded = await loadHistoryChunks(otherStorage, ids1);
+    expect(coldLoaded).toEqual(prefix);
+    expect(otherGets).toBe(1);
+
+    await deleteHistoryChunks(storage, ids1);
+    await expect(loadHistoryChunks(storage, ids1)).rejects.toThrow(/Missing history chunk/);
+  });
+
+  it("isolates mutable history reads from the cached history used for hydration", async () => {
+    const storage = createMemoryStorage();
+    const content = [{ text: "committed", type: "text" as const }];
+    const ids = await saveHistoryChunks(storage, "s-mutable", [
+      { content, kind: "user", role: "user" },
+    ]);
+    const [message] = await loadHistoryChunks(storage, ids);
+    if (message?.role !== "user" || !Array.isArray(message.content)) {
+      throw new Error("Expected a user message with content parts.");
+    }
+    message.content.push({ text: "extra", type: "text" });
+    const part = message.content[0];
+    if (part?.type !== "text") throw new Error("Expected a text part.");
+    part.text = "rewritten";
+    const changedIds = await saveHistoryChunks(storage, "s-mutable", [message], ids);
+    expect(changedIds[0]).not.toBe(ids[0]);
+
+    const { history } = await hydrateHarnessSession(storage, {
+      ...createInitialSessionRecord("s-mutable", 0),
+      historyChunkIds: ids,
+    });
+    const [committed] = history;
+    if (committed?.role !== "user" || !Array.isArray(committed.content)) {
+      throw new Error("Expected committed user message parts.");
+    }
+    expect(() => Object.assign(committed, { content: "rewritten" })).toThrow(TypeError);
+    expect(() => Object.assign(committed.content[0]!, { text: "rewritten" })).toThrow(TypeError);
+    expect(await loadHistoryChunks(storage, ids)).toEqual([
+      { content, kind: "user", role: "user" },
+    ]);
+  });
+
+  it("loads history with mutable URL objects without sharing them across reads", async () => {
+    const storage = createMemoryStorage();
+    const ids = await saveHistoryChunks(storage, "s-url", [
+      {
+        content: [
+          { data: new URL("https://example.com/original"), mediaType: "text/plain", type: "file" },
+        ],
+        kind: "user",
+        role: "user",
+      },
+    ]);
+    const readUrl = async () => {
+      const [message] = await loadHistoryChunks(storage, ids);
+      const part = message?.role === "user" ? message.content[0] : undefined;
+      if (typeof part !== "object" || part.type !== "file" || !(part.data instanceof URL)) {
+        throw new Error("Expected a file with URL data.");
+      }
+      return part.data;
+    };
+    (await readUrl()).pathname = "/rewritten";
+    expect((await readUrl()).href).toBe("https://example.com/original");
+  });
+
+  it("loads deeply nested JSON tool results on cold and warm history reads and hydration", async () => {
+    const storage = createMemoryStorage();
+    const depth = 2_500;
+    let value: JsonObject = { leaf: "result" };
+    for (let i = 0; i < depth; i += 1) value = { child: value };
+    const historyChunkIds = await saveHistoryChunks(storage, "s-deep", [
+      {
+        content: [
+          {
+            output: { type: "json", value },
+            toolCallId: "call",
+            toolName: "read",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ]);
+    const record = { ...createInitialSessionRecord("s-deep", 0), historyChunkIds };
+    const get = vi.spyOn(storage, "get");
+    const readLeaf = ([message]: readonly HarnessModelMessage[]) => {
+      const part = message?.role === "tool" ? message.content[0] : undefined;
+      if (part?.type !== "tool-result" || part.output.type !== "json") {
+        throw new Error("Expected a JSON tool result.");
+      }
+      let node = part.output.value as JsonObject;
+      for (let i = 0; i < depth; i += 1) node = node.child as JsonObject;
+      return node;
+    };
+
+    const cold = await loadHistoryChunks(storage, historyChunkIds);
+    expect(readLeaf(cold)).toEqual({ leaf: "result" });
+    Object.assign(readLeaf(cold), { leaf: "edited" });
+    const warm = await loadHistoryChunks(storage, historyChunkIds);
+    expect(readLeaf(warm)).toEqual({ leaf: "result" });
+    const { history } = await hydrateHarnessSession(storage, record);
+    expect(readLeaf(history)).toEqual({ leaf: "result" });
+    expect(Object.isFrozen(readLeaf(history))).toBe(true);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const coldHydrated = await hydrateHarnessSession({ ...storage }, record);
+    expect(readLeaf(coldHydrated.history)).toEqual({ leaf: "result" });
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares a UTF-8 byte budget across stores without sharing chunks with the same ID", async () => {
+    const chunkId = "same-chunk-id";
+    const ids = [chunkId];
+    const suffix = "界".repeat(1024 * 1024);
+    const makeStore = async (label: string) => {
+      const storage = createMemoryStorage();
+      const get = vi.spyOn(storage, "get");
+      const content = label + suffix;
+      await storage.cas(
+        chunkStorageKey(chunkId),
+        null,
+        JSON.stringify([{ content, role: "user" }]),
+      );
+      return { content, get, storage };
+    };
+    const [a, b, c] = await Promise.all([makeStore("a"), makeStore("b"), makeStore("c")]);
+    const read = async ({ content, storage }: typeof a) => {
+      expect((await loadHistoryChunks(storage, ids))[0]?.content).toBe(content);
+    };
+    await read(a);
+    await read(b);
+    await read(a);
+    await read(c);
+    await read(a);
+    await read(c);
+    expect(a.get).toHaveBeenCalledTimes(1);
+    expect(c.get).toHaveBeenCalledTimes(1);
+    await read(b);
+    expect(b.get).toHaveBeenCalledTimes(2);
+
+    await deleteHistoryChunks(b.storage, ids);
+    await expect(loadHistoryChunks(b.storage, ids)).rejects.toThrow(/Missing history chunk/);
+    await read(c);
+    expect(c.get).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves existing entries cached when a single history chunk exceeds the byte budget", async () => {
+    const storage = createMemoryStorage();
+    const get = vi.spyOn(storage, "get");
+    const small = await saveHistoryChunks(storage, "s-small", [
+      { content: "small", kind: "user", role: "user" },
+    ]);
+    const content = "界".repeat(3 * 1024 * 1024);
+    const large = await saveHistoryChunks(storage, "s-large", [
+      { content, kind: "user", role: "user" },
+    ]);
+    await loadHistoryChunks(storage, small);
+    expect((await loadHistoryChunks(storage, large))[0]?.content).toBe(content);
+    expect((await loadHistoryChunks(storage, large))[0]?.content).toBe(content);
+    expect(get).toHaveBeenCalledTimes(3);
+    await loadHistoryChunks(storage, small);
+    expect(get).toHaveBeenCalledTimes(3);
   });
 });

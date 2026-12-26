@@ -9,6 +9,7 @@ import type { PrincipalAuth } from "#kernel/principal.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { openInteractions } from "#protocol/session-projection/selectors.js";
+import { utf8ByteLength } from "#shared/bytes.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import {
   REACTIONS_STATE_KEY,
@@ -694,6 +695,113 @@ export function parseSessionRecord(raw: string): SessionRecord {
   return assertSessionRecordV1(JSON.parse(raw) as SessionRecord);
 }
 
+const HISTORY_CHUNK_CACHE_MAX_ENTRIES = 512;
+const HISTORY_CHUNK_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+
+interface CachedHistoryChunk {
+  readonly bytes: number;
+  readonly messages: readonly HarnessModelMessage[];
+}
+
+const historyChunkStorageIds = new WeakMap<SessionStorage, number>();
+const historyChunkCache = new Map<string, CachedHistoryChunk>();
+let nextHistoryChunkStorageId = 0;
+let historyChunkCacheBytes = 0;
+
+function historyChunkStorageIdOf(storage: SessionStorage): number {
+  let id = historyChunkStorageIds.get(storage);
+  if (id === undefined) {
+    id = nextHistoryChunkStorageId++;
+    historyChunkStorageIds.set(storage, id);
+  }
+  return id;
+}
+
+function historyChunkCacheKey(storageId: number, chunkId: string): string {
+  return `${storageId}:${chunkId}`;
+}
+
+function getCachedHistoryChunk(
+  storageId: number,
+  chunkId: string,
+): readonly HarnessModelMessage[] | undefined {
+  const key = historyChunkCacheKey(storageId, chunkId);
+  const cached = historyChunkCache.get(key);
+  if (cached === undefined) return undefined;
+  historyChunkCache.delete(key);
+  historyChunkCache.set(key, cached);
+  return cached.messages;
+}
+
+function evictCachedHistoryChunk(key: string): void {
+  const cached = historyChunkCache.get(key);
+  if (cached === undefined) return;
+  historyChunkCache.delete(key);
+  historyChunkCacheBytes -= cached.bytes;
+}
+
+function freezePlainHistoryChunk(messages: readonly HarnessModelMessage[]): boolean {
+  const objects: object[] = [messages];
+  for (const value of objects) {
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
+      return false;
+    }
+    for (const child of Object.values(value)) {
+      if (child !== null && typeof child === "object") objects.push(child);
+    }
+  }
+  for (const value of objects) Object.freeze(value);
+  return true;
+}
+
+function clonePlainHistoryChunk(messages: readonly HarnessModelMessage[]): HarnessModelMessage[] {
+  const result = [...messages];
+  const pending: { source: object; copy: object }[] = [{ source: messages, copy: result }];
+  while (pending.length > 0) {
+    const { source, copy } = pending.pop()!;
+    for (const [key, value] of Object.entries(source)) {
+      if (value === null || typeof value !== "object") continue;
+      const child = Array.isArray(value) ? value.slice() : { ...value };
+      Reflect.set(copy, key, child);
+      pending.push({ source: value, copy: child });
+    }
+  }
+  return result;
+}
+
+function putCachedHistoryChunk(
+  storageId: number,
+  chunkId: string,
+  messages: readonly HarnessModelMessage[],
+  payload: string,
+): boolean {
+  const bytes = utf8ByteLength(payload);
+  if (bytes > HISTORY_CHUNK_CACHE_MAX_BYTES || !freezePlainHistoryChunk(messages)) return false;
+  const key = historyChunkCacheKey(storageId, chunkId);
+  evictCachedHistoryChunk(key);
+  while (
+    historyChunkCache.size >= HISTORY_CHUNK_CACHE_MAX_ENTRIES ||
+    historyChunkCacheBytes + bytes > HISTORY_CHUNK_CACHE_MAX_BYTES
+  ) {
+    evictCachedHistoryChunk(historyChunkCache.keys().next().value!);
+  }
+  historyChunkCache.set(key, { bytes, messages });
+  historyChunkCacheBytes += bytes;
+  return true;
+}
+
+function sameMessageSlice(
+  a: readonly HarnessModelMessage[],
+  b: readonly HarnessModelMessage[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export async function saveHistoryChunks(
   storage: SessionStorage,
   sessionId: string,
@@ -702,11 +810,25 @@ export async function saveHistoryChunks(
   staged: string[] = [],
 ): Promise<readonly string[]> {
   if (history.length === 0) return [];
+  const storageId = historyChunkStorageIds.get(storage);
   const known = new Map(knownChunkIds.map((chunkId) => [chunkDigestOf(chunkId), chunkId]));
   const writeId = crypto.randomUUID();
   const chunkIds: string[] = [];
-  for (let start = 0; start < history.length; start += HISTORY_CHUNK_SIZE) {
-    const slice = fromAiSdkMessages(history.slice(start, start + HISTORY_CHUNK_SIZE));
+  for (
+    let start = 0, chunkIndex = 0;
+    start < history.length;
+    start += HISTORY_CHUNK_SIZE, chunkIndex += 1
+  ) {
+    const rawSlice = history.slice(start, start + HISTORY_CHUNK_SIZE);
+    const prevId = knownChunkIds[chunkIndex];
+    if (prevId !== undefined && storageId !== undefined) {
+      const prevCached = getCachedHistoryChunk(storageId, prevId);
+      if (prevCached !== undefined && sameMessageSlice(rawSlice, prevCached)) {
+        chunkIds.push(prevId);
+        continue;
+      }
+    }
+    const slice = fromAiSdkMessages(rawSlice);
     const payload = JSON.stringify(slice);
     const digest = (await sha256HexAsync(`${sessionId}\n${payload}`)).slice(0, 32);
     let chunkId = known.get(digest);
@@ -738,6 +860,11 @@ export async function deleteHistoryChunks(
   storage: SessionStorage,
   chunkIds: readonly string[],
 ): Promise<void> {
+  const storageId = historyChunkStorageIds.get(storage);
+  if (storageId !== undefined) {
+    for (const chunkId of chunkIds)
+      evictCachedHistoryChunk(historyChunkCacheKey(storageId, chunkId));
+  }
   await Promise.all(chunkIds.map((chunkId) => storage.delete(chunkStorageKey(chunkId))));
 }
 
@@ -769,21 +896,51 @@ function decodeHistoryChunkMessage(value: unknown): HarnessModelMessage {
   return toAiSdkMessage(value as EveModelMessage) as HarnessModelMessage;
 }
 
-export async function loadHistoryChunks(
+export function loadHistoryChunks(
   storage: SessionStorage,
   chunkIds: readonly string[],
 ): Promise<HarnessModelMessage[]> {
-  const entries = await Promise.all(
-    chunkIds.map((chunkId) => storage.get(chunkStorageKey(chunkId))),
-  );
+  return readHistoryChunks(storage, chunkIds, { copyCached: true });
+}
+
+async function readHistoryChunks(
+  storage: SessionStorage,
+  chunkIds: readonly string[],
+  { copyCached }: { readonly copyCached: boolean },
+): Promise<HarnessModelMessage[]> {
+  if (chunkIds.length === 0) return [];
+  const storageId = historyChunkStorageIdOf(storage);
+  const loaded = Array.from<readonly HarnessModelMessage[] | undefined>({
+    length: chunkIds.length,
+  });
+  const misses: number[] = [];
+  for (let index = 0; index < chunkIds.length; index += 1) {
+    const cached = getCachedHistoryChunk(storageId, chunkIds[index]!);
+    if (cached !== undefined) {
+      loaded[index] = copyCached ? clonePlainHistoryChunk(cached) : cached;
+    } else {
+      misses.push(index);
+    }
+  }
+  if (misses.length > 0) {
+    const entries = await Promise.all(
+      misses.map((index) => storage.get(chunkStorageKey(chunkIds[index]!))),
+    );
+    for (let i = 0; i < misses.length; i += 1) {
+      const index = misses[i]!;
+      const entry = entries[i];
+      if (entry === undefined) {
+        throw new Error(`Missing history chunk "${chunkIds[index]}" in session storage.`);
+      }
+      const parsed = JSON.parse(entry.value) as readonly unknown[];
+      const decoded = parsed.map(decodeHistoryChunkMessage);
+      const cached = putCachedHistoryChunk(storageId, chunkIds[index]!, decoded, entry.value);
+      loaded[index] = cached && copyCached ? clonePlainHistoryChunk(decoded) : decoded;
+    }
+  }
   const out: HarnessModelMessage[] = [];
   for (let index = 0; index < chunkIds.length; index += 1) {
-    const entry = entries[index];
-    if (entry === undefined) {
-      throw new Error(`Missing history chunk "${chunkIds[index]}" in session storage.`);
-    }
-    const parsed = JSON.parse(entry.value) as readonly unknown[];
-    out.push(...parsed.map(decodeHistoryChunkMessage));
+    out.push(...loaded[index]!);
   }
   return out;
 }
@@ -793,11 +950,11 @@ export async function hydrateHarnessSession(
   record: SessionRecord,
   tail: readonly HarnessModelMessage[] = [],
 ): Promise<HarnessSession> {
-  const history = [...(await loadHistoryChunks(storage, record.historyChunkIds)), ...tail];
+  const history = await readHistoryChunks(storage, record.historyChunkIds, { copyCached: false });
   return {
     compaction: record.compaction,
     continuationToken: record.continuationToken,
-    history,
+    history: tail.length === 0 ? history : [...history, ...tail],
     ...(record.outputSchema !== undefined && { outputSchema: record.outputSchema }),
     ...(record.rootSessionId !== undefined && { rootSessionId: record.rootSessionId }),
     sessionId: record.sessionId,
