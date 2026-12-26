@@ -39,6 +39,7 @@ import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView } from "#protocol/session-projection/public-view.js";
 import { defineMemory } from "#public/memory/index.js";
 import { defineHarness, type Harness, type HarnessMount } from "#shared/harness-definition.js";
+import { flushQuiescence, transitiveReduction } from "#testing/perf-invariants.js";
 import { createScriptedModel, type ScriptedModelStep } from "#testing/scripted-model.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
@@ -113,19 +114,7 @@ const countsOf = (fill: number, overrides: Partial<WorkCounts> = {}): WorkCounts
   ) as WorkCounts),
   ...overrides,
 });
-const flush = async (turns = 6): Promise<void> => {
-  for (let i = 0; i < turns; i += 1) await new Promise<void>((r) => setImmediate(r));
-};
-
-function transitiveReduction(reach: ReadonlyMap<PipelineNode, ReadonlySet<PipelineNode>>): Edge[] {
-  return PIPELINE_NODES.flatMap((u) => {
-    const set = reach.get(u);
-    if (!set) return [];
-    return [...set]
-      .filter((v) => u !== v && ![...set].some((w) => w !== u && w !== v && reach.get(w)?.has(v)))
-      .map((v): Edge => `${u} -> ${v}`);
-  }).sort();
-}
+const flush = (turns = 6) => flushQuiescence(turns);
 
 function formatDagDiff(expected: readonly Edge[], actual: readonly Edge[]): string {
   const exp = new Set(expected);
@@ -721,7 +710,7 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
       for (const v of reach.get(u) ?? [])
         expect(reach.get(v)?.has(u), `cycle ${u}/${v}`).not.toBe(true);
     }
-    const observed = transitiveReduction(reach);
+    const observed = transitiveReduction(PIPELINE_NODES, reach);
     const expected = [...TARGET_DAG_EDGES].sort();
     expect(observed, formatDagDiff(expected, observed)).toEqual(expected);
   });

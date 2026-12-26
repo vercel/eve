@@ -712,16 +712,28 @@ export async function restoreStack(
   const where: StepWhere = { history: input.conversation, signal: input.abortSignal };
   await chooseModel(stack, ctx, { container: ctx, mode: "read", where });
   const draft = harnessStepDraft(stack, { container: ctx, mode: "read", where });
-  await draft.tools();
-  await draft.system();
-  await draft.announcements();
+  if (hasNativeAsyncContext) {
+    await Promise.all([draft.tools(), draft.system(), draft.announcements()]);
+  } else {
+    await draft.tools();
+    await draft.system();
+    await draft.announcements();
+  }
 }
 
 export async function installStack(ctx: ContextContainer, stack?: HarnessStack): Promise<void> {
-  for (const install of new Set(
-    [...(stack ?? (await sessionHarness(ctx))).layers].reverse().map((l) => l.install),
-  ))
-    await install?.(ctx);
+  const installs = [
+    ...new Set(
+      [...(stack ?? (await sessionHarness(ctx))).layers]
+        .reverse()
+        .flatMap((l) => (l.install !== undefined ? [l.install] : [])),
+    ),
+  ];
+  if (hasNativeAsyncContext && installs.length > 1) {
+    await Promise.all(installs.map(async (install) => await install(ctx)));
+    return;
+  }
+  for (const install of installs) await install(ctx);
 }
 
 const mergeNamed =

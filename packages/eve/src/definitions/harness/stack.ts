@@ -449,23 +449,29 @@ export async function runHarnessObservers(
   const layers = stack.layers.filter((l) => l.definition?.on !== undefined && !l.compiledHook);
   if (!layers.length) return;
   let observerContext: HD.HarnessObserverContext | undefined;
-  await runInReadOnlyState(async () => {
-    for (const layer of layers.toReversed()) {
-      const handlers = layer.definition!.on as Readonly<Record<string, unknown>>;
-      for (const event of events) {
-        const handler = handlers[event.type];
-        if (typeof handler !== "function") continue;
-        try {
-          await handler(event, (observerContext ??= HC.harnessObserverContext(ctx, { history })));
-        } catch (error) {
-          log.warn("Harness event observer failed.", {
-            error: toErrorMessage(error),
-            event: event.type,
-            layer: layer.label,
-          });
-        }
+  const runLayer = async (layer: HarnessLayer) => {
+    const handlers = layer.definition!.on as Readonly<Record<string, unknown>>;
+    for (const event of events) {
+      const handler = handlers[event.type];
+      if (typeof handler !== "function") continue;
+      try {
+        await handler(event, (observerContext ??= HC.harnessObserverContext(ctx, { history })));
+      } catch (error) {
+        log.warn("Harness event observer failed.", {
+          error: toErrorMessage(error),
+          event: event.type,
+          layer: layer.label,
+        });
       }
     }
+  };
+  await runInReadOnlyState(async () => {
+    const ordered = layers.toReversed();
+    if (hasNativeAsyncContext && ordered.length > 1) {
+      await Promise.all(ordered.map(runLayer));
+      return;
+    }
+    for (const layer of ordered) await runLayer(layer);
   });
 }
 
