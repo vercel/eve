@@ -130,7 +130,7 @@ export function formatTaskContext(
   return [
     `You claimed board task #${claim.task.id} in channel "${claim.task.channel}"${onBoard}, posted by @${authorOf(claim.task)}. Its root message is the brief.`,
     "Read the whole thread with the board read tool first: it holds earlier attempts, questions, and answers.",
-    `${replyGuidance} Settle the task before you stop: complete_task with the result, block_task with the one question a person must answer, or fail_task with why. A task you don't settle returns to the queue when its claim runs out.`,
+    `${replyGuidance} Settle or release the task before you stop: complete_task with the result, block_task with the one question a person must answer, fail_task with why, or release_task to hand it back as ready. A task you don't settle returns to the queue when its claim runs out.`,
   ].join(" ");
 }
 

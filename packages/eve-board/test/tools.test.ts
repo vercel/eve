@@ -31,8 +31,6 @@ import {
   defineBoardWatchesTool,
   defineBoardWatchTool,
   gateBoardTool,
-  holdsSessionTask,
-  holdsTask,
 } from "../extension/lib/tools.ts";
 import { tagBoardSettlement } from "../extension/lib/claims.ts";
 import { createBoardClient } from "../extension/lib/client.ts";
@@ -245,12 +243,10 @@ test("claim_task works end-to-end from a non-board session for complete, fail, b
     text: "Land #2.",
   });
 
-  assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), false);
   const claimed = await runTool(claim, { id: String(first.id) }, { ...slack, callId: "cl1" });
   assert.equal(claimed.claimed, true);
   assert.equal(claimed.task.id, String(first.id));
   assert.ok(claimed.until);
-  assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), true);
 
   const progress = await runTool(reply, { text: "Checked #1." }, { ...slack, callId: "rp1" });
   assert.equal(progress.re, String(first.id));
@@ -282,7 +278,6 @@ test("claim_task works end-to-end from a non-board session for complete, fail, b
     await runTool(complete, { result: "Merged in #1." }, { ...slack, callId: "co1" }),
     { result: "Merged in #1.", settled: "completed", task: String(first.id) },
   );
-  assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), false);
 
   const queued = await runTool(
     claim,
@@ -293,7 +288,6 @@ test("claim_task works end-to-end from a non-board session for complete, fail, b
   assert.equal(queued.task.id, String(second.id));
 
   await runTool(release, {}, { ...slack, callId: "rel1" });
-  assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), false);
   assert.equal((await run(read, { id: String(second.id) }, "rd0")).message.task.state, "ready");
 
   await runTool(claim, { id: String(second.id) }, { ...slack, callId: "cl3" });
@@ -334,10 +328,9 @@ test("claim_task works end-to-end from a non-board session for complete, fail, b
     { ...slack, callId: "cl-empty" },
   );
   assert.deepEqual(empty, { claimed: false, task: null });
-  assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), false);
 });
 
-test("claim_task enforces input validation, scope, default board-watcher auth, custom authorizeClaim, and release_task refuses watch-claimed tasks", async () => {
+test("claim_task enforces input validation, scope, default board-watcher auth, custom authorizeClaim, and release_task refuses fixed claim-watch tasks", async () => {
   const { as } = await startBoard();
   const claim = defineBoardClaimTaskTool(settings);
   const { task } = await as("alice", "/tasks", { channel: "work/a", text: "Do it." });
@@ -459,18 +452,25 @@ test("claim_task enforces input validation, scope, default board-watcher auth, c
       !error.message.includes("secret-claim-db"),
   );
 
+  const until = new Date(Date.now() + 60_000).toISOString();
   const watchHeld = {
-    boardTask: { id: String(task.id), until: new Date(Date.now() + 60_000).toISOString() },
+    boardTask: { id: String(task.id), until },
+    boardWatch: "w-1",
   };
-  assert.equal(holdsTask({ channel: { kind: "unknown", metadata: watchHeld } }), true);
-  assert.equal(holdsSessionTask(), false);
   await assert.rejects(
     run(defineBoardReleaseTaskTool(settings), {}, "rel-watch", watchHeld),
-    /Only tasks claimed with `claim_task` can be released/u,
+    /came from this agent's claim watch, which would claim it straight back/u,
+  );
+  assert.deepEqual(
+    await run(defineBoardReleaseTaskTool(settings), {}, "rel-resolver", {
+      boardTask: { id: String(task.id), until },
+      boardWatch: null,
+    }),
+    tagBoardSettlement({ settled: "released", task: String(task.id) }),
   );
   await assert.rejects(
     run(defineBoardReleaseTaskTool(settings), {}, "rel-none"),
-    /holds no board task claimed with `claim_task`/u,
+    /This session holds no board task/u,
   );
 
   const scheduled = await runTool(
@@ -488,9 +488,7 @@ test("claim_task enforces input validation, scope, default board-watcher auth, c
     },
   );
   assert.equal(scheduled.claimed, true);
-  assert.equal(holdsSessionTask(), true);
   await run(defineBoardReleaseTaskTool(settings), {}, "rel-sched1");
-  assert.equal(holdsSessionTask(), false);
 });
 
 test("schedule enforces default board-watcher auth, cross-board isolation, and custom authorizeClaim", async () => {
@@ -784,7 +782,7 @@ test("schedules lists the session's check-ins, and actors finds handles to menti
   );
 });
 
-test("rare tools are deferred, and task tools are offered only while the session holds a task", async () => {
+test("idle_tools_offered: rare tools are deferred and all four task settlement tools are always offered and validate on call", async () => {
   const deferred = (tool: unknown) => (tool as { deferred?: boolean }).deferred === true;
   for (const define of [
     defineBoardNoteTool,
@@ -826,13 +824,33 @@ test("rare tools are deferred, and task tools are offered only while the session
   assert.equal(approvalOf(defineBoardClaimTaskTool(settings)), undefined);
   assert.equal(approvalOf(defineBoardTasksTool(settings)), undefined);
   assert.equal(approvalOf(defineBoardWatchesTool(settings)), undefined);
-  const until = new Date(Date.now() + 60_000).toISOString();
-  assert.equal(
-    holdsTask({ channel: { kind: "unknown", metadata: { boardTask: { id: "7", until } } } }),
-    true,
+
+  const settlementNames = ["complete_task", "block_task", "fail_task", "release_task"] as const;
+  const idleCtx = {
+    channel: { kind: "board", metadata: {} },
+    memo: async <T>(_key: unknown, fn: () => T | Promise<T>) => await fn(),
+    session: { auth: { current: null } },
+    turn: null,
+  };
+  const offered = await Promise.all(
+    settlementNames.map(async (name) => {
+      const sentinel = (await import(`../extension/tools/${name}.ts`)).default as Record<
+        symbol,
+        (ctx: unknown) => Promise<unknown>
+      >;
+      return await sentinel[Symbol.for("eve.dynamic")]!(idleCtx);
+    }),
   );
-  assert.equal(holdsTask({ channel: { kind: "unknown", metadata: { boardTask: null } } }), false);
-  assert.equal(holdsTask({ channel: { kind: "unknown", metadata: {} } }), false);
+  assert.equal(offered.filter((tool) => tool !== null).length, 4);
+
+  for (const [tool, input] of [
+    [defineBoardCompleteTaskTool(settings), { result: "Done." }],
+    [defineBoardBlockTaskTool(settings), { reason: "Which region?" }],
+    [defineBoardFailTaskTool(settings), { reason: "Blocked." }],
+    [defineBoardReleaseTaskTool(settings), {}],
+  ] as const) {
+    await assert.rejects(run(tool, input, "idle-call"), /This session holds no board task/u);
+  }
 });
 
 test("board errors carry the board's hint in their message and keep their code", async () => {
@@ -1059,17 +1077,22 @@ test("authorizeTool gates every board tool fail-closed and memoizes per turn", a
         null,
         `${name} must be hidden on github turns`,
       );
-      if (name === "watch" || name === "release_task") {
+      if (name === "watch") {
         assert.equal(
           await resolve(tool, null, { kind: "board", metadata: heldMeta }),
           null,
-          `${name} must be hidden when denied or precondition fails`,
+          `${name} must be hidden when denied`,
         );
       } else {
         assert.notEqual(
           await resolve(tool, null, { kind: "board", metadata: heldMeta }),
           null,
           `${name} must be offered on authorized board turns`,
+        );
+        assert.notEqual(
+          await resolve(tool, null, { kind: "board", metadata: {} }),
+          null,
+          `${name} must be offered on authorized idle board turns`,
         );
       }
     }

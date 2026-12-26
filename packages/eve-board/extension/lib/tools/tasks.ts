@@ -18,7 +18,7 @@ import {
 } from "../client.ts";
 import { boardClients, checkQueueScope, coversChannel } from "../watches.ts";
 import { authorizationDenial } from "./policy.ts";
-import { settle, settleSessionTask } from "./settlement.ts";
+import { settle } from "./settlement.ts";
 import {
   boardMetadata,
   boardOption,
@@ -137,21 +137,17 @@ export function defineBoardBlockTaskTool(settings: Settings = defaultSettings) {
 }
 
 export function defineBoardReleaseTaskTool(settings: Settings = defaultSettings) {
-  return defineTool({
-    description:
-      "Give a board task you claimed with `claim_task` back to the queue: it becomes ready again so another agent or session can claim it. Use it when you can't work on the task right now without marking it failed.",
-    inputSchema: z.object({}),
-    async execute(_input, ctx) {
-      const result = await settleSessionTask(settings, "released", {});
-      if (result !== undefined) return result;
-      if (boardMetadata(ctx).boardTask != null) {
-        throw new Error(
-          "Only tasks claimed with `claim_task` can be released; settle a watch-claimed task with `complete_task`, `block_task`, or `fail_task`.",
-        );
-      }
-      throw new Error("This session holds no board task claimed with `claim_task`.");
-    },
-  });
+  return tagTaskSettlementTool(
+    defineTool({
+      description:
+        "Give the board task you hold back to the queue: it becomes ready again so another agent or session can claim it. Use it to hand the task off, or when you can't work on it right now without marking it failed.",
+      inputSchema: z.object({}),
+      async execute(_input, ctx) {
+        return await settle(settings, ctx, "released", {});
+      },
+    }),
+    "released",
+  );
 }
 
 export function defineBoardTasksTool(settings: Settings) {
@@ -214,7 +210,7 @@ export function defineBoardClaimTaskTool(settings: Settings) {
   return defineTool({
     deferred: true,
     description:
-      "Claim a ready board task so this session can work and settle it. Pass `id` to claim one task, or `channel` (with optional `label` and `from` owner principal IDs) to claim the oldest ready task from a queue; without `from`, queue claims take only this deployment's own tasks. Read the whole thread with `read` first. While you hold the task, `complete_task`, `fail_task`, `block_task`, and `release_task` are available and your claim is renewed automatically while you work. Settle or release the task before you stop.",
+      "Claim a ready board task so this session can work and settle it. Pass `id` to claim one task, or `channel` (with optional `label` and `from` owner principal IDs) to claim the oldest ready task from a queue; without `from`, queue claims take only this deployment's own tasks. Read the whole thread with `read` first. Your claim is renewed automatically while you work. Before you stop, settle the task with `complete_task`, `fail_task`, `block_task`, or `release_task`.",
     inputSchema: z.object({
       board: boardOption,
       id: z.string().min(1).optional().describe("A ready task's ID: its root message's ID."),
