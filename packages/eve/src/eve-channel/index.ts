@@ -64,6 +64,7 @@ import {
   PUT,
   type RouteContext,
 } from "#definitions/authoring/channel.js";
+import { rememberCurrentSession } from "#backcompat/v26/eve-channel-stream.js";
 import {
   checkUploadPolicy,
   createSessionStreamResponse,
@@ -76,7 +77,6 @@ import {
   parseSessionControlBody,
   parseSessionMessageBody,
   parseStartIndex,
-  rememberCurrentSession,
   requireSessionId,
 } from "#eve-channel/request.js";
 import { prepareSessionHistory } from "#channel/send-input.js";
