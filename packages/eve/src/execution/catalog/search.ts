@@ -22,7 +22,7 @@ import {
   authorizationRequired,
   completeConnectionSignIn,
   listConnectionTools,
-  listConnectionSkills,
+  type ConnectionListing,
   listingFailureMessage,
   ListingTimeoutError,
   withListingDeadline,
@@ -127,7 +127,16 @@ export type SearchCandidate = RankCandidate & {
   readonly result: () => SearchResult;
 };
 
+export type ConnectionCollector = (
+  connection: ResolvedConnectionDefinition,
+  session: ConnectionSession,
+) => Promise<
+  | { readonly candidates: readonly SearchCandidate[] }
+  | Exclude<ConnectionListing, { readonly tools: unknown }>
+>;
+
 export interface SearchCandidateBatch {
+  readonly connectionCandidates?: ConnectionCollector;
   readonly candidates: readonly SearchCandidate[];
   readonly closestEntries?: readonly { readonly description: string; readonly name: string }[];
   readonly closestLabel?: string;
@@ -216,6 +225,10 @@ export async function searchDirectoryCatalog(input: {
     for (const candidate of batch.candidates) addCandidate(candidate);
   }
 
+  const collectors = [connectionTools];
+  for (const batch of batches) {
+    if (batch.connectionCandidates) collectors.push(batch.connectionCandidates);
+  }
   const connectionNamespaces = directory.namespaces.filter((ns) => ns.kind === "connection");
   const allowedConnections = new Set(connectionNamespaces.map((ns) => ns.name));
   const registry = ctx?.get(ConnectionRegistryKey);
@@ -231,9 +244,7 @@ export async function searchDirectoryCatalog(input: {
       ({ connectionName }) => namespace === undefined || mayOwnNamespace(connectionName, namespace),
     );
     const found = await Promise.all(
-      connections.map((connection) =>
-        searchConnection(registry, connection, directory.has(SKILL_TOOL_NAME), ctx),
-      ),
+      connections.map((connection) => searchConnection(registry, connection, collectors, ctx)),
     );
     for (const connection of found) {
       if (connection.unavailable) reportUnavailable(connection.unavailable);
@@ -330,7 +341,7 @@ function unknownNamespaceMessage(
   return `No entries are named "${namespace}__…". ${hint}`;
 }
 
-function parseNamespace(query: string): string | undefined {
+export function parseNamespace(query: string): string | undefined {
   const word = (query.trim().split(/\s+/u)[0] ?? "").replace(/^[^A-Za-z0-9_-]+/u, "");
   const namespace = word.slice(0, Math.max(0, word.lastIndexOf("__"))).replace(/_+$/u, "");
   return namespace === "" ? undefined : namespace;
@@ -344,39 +355,29 @@ export function mayOwnNamespace(connectionName: string, namespace: string): bool
   return inNamespace(connectionName, namespace) || namespace.startsWith(`${connectionName}__`);
 }
 
-async function searchConnection(
+const connectionTools: ConnectionCollector = async (connection, session) => {
+  const listing = await listConnectionTools(connection, session);
+  if (!("tools" in listing)) return listing;
+  return { candidates: listing.tools.map((tool) => toolCandidate(connection, tool)) };
+};
+
+export async function searchConnection(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
-  includeSkills: boolean,
+  collectors: readonly ConnectionCollector[],
   ctx?: ContextReader,
 ): Promise<{ candidates: SearchCandidate[]; unavailable?: UnavailableConnection }> {
   const name = connection.connectionName;
   const candidates: SearchCandidate[] = [];
   try {
     const session = await completeConnectionSignIn(registry, connection, ctx);
-    const [listing, remote] = await Promise.all([
-      listConnectionTools(connection, session),
-      includeSkills ? listConnectionSkills(connection, session) : { skills: [] },
-    ]);
-    if ("tools" in listing) {
-      for (const tool of listing.tools) candidates.push(toolCandidate(connection, tool));
+    const parts = await Promise.all(collectors.map((collect) => collect(connection, session)));
+    for (const part of parts) {
+      if ("candidates" in part) candidates.push(...part.candidates);
     }
-    if ("skills" in remote) {
-      for (const skill of remote.skills) {
-        const fullName = connectionToolName(name, skill.name);
-        candidates.push({
-          connection: { name, description: connection.description },
-          description: skill.description,
-          fullName,
-          kind: "skill",
-          name: skill.name,
-          result: () => ({ description: skill.description, skill: fullName }),
-        });
-      }
-    }
-    if ("authorization" in listing || "authorization" in remote)
+    if (parts.some((part) => "authorization" in part))
       candidates.push(signInCandidate(registry, connection));
-    const failures = [listing, remote].flatMap((part) => ("failure" in part ? [part.failure] : []));
+    const failures = parts.flatMap((part) => ("failure" in part ? [part.failure] : []));
     return failures.length === 0
       ? { candidates }
       : { candidates, unavailable: { connection: name, error: failures.join(" ") } };

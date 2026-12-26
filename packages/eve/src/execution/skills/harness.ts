@@ -5,11 +5,19 @@ import {
 import { activeAlsContext, readActiveContextKey } from "#context/container.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { isConnectionAuthorizationRequiredError } from "#connections/errors.js";
-import { completeConnectionSignIn } from "#execution/catalog/connection-auth.js";
+import {
+  completeConnectionSignIn,
+  listConnectionSkills,
+} from "#execution/catalog/connection-auth.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
 import type { HarnessTool, ToolDirectoryNamespace } from "#shared/harness-definition.js";
 import type { SearchableSource } from "#execution/catalog/directory-harness.js";
 import {
   candidatesToDirectoryResults,
+  mayOwnNamespace,
+  parseNamespace,
+  searchConnection,
+  type ConnectionCollector,
   skillCandidate,
   type SearchCandidateCollector,
 } from "#execution/catalog/search.js";
@@ -254,6 +262,24 @@ export function createSkillsHarness(options: SkillsHarnessOptions = {}): Harness
   });
 }
 
+const connectionSkills: ConnectionCollector = async (connection, session) => {
+  const listing = await listConnectionSkills(connection, session);
+  if (!("skills" in listing)) return listing;
+  return {
+    candidates: listing.skills.map(({ name, description }) => {
+      const fullName = connectionToolName(connection.connectionName, name);
+      return {
+        connection: { name: connection.connectionName, description: connection.description },
+        name,
+        description,
+        fullName,
+        kind: "skill",
+        result: () => ({ skill: fullName, description }),
+      };
+    }),
+  };
+};
+
 export function createSkillsSearchSource(
   options: SkillsSearchSourceOptions = {},
 ): SearchableSource & Required<Pick<SearchableSource, "search">> {
@@ -263,6 +289,7 @@ export function createSkillsSearchSource(
       ...(overrideEntries ?? (options.readSkills?.() ?? EMPTY_SKILLS_SNAPSHOT).entries).values(),
     ].filter((s) => s.deferred);
   const candidates: SearchCandidateCollector = ({ inScope }) => ({
+    connectionCandidates: connectionSkills,
     candidates: deferredSkills()
       .filter((skill) => inScope(skill.name))
       .map(skillCandidate),
@@ -275,7 +302,21 @@ export function createSkillsSearchSource(
     kind: "skill",
     listedNames: () => deferredSkills().map((skill) => skill.name),
     ownerTool: SKILL_TOOL_NAME,
-    search: (query, { limit }) =>
-      candidatesToDirectoryResults("skill", query, deferredSkills().map(skillCandidate), limit),
+    search: async (query, { directory, limit }) => {
+      const found = deferredSkills().map(skillCandidate);
+      const ctx = activeAlsContext();
+      const registry = ctx?.get(ConnectionRegistryKey);
+      if (registry) {
+        const namespace = parseNamespace(query);
+        const listings = await Promise.all(
+          skillConnections(directory.namespaces)
+            .filter((c) => namespace === undefined || mayOwnNamespace(c.connectionName, namespace))
+            .map((c) => searchConnection(registry, c, [connectionSkills], ctx)),
+        );
+        for (const listing of listings)
+          found.push(...listing.candidates.filter((c) => c.kind === "skill"));
+      }
+      return candidatesToDirectoryResults("skill", query, found, limit);
+    },
   };
 }
