@@ -444,9 +444,15 @@ function normalizeInlineSkills(
     syncStaticToSandbox: (access: SandboxAccess): ReadonlySet<string> => {
       if (withFiles.length && !materialized.has(access)) {
         materialized.add(access);
-        access.prepare(async (open) => {
-          await writeSkillPackagesToSandbox({ sandbox: await open(), skills: withFiles });
-        });
+        if (access.ensurePrepared !== undefined) {
+          access.ensurePrepared(async (sandbox) => {
+            await writeSkillPackagesToSandbox({ sandbox, skills: withFiles });
+          });
+        } else {
+          access.prepare(async (open) => {
+            await writeSkillPackagesToSandbox({ sandbox: await open(), skills: withFiles });
+          });
+        }
       }
       return withFilesNames;
     },

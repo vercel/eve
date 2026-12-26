@@ -21,6 +21,13 @@ import {
 } from "#definitions/cached-slot.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 import { HostSandbox } from "#sandbox/providers/host.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
+import { ensureSandboxAccess } from "#sandbox/ensure.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
+import { defineSandboxProvider } from "#sandbox/provider.js";
+import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 import { modelSkillRootOf } from "./layer.js";
 
 function sandbox(id: string) {
@@ -546,10 +553,13 @@ describe("dynamic skill files after a change", () => {
     expect(next.removed).toEqual([]);
   });
 
-  it("advertises $EVE_SKILLS_DIR for HostSandbox agents, and $HOME/.agents/skills otherwise", () => {
+  it("advertises $EVE_SKILLS_DIR for HostSandbox, JustBashSandbox, and DefaultSandbox selecting just-bash", () => {
     const hostEnv = HostSandbox.environment();
+    const justBashEnv = JustBashSandbox.environment();
     const defaultEnv = DefaultSandbox.environment();
-    const containerWith = (sandboxConfig: typeof hostEnv | typeof defaultEnv) => {
+    const containerWith = (
+      sandboxConfig: typeof hostEnv | typeof justBashEnv | typeof defaultEnv,
+    ) => {
       const ctx = new ContextContainer();
       ctx.set(
         SessionAgentKey,
@@ -564,9 +574,110 @@ describe("dynamic skill files after a change", () => {
     };
 
     const hostRoot = containerWith(hostEnv);
+    const justBashRoot = containerWith(justBashEnv);
     const defaultRoot = containerWith(defaultEnv);
+    const defaultJustBashRoot = containerWith(defaultEnv);
+    defaultJustBashRoot.set(SandboxKey, {
+      captureState: async () => ({ session: null }),
+      get: async () => null,
+      open: async () => null,
+      prepare() {},
+      resolvedProviderName: () => "just-bash",
+      stop: async () => {},
+    });
 
     expect(modelSkillRootOf(hostRoot)).toBe("$EVE_SKILLS_DIR");
+    expect(modelSkillRootOf(justBashRoot)).toBe("$EVE_SKILLS_DIR");
     expect(modelSkillRootOf(defaultRoot)).toBe("$HOME/.agents/skills");
+    expect(modelSkillRootOf(defaultJustBashRoot)).toBe("$EVE_SKILLS_DIR");
+  });
+
+  it("defers dynamic skill file installation until the sandbox is opened and reinstalls after external recreation under the same state", async () => {
+    let liveFiles = new Map<string, Uint8Array>();
+    let starts = 0;
+    const makeConnection = () => ({
+      ...mockSandbox().connection,
+      homeDir: "/home/user",
+      readFile: async ({ path }: { readonly path: string }) => liveFiles.get(path) ?? null,
+      removePath: async ({ path }: { readonly path: string }) => {
+        for (const key of liveFiles.keys()) {
+          if (key === path || key.startsWith(`${path}/`)) liveFiles.delete(key);
+        }
+      },
+      writeFiles: async ({
+        files,
+      }: {
+        readonly files: readonly { readonly content: Uint8Array; readonly path: string }[];
+      }) => {
+        for (const file of files) liveFiles.set(file.path, file.content);
+      },
+    });
+    const provider = defineSandboxProvider({
+      name: "lazy-repro",
+      environment: () => ({
+        onSessionEnd: async () => {},
+        prepare: async () => ({ tpl: "v1" }),
+        resume: async () => makeConnection(),
+        start: async () => {
+          starts += 1;
+          return { connection: makeConnection(), state: { sandboxName: "same-name" } };
+        },
+      }),
+    });
+    const environment = provider.environment({ idleTimeoutMs: 0 });
+    const selector = defineSandbox(async () => await environment.open());
+    const registry: RuntimeSandboxRegistry = {
+      sandbox: {
+        definition: {
+          environment,
+          kind: "independent",
+          logicalPath: "sandbox.ts",
+          revisionHash: "rev",
+          selector,
+          sourceId: "sandbox",
+          sourceKind: "module",
+        },
+        workspaceResourceRoot: { logicalPath: "", rootEntries: [] },
+      },
+    };
+    const artifacts = () =>
+      createSandboxPreparedArtifactsManifest([
+        { artifact: { tpl: "v1" }, nodeId: "__root__", providerName: "lazy-repro" },
+      ]);
+
+    const ctx = session();
+    const turn1 = await ensureSandboxAccess({
+      nodeId: "__root__",
+      preparedArtifacts: artifacts,
+      registry,
+      sessionId: "sess-lazy-6966",
+      state: null,
+    });
+    ctx.set(SandboxKey, turn1);
+    await contextStorage.run(ctx, () => evaluateValues(ctx, { conversation: [] }));
+    await turn1.settle();
+    expect(starts).toBe(0);
+    expect(liveFiles.size).toBe(0);
+
+    await turn1.get();
+    expect(starts).toBe(1);
+    expect([...liveFiles.keys()].sort()).toEqual(PACKAGE);
+    const savedState = await turn1.captureState();
+    await turn1.release();
+
+    liveFiles = new Map();
+
+    const turn2 = await ensureSandboxAccess({
+      nodeId: "__root__",
+      preparedArtifacts: artifacts,
+      registry,
+      sessionId: "sess-lazy-6966",
+      state: savedState,
+    });
+    ctx.set(SandboxKey, turn2);
+    await contextStorage.run(ctx, () => installDefinitions(ctx, definitionHarnessOf(ctx)));
+    await turn2.get();
+    expect([...liveFiles.keys()].sort()).toEqual(PACKAGE);
+    await turn2.release();
   });
 });

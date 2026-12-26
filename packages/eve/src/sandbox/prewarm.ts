@@ -281,7 +281,7 @@ export function createSandboxPrepareContext(input: {
   readonly appRoot: string;
   readonly files: SandboxProviderFiles;
   readonly log: (message: string) => void;
-  readonly provider: Pick<SandboxProviderRuntime, "prepare" | "providerName">;
+  readonly provider: Pick<SandboxProviderRuntime, "prepare" | "providerName" | "revalidationKey">;
   readonly resources: SandboxTemplateResources;
   readonly sourceRevision: string;
   readonly storagePath: string;
@@ -344,6 +344,9 @@ export function createSandboxPrepareContext(input: {
       const key = resources.key;
       return createSandboxProviderIdentity({
         ...identity,
+        ...(input.provider.revalidationKey !== undefined && {
+          revalidationKey: input.provider.revalidationKey,
+        }),
         resources: {
           skills: key === undefined ? undefined : `${key}:skills`,
           workspace: key === undefined ? undefined : `${key}:workspace`,
