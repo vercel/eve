@@ -333,6 +333,157 @@ for (const [name, env] of [
   });
 }
 
+for (const [phase, outcome] of [
+  ["lookup", "not_attempted"],
+  ["create", "base_created"],
+  ["commit", "unchanged"],
+  ["body", "changed"],
+  ["readback", "unknown"],
+  ["sync", "published"],
+  ["merge", "unchanged"],
+] as const) {
+  test(`reports ${outcome} after a ${phase} timeout without replaying the write`, async () => {
+    const args = ["--repo", "owner/repo", "--branch", "feature", "-m", "test"];
+    if (phase !== "create") await commitOn("feature", { "feature.txt": "feature\n" });
+    if (phase === "merge") args.push("--merge", "main");
+    else await resolve({ "shared.txt": "staged\n" });
+    const staged = await git(work, "write-tree");
+    await assert.rejects(run(args, work, { FAKE_TIMEOUT: phase }), (error: { stderr: string }) => {
+      const status = error.stderr
+        .split("\n")
+        .find((line) => line.startsWith("gh-signed-commit-status: "));
+      assert.ok(status, error.stderr);
+      const report = JSON.parse(status.slice("gh-signed-commit-status: ".length));
+      assert.equal(report.destination, outcome);
+      assert.ok(report.events.length);
+      assert.ok(report.next);
+      return true;
+    });
+    const writes = (await readRequests()).filter(
+      (r) =>
+        r.pathname.endsWith("/merges") ||
+        JSON.stringify(r.body ?? {}).includes("CreateCommitOnBranch"),
+    );
+    assert.equal(writes.length, phase === "lookup" || phase === "create" ? 0 : 1);
+    assert.equal(await git(work, "write-tree"), staged);
+    if (["body", "readback", "sync"].includes(phase))
+      assert.equal(await git(remote, "rev-parse", "feature^{tree}"), staged);
+  });
+}
+
+test("distinguishes a direct rule timeout from a conflict and reports a concurrent push", async () => {
+  await conflictOnShared();
+  const args = ["--repo", "owner/repo", "--branch", "feature", "--merge", "main"];
+  await assert.rejects(
+    run(args, dir, { FAKE_MERGE_RULE: "timeout" }),
+    stderrMatches(/Timed out validating the rule/u),
+  );
+  await resolve({ "shared.txt": "resolved\n" });
+  await writeFile(log, "");
+  await assert.rejects(
+    run(args, work, { FAKE_MERGE_RULE: "timeout", FAKE_PUSH_BEFORE_MERGE: "feature" }),
+    (error: { stderr: string }) => {
+      assert.match(error.stderr, /feature now points at/u);
+      assert.match(error.stderr, /"destination":"not_attempted"/u);
+      assert.match(error.stderr, /"kind":"rejected"/u);
+      return true;
+    },
+  );
+  assert.equal((await readRequests()).filter((r) => r.pathname.endsWith("/merges")).length, 1);
+  assert.equal(await git(remote, "show", "feature:bob.txt"), "bob");
+  assert.equal(await tempBranches(), "");
+});
+
+for (const direction of ["502", "malformed"]) {
+  test(`cleans up when GitHub creates the temporary ref but returns ${direction}`, async () => {
+    await conflictOnShared();
+    await resolve({ "shared.txt": "resolved\n" });
+    const tree = await git(work, "write-tree");
+    const head = await git(work, "rev-parse", "HEAD");
+    await assert.rejects(
+      run(["--repo", "owner/repo", "--branch", "feature"], work, {
+        FAKE_MERGE_RULE: "timeout",
+        FAKE_LOST_CREATE: direction,
+      }),
+      stderrMatches(direction === "502" ? /502/u : /invalid_response/u),
+    );
+    assert.equal(await tempBranches(), "");
+    assert.equal(await git(remote, "rev-parse", "feature"), head);
+    assert.equal(await git(work, "write-tree"), tree);
+  });
+}
+
+for (const result of ["timeout", "late", "deny", "transport"] as const) {
+  test(`reconciles the final ref update: ${result}`, async () => {
+    await conflictOnShared();
+    await resolve({ "shared.txt": "resolved\n" });
+    const tree = await git(work, "write-tree");
+    const original = await git(work, "rev-parse", "HEAD");
+    const main = await git(work, "rev-parse", "MERGE_HEAD");
+    const publish = run(["--repo", "owner/repo", "--branch", "feature", "--merge", main], work, {
+      FAKE_PATCH: result,
+    });
+    if (result === "late") {
+      const { stdout } = await publish;
+      assert.equal(await git(remote, "rev-parse", "feature"), stdout.trim());
+      assert.equal(await git(work, "rev-parse", "HEAD^{tree}"), tree);
+    } else {
+      await assert.rejects(
+        publish,
+        stderrMatches(result === "deny" ? /403.*Denied/u : /"destination":"unchanged"/u),
+      );
+      assert.equal(await git(remote, "rev-parse", "feature"), original);
+      assert.equal(await git(work, "rev-parse", "HEAD"), original);
+      assert.equal(await git(work, "rev-parse", "MERGE_HEAD"), main);
+      assert.equal(await git(work, "write-tree"), tree);
+    }
+    assert.equal(await tempBranches(), "");
+  });
+}
+
+test("a cleanup timeout does not turn a completed merge into a retry", async () => {
+  await conflictOnShared();
+  await resolve({ "shared.txt": "resolved\n" });
+  const { stdout, stderr } = await run(["--repo", "owner/repo", "--branch", "feature"], work, {
+    FAKE_TIMEOUT: "cleanup",
+  });
+  assert.equal(await git(remote, "rev-parse", "feature"), stdout.trim());
+  assert.match(stderr, /"destination":"published"/u);
+  assert.match(stderr, /"completed":true/u);
+  assert.match(stderr, /Do not replay/u);
+});
+
+test("does not treat ref names containing timeout as timeouts", async () => {
+  await conflictOnShared();
+  await resolve({ "shared.txt": "resolved\n" });
+  await assert.rejects(
+    run(["--repo", "owner/repo", "--branch", "feature", "--merge", "release/timeout-fix"]),
+    (error: { stderr: string }) => {
+      assert.match(error.stderr, /does not match active MERGE_HEAD/u);
+      assert.doesNotMatch(error.stderr, /gh-signed-commit-status/u);
+      return true;
+    },
+  );
+});
+
+test("reports the rule failure and preserves the resolution without starting another merge", async () => {
+  await conflictOnShared();
+  await resolve({ "shared.txt": "resolved\n" });
+  const tree = await git(work, "write-tree");
+  await assert.rejects(
+    run(["--repo", "owner/repo", "--branch", "feature"], work, { FAKE_MERGE_RULE: "timeout" }),
+    (error: { stderr: string }) => {
+      assert.match(error.stderr, /ABC:123/u);
+      assert.match(error.stderr, /Timed out validating the rule/u);
+      assert.doesNotMatch(error.stderr, /signing key|merge conflict/u);
+      return true;
+    },
+  );
+  assert.equal((await readRequests()).filter((r) => r.pathname.endsWith("/merges")).length, 1);
+  assert.equal(await git(work, "write-tree"), tree);
+  assert.equal(await tempBranches(), "");
+});
+
 test("publishes to the named branch even when its name contains #", async () => {
   await commitOn("main#hotfix", { "shared.txt": "hotfix\n" });
   const main = await commitOn("main", { "shared.txt": "main\n" });

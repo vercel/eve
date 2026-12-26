@@ -35,12 +35,25 @@ const exists = (ref) => {
   }
 };
 
+if (process.env.FAKE_TIMEOUT === "sync") {
+  const cp = require("node:child_process");
+  cp.execFileSync = (cmd, args, opts) => {
+    if (args[0] === "fetch") throw Object.assign(new Error("deadline"), {code:"ETIMEDOUT"});
+    return execFileSync(cmd,args,opts);
+  };
+}
+
 globalThis.fetch = async (url, init = {}) => {
   const method = init.method ?? "GET";
   const pathname = new URL(url).pathname;
   const body = init.body ? JSON.parse(init.body) : undefined;
   fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ method, pathname, body }) + "\n");
 
+  const timeout = process.env.FAKE_TIMEOUT;
+  if (timeout === "lookup" && body?.query?.includes("ResolveBranch")) return new Response("Gateway Timeout", {status:504});
+  if (timeout === "commit" && body?.query?.includes("CreateCommitOnBranch")) return Response.json({errors:[{type:"TIMEOUT",message:"Something went wrong"}]});
+  if (timeout === "merge" && pathname.endsWith("/merges")) throw new DOMException("deadline", "TimeoutError");
+  if (timeout === "readback" && pathname.includes("/git/ref/")) throw Object.assign(new Error("fetch failed"), {cause:{code:"UND_ERR_HEADERS_TIMEOUT"}});
   if (pathname === "/repos/owner/repo") return Response.json({ default_branch: "main" });
 
   if (pathname.includes("/git/ref/")) {
@@ -55,6 +68,10 @@ globalThis.fetch = async (url, init = {}) => {
 
   if (pathname.endsWith("/git/refs") && method === "POST") {
     git(["update-ref", body.ref, body.sha, ""]);
+    if (timeout === "create") throw Object.assign(new Error("deadline"), {code:"ETIMEDOUT"});
+    const create = process.env.FAKE_LOST_CREATE;
+    if (create === "502") return new Response("Bad Gateway", { status: 502 });
+    if (create === "malformed") return new Response("{", { status: 201 });
     return Response.json({ object: { sha: body.sha } }, { status: 201 });
   }
 
@@ -64,12 +81,17 @@ globalThis.fetch = async (url, init = {}) => {
     if (!current) return Response.json({ message: "Reference does not exist" }, { status: 422 });
     if (method === "DELETE") {
       git(["update-ref", "-d", ref]);
+      if (timeout === "cleanup") throw new DOMException("deadline", "TimeoutError");
       return new Response(null, { status: 204 });
     }
+    if (process.env.FAKE_PATCH === "transport") throw new DOMException("deadline", "TimeoutError");
+    if (process.env.FAKE_PATCH === "timeout") return new Response("Bad Gateway", { status: 502 });
+    if (process.env.FAKE_PATCH === "deny") return Response.json({ message: "Denied" }, { status: 403 });
     if (!body.force && git(["merge-base", current, body.sha]) !== current) {
       return Response.json({ message: "Update is not a fast forward" }, { status: 422 });
     }
     git(["update-ref", ref, body.sha, current]);
+    if (process.env.FAKE_PATCH === "late") return new Response("Gateway Timeout", { status: 504 });
     return Response.json({ object: { sha: body.sha } });
   }
 
@@ -87,6 +109,13 @@ globalThis.fetch = async (url, init = {}) => {
     const headSha = exists(body.head);
     if (!baseSha || !headSha) return Response.json({ message: "Head does not exist" }, { status: 404 });
     if (git(["merge-base", baseSha, headSha]) === headSha) return new Response(null, { status: 204 });
+    const rule = process.env.FAKE_MERGE_RULE;
+    if (rule === "timeout") {
+      const reason = "Timed out validating the rule.";
+      return Response.json({ message: "Repository rule violations found\n\n" + reason + "\n\n" }, {
+        status: 409, headers: { "x-github-request-id": "ABC:123" },
+      });
+    }
     let tree;
     try {
       tree = git(["merge-tree", "--write-tree", baseSha, headSha]).split("\n")[0];
@@ -138,6 +167,7 @@ globalThis.fetch = async (url, init = {}) => {
     const message = input.message.body ? input.message.headline + "\n\n" + input.message.body : input.message.headline;
     const oid = git(["commit-tree", git(["write-tree"], { env }), "-p", input.expectedHeadOid, "-m", message]);
     git(["update-ref", "refs/heads/" + input.branch.branchName, oid, input.expectedHeadOid]);
+    if (timeout === "body" || timeout === "readback") return {ok:true,status:200,headers:new Headers(),json:async () => { throw Object.assign(new Error("body"), {code:"UND_ERR_BODY_TIMEOUT"}); }};
     return Response.json({ data: { createCommitOnBranch: { commit: { oid } } } });
   }
 
