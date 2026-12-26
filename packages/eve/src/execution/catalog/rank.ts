@@ -161,8 +161,6 @@ function tokenize(text: string): string[] {
   );
 }
 
-// Runs of a-z0-9 split exactly as before; runs of letters, marks, and numbers
-// from any other script (Hangul, Kana, Cyrillic, ...) are words too.
 const WORD = /[a-z0-9]+|(?:(?![a-z0-9])[\p{L}\p{M}\p{N}])+/gu;
 
 function proseWords(text: string): string[] {
