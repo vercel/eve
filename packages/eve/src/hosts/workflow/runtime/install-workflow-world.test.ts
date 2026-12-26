@@ -333,4 +333,45 @@ describe("installWorkflowWorld", () => {
 
     expect(seenTraceId).toBe(expectedTraceId);
   });
+
+  it("closes and unpublishes the World when world.start() fails partway through", async () => {
+    const close = vi.fn(async () => {});
+    const start = vi.fn(async () => {
+      throw new Error("start failed after opening pool");
+    });
+    const failedWorld = {
+      close,
+      createQueueHandler: () => undefined,
+      events: {},
+      specVersion: 9,
+      start,
+    };
+
+    await expect(installWorkflowWorld({ world: failedWorld } as never)).rejects.toThrow(
+      "start failed after opening pool",
+    );
+    expect(close).toHaveBeenCalledTimes(1);
+
+    await closeWorkflowWorld();
+    expect(close).toHaveBeenCalledTimes(1);
+
+    const { getWorld } = await import("#hosts/workflow/runtime/runtime.js");
+    const activeWorld = await getWorld().catch(() => undefined);
+    expect(activeWorld).not.toBe(failedWorld);
+    expect((activeWorld as { start?: unknown } | undefined)?.start).not.toBe(start);
+  });
+
+  it("preserves the original start() error when cleanup close() also rejects", async () => {
+    const error = captureConsoleError();
+    const close = vi.fn(async () => {
+      throw new Error("cleanup close failed");
+    });
+    const start = vi.fn(async () => {
+      throw new Error("primary start failure");
+    });
+
+    await expect(installWorld(close, start)).rejects.toThrow("primary start failure");
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("cleanup close failed"));
+  });
 });
