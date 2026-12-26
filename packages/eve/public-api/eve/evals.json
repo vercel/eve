@@ -51,6 +51,7 @@
   "JudgeInput",
   "JudgeOpts",
   "JudgeQuestion",
+  "MockModelDelay",
   "MockModelMessage",
   "MockModelOptions",
   "MockModelRequest",
