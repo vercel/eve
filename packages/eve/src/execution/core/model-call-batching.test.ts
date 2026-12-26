@@ -44,4 +44,30 @@ describe("model call batching and steering", () => {
     expect(slice).toEqual({ ...completed, stepsRun: 1 });
     expect(runStep).toHaveBeenCalledOnce();
   });
+
+  it("stops a model-call batch between steps when shouldStop becomes true", async () => {
+    const session: HarnessSession = {
+      sessionId: "session",
+      continuationToken: "session",
+      history: [],
+      compaction: {},
+    };
+    let calls = 0;
+    const runStep = vi.fn(async () => {
+      calls += 1;
+      return {
+        outcome: { kind: "continue" as const },
+        session,
+      };
+    });
+    const slice = await runSlice({
+      initialInput: undefined,
+      initialSession: session,
+      maxSteps: 4,
+      shouldStop: () => calls >= 1,
+      runStep,
+    });
+    expect(slice.stepsRun).toBe(1);
+    expect(runStep).toHaveBeenCalledOnce();
+  });
 });

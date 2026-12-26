@@ -4,6 +4,12 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { SessionStore } from "#client/session-store.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import { parseSessionRecord } from "#hosts/fenced/session-record.js";
+import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
+import { toCoreAgentInput, type RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { createAgent } from "#hosts/runtime/create-runtime.js";
+import { createStorageStrategy } from "#hosts/runtime/fenced-strategy.js";
 import {
   createIndexedDbStorage,
   type IndexedDbFactory,
@@ -11,15 +17,8 @@ import {
   type IndexedDbRequest,
   type IndexedDbTransaction,
 } from "#hosts/runtime/indexeddb-storage.js";
-import { toCoreAgentInput, type RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
-import { createAgent } from "#hosts/runtime/create-runtime.js";
-import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
-import {
-  createStorageStrategy,
-  memory,
-  storage as storageStrategy,
-} from "#hosts/runtime/fenced-strategy.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
+import { kv, memory } from "#public/experimental/agent/storage/browser.js";
 import type { SessionHandle, SubagentReadable } from "#shared/session.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { createSimulatedWorld } from "#testing/simulated-world.js";
@@ -669,15 +668,16 @@ describe("eve/experimental/agent (browser-safe core)", () => {
     const gate = Promise.withResolvers<void>();
     const entered = Promise.withResolvers<void>();
     let privilegedRuns = 0;
+    const model = createScriptedModel([
+      { toolCall: { id: "prep-1", input: {}, name: "wait_step" } },
+      { toolCall: { id: "priv-1", input: {}, name: "privileged_op" } },
+      "Privileged op done.",
+    ]);
 
     const runtime = createAgent(
       {
         instructions: "Prepare then run privileged tool.",
-        model: createScriptedModel([
-          { toolCall: { id: "prep-1", input: {}, name: "wait_step" } },
-          { toolCall: { id: "priv-1", input: {}, name: "privileged_op" } },
-          "Privileged op done.",
-        ]).model,
+        model: model.model,
         modelContextWindowTokens: 128_000,
         tools: {
           privileged_op: defineTool({
@@ -700,34 +700,38 @@ describe("eve/experimental/agent (browser-safe core)", () => {
           }),
         },
       },
-      { storage: memory() },
+      { storage: memory({ maxStepsPerSlice: 8 }) },
     );
 
-    const session = runtime.session("s-steered-auth");
-    const first = await session.send("Start my task", { auth: alice });
-    await entered.promise;
-    const bobSteer = await session.send("Also run privileged_op", {
-      auth: bob,
-      principalPolicy: "retain",
-    });
-    gate.resolve();
-    const res1 = await first.result();
-    await bobSteer.result();
-    expect(res1.status).toBe("awaiting-input");
-    expect(privilegedRuns).toBe(0);
+    try {
+      const session = runtime.session("s-steered-auth");
+      const first = await session.send("Start my task", { auth: alice });
+      await entered.promise;
+      const steering = "Also run privileged_op";
+      const bobSteer = await session.send(steering, { auth: bob, principalPolicy: "retain" });
+      gate.resolve();
+      const res1 = await first.result();
+      await bobSteer.result();
+      expect(JSON.stringify(model.calls[1]?.prompt)).toContain(steering);
+      expect(model.callCount()).toBe(2);
+      expect(res1.status).toBe("awaiting-input");
+      expect(privilegedRuns).toBe(0);
 
-    const approvalId = (await session.snapshot()).pending[0]!.interactionId;
-    await (
-      await session.respond([{ interactionId: approvalId, optionId: "approve" }], { auth: bob })
-    ).result();
-    expect(privilegedRuns).toBe(0);
+      const approvalId = (await session.snapshot()).pending[0]!.interactionId;
+      await (
+        await session.respond([{ interactionId: approvalId, optionId: "approve" }], { auth: bob })
+      ).result();
+      expect(privilegedRuns).toBe(0);
 
-    const aliceDone = await (
-      await session.respond([{ interactionId: approvalId, optionId: "approve" }], { auth: alice })
-    ).result();
-    expect(aliceDone.status).toBe("completed");
-    expect(privilegedRuns).toBe(1);
-    await runtime.close();
+      const aliceDone = await (
+        await session.respond([{ interactionId: approvalId, optionId: "approve" }], { auth: alice })
+      ).result();
+      expect(aliceDone.status).toBe("completed");
+      expect(privilegedRuns).toBe(1);
+    } finally {
+      gate.resolve();
+      await runtime.close();
+    }
   });
 
   it.each(["foreground", "background"] as const)(
@@ -933,7 +937,7 @@ describe("eve/experimental/agent (browser-safe core)", () => {
         modelContextWindowTokens: 128_000,
       },
       {
-        storage: storageStrategy(db, {
+        storage: kv(db, {
           pubsub: {
             async publish(id) {
               prefixes.push((await db.list(`lines:${id}/c/`)).length);
@@ -954,7 +958,86 @@ describe("eve/experimental/agent (browser-safe core)", () => {
     expect(prefixes).toEqual([...new Set(prefixes)]);
   });
 
-  it("supports custom storage(adapter, options) with maxValueBytes blob spilling, encryption, and pubsub", async () => {
+  it.each([0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])(
+    "rejects an invalid maxStepsPerSlice (%s) at strategy construction",
+    (maxStepsPerSlice) => {
+      const options = { maxStepsPerSlice };
+      for (const makeStrategy of [
+        () => memory(options),
+        () => kv(createMemoryStorage(), options),
+      ]) {
+        expect(makeStrategy).toThrow(RangeError);
+        expect(makeStrategy).toThrow("maxStepsPerSlice must be a positive safe integer");
+      }
+    },
+  );
+
+  it("batches model steps with fewer session CAS writes while committing each tool start", async () => {
+    async function run(maxStepsPerSlice?: number) {
+      const sessionId = "batch-tools";
+      const sessionKey = `session:${sessionId}`;
+      const base = createMemoryStorage();
+      let writes = 0;
+      const adapter: SessionStorage = {
+        ...base,
+        async cas(key, version, value) {
+          const result = await base.cas(key, version, value);
+          if (result.ok && key === sessionKey) writes++;
+          return result;
+        },
+      };
+      const inputsAtCheckpoint: unknown[] = [];
+      const runtime = createAgent(
+        {
+          model: createScriptedModel(
+            [
+              ...[1, 2, 3].map((value) => ({
+                toolCall: { id: `echo-${value}`, input: { value }, name: "echo" },
+              })),
+              "Done.",
+            ],
+            { chunkDelayInMs: null },
+          ).model,
+          modelContextWindowTokens: 128_000,
+          tools: {
+            echo: defineTool({
+              description: "Echo a value.",
+              inputSchema: z.object({ value: z.number() }),
+              async execute({ value }) {
+                const entry = await base.get(sessionKey);
+                const state = entry && parseSessionRecord(entry.value).state;
+                const calls = state && storedProjection(state).view.calls;
+                inputsAtCheckpoint.push(
+                  calls && Object.values(calls).find((call) => call.status === "running")?.input,
+                );
+                return value;
+              },
+            }),
+          },
+        },
+        {
+          storage: maxStepsPerSlice === undefined ? kv(adapter) : kv(adapter, { maxStepsPerSlice }),
+        },
+      );
+      try {
+        const done = await (await runtime.session(sessionId).send("Echo three values.")).result();
+        expect(done.status).toBe("completed");
+        expect(done.reply).toBe("Done.");
+        expect(inputsAtCheckpoint).toEqual([{ value: 1 }, { value: 2 }, { value: 3 }]);
+        return writes;
+      } finally {
+        await runtime.close();
+      }
+    }
+
+    const defaultWrites = await run();
+    expect(defaultWrites).toBe(await run(1));
+    const twoStepWrites = await run(2);
+    expect(twoStepWrites).toBeLessThan(defaultWrites);
+    expect(await run(8)).toBeLessThan(twoStepWrites);
+  });
+
+  it("supports custom kv(adapter, options) with maxValueBytes blob spilling, encryption, and pubsub", async () => {
     const rawKv = createMemoryStorage();
     const published: string[] = [];
     const blobPuts: string[] = [];
@@ -980,7 +1063,7 @@ describe("eve/experimental/agent (browser-safe core)", () => {
         modelContextWindowTokens: 128_000,
       },
       {
-        storage: storageStrategy(adapter, {
+        storage: kv(adapter, {
           blobs: {
             async delete(id) {
               blobs.delete(id);

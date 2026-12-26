@@ -5,6 +5,7 @@
   "IndexedDbOptions",
   "KvEncryptionConfig",
   "KvOptions",
+  "MemoryOptions",
   "PlatformBlobStore",
   "SessionPubSub",
   "SessionStorage",

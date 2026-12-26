@@ -6,6 +6,7 @@ export {
   memory,
   storage as kv,
   type CustomStorageStrategyOptions as KvOptions,
+  type MemoryOptions,
   type SessionPubSub,
 } from "#hosts/runtime/fenced-strategy.js";
 export type {

@@ -173,6 +173,8 @@ try {
 
 Use `agent.session(sessionId).send(message)` for conversations (`stream()` / `result()` on the delivery), or pass `(sessionId) => definition` to select an agent per session. Sessions default to in-memory; pass `{ storage: memory() | vercel() | kv() | indexedDb() }` from `eve/experimental/agent/storage` (import `createAgent` from `eve/experimental/agent/browser` in browsers; keep credentials server-side). Expose HTTP transport routes with `createFetchHandler(agent, { authorize, canAccessSession })` (or `{ public: true }`; fail-closed by default), mount channel routes with `channels: { chat: channel }` and `createChannelHandler(agent, "chat")`, and handle durable queue wake webhooks with `createQueueHandler(agent)`.
 
+For single-owner runtimes, use `memory({ maxStepsPerSlice: 8 })` or `kv(adapter, { maxStepsPerSlice: 8 })` to let multiple model steps share one execution slice. The option must be a positive safe integer and defaults to `1`. Tool-start checkpoints and pauses for steering or approval still apply.
+
 ## Stability policy
 
 eve follows [semantic versioning](https://semver.org/). A stable API changes incompatibly only in a major release, and a deprecated stable API keeps working until the next major release. Minor releases add backward-compatible features, and patch releases fix bugs.
