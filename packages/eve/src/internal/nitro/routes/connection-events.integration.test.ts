@@ -12,7 +12,7 @@ const { verify, deliver, load, installedHost, installWorkflowHost } = vi.hoisted
 }));
 vi.mock("#execution/hosts.js", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  installedDurableHost: () => installedHost(),
+  installedSubscriptionOwners: () => installedHost()?.subscriptions,
 }));
 vi.mock("#internal/nitro/routes/runtime-stack.js", () => ({
   installWorkflowHost,

@@ -1,7 +1,12 @@
 import type { ModelMessage } from "ai";
 
 import type { Approval } from "#approval/definition.js";
-import { ContextContainer, contextStorage, hasNativeAsyncContext } from "#context/container.js";
+import {
+  type ContextContainer,
+  contextStorage,
+  hasNativeAsyncContext,
+  isContextContainer,
+} from "#context/container.js";
 import type { ContextAccessor, ContextReader } from "#context/key.js";
 import type { HistoryState } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
@@ -618,7 +623,7 @@ export function harnessStepDraft(
   stack: HarnessStack,
   input: RunInput & { readonly model?: HD.HarnessModelSnapshot },
 ): HarnessStepDraft {
-  const isCtx = input.container instanceof ContextContainer;
+  const isCtx = isContextContainer(input.container);
   if (isCtx) invalidateHarnessCaches(input.container, stack);
   const withCtx = <T>(fn: () => T): T =>
     isCtx ? contextStorage.run(input.container as ContextContainer, fn) : fn();

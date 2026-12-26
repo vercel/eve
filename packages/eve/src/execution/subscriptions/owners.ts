@@ -17,6 +17,7 @@ export interface SubscriptionOwners {
     signal?: AbortSignal,
   ): Promise<OpenedSubscription | undefined>;
   retire(bindingId: string): Promise<boolean>;
+  retireSession?(sessionId: string): Promise<void>;
   emit(
     channelName: string,
     keys: readonly string[],

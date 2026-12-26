@@ -5,7 +5,7 @@ import { runOutsideWorkflowStep } from "#context/workflow-step.js";
 import { evaluateSteerWork, hasSteerWorkStage } from "#definitions/harness/stack.js";
 import { ContinuationWakesKey, inspectContinuations } from "#execution/core/continuation-driver.js";
 import { runNextStage } from "#execution/core/harness-next.js";
-import { withCoreHost, type HostPorts } from "#context/core-host.js";
+import { CoreHostKey, withCoreHost, type HostPorts } from "#context/core-host.js";
 import {
   HitlHandlersRequiredError,
   resolveHitlHandlers,
@@ -162,6 +162,7 @@ export function createKernel(inputConfig: KernelConfig): StepFn {
           if (emit !== undefined) await emit(publication, messages);
           else live.record(publication);
         };
+        const previousCoreHost = ctx.get(CoreHostKey);
         const { runtime, store } = createStepRuntimeAndStore({
           config,
           consumeDeferCallerSteeredClear,
@@ -182,6 +183,8 @@ export function createKernel(inputConfig: KernelConfig): StepFn {
           );
           return { ...result, session: saveProjection(result.session, live.read()) };
         } finally {
+          if (previousCoreHost === undefined) ctx.delete(CoreHostKey);
+          else ctx.setVirtualContext(CoreHostKey, previousCoreHost);
           generation.dispose();
         }
       };

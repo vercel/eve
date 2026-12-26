@@ -8,6 +8,7 @@ import {
 } from "#context/container.js";
 import { usageOf } from "#harness/facts.js";
 import { recordUsage as recordUsageFact } from "#harness/session-machine/runs.js";
+import { eveGlobal } from "#shared/eve-global.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import type { Publish } from "#harness/session-machine/commit.js";
 
@@ -24,7 +25,7 @@ interface UsageCallScope {
 const USAGE_CALL = Symbol.for("eve.usageCall");
 const USAGE_IN_EFFECT = Symbol.for("eve.usageInEffect");
 
-const sinks = new WeakMap<AlsContext, UsageSink>();
+const sinks = eveGlobal("eve.harness.usageSinks", () => new WeakMap<AlsContext, UsageSink>());
 
 const log = /*#__PURE__*/ createLogger("harness.usage-sink");
 
@@ -38,15 +39,16 @@ export async function withUsageSink<T>(
   publish: Publish,
   fn: () => Promise<T>,
 ): Promise<T> {
+  const root = rootContextOf(ctx);
   const sink: UsageSink = { pending: [], publish };
-  const previous = sinks.get(ctx);
-  sinks.set(ctx, sink);
+  const previous = sinks.get(root);
+  sinks.set(root, sink);
   let result: T;
   try {
     result = await fn();
   } finally {
-    if (previous === undefined) sinks.delete(ctx);
-    else sinks.set(ctx, previous);
+    if (previous === undefined) sinks.delete(root);
+    else sinks.set(root, previous);
   }
   await Promise.all(sink.pending);
   return result;

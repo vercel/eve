@@ -2,7 +2,7 @@ import { channelOf } from "#definitions/frame.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ModelMessage } from "ai";
 
-import { activeAlsContext, ContextContainer } from "#context/container.js";
+import { activeAlsContext, isContextContainer, type ContextContainer } from "#context/container.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import type { ContextReader } from "#context/key.js";
 import type { SessionFrame } from "#dynamic/definition.js";
@@ -120,7 +120,7 @@ function inflightCacheFor(container: ContextContainer): Map<string, Promise<Reca
 
 function activeContainer(): ContextContainer | undefined {
   const store = activeAlsContext();
-  return store instanceof ContextContainer ? store : undefined;
+  return isContextContainer(store) ? store : undefined;
 }
 
 function principalKeyOf(principal: SessionAuthContext | null | undefined): string {

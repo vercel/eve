@@ -12,16 +12,20 @@ import {
   SimpleSpanProcessor,
   type ReadableSpan,
 } from "@opentelemetry/sdk-trace-base";
+import { withCapture } from "@vercel/agent-runs/otel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentToolDescription } from "#channel/agent-description.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import type { SessionAuthContext } from "#channel/types.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { SessionIdKey } from "#context/keys.js";
 import { invokeTool, type InvokeToolRuntime } from "#execution/invoke-tool.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
+import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { createLogger, logError } from "#context/logging.js";
 import { MCP_PROTOCOL_VERSION } from "#channels/mcp/streamable-http-server.js";
 import {
@@ -390,5 +394,33 @@ describe("invokeTool content capture", () => {
     expect(toolSpan("explode").status.message).toBe(`thrown ${SENTINEL}`);
     const parentSpan = finished().find((candidate) => candidate.name === "platform request")!;
     expect(exported(parentSpan)).not.toContain(SENTINEL);
+  });
+
+  it("enforces an active session's persisted trace decision and OTel capture suppression through invokeTool", async () => {
+    useTracing(() => record);
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "active-parent-session");
+    const store = new ContextAgentTraceStateStore();
+
+    await contextStorage.run(ctx, () => {
+      store.set("session", "active-parent-session", {
+        context: { spanId: "b".repeat(16), traceFlags: 1, traceId: "a".repeat(32) },
+        decision: { action: "record", recordInputs: false, recordOutputs: false },
+        rootSessionId: "active-parent-session",
+        traceSessionId: "active-parent-session",
+      });
+      return invokeTool(runtime, "lookup", { text: SENTINEL }, { auth: alice });
+    });
+
+    const span = toolSpan("lookup");
+    expect(span.attributes["gen_ai.tool.call.arguments"]).toBeUndefined();
+    expect(span.attributes["gen_ai.tool.call.result"]).toBeUndefined();
+
+    exporter.reset();
+    await apiContext.with(
+      withCapture(apiContext.active(), { emit: false, recordInputs: false, recordOutputs: false }),
+      () => invokeTool(runtime, "lookup", { text: SENTINEL }, { auth: alice }),
+    );
+    expect(finished()).toEqual([]);
   });
 });

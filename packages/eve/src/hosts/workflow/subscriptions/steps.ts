@@ -4,6 +4,7 @@ import { SubscriptionRetryError } from "#shared/channel-subscriptions.js";
 import { getStepMetadata, getWorkflowMetadata, getWritable } from "@workflow/core";
 import { contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
+import { installedSubscriptionOwners } from "#execution/hosts.js";
 import { deserializeContext } from "#execution/session/serialize-context.js";
 import {
   subscriptionDeliveryWorkflowReference,
@@ -173,9 +174,7 @@ export async function retireSessionSubscriptionsStep(input: {
   readonly sessionId: string;
 }): Promise<void> {
   "use step";
-  const inProcess = (globalThis as Record<PropertyKey, unknown>)[
-    Symbol.for("eve.in-process-subscriptions")
-  ] as { readonly retireSession?: (sessionId: string) => Promise<void> } | undefined;
+  const inProcess = installedSubscriptionOwners();
   if (inProcess?.retireSession !== undefined) {
     await inProcess.retireSession(input.sessionId);
     return;

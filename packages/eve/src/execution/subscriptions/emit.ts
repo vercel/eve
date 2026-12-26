@@ -1,5 +1,4 @@
-import { installedDurableHost } from "#execution/hosts.js";
-import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
+import { installedSubscriptionOwners } from "#execution/hosts.js";
 import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import {
   SCOPE_RESOLUTION,
@@ -29,10 +28,7 @@ export function createEmitChannelEventFn(
     const scopes = await Promise.all(
       (Array.isArray(input) ? input : [input]).map((one) => checkEventInput(definition, one)),
     );
-    const owners =
-      ((globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-subscriptions")] as
-        | SubscriptionOwners
-        | undefined) ?? installedDurableHost()?.subscriptions;
+    const owners = installedSubscriptionOwners();
     if (owners === undefined)
       throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
     const source = compiledArtifactsSource?.();

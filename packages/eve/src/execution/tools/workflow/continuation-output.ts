@@ -1,6 +1,6 @@
 import type { ToolResultPart } from "ai";
 
-import { ContextContainer, type AlsContext } from "#context/container.js";
+import { isContextContainer, type AlsContext } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SteeredByKey, TaskOutputObserverKey } from "#context/keys.js";
 import { hasStage } from "#definitions/harness/stack.js";
 import { captureAgentSessionContextFromContainer } from "#execution/agent-sessions/context.js";
@@ -52,7 +52,7 @@ export function captureCallAgentContext(
   state: Pick<WorkflowToolStartingState, "callId" | "sequence" | "turnId">,
 ): JsonObject | undefined {
   if (
-    !(als instanceof ContextContainer) ||
+    !isContextContainer(als) ||
     als.get(SessionAgentKey) === undefined ||
     als.get(ChannelKey) === undefined
   ) {
