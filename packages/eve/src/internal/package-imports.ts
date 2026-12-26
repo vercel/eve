@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const distSourceUrl = new URL("../", import.meta.url).href;
@@ -64,7 +64,7 @@ export function resolveInstalledOpentelemetryApiEntry(
         const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as OpentelemetryApiManifest;
         for (const candidate of selectOpentelemetryApiEntryCandidates(manifest, prefer)) {
           const entry = join(pkgRoot, candidate);
-          if (existsSync(entry)) return entry;
+          if (existsSync(entry)) return realpathSync(entry);
         }
       } catch {
         return undefined;
