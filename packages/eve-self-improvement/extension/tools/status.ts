@@ -4,7 +4,7 @@ import extension from "../extension.js";
 import { permitted } from "../lib/config.js";
 import { weeklyFriction } from "../lib/friction.js";
 import { store } from "../lib/store.js";
-import type { Experiment } from "../lib/types.js";
+import type { Experiment, InvestigationRecord } from "../lib/types.js";
 
 /** Shows private findings, experiments, and verification state to a caller the host authorizes. */
 export default defineTool({
@@ -34,6 +34,7 @@ export default defineTool({
       id: e.id,
       status: e.status,
       finding: e.finding,
+      ...(e.triage?.length && { triage: e.triage }),
       candidate: e.candidate,
       reason: e.reason,
       checks: e.checks,
@@ -43,6 +44,7 @@ export default defineTool({
       mode: c.policy.mode,
       active: active?.experiment ? concise(active.experiment) : null,
       recent: (await db.list<Experiment>("experiment:", 30)).map(concise),
+      investigations: await db.list<InvestigationRecord>("investigation:", 30),
     };
   },
 });

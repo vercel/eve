@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { correctionOutcomes } from "../../extension/lib/analyze.js";
+import { correctionAttribution, correctionOutcomes } from "../../extension/lib/analyze.js";
 import type { Observation } from "../../extension/lib/types.js";
 import { observation } from "./fixtures.js";
 
@@ -75,4 +75,127 @@ test("omits the aggregate without high-confidence explicit negative root feedbac
     feedback(4, { delegated: { parent: "parent", root: "root" } }),
   ]);
   assert.equal(counts, undefined);
+});
+
+test("correctionAttribution links corrected root turns to tools, failures, revisions, transcripts and baseline", () => {
+  const revA = "111111111111aaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const revB = "222222222222bbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const current: Observation[] = [
+    turn(1, {
+      session: "PRIVATE-s1",
+      turn: "t1",
+      principal: "PRIVATE-p1",
+      revision: revA,
+      transcript: "missed_intent",
+    }),
+    observation(101, {
+      session: "PRIVATE-s1",
+      turn: "t1",
+      principal: "PRIVATE-p1",
+      target: "read_slack_message",
+      outcome: "completed",
+      degraded: true,
+      attributes: { failure: "read_slack_message:other", errorCategory: "unavailable" },
+    }),
+    observation(102, {
+      session: "PRIVATE-s1",
+      turn: "t1",
+      principal: "PRIVATE-p1",
+      target: "slack",
+    }),
+    feedback(1, {
+      session: "PRIVATE-s1",
+      turn: "t1",
+      principal: "PRIVATE-p1",
+      target: "read_slack_message",
+    }),
+    turn(2, {
+      session: "PRIVATE-s2",
+      turn: "t2",
+      principal: "PRIVATE-p2",
+      outcome: "failed",
+      revision: revA,
+      error: { code: "MODEL_CALL_FAILED" },
+      transcript: "PRIVATE-injected-label" as never,
+    }),
+    observation(201, {
+      session: "PRIVATE-s2",
+      turn: "t2",
+      principal: "PRIVATE-p2",
+      target: "read_slack_message",
+      outcome: "failed",
+      error: { code: "TIMEOUT" },
+    }),
+    observation(202, {
+      session: "PRIVATE-s2",
+      turn: "t2",
+      principal: "PRIVATE-p2",
+      target: "delegated_tool",
+      outcome: "failed",
+      delegated: { parent: "PRIVATE-s2", root: "PRIVATE-s2" },
+    }),
+    feedback(2, {
+      session: "PRIVATE-s2",
+      turn: "t2",
+      principal: "PRIVATE-p2",
+      target: "agent",
+    }),
+    turn(3, {
+      session: "PRIVATE-s3",
+      turn: "t3",
+      principal: "PRIVATE-p3",
+      revision: revB,
+      transcript: "none",
+    }),
+    observation(301, {
+      session: "PRIVATE-s3",
+      turn: "t3",
+      principal: "PRIVATE-p3",
+      target: "slack",
+    }),
+    turn(4, {
+      session: "PRIVATE-s4",
+      turn: "t4",
+      principal: "PRIVATE-p4",
+      revision: revA,
+    }),
+    observation(401, {
+      session: "PRIVATE-s4",
+      turn: "t4",
+      principal: "PRIVATE-p4",
+      target: "slack",
+    }),
+  ];
+  const prior: Observation[] = [
+    turn(10, { session: "b1", turn: "bt1", principal: "bp1", revision: revB }),
+    turn(11, { session: "b2", turn: "bt2", principal: "bp2", revision: revB }),
+    feedback(10, { session: "b1", turn: "bt1", principal: "bp1" }),
+  ];
+
+  const detail = correctionAttribution(current, "agent", prior);
+  assert.deepEqual(detail, {
+    turns: 2,
+    sessions: 2,
+    principals: 2,
+    concentration: { topSessionShare: 0.5, topPrincipalShare: 0.5 },
+    outcomes: { completed: 1, failed: 1, cancelled: 0, unknown: 0 },
+    revisions: [{ revision: "111111111111", turns: 3, corrections: 2, principals: 2 }],
+    tools: [
+      { target: "read_slack_message", turns: 2, failedTurns: 2, principals: 2, totalTurns: 2 },
+      { target: "slack", turns: 1, failedTurns: 0, principals: 1, totalTurns: 3 },
+    ],
+    failures: [
+      { key: "read_slack_message:unavailable", turns: 1, principals: 1 },
+      { key: "agent:MODEL_CALL_FAILED", turns: 1, principals: 1 },
+      { key: "read_slack_message:TIMEOUT", turns: 1, principals: 1 },
+    ],
+    transcripts: { missed_intent: 1, unavailable: 1 },
+    targets: [
+      { target: "read_slack_message", turns: 1 },
+      { target: "agent", turns: 1 },
+    ],
+    baseline: { turns: 2, corrections: 1, principals: 1 },
+  });
+  assert.ok(!JSON.stringify(detail).includes("PRIVATE"));
+  assert.ok(!JSON.stringify(detail).includes("delegated_tool"));
 });

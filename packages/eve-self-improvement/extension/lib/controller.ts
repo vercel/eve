@@ -8,6 +8,7 @@ import {
   correctionOutcomes,
   describeFinding,
   failureStudy,
+  isFindingCooledDown,
   overview,
   rankFindings,
   summarizeUsage,
@@ -42,10 +43,13 @@ import type {
   Evidence,
   Experiment,
   Finding,
+  FindingEvidence,
+  InvestigationRecord,
   Lease,
   Report,
   ReportStatus,
   TraceInsights,
+  TriageEntry,
 } from "./types.js";
 import { nextAction, reportStatusFor } from "./cycle/decide.js";
 import { createRevert } from "./revert.js";
@@ -132,11 +136,25 @@ export async function bindings(c: Config): Promise<Check> {
     reason: "Verified repository ID, Vercel team/project and Git linkage",
   };
 }
+function reportFindings(experiment: Experiment | null): Finding[] {
+  if (!experiment) return [];
+  const seen = new Set<string>();
+  const all: Finding[] = [];
+  for (const finding of [
+    ...(experiment.triage?.map((entry) => entry.finding) ?? []),
+    experiment.finding,
+  ]) {
+    if (seen.has(finding.id)) continue;
+    seen.add(finding.id);
+    all.push(finding);
+  }
+  return all;
+}
 function reportFor(
   experiment: Experiment | null,
   status: ReportStatus,
   checks: Check[] = [],
-  findings = experiment ? [experiment.finding] : [],
+  findings = reportFindings(experiment),
   runId = experiment?.runId,
 ): Report {
   const id = experiment?.reason?.startsWith("URGENT:")
@@ -150,6 +168,7 @@ function reportFor(
     status,
     checks,
     findings,
+    ...(experiment?.triage?.length && { triage: experiment.triage }),
     experiment: experiment
       ? {
           id: experiment.id,
@@ -166,6 +185,35 @@ function reportFor(
   if (experiment?.transcripts) report.transcripts = experiment.transcripts;
   if (experiment?.window) report.window = experiment.window;
   return report;
+}
+async function recordInvestigation(
+  c: Config,
+  e: Pick<Experiment, "finding" | "base">,
+  outcome: InvestigationRecord["lastOutcome"],
+  reason?: string,
+): Promise<InvestigationRecord> {
+  const db = store(c);
+  const key = `investigation:${e.finding.id}`;
+  const previous = await db.get<InvestigationRecord>(key);
+  const rejected = outcome === "no-action" || outcome === "rejected";
+  const record: InvestigationRecord = {
+    findingId: e.finding.id,
+    target: e.finding.target,
+    metric: e.finding.metric,
+    lastCheckedAt: Date.now(),
+    lastBase: e.base,
+    lastOutcome: outcome,
+    consecutiveRejections: rejected ? (previous?.consecutiveRejections ?? 0) + 1 : 0,
+    totalInvestigations: (previous?.totalInvestigations ?? 0) + 1,
+    lastFinding: {
+      count: e.finding.count,
+      samples: e.finding.samples,
+      principals: e.finding.principals,
+    },
+    ...(reason && { lastReason: reason.slice(0, 600) }),
+  };
+  await db.put(key, record, c.privacy.ledgerDays);
+  return record;
 }
 function analysisStorageKey(report: Report): string {
   return report.id.startsWith("run:")
@@ -414,22 +462,30 @@ export async function prepare(
       );
     }
     const base = await new GitHub(c).main();
-    const attempted = new Set(history.filter((e) => e.base === base).map((e) => e.finding.id));
+    const now = Date.now();
+    const investigations = await db.list<InvestigationRecord>("investigation:", 500);
     const findings = rankFindings(
       evidence,
       baseline,
       extraFindings,
       excludedRoots,
-      attempted,
+      (finding) => isFindingCooledDown(finding, history, base, now, investigations),
       study,
     );
-    let selected;
-    for (const finding of findings)
-      if (!(await db.get(`experiment:${digest([finding.id, base]).slice(0, 24)}`))) {
-        selected = finding;
-        break;
-      }
-    if (!selected) {
+    const eligible: { finding: Finding; evidence?: FindingEvidence }[] = [];
+    for (const candidateFinding of findings) {
+      if (await db.get(`experiment:${digest([candidateFinding.id, base]).slice(0, 24)}`)) continue;
+      const described =
+        candidateFinding.metric === "friction"
+          ? undefined
+          : describeFinding(evidence, candidateFinding, baseline, excludedRoots, study);
+      const finding = described
+        ? withObservedPrincipals(candidateFinding, described)
+        : candidateFinding;
+      eligible.push({ finding, ...(described && { evidence: described }) });
+    }
+    const first = eligible[0];
+    if (!first) {
       const status = reportStatusFor(null, {
         kind: "no-selection",
         evidence,
@@ -459,11 +515,10 @@ export async function prepare(
       await db.release(active.lease);
       return { action: "done", report };
     }
-    const findingEvidence =
-      selected.metric === "friction"
-        ? undefined
-        : describeFinding(evidence, selected, baseline, excludedRoots, study);
-    if (findingEvidence) selected = withObservedPrincipals(selected, findingEvidence);
+    const selected = first.finding;
+    const findingEvidence = first.evidence;
+    const queue = eligible.slice(1);
+    const priorInvestigation = investigations.find((entry) => entry?.findingId === selected.id);
     active.experiment = {
       id: digest([selected.id, base]).slice(0, 24),
       createdAt: Date.now(),
@@ -478,6 +533,7 @@ export async function prepare(
       ...(corrections && { correctionOutcomes: corrections }),
       ...(transcripts && { transcripts }),
       ...(traces && { traces }),
+      ...(queue.length && { queue }),
       context: {
         source: {
           window: evidence.window,
@@ -490,13 +546,14 @@ export async function prepare(
           ...overview(evidence, excludedRoots),
           ...(unexplained.failures > 0 && { failureCoverage: unexplained }),
         },
-        otherFindings: findings.filter((f) => f.id !== selected.id),
+        otherFindings: queue.map((item) => item.finding),
         history: history.map((e) => ({
           id: e.id,
           finding: e.finding,
           status: e.status,
           ...(e.reason && { reason: e.reason }),
         })),
+        ...(priorInvestigation && { priorInvestigation }),
       },
       attempts: 0,
       checks: [],
@@ -547,10 +604,10 @@ async function current(c: Config, lease: Lease): Promise<Active & { experiment: 
   return active as Active & { experiment: Experiment };
 }
 export function codingPayload(e: Experiment) {
-  return JSON.stringify({ ...e, recoveryRounds: undefined });
+  return JSON.stringify({ ...e, recoveryRounds: undefined, queue: undefined, context: undefined });
 }
 export function analysisPayload(e: Experiment): string {
-  const { context, ...experiment } = { ...e, recoveryRounds: undefined };
+  const { context, queue: _queue, ...experiment } = { ...e, recoveryRounds: undefined };
   return JSON.stringify({ experiment, ...context });
 }
 export async function acceptAnalysis(lease: Lease, text: string): Promise<Action> {
@@ -562,10 +619,65 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
   if (declined.success) {
     if (declined.data.findingId !== e.finding.id)
       throw new Error("Analyst decision names a different finding");
+    const savedContext = e.context;
+    const remainingQueue = e.queue ?? [];
+    const reason = `No change justified by the evidence: ${declined.data.reason.slice(0, 4000)}`;
+    const triage: TriageEntry[] = [
+      ...(e.triage ?? []),
+      { finding: e.finding, outcome: "no-action", reason: declined.data.reason.slice(0, 400) },
+    ];
     e.status = "rejected";
     delete e.context;
-    e.reason = `No change justified by the evidence: ${declined.data.reason.slice(0, 4000)}`;
+    delete e.queue;
+    e.reason = reason;
+    if (!remainingQueue.length && triage.length > 1) e.triage = triage;
     await save(c, active);
+    await recordInvestigation(c, e, "no-action", declined.data.reason);
+    const next = remainingQueue[0];
+    if (next) {
+      const rest = remainingQueue.slice(1);
+      const priorInvestigation = await store(c).get<InvestigationRecord>(
+        `investigation:${next.finding.id}`,
+      );
+      const nextExperiment: Experiment = {
+        id: digest([next.finding.id, e.base]).slice(0, 24),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        rootSession: e.rootSession,
+        ...(e.previousRootSessions && { previousRootSessions: e.previousRootSessions }),
+        ...(e.requester && { requester: e.requester }),
+        ...(e.window && { window: e.window }),
+        ...(e.runId && { runId: e.runId }),
+        ...(e.coordinatorSession && { coordinatorSession: e.coordinatorSession }),
+        status: "analyzing",
+        base: e.base,
+        finding: next.finding,
+        ...(next.evidence && { evidence: next.evidence }),
+        ...(e.failureCoverage && { failureCoverage: e.failureCoverage }),
+        ...(e.correctionOutcomes && { correctionOutcomes: e.correctionOutcomes }),
+        ...(e.transcripts && { transcripts: e.transcripts }),
+        ...(e.traces && { traces: e.traces }),
+        triage,
+        ...(rest.length && { queue: rest }),
+        ...(savedContext && {
+          context: {
+            source: savedContext.source,
+            overview: savedContext.overview,
+            otherFindings: rest.map((item) => item.finding),
+            history: [
+              { id: e.id, finding: e.finding, status: "rejected" as const, reason },
+              ...savedContext.history,
+            ].slice(0, 100),
+            ...(priorInvestigation && { priorInvestigation }),
+          },
+        }),
+        attempts: 0,
+        checks: [],
+      };
+      active.experiment = nextExperiment;
+      await save(c, active);
+      return { action: "analyze", lease, payload: analysisPayload(nextExperiment) };
+    }
     return { action: "done", lease };
   }
   if ((parsed as { decision?: unknown } | null)?.decision === "no-action")
@@ -577,10 +689,12 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
     throw new Error("Analyst hypothesis names a different finding");
   e.hypothesis = plan;
   delete e.context;
+  delete e.queue;
   e.status = "coding";
   e.writerSession = undefined;
   e.attempts++;
   await save(c, active);
+  await recordInvestigation(c, e, "proposed", plan.hypothesis);
   return { action: "code", lease, payload: codingPayload(e) };
 }
 export async function codingComplete(lease: Lease, reply: string): Promise<void> {
@@ -592,6 +706,7 @@ export async function codingComplete(lease: Lease, reply: string): Promise<void>
     e.status = e.candidate ? "blocked" : "rejected";
     e.reason = `Maintainer did not publish a new executable candidate: ${reply.slice(0, 1000)}`;
     await save(c, active);
+    await recordInvestigation(c, e, e.status, e.reason);
   }
 }
 export async function acceptReview(lease: Lease, text: string): Promise<Action> {
@@ -686,6 +801,13 @@ export async function advance(lease: Lease): Promise<Action> {
   if (e.status === "monitoring" || (e.status === "blocked" && e.release?.deployment)) {
     active.experiment = await monitorRelease(c, e);
     await save(c, active);
+    if (["shipped", "rolled-back", "blocked"].includes(active.experiment.status))
+      await recordInvestigation(
+        c,
+        active.experiment,
+        active.experiment.status as "shipped" | "rolled-back" | "blocked",
+        active.experiment.reason,
+      );
     await store(c).put("release:last", active.experiment);
     return {
       action: active.experiment.status === "rolled-back" ? "wait" : "done",
@@ -830,6 +952,13 @@ export async function advance(lease: Lease): Promise<Action> {
     await save(c, active);
     active.experiment = await monitorRelease(c, e);
     await save(c, active);
+    if (["shipped", "rolled-back", "blocked"].includes(active.experiment.status))
+      await recordInvestigation(
+        c,
+        active.experiment,
+        active.experiment.status as "shipped" | "rolled-back" | "blocked",
+        active.experiment.reason,
+      );
     await store(c).put("release:last", active.experiment);
     return {
       action: active.experiment.status === "rolled-back" ? "wait" : "done",
@@ -878,6 +1007,7 @@ export async function advance(lease: Lease): Promise<Action> {
     e.status = "rejected";
     e.reason = "Candidate PR was closed; this finding/source pair will not be repeated";
     await save(c, active);
+    await recordInvestigation(c, e, "rejected", e.reason);
     return { action: "done", lease };
   }
   if (checkpoint && last && (checkpoint.head !== last.head || checkpoint.seal !== last.seal)) {
@@ -904,6 +1034,7 @@ export async function advance(lease: Lease): Promise<Action> {
       ? "The verified proposal was merged externally; no deployment was requested by this controller"
       : "PR was merged outside this release transaction without a matching verified head/signature; reconcile before releasing";
     await save(c, active);
+    await recordInvestigation(c, e, e.status, e.reason);
     return { action: "done", lease };
   }
   if (e.verifiedHead !== candidate.head && e.attemptedHead !== candidate.head) {

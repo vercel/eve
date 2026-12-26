@@ -3,11 +3,16 @@ import { studyFailures, unexplained } from "./failure-cases.js";
 import { refineFailureSignature } from "./classify.js";
 import { digest } from "./config.js";
 import { metricPriority } from "./gates.js";
+import { isTranscriptLabel } from "./transcripts.js";
 import type {
+  CorrectionAttribution,
   Evidence,
+  Experiment,
   FailureCoverage,
   Finding,
   FindingEvidence,
+  InvestigationRecord,
+  Metric,
   Observation,
   TelemetryOverview,
 } from "./types.js";
@@ -78,12 +83,58 @@ export function failureStudy(
   return studyFailures(observations, prior);
 }
 
+const DAY_MS = 86_400_000;
+export const MAX_RANKED_FINDINGS = 10;
+
+function materiallyWorsened(
+  current: Pick<Finding, "metric" | "count" | "samples">,
+  prior: Pick<Finding, "count" | "samples">,
+): boolean {
+  if (current.metric === "latency") return false;
+  if (current.count < prior.count + 3) return false;
+  if (current.samples > 0 && prior.samples > 0)
+    return current.count / current.samples >= (prior.count / prior.samples) * 1.5;
+  return current.count >= prior.count * 1.5;
+}
+
+export function isFindingCooledDown(
+  finding: Finding,
+  history: readonly Experiment[],
+  base: string,
+  now = Date.now(),
+  investigations: readonly InvestigationRecord[] = [],
+): boolean {
+  if (history.some((e) => e.base === base && e.finding.id === finding.id)) return true;
+  const recorded = investigations.find((entry) => entry?.findingId === finding.id);
+  if (recorded) {
+    if (recorded.lastBase === base) return true;
+    if (recorded.lastOutcome !== "no-action" && recorded.lastOutcome !== "rejected") return false;
+    const streak = Math.max(1, recorded.consecutiveRejections);
+    const cooldownMs = Math.min(7, 1 << Math.min(streak, 3)) * DAY_MS;
+    if (now - recorded.lastCheckedAt >= cooldownMs) return false;
+    return !materiallyWorsened(finding, recorded.lastFinding);
+  }
+  const prior = history
+    .filter((e) => e.finding.id === finding.id)
+    .sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+  const latest = prior[0];
+  if (!latest || latest.status !== "rejected") return false;
+  let consecutive = 0;
+  for (const entry of prior) {
+    if (entry.status !== "rejected") break;
+    consecutive++;
+  }
+  const cooldownMs = Math.min(7, 1 << Math.min(consecutive, 3)) * DAY_MS;
+  if (now - (latest.updatedAt || latest.createdAt) >= cooldownMs) return false;
+  return !materiallyWorsened(finding, latest.finding);
+}
+
 export function rankFindings(
   evidence: Evidence,
   baseline?: Evidence,
   extraFindings: readonly Finding[] = [],
   excludedRoots: ReadonlySet<string> = new Set(),
-  attempted: ReadonlySet<string> = new Set(),
+  attempted: ReadonlySet<string> | ((finding: Finding) => boolean) = new Set(),
   study = failureStudy(evidence, baseline, excludedRoots),
 ): Finding[] {
   if (!evidence.complete) return [];
@@ -129,7 +180,37 @@ export function rankFindings(
     const failed = calls.filter(isFailure);
     const failures = failed.length;
     const degraded = failed.filter((o) => o.outcome !== "failed").length;
-    if (failures >= 2)
+    const signatureFindings: Finding[] = [];
+    let signatureFailures = 0;
+    if (target !== "agent" && failures >= 3) {
+      const bySignature = new Map<string, Observation[]>();
+      for (const o of failed) {
+        if (!o.attributes) continue;
+        const refined = refineFailureSignature(target, o.attributes);
+        const signature =
+          refined ?? (typeof o.attributes.failure === "string" ? o.attributes.failure : undefined);
+        if (!signature || signature.endsWith(":other")) continue;
+        const group = bySignature.get(signature) ?? [];
+        group.push(o);
+        bySignature.set(signature, group);
+      }
+      for (const [signature, group] of bySignature) {
+        const sigPrincipals = new Set(group.map((o) => o.principal));
+        if (group.length < 3 || sigPrincipals.size < 2) continue;
+        signatureFailures += group.length;
+        signatureFindings.push({
+          id: digest([target, "failure", signature]).slice(0, 24),
+          target,
+          metric: "failure",
+          count: group.length,
+          samples: calls.length,
+          principals: sigPrincipals.size,
+          summary: `${group.length}/${calls.length} ${target} executions failed with ${signature} across ${sigPrincipals.size} principals`,
+        });
+      }
+    }
+    findings.push(...signatureFindings);
+    if (failures >= 2 && (signatureFindings.length === 0 || failures - signatureFailures >= 2))
       findings.push(
         finding(
           "failure",
@@ -201,17 +282,42 @@ export function rankFindings(
       principals: 0,
       summary: `${failedRuns.length} terminal failed runs; inspect a reproducible cause before changing code`,
     });
+  const skipped =
+    typeof attempted === "function" ? attempted : (item: Finding) => attempted.has(item.id);
   const merged = new Map<string, Finding>();
   for (const item of [...findings, ...extraFindings]) {
-    if (attempted.has(item.id)) continue;
     const existing = merged.get(item.id);
     if (!existing || item.count > existing.count) merged.set(item.id, item);
   }
-  const ranked = [...merged.values()].sort(
-    (a, b) => metricPriority(b.metric) - metricPriority(a.metric) || b.count - a.count,
-  );
-  const coverage = ranked.find((f) => f.metric === "classification");
-  return ranked.filter((f) => f.metric !== "classification" || f === coverage).slice(0, 3);
+  const byMetric = new Map<Metric, Finding[]>();
+  const compareWithinMetric = (a: Finding, b: Finding) =>
+    b.principals - a.principals ||
+    b.count - a.count ||
+    Number(a.target === "agent") - Number(b.target === "agent");
+  for (const item of merged.values()) {
+    if (skipped(item)) continue;
+    const bucket = byMetric.get(item.metric) ?? [];
+    bucket.push(item);
+    byMetric.set(item.metric, bucket);
+  }
+  const metrics = [...byMetric.keys()].sort((a, b) => metricPriority(b) - metricPriority(a));
+  for (const metric of metrics) {
+    const bucket = byMetric.get(metric)!.sort(compareWithinMetric);
+    if (metric === "classification") byMetric.set(metric, bucket.slice(0, 1));
+  }
+  const diverse: Finding[] = [];
+  for (let round = 0; diverse.length < MAX_RANKED_FINDINGS; round++) {
+    let added = false;
+    for (const metric of metrics) {
+      const candidate = byMetric.get(metric)?.[round];
+      if (!candidate) continue;
+      diverse.push(candidate);
+      added = true;
+      if (diverse.length >= MAX_RANKED_FINDINGS) break;
+    }
+    if (!added) break;
+  }
+  return diverse;
 }
 export function summarizeUsage(evidence: Evidence) {
   const runs = evidence.runs.filter((r) => !r.scheduled);
@@ -251,6 +357,215 @@ function callsFor(observations: readonly Observation[], target: string): Observa
       const failure = refineFailureSignature(target, o.attributes);
       return failure === undefined ? o : { ...o, attributes: { ...o.attributes, failure } };
     });
+}
+
+function toolFailureKey(o: Observation): string {
+  const refined = o.attributes ? refineFailureSignature(o.target, o.attributes) : undefined;
+  if (refined) return refined;
+  if (typeof o.attributes?.failure === "string") return o.attributes.failure;
+  if (typeof o.attributes?.errorCategory === "string" && o.attributes.errorCategory)
+    return `${o.target}:${o.attributes.errorCategory}`;
+  const err = errorKey(o);
+  return err ? `${o.target}:${err}` : `${o.target}:other`;
+}
+
+function rootTargetTurns(observations: readonly Observation[], target: string) {
+  const turns = new Map<string, string>();
+  for (const o of observations) {
+    if (o.delegated || !isCall(o) || blocked(o) || o.target !== target) continue;
+    if (!o.session || !o.turn || !o.principal) continue;
+    const key = feedbackKey(o);
+    const rev = o.revision ? o.revision.slice(0, 12) : "unknown";
+    const existing = turns.get(key);
+    if (existing === undefined) turns.set(key, rev);
+    else if (existing !== rev) turns.set(key, "unknown");
+  }
+  return turns;
+}
+
+export function correctionAttribution(
+  observations: readonly Observation[],
+  target = "agent",
+  baselineObservations?: readonly Observation[],
+): CorrectionAttribution | undefined {
+  const targetTurns = rootTargetTurns(observations, target);
+  const corrected = new Map<
+    string,
+    {
+      session: string;
+      principal: string;
+      outcome?: CorrectionOutcome;
+      transcript?: string;
+      targets: Set<string>;
+      failures: Set<string>;
+    }
+  >();
+  for (const o of observations) {
+    if (o.delegated || !isNegativeFeedback(o)) continue;
+    if (!o.session || !o.turn || !o.principal) continue;
+    if (o.target !== target && target !== "agent") continue;
+    const key = feedbackKey(o);
+    if (!targetTurns.has(key)) continue;
+    const entry = corrected.get(key) ?? {
+      session: o.session,
+      principal: o.principal,
+      targets: new Set<string>(),
+      failures: new Set<string>(),
+    };
+    entry.targets.add(o.target);
+    corrected.set(key, entry);
+  }
+  if (!corrected.size) return;
+
+  for (const o of observations) {
+    if (o.kind !== "turn" || o.target !== "agent" || o.delegated) continue;
+    if (!o.session || !o.turn || !o.principal) continue;
+    const entry = corrected.get(feedbackKey(o));
+    if (!entry) continue;
+    const { outcome } = o;
+    if (
+      (entry.outcome !== undefined && entry.outcome !== outcome) ||
+      (outcome !== "completed" && outcome !== "failed" && outcome !== "cancelled")
+    )
+      entry.outcome = "unknown";
+    else entry.outcome = outcome;
+    const turnError = o.error ? errorKey(o) : undefined;
+    if (turnError) entry.failures.add(`agent:${turnError}`);
+    if (o.transcript !== undefined) {
+      const label = isTranscriptLabel(o.transcript) ? o.transcript : "unavailable";
+      if (entry.transcript === undefined) entry.transcript = label;
+      else if (entry.transcript !== label) entry.transcript = "unavailable";
+    }
+  }
+
+  const toolTotalTurns = new Map<string, Set<string>>();
+  const toolStats = new Map<
+    string,
+    { turns: Set<string>; failedTurns: Set<string>; principals: Set<string> }
+  >();
+  for (const o of observations) {
+    if (o.kind !== "tool" || o.delegated || blocked(o)) continue;
+    if (!o.session || !o.turn || !o.principal) continue;
+    const key = feedbackKey(o);
+    const total = toolTotalTurns.get(o.target) ?? new Set<string>();
+    total.add(key);
+    toolTotalTurns.set(o.target, total);
+    const entry = corrected.get(key);
+    if (!entry) continue;
+    const stats = toolStats.get(o.target) ?? {
+      turns: new Set<string>(),
+      failedTurns: new Set<string>(),
+      principals: new Set<string>(),
+    };
+    stats.turns.add(key);
+    stats.principals.add(o.principal);
+    if (isFailure(o)) {
+      stats.failedTurns.add(key);
+      entry.failures.add(toolFailureKey(o));
+    }
+    toolStats.set(o.target, stats);
+  }
+
+  const outcomes = { completed: 0, failed: 0, cancelled: 0, unknown: 0 };
+  const sessions: string[] = [];
+  const principals: string[] = [];
+  const revisionTotals = new Map<string, number>();
+  for (const rev of targetTurns.values()) {
+    revisionTotals.set(rev, (revisionTotals.get(rev) ?? 0) + 1);
+  }
+  const revisionCorrected = new Map<string, { corrections: number; principals: Set<string> }>();
+  const failureCounts = new Map<string, { turns: number; principals: Set<string> }>();
+  const targetCounts = new Map<string, number>();
+  const transcripts: Record<string, number> = {};
+
+  for (const [key, entry] of corrected) {
+    outcomes[entry.outcome ?? "unknown"]++;
+    sessions.push(entry.session);
+    principals.push(entry.principal);
+    const rev = targetTurns.get(key) ?? "unknown";
+    const revEntry = revisionCorrected.get(rev) ?? { corrections: 0, principals: new Set() };
+    revEntry.corrections++;
+    revEntry.principals.add(entry.principal);
+    revisionCorrected.set(rev, revEntry);
+    for (const failKey of entry.failures) {
+      const f = failureCounts.get(failKey) ?? { turns: 0, principals: new Set() };
+      f.turns++;
+      f.principals.add(entry.principal);
+      failureCounts.set(failKey, f);
+    }
+    for (const reportedTarget of entry.targets) {
+      targetCounts.set(reportedTarget, (targetCounts.get(reportedTarget) ?? 0) + 1);
+    }
+    if (entry.transcript) transcripts[entry.transcript] = (transcripts[entry.transcript] ?? 0) + 1;
+  }
+
+  let baselineSummary: CorrectionAttribution["baseline"];
+  if (baselineObservations) {
+    const priorTurns = rootTargetTurns(baselineObservations, target);
+    if (priorTurns.size > 0) {
+      const priorCorrected = new Set<string>();
+      const priorPrincipals = new Set<string>();
+      for (const o of baselineObservations) {
+        if (o.delegated || !isNegativeFeedback(o)) continue;
+        if (!o.session || !o.turn || !o.principal) continue;
+        if (o.target !== target && target !== "agent") continue;
+        const key = feedbackKey(o);
+        if (!priorTurns.has(key)) continue;
+        priorCorrected.add(key);
+        priorPrincipals.add(o.principal);
+      }
+      baselineSummary = {
+        turns: priorTurns.size,
+        corrections: priorCorrected.size,
+        principals: priorPrincipals.size,
+      };
+    }
+  }
+
+  return {
+    turns: corrected.size,
+    sessions: new Set(sessions).size,
+    principals: new Set(principals).size,
+    concentration: {
+      topSessionShare: share(sessions),
+      topPrincipalShare: share(principals),
+    },
+    outcomes,
+    revisions: top(revisionCorrected, 5, (v) => v.corrections * 1e6 + v.principals.size).map(
+      ([revision, counts]) => ({
+        revision,
+        turns: revisionTotals.get(revision) ?? 0,
+        corrections: counts.corrections,
+        principals: counts.principals.size,
+      }),
+    ),
+    tools: top(
+      toolStats,
+      MAX_ATTRIBUTE_VALUES,
+      (v) => v.turns.size * 1e6 + v.failedTurns.size * 1e3 + v.principals.size,
+    ).map(([toolTarget, stats]) => ({
+      target: toolTarget,
+      turns: stats.turns.size,
+      failedTurns: stats.failedTurns.size,
+      principals: stats.principals.size,
+      totalTurns: toolTotalTurns.get(toolTarget)?.size ?? stats.turns.size,
+    })),
+    failures: top(
+      failureCounts,
+      MAX_ATTRIBUTE_VALUES,
+      (v) => v.turns * 1e6 + v.principals.size,
+    ).map(([key, counts]) => ({
+      key,
+      turns: counts.turns,
+      principals: counts.principals.size,
+    })),
+    transcripts,
+    targets: top(targetCounts, MAX_ATTRIBUTE_VALUES, (v) => v).map(([reportedTarget, turns]) => ({
+      target: reportedTarget,
+      turns,
+    })),
+    ...(baselineSummary && { baseline: baselineSummary }),
+  };
 }
 
 export function withObservedPrincipals(finding: Finding, evidence: FindingEvidence): Finding {
@@ -336,11 +651,22 @@ export function describeFinding(
       else if (o.feedback === "failure") feedback.failures++;
       else if (o.feedback === "success") feedback.successes++;
     }
-  const prior = baseline
-    ? callsFor(withoutRoots(baseline.observations, excludedRoots), finding.target).filter(
-        (o) => !blocked(o),
-      )
+  const priorObservations = baseline
+    ? withoutRoots(baseline.observations, excludedRoots)
+    : undefined;
+  const prior = priorObservations
+    ? callsFor(priorObservations, finding.target).filter((o) => !blocked(o))
     : [];
+  const cleanBaseline =
+    baseline?.complete &&
+    baseline.observationsComplete &&
+    priorObservations &&
+    !priorObservations.some((o) => o.kind === "gap")
+      ? priorObservations
+      : undefined;
+  const attribution = available
+    ? correctionAttribution(observations, finding.target, cleanBaseline)
+    : undefined;
   const failureCase =
     finding.metric === "classification" ? study?.cases.get(finding.id) : undefined;
   const delegatedCalls = calls.filter((o) => o.delegated);
@@ -410,6 +736,7 @@ export function describeFinding(
       },
     }),
     feedback,
+    ...(attribution && { correctionAttribution: attribution }),
     ...(baseline &&
       prior.length && {
         baseline: {
