@@ -269,6 +269,8 @@ export interface ChatSdkChannelConfig<
    * Chat SDK attachment reference.
    */
   readonly fetchFile?: FetchFileFunction;
+  /** Auth attribute keys that may differ between one person's messages without splitting queued or steering turns. Unset by default; `[]` compares every key. */
+  readonly preserveAuthAttributes?: readonly string[];
   /** Upload policy limiting inbound attachment size and allowed media types. */
   readonly uploadPolicy?: UploadPolicyInput;
 }
@@ -400,6 +402,7 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
     ChatSdkInstrumentationMetadata
   >({
     turnPolicy: config.turnPolicy,
+    preserveAuthAttributes: config.preserveAuthAttributes,
     uploadPolicy: config.uploadPolicy,
     fetchFile: async (url, context) => {
       const attachment = await fetchAttachment(bot, url, maxBytes);
@@ -455,7 +458,9 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
     },
     deliver(
       payload,
-      channel: ChatSdkChannelContext<TAdapters> & { readonly session: ChannelContext["session"] },
+      channel: ChatSdkChannelContext<TAdapters> & {
+        readonly session: ChannelContext["session"];
+      },
     ) {
       const sender = payload.auth !== undefined ? payload.auth : channel.session.auth.current;
       recordPrincipalUser(channel.state, sender, payload);
@@ -809,7 +814,10 @@ function recordPrincipalName(
       ? undefined
       : chatSdkUserName(author));
   if (name === undefined || state.namesByPrincipal?.[caller.principalId] === name) return;
-  state.namesByPrincipal = { ...state.namesByPrincipal, [caller.principalId]: name };
+  state.namesByPrincipal = {
+    ...state.namesByPrincipal,
+    [caller.principalId]: name,
+  };
 }
 
 function resolveInputAnswer(
