@@ -140,7 +140,7 @@ export function defineBoardReleaseTaskTool(settings: Settings = defaultSettings)
   return tagTaskSettlementTool(
     defineTool({
       description:
-        "Give the board task you hold back to the queue: it becomes ready again so another agent or session can claim it. Use it to hand the task off, or when you can't work on it right now without marking it failed.",
+        "Give the board task you hold back to the queue: it becomes ready again so another agent or session can claim it. Use it to hand the task off, or when you can't work on it right now without marking it failed (tasks from a fixed claim watch must be settled with `complete_task`, `block_task`, or `fail_task`).",
       inputSchema: z.object({}),
       async execute(_input, ctx) {
         return await settle(settings, ctx, "released", {});

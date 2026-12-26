@@ -1285,7 +1285,7 @@ async function claimTask(wake: Wake, match: BoardMatch): Promise<boolean> {
         wake,
         record,
         task,
-        formatTaskContext(claimed, boardKey, { omitReply: wake.omitReply }),
+        formatTaskContext(claimed, boardKey, { allowRelease: false, omitReply: wake.omitReply }),
         `${keyPrefix(wake)}:task:${task.id}:${claim.epoch}`,
         { reply: false, task: claim },
       ),
