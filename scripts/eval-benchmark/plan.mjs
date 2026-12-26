@@ -21,6 +21,8 @@
 //                or null when the registry has none
 //   init         `npx eve init` probe settings (runs) for the dev-startup job,
 //                or null when the registry has none
+//   routes       runtime route probe settings (runs) for the dev-startup job,
+//                or null when the registry has none
 //   plan.json    the resolved registry snapshot (models pinned to their AI
 //                Gateway release, fixture digests, expected eval ids) plus
 //                every leg,
@@ -69,6 +71,9 @@ const MAX_PACKAGE_RUNS = 10;
 // Runs `npx eve init` on the packed eve; its blob id is the init probe's digest.
 const INIT_SCRIPT = "packages/eve/scripts/benchmark-init.mjs";
 const MAX_INIT_RUNS = 10;
+// Serves a built app and times its HTTP routes; its blob id is the routes probe's digest.
+const ROUTES_SCRIPT = "packages/eve/scripts/benchmark-routes.mjs";
+const MAX_ROUTES_RUNS = 10;
 
 /**
  * Validate the registry and apply dispatch narrowing. Pure apart from the
@@ -95,6 +100,7 @@ export function selectBenchmark({ registry, matrix, findFixture, narrow = {}, ba
     registry?.devStartup === undefined ? null : readDevStartup(registry.devStartup);
   const packageProbe = registry?.package === undefined ? null : readPackage(registry.package);
   const initProbe = registry?.init === undefined ? null : readInit(registry.init);
+  const routesProbe = registry?.routes === undefined ? null : readRoutes(registry.routes);
   const concurrency = {
     legs: boundedInteger(
       registry?.concurrency?.legs,
@@ -154,6 +160,7 @@ export function selectBenchmark({ registry, matrix, findFixture, narrow = {}, ba
     devStartup,
     package: packageProbe,
     init: initProbe,
+    routes: routesProbe,
     // Model-innermost leg order spreads the cap across models, so more legs
     // than models would load each model harder than a full-registry run does
     // and skew latency against it. GitHub cannot cap legs per model, so a
@@ -300,6 +307,13 @@ function readDevStartup(value) {
 function readPackage(value) {
   return {
     runs: boundedInteger(value?.runs, MAX_PACKAGE_RUNS, 'e2e/benchmark.json: "package.runs"'),
+  };
+}
+
+/** Each routes run builds nothing new and starts fresh servers, so its cold samples are cold every run. */
+function readRoutes(value) {
+  return {
+    runs: boundedInteger(value?.runs, MAX_ROUTES_RUNS, 'e2e/benchmark.json: "routes.runs"'),
   };
 }
 
@@ -470,6 +484,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         selection.init === null
           ? null
           : { ...selection.init, digest: gitBlobId(join(HARNESS_ROOT, INIT_SCRIPT)) },
+      // Likewise: the script decides what is served and timed; the package is the commit's.
+      routes:
+        selection.routes === null
+          ? null
+          : { ...selection.routes, digest: gitBlobId(join(HARNESS_ROOT, ROUTES_SCRIPT)) },
       // Concurrency changes measured latency, so every manifest records it.
       concurrency: {
         legs: selection.concurrency.legs,
@@ -503,6 +522,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     `dev_startup=${JSON.stringify(selection.devStartup)}`,
     `package=${JSON.stringify(selection.package)}`,
     `init=${JSON.stringify(selection.init)}`,
+    `routes=${JSON.stringify(selection.routes)}`,
     `max_parallel=${selection.concurrency.legs}`,
     `evals_per_leg=${selection.concurrency.evalsPerLeg}`,
     `keep_state=${flags.keepState}`,

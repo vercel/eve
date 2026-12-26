@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildFrameworkRecords } from "./framework-records.mjs";
+import { buildFrameworkRecords, FRAMEWORK_RECORD_METRICS } from "./framework-records.mjs";
 import { publishRun } from "./publish.mjs";
 import { listRuns, rederiveRun } from "./rederive-runs.mjs";
 import { METRICS_VERSION, STANDARD_METRICS } from "../eval-metrics/standard.mjs";
@@ -480,6 +480,79 @@ test("turns npx eve init runs into framework records", (t) => {
   });
   assert.equal(build(undefined)[0].missing, "job-missing");
   rmSync(join(devStartupDir, "init.jsonl"));
+  assert.equal(build(devStartupDir)[0].missing, "probe-missing");
+});
+
+test("turns routes runs into framework records", (t) => {
+  const devStartupDir = mkdtempSync(join(tmpdir(), "eve-dev-startup-"));
+  t.after(() => rmSync(devStartupDir, { recursive: true, force: true }));
+  writeFileSync(join(devStartupDir, "meta.json"), JSON.stringify({ sha: SHA, runner_os: "Linux" }));
+  const script = readFileSync(
+    join(import.meta.dirname, "../../packages/eve/scripts/benchmark-routes.mjs"),
+    "utf8",
+  );
+  const fields = script
+    .match(/const METRIC_KEYS = \[([^\]]*)\]/)[1]
+    .match(/"(\w+)"/g)
+    .map((field) => field.slice(1, -1));
+  const measuredAll = Object.fromEntries(fields.map((field, index) => [field, index + 1]));
+  const withoutOverride = Object.fromEntries(
+    fields.map((field, index) => [field, field.startsWith("override") ? null : index + 1]),
+  );
+  writeFileSync(
+    join(devStartupDir, "routes.jsonl"),
+    [
+      { root: "/tmp/x", node: "v26.0.0" },
+      { run: 1, mode: "routes", ...measuredAll },
+      // A package without the override has the default metrics only.
+      { run: 2, mode: "routes", ...withoutOverride },
+      { mode: "routes", medians: measuredAll },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  const routesPlan = {
+    ...plan,
+    registry: { ...plan.registry, dev_startup: null, routes: { runs: 3, digest: "e".repeat(40) } },
+  };
+  const build = (dir) =>
+    buildFrameworkRecords({
+      plan: routesPlan,
+      legs: readLegs(routesPlan, legsDirectory(t)),
+      devStartupDir: dir,
+      githubRunId: "123",
+      runAttempt: 1,
+    }).filter((r) => r.probe === "routes");
+  const records = build(devStartupDir);
+  assert.deepEqual(
+    records.map((r) => [r.subject, r.subject_digest, r.world, r.attempt, r.cold, r.missing]),
+    [
+      ["server", "e".repeat(40), "local", 1, true, null],
+      ["server", "e".repeat(40), "local", 2, true, null],
+      ["server", "e".repeat(40), "local", 3, true, "run-missing"],
+    ],
+  );
+  const routeMetrics = Object.keys(FRAMEWORK_RECORD_METRICS).filter((key) =>
+    key.startsWith("routes."),
+  );
+  assert.equal(fields.length, routeMetrics.length);
+  assert.deepEqual(Object.keys(records[0].metrics).sort(), routeMetrics.sort());
+  assert.deepEqual(records[0].metrics["routes.cold_import_ms"], { status: "measured", value: 1 });
+  assert.ok(
+    Object.values(records[0].metrics).every((metric) => metric.status === "measured"),
+    "every field the probe prints becomes a measured metric",
+  );
+  assert.deepEqual(records[1].metrics["routes.warm_info_p50_ms"], {
+    status: "measured",
+    value: fields.indexOf("warmInfoP50Ms") + 1,
+  });
+  assert.deepEqual(records[1].metrics["routes.override_warm_materialize_count"], {
+    status: "unavailable",
+    reason: "not-supported",
+  });
+  assert.equal(records[0].artifact_path, "raw/dev-startup");
+  assert.equal(build(undefined)[0].missing, "job-missing");
+  rmSync(join(devStartupDir, "routes.jsonl"));
   assert.equal(build(devStartupDir)[0].missing, "probe-missing");
 });
 

@@ -67,6 +67,7 @@ jobs:
       dev_startup: ${{ steps.plan.outputs.dev_startup }}
       package: ${{ steps.plan.outputs.package }}
       init: ${{ steps.plan.outputs.init }}
+      routes: ${{ steps.plan.outputs.routes }}
       keep_state: ${{ steps.plan.outputs.keep_state }}
     steps:
       - name: Require main
@@ -574,11 +575,12 @@ jobs:
 
   # `eve dev` startup for the benchmark agents in e2e/benchmark.json
   # `devStartup`, eve's package and install size (`package`), and a fresh
-  # `npx eve init` (`init`), recorded as run-level framework records.
+  # `npx eve init` (`init`), and a built app's HTTP routes (`routes`), recorded as
+  # run-level framework records.
   dev-startup:
     name: dev-startup
     needs: plan
-    if: needs.plan.outputs.run == 'true' && (needs.plan.outputs.dev_startup != 'null' || needs.plan.outputs.package != 'null' || needs.plan.outputs.init != 'null')
+    if: needs.plan.outputs.run == 'true' && (needs.plan.outputs.dev_startup != 'null' || needs.plan.outputs.package != 'null' || needs.plan.outputs.init != 'null' || needs.plan.outputs.routes != 'null')
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 45
@@ -646,8 +648,8 @@ jobs:
             echo "::warning::Package size benchmark failed; its runs are recorded as missing."
           fi
 
-      # Last: each run installs from the registry and starts `eve dev`, so it
-      # never shares the runner with another probe. Each run's terminal output
+      # After the startup and package benchmarks: each run installs from the
+      # registry and starts `eve dev`, so it never shares the runner with another probe. Each run's terminal output
       # (init-<run>.log) is uploaded with the results.
       - name: Run init benchmark
         if: needs.plan.outputs.init != 'null'
@@ -658,6 +660,19 @@ jobs:
           runs="$(jq -r '.runs' <<<"$INIT_PROBE")"
           if ! node "$GITHUB_WORKSPACE/.benchmark-harness/packages/eve/scripts/benchmark-init.mjs" packages/eve "$runs" "$out" >"$out/init.jsonl"; then
             echo "::warning::Init benchmark failed; its runs are recorded as missing."
+          fi
+
+      # Last: it builds one app and starts a server for each measurement, so no
+      # other probe shares the runner with it.
+      - name: Run routes benchmark
+        if: needs.plan.outputs.routes != 'null'
+        env:
+          ROUTES_PROBE: ${{ needs.plan.outputs.routes }}
+        run: |
+          out="$RUNNER_TEMP/dev-startup"
+          runs="$(jq -r '.runs' <<<"$ROUTES_PROBE")"
+          if ! node "$GITHUB_WORKSPACE/.benchmark-harness/packages/eve/scripts/benchmark-routes.mjs" packages/eve "$runs" >"$out/routes.jsonl"; then
+            echo "::warning::Routes benchmark failed; its runs are recorded as missing."
           fi
 
       - name: Upload startup results
