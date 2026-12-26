@@ -35,7 +35,7 @@ describe("defineInstrumentation", () => {
         "memory.operation.settled": (event) => {
           if (event.outcome === "completed") void event.outputRecords;
         },
-        "turn.settled": (event) => void event.error,
+        "turn.settled": (event) => void [event.error, event.scheduleOccurrenceId],
       },
     });
 

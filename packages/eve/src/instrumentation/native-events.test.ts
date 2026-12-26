@@ -26,6 +26,12 @@ function session(
     readonly audience?: ChannelAudience;
     readonly capturesContent?: boolean;
     readonly frameworkTools?: readonly string[];
+    readonly parentLineage?: {
+      readonly callId: string;
+      readonly sessionId: string;
+      readonly turnId: string;
+    };
+    readonly scheduleOccurrenceId?: string;
   } = {},
 ) {
   const ctx = new ContextContainer();
@@ -43,6 +49,8 @@ function session(
       publish: async (event) => void heard.push(event),
     },
     isFrameworkTool: (name) => options.frameworkTools?.includes(name) === true,
+    parentLineage: options.parentLineage,
+    scheduleOccurrenceId: options.scheduleOccurrenceId,
     sessionId: "s",
   })!;
   return {
@@ -638,5 +646,21 @@ describe("interactions", () => {
       toolCalls: 1,
       turnId: "turn_0",
     });
+    expect(of(heard, "turn.settled")[0]).not.toHaveProperty("scheduleOccurrenceId");
+  });
+
+  it("omits scheduleOccurrenceId on turn.settled for delegated child turns", async () => {
+    const { commit, heard } = session({
+      parentLineage: { callId: "call_0", sessionId: "parent", turnId: "turn_0" },
+      scheduleOccurrenceId: "exec-1",
+    });
+    await commit(...opening);
+    await commit({
+      data: { outcome: "completed", turnId: "turn_0" },
+      scope: turn,
+      type: "turn.settled",
+    } as SessionEvent);
+
+    expect(of(heard, "turn.settled")[0]).not.toHaveProperty("scheduleOccurrenceId");
   });
 });
