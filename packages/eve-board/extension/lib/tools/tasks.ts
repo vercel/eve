@@ -6,6 +6,7 @@ import {
   CLAIM_WATCH_LABEL,
   clearSessionClaim,
   readSessionClaim,
+  stopClaimRenewal,
   tagTaskSettlementTool,
   writeSessionClaim,
 } from "../claims.ts";
@@ -15,6 +16,7 @@ import {
   BOARD_TASK_STATES,
   BOARD_TEXT_LIMIT,
   boardAllows,
+  boardErrorCode,
 } from "../client.ts";
 import { boardClients, checkQueueScope, coversChannel } from "../watches.ts";
 import { authorizationDenial } from "./policy.ts";
@@ -83,6 +85,49 @@ export function defineBoardAssignTaskTool(settings: Settings) {
         await clientFor(settings, boardKey, ctx)
       ).client.assignTask(id, actor);
       return summarize(assigned);
+    },
+  });
+}
+
+function clearCanceledSessionClaim(boardKey: string, taskId: string): void {
+  const held = readSessionClaim();
+  if (held !== null && held.board === boardKey && held.claim.taskId === taskId) {
+    stopClaimRenewal(held.claim.token);
+    clearSessionClaim();
+  }
+}
+
+export function defineBoardCancelTaskTool(settings: Settings) {
+  return defineTool({
+    deferred: true,
+    description:
+      "Cancel an open board task by ID with a reason, ending any active claim. Works on waiting, ready, blocked, claimed, or failed tasks you own or may manage in their channel. Canceling an already completed or canceled task is a no-op.",
+    inputSchema: z.object({
+      board: boardOption,
+      id: z.string().min(1).describe("The task's ID: its root message's ID."),
+      reason: z
+        .string()
+        .trim()
+        .min(1)
+        .max(BOARD_TASK_NOTE_LIMIT)
+        .describe("Why the task is being canceled."),
+    }),
+    async execute({ board: boardKey, id, reason }, ctx) {
+      const note = reason.trim();
+      if (note.length === 0) {
+        throw new Error("Pass a non-empty `reason` explaining why the task is being canceled.");
+      }
+      const { board: resolved, client } = await clientFor(settings, boardKey, ctx);
+      try {
+        const canceled = await client.cancelTask(id, note);
+        clearCanceledSessionClaim(resolved.key, canceled.id);
+        return { canceled: true, task: summarize(canceled) };
+      } catch (error) {
+        if (boardErrorCode(error) !== "task_finished") throw error;
+        const existing = (await client.thread(id, { limit: 1 })).message;
+        clearCanceledSessionClaim(resolved.key, existing.id);
+        return { canceled: false, task: summarize(existing) };
+      }
     },
   });
 }

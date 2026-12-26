@@ -44,6 +44,7 @@ import { createWatch, DEFAULT_WATCH_CHANNEL } from "../extension/lib/watches.ts"
 import {
   defineBoardAddChannelUsersTool,
   defineBoardBlockTaskTool,
+  defineBoardCancelTaskTool,
   defineBoardClaimTaskTool,
   defineBoardCompleteTaskTool,
   defineBoardCreateChannelTool,
@@ -2978,4 +2979,137 @@ test("the channel tools run in a tenant session under the board's authorizeChann
     ),
     /needs an `authorizeChannels` callback/u,
   );
+});
+
+test("cancel_task enforces tenant isolation and concurrent multi-tenant safety", async () => {
+  await startTeamBoards([
+    { id: "brd_a1", name: "A", team: "team_x" },
+    { id: "brd_b1", name: "B", team: "team_y" },
+  ]);
+  const settings: BoardSettings = {
+    multiTenant: {
+      accept: () => true,
+      session: (session) => {
+        if (session.profile === "julian-claude") {
+          return {
+            board: "brd_a1",
+            can: { "work/a": "all" } as BoardCan,
+            profile: "julian-claude",
+            team: "team_x",
+          };
+        }
+        if (session.profile === "ada-claude") {
+          return {
+            board: "brd_b1",
+            can: { "work/b": "all" } as BoardCan,
+            profile: "ada-claude",
+            team: "team_y",
+          };
+        }
+        return null;
+      },
+    },
+    profile: "svc",
+  };
+
+  const clientA = createBoardClient({ id: "brd_a1", profile: "julian-claude", team: "team_x" });
+  const clientB = createBoardClient({ id: "brd_b1", profile: "ada-claude", team: "team_y" });
+  const taskA = await clientA.createTask("work/a", { text: "Tenant A task" });
+  const taskBKeep = await clientB.createTask("work/b", { text: "Tenant B active task" });
+  const taskBCancel = await clientB.createTask("work/b", { text: "Tenant B stale task" });
+  const taskAOutOfScope = await createBoardClient({
+    id: "brd_a1",
+    profile: "julian-claude",
+    team: "team_x",
+  }).createTask("work/other", { text: "Outside Tenant A can scope" });
+
+  const metaA = {
+    board: "brd_a1",
+    boardProfile: "julian-claude",
+    boardTeam: "team_x",
+    boardThread: null,
+  };
+  const metaB = {
+    board: "brd_b1",
+    boardProfile: "ada-claude",
+    boardTeam: "team_y",
+    boardThread: null,
+  };
+
+  const cancel = defineBoardCancelTaskTool(() => settings);
+  const claim = defineBoardClaimTaskTool(() => settings);
+  const complete = defineBoardCompleteTaskTool(() => settings);
+
+  let releaseBarrier!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    releaseBarrier = resolve;
+  });
+  let arrived = 0;
+  const syncPoint = async () => {
+    arrived += 1;
+    if (arrived === 2) releaseBarrier();
+    await barrier;
+  };
+
+  await Promise.all([
+    inEveContext("mt-cancel-a", async () => {
+      await runTool(
+        claim,
+        { id: taskA.id },
+        { callId: "mt-a-claim", metadata: metaA, sessionId: "mt-cancel-a" },
+      );
+      await syncPoint();
+      await assert.rejects(
+        runTool(
+          cancel,
+          { board: "brd_b1", id: taskBKeep.id, reason: "Cross-tenant attempt" },
+          { callId: "mt-a-cross", metadata: metaA, sessionId: "mt-cancel-a" },
+        ),
+        /only act on board|not "brd_b1"/iu,
+      );
+      await assert.rejects(
+        runTool(
+          cancel,
+          { id: taskAOutOfScope.id, reason: "Out of channel scope" },
+          { callId: "mt-a-oob", metadata: metaA, sessionId: "mt-cancel-a" },
+        ),
+        /not found/iu,
+      );
+      const canceledA = await runTool(
+        cancel,
+        { id: taskA.id, reason: "Merged on Tenant A" },
+        { callId: "mt-a-cancel", metadata: metaA, sessionId: "mt-cancel-a" },
+      );
+      assert.equal(canceledA.canceled, true);
+      assert.equal(canceledA.task.task.state, "canceled");
+      assert.equal(readSessionClaim(), null);
+    }),
+    inEveContext("mt-cancel-b", async () => {
+      await runTool(
+        claim,
+        { id: taskBKeep.id },
+        { callId: "mt-b-claim", metadata: metaB, sessionId: "mt-cancel-b" },
+      );
+      await syncPoint();
+      const canceledB = await runTool(
+        cancel,
+        { id: taskBCancel.id, reason: "Superseded on Tenant B" },
+        { callId: "mt-b-cancel", metadata: metaB, sessionId: "mt-cancel-b" },
+      );
+      assert.equal(canceledB.canceled, true);
+      assert.equal(canceledB.task.task.state, "canceled");
+      assert.equal(readSessionClaim()?.claim.taskId, taskBKeep.id);
+      const doneB = await runTool(
+        complete,
+        { result: "Tenant B claim survived Tenant A cancel" },
+        { callId: "mt-b-complete", metadata: metaB, sessionId: "mt-cancel-b" },
+      );
+      assert.equal(doneB.settled, "completed");
+    }),
+  ]);
+
+  assert.equal((await clientA.thread(taskA.id)).message.task?.state, "canceled");
+  assert.equal((await clientB.thread(taskBCancel.id)).message.task?.state, "canceled");
+  assert.equal((await clientB.thread(taskBKeep.id)).message.task?.state, "completed");
+  assert.equal((await clientA.thread(taskAOutOfScope.id)).message.task?.state, "ready");
 });

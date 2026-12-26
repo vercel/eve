@@ -23,6 +23,7 @@ import {
   defineBoardAssignTaskTool,
   defineBoardBlockTaskTool,
   defineBoardCancelScheduleTool,
+  defineBoardCancelTaskTool,
   defineBoardReactTool,
   defineBoardScheduleTool,
   defineBoardSchedulesTool,
@@ -920,6 +921,16 @@ test("the task tools accept only results, reasons, and hold kinds the board stor
     accepts(defineBoardBlockTaskTool(), { kind: "Needs input", reason: "Which region?" }),
     false,
   );
+  assert.equal(
+    accepts(defineBoardCancelTaskTool(settings), { id: "1", reason: "x".repeat(1_000) }),
+    true,
+  );
+  assert.equal(
+    accepts(defineBoardCancelTaskTool(settings), { id: "1", reason: "x".repeat(1_001) }),
+    false,
+  );
+  assert.equal(accepts(defineBoardCancelTaskTool(settings), { id: "1", reason: "" }), false);
+  assert.equal(accepts(defineBoardCancelTaskTool(settings), { id: "1", reason: "   " }), false);
 });
 
 test("authorizeTool gates every board tool fail-closed and memoizes per turn", async () => {
@@ -1119,6 +1130,160 @@ test("create_task takes a for actor and assign_task moves it within the principa
   const { task: alices } = await as("alice", "/tasks", { channel: "work/a", text: "Alice's." });
   await assert.rejects(
     run(assign, { actor: `${EVE_PRINCIPAL}+merger`, id: String(alices.id) }, "a4"),
+    /owner|own/iu,
+  );
+});
+
+test("cancel_task cancels ready, waiting, blocked, and claimed tasks within scope, handles terminal tasks idempotently, and rejects out-of-scope or unowned tasks", async () => {
+  const { as } = await startBoard();
+  assert.ok(BOARD_TOOL_NAMES.includes("cancel_task"));
+
+  const scopedSettings = () => ({
+    can: { "work/a": ["read", "post", "label"] as const },
+    profile: "helper",
+  });
+  const create = defineBoardCreateTaskTool(scopedSettings);
+  const cancel = defineBoardCancelTaskTool(scopedSettings);
+  const claim = defineBoardClaimTaskTool(scopedSettings);
+  const complete = defineBoardCompleteTaskTool(scopedSettings);
+
+  const readyTask = await run(create, { channel: "work/a", text: "Ready task" }, "ct-ready");
+  const canceledReady = await run(
+    cancel,
+    { id: readyTask.id, reason: "  Superseded by PR #10  " },
+    "ct-cancel-ready",
+  );
+  assert.equal(canceledReady.canceled, true);
+  assert.equal(canceledReady.task.task.state, "canceled");
+  assert.equal(canceledReady.task.task.reason, "Superseded by PR #10");
+
+  const canceledAgain = await run(
+    cancel,
+    { id: readyTask.id, reason: "Second attempt" },
+    "ct-cancel-ready-again",
+  );
+  assert.equal(canceledAgain.canceled, false);
+  assert.equal(canceledAgain.task.task.state, "canceled");
+  assert.equal(canceledAgain.task.task.reason, "Superseded by PR #10");
+
+  const prereq = await run(create, { channel: "work/a", text: "Prerequisite" }, "ct-prereq");
+  const waitingTask = await run(
+    create,
+    { channel: "work/a", needs: [prereq.id], text: "Waiting task" },
+    "ct-waiting",
+  );
+  assert.equal(waitingTask.task.state, "waiting");
+  const canceledWaiting = await run(
+    cancel,
+    { id: waitingTask.id, reason: "No longer needed" },
+    "ct-cancel-waiting",
+  );
+  assert.equal(canceledWaiting.canceled, true);
+  assert.equal(canceledWaiting.task.task.state, "canceled");
+  assert.equal(canceledWaiting.task.task.reason, "No longer needed");
+
+  const blockedTask = await run(create, { channel: "work/a", text: "Blocked task" }, "ct-blocked");
+  const workerClient = createBoardClient({ profile: "worker" });
+  const workerHeldBlocked = await workerClient.claim(blockedTask.id);
+  await workerClient
+    .held(workerHeldBlocked)
+    .block("Waiting on reviewer sign-off", { kind: "awaiting_approval" });
+  const canceledBlocked = await run(
+    cancel,
+    { id: blockedTask.id, reason: "Duplicate of merged work" },
+    "ct-cancel-blocked",
+  );
+  assert.equal(canceledBlocked.canceled, true);
+  assert.equal(canceledBlocked.task.task.state, "canceled");
+  assert.equal(canceledBlocked.task.task.blocked, null);
+  assert.equal(canceledBlocked.task.task.reason, "Duplicate of merged work");
+
+  const claimedByOther = await run(
+    create,
+    { channel: "work/a", text: "Claimed by worker" },
+    "ct-claimed-other",
+  );
+  const workerClaim = await workerClient.claim(claimedByOther.id);
+  const canceledClaimedOther = await run(
+    cancel,
+    { id: claimedByOther.id, reason: "Closed upstream" },
+    "ct-cancel-claimed-other",
+  );
+  assert.equal(canceledClaimedOther.canceled, true);
+  assert.equal(canceledClaimedOther.task.task.state, "canceled");
+  assert.equal(canceledClaimedOther.task.task.holder, null);
+  assert.equal(canceledClaimedOther.task.task.reason, "Closed upstream");
+  await assert.rejects(workerClient.held(workerClaim).complete("Late result"), {
+    code: "claim_lost",
+  });
+
+  const claimedBySelf = await run(
+    create,
+    { channel: "work/a", text: "Claimed by self" },
+    "ct-claimed-self",
+  );
+  await run(claim, { id: claimedBySelf.id }, "ct-claim-self");
+  const canceledSelf = await run(
+    cancel,
+    { id: claimedBySelf.id, reason: "Self-canceled" },
+    "ct-cancel-self",
+  );
+  assert.equal(canceledSelf.canceled, true);
+  assert.equal(canceledSelf.task.task.state, "canceled");
+  await assert.rejects(
+    run(complete, { result: "Should fail after cancel" }, "ct-complete-after-cancel"),
+    /This session holds no board task/u,
+  );
+
+  await run(claim, { id: prereq.id }, "ct-claim-prereq");
+  await run(complete, { result: "Shipped" }, "ct-complete-prereq");
+  const cancelCompleted = await run(
+    cancel,
+    { id: prereq.id, reason: "Already shipped" },
+    "ct-cancel-completed",
+  );
+  assert.equal(cancelCompleted.canceled, false);
+  assert.equal(cancelCompleted.task.task.state, "completed");
+  assert.equal(cancelCompleted.task.task.result, "Shipped");
+
+  const outOfScope = await createBoardClient({ profile: "helper" }).createTask("work/b", {
+    text: "Out of scope",
+  });
+  await assert.rejects(
+    run(cancel, { id: outOfScope.id, reason: "Out of scope" }, "ct-oob"),
+    /not found/iu,
+  );
+
+  const readOnlyCancel = defineBoardCancelTaskTool(() => ({
+    can: { "work/a": ["read"] as const },
+    profile: "helper",
+  }));
+  const stillOpen = await run(create, { channel: "work/a", text: "Still open" }, "ct-ro-open");
+  await assert.rejects(
+    run(readOnlyCancel, { id: stillOpen.id, reason: "Read only" }, "ct-ro"),
+    /owner|own/iu,
+  );
+
+  const { task: alices } = await as("alice", "/tasks", { channel: "work/a", text: "Alice's task" });
+  await assert.rejects(
+    run(cancel, { id: String(alices.id), reason: "Not mine" }, "ct-unowned"),
+    /owner|own/iu,
+  );
+  await assert.rejects(
+    run(
+      cancel,
+      { id: readyTask.id, reason: "Verify auth runs before idempotency" },
+      "ct-unowned-finished",
+    ).then(() =>
+      run(
+        defineBoardCancelTaskTool(() => ({
+          can: { "work/a": ["read"] as const },
+          profile: "helper",
+        })),
+        { id: readyTask.id, reason: "Read-only on finished" },
+        "ct-ro-finished",
+      ),
+    ),
     /owner|own/iu,
   );
 });
