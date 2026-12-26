@@ -228,16 +228,54 @@ async function tryFetchGatewayVercelEntry(
     const outputCost = toPerMillion(pricing?.output);
     const cacheReadCost = toPerMillion(pricing?.input_cache_read);
     if (inputCost !== undefined && outputCost !== undefined) {
-      entry.cost = {
-        input: inputCost,
-        output: outputCost,
-        ...(cacheReadCost !== undefined ? { cache_read: cacheReadCost } : {}),
-      };
+      const cost: Record<string, number> = { input: inputCost, output: outputCost };
+      if (cacheReadCost !== undefined) cost.cache_read = cacheReadCost;
+      entry.cost = cost;
     }
     return entry;
   } catch {
     return undefined;
   }
+}
+
+const VERCEL_MODELS_MARKER = '"vercel":{"models":{';
+
+/** Returns whether an OpenCode binary's embedded catalog lists `model` under `vercel.models`. */
+export function compiledOpenCodeHasVercelModel(binary: Buffer, model: string): boolean {
+  let pos = 0;
+  while ((pos = binary.indexOf(VERCEL_MODELS_MARKER, pos)) !== -1) {
+    const start = pos + VERCEL_MODELS_MARKER.length - 1;
+    const end = findJsonObjectEnd(binary, start);
+    if (end !== -1) {
+      try {
+        const models: unknown = JSON.parse(binary.subarray(start, end + 1).toString("utf8"));
+        if (isRecord(models)) return Object.hasOwn(models, model);
+      } catch {
+        // Not the JSON catalog object; keep scanning.
+      }
+    }
+    pos += VERCEL_MODELS_MARKER.length;
+  }
+  return false;
+}
+
+function findJsonObjectEnd(buffer: Buffer, start: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < buffer.length; i++) {
+    const byte = buffer[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (byte === 0x5c) escaped = true;
+      else if (byte === 0x22) inString = false;
+      continue;
+    }
+    if (byte === 0x22) inString = true;
+    else if (byte === 0x7b) depth++;
+    else if (byte === 0x7d && --depth === 0) return i;
+  }
+  return -1;
 }
 
 async function resolveSupplementalVercelModels(
@@ -248,7 +286,7 @@ async function resolveSupplementalVercelModels(
   const info = await stat(opencodeBinaryPath);
   if (info.size < MIN_COMPILED_OPENCODE_BINARY_BYTES) return undefined;
   const binary = await readFile(opencodeBinaryPath);
-  if (binary.includes(`"${model}"`)) return undefined;
+  if (compiledOpenCodeHasVercelModel(binary, model)) return undefined;
   return { [model]: await fetchOpenCodeVercelModelEntry(model) };
 }
 

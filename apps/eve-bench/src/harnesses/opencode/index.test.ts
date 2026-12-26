@@ -11,6 +11,7 @@ import { NODE_VERSION } from "../node-runtime.ts";
 import { exited } from "../test-processes.ts";
 
 import {
+  compiledOpenCodeHasVercelModel,
   createOpenCodeHarness,
   deriveOpenCodeResult,
   fetchOpenCodeVercelModelEntry,
@@ -763,4 +764,15 @@ test("fetchOpenCodeVercelModelEntry prefers models.dev, falls back to AI Gateway
     ),
     /not found in models\.dev or AI Gateway/,
   );
+});
+
+test("compiledOpenCodeHasVercelModel checks only the vercel provider catalog block", () => {
+  const payload = Buffer.from(
+    `\0prefix{"google":{"models":{"google/gemini-3.1-pro":{"id":"google/gemini-3.1-pro"}}},"vercel":{"models":{"google/gemini-3.1-pro-preview":{"id":"google/gemini-3.1-pro-preview","name":"brace } in string \\"quoted\\""},"openai/gpt-6.2-sol":{"id":"openai/gpt-6.2-sol"}}}}suffix\0`,
+    "utf8",
+  );
+  assert.equal(compiledOpenCodeHasVercelModel(payload, "google/gemini-3.1-pro-preview"), true);
+  assert.equal(compiledOpenCodeHasVercelModel(payload, "openai/gpt-6.2-sol"), true);
+  assert.equal(compiledOpenCodeHasVercelModel(payload, "google/gemini-3.1-pro"), false);
+  assert.equal(compiledOpenCodeHasVercelModel(payload, "google/gemini-helium"), false);
 });
