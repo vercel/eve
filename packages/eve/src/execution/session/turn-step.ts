@@ -152,7 +152,11 @@ import { hydrateDurableSession } from "#execution/session.js";
 import { toolStubPlayback, type ToolStubHost } from "#execution/tool-stub-host.js";
 import { observeToolOutput } from "#tool-stubs/execute.js";
 import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
-import { canContinueModelCallBatch, runSlice } from "#execution/core/model-call-batching.js";
+import {
+  canContinueModelCallBatch,
+  MAX_MODEL_CALL_BATCH_DURATION_MS,
+  runSlice,
+} from "#execution/core/model-call-batching.js";
 import {
   createCancelledModelCallBatchResult,
   type CompletedModelCallCheckpoint,
@@ -820,6 +824,7 @@ async function runSessionStepBody(
         initialInput: resolved,
         initialSession,
         maxSteps: modelCallsPerStep,
+        maxDurationMs: MAX_MODEL_CALL_BATCH_DURATION_MS,
         runStep: async ({ firstCall, lastCall, session, stepInput }) => {
           const result = await runStep(
             ctx,
