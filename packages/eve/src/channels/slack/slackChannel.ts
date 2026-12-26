@@ -51,6 +51,7 @@ import { mergeUploadPolicy } from "#channel/upload-policy.js";
 import { handleEventPost, verifyInbound } from "#channels/slack/webhook.js";
 import { withUndeliveredReplyNote } from "#channel/undelivered-reply.js";
 import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
+import { createSlackThreadFacadeFromBinding } from "#channels/slack/thread-facade.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { maxBytesOf } from "#attachments/limited-read.js";
 import { slackConversationSpace } from "#channels/slack/space.js";
@@ -122,7 +123,8 @@ function rebuildSlackContext(
       state.agentSessionStatus = status === "active" ? null : { atMs: Date.now(), status };
     },
   });
-  return { thread, slack, state };
+  const facade = createSlackThreadFacadeFromBinding({ thread, slack });
+  return { thread: facade.thread, slack: facade.slack, state };
 }
 
 /**
