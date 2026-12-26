@@ -25,6 +25,7 @@ import {
 } from "#public/experimental/harness/index.js";
 import { defineInternalHarness } from "#shared/harness-definition.js";
 import { ALICE, coreTestSession, gate, settlements, turnOutcomes } from "#testing/core-session.js";
+import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { type EdgeStreamResult } from "#testing/scripted-model.js";
@@ -438,6 +439,57 @@ describe("public tool batch scheduling", () => {
       message: expect.stringContaining('unknown tool call ID "wrongId"'),
     });
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("fails the parked turn before executing approvals when their resumed schedule is invalid", async () => {
+    const approvedWrite = vi.fn(() => "protected draft written");
+    const immediateWrite = vi.fn(() => "draft written");
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({
+          scheduleToolCalls: () => Array.from({ length: 3 }, () => ({ lock: "workspace" })),
+        }),
+        tools: {
+          protected_write: defineTool({
+            approval: always(),
+            description: "Update a protected draft.",
+            execute: approvedWrite,
+            inputSchema: z.object({}),
+          }),
+          write: defineTool({
+            description: "Write a draft.",
+            execute: immediateWrite,
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      steps: [
+        {
+          toolCalls: [
+            { id: "first", input: {}, name: "protected_write" },
+            { id: "second", input: {}, name: "protected_write" },
+            { id: "third", input: {}, name: "write" },
+          ],
+        },
+      ],
+    });
+    expect((await session.send("Write three drafts.", { auth: ALICE })).status).toBe("parked");
+    expect(immediateWrite).toHaveBeenCalledOnce();
+    const approvals = await session.pending();
+    expect(approvals).toHaveLength(2);
+    const approve = (id: string) => session.answer(id, { optionId: "approve" }, { auth: ALICE });
+    expect((await approve(approvals[0]!.interactionId)).status).toBe("parked");
+    expect((await approve(approvals[1]!.interactionId)).status).toBe("idle");
+
+    const events = await session.readEvents();
+    expect(turnOutcomes(events)).toEqual(["turn_0:failed"]);
+    expect(failure(viewOfEvents(events).view, "turn_0")).toMatchObject({
+      code: "REACTION_FAILED",
+      message: expect.stringContaining("more directives than tool calls"),
+    });
+    expect(await session.pending()).toEqual([]);
+    expect(approvedWrite).not.toHaveBeenCalled();
   });
 
   it.each([
