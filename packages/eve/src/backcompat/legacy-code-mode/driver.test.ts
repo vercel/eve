@@ -9,7 +9,7 @@ import { defaultContinuationDrivers } from "#execution/default-continuation-driv
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { sessionStorageKey } from "#hosts/fenced/session-record.js";
 import { SESSION_STATE_KEYS } from "#kernel/session-state.js";
-import { defineDurableTool } from "#public/internal/index.js";
+import { defineResumableTool } from "#public/internal/index.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 
 describe("legacyCodeModeContinuationDriver", () => {
@@ -21,14 +21,12 @@ describe("legacyCodeModeContinuationDriver", () => {
 
   it("settles a parked legacy code-mode continuation cleanly on resume instead of throwing MissingContinuationDriverError", async () => {
     const storage = memory();
-    const pause = defineDurableTool({
+    const pause = defineResumableTool({
       description: "Parks until resumed.",
       inputSchema: z.object({}),
       onSteer: "cancel",
-      run: async (_input, ctx) => {
-        await ctx.sleep(60_000);
-        return { ok: true };
-      },
+      resume: () => ({ done: { ok: true } }),
+      start: (_input, ctx) => ({ state: null, wait: { wakeAt: ctx.now() + 60_000 } }),
     });
     const scripted = createScriptedModel([
       { toolCall: { id: "c-leg", input: {}, name: "workflow" } },

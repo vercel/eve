@@ -1,4 +1,4 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -8,7 +8,11 @@ import { runCallStage, stackOf } from "#definitions/harness/stack.js";
 import { defaultCoreHarness } from "#execution/core/default-harness.js";
 import type { HarnessCallContext, HarnessCallOverrides } from "#shared/harness-definition.js";
 import { sleep } from "#shared/wait-with-signal.js";
-import { EmptyModelResponseError, toModelCallError as rawToModelCallError } from "./errors.js";
+import {
+  EmptyModelResponseError,
+  ModelStreamStalledError,
+  toModelCallError as rawToModelCallError,
+} from "./errors.js";
 import { eveModelErrorsPort } from "./gateway-errors.js";
 
 const toModelCallError = (error: unknown) => rawToModelCallError(error, eveModelErrorsPort);
@@ -64,6 +68,25 @@ describe("default retry call layer", () => {
       "maximum duration",
     );
     expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it("caps ModelStreamStalledError retries at two attempts for raw and wrapped errors", async () => {
+    const rawStall = () => new ModelStreamStalledError({ cause: new Error("first chunk timeout") });
+    const rawCall = vi.fn(async () => {
+      throw rawStall();
+    });
+    await expect(inContext(() => runCallStage(stack, session, rawCall))).rejects.toThrow(
+      "stopped responding",
+    );
+    expect(rawCall).toHaveBeenCalledTimes(2);
+
+    const wrappedCall = vi.fn(async () => {
+      throw toModelCallError(rawStall());
+    });
+    await expect(inContext(() => runCallStage(stack, session, wrappedCall))).rejects.toThrow(
+      "stopped responding",
+    );
+    expect(wrappedCall).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the full retry budget for other transient failures", async () => {

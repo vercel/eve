@@ -12,17 +12,14 @@ import {
   stripResponderSteerInput,
 } from "#execution/core/core-step.js";
 import { defaultCoreHarness } from "#execution/core/default-harness.js";
-import {
-  defineBuiltinDurableTool,
-  withStackDurableContinuation,
-} from "#hosts/fenced/durable-tools.js";
+import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { defineTool } from "#tools/definition.js";
@@ -32,14 +29,15 @@ describe("runCoreStep", () => {
     readonly onResume?: () => void;
     readonly toModelOutput?: (output: unknown) => { readonly type: "text"; readonly value: string };
   }) =>
-    defineBuiltinDurableTool<{ readonly ms: number }>({
+    defineResumableTool<{ readonly ms: number }, { readonly ms: number }>({
       description: "Pause for ms.",
       inputSchema: z.object({ ms: z.number() }),
-      run: async ({ ms }, ctx) => {
-        await ctx.sleep(ms);
+      onSteer: "keep",
+      resume: ({ ms }) => {
         options?.onResume?.();
-        return { waitedMs: ms };
+        return { done: { waitedMs: ms } };
       },
+      start: ({ ms }, ctx) => ({ state: { ms }, wait: { wakeAt: ctx.now() + ms } }),
       ...(options?.toModelOutput !== undefined && { toModelOutput: options.toModelOutput }),
     });
 
@@ -287,7 +285,7 @@ describe("runCoreStep", () => {
       },
       { harness: defaultCoreHarness, implicit: true, label: "eve" },
     ]);
-    const continuations = withStackDurableContinuation(undefined, harness, () => clock);
+    const continuations = [createResumableToolDriver({ now: () => clock })];
 
     const started = await runCoreStep({
       continuations,

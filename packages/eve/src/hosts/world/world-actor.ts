@@ -1,4 +1,4 @@
-import { withAttachedStackContinuations } from "#execution/core/continuation-driver.js";
+import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
 import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
@@ -92,6 +92,7 @@ import {
   type WorldIoConfig,
   type WorldSessionRecord,
 } from "./world-actor-io.js";
+import { projectActiveTurnFromRecord } from "#hosts/fenced/active-turn.js";
 import type { WorldPort, WorldQueueOptions, WorldQueueResult } from "./world-port.js";
 
 const log = createLogger("execution.world-actor");
@@ -171,6 +172,7 @@ export interface WorldActorRuntime extends FencedActorRuntime {
 interface LocalSession extends BaseLocalSession<WorldDeliverResult> {
   auth?: SessionAuthRecord;
   channelKey?: string;
+  leaseExpiresAt?: number;
   nextLineSeq?: number;
   limits?: WorldDriveLimits;
   state?: WorldSessionRecord["state"];
@@ -345,7 +347,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
   const runInRequest = config.runInRequest ?? true;
   const liveProgress = config.liveProgress ?? true;
   const now = config.now ?? (() => Date.now());
-  const continuations = withAttachedStackContinuations(config.continuations, config.harness, now);
+  const continuations = config.continuations ?? [createResumableToolDriver({ now })];
   const effectiveConfig =
     continuations === config.continuations ? config : { ...config, continuations };
   const ownerId = config.ownerId ?? `owner:${crypto.randomUUID()}`;
@@ -506,7 +508,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           const nextCancel = mergeCancelRequested(current.cancelRequested, cancel, recordTurnId);
           const requestCancel =
             cancel !== undefined &&
-            current.ownerId !== ownerId &&
+            (current.ownerId !== ownerId || (getLocal(sessionId)?.driving ?? 0) === 0) &&
             nextCancel !== current.cancelRequested;
           if (appended || requestCancel) return done("post");
           return done({
@@ -719,6 +721,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             return;
           const slice = local.slice;
           run.record = await writeOwned({ ...run.record, leaseExpiresAt: now() + leaseMs });
+          local.leaseExpiresAt = run.record.leaseExpiresAt;
           if (local.fence === fence && slice !== undefined && local.slice === slice) {
             observeMailbox(run.record);
           }
@@ -1089,6 +1092,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           if (!sessionEnded && next.wakeAt !== undefined) await scheduler.scheduleAlarm(next, true);
           const written = unchanged ? latest : await lease.writeOwned(next);
           run.record = dispatch ? written : await lease.release(written);
+          local.leaseExpiresAt = run.record.leaseExpiresAt;
           local.channelKey = run.record.channel?.channelKey ?? local.channelKey;
           local.nextLineSeq = run.record.nextLineSeq ?? local.nextLineSeq;
           lease.observeMailbox(run.record);
@@ -1154,6 +1158,9 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     const handle = claim.handle!;
     local.driving += 1;
     local.fence = claim.record.fence;
+    local.auth = claim.record.auth;
+    local.leaseExpiresAt = claim.record.leaseExpiresAt;
+    local.state = claim.record.state;
     local.activeTurnId = activeTurnOf(claim.record.state);
     local.channelKey =
       claim.record.channel?.channelKey ??
@@ -1316,9 +1323,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         if (local.waiters.size > 0 && (run.record.deliveredIds?.length ?? 0) > 0) {
           const delivered = new Set(run.record.deliveredIds);
           const pendingIds = new Set(
-            (run.record.pendingInputs ?? []).flatMap((item) =>
-              (item.deliveries ?? []).map((entry) => entry.deliveryId),
-            ),
+            (run.record.pendingInputs ?? []).flatMap((item) => {
+              const direct = deliveryIdOf(item);
+              const nested = (item.deliveries ?? []).map((entry) => entry.deliveryId);
+              return direct !== undefined ? [direct, ...nested] : nested;
+            }),
           );
           for (const id of Array.from(local.waiters.keys())) {
             if (!delivered.has(id) || pendingIds.has(id) || run.takenIds.has(id)) continue;
@@ -1647,17 +1656,16 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       }
       if (posted && local.driving > 0) {
         joinLocal();
-        accept(
-          {
-            deliveryId,
-            fence: local.fence ?? 0,
-            openInteractionIds: [],
-            queuedOnly: false,
-            sessionId,
-            status: "running",
-          },
-          local.nextLineSeq,
-        );
+        const snapshotRecord: WorldSessionRecord = {
+          ...initialRecord(sessionId, startedAt),
+          ...(local.auth !== undefined && { auth: local.auth }),
+          fence: local.fence ?? 0,
+          leaseExpiresAt: Math.max(local.leaseExpiresAt ?? 0, now() + leaseMs),
+          ownerId,
+          pendingInputs: [addressed],
+          ...(local.state !== undefined && { state: local.state }),
+        };
+        accept(report(snapshotRecord, false, { deliveryId }), local.nextLineSeq);
       } else {
         const handle = await io.open(sessionId, true).catch((error: unknown) => {
           leave();
@@ -1815,6 +1823,8 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     end: (sessionId, reason) => controls.runControl(sessionId, { kind: "end", reason }),
 
     getRecord: readRecord,
+    getTurnState: async (sessionId) =>
+      projectActiveTurnFromRecord(await readRecord(sessionId), now()),
 
     async handleQueueMessage(message, meta, options) {
       const input = (message as { readonly input?: unknown } | null)?.input;

@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { callProgramAgent, type ProgramAgentCallInput } from "#execution/code-mode/agent-call.js";
-import { collectProgramWorkflowCalls } from "#execution/code-mode/program-calls.js";
-import { mintClearance } from "#harness/clearance.js";
+import { workflowToolContinuationDriver } from "#execution/tools/workflow/continuation-driver.js";
+import { readWorkflowToolState } from "#execution/tools/workflow/continuation-state.js";
 import { agentModelsServeWorkflow } from "#hosts/workflow/subagents/workflow.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
 describe("code-mode agent() calls", () => {
-  it("forwards model and reasoning from collectProgramWorkflowCalls to callProgramAgent", async () => {
+  it("forwards model and reasoning from workflowToolContinuationDriver.start to callProgramAgent", async () => {
     const workflowId = "workflow//eve//agentModelsServeWorkflow";
     const previous = Object.getOwnPropertyDescriptor(agentModelsServeWorkflow, "workflowId");
     Object.defineProperty(agentModelsServeWorkflow, "workflowId", {
@@ -15,31 +15,25 @@ describe("code-mode agent() calls", () => {
       value: workflowId,
     });
     try {
-      const requests = collectProgramWorkflowCalls(
-        [
-          {
-            callId: "call-1",
-            clearance: mintClearance("call-1"),
-            input: {
-              message: "Audit the migration",
-              model: "opus 5.5",
-              reasoning: "high",
-            },
-            toolName: "agent",
-          },
-        ],
-        {
-          get: (name) =>
-            name === "agent"
-              ? {
-                  description: "Delegate",
-                  inputSchema: defineJsonSchema({ type: "object" }),
-                  name: "agent",
-                  workflowId,
-                }
-              : undefined,
+      const started = workflowToolContinuationDriver.start?.({
+        callId: "call-1",
+        definition: {
+          description: "Delegate",
+          inputSchema: defineJsonSchema({ type: "object" }),
+          name: "agent",
+          workflowId,
         },
-      );
+        event: { sequence: 0, stepIndex: 0, turnId: "turn_0" },
+        input: {
+          message: "Audit the migration",
+          model: "opus 5.5",
+          reasoning: "high",
+        },
+        programCall: true,
+        toolName: "agent",
+      });
+      const state = started ? readWorkflowToolState(started) : undefined;
+      expect(state?.phase).toBe("starting");
 
       const expectedCall: ProgramAgentCallInput = {
         message: "Audit the migration",
@@ -47,7 +41,7 @@ describe("code-mode agent() calls", () => {
         reasoning: "high",
         target: "agent",
       };
-      expect(requests[0]?.executeInput).toEqual(expectedCall);
+      expect(state?.phase === "starting" ? state.executeInput : undefined).toEqual(expectedCall);
 
       const openAgent = vi.fn(() => ({
         send: async () => ({

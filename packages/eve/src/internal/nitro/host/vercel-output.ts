@@ -16,8 +16,7 @@ import { copyJustBashSandboxTemplates } from "#internal/just-bash-template-stagi
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { HostRouteTable } from "#internal/nitro/host/host-routes.js";
 import { VERCEL_SCHEDULES_FUNCTION_ROUTE } from "#internal/nitro/host/vercel-build-output-config.js";
-import { WORKFLOW_FLOW_ASSETS_DIR } from "#internal/workflow-build/builder-support.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { isErrnoCode } from "#shared/guards.js";
 
 const SHARED_SERVER_FUNCTION = "eve/__server";
@@ -77,26 +76,6 @@ export async function stageVercelSandboxTemplates(input: {
     sourceAppRoot: input.appRoot,
     targetAppRoots: functions.map((entry) => entry.path),
   });
-}
-
-export async function pruneNonFlowQuickJSAssets(
-  outputDir: string,
-  routeTable: Pick<HostRouteTable, "routes">,
-): Promise<void> {
-  const flowRoute = routeTable.routes.find((route) => route.kind === "workflow");
-  if (flowRoute === undefined) return;
-  const flowFunctionPath = flowRoute.path.replace(/^\/+/, "");
-  const functions = (await listFunctions(join(outputDir, "functions"))).filter(
-    (entry) => entry.isDirectory,
-  );
-  if (!functions.some((entry) => entry.functionPath === flowFunctionPath)) return;
-  await Promise.all(
-    functions
-      .filter((entry) => entry.functionPath !== flowFunctionPath)
-      .map((entry) =>
-        rm(join(entry.path, WORKFLOW_FLOW_ASSETS_DIR), { force: true, recursive: true }),
-      ),
-  );
 }
 
 interface VercelRoute {

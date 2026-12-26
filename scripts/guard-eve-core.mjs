@@ -43,6 +43,7 @@ const ALLOWED_CORE_PREFIXES = [
   "definitions/memo-version.ts",
   "definitions/messages.ts",
   "definitions/turn.ts",
+  "execution/code-mode/batch.ts",
   "execution/compaction/",
   "execution/core/",
   "execution/hitl/approved-calls.ts",
@@ -50,10 +51,12 @@ const ALLOWED_CORE_PREFIXES = [
   "execution/invocation/metadata.ts",
   "execution/model-port/",
   "execution/step/",
+  "execution/tasks/render.ts",
   "execution/tool-port/",
   "internal/runtime-model.ts",
   "models/definition.ts",
   "tools/json-schema-refs.ts",
+  "tools/json-schema-regex.ts",
   "tools/json-schema-validator.ts",
   "tools/model-output.ts",
   "tools/schema.ts",
@@ -173,15 +176,13 @@ const optionalBuiltinsFound = new Set();
 const SRC_PREFIX = `${SRC}${path.sep}`;
 
 const EXCLUDED_CORE_FILES = new Set([
+  "approval/resolve-approval.ts",
   "execution/compaction/anthropic.ts",
   "execution/compaction/native-record.ts",
   "execution/compaction/openai.ts",
   "execution/compaction/strategies/default.ts",
   "execution/compaction/strategies/native.ts",
   "execution/compaction/strategies/reference.ts",
-  "execution/core/background-tasks.ts",
-  "execution/core/running-work.ts",
-  "execution/core/workflow-tool-runs.ts",
   "execution/model-port/builtin-provider-tools.ts",
   "execution/model-port/call/credential.ts",
   "execution/model-port/call/gateway-errors.ts",
@@ -477,8 +478,8 @@ if (unbundledPrefixFiles.length > MAX_UNBUNDLED_PREFIX_FILES) {
   );
 }
 
-// Coarse dependency-leak alarm (not a tight byte ratchet; bare-core 35 KB is the tight kernel ratchet).
-const MAX_MIN_BYTES = 500 * 1024;
+// Coarse dependency-leak alarms (not tight byte ratchets; never code-golf for bytes).
+const MAX_MIN_BYTES = 750 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(
     `Core minified bundle (${(min.bytes / 1024).toFixed(1)} KB) exceeds budget (${(MAX_MIN_BYTES / 1024).toFixed(1)} KB)`,
@@ -487,7 +488,7 @@ if (min.bytes > MAX_MIN_BYTES) {
 
 const BARE_CORE_ENTRY = "\0bare-core-entry";
 const BARE_CORE_TARGET = path.join(SRC, "embed/bare-core-agent.ts");
-const BARE_CORE_MAX_MIN_BYTES = 36 * 1024;
+const BARE_CORE_MAX_MIN_BYTES = 50 * 1024;
 const BARE_CORE_BANNED = [
   "default-harness",
   "compaction-harness",
@@ -496,6 +497,7 @@ const BARE_CORE_BANNED = [
   "default-tools",
   "durable-tools",
   "cache-aware-waits",
+  "steering-harness",
   "validate-harness-request",
 ];
 

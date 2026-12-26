@@ -10,7 +10,7 @@ The `eve` workflow (`.github/workflows/eve-benchmark.yml`) benchmarks `eve`, `op
 | ----------- | ------------------------------------------------------------------------------------------------------------- |
 | `anthropic` | `EVE_BENCH_MODEL` (or `EVE_CODE_BENCH_MODEL`) repository variable, default `anthropic/claude-sonnet-5.5`      |
 | `openai`    | `EVE_BENCH_OPENAI_MODEL` (or `EVE_CODE_BENCH_OPENAI_MODEL`) repository variable, default `openai/gpt-6.2-sol` |
-| `google`    | `EVE_BENCH_GOOGLE_MODEL` repository variable, default `google/gemini-4-neon`                                  |
+| `google`    | `EVE_BENCH_GOOGLE_MODEL` repository variable, default `google/gemini-helium`                                  |
 
 Every trial runs in its own Vercel Sandbox, up to 16 at a time per harness. Each harness is compared with its own latest result from `main` on the same dataset and model, never with another model's results.
 

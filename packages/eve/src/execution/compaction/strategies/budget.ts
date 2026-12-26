@@ -1,8 +1,9 @@
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import type { HarnessCompactContext } from "#shared/harness-definition.js";
 
-const UNKNOWN_WINDOW_THRESHOLD = 100_000;
+const UNKNOWN_WINDOW_THRESHOLD = 200_000;
 const TARGET_SHARE = 0.5;
+const REMAINING_TARGET_SHARE = 0.6;
 
 export function assertThreshold(fraction: number): void {
   if (!(fraction >= 0 && fraction <= 1)) {
@@ -17,16 +18,29 @@ export interface CompactionBudget {
   readonly threshold: number;
 }
 
-export function thresholdTokens(window: number | undefined, fraction: number): number {
-  return window === undefined
-    ? UNKNOWN_WINDOW_THRESHOLD
-    : Math.max(1, Math.floor(window * fraction));
+export function thresholdTokens(
+  window: number | undefined,
+  fraction: number,
+  maxTokens?: number,
+): number {
+  const byWindow =
+    window === undefined ? UNKNOWN_WINDOW_THRESHOLD : Math.max(1, Math.floor(window * fraction));
+  return maxTokens === undefined ? byWindow : Math.min(maxTokens, byWindow);
 }
 
-export function budgetAt(window: number | undefined, fraction: number): CompactionBudget {
-  const threshold = thresholdTokens(window, fraction);
+export function budgetAt(
+  window: number | undefined,
+  fraction: number,
+  maxTokens?: number,
+): CompactionBudget {
+  const threshold = thresholdTokens(window, fraction, maxTokens);
+  const windowTarget = Math.floor((window ?? UNKNOWN_WINDOW_THRESHOLD) * TARGET_SHARE);
+  const thresholdTarget =
+    threshold > 1
+      ? Math.max(1, Math.min(threshold - 1, Math.floor(threshold * REMAINING_TARGET_SHARE)))
+      : 1;
   return {
-    target: Math.min(threshold, Math.floor((window ?? UNKNOWN_WINDOW_THRESHOLD) * TARGET_SHARE)),
+    target: Math.min(thresholdTarget, windowTarget),
     threshold,
   };
 }
@@ -62,20 +76,22 @@ export function historyBudget(
     readonly summaryRatio: number;
   },
 ): CompactionBudget {
+  const fixedProviderTokens = input.fixedTokens * input.estimateRatio;
   assertFixedPartFits({
-    fixedTokens: input.fixedTokens * input.estimateRatio,
+    fixedTokens: fixedProviderTokens,
     threshold: budget.threshold,
   });
+  const remainingThreshold = budget.threshold - fixedProviderTokens;
+  const threshold = Math.max(1, Math.floor(remainingThreshold / input.estimateRatio));
+  const targetShare = Math.min(REMAINING_TARGET_SHARE, budget.target / budget.threshold);
+  const remainingTarget = remainingThreshold * targetShare;
+  const scaledTarget = Math.max(1, Math.floor(remainingTarget / input.summaryRatio));
+  const maxTarget =
+    threshold > 1
+      ? Math.max(1, Math.min(threshold - 1, Math.floor(threshold * REMAINING_TARGET_SHARE)))
+      : 1;
   return {
-    target: Math.max(
-      1,
-      Math.floor((budget.target - input.fixedTokens * input.summaryRatio) / input.summaryRatio),
-    ),
-    threshold: Math.max(
-      1,
-      Math.floor(
-        (budget.threshold - input.fixedTokens * input.estimateRatio) / input.estimateRatio,
-      ),
-    ),
+    target: Math.min(scaledTarget, maxTarget),
+    threshold,
   };
 }

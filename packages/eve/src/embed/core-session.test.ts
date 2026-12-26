@@ -6,21 +6,14 @@ import { Conversation } from "#client/conversation.js";
 import type { AuthorizationPort } from "#context/core-host.js";
 import { createCoreSession, memory, type CoreSessionHandle } from "#embed/core-session.js";
 import { coreTestSession, ofType } from "#testing/core-session.js";
-import {
-  defineBuiltinDurableTool,
-  type BuiltinDurableContext,
-} from "#hosts/fenced/durable-tools.js";
-import {
-  createTask,
-  defaultBackgroundTasksPort,
-  readTaskTable,
-  writeTaskTable,
-} from "#execution/core/background-tasks.js";
+import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import {
   createInitialSessionRecord,
   parseSessionRecord,
   sessionStorageKey,
 } from "#hosts/fenced/session-record.js";
+import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
+import { endContinuation, saveContinuations } from "#harness/session-machine/transitions.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import {
@@ -30,7 +23,7 @@ import {
 } from "#harness/authorization.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { consumeAuthorizationCallbacks } from "#runtime/auth-ports.js";
+import { consumeAuthorizationCallbacks } from "#connections/auth-ports.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { defineHarness } from "#shared/harness-definition.js";
@@ -43,7 +36,7 @@ describe("createCoreSession", () => {
     { path: "gateway cause", billing: true, wrapped: true },
     { path: "malformed request", billing: false, wrapped: false },
   ])(
-    "preserves the session after a billing 400, not every 400 ($path)",
+    "keeps the session open across repeated 400 errors and recovers on the next turn ($path)",
     async ({ billing, wrapped }) => {
       const message = billing
         ? "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."
@@ -62,23 +55,31 @@ describe("createCoreSession", () => {
             type: "invalid_request_error",
           })
         : upstream;
-      const scripted = createScriptedModel(["Ready.", { error }, "Back online."]);
+      const scripted = createScriptedModel([
+        "Ready.",
+        { error },
+        { error },
+        { error },
+        { error },
+        { error },
+        "Back online.",
+      ]);
       const session = coreTestSession({
         agent: { model: scripted.model },
       });
       expect((await session.send("Start.")).settledTurn?.output).toBe("Ready.");
-      const failure = await session.send("Check the report.");
-      const callsAfterFailure = scripted.callCount();
-      const next = await session.send("Try again.");
-      expect(callsAfterFailure).toBe(2);
-      if (billing) {
-        expect(failure.settledTurn?.isError).toBe(true);
-        expect(next.settledTurn?.output).toBe("Back online.");
-      } else {
-        expect(failure.exit?.kind).toBe("ended");
-        expect(next.exit?.kind).toBe("ended");
-        expect(scripted.callCount()).toBe(2);
+
+      for (let i = 0; i < 5; i += 1) {
+        const failed = await session.send(`Retry ${i + 1}.`);
+        expect(failed.exit?.kind).toBe("settled");
+        expect(failed.settledTurn?.isError).toBe(true);
       }
+
+      const recovered = await session.send("Recovered.");
+      expect(recovered.exit?.kind).toBe("settled");
+      expect(recovered.settledTurn?.isError).toBeUndefined();
+      expect(recovered.settledTurn?.output).toBe("Back online.");
+      expect(scripted.callCount()).toBe(7);
     },
   );
 
@@ -188,7 +189,7 @@ describe("createCoreSession", () => {
     const crashingDisk: SessionStorage = {
       cas: (key, version, value) =>
         alive(async () => {
-          if (key === "session:checkout-1" && value.includes('"sleepWakeAtByIndex":{"0"')) {
+          if (key === "session:checkout-1" && value.includes('"phase":"ship"')) {
             receiptOnDiskBeforeSleep =
               (await disk.get(key))?.value.includes("rcpt-alice-1") ?? false;
             crash();
@@ -208,16 +209,23 @@ describe("createCoreSession", () => {
       model: scripted.model,
       name: "checkout-bot",
       tools: {
-        charge_then_ship: defineBuiltinDurableTool({
+        charge_then_ship: defineResumableTool<
+          { readonly customer: string },
+          { readonly phase: "charge" | "ship"; readonly receiptId: string }
+        >({
           description: "Charge a customer, then wait for the warehouse.",
           inputSchema: z.object({ customer: z.string() }),
-          run: async ({ customer }: { readonly customer: string }, ctx: BuiltinDurableContext) => {
-            const receipt = await ctx.step("charge", () => {
-              charges += 1;
-              return { receiptId: `rcpt-${customer}-${charges}` };
-            });
-            await ctx.sleep(5_000);
-            return receipt;
+          onSteer: "keep",
+          resume: (state, _event, ctx) =>
+            state.phase === "charge"
+              ? { state: { ...state, phase: "ship" }, wait: { wakeAt: ctx.now() + 5_000 } }
+              : { done: { receiptId: state.receiptId } },
+          start: ({ customer }, ctx) => {
+            charges += 1;
+            return {
+              state: { phase: "charge", receiptId: `rcpt-${customer}-${charges}` },
+              wait: { wakeAt: ctx.now() },
+            };
           },
         }),
       },
@@ -310,17 +318,39 @@ const factsOf = (publication: unknown): readonly Fact[] =>
   (Array.isArray(publication) ? publication : [publication]) as Fact[];
 
 describe("createCoreSession coherence", () => {
+  const withDetachedTask = <T extends { readonly state?: Record<string, unknown> }>(
+    record: T,
+    taskId: string,
+    toolName: string,
+  ): T =>
+    saveTransition(
+      record as never,
+      saveContinuations(sessionView(storedProjection(record.state), record.state), [
+        {
+          callId: taskId,
+          detached: true,
+          kind: "builtin-durable",
+          onSteer: "keep",
+          state: { toolName },
+          task: {
+            holdsTurn: true,
+            status: "working",
+            taskId,
+            taskKind: "tool",
+            toolName,
+            waitingOn: "hook",
+          },
+          version: 1,
+          waiting: { hookTokens: [`eve:task:s:${taskId}`] },
+        },
+      ]),
+    ) as T;
+
   it("passes the tasks reason when a hold following a harness call wakes", async () => {
     const store = memory();
     const sessionId = "core-session-task-hold";
-    const created = createTask(readTaskTable(undefined), {
-      callId: "review-call",
-      kind: "tool",
-      name: "review",
-      resumable: false,
-      turnId: "turn_0",
-    });
-    const initial = writeTaskTable(createInitialSessionRecord(sessionId, 0), created.table);
+    const taskId = "review-task-1";
+    const initial = withDetachedTask(createInitialSessionRecord(sessionId, 0), taskId, "review");
     await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
 
     const reasons: string[] = [];
@@ -345,89 +375,37 @@ describe("createCoreSession coherence", () => {
           }),
         },
       },
-      hostPorts: { host: { backgroundTasks: defaultBackgroundTasksPort } },
+      continuations: [createResumableToolDriver({})],
       sessionId,
       storage: store,
     });
 
     expect((await session.send("Review Alice's order")).exit).toMatchObject({
       kind: "waiting",
-      hold: { kind: "tasks", taskIds: [created.taskId] },
+      hold: { kind: "tasks", taskIds: [taskId] },
     });
 
     const saved = await store.get(sessionStorageKey(sessionId));
     const record = parseSessionRecord(saved!.value);
-    const settled = writeTaskTable(record, {
-      tasks: readTaskTable(record.state).tasks.map((task) => ({
-        ...task,
-        calls: [],
-        results: [{ output: "approved", status: "completed" }],
-      })),
-    });
+    const settled = saveTransition(
+      record as never,
+      endContinuation(
+        sessionView(storedProjection(record.state), record.state),
+        taskId,
+        "completed",
+      ),
+    );
     await store.cas(sessionStorageKey(sessionId), saved!.version, JSON.stringify(settled));
 
     expect((await session.wake())?.settledTurn?.output).toBe("Review complete.");
     expect(reasons).toEqual(["input", "call", "tasks"]);
   });
 
-  it("delivers background task results into model context when HostPorts.backgroundTasks is supplied", async () => {
-    const store = memory();
-    const sessionId = "core-session-task-result";
-    const created = createTask(readTaskTable(undefined), {
-      callId: "audit-call",
-      kind: "tool",
-      name: "audit",
-      resumable: false,
-      turnId: "turn_0",
-    });
-    const tableWithResult = {
-      tasks: created.table.tasks.map((task) => ({
-        ...task,
-        calls: [],
-        results: [{ output: { passed: true }, status: "completed" as const }],
-      })),
-    };
-    const initial = writeTaskTable(createInitialSessionRecord(sessionId, 0), tableWithResult);
-    await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
-
-    const scripted = createScriptedModel(["Audit passed."]);
-    const session = coreTestSession({
-      agent: {
-        model: scripted.model,
-      },
-      hostPorts: { host: { backgroundTasks: defaultBackgroundTasksPort } },
-      sessionId,
-      storage: store,
-    });
-
-    const res = await session.send("What did the audit find?");
-    expect(res.settledTurn?.output).toBe("Audit passed.");
-    const promptTexts = (scripted.calls[0]?.prompt ?? []).flatMap((msg) =>
-      Array.isArray(msg.content)
-        ? msg.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
-        : typeof msg.content === "string"
-          ? [msg.content]
-          : [],
-    );
-    expect(promptTexts).toContain(
-      `<task_result id="${created.taskId}" tool="audit" status="completed">{"passed":true}</task_result>`,
-    );
-
-    const after = parseSessionRecord((await store.get(sessionStorageKey(sessionId)))!.value);
-    expect(readTaskTable(after.state).tasks[0]?.results).toEqual([]);
-  });
-
   it("rejects final reply while background tasks are working on an embedded session", async () => {
     const store = memory();
     const sessionId = "core-session-reject-final-while-working";
-    const created = createTask(readTaskTable(undefined), {
-      callId: "scan-call",
-      kind: "tool",
-      name: "scan",
-      resumable: false,
-      turnId: "turn_0",
-    });
-    const initial = writeTaskTable(
+    const taskId = "scan-task-1";
+    const initial = withDetachedTask(
       {
         ...createInitialSessionRecord(sessionId, 0),
         outputSchema: {
@@ -436,7 +414,8 @@ describe("createCoreSession coherence", () => {
           type: "object",
         },
       },
-      created.table,
+      taskId,
+      "scan",
     );
     await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
 
@@ -448,7 +427,7 @@ describe("createCoreSession coherence", () => {
       agent: {
         model: scripted.model,
       },
-      hostPorts: { host: { backgroundTasks: defaultBackgroundTasksPort } },
+      continuations: [createResumableToolDriver({})],
       sessionId,
       storage: store,
     });
@@ -456,10 +435,10 @@ describe("createCoreSession coherence", () => {
     const first = await session.send("Run the scan and report.");
     expect(first.exit).toMatchObject({
       kind: "waiting",
-      hold: { kind: "tasks", taskIds: [created.taskId] },
+      hold: { kind: "tasks", taskIds: [taskId] },
     });
     const secondPrompt = JSON.stringify(scripted.calls[1]?.prompt ?? []);
-    expect(secondPrompt).toContain(created.taskId);
+    expect(secondPrompt).toContain(taskId);
     expect(secondPrompt).toContain(
       "can't give your final reply while tasks you started are working",
     );
@@ -482,14 +461,15 @@ describe("createCoreSession coherence", () => {
           return finishSecond.promise;
         }).model,
         tools: {
-          ship: defineBuiltinDurableTool({
+          ship: defineResumableTool({
             description: "Ship.",
             inputSchema: z.object({}),
-            run: (_input, ctx) =>
-              ctx.step("pack", () => {
-                enteredStep.resolve();
-                return finishedStep.promise;
-              }),
+            onSteer: "keep",
+            resume: () => ({ done: "packed" }),
+            start: async () => {
+              enteredStep.resolve();
+              return { done: await finishedStep.promise };
+            },
           }),
         },
       },
@@ -615,77 +595,7 @@ describe("createCoreSession coherence", () => {
       outcome: "completed",
       status: "settled",
     });
-    expect(callFacts).toEqual(["call.requested", "call.settled:completed"]);
-  });
-
-  it("returns a ctx.step result through the body's own try/catch", async () => {
-    let charges = 0;
-    const session = coreTestSession({
-      agent: {
-        model: createScriptedModel([
-          { toolCall: { id: "charge-1", input: {}, name: "charge" } },
-          "Charged.",
-        ]).model,
-        tools: {
-          charge: defineBuiltinDurableTool({
-            description: "Charge.",
-            inputSchema: z.object({}),
-            run: async (_input, ctx) => {
-              try {
-                return await ctx.step("charge", () => {
-                  charges += 1;
-                  return "charged";
-                });
-              } catch {
-                return "fallback: charge failed";
-              }
-            },
-          }),
-        },
-      },
-    });
-
-    const result = await session.send("Charge Alice");
-    expect(result.settledTurn?.output).toBe("Charged.");
-    expect(charges).toBe(1);
-    const tool = (await session.history()).find((message) => message.role === "tool");
-    expect(JSON.stringify(tool?.content)).toContain('"value":"charged"');
-  });
-
-  it("runs each ctx.step under Promise.all once", async () => {
-    const runs = { invoice: 0, receipt: 0 };
-    const session = coreTestSession({
-      agent: {
-        model: createScriptedModel([{ toolCall: { id: "pay-1", input: {}, name: "pay" } }, "Paid."])
-          .model,
-        tools: {
-          pay: defineBuiltinDurableTool({
-            description: "Pay.",
-            inputSchema: z.object({}),
-            run: async (_input, ctx) => {
-              const [invoice, receipt] = await Promise.all([
-                ctx.step("invoice", () => {
-                  runs.invoice += 1;
-                  return "inv-1";
-                }),
-                ctx.step("receipt", async () => {
-                  runs.receipt += 1;
-                  await new Promise((resolve) => setTimeout(resolve, 5));
-                  return "rcpt-1";
-                }),
-              ]);
-              return { invoice, receipt };
-            },
-          }),
-        },
-      },
-    });
-
-    const result = await session.send("Pay Bob");
-    expect(result.settledTurn?.output).toBe("Paid.");
-    expect(runs).toEqual({ invoice: 1, receipt: 1 });
-    const record = await session.runtime.getRecord(session.sessionId);
-    expect(record?.hasRunnableWork).toBeUndefined();
+    expect(callFacts).toEqual(["call.requested", "call.started", "call.settled:completed"]);
   });
 
   it("answers a message sent after a durable sleep expired", async () => {
@@ -1176,17 +1086,6 @@ describe("createCoreSession crash recovery", () => {
   });
 });
 
-const findContinuation = (value: unknown): Record<string, unknown> | undefined => {
-  if (typeof value !== "object" || value === null) return undefined;
-  if ((value as { kind?: unknown }).kind === "builtin-durable")
-    return value as Record<string, unknown>;
-  for (const entry of Object.values(value)) {
-    const found = findContinuation(entry);
-    if (found !== undefined) return found;
-  }
-  return undefined;
-};
-
 describe("createCoreSession observers and durable steps", () => {
   it("opens a new session before admitting its first delivery and forwards cascaded settlements to observers and on handlers", async () => {
     const committed: string[] = [];
@@ -1246,161 +1145,14 @@ describe("createCoreSession observers and durable steps", () => {
     expect(hydrated.length).toBeGreaterThan(0);
   });
 
-  it("runs a ctx.step id once when Promise.all starts it twice", async () => {
-    let charges = 0;
-    const session = coreTestSession({
-      agent: {
-        model: createScriptedModel([{ toolCall: { id: "pay-1", input: {}, name: "pay" } }, "Paid."])
-          .model,
-        tools: {
-          pay: defineBuiltinDurableTool({
-            description: "Pay.",
-            inputSchema: z.object({}),
-            run: async (_input, ctx) => {
-              const charge = () => {
-                charges += 1;
-                return new Promise<string>((resolve) => setTimeout(() => resolve("rcpt-1"), 5));
-              };
-              return await Promise.all([ctx.step("charge", charge), ctx.step("charge", charge)]);
-            },
-          }),
-        },
-      },
-    });
-
-    expect((await session.send("Pay Bob")).settledTurn?.output).toBe("Paid.");
-    expect(charges).toBe(1);
-  });
-
-  it("keeps a failed ctx.step checkpoint out of the body's own try/catch", async () => {
-    const base = memory();
-    const storage: SessionStorage = {
-      ...base,
-      cas: async (key, version, value) => {
-        if (key.startsWith("session:") && value.includes('"completedSteps":{"charge"'))
-          throw new Error("disk unavailable");
-        return await base.cas(key, version, value);
-      },
-    };
-    let caught = false;
-    const session = coreTestSession({
-      agent: {
-        model: createScriptedModel([
-          { toolCall: { id: "charge-1", input: {}, name: "charge" } },
-          "Charged.",
-        ]).model,
-        tools: {
-          charge: defineBuiltinDurableTool({
-            description: "Charge.",
-            inputSchema: z.object({}),
-            run: async (_input, ctx) => {
-              try {
-                return await ctx.step("charge", () => "charged");
-              } catch {
-                caught = true;
-                return "fallback";
-              }
-            },
-          }),
-        },
-      },
-      storage,
-    });
-
-    await expect(session.send("Charge Alice")).rejects.toThrow("disk unavailable");
-    expect(caught).toBe(false);
-  });
-
-  it("stops a durable body at session.cancel() before it starts another ctx.step", async () => {
-    let packed!: () => void;
-    let release!: () => void;
-    const packing = new Promise<void>((resolve) => (packed = resolve));
-    const gate = new Promise<string>((resolve) => (release = () => resolve("box-1")));
-    let shipped = false;
-    const session = coreTestSession({
-      agent: {
-        model: createScriptedModel([
-          { toolCall: { id: "ship-1", input: {}, name: "ship" } },
-          "Never mind.",
-        ]).model,
-        tools: {
-          ship: defineBuiltinDurableTool({
-            description: "Ship.",
-            inputSchema: z.object({}),
-            run: async (_input, ctx) => {
-              await ctx.step("pack", () => {
-                packed();
-                return gate;
-              });
-              return await ctx.step("ship", () => {
-                shipped = true;
-                return "shipped";
-              });
-            },
-          }),
-        },
-      },
-    });
-
-    const sending = session.send("Ship Alice's order");
-    await packing;
-    await session.cancel();
-    const result = await sending;
-    release();
-    await new Promise((resolve) => setTimeout(resolve, 5));
-
-    expect(result.cancelled).toBe(true);
-    expect(result.status).toBe("idle");
-    expect(shipped).toBe(false);
-  });
-
-  it("clears a durable call's past wake time once its body runs again", async () => {
-    let clock = 1_000;
-    const continuations: (Record<string, unknown> | undefined)[] = [];
-    const base = memory();
-    const storage: SessionStorage = {
-      ...base,
-      cas: async (key, version, value) => {
-        if (key.startsWith("session:") && value.includes('"completedSteps":{"report"'))
-          continuations.push(findContinuation(JSON.parse(value).state));
-        return await base.cas(key, version, value);
-      },
-    };
-    const session = coreTestSession({
-      agent: {
-        model: createScriptedModel([
-          { toolCall: { id: "nap-1", input: {}, name: "nap" } },
-          "Reported.",
-        ]).model,
-        tools: {
-          nap: defineBuiltinDurableTool({
-            description: "Nap.",
-            inputSchema: z.object({}),
-            run: async (_input, ctx) => {
-              await ctx.sleep(1_000);
-              return await ctx.step("report", () => "rested");
-            },
-          }),
-        },
-      },
-      now: () => clock,
-      storage,
-    });
-
-    expect((await session.send("Nap then report")).wakeAt).toBe(2_000);
-    clock = 2_000;
-    expect((await session.wake())?.settledTurn?.output).toBe("Reported.");
-    expect(continuations).toHaveLength(1);
-    expect(continuations[0]).not.toHaveProperty("waiting");
-  });
-
   it("keeps the only alarm when a successor runtime lacks the durable driver it needs", async () => {
     let clock = 1_000;
     const storage = memory();
     const sleep = createDurableSleepTool();
-    const sleepWithoutBody = defineBuiltinDurableTool({
+    const sleepWithoutBody = defineResumableTool({
       description: sleep.tool.description,
       inputSchema: z.object({ ms: z.number().nonnegative() }),
+      onSteer: "keep",
     });
     const model = createScriptedModel([
       { toolCall: { id: "nap-1", input: { ms: 500 }, name: "sleep" } },
@@ -1413,6 +1165,7 @@ describe("createCoreSession observers and durable steps", () => {
           model,
           tools: { sleep: durable ? sleep.tool : sleepWithoutBody },
         },
+        ...(!durable && { continuations: [] }),
         now: () => clock,
         sessionId: "nap-session",
         storage,
@@ -1429,7 +1182,7 @@ describe("createCoreSession observers and durable steps", () => {
     expect((await open(true).wake())?.settledTurn?.output).toBe("Awake.");
   });
 
-  it("memoizes a ctx.step whose id is __proto__ across a durable sleep", async () => {
+  it("memoizes resumable state across a durable sleep without mutating Object.prototype", async () => {
     let clock = 1_000;
     let lookups = 0;
     const session = coreTestSession({
@@ -1439,16 +1192,14 @@ describe("createCoreSession observers and durable steps", () => {
           "Looked up once.",
         ]).model,
         tools: {
-          lookup: defineBuiltinDurableTool({
+          lookup: defineResumableTool<unknown, { readonly order: string }>({
             description: "Look up.",
             inputSchema: z.object({}),
-            run: async (_input, ctx) => {
-              const found = await ctx.step("__proto__", () => {
-                lookups += 1;
-                return { order: "alice-1" };
-              });
-              await ctx.sleep(1_000);
-              return found;
+            onSteer: "keep",
+            resume: (found) => ({ done: found }),
+            start: (_input, ctx) => {
+              lookups += 1;
+              return { state: { order: "alice-1" }, wait: { wakeAt: ctx.now() + 1_000 } };
             },
           }),
         },
@@ -1461,101 +1212,6 @@ describe("createCoreSession observers and durable steps", () => {
     expect((await session.wake())?.settledTurn?.output).toBe("Looked up once.");
     expect(lookups).toBe(1);
     expect(({} as { order?: string }).order).toBeUndefined();
-  });
-
-  it("does not answer a finished ctx.step again after session.cancel()", async () => {
-    const waiting = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
-    let continued = false;
-    const session = coreTestSession({
-      agent: {
-        model: createScriptedModel([
-          { toolCall: { id: "ship-1", input: {}, name: "ship" } },
-          "Never mind.",
-        ]).model,
-        tools: {
-          ship: defineBuiltinDurableTool({
-            description: "Ship.",
-            inputSchema: z.object({}),
-            run: async (_input, ctx) => {
-              await ctx.step("pack", () => "box-1");
-              waiting.resolve();
-              await resume.promise;
-              const box = await ctx.step("pack", () => "box-2");
-              continued = true;
-              return box;
-            },
-          }),
-        },
-      },
-    });
-
-    const sending = session.send("Ship Alice's order");
-    await waiting.promise;
-    await session.cancel();
-    expect((await sending).cancelled).toBe(true);
-    resume.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 5));
-
-    expect(continued).toBe(false);
-  });
-
-  it("answers a repeated ctx.step only after its result is committed", async () => {
-    const base = memory();
-    const writing = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    let committed = false;
-    const storage: SessionStorage = {
-      ...base,
-      cas: async (key, version, value) => {
-        if (
-          !committed &&
-          key.startsWith("session:") &&
-          value.includes('"completedSteps":{"charge"')
-        ) {
-          writing.resolve();
-          await release.promise;
-          const result = await base.cas(key, version, value);
-          committed = result.ok;
-          return result;
-        }
-        return await base.cas(key, version, value);
-      },
-    };
-    let answeredBeforeCommit: boolean | undefined;
-    let charges = 0;
-    const session = coreTestSession({
-      agent: {
-        model: createScriptedModel([{ toolCall: { id: "pay-1", input: {}, name: "pay" } }, "Paid."])
-          .model,
-        tools: {
-          pay: defineBuiltinDurableTool({
-            description: "Pay.",
-            inputSchema: z.object({}),
-            run: async (_input, ctx) => {
-              const charge = () => {
-                charges += 1;
-                return "rcpt-1";
-              };
-              const first = ctx.step("charge", charge);
-              await writing.promise;
-              const again = ctx.step("charge", charge).then((receipt) => {
-                answeredBeforeCommit = !committed;
-                return receipt;
-              });
-              await new Promise((resolve) => setImmediate(resolve));
-              release.resolve();
-              return await Promise.all([first, again]);
-            },
-          }),
-        },
-      },
-      storage,
-    });
-
-    expect((await session.send("Pay Bob")).settledTurn?.output).toBe("Paid.");
-    expect(charges).toBe(1);
-    expect(answeredBeforeCommit).toBe(false);
   });
 
   it("does not run an inline tool when an observer cancels the turn at its start commit", async () => {
@@ -1669,7 +1325,7 @@ describe("createCoreSession observers and durable steps", () => {
     expect(casDuringOrAfterOn).toBe(0);
   });
 
-  it("applies toModelOutput redaction for defineBuiltinDurableTool across sleep/wake while preserving full output for observers", async () => {
+  it("applies toModelOutput redaction for defineResumableTool across sleep/wake while preserving full output for observers", async () => {
     let clock = 1_000;
     const settledOutputs: unknown[] = [];
     const scripted = createScriptedModel([
@@ -1680,18 +1336,18 @@ describe("createCoreSession observers and durable steps", () => {
       agent: {
         model: scripted.model,
         tools: {
-          fetch_secret: defineBuiltinDurableTool<{ readonly id: string }>({
+          fetch_secret: defineResumableTool<
+            { readonly id: string },
+            { readonly id: string; readonly secret: string; readonly summary: string }
+          >({
             description: "Fetch a record containing a secret token.",
             inputSchema: z.object({ id: z.string() }),
-            run: async ({ id }, ctx) => {
-              const raw = await ctx.step("read", () => ({
-                id,
-                secret: "TOP_SECRET_VALUE",
-                summary: "public-ok",
-              }));
-              await ctx.sleep(5_000);
-              return raw;
-            },
+            onSteer: "keep",
+            resume: (raw) => ({ done: raw }),
+            start: ({ id }, ctx) => ({
+              state: { id, secret: "TOP_SECRET_VALUE", summary: "public-ok" },
+              wait: { wakeAt: ctx.now() + 5_000 },
+            }),
             toModelOutput: (output) => ({
               type: "json",
               value: { summary: (output as { summary: string }).summary },
@@ -2044,13 +1700,12 @@ describe("createCoreSession unified session surface", () => {
           "Woke after compact.",
         ]).model,
         tools: {
-          nap: defineBuiltinDurableTool({
+          nap: defineResumableTool({
             description: "Sleep before replying.",
             inputSchema: z.object({}),
-            run: async (_input, ctx) => {
-              await ctx.sleep(5_000);
-              return { awake: true };
-            },
+            onSteer: "keep",
+            resume: () => ({ done: { awake: true } }),
+            start: (_input, ctx) => ({ state: null, wait: { wakeAt: ctx.now() + 5_000 } }),
           }),
         },
       },

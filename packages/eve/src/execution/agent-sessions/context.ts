@@ -5,19 +5,34 @@ import type {
   SessionParent,
   SessionTraceRoot,
 } from "#channel/types.js";
-import { ContinuationTokenKey, type LocalDevRequestProvenance } from "#context/keys.js";
-import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
+import type { ContextContainer } from "#context/container.js";
+import { ConversationContextKey, type ConversationContext } from "#context/conversation-context.js";
+import type { ContextReader } from "#context/key.js";
+import {
+  CapabilitiesKey,
+  ChannelInstrumentationKey,
+  ContinuationTokenKey,
+  LocalDevRequestKey,
+  TraceRootKey,
+  type LocalDevRequestProvenance,
+} from "#context/keys.js";
 import { readSerializedSessionSchedule, type SessionSchedule } from "#context/session-schedule.js";
-import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
-import type { PreparedCoordinationDispatch } from "#execution/coordination-dispatch-shared.js";
+import { resolveTraceRootSessionId } from "#context/trace-root.js";
+import { readDynamicSubagentSelections } from "#execution/subagents/layer.js";
+import { sessionAgent } from "#definitions/agent.js";
 import { agentSessionOwner, type AgentSessionOwner } from "#execution/agent-sessions/owner.js";
-import type { SandboxState } from "#sandbox/state.js";
-import type { ConversationContext } from "#context/conversation-context.js";
-import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
+import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
+import type { HarnessSessionBase } from "#harness/types.js";
 import {
   resolveToolCallAgentTrace,
   type AgentChildTraceDispatch,
 } from "#instrumentation/tracing/eve/agent-invocation-coordinator.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
+import { serializeContext } from "#execution/session/serialize-context.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
+import type { SandboxState } from "#sandbox/state.js";
+import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
+import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 
 export type AgentSessionContext = AgentSessionLineage & AgentSessionOwner;
 
@@ -44,25 +59,88 @@ export interface AgentSessionSandbox {
   readonly state?: SandboxState;
 }
 
-type CallerDispatch = Pick<
-  PreparedCoordinationDispatch<unknown>,
-  | "batch"
-  | "owner"
-  | "capabilities"
-  | "channelMetadata"
-  | "dynamicSubagentSelections"
-  | "inheritedConversation"
-  | "localDevRequest"
-  | "sandboxSessionId"
-  | "sandboxState"
-  | "serializedContext"
-  | "session"
-  | "traceRoot"
-  | "workflowAgents"
->;
+export interface AgentSessionCallerDispatch {
+  readonly batch: {
+    readonly event: {
+      readonly sequence: number;
+      readonly stepIndex: number;
+      readonly turnId: string;
+    };
+  };
+  readonly capabilities?: SessionCapabilities;
+  readonly channelMetadata?: ChannelInstrumentationProjection;
+  readonly dynamicSubagentSelections: DynamicSubagentSelections;
+  readonly inheritedConversation?: ConversationContext;
+  readonly localDevRequest?: LocalDevRequestProvenance;
+  readonly owner: SessionAgent;
+  readonly sandboxSessionId: string;
+  readonly sandboxState?: SandboxState;
+  readonly serializedContext: Record<string, unknown>;
+  readonly session: HarnessSessionBase;
+  readonly traceRoot?: SessionTraceRoot;
+  readonly workflowAgents: Readonly<Record<string, WorkflowAgentMetadata>>;
+}
+
+export function resolveSessionSandboxTarget(
+  adapterState: unknown,
+  session: { readonly sandboxState?: SandboxState; readonly sessionId: string },
+): { readonly sandboxSessionId: string; readonly sandboxState: SandboxState | undefined } {
+  const rawSessionId =
+    typeof adapterState === "object" && adapterState !== null
+      ? (adapterState as Record<string, unknown>).sandboxSessionId
+      : undefined;
+  const parentState =
+    typeof adapterState === "object" && adapterState !== null
+      ? ((adapterState as Record<string, unknown>).parentSandboxState as SandboxState | undefined)
+      : undefined;
+  return {
+    sandboxSessionId:
+      typeof rawSessionId === "string" && rawSessionId.length > 0
+        ? rawSessionId
+        : session.sessionId,
+    sandboxState: session.sandboxState ?? parentState,
+  };
+}
+
+function childTraceRoot(ctx: ContextReader, sessionId: string): SessionTraceRoot | undefined {
+  if (ctx.get(TraceRootKey) === undefined) return undefined;
+  return { kind: "inherited", sessionId: resolveTraceRootSessionId(ctx, sessionId) };
+}
+
+export function captureAgentSessionContextFromContainer(input: {
+  readonly callId: string;
+  readonly ctx: ContextContainer;
+  readonly sequence: number;
+  readonly session: HarnessSessionBase;
+  readonly turnId: string;
+}): AgentSessionContext {
+  const { callId, ctx, sequence, session, turnId } = input;
+  const owner = sessionAgent(ctx);
+  const adapter = ctx.require(ChannelKey);
+  const { sandboxSessionId, sandboxState } = resolveSessionSandboxTarget(adapter.state, session);
+  const serializedContext = serializeContext(ctx);
+  return captureAgentSessionContext(
+    {
+      batch: { event: { sequence, stepIndex: 0, turnId } },
+      capabilities: ctx.get(CapabilitiesKey),
+      channelMetadata: ctx.get(ChannelInstrumentationKey),
+      dynamicSubagentSelections: readDynamicSubagentSelections(ctx),
+      inheritedConversation: ctx.get(ConversationContextKey),
+      localDevRequest: ctx.get(LocalDevRequestKey),
+      owner,
+      sandboxSessionId,
+      sandboxState,
+      serializedContext,
+      session,
+      traceRoot: childTraceRoot(ctx, session.sessionId),
+      workflowAgents: owner.delegates(ctx),
+    },
+    callId,
+  );
+}
 
 export function captureAgentSessionContext(
-  caller: CallerDispatch,
+  caller: AgentSessionCallerDispatch,
   callId: string,
 ): AgentSessionContext {
   const { batch, session } = caller;

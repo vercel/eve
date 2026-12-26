@@ -6,7 +6,7 @@ import { forgetRunnableOwnerRun } from "#hosts/workflow/session-inbox/runnable-o
 import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { cancelRun } from "#hosts/workflow/runtime/runtime.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { currentTestWorld } from "#testing/workflow-test-world.js";
 
 import type {
@@ -42,7 +42,6 @@ const WORKFLOW_CAPABILITIES: HostCapabilities = {
 
 export const workflowHost: SessionHostKind = {
   capabilities: WORKFLOW_CAPABILITIES,
-  dispatchStep: "publishDispatchedCallsStep",
   make: makeWorkflowHost,
 };
 

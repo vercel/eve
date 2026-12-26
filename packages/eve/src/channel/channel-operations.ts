@@ -1,3 +1,4 @@
+import type { ActiveTurnSnapshot } from "#shared/active-turn.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { Delivery } from "#shared/delivery.js";
 
@@ -124,6 +125,11 @@ export interface BoundChannelSessionOperations<TState = undefined> {
   end(options?: { readonly reason?: string }): Promise<Delivery>;
   /** Snapshots the session that currently owns the conversation, or `undefined` when none does. */
   resolveSession(): Promise<Session | undefined>;
+  /**
+   * Reads a token-free snapshot of the conversation's active turn without creating or waking a
+   * session, or returns `undefined` when no session owns the conversation.
+   */
+  activeTurn(): Promise<ActiveTurnSnapshot | undefined>;
 }
 
 export function bindChannelSessionOperations<TState>(input: {
@@ -171,6 +177,11 @@ export function bindChannelSessionOperations<TState>(input: {
     },
     async resolveSession() {
       return await input.resolveSession(input.address);
+    },
+    async activeTurn() {
+      const session = await input.resolveSession(input.address);
+      if (session === undefined) return undefined;
+      return await session.getTurnState();
     },
   };
 }

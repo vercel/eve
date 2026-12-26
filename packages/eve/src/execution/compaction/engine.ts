@@ -1,7 +1,8 @@
 import type { ModelMessage } from "ai";
 
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
-import type { CompactionState, PromptMeasurement } from "#harness/types.js";
+import type { CompactionConfig, CompactionState, PromptMeasurement } from "#harness/types.js";
+import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import { definedFields } from "#shared/objects.js";
 import { isUsageReading } from "#shared/token-usage-math.js";
 
@@ -131,4 +132,19 @@ export function withModelPromptMeasurement(
     if (latestTokens > ownTokens) return config;
   }
   return selected;
+}
+
+export function compactionConfig(
+  compaction: CompactionState,
+  reference: RuntimeModelReference,
+  prompt?: {
+    readonly messages: readonly ModelMessage[];
+    readonly requestEnvelopeTokens: number;
+  },
+): CompactionConfig {
+  const window = reference.contextWindowTokens;
+  return {
+    ...withModelPromptMeasurement(compaction, reference.id, prompt),
+    ...(window !== undefined && { contextWindowTokens: window }),
+  };
 }

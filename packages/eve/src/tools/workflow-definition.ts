@@ -6,7 +6,9 @@ import type {
   AgentModelOptionsDefinition,
   AgentReasoningDefinition,
 } from "#shared/agent-definition.js";
-import type { JsonObject } from "#shared/json.js";
+import { isObject } from "#shared/guards.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
+import { withRegistration, type ResumableToolSpec } from "#execution/core/tool-registration.js";
 import {
   stampToolDefinition,
   type PublicToolDefinition,
@@ -20,7 +22,7 @@ import type { ToolModelOutput, ToolModelOutputContext } from "#tools/model-outpu
 import {
   WORKFLOW_TOOL_ENTRY_POINTS,
   type WorkflowToolEntryPoint,
-} from "#execution/core/workflow-entry-point.js";
+} from "#execution/core/tool-registration.js";
 
 export type { WorkflowToolEntryPoint };
 
@@ -414,7 +416,36 @@ export function defineWorkflowTool(
   }
   assertOneEntryPoint(definition);
   stampToolDefinition(definition, "defineWorkflowTool");
-  return Object.assign(definition, { [WORKFLOW_TOOL_BRAND]: true as const });
+  return Object.assign(
+    definition,
+    { [WORKFLOW_TOOL_BRAND]: true as const },
+    withRegistration({
+      external: true,
+      kind: "durable",
+      onSteer: "cancel",
+      spec: workflowToolResumableSpec(),
+    }),
+  );
+}
+
+function workflowToolResumableSpec(): ResumableToolSpec<unknown, JsonValue, JsonValue> {
+  return {
+    onCancel: () => ({ interrupted: true }),
+    resume: (_state, event) => {
+      if (event.kind !== "hook") return { done: null };
+      const payload = event.payload;
+      if (isObject(payload) && payload.status === "failed") {
+        return { done: (payload.error ?? "Workflow tool run failed.") as JsonValue, isError: true };
+      }
+      return {
+        done: (isObject(payload) && "output" in payload ? payload.output : payload) as JsonValue,
+      };
+    },
+    start: (_input, ctx) => ({
+      state: { callId: ctx.callId },
+      wait: { hook: `eve:workflow-tool:${ctx.callId}` },
+    }),
+  };
 }
 
 export function isWorkflowToolDefinition(value: unknown): boolean {

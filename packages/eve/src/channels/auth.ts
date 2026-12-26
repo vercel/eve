@@ -40,6 +40,7 @@ export {
   type VercelSubjectInput,
   type VercelOidcOptions,
   type HttpBasicAuthOptions,
+  type HttpBasicAuthCredentials,
 } from "#channel/auth/definitions.js";
 export {
   HttpError,

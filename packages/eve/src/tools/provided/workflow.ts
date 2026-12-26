@@ -113,7 +113,8 @@ export function workflow(
       }),
     );
     for (const sym of Object.getOwnPropertySymbols(cm)) {
-      if (!Object.getOwnPropertyDescriptor(wf, sym)) {
+      const existing = Object.getOwnPropertyDescriptor(wf, sym);
+      if (!existing || existing.configurable) {
         Object.defineProperty(wf, sym, Object.getOwnPropertyDescriptor(cm, sym)!);
       }
     }

@@ -1779,3 +1779,88 @@ test("a damaged tool checkpoint blocks release without discarding the original r
   assert.deepEqual(records.get(key), damaged);
   assert.deepEqual(writes, []);
 });
+
+test("correction outcomes survive analysis but are withheld when evidence has a gap", async (t) => {
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  for (const incomplete of [false, true]) {
+    reset(experiment());
+    active.experiment = null;
+    const values = [1, 2, 3].flatMap((i) => [
+      observation(i, { target: "agent", kind: "turn", outcome: i === 2 ? "failed" : "completed" }),
+      observation(i, {
+        id: `report-${i}`,
+        target: "agent",
+        kind: "feedback",
+        feedback: "correction",
+        confidence: 1,
+      }),
+    ]);
+    if (incomplete) values.push(observation(4, { kind: "gap", count: 1 }));
+    observationWindow = { complete: true, values };
+    const action = await prepare(ctx);
+    assert.equal(action.action, "analyze");
+    const expected = incomplete ? undefined : { completed: 2, failed: 1, cancelled: 0, unknown: 0 };
+    assert.deepEqual(JSON.parse(action.payload!).experiment.correctionOutcomes, expected);
+    assert.deepEqual((await finish(action.lease)).correctionOutcomes, expected);
+  }
+});
+
+test("cycle reports keep correction outcomes separate from opt-in, person-weighted follow-up leads", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const reviewed = Array.from({ length: 21 }, (_, i) =>
+    observation(i, {
+      kind: "turn",
+      target: "agent",
+      principal: `PRIVATE-${i}`,
+      transcript: "none",
+      followUp: {
+        contextual: i < 20,
+        ...(i < 5 && { repair: { task: "deliver", response: "deferred" } }),
+        ...(i < 4 && { limitation: "schedule" }),
+      },
+    }),
+  );
+  const reported = observation(2, {
+    kind: "feedback",
+    feedback: "failure",
+    confidence: 1,
+    principal: "PRIVATE-2",
+    target: "agent",
+  });
+  observationWindow = {
+    complete: true,
+    values: [
+      ...reviewed,
+      reported,
+      ...Array.from({ length: 10 }, (_, i) => ({
+        ...reviewed[0],
+        id: `repeat-${i}`,
+        session: `more-${i}`,
+      })),
+    ],
+  };
+  try {
+    c.telemetry.transcripts = {
+      model: "fixture/reviewer",
+      sampleRate: 1,
+      includeFollowUps: () => true,
+    };
+    const action = await prepare(ctx);
+    assert.equal(action.action, "done");
+    assert.deepEqual(action.report?.correctionOutcomes, {
+      completed: 1,
+      failed: 0,
+      cancelled: 0,
+      unknown: 0,
+    });
+    assert.deepEqual(action.report?.transcripts?.followUps?.patterns, [
+      { pattern: "repair:deliver:deferred", people: 5, measured: 20 },
+    ]);
+    assert.ok(!JSON.stringify(action.report).includes("PRIVATE"));
+    assert.deepEqual(action.report?.findings, []);
+  } finally {
+    c.telemetry.transcripts = undefined;
+  }
+});

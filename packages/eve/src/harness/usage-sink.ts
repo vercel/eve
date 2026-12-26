@@ -3,6 +3,7 @@ import {
   type AlsContext,
   contextScopeValue,
   contextStorage,
+  rootContextOf,
   withContextScopeValue,
 } from "#context/container.js";
 import { usageOf } from "#harness/facts.js";
@@ -29,7 +30,7 @@ const log = /*#__PURE__*/ createLogger("harness.usage-sink");
 
 function activeSink(): UsageSink | undefined {
   const ctx = contextStorage.getStore();
-  return ctx === undefined ? undefined : sinks.get(ctx);
+  return ctx === undefined ? undefined : sinks.get(rootContextOf(ctx));
 }
 
 export async function withUsageSink<T>(
@@ -61,6 +62,10 @@ export function withUsageCall<T>(callId: string, fn: () => T, publish?: Publish)
 
 export function withUsageInEffect<T>(fn: () => T): T {
   return activeSink() === undefined ? fn() : withContextScopeValue(USAGE_IN_EFFECT, true, fn);
+}
+
+export function hasActiveUsageSink(): boolean {
+  return activeSink() !== undefined;
 }
 
 export async function recordUsage(

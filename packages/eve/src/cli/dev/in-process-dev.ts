@@ -30,7 +30,7 @@ import type {
   DevelopmentServerOptions,
 } from "#internal/nitro/host/types.js";
 import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
-import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
+import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
 import { readDevelopmentEnvironmentValues } from "#shared/development-env-files.js";
 import { isErrnoCode } from "#shared/guards.js";
 import type { SessionHandle } from "#shared/session.js";
@@ -118,7 +118,7 @@ export async function startInProcessDev(
   ] = await Promise.all([
     import("#shared/workflow-sandbox.js"),
     import("#embed/watch-agent.js"),
-    import("#runtime/local-dev-capability.js"),
+    import("#services/dev-client/local-dev-capability.js"),
     import("#compiler/development-extensions.js"),
   ]);
   if (options.isClosed?.() === true) {
@@ -198,8 +198,7 @@ export async function startInProcessDev(
   });
 
   const readAgentInfo = async (): Promise<AgentInfoResult | undefined> => {
-    const compiled = watched.agent.compiled;
-    if (compiled === undefined) return undefined;
+    if (watched.agent.config === undefined) return undefined;
     try {
       const { createAgentInfoPayload } = await import("#internal/nitro/routes/info.js");
       return await createAgentInfoPayload({
@@ -445,7 +444,7 @@ export function createInProcessDevelopmentServer(
             { holdSessionAgent },
           ] = await Promise.all([
             import("#execution/hosts.js"),
-            import("#runtime/sessions/session-agent.js"),
+            import("#execution/session/session-agent.js"),
           ]);
           assertOpen();
 
@@ -528,6 +527,10 @@ export function createInProcessDevelopmentServer(
               await (await activeRuntime()).getLineStream(sessionId, opts),
             getStreamTailIndex: async (sessionId) =>
               await (await activeRuntime()).getStreamTailIndex(sessionId),
+            getTurnState: async (sessionId) =>
+              await (
+                await activeRuntime()
+              ).getTurnState!(sessionId),
             readChildBinding: async (sessionId, childSessionId) =>
               await (
                 await activeRuntime()
@@ -621,12 +624,10 @@ export function createInProcessDevelopmentServer(
               { PollingQueueClient },
               { createScheduleCollectionConsumer },
               { createEveScheduleQueueTrigger, hasVercelScheduleCollections },
-              { declared },
             ] = await Promise.all([
               import("@vercel/queue"),
               import("#internal/nitro/routes/schedule-collection-consumer.js"),
               import("#schedules/internal/consumer-route.js"),
-              import("#runtime/types.js"),
             ]);
             assertOpen();
             const endpoint = new URL(queueBaseUrl);
@@ -648,12 +649,15 @@ export function createInProcessDevelopmentServer(
             let pollerTimer: ReturnType<typeof setTimeout> | undefined;
             const pollOnce = async () => {
               try {
-                const bundle = dev.watched.agent.compiled;
-                if (!closedPoller && bundle !== undefined) {
-                  const scheduleCollections = declared(bundle.resolvedAgent, "schedules").map(
-                    (c) => ({ providerKind: c.definition.provider.kind }),
-                  );
-                  const agentName = bundle.resolvedAgent.config?.name;
+                const current = dev.watched.agent;
+                if (!closedPoller && current.config !== undefined) {
+                  const { resolveInlineScheduleCollections } =
+                    await import("#schedules/tools/layers.js");
+                  const scheduleCollections = resolveInlineScheduleCollections(
+                    current.config.schedules,
+                    current.name ?? current.id,
+                  ).map((c) => ({ providerKind: c.definition.provider.kind }));
+                  const agentName = current.name ?? current.config.name;
                   if (
                     agentName !== undefined &&
                     hasVercelScheduleCollections({ scheduleCollections })

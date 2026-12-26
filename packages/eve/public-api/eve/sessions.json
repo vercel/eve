@@ -1,4 +1,7 @@
 [
+  "ActiveTurnSnapshot",
+  "ActiveTurnTaskSummary",
+  "ActiveTurnWaitKind",
   "Delivery",
   "DeliveryReadOptions",
   "DeliveryResult",

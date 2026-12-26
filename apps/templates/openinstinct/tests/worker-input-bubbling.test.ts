@@ -1,5 +1,4 @@
 import type * as Eve from "eve";
-import type * as RuntimeSubagentConfig from "../node_modules/eve/dist/src/runtime/subagents/dynamic-agent-config.js";
 import type * as RuntimeContext from "../node_modules/eve/dist/src/context/container.js";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
@@ -11,18 +10,63 @@ vi.mock("eve", async (importOriginal) => ({
   defineDynamic: <T>(fn: T) => fn,
 }));
 
+interface ModelMetadataProvider {
+  readonly contextWindowTokens: number;
+  readonly provider: string;
+  readonly providerModelId: string;
+}
+
+interface ModelMetadataEntry {
+  readonly providers: readonly ModelMetadataProvider[];
+  readonly slug: string;
+}
+
+interface ModelMetadataSnapshot {
+  readonly fetchedAt: null;
+  readonly kind: "eve-model-metadata";
+  readonly models: readonly ModelMetadataEntry[];
+  readonly providerAliases: Record<string, never>;
+  readonly version: number;
+}
+
+type BrowserAgentResult =
+  typeof browserAgent extends Eve.DynamicSentinel<
+    infer TResult,
+    Eve.DynamicContext
+  >
+    ? TResult
+    : never;
+
+interface NormalizeDynamicSubagentInput {
+  readonly modelMetadata: () => Promise<ModelMetadataSnapshot>;
+  readonly name: string;
+  readonly state: InstanceType<typeof ContextContainer>;
+  readonly value: BrowserAgentResult;
+}
+
+interface DynamicSubagentConfigModule {
+  readonly normalizeDynamicSubagentAgentConfig: (
+    input: NormalizeDynamicSubagentInput
+  ) => Promise<{ readonly model?: { readonly id: string } }>;
+}
+
+const eveEntryUrl = import.meta.resolve("eve");
+const subagentConfigPath = [
+  "./subagents/dynamic-agent-config.js",
+  "./runtime/subagents/dynamic-agent-config.js",
+]
+  .map((relative) => new URL(relative, eveEntryUrl).pathname)
+  .find((candidate) => existsSync(candidate));
+if (subagentConfigPath === undefined) {
+  throw new Error("Could not resolve Eve dynamic-agent-config module.");
+}
+
 // Use the same normalization boundary as real delegation; calling the authored
 // resolver alone does not validate which fields Eve accepts at runtime.
-const { normalizeDynamicSubagentAgentConfig } = await vi.importActual<
-  typeof RuntimeSubagentConfig
->(
-  new URL(
-    "./runtime/subagents/dynamic-agent-config.js",
-    import.meta.resolve("eve")
-  ).pathname
-);
+const { normalizeDynamicSubagentAgentConfig } =
+  await vi.importActual<DynamicSubagentConfigModule>(subagentConfigPath);
 const { ContextContainer } = await vi.importActual<typeof RuntimeContext>(
-  new URL("./context/container.js", import.meta.resolve("eve")).pathname
+  new URL("./context/container.js", eveEntryUrl).pathname
 );
 
 describe("worker input bubbling", () => {

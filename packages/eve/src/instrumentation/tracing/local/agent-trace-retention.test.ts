@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { serializeContext } from "#runtime/sessions/serialize-context.js";
+import { serializeContext } from "#execution/session/serialize-context.js";
 import {
   ContextAgentTraceStateStore,
   pruneAgentTraceState,
@@ -30,7 +30,7 @@ describe("trace retention by live work", () => {
     const before = serializeContext(context);
     expect(() =>
       pruneAgentTraceState(context, "session", {
-        "eve.work": { version: 99 },
+        "eve.harness.turnState": { version: 99 },
       }),
     ).not.toThrow();
     expect(serializeContext(context)).toEqual(before);

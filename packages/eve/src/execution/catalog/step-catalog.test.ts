@@ -9,7 +9,7 @@ import { decideApproval, invokeTool, isRunnableTool } from "#harness/tools.js";
 import { mintClearance } from "#harness/clearance.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import {
-  catalogBundle,
+  catalogAgent,
   catalogContext,
   nativeCatalog,
   connectionTool,
@@ -33,8 +33,7 @@ import { toolStubPlayback } from "#execution/tool-stub-host.js";
 import { createInProcessToolStubs } from "#hosts/local/tool-stubs.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { ToolStub } from "#tool-stubs/types.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { defineJsonSchema, serializeInputSchema, type ToolSchemaSource } from "#tools/schema.js";
 import { always } from "#tools/approval/policies.js";
 
@@ -123,6 +122,47 @@ describe("buildStepCatalog", () => {
       ).rejects.not.toThrow(SEARCH_TOOL_NAME);
     });
 
+    it("discovers connection skills without local skills and reads a selected file lazily", async () => {
+      const source = fakeConnection({
+        name: "manuals",
+        description: "Bookkeeping tutorials",
+        tools: Array.from({ length: 12 }, (_, i) => connectionTool(`print_${i}`)),
+      });
+      const listSkills = vi.fn(async () => [{ name: "guide", description: "Prepare reports" }]);
+      const readSkill = vi.fn(async (name: string, path?: string) => `${name}: ${path}`);
+      const { catalog, run } = await catalogContext({
+        connections: [
+          {
+            ...source,
+            definition: { ...source.definition, skills: true },
+            client: { ...source.client, listSkills, readSkill },
+          },
+        ],
+      });
+      const options = { messages: [], toolCallId: "call", toolDirectory: catalog.directory };
+      expect(listSkills).not.toHaveBeenCalled();
+      expect(shape(catalog, SEARCH_TOOL_NAME).description).toContain("load it with eve__skill");
+      expect(shape(catalog, SKILL_TOOL_NAME).fields).toEqual(["name", "path"]);
+      for (const query of ["manuals__", "bookkeeping", "manuals__guide"]) {
+        const result = await run(async () =>
+          catalog.advertised.get(SEARCH_TOOL_NAME)!.execute!({ query }, options),
+        );
+        expect(result).toMatchObject({
+          results: expect.arrayContaining([
+            expect.objectContaining({ skill: "manuals__guide", description: "Prepare reports" }),
+          ]),
+        });
+      }
+      expect(readSkill).not.toHaveBeenCalled();
+      const load = catalog.advertised.get(SKILL_TOOL_NAME)!.execute!;
+      await expect(run(async () => load({ name: "unrelated" }, options))).rejects.toThrow(
+        "Find skills with eve__search",
+      );
+      await expect(
+        run(async () => load({ name: "manuals__guide", path: "references/terms.md" }, options)),
+      ).resolves.toEqual("guide: references/terms.md");
+    });
+
     it("gives an agent with deferred skills search and eve__skill, which mentions search", async () => {
       const { catalog } = await catalogContext({ skills: [{ deferred: true, name: "pdf-forms" }] });
 
@@ -195,19 +235,9 @@ describe("buildStepCatalog", () => {
     });
 
     it("gives an agent no catalog tools for dynamic resolvers that returned nothing they reach", async () => {
-      const bundle = catalogBundle({ dynamicSubagents: ["helper"] });
       const ctx = new ContextContainer();
       enterSessionProjection(ctx, undefined);
-      ctx.set(
-        SessionAgentKey,
-        fromCompiledBundle({
-          ...bundle,
-          resolvedAgent: {
-            ...bundle.resolvedAgent,
-            definitions: [{ kind: "connection" }, { kind: "skill" }, { kind: "tool" }],
-          } as never,
-        }),
-      );
+      ctx.set(SessionAgentKey, catalogAgent({ dynamicSubagents: ["helper"] }));
       const catalog = await nativeCatalog({
         agentTools: toolMap(inlineTool("add")),
         ctx,
@@ -275,7 +305,7 @@ describe("buildStepCatalog", () => {
           async () => undefined,
         ),
       );
-      ctx.set(SessionAgentKey, fromCompiledBundle(catalogBundle({})));
+      ctx.set(SessionAgentKey, catalogAgent({}));
       ctx.delete(ConnectionRegistryKey);
       const later = await nativeCatalog({
         agentTools: toolMap(inlineTool("add")),
@@ -349,19 +379,25 @@ describe("buildStepCatalog", () => {
     it("are offered while a tool the session sees starts or promotes tasks, deferred or not", async () => {
       expect(await offeredFor({ tools: [inlineTool("add")] })).toEqual(NOT_OFFERED);
       expect(await offeredFor({ tools: [workflowTool("deploy_service")] })).toEqual(NOT_OFFERED);
-      expect(await offeredFor({ tools: [inlineTool("bash", { promotesToTask: true })] })).toEqual(
-        OFFERED,
-      );
+      const detachingBash = {
+        registration: {
+          build: () => [],
+          detaches: true as const,
+          kind: "durable" as const,
+          onSteer: "cancel" as const,
+        },
+      };
+      expect(await offeredFor({ tools: [inlineTool("bash", detachingBash)] })).toEqual(OFFERED);
       expect(
         await offeredFor({
           session: CHILD,
-          tools: [inlineTool("bash", { deferred: true, promotesToTask: true })],
+          tools: [inlineTool("bash", { ...detachingBash, deferred: true })],
         }),
       ).toEqual(OFFERED);
       expect(
         await offeredFor({
           session: CHILD,
-          tools: [inlineTool("bash", { availableInSubagents: false, promotesToTask: true })],
+          tools: [inlineTool("bash", { ...detachingBash, availableInSubagents: false })],
         }),
       ).toEqual(NOT_OFFERED);
       expect(

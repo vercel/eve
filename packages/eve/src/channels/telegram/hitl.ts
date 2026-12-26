@@ -19,6 +19,8 @@ const TELEGRAM_PROMPT_MAX_LENGTH = 4000;
 const TELEGRAM_TRUNCATED_APPROVAL_NOTE =
   "\n\n[Approval prompt was truncated to fit Telegram's 4,000-character limit; approve from another channel or deny here.]";
 const TELEGRAM_INLINE_ROW_SIZE = 2;
+const TELEGRAM_TOOL_INPUT_MAX_FIELDS = 10;
+const TELEGRAM_TOOL_INPUT_SEPARATOR = "\n\n";
 const TELEGRAM_RESOLVED_LABEL_MAX_LENGTH = 90;
 const TELEGRAM_SETTLED_PROMPTS_MAX = 50;
 
@@ -69,7 +71,7 @@ export function renderTelegramInteraction(
     : request.request.options;
   const text = omitApprove
     ? `${truncate(request.request.prompt, TELEGRAM_PROMPT_MAX_LENGTH - TELEGRAM_TRUNCATED_APPROVAL_NOTE.length)}${TELEGRAM_TRUNCATED_APPROVAL_NOTE}`
-    : truncate(request.request.prompt, TELEGRAM_PROMPT_MAX_LENGTH);
+    : withToolInput(request, truncate(request.request.prompt, TELEGRAM_PROMPT_MAX_LENGTH));
   if (options && options.length > 0) {
     const buttons = options.map((option) => ({
       callback_data: registerTelegramCallback(state, {
@@ -232,6 +234,57 @@ export function resolveTelegramAnswers(
   }
 
   return [...parseAnswers(resolved)];
+}
+
+function withToolInput(request: Interaction, prompt: string): string {
+  if (request.request.kind !== "approval") return prompt;
+  const budget = TELEGRAM_PROMPT_MAX_LENGTH - prompt.length - TELEGRAM_TOOL_INPUT_SEPARATOR.length;
+  const preview = formatToolInputPreview(request.call?.input, budget);
+  return preview === undefined ? prompt : `${prompt}${TELEGRAM_TOOL_INPUT_SEPARATOR}${preview}`;
+}
+
+function formatToolInputPreview(input: unknown, budget: number): string | undefined {
+  if (input === undefined || input === null || budget <= 0) return undefined;
+
+  if (typeof input !== "object" || Array.isArray(input)) {
+    const json = JSON.stringify(input, null, 2);
+    return json === undefined ? undefined : truncate(json, budget);
+  }
+
+  const entries = Object.entries(input as Record<string, unknown>).filter(
+    ([, value]) => value !== undefined,
+  );
+  if (entries.length === 0) return undefined;
+
+  const hidden = Math.max(0, entries.length - TELEGRAM_TOOL_INPUT_MAX_FIELDS);
+  const moreLine = hidden > 0 ? `\n+${hidden} more field${hidden === 1 ? "" : "s"}` : "";
+  const fields = entries.slice(0, TELEGRAM_TOOL_INPUT_MAX_FIELDS).map(([name, value]) => ({
+    label: `${name || '""'}: `,
+    value: typeof value === "string" ? value : (JSON.stringify(value) ?? String(value)),
+  }));
+  const fixedLength =
+    moreLine.length +
+    (fields.length - 1) +
+    fields.reduce((total, field) => total + field.label.length, 0);
+  const cap = fairShareCap(
+    fields.map((field) => field.value.length),
+    budget - fixedLength,
+  );
+  const lines = fields.map(
+    ({ label, value }) => `${label}${truncate(value, Math.max(cap, "...".length))}`,
+  );
+  return truncate(`${lines.join("\n")}${moreLine}`, budget);
+}
+
+function fairShareCap(lengths: readonly number[], budget: number): number {
+  const sorted = lengths.toSorted((a, b) => a - b);
+  let remaining = budget;
+  for (const [index, length] of sorted.entries()) {
+    const share = Math.floor(remaining / (sorted.length - index));
+    if (length > share) return share;
+    remaining -= length;
+  }
+  return Number.POSITIVE_INFINITY;
 }
 
 function registerTelegramCallback(state: TelegramHitlState, response: Answer): string {

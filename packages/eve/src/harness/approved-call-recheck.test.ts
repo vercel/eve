@@ -12,6 +12,7 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import { createApprovalContext } from "#testing/core-session.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { filterEventsByType } from "#testing/events.js";
+import { readWorkflowToolContinuations } from "#execution/tools/workflow/continuation-state.js";
 import { createBareStepRunner, type BareStepRunnerConfig } from "#testing/bare-core-session.js";
 import { createProjectionRecorder } from "#testing/session-projection-recorder.js";
 import { always, once } from "#tools/approval/policies.js";
@@ -61,6 +62,19 @@ function setup(
     handleEvent: async (publication) => {
       recorder.record(eventsOf(publication));
       events.push(...eventsOf(publication));
+    },
+    hostPorts: {
+      host: {
+        workflowRuns: {
+          interrupt: async () => {},
+          send: async () => false,
+          start: async (request) => ({
+            hookToken: request.hookToken,
+            runId: `run-${request.callId}`,
+          }),
+          stop: async () => {},
+        },
+      },
     },
     resolveModel: async () => model,
     tools: new Map([tool, ...(options.tools ?? [])].map((entry) => [entry.name, entry])),
@@ -291,34 +305,37 @@ describe("approved call recheck (real AI SDK)", () => {
     [() => ({ type: "approved" as const }), { policy: "approval" as const }],
   ])("admits a workflow call after evaluating its policy (%s)", async (policy, clearedBy) => {
     const fixture = setup(workflow("deploy", policy));
-    const result = await fixture.step(fixture.session, { message: "Deploy Alice's release." });
-    expect(runtimeWait(result.session.state)).toMatchObject({
-      tasks: [
-        { admission: { callId: "call-0", fingerprint: expect.any(String) }, callId: "call-0" },
-      ],
-    });
-    expect(runtimeWait(result.session.state)?.tasks[0]?.clearedBy).toEqual(clearedBy);
+    let result = await fixture.step(fixture.session, { message: "Deploy Alice's release." });
+    while (result.outcome.kind === "continue") result = await fixture.step(result.session);
+    expect(readWorkflowToolContinuations(result.session.state).foreground).toMatchObject([
+      {
+        state: { callId: "call-0", phase: "running", runId: "run-call-0" },
+      },
+    ]);
+    expect(
+      filterEventsByType(fixture.events, "call.started").find((e) => e.data.callId === "call-0")
+        ?.data.clearedBy,
+    ).toEqual(clearedBy);
   });
 
   it("admits a human-approved workflow call only after rechecking it", async () => {
     const fixture = setup(workflow("deploy", always()));
     const initial = await fixture.step(fixture.session, { message: "Deploy Alice's release." });
-    expect(runtimeWait(initial.session.state)).toBeUndefined();
+    expect(readWorkflowToolContinuations(initial.session.state).foreground).toEqual([]);
     const request = fixture.opened()[0];
     if (request === undefined) throw new Error("Expected approval request");
 
-    const approved = await fixture.step(
-      initial.session,
-      fixture.answer(request.data.interactionId),
-    );
-    expect(runtimeWait(approved.session.state)).toMatchObject({
-      tasks: [
-        {
-          admission: { callId: "call-0", fingerprint: expect.any(String) },
-          clearedBy: { interactionId: request.data.interactionId },
-        },
-      ],
-    });
+    let approved = await fixture.step(initial.session, fixture.answer(request.data.interactionId));
+    while (approved.outcome.kind === "continue") approved = await fixture.step(approved.session);
+    expect(readWorkflowToolContinuations(approved.session.state).foreground).toMatchObject([
+      {
+        state: { callId: "call-0", phase: "running", runId: "run-call-0" },
+      },
+    ]);
+    expect(
+      filterEventsByType(fixture.events, "call.started").find((e) => e.data.callId === "call-0")
+        ?.data.clearedBy,
+    ).toEqual({ interactionId: request.data.interactionId });
   });
 
   it.each([

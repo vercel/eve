@@ -1,5 +1,9 @@
-import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
-import { defineWorkflowTool, type WorkflowExecuteToolDefinition } from "#public/tools/index.js";
+import { ASK_QUESTION_SPEC, defineResumableTool } from "#public/internal/index.js";
+import {
+  toAskQuestionOutput,
+  toAskQuestionRequest,
+} from "#hosts/runtime/provided-workflow-tools.js";
+import type { ToolDefinition } from "#public/tools/index.js";
 import { toInterruptibleModelOutput, type InterruptedOutput } from "#tools/provided/interrupted.js";
 import {
   ASK_QUESTION_OUTPUT_SCHEMA_DATA,
@@ -10,7 +14,7 @@ import {
 } from "#tools/schema.js";
 import { frameworkTool, interactionOnly } from "./framework-tool.js";
 
-export { ASK_QUESTION_TOOL_DESCRIPTION };
+export { ASK_QUESTION_TOOL_DESCRIPTION, toAskQuestionOutput, toAskQuestionRequest };
 
 /**
  * Input to the `ask_question` tool: the question and, for a decision, the options to choose from.
@@ -61,20 +65,30 @@ const ASK_QUESTION_OUTPUT_SCHEMA = defineJsonSchema<AskQuestionOutput>(
  * export default askQuestion;
  * ```
  *
- * Each call runs as a durable workflow that asks through `ctx.ask()`, so the
+ * Each call runs as a resumable tool that asks through `ctx.ask()`, so the
  * turn waits for the answer without holding an application runtime open. A new
  * message that does not answer the question withdraws it.
  */
-export const askQuestion: WorkflowExecuteToolDefinition<AskQuestionInput, AskQuestionOutput> =
-  Object.assign(
-    frameworkTool(
-      defineWorkflowTool({
-        description: ASK_QUESTION_TOOL_DESCRIPTION,
-        execute: interactionOnly(providedWorkflowTools.askQuestion),
-        inputSchema: ASK_QUESTION_INPUT_SCHEMA,
-        outputSchema: ASK_QUESTION_OUTPUT_SCHEMA,
-        toModelOutput: toInterruptibleModelOutput,
-      }),
-    ),
-    { [PORTABLE_BUILTIN_TOOL]: "ask_question" as const },
-  );
+export const askQuestion: ToolDefinition<AskQuestionInput, AskQuestionOutput> = Object.assign(
+  frameworkTool(
+    defineResumableTool<
+      AskQuestionInput,
+      { readonly options?: readonly { readonly description: string; readonly label: string }[] },
+      AskQuestionOutput
+    >({
+      builtinId: "eve:ask_question",
+      description: ASK_QUESTION_TOOL_DESCRIPTION,
+      inputSchema: ASK_QUESTION_INPUT_SCHEMA,
+      onSteer: "cancel",
+      outputSchema: ASK_QUESTION_OUTPUT_SCHEMA,
+      toModelOutput: toInterruptibleModelOutput,
+      ...ASK_QUESTION_SPEC,
+    }),
+  ),
+  {
+    execute: interactionOnly(async (): Promise<AskQuestionOutput> => {
+      throw new Error('The "ask_question" tool requires the eve runtime.');
+    }),
+    [PORTABLE_BUILTIN_TOOL]: "ask_question" as const,
+  },
+);

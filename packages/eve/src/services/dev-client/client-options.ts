@@ -1,6 +1,6 @@
 import type { ClientOptions } from "#client/index.js";
 import { VERCEL_TRUSTED_OIDC_IDP_TOKEN_HEADER } from "#client/types.js";
-import { LOCAL_DEV_INTERACTIVE_CLIENT_HEADER } from "#runtime/local-dev-capability.js";
+import { LOCAL_DEV_INTERACTIVE_CLIENT_HEADER } from "#services/dev-client/local-dev-capability.js";
 
 import type { DevelopmentCredentialGate } from "./credential-gate.js";
 

@@ -1,17 +1,17 @@
-import { effectiveModelId } from "#definitions/harness/stack.js";
+import { effectiveModelId, hasSteerWorkStage } from "#definitions/harness/stack.js";
 import type { ModelMessage } from "ai";
 
 import type { ApprovalMemory } from "#approval/evaluation.js";
 import { sameResponder } from "#approval/requester-only.js";
 import { hostOf } from "#context/core-host.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
-import { clearTurnSteeredBy } from "#context/turn-authority.js";
+import { hasNativeAsyncContext } from "#context/container.js";
+import { clearTurnSteeredBy, runWithDetachedAuthSnapshot } from "#context/turn-authority.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import { recordAnswerResponders } from "#execution/core/core-step.js";
 import {
   attemptTelemetryOf,
   commitParkedStep,
-  dispatchBackgroundCalls,
   withOwnOutputs,
   type HitlExecutionHandlers,
   type HumanDecisions,
@@ -36,7 +36,6 @@ import {
   toolOutputScope,
 } from "#execution/tool-port/project-tool-output.js";
 import { SignInCompletedKey } from "#harness/authorization.js";
-import { cancelPromotedTasks } from "#harness/execute-tool.js";
 import type { LimitAsk } from "#harness/hitl/budget-request.js";
 import {
   admitAnswers,
@@ -46,7 +45,6 @@ import {
   checkResponders,
   clearQueuedInput,
   compactInput,
-  dispatch,
   isEmptyInput,
   openDeferredApprovals,
   openLimit,
@@ -76,7 +74,12 @@ import {
   saveContinuations,
   settle,
 } from "#harness/session-machine/transitions.js";
-import type { ApprovedCall, Batch } from "#harness/session-machine/view.js";
+import {
+  detachedOwnerOfBatch,
+  isDetachedOwnedBatch,
+  type ApprovedCall,
+  type Batch,
+} from "#harness/session-machine/view.js";
 import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { HarnessStepInput, StepResult } from "#harness/types.js";
 import { isModelSignInName } from "#models/definition.js";
@@ -89,7 +92,6 @@ import {
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
-import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 
@@ -267,12 +269,18 @@ export async function settleHumanInput(
   runtime: StepRuntime,
   store: SessionStore,
   intake: Extract<HumanInputIntake, { readonly kind: "run" }>,
+  options?: { readonly preserveBatchOwners?: ReadonlySet<string> },
 ): Promise<HumanDecisions> {
   const limit = settleLimit(store.view());
   if (limit.events.length) await store.apply(limit);
   const priorBatches = store.view().turn.batches;
   const tools = priorBatches.length ? await toolsOf(runtime, store) : undefined;
-  const settled = settleApprovals(store.view(), { steer: intake.steer });
+  const settled = settleApprovals(store.view(), {
+    ...(options?.preserveBatchOwners !== undefined && {
+      preserveBatchOwners: options.preserveBatchOwners,
+    }),
+    steer: intake.steer,
+  });
   await store.apply(
     tools ? await projectSettledDenials(runtime, store, priorBatches, settled, tools) : settled,
   );
@@ -284,7 +292,9 @@ export async function settleHumanInput(
   if (
     caller &&
     approved.some(({ approval, batch }) => {
-      if (approval.interactionId === undefined) return false;
+      if (approval.interactionId === undefined || isDetachedOwnedBatch(view.turn, batch)) {
+        return false;
+      }
       const responder = approval.responder ?? batch.requester ?? null;
       return responder !== null && sameResponder(caller, responder);
     })
@@ -364,21 +374,21 @@ async function runApproved(
         : undefined;
     const sharedLockQueue =
       sharedSchedule !== undefined && sharedSchedule.size > 0 ? createLockQueue() : undefined;
-    ran = await Promise.allSettled(
-      groups.map(async ({ approvals, parked, tools }) => ({
+    const runGroup = async ({ approvals, parked, tools }: (typeof groups)[number]) => {
+      const detachedOwner = detachedOwnerOfBatch(view().turn, parked);
+      const executeGroup = async (groupCtx: typeof runtime.ctx) => ({
         ...(await runApprovedCalls({
           abortSignal: runtime.config.abortSignal,
-          allowTaskPromotion:
-            parked.owner === undefined && runtime.hostPorts.host.backgroundTasks !== undefined,
           approvalMemory: approvalMemory(store.view()),
           approvals,
           beforeToolStart: async () => void (await runtime.config.checkpoint?.(store.session())),
           continuations: runtime.config.continuations,
-          ctx: runtime.ctx,
+          ctx: groupCtx,
           event: parked.key,
           ...(parked.excludedTools !== undefined && { excludedTools: parked.excludedTools }),
           ...(sharedLockQueue !== undefined && { lockQueue: sharedLockQueue }),
           messages: store.session().history,
+          ...(parked.owner !== undefined && { programCall: true }),
           publish: store.publish,
           responderOf: (a) => a.responder,
           ...(sharedSchedule !== undefined && { schedule: sharedSchedule }),
@@ -386,48 +396,44 @@ async function runApproved(
           telemetry: attemptTelemetryOf(runtime, store, approvals[0]!.call.callId),
           tools,
           view,
+          ...(detachedOwner === undefined &&
+            hasSteerWorkStage(runtime.config.harness) &&
+            runtime.config.steeringSignal !== undefined && {
+              yieldSignal: runtime.config.steeringSignal,
+            }),
         })),
         parked,
         tools,
-      })),
+      });
+      return detachedOwner !== undefined
+        ? await runWithDetachedAuthSnapshot(runtime.ctx, detachedOwner.task?.authSnapshot, (c) =>
+            executeGroup(c ?? runtime.ctx),
+          )
+        : await executeGroup(runtime.ctx);
+    };
+    const hasDetachedGroup = groups.some(
+      ({ parked }) => detachedOwnerOfBatch(view().turn, parked) !== undefined,
     );
+    if (hasNativeAsyncContext || !hasDetachedGroup) {
+      ran = await Promise.allSettled(groups.map(runGroup));
+    } else {
+      ran = [];
+      for (const group of groups) {
+        try {
+          ran.push({ status: "fulfilled", value: await runGroup(group) });
+        } catch (reason) {
+          ran.push({ reason, status: "rejected" });
+        }
+      }
+    }
   } finally {
     runtime.ctx.delete(SignInCompletedKey);
   }
   const fulfilled = ran.flatMap((g) => (g.status === "fulfilled" ? [g.value] : []));
-  const allPromoted = fulfilled.flatMap((r) => r.promotedTasks);
   const rejected = ran.find((g) => g.status === "rejected");
-  if (rejected?.status === "rejected") {
-    await cancelPromotedTasks(allPromoted);
-    throw rejected.reason;
-  }
-  const aborted = runtime.config.abortSignal?.aborted === true;
-  if (aborted) await cancelPromotedTasks(allPromoted);
-  const tasks: RuntimeWorkflowTaskRequest[] = [];
-  try {
-    for (const run of fulfilled) {
-      tasks.push(
-        ...dispatchBackgroundCalls(runtime, store, {
-          calls: run.workflow.map(({ callId: toolCallId, input, toolName }) => ({
-            input,
-            toolCallId,
-            toolName,
-          })),
-          clearances: run.clearances,
-          owner: run.parked.owner,
-          promoted: aborted ? [] : run.promotedTasks,
-          tools: run.tools,
-          turnId: run.parked.key.turnId,
-        }),
-      );
-    }
-  } catch (error) {
-    if (!aborted) await cancelPromotedTasks(allPromoted);
-    throw error;
-  }
+  if (rejected?.status === "rejected") throw rejected.reason;
   const continuations = fulfilled.flatMap((r) => r.continuations);
   const asks = fulfilled.flatMap((r) => r.approvals);
-  if (tasks.length) await store.apply(dispatch(view(), { tasks }));
   if (continuations.length) await store.apply(saveContinuations(view(), continuations));
   const projectionScope = toolOutputScope(runtime, store);
   const settledResults = (
@@ -437,10 +443,12 @@ async function runApproved(
           ? run.settled
           : Promise.all(
               run.settled.map(async (item) => {
+                const toolInput = run.parked.work[item.part.toolCallId]?.call.input;
                 const output = await projectAndFinalizeToolOutput(projectionScope, {
                   callId: item.part.toolCallId,
                   definition: run.tools.get(item.part.toolName),
                   output: item.part.output,
+                  ...(toolInput !== undefined && { toolInput }),
                   toolName: item.part.toolName,
                 });
                 return output === item.part.output
@@ -512,6 +520,7 @@ async function projectSettledDenials<T extends Transition>(
             callId,
             definition: tools.get(work.call.toolName),
             output: work.phase.result,
+            toolInput: work.call.input,
             toolName: work.call.toolName,
           },
         );
@@ -665,13 +674,7 @@ export async function parkBatch(
     : [];
   return stopForSignIn(runtime, store, {
     ...signIn,
-    calls: [
-      ...signIn.calls,
-      ...contCalls,
-      ...(batch.workflowCalls ?? []).map(({ input, toolCallId, toolName }) =>
-        toStopped(toolCallId, toolName, input),
-      ),
-    ],
+    calls: [...signIn.calls, ...contCalls],
   });
 }
 

@@ -5,6 +5,10 @@ export function isUsageReading(count: number | undefined): count is number {
 }
 
 export function addTokenUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
+  const marketCostUsd =
+    a.marketCostUsd === undefined && b.marketCostUsd === undefined
+      ? undefined
+      : (a.marketCostUsd ?? 0) + (b.marketCostUsd ?? 0);
   return {
     cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
     cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
@@ -13,6 +17,7 @@ export function addTokenUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
         ? undefined
         : (a.costUsd ?? 0) + (b.costUsd ?? 0),
     inputTokens: a.inputTokens + b.inputTokens,
+    ...(marketCostUsd !== undefined && { marketCostUsd }),
     outputTokens: a.outputTokens + b.outputTokens,
   };
 }
@@ -24,17 +29,23 @@ export function sameTokenUsage(a: TokenUsage, b: TokenUsage | undefined): boolea
     a.outputTokens === b.outputTokens &&
     a.cacheReadTokens === b.cacheReadTokens &&
     a.cacheWriteTokens === b.cacheWriteTokens &&
-    a.costUsd === b.costUsd
+    a.costUsd === b.costUsd &&
+    a.marketCostUsd === b.marketCostUsd
   );
 }
 
 export function usageSince(total: TokenUsage, counted: TokenUsage | undefined): TokenUsage {
   if (counted === undefined) return total;
+  const marketCostUsd =
+    total.marketCostUsd === undefined
+      ? undefined
+      : total.marketCostUsd - (counted.marketCostUsd ?? 0);
   return {
     cacheReadTokens: total.cacheReadTokens - counted.cacheReadTokens,
     cacheWriteTokens: total.cacheWriteTokens - counted.cacheWriteTokens,
     costUsd: total.costUsd === undefined ? undefined : total.costUsd - (counted.costUsd ?? 0),
     inputTokens: total.inputTokens - counted.inputTokens,
+    ...(marketCostUsd !== undefined && { marketCostUsd }),
     outputTokens: total.outputTokens - counted.outputTokens,
   };
 }

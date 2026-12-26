@@ -53,11 +53,11 @@ const codeChannelSurfaces = defineSlackRenderer({
   },
 });
 
-// The "Deploy with Vercel" button provisions a Slack connector and stores its
-// UID in SLACK_CONNECTOR. Otherwise, `eve add channel/slack` creates or picks a
-// Slack app and writes its connector UID into the literal below, so keep that
-// argument a string literal.
-const slackConnector = process.env.SLACK_CONNECTOR;
+// The "Deploy with Vercel" button can optionally provision a Slack connector
+// and store its UID in SLACK_CONNECTOR. Otherwise, `eve add channel/slack`
+// creates or picks a Slack app and writes its connector UID into the literal
+// below, so keep that argument a string literal.
+const slackConnector = process.env.SLACK_CONNECTOR?.trim();
 
 export default slackChannel({
   credentials: slackConnector

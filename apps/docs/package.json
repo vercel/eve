@@ -12,13 +12,13 @@
     "translate": "npx @vercel/geistdocs translate",
     "test:unit": "vitest run --config vitest.config.ts",
     "typecheck": "fumadocs-mdx && next typegen && tsc --noEmit -p tsconfig.json",
-    "registry:build": "tsx scripts/prepare-registry-output.ts && shadcn build",
+    "registry:build": "node scripts/prepare-registry-output.ts && shadcn build",
     "registry:check": "pnpm --workspace-concurrency=1 --filter @eve/agent-browser --filter @eve/agent-desktop --filter @eve/board --filter @eve/self-improvement build && node --test ../../scripts/materialize-registry-release-requirements.test.mjs ../../scripts/validate-public-registry-requirements.test.mjs && node ../../scripts/validate-public-registry-requirements.mjs && pnpm run registry:build && pnpm run registry:validate && pnpm run registry:validate:channels && pnpm run registry:validate:instrumentation && pnpm run registry:validate:memory && pnpm run registry:validate:tools && tsc --project registry/tsconfig.json",
-    "registry:validate": "tsx scripts/validate-connection-registry.ts",
-    "registry:validate:tools": "tsx scripts/validate-tool-registry.ts",
-    "registry:validate:channels": "tsx scripts/validate-channel-registry.ts",
-    "registry:validate:instrumentation": "tsx scripts/validate-instrumentation-registry.ts",
-    "registry:validate:memory": "tsx scripts/validate-memory-registry.ts"
+    "registry:validate": "node scripts/validate-connection-registry.ts",
+    "registry:validate:tools": "node scripts/validate-tool-registry.ts",
+    "registry:validate:channels": "node scripts/validate-channel-registry.ts",
+    "registry:validate:instrumentation": "node scripts/validate-instrumentation-registry.ts",
+    "registry:validate:memory": "node scripts/validate-memory-registry.ts"
   },
   "dependencies": {
     "@eve/catalog": "workspace:*",
@@ -82,7 +82,7 @@
     "@vercel/connect": "catalog:",
     "@vercel/otel": "catalog:",
     "braintrust": "3.44.0",
-    "chat": "4.47.0",
+    "chat": "4.49.0",
     "claude-mem": "17.1.1",
     "eve": "workspace:*",
     "mdast-util-mdx-jsx": "3.2.1",
@@ -90,7 +90,6 @@
     "postcss": "8.5.32",
     "shadcn": "4.23.0",
     "tailwindcss": "4.3.5",
-    "tsx": "^4.23.15",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },

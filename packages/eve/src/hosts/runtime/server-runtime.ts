@@ -1,19 +1,16 @@
 import { mergeCoreHost } from "#context/core-host.js";
-import { createEveCoreHost } from "#runtime/register-eve-host.js";
-import { createRuntimeWithInit } from "./create-runtime.js";
+import { createEveCoreHost } from "#hosts/register-eve-host.js";
 import { createActorChannelHost, createRuntimeChannelRegistry } from "./channel-dispatch.js";
-import {
-  createRuntimeStepLifecycle,
-  toCompiledCoreAgentInput,
-  toServerCoreAgentInput,
-} from "#hosts/runtime/inline-agent-layers-loader.js";
+import { createRuntimeWithInit } from "./create-runtime.js";
 import {
   getRuntimeBackend,
   registerRuntimeBackend,
   unwrapAgent,
   type RuntimeBackend,
 } from "./internal.js";
+import { toServerCoreAgentInput } from "./lower-agent-config.js";
 import { handleRuntimeOAuthCallback } from "./oauth-callback.js";
+import { createRuntimeStepLifecycle } from "./step-lifecycle.js";
 import type { AgentOptions, AgentResolver, EveRuntime, RuntimeAgentInput } from "./types.js";
 
 /**
@@ -46,9 +43,16 @@ export function createAgent(
     toCoreAgent: (agent, name) => {
       const resolved = unwrapAgent(agent);
       if (!("model" in resolved)) {
-        return toCompiledCoreAgentInput(resolved.graph, lifecycle, {
-          resolveModel: resolved.resolveModel,
-        });
+        return toServerCoreAgentInput(
+          resolved.config,
+          resolved.name ?? name,
+          lifecycle,
+          undefined,
+          {
+            appRoot: resolved.appRoot,
+            resolveModel: resolved.resolveModel,
+          },
+        );
       }
       return toServerCoreAgentInput(resolved, name, lifecycle);
     },

@@ -20,7 +20,7 @@ import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { viewOfEvents } from "#protocol/session-projection/fold-events.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
-import { createEveAuthPorts, type EveAuthPortsOptions } from "#runtime/auth-ports.js";
+import { createEveAuthPorts, type EveAuthPortsOptions } from "#connections/auth-ports.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { mockSandbox, type MockSandbox } from "#testing/mocks/mock-sandbox.js";
 import {

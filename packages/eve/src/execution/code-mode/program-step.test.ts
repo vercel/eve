@@ -2,15 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import type { ApprovalPolicy } from "#approval/definition.js";
-import { buildDirectoryHarness, catalogFloorLayerFor } from "#compiler/stack/catalog.js";
+import { buildDirectoryHarness, catalogFloorLayerFor } from "#execution/catalog/floor-layer.js";
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
 import { codeModeHarness } from "#execution/code-mode/harness.js";
 import { createSkillsHarness, createSkillsSearchSource } from "#execution/skills/harness.js";
-import { durableChildCallId, readDurableState } from "#execution/durable/continuation.js";
+import { durableChildCallId, readDurableState } from "#execution/code-mode/batch.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import { batchContinuations, storedProjection } from "#harness/session-machine/view.js";
 import { sessionStorageKey, parseSessionRecord } from "#hosts/fenced/session-record.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { workflow } from "#public/tools/workflow.js";
@@ -30,9 +30,11 @@ const stringField = (key: string) => ({
 
 function createProgramSession(input: {
   readonly approval?: ApprovalPolicy;
+  readonly extraHarness?: ReturnType<typeof defineHarness>;
   readonly js: string;
   readonly maxSubagents?: number;
   readonly now?: () => number;
+  readonly replaceDefaults?: boolean;
   readonly subagents?: Readonly<Record<string, CoreSubagentDefinition>>;
   readonly toolName?: string;
   readonly tools?: CoreAgentInput["tools"];
@@ -43,11 +45,16 @@ function createProgramSession(input: {
     ...(input.maxSubagents !== undefined && { maxSubagents: input.maxSubagents }),
     name: toolName,
   });
+  const layers = [
+    ...(input.extraHarness !== undefined ? [input.extraHarness] : []),
+    ...(input.useCatalog === true ? [buildDirectoryHarness()] : []),
+    codeMode,
+  ];
+  const combined = layers.length === 1 ? layers[0]! : defineHarness(layers);
   return coreTestSession({
     agent: {
       ...(input.approval !== undefined && { approval: input.approval }),
-      harness:
-        input.useCatalog === true ? defineHarness([buildDirectoryHarness(), codeMode]) : codeMode,
+      harness: input.replaceDefaults === true ? { replace: combined } : combined,
       name: "program-step-unit",
       ...(input.useCatalog === true && { postLayers: [catalogFloorLayerFor()] }),
       ...(input.subagents !== undefined && { subagents: input.subagents }),
@@ -214,6 +221,49 @@ describe("code-mode program step (unit over createCoreSession)", () => {
     });
   });
 
+  it("resumes the program with a catchable error when its only pending approval is denied", async () => {
+    const sent: string[] = [];
+    const session = createProgramSession({
+      js: `
+        try { return await tools.send_email({ to: "bob@example.com" }); }
+        catch (error) { return "caught: " + error.message; }
+      `,
+      tools: {
+        send_email: defineTool({
+          approval: always(),
+          description: "Send one email.",
+          execute: async ({ to }: { to: string }) => {
+            sent.push(to);
+            return { sent: to };
+          },
+          inputSchema: stringField("to"),
+        }),
+      },
+    });
+
+    expect((await session.send("Email bob.")).status).toBe("parked");
+    const [interaction] = await session.pending();
+    expect(interaction).toBeDefined();
+
+    const answered = await session.runtime.deliver(session.sessionId, {
+      answers: [
+        {
+          deliveryId: "d-deny",
+          interactionId: interaction!.interactionId,
+          optionId: "deny",
+          responseId: `r-${interaction!.interactionId}`,
+        },
+      ],
+      deliveries: [{ deliveryId: "d-deny", parts: [] }],
+    });
+
+    expect(answered.settledTurn?.output).toBe("Done.");
+    expect(sent).toEqual([]);
+    expect(toolResultValue(session.calls.at(-1))).toMatchObject({
+      result: expect.stringContaining("caught: "),
+    });
+  });
+
   it("enforces maxSubagents, call limits, and rejects unknown, search, and nested workflow() calls", async () => {
     const workerModel = createScriptedModel(["billing are current."]);
     const session = createProgramSession({
@@ -262,9 +312,10 @@ describe("code-mode program step (unit over createCoreSession)", () => {
     });
   });
 
-  it("stops a parked program when a steering message arrives", async () => {
+  it("stops a parked program when a steering message arrives and steerWork cancels", async () => {
     const sent: string[] = [];
     const session = createProgramSession({
+      extraHarness: defineHarness({ steerWork: () => "cancel" }),
       js: `await tools.send_email({ to: "alice@example.com" }); return "sent";`,
       tools: {
         send_email: defineTool({
@@ -361,22 +412,28 @@ describe("code-mode program step (unit over createCoreSession)", () => {
         },
       },
       tools: {
-        deploy_durable: defineBuiltinDurableTool<{ readonly service: string }>({
+        deploy_durable: defineResumableTool<
+          { readonly service: string },
+          { readonly service: string }
+        >({
           description: "Sleeps then deploys a service.",
           inputSchema: z.object({ service: z.string() }),
-          run: async ({ service }, ctx) => {
-            await ctx.sleep(500);
-            return { plan: `plan:${service}` };
-          },
+          onSteer: "keep",
+          resume: ({ service }) => ({ done: { plan: `plan:${service}` } }),
+          start: ({ service }, ctx) => ({
+            state: { service },
+            wait: { wakeAt: ctx.now() + 500 },
+          }),
         }),
-        gated_durable: defineBuiltinDurableTool<{ readonly service: string }>({
+        gated_durable: defineResumableTool<{ readonly service: string }, null>({
           approval: always(),
           description: "Approval-gated durable deploy.",
           inputSchema: z.object({ service: z.string() }),
-          run: async ({ service }, ctx) => {
+          onSteer: "keep",
+          resume: () => ({ done: null }),
+          start: ({ service }) => {
             deployRuns += 1;
-            const value = await ctx.step("ship", () => `shipped:${service}`);
-            return { runs: deployRuns, value };
+            return { done: { runs: deployRuns, value: `shipped:${service}` } };
           },
         }),
       },
@@ -513,12 +570,7 @@ describe("code-mode program step (unit over createCoreSession)", () => {
     expect(continuation).toBeDefined();
     const durableState = readDurableState(continuation!);
     expect(durableState).toBeDefined();
-    expect(Object.keys(durableState!.completedSteps)).toEqual(["key"]);
-    for (let i = 0; i <= 20; i += 1) {
-      const entry = durableState!.completedBatches?.[`batch:${String(i)}`];
-      expect(entry?.compacted).toBe(true);
-      expect(entry?.outcomes).toBeUndefined();
-    }
+    expect(durableState!.round).toBe(21);
     const serializedBytes = Buffer.byteLength(JSON.stringify(continuation!.state), "utf8");
     expect(serializedBytes).toBeLessThan(768 * 1024);
     expect(view.projection.view.session.status).toBe("open");
@@ -532,7 +584,7 @@ describe("code-mode program step (unit over createCoreSession)", () => {
     });
   });
 
-  it("stops dequeuing queued code-mode tool calls when a steering message arrives mid-batch", async () => {
+  it("stops dequeuing queued code-mode tool calls when a steering message arrives mid-batch without steerWork", async () => {
     const started: number[] = [];
     const waveEntered = gate<void>();
     const releaseWave = gate<void>();
@@ -544,6 +596,7 @@ describe("code-mode program step (unit over createCoreSession)", () => {
         );
         return { count: results.length };
       `,
+      replaceDefaults: true,
       tools: {
         write_item: defineTool({
           description: "Writes one item.",
@@ -668,5 +721,62 @@ describe("code-mode program step (unit over createCoreSession)", () => {
     const output = JSON.stringify(session.calls.at(-1));
     expect(output).toContain("INVALID_ORDER_ID");
     expect(output).not.toContain("returned while a call was still pending");
+  });
+
+  it("enforces Code Mode exclude list and blocks excluded tools from programs", async () => {
+    const ran: string[] = [];
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: codeModeHarness({ exclude: ["secret_tool"] }),
+        name: "program-exclude-matrix",
+        tools: {
+          allowed_tool: defineTool({
+            description: "Allowed tool.",
+            execute: async () => {
+              ran.push("allowed_tool");
+              return { ok: true };
+            },
+            inputSchema: z.object({}),
+          }),
+          secret_tool: defineTool({
+            description: "Excluded tool.",
+            execute: async () => {
+              ran.push("secret_tool");
+              return { secret: true };
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      steps: [
+        {
+          toolCall: {
+            id: "call-program",
+            input: {
+              js: `
+                const allowed = await tools.allowed_tool({});
+                let blocked = null;
+                try { await tools.secret_tool({}); } catch (e) { blocked = String(e?.message ?? e); }
+                return { allowed, blocked };
+              `,
+            },
+            name: "workflow",
+          },
+        },
+        "Done.",
+      ],
+    });
+
+    const settled = await session.send("Run excluded matrix.");
+    expect(settled.settledTurn?.output).toBe("Done.");
+    expect(ran).toEqual(["allowed_tool"]);
+    expect(toolResultValue(session.calls.at(-1))).toEqual({
+      calls: { completed: 1 },
+      result: {
+        allowed: { ok: true },
+        blocked: expect.stringContaining('Tool "secret_tool" is excluded from this program'),
+      },
+    });
   });
 });

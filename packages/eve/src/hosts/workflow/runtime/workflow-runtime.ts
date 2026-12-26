@@ -55,9 +55,10 @@ import {
 } from "#hosts/workflow/runtime/runtime.js";
 import { assertStartClaims, pinRunId } from "#hosts/workflow/runtime/start-claim.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
-import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
+import { runtimeNodeId } from "#execution/session/session-agent.js";
 import { normalizeEveAttributes } from "#shared/normalize-attributes.js";
 import {
+  readSessionActiveTurn,
   readSessionEventHistory,
   readSessionEventStream,
   readSessionRecordHistory,
@@ -351,6 +352,10 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
 
     async getStreamVersion(sessionId: string): Promise<string | undefined> {
       return await readSessionStreamVersion(sessionId);
+    },
+
+    async getTurnState(sessionId: string) {
+      return await readSessionActiveTurn(sessionId);
     },
 
     async readChildBinding(sessionId: string, childSessionId: string) {

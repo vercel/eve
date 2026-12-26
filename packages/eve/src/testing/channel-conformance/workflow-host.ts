@@ -1,7 +1,7 @@
 import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { getRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { currentTestWorld } from "#testing/workflow-test-world.js";
 
 import type { ConformanceHost } from "./in-process-host.js";

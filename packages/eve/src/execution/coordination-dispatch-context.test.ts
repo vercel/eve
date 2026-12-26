@@ -1,26 +1,28 @@
 import { expect, it } from "vitest";
 import { ContextContainer } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
-import { createDurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
-import { prepareActionDispatch } from "#execution/coordination-dispatch-shared.js";
+import { captureAgentSessionContextFromContainer } from "#execution/agent-sessions/context.js";
+import { readDurableSession } from "#execution/durable-session-store.js";
 import { hydrateDurableSession } from "#execution/session.js";
+import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { createTestSessionState } from "#testing/session-state.js";
 import { withPublished } from "#testing/session-machine.js";
 import { DefinitionsStateKey } from "#definitions/cached-slot.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
+import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 
-it("binds dynamic remote credentials to the dispatch checkpoint's parent view", async () => {
+it("binds dynamic remote credentials to the dispatch checkpoint's parent view", () => {
   const ctx = new ContextContainer();
   ctx.set(SessionIdKey, "parent-session");
   ctx.set(ChannelKey, { kind: "http", state: {} } as never);
   ctx.set(
     SessionAgentKey,
-    fromCompiledBundle({
-      resolvedAgent: { config: {} },
-      turnAgent: { id: "parent", tools: [], system: "Help Alice.", model: { id: "test/model" } },
-      subagentRegistry: { subagentsByName: new Map() },
-    } as never),
+    sessionAgentFromConfig({
+      id: "parent",
+      instructions: "Help Alice.",
+      model: "test/model",
+      name: "parent",
+    }),
   );
   ctx.set(DefinitionsStateKey, {
     latest: {},
@@ -48,15 +50,16 @@ it("binds dynamic remote credentials to the dispatch checkpoint's parent view", 
   const started = withPublished(requested, [
     { type: "model.started", data: { runId: "model_0", modelId: "test/model", attempt: 0 }, scope },
   ]);
-  const result = await prepareActionDispatch({
-    batch: { event: { sequence: 0, stepIndex: 0, turnId: "turn_0" }, requests: [] },
+  enterSessionProjection(ctx, started.state);
+  const result = captureAgentSessionContextFromContainer({
+    callId: "call_1",
     ctx,
-    durableSession: readDurableSession(createDurableSessionState({ session: started })),
-    plan: () => [],
-    serializedContext: {},
+    sequence: 0,
+    session: started,
+    turnId: "turn_0",
   });
-  expect(result.dynamicSubagentSelections["subagents/reviewer"]).toMatchObject({
+  expect(result.dynamicSelections["subagents/reviewer"]).toMatchObject({
     binding: { position: 2, session: { id: "parent-session" } },
   });
-  expect(result.workflowAgents.reviewer?.description).toBe("Review Alice's report.");
+  expect(result.agents.reviewer?.description).toBe("Review Alice's report.");
 });

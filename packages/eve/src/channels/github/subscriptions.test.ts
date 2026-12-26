@@ -8,7 +8,7 @@ import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import type { ChannelEventDefinition, ChannelOnEvent } from "#shared/channel-subscriptions.js";
 import { serializeInputSchema } from "#tools/schema.js";
-import { checkEventInput, readEventCatalog } from "#runtime/subscriptions/event-definitions.js";
+import { checkEventInput, readEventCatalog } from "#execution/subscriptions/event-definitions.js";
 import type { GitHubBotName, GitHubChannelCredentials } from "#channels/github/auth.js";
 import { githubChannel } from "#channels/github/githubChannel.js";
 import {

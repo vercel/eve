@@ -5,6 +5,15 @@ import { activeAlsContext } from "#context/container.js";
 import { programEntry, programInputIssue } from "#execution/catalog/catalog-tools.js";
 import { connectionToolOutputSchema } from "#execution/catalog/connection-entry.js";
 import { searchDirectoryCatalog } from "#execution/catalog/search.js";
+import { defineBatchResumableTool } from "#hosts/fenced/durable-tools.js";
+import { renderTaskReceipt } from "#execution/tasks/render.js";
+import type {
+  DurableToolOutcome,
+  ResumableToolContext,
+  ResumableToolSpec,
+  ToolDetach,
+  ToolTransition,
+} from "#hosts/fenced/durable-tools.js";
 import {
   PROGRAM_MAX_CALLS,
   PROGRAM_MAX_INLINE_CALLS,
@@ -26,17 +35,9 @@ import {
   liveRegistrationFields,
   registrationOf,
   type DurableCancelProjection,
-  type DurableCancelView,
   type DurableToolAdmission,
 } from "#execution/core/tool-registration.js";
-import type { WorkflowProgramOptions } from "#execution/core/workflow-entry-point.js";
-import {
-  defineDurableTool,
-  DurableBatchTimeoutError,
-  DurableJournalLimitError,
-  type DurableToolBody,
-  type DurableToolOutcome,
-} from "#execution/durable/index.js";
+import type { WorkflowProgramOptions } from "#execution/core/tool-registration.js";
 import {
   DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
   parseWorkflowProgramOptions,
@@ -62,6 +63,7 @@ const PROGRAM_TOOL_PRELUDE = [
 ].join(" ");
 
 export interface CodeModeHarnessOptions {
+  readonly exclude?: readonly string[];
   readonly maxSubagents?: number;
   readonly name?: string;
 }
@@ -75,22 +77,23 @@ type ProgramUnfinishedCall = {
   readonly outcome: string;
   readonly tool: string;
 };
+
 type PendingVmCall = {
   readonly id: string;
   readonly input: JsonValue;
   readonly interruptionId: string;
   readonly name: string;
 };
-type InterruptedVmStep = {
+
+type CodeModeState = {
+  readonly batchStartedAt: number;
+  readonly code: string;
   readonly continuation: string;
-  readonly pending: readonly PendingVmCall[];
-  readonly status: "interrupted";
-};
-type CodeModeCursor = {
   readonly counts: Readonly<Record<string, number>>;
-  readonly round: number;
+  readonly pending: readonly PendingVmCall[];
+  readonly remainingTimeoutMs: number;
+  readonly signingKey: string;
   readonly unfinished: readonly ProgramUnfinishedCall[];
-  readonly vm: InterruptedVmStep;
 };
 
 const programAdmission: DurableToolAdmission = {
@@ -147,65 +150,6 @@ const programAdmission: DurableToolAdmission = {
   },
 };
 
-function readPendingVmCall(entry: unknown): PendingVmCall | undefined {
-  if (
-    !isObject(entry) ||
-    typeof entry.id !== "string" ||
-    typeof entry.interruptionId !== "string"
-  ) {
-    return undefined;
-  }
-  const name =
-    typeof entry.name === "string" && entry.name.length > 0
-      ? entry.name
-      : entry.kind === "search"
-        ? SEARCH_TOOL_NAME
-        : undefined;
-  if (name === undefined) return undefined;
-  return {
-    id: entry.id,
-    input: (entry.input === undefined ? {} : entry.input) as JsonValue,
-    interruptionId: entry.interruptionId,
-    name,
-  };
-}
-
-function readCodeModeCursor(value: JsonValue | undefined): CodeModeCursor | undefined {
-  if (
-    !isObject(value) ||
-    typeof value.round !== "number" ||
-    !isObject(value.counts) ||
-    !Array.isArray(value.unfinished) ||
-    !isObject(value.vm) ||
-    value.vm.status !== "interrupted" ||
-    typeof value.vm.continuation !== "string" ||
-    !Array.isArray(value.vm.pending)
-  ) {
-    return undefined;
-  }
-  const pending: PendingVmCall[] = [];
-  for (const item of value.vm.pending) {
-    const normalized = readPendingVmCall(item);
-    if (normalized === undefined) return undefined;
-    pending.push(normalized);
-  }
-  return {
-    counts: value.counts as Readonly<Record<string, number>>,
-    round: value.round,
-    unfinished: value.unfinished as readonly ProgramUnfinishedCall[],
-    vm: {
-      continuation: value.vm.continuation,
-      pending,
-      status: "interrupted",
-    },
-  };
-}
-
-const initStats = (saved: CodeModeCursor | undefined) => ({
-  counts: (saved === undefined ? {} : { ...saved.counts }) as Record<string, number>,
-  unfinished: saved === undefined ? [] : saved.unfinished.map((item) => ({ ...item })),
-});
-
 const codeModeInputSchema = defineJsonSchema<CodeModeToolInput>({
   additionalProperties: false,
   properties: {
@@ -255,12 +199,16 @@ const formatProgramOutcome = (
   ...(unfinished.length > 0 && { notCompleted: unfinished.map((call) => ({ ...call })) }),
 });
 
-function codeModeOnCancel({ batches, cursor }: DurableCancelView): DurableCancelProjection {
-  const { counts, unfinished } = initStats(readCodeModeCursor(cursor));
-  for (const batch of batches) {
-    for (const call of batch.calls) {
-      recordCallOutcome(counts, unfinished, call.name, call.input, call.outcome);
-    }
+function codeModeOnCancel(
+  state: CodeModeState | null,
+  ctx: ResumableToolContext,
+): DurableCancelProjection {
+  const counts: Record<string, number> = state ? { ...state.counts } : {};
+  const unfinished: ProgramUnfinishedCall[] = state
+    ? state.unfinished.map((item) => ({ ...item }))
+    : [];
+  for (const call of ctx.pendingBatchCalls ?? []) {
+    recordCallOutcome(counts, unfinished, call.name, call.input, call.outcome);
   }
   return {
     isError: true,
@@ -268,204 +216,249 @@ function codeModeOnCancel({ batches, cursor }: DurableCancelView): DurableCancel
   };
 }
 
-const codeModeBodies = new Map<number, DurableToolBody<CodeModeToolInput>>();
+function codeModeOnDetach(
+  state: CodeModeState | null,
+  ctx: ResumableToolContext,
+): ToolDetach<CodeModeState> {
+  return {
+    holdsTurn: true,
+    receipt: renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "workflow" }),
+    state: state as CodeModeState,
+  };
+}
 
-function codeModeBody(maxSubagents: number): DurableToolBody<CodeModeToolInput> {
-  const existing = codeModeBodies.get(maxSubagents);
-  if (existing !== undefined) return existing;
-  const body: DurableToolBody<CodeModeToolInput> = async (input, ctx) => {
-    const code = isObject(input) && typeof input.js === "string" ? input.js : "";
-    const signingKey = await ctx.step("key", () => randomBytes(32).toString("base64url"));
-    const savedCursor = readCodeModeCursor(ctx.cursor.read());
-    const { counts, unfinished } = initStats(savedCursor);
-    let savedVm = savedCursor?.vm;
-    let continuation: string | undefined;
-    let resolutions: readonly {
-      readonly interruptionId: string;
-      readonly value: DurableToolOutcome;
-    }[] = [];
-    let previousBatchId: string | undefined;
-    const isSteered = () => ctx.steeringSignal?.aborted === true;
-    const failProgram = (error: string, logs?: readonly string[]): never =>
-      ctx.fail(
-        formatProgramOutcome({ error, ...(logs !== undefined && { logs }) }, counts, unfinished),
-        error,
+async function runCodeModeRound(input: {
+  readonly code: string;
+  readonly continuation?: string;
+  readonly counts: Record<string, number>;
+  readonly ctx: ResumableToolContext;
+  readonly maxSubagents: number;
+  readonly remainingTimeoutMs: number;
+  readonly resolutions?: readonly {
+    readonly interruptionId: string;
+    readonly value: DurableToolOutcome;
+  }[];
+  readonly signingKey: string;
+  readonly unfinished: ProgramUnfinishedCall[];
+}): Promise<ToolTransition<CodeModeState, JsonValue>> {
+  const { code, counts, ctx, maxSubagents, signingKey, unfinished } = input;
+  const failProgram = (
+    error: string,
+    logs?: readonly string[],
+  ): ToolTransition<CodeModeState, JsonValue> => ({
+    done: formatProgramOutcome({ error, ...(logs !== undefined && { logs }) }, counts, unfinished),
+    isError: true,
+  });
+
+  const isSteered = () => ctx.yieldSignal === undefined && ctx.steeringSignal?.aborted === true;
+  if (isSteered()) return failProgram(PROGRAM_STEERED_MESSAGE);
+  if (input.remainingTimeoutMs <= 0) {
+    return failProgram(`Program timed out after ${String(PROGRAM_TIMEOUT_MS)} ms.`);
+  }
+
+  const pendingByIndex = new Map<number, Omit<PendingVmCall, "interruptionId">>();
+  const guard = (
+    request: ProgramRequest,
+    label: string,
+    run: () => Promise<JsonValue> | JsonValue,
+  ) => {
+    if (request.resumed !== undefined) {
+      const settled = request.resumed.resolution as DurableToolOutcome;
+      if (settled.ok) return settled.value;
+      throw new ProgramCallError(settled.message);
+    }
+    if (isSteered()) throw new ProgramCallError(PROGRAM_STEERED_MESSAGE);
+    if (request.index > PROGRAM_MAX_CALLS) {
+      throw new ProgramCallError(
+        `EXECUTE_CALL_LIMIT_REACHED: a program may make at most ${String(PROGRAM_MAX_CALLS)} calls; "${label}" was not called.`,
       );
+    }
+    return run();
+  };
+  const queue = (request: ProgramRequest, name: string, rawInput: unknown) => {
+    pendingByIndex.set(request.index, {
+      id: String(request.index),
+      input: toJsonValue(rawInput ?? {}),
+      name,
+    });
+    return request.interrupt();
+  };
 
-    const runVmRound = async () => {
-      const pendingByIndex = new Map<number, Omit<PendingVmCall, "interruptionId">>();
-      const guard = (
-        request: ProgramRequest,
-        label: string,
-        run: () => Promise<JsonValue> | JsonValue,
-      ) => {
-        if (request.resumed !== undefined) {
-          const settled = request.resumed.resolution as DurableToolOutcome;
-          if (settled.ok) return settled.value;
-          throw new ProgramCallError(settled.message);
-        }
-        if (isSteered()) throw new ProgramCallError(PROGRAM_STEERED_MESSAGE);
-        if (request.index > PROGRAM_MAX_CALLS) {
-          throw new ProgramCallError(
-            `EXECUTE_CALL_LIMIT_REACHED: a program may make at most ${String(PROGRAM_MAX_CALLS)} calls; "${label}" was not called.`,
-          );
-        }
-        return run();
-      };
-      const queue = (request: ProgramRequest, name: string, rawInput: unknown) => {
-        pendingByIndex.set(request.index, {
-          id: String(request.index),
-          input: toJsonValue(rawInput ?? {}),
-          name,
-        });
-        return request.interrupt();
-      };
-      const outcome = await runProgramSandbox({
-        abortSignal: ctx.signal,
-        callId: ctx.callId,
-        code,
-        errorName: "ToolError",
-        handlers: {
-          call: {
-            handle: async (request, payload) => {
-              if (request.resumed !== undefined) return guard(request, "", () => null);
-              if (!isObject(payload) || typeof payload.name !== "string" || payload.name === "") {
-                throw new ProgramCallError(
-                  "Call a tool as tools.<name>(input), by its exact name.",
-                );
-              }
-              const name = payload.name;
-              if (name === SEARCH_TOOL_NAME) {
-                throw new ProgramCallError(
-                  `"${name}" can't be called from a program; use search({ query }).`,
-                );
-              }
-              return guard(request, name, () => queue(request, name, payload.input));
-            },
-            label: "tools call",
-          },
-          search: {
-            handle: async (request, payload) =>
-              guard(request, "search", async () => {
-                const searchInput = isObject(payload) ? payload.input : undefined;
-                const policy = ctx.toolPolicy(SEARCH_TOOL_NAME);
-                if (policy === "excluded") {
-                  throw new ProgramCallError(
-                    `"${SEARCH_TOOL_NAME}" is not available in this call.`,
-                  );
-                }
-                if (policy === "open") {
-                  try {
-                    const direct = await ctx.runOpenTool?.(SEARCH_TOOL_NAME, searchInput);
-                    if (direct !== undefined) return direct.value;
-                    return toJsonValue(
-                      await searchDirectoryCatalog({
-                        ctx: activeAlsContext(),
-                        directory: ctx.toolDirectory,
-                        input: (searchInput ?? {}) as {
-                          readonly limit?: number;
-                          readonly query?: string;
-                        },
-                      }),
-                    );
-                  } catch (error) {
-                    throw new ProgramCallError(toErrorMessage(error));
-                  }
-                }
-                return queue(request, SEARCH_TOOL_NAME, searchInput);
-              }),
-            label: "search()",
-          },
-        },
-        prelude: PROGRAM_TOOL_PRELUDE,
-        resume: continuation === undefined ? undefined : { continuation, resolutions },
-        security: { maxAgeMs: CONTINUATION_MAX_AGE_MS, signingKey },
-      });
-      if (outcome.status !== "interrupted") return outcome;
-      return {
-        continuation: outcome.continuation,
-        pending: outcome.pending.map(({ index, interruptionId }) => {
-          const entry = pendingByIndex.get(index);
-          if (entry === undefined) {
-            throw new Error(`Program call ${String(index)} stopped the program without a reason.`);
+  const roundStart = Date.now();
+  const outcome = await runProgramSandbox({
+    abortSignal: ctx.signal,
+    callId: ctx.callId,
+    code,
+    errorName: "ToolError",
+    handlers: {
+      call: {
+        handle: async (request, payload) => {
+          if (request.resumed !== undefined) return guard(request, "", () => null);
+          if (!isObject(payload) || typeof payload.name !== "string" || payload.name === "") {
+            throw new ProgramCallError("Call a tool as tools.<name>(input), by its exact name.");
           }
-          return { ...entry, interruptionId };
-        }),
-        status: "interrupted" as const,
-      };
-    };
-
-    try {
-      let remainingTimeoutMs = PROGRAM_TIMEOUT_MS;
-      for (let round = savedCursor?.round ?? 0; ; round += 1) {
-        if (isSteered()) failProgram(PROGRAM_STEERED_MESSAGE);
-        if (remainingTimeoutMs <= 0) {
-          failProgram(`Program timed out after ${String(PROGRAM_TIMEOUT_MS)} ms.`);
-        }
-        const roundStart = Date.now();
-        let vm = savedVm;
-        savedVm = undefined;
-        if (vm === undefined) {
-          const stepResult = await runVmRound();
-          remainingTimeoutMs -= Math.max(0, Date.now() - roundStart);
-          if (stepResult.status === "completed") {
-            return formatProgramOutcome(
-              { logs: stepResult.logs, result: stepResult.result },
-              counts,
-              unfinished,
+          const name = payload.name;
+          if (name === SEARCH_TOOL_NAME) {
+            throw new ProgramCallError(
+              `"${name}" can't be called from a program; use search({ query }).`,
             );
           }
-          if (stepResult.status === "failed") return failProgram(stepResult.error, stepResult.logs);
-          vm = stepResult;
-          await ctx.cursor.save(
-            {
-              counts: { ...counts },
-              round,
-              unfinished: unfinished.map((item) => ({ ...item })),
-              vm,
-            } satisfies CodeModeCursor,
-            { ...(previousBatchId !== undefined && { compactBatchesBefore: [previousBatchId] }) },
-          );
-        }
-        if (isSteered()) failProgram(PROGRAM_STEERED_MESSAGE);
-        if (remainingTimeoutMs <= 0) {
-          failProgram(`Program timed out after ${String(PROGRAM_TIMEOUT_MS)} ms.`);
-        }
-        const batchId = `batch:${String(round)}`;
-        const batchStart = Date.now();
-        const outcomes = await ctx.callTools(
-          batchId,
-          vm.pending.map(({ id, input: callInput, name }) => ({
-            id,
-            input: callInput,
-            kind: "call",
-            name,
-          })),
-          {
-            maxConcurrency: PROGRAM_MAX_INLINE_CALLS,
-            maxSubagents,
-            timeoutMs: remainingTimeoutMs,
-          },
-        );
-        remainingTimeoutMs -= Math.max(0, Date.now() - batchStart);
-        vm.pending.forEach((entry, i) =>
-          recordCallOutcome(counts, unfinished, entry.name, entry.input, outcomes[i]!),
-        );
-        continuation = vm.continuation;
-        resolutions = vm.pending.map(({ interruptionId }, i) => ({
-          interruptionId,
-          value: outcomes[i]!,
-        }));
-        previousBatchId = batchId;
-      }
-    } catch (error) {
-      if (error instanceof DurableJournalLimitError || error instanceof DurableBatchTimeoutError)
-        failProgram(toErrorMessage(error));
-      throw error;
+          return guard(request, name, () => queue(request, name, payload.input));
+        },
+        label: "tools call",
+      },
+      search: {
+        handle: async (request, payload) =>
+          guard(request, "search", async () => {
+            const searchInput = isObject(payload) ? payload.input : undefined;
+            const policy = ctx.toolPolicy?.(SEARCH_TOOL_NAME) ?? "open";
+            if (policy === "excluded") {
+              throw new ProgramCallError(`"${SEARCH_TOOL_NAME}" is not available in this call.`);
+            }
+            if (policy === "open") {
+              try {
+                const direct = await ctx.runOpenTool?.(SEARCH_TOOL_NAME, searchInput);
+                if (direct !== undefined) return direct.value;
+                return toJsonValue(
+                  await searchDirectoryCatalog({
+                    ctx: activeAlsContext(),
+                    directory: ctx.toolDirectory,
+                    input: (searchInput ?? {}) as {
+                      readonly limit?: number;
+                      readonly query?: string;
+                    },
+                  }),
+                );
+              } catch (error) {
+                throw new ProgramCallError(toErrorMessage(error));
+              }
+            }
+            return queue(request, SEARCH_TOOL_NAME, searchInput);
+          }),
+        label: "search()",
+      },
+    },
+    prelude: PROGRAM_TOOL_PRELUDE,
+    resume:
+      input.continuation === undefined
+        ? undefined
+        : { continuation: input.continuation, resolutions: input.resolutions ?? [] },
+    security: { maxAgeMs: CONTINUATION_MAX_AGE_MS, signingKey },
+  });
+
+  const remainingTimeoutMs = input.remainingTimeoutMs - Math.max(0, Date.now() - roundStart);
+  if (outcome.status === "completed") {
+    return {
+      done: formatProgramOutcome(
+        { logs: outcome.logs, result: outcome.result },
+        counts,
+        unfinished,
+      ),
+    };
+  }
+  if (outcome.status === "failed") return failProgram(outcome.error, outcome.logs);
+
+  const pending: PendingVmCall[] = outcome.pending.map(({ index, interruptionId }) => {
+    const entry = pendingByIndex.get(index);
+    if (entry === undefined) {
+      throw new Error(`Program call ${String(index)} stopped the program without a reason.`);
     }
+    return { ...entry, interruptionId };
+  });
+
+  if (isSteered()) return failProgram(PROGRAM_STEERED_MESSAGE);
+  if (remainingTimeoutMs <= 0) {
+    return failProgram(`Program timed out after ${String(PROGRAM_TIMEOUT_MS)} ms.`);
+  }
+
+  return {
+    state: {
+      batchStartedAt: Date.now(),
+      code,
+      continuation: outcome.continuation,
+      counts: { ...counts },
+      pending,
+      remainingTimeoutMs,
+      signingKey,
+      unfinished: unfinished.map((item) => ({ ...item })),
+    },
+    wait: {
+      callTools: pending.map(({ id, input: callInput, name }) => ({
+        id,
+        input: callInput,
+        kind: "call",
+        name,
+      })),
+      options: {
+        maxConcurrency: PROGRAM_MAX_INLINE_CALLS,
+        maxSubagents,
+        timeoutMs: remainingTimeoutMs,
+      },
+    },
   };
-  codeModeBodies.set(maxSubagents, body);
-  return body;
+}
+
+const codeModeSpecs = new Map<
+  number,
+  ResumableToolSpec<CodeModeToolInput, CodeModeState, JsonValue>
+>();
+
+function codeModeSpec(
+  maxSubagents: number,
+): ResumableToolSpec<CodeModeToolInput, CodeModeState, JsonValue> {
+  const existing = codeModeSpecs.get(maxSubagents);
+  if (existing !== undefined) return existing;
+  const spec: ResumableToolSpec<CodeModeToolInput, CodeModeState, JsonValue> = {
+    canBackground: true,
+    onCancel: codeModeOnCancel,
+    onDetach: codeModeOnDetach,
+    async resume(state, event, ctx) {
+      const counts: Record<string, number> = { ...state.counts };
+      const unfinished: ProgramUnfinishedCall[] = state.unfinished.map((item) => ({ ...item }));
+      const outcomes = event.kind === "tools" ? event.outcomes : [];
+      state.pending.forEach((entry, i) => {
+        const outcome = outcomes[i];
+        if (outcome !== undefined) {
+          recordCallOutcome(counts, unfinished, entry.name, entry.input, outcome);
+        }
+      });
+      const elapsed = Math.max(0, Date.now() - state.batchStartedAt);
+      return await runCodeModeRound({
+        code: state.code,
+        continuation: state.continuation,
+        counts,
+        ctx,
+        maxSubagents,
+        remainingTimeoutMs: state.remainingTimeoutMs - elapsed,
+        resolutions: state.pending.map(({ interruptionId }, i) => ({
+          interruptionId,
+          value: outcomes[i] ?? {
+            code: "INTERRUPTED",
+            message: "This call did not run.",
+            ok: false,
+            outcome: "interrupted",
+          },
+        })),
+        signingKey: state.signingKey,
+        unfinished,
+      });
+    },
+    async start(input, ctx) {
+      const code = isObject(input) && typeof input.js === "string" ? input.js : "";
+      const signingKey = randomBytes(32).toString("base64url");
+      return await runCodeModeRound({
+        code,
+        counts: {},
+        ctx,
+        maxSubagents,
+        remainingTimeoutMs: PROGRAM_TIMEOUT_MS,
+        signingKey,
+        unfinished: [],
+      });
+    },
+  };
+  codeModeSpecs.set(maxSubagents, spec);
+  return spec;
 }
 
 export function codeModeTool(
@@ -508,15 +501,20 @@ export function codeModeTool(
     "There is no fetch, file system, timers, or imports. `console.log` output is captured and returned with the result.",
     `The program may make at most ${String(PROGRAM_MAX_CALLS)} total calls and invoke at most ${String(maxSubagents)} agents.`,
   ].join(" ");
+  const spec = codeModeSpec(maxSubagents);
   return Object.assign(
-    defineDurableTool<CodeModeToolInput>({
+    defineBatchResumableTool<CodeModeToolInput, CodeModeState, JsonValue>({
       admission,
+      builtinId: "eve:code_mode",
+      canBackground: true,
       description,
       inputSchema: codeModeInputSchema,
-      onCancel: codeModeOnCancel,
+      onCancel: spec.onCancel,
+      onDetach: spec.onDetach,
       onSteer: "cancel",
       program: { ...(exclude !== undefined && { exclude }), maxSubagents, tools: true },
-      run: codeModeBody(maxSubagents),
+      resume: spec.resume,
+      start: spec.start,
       toModelOutput: truncateProgramModelOutput,
     }),
     { [FRAMEWORK_TOOL]: true },
@@ -542,7 +540,12 @@ export function codeModeHarness(options?: CodeModeHarnessOptions): Harness {
   return defineHarness({
     tools: {
       [options?.name ?? "workflow"]: codeModeTool(
-        options?.maxSubagents === undefined ? undefined : { maxSubagents: options.maxSubagents },
+        options?.maxSubagents === undefined && options?.exclude === undefined
+          ? undefined
+          : {
+              ...(options?.exclude !== undefined && { exclude: options.exclude }),
+              ...(options?.maxSubagents !== undefined && { maxSubagents: options.maxSubagents }),
+            },
       ),
     },
   });

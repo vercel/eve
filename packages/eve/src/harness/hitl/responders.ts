@@ -1,7 +1,9 @@
 import {
+  isUnauthenticatedQuestionResponder,
   REQUESTER_ONLY_FEEDBACK,
   requesterOnlyResponse,
   sameResponder,
+  UNAUTHENTICATED_QUESTION_FEEDBACK,
 } from "#approval/requester-only.js";
 import { isSteeredApprovalPolicy, markSteeredResponseContext } from "#approval/steered-marker.js";
 import { isTurnSteered } from "#context/turn-authority.js";
@@ -56,6 +58,7 @@ export interface PendingResponder {
 
 export interface ResponderCheck {
   readonly admit: readonly string[];
+  readonly admitted: Readonly<Record<string, PendingResponder>>;
   readonly refused: readonly { readonly responseId?: string; readonly reason: string }[];
   readonly weigh: Readonly<Record<string, PendingResponder>>;
 }
@@ -67,6 +70,7 @@ export function checkResponders(
   ctx: ContextReader | undefined,
 ): ResponderCheck {
   const admit: string[] = [];
+  const admitted: Record<string, PendingResponder> = {};
   const refused: { responseId?: string; reason: string }[] = [];
   const weigh: Record<string, PendingResponder> = {};
   const seen = new Set<string>();
@@ -80,6 +84,15 @@ export function checkResponders(
     if (view.projection.view.responses[responseId] !== undefined) continue;
     const found = batchForRequest(view, response.interactionId);
     if (found?.work.phase.kind !== "awaiting_approval") {
+      const interaction = view.projection.view.interactions[response.interactionId];
+      if (interaction?.status === "open" && interaction.request.kind === "question") {
+        const current = currentResponder(ctx);
+        const responder = auth !== undefined ? auth : current;
+        if (isUnauthenticatedQuestionResponder(current, responder)) {
+          refuse(UNAUTHENTICATED_QUESTION_FEEDBACK, responseId);
+          continue;
+        }
+      }
       if (responseId !== undefined) admit.push(responseId);
       continue;
     }
@@ -96,6 +109,9 @@ export function checkResponders(
         refuse(REQUESTER_ONLY_FEEDBACK, responseId);
       } else if (responseId !== undefined) {
         admit.push(responseId);
+        if (responder !== null) {
+          admitted[responseId] = { expiresAt: now + RESPONSE_TTL_MS, responder };
+        }
       }
       continue;
     }
@@ -107,7 +123,7 @@ export function checkResponders(
     }
     weigh[responseId] = { expiresAt: now + RESPONSE_TTL_MS, responder };
   }
-  return { admit, refused, weigh };
+  return { admit, admitted, refused, weigh };
 }
 
 export interface WeighedResponders extends Transition {

@@ -188,6 +188,8 @@ export interface SlackChannelState extends UndeliveredReplyState {
   pendingReplyThreadTs?: string | null;
   /** Slack team id, when the inbound event carried one. */
   teamId: string | null;
+  /** Receiving Slack app id (`api_app_id`), when known. */
+  appId?: string | null;
   /** Slack message ts that triggered the active turn. */
   triggeringMessageTs?: string | null;
   /** Slack workspace whose app installation supplies this session's credentials. */
@@ -296,12 +298,18 @@ export interface SlackChannelState extends UndeliveredReplyState {
  * can attach extra span attributes.
  */
 export interface SlackInstrumentationMetadata extends Record<string, unknown> {
+  /** Receiving Slack app id (`api_app_id`), when known. */
+  readonly appId?: string | null;
   readonly channelId: string | null;
   readonly teamId: string | null;
   readonly threadTs: string | null;
   readonly triggeringUserId: string | null;
   /** `true` in a code channel session; absent elsewhere. */
   readonly codeChannel?: true;
+  /** Thread ts a code-channel turn replies in, when replying inside a thread; absent elsewhere. */
+  readonly replyThreadTs?: string | null;
+  /** `true` once eve has posted in this thread, so a deleted root keeps a tombstone thread; absent elsewhere. */
+  readonly postedInThread?: true;
 }
 
 /**
@@ -342,6 +350,8 @@ export interface SlackReceiveTarget {
    * webhook or schedule that classified the Slack destination before handoff.
    */
   readonly audience?: ChannelAudience;
+  /** Receiving Slack app id (`api_app_id`) that supplies credentials for this send. */
+  readonly appId?: string;
   /** Slack workspace whose app installation supplies credentials for this send. */
   readonly installationTeamId?: string;
   /**
@@ -432,12 +442,57 @@ export type SlackSessionTarget =
       readonly channelId: string;
       readonly threadTs: string;
       readonly codeChannel?: never;
+      /** Explicit channel-local continuation token when the session uses a custom key. */
+      readonly continuationToken?: string;
     }
   | {
       readonly channelId: string;
       readonly codeChannel: true;
       readonly threadTs?: never;
+      /** Explicit channel-local continuation token when the session uses a custom key. */
+      readonly continuationToken?: string;
     };
+
+/** Inbound Slack message event kind handed to session-key resolvers. */
+export type SlackMessageKind = "app_mention" | "channel_message" | "direct_message";
+
+/** Slack entrypoint invoking {@link SlackSessionKeyResolver}. */
+export type SlackSessionKeySource = "message" | "stop" | "interaction";
+
+/** Context handed to {@link SlackSessionKeyResolver}. */
+export interface SlackSessionKeyContext {
+  /** Receiving Slack app id (`api_app_id`), when present. */
+  readonly appId: string | undefined;
+  /** Slack channel id of the inbound event. */
+  readonly channelId: string;
+  /** Whether the event arrived in a Slack code channel. */
+  readonly codeChannel: boolean;
+  /** Default channel-local continuation token eve would otherwise use. */
+  readonly defaultKey: string;
+  /** Workspace id whose app installation received the event, when present. */
+  readonly installationTeamId: string | undefined;
+  /** Inbound Slack message event kind, present when `source === "message"`. */
+  readonly kind?: SlackMessageKind;
+  /** Parsed inbound Slack message, present when `source === "message"`. */
+  readonly message?: SlackMessage;
+  /** Which Slack entrypoint is resolving the session key. */
+  readonly source: SlackSessionKeySource;
+  /** Actor's Slack workspace id, when present. */
+  readonly teamId: string | undefined;
+  /** Resolved thread root timestamp (or message timestamp for top-level messages). */
+  readonly threadTs: string;
+  /** Acting Slack user id, when present. */
+  readonly userId: string | undefined;
+}
+
+/**
+ * Resolves a custom channel-local continuation key for inbound Slack messages,
+ * Stop events (`agent_session_stopped`), and custom `onInteraction` handlers.
+ * Return `null` or `undefined` to fall back to `context.defaultKey`.
+ */
+export type SlackSessionKeyResolver = (
+  context: SlackSessionKeyContext,
+) => string | null | undefined | Promise<string | null | undefined>;
 
 /**
  * Imperative surface handed to `slackChannel({ onEvent })`. Generic Events API
@@ -871,6 +926,13 @@ export interface SlackChannelConfig {
 
   /** Override the default webhook route path (`/eve/v1/slack`). */
   readonly route?: string;
+  /**
+   * Optional resolver that picks the channel-local session key across inbound
+   * Slack messages, native Stop events (`agent_session_stopped`), and custom
+   * `onInteraction` handlers. Return `null` or `undefined` to keep the default
+   * thread or code-channel key.
+   */
+  readonly sessionKey?: SlackSessionKeyResolver;
   /** Policy for accepted messages that arrive while a turn is active. */
   readonly turnPolicy?: TurnPolicy;
 

@@ -2,7 +2,9 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { exactRegex } from "#internal/bundler/filters.js";
+import type { Plugin } from "vite";
+
+import { escapeRegex, exactRegex } from "#internal/bundler/filters.js";
 import { applyWorkflowTransform } from "#internal/workflow-build/workflow-builders.js";
 import { workflowTransformFilename } from "#internal/workflow-build/workflow-file-identity.js";
 
@@ -43,17 +45,6 @@ const WORKFLOW_VITEST_ALIASES: ReadonlyArray<readonly [string, string]> = [
   ],
 ];
 
-interface Plugin {
-  name: string;
-  enforce?: "pre" | "post";
-  config?: () => Record<string, unknown>;
-  resolveId?: (id: string) => string | undefined;
-  transform?: (
-    code: string,
-    id: string,
-  ) => Promise<{ code: string; map: null } | null> | { code: string; map: null } | null;
-}
-
 export function workflow(): Plugin[] {
   return [
     {
@@ -85,41 +76,37 @@ function createWorkflowTransformPlugin(): Plugin {
   return {
     name: "eve-workflow-vitest-transform",
     enforce: "pre",
-    resolveId(id: string) {
-      if (!id.startsWith("file://")) {
-        return undefined;
-      }
-
-      const url = new URL(id);
-      return `${fileURLToPath(url).replaceAll("\\", "/")}${url.search}${url.hash}`;
+    resolveId: {
+      filter: { id: /^file:\/\// },
+      handler(id: string) {
+        const url = new URL(id);
+        return `${fileURLToPath(url).replaceAll("\\", "/")}${url.search}${url.hash}`;
+      },
     },
-    async transform(code: string, id: string) {
-      const normalizedId = id.replaceAll("\\", "/");
+    transform: {
+      filter: {
+        id: {
+          include: /\.[cm]?[jt]sx?$/,
+          exclude: [
+            new RegExp(`[\\\\/]${escapeRegex(WORKFLOW_TEST_OUTPUT_DIR)}[\\\\/]`),
+            /[\\/]node_modules[\\/]/,
+          ],
+        },
+        code: /use (?:step|workflow)/,
+      },
+      async handler(code: string, id: string) {
+        const transformed = await applyWorkflowTransform(
+          workflowTransformFilename(PACKAGE_ROOT, id, PACKAGE_ROOT),
+          code,
+          "step",
+          id,
+          PACKAGE_ROOT,
+        );
 
-      if (
-        normalizedId.includes(`/${WORKFLOW_TEST_OUTPUT_DIR}/`) ||
-        normalizedId.includes("/node_modules/") ||
-        !isJavaScriptLikePath(id) ||
-        (!code.includes("use step") && !code.includes("use workflow"))
-      ) {
-        return null;
-      }
-
-      const transformed = await applyWorkflowTransform(
-        workflowTransformFilename(PACKAGE_ROOT, id, PACKAGE_ROOT),
-        code,
-        "step",
-        id,
-        PACKAGE_ROOT,
-      );
-
-      return transformed.code === code ? null : { code: transformed.code, map: null };
+        return transformed.code === code ? null : { code: transformed.code, map: null };
+      },
     },
   };
-}
-
-function isJavaScriptLikePath(path: string): boolean {
-  return /\.(?:[cm]?[jt]sx?)$/.test(path);
 }
 
 export function resolveWorkflowTestOutputDirectory(workingDir: string): string {

@@ -26,7 +26,6 @@ import { toErrorMessage } from "#shared/errors.js";
 import { definedFields } from "#shared/objects.js";
 import type { AuthorizationChallenge, SignInCompleted } from "#harness/authorization.js";
 import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
-import type { PromotedTaskCall } from "#harness/types.js";
 
 export { APPROVED_CALL_INTERRUPTED_MESSAGE } from "#execution/tool-port/call-executor.js";
 
@@ -89,7 +88,6 @@ export function signInReports(input: {
 }
 
 export async function runApprovedCalls(input: {
-  readonly allowTaskPromotion?: boolean;
   readonly approvals: readonly ApprovedCall[];
   readonly beforeToolStart?: () => Promise<void>;
   readonly continuations?: readonly ContinuationDriver[];
@@ -103,14 +101,15 @@ export async function runApprovedCalls(input: {
   readonly abortSignal: AbortSignal | undefined;
   readonly telemetry?: TelemetryOptions;
   readonly lockQueue?: LockQueue;
+  readonly programCall?: boolean;
   readonly responderOf?: (approval: ApprovedCall) => SessionAuthContext | undefined;
   readonly schedule?: ReadonlyMap<string, ToolCallScheduleDirective>;
   readonly view: () => Pick<SessionView, "projection">;
   readonly signIns?: SignInReports;
+  readonly yieldSignal?: AbortSignal;
 }): Promise<
-  Pick<CallBatch, "clearances" | "continuations" | "workflow"> & {
+  Pick<CallBatch, "clearances" | "continuations"> & {
     readonly approvals: readonly ApprovalAsk[];
-    readonly promotedTasks: readonly PromotedTaskCall[];
     readonly settled: readonly CallResult[];
     readonly signIns: readonly ToolSignIn[];
   }
@@ -128,7 +127,6 @@ export async function runApprovedCalls(input: {
     }),
     definedFields({
       abortSignal: input.abortSignal,
-      allowTaskPromotion: input.allowTaskPromotion === true,
       approvalMemory: input.approvalMemory,
       beforeToolStart: input.beforeToolStart,
       continuations: input.continuations,
@@ -137,21 +135,21 @@ export async function runApprovedCalls(input: {
       excludedTools: input.excludedTools,
       messages: input.messages,
       mode: "recheck" as const,
+      ...(input.programCall === true && { programCall: true }),
       publish: input.publish,
       ...(input.lockQueue !== undefined && { lockQueue: input.lockQueue }),
       ...(input.schedule !== undefined && { schedule: input.schedule }),
       telemetry: input.telemetry,
       tools: input.tools,
       view: input.view,
+      yieldSignal: input.yieldSignal,
     }),
   );
   return {
     approvals: batch.asks,
     clearances: batch.clearances,
     continuations: batch.continuations,
-    promotedTasks: batch.promoted,
     settled: [...batch.settled, ...batch.denied],
     signIns: batch.signIns,
-    workflow: batch.workflow,
   };
 }

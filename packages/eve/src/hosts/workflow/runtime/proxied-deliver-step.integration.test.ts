@@ -1,10 +1,12 @@
 // @linux-only: proxied delivery stale child routes
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { SessionIdKey } from "#context/keys.js";
+import { UNAUTHENTICATED_QUESTION_FEEDBACK } from "#approval/requester-only.js";
+import { AuthKey, SessionIdKey, SteeredByKey } from "#context/keys.js";
 import type {
   DeliverHookPayload,
   DeliverPayload,
+  SessionAuthContext,
   SubagentInteractionHookPayload,
 } from "#channel/types.js";
 import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
@@ -67,13 +69,23 @@ interface RelayedPrompt {
   readonly workflowAsk?: WorkflowAskRoute;
 }
 
-async function createParentWithRelays(prompts: readonly RelayedPrompt[]) {
+async function createParentWithRelays(
+  prompts: readonly RelayedPrompt[],
+  options?: {
+    readonly prepareSessionState?: (state: DurableSessionState) => DurableSessionState;
+    readonly turnAuth?: SessionAuthContext | null;
+  },
+) {
+  const baseSessionState = runningCall();
   let step = {
     serializedContext: {
       ...buildSerializedContext({ channelKind: "http" }),
       [SessionIdKey.name]: "parent",
+      ...(options?.turnAuth !== undefined && { [AuthKey.name]: options.turnAuth }),
     },
-    sessionState: runningCall(),
+    sessionState: options?.prepareSessionState
+      ? options.prepareSessionState(baseSessionState)
+      : baseSessionState,
     sessionWritable: new WritableStream<Uint8Array>(),
   };
 
@@ -105,9 +117,13 @@ async function createParentWithRelays(prompts: readonly RelayedPrompt[]) {
     step = { ...step, ...published };
   }
 
-  const deliver = async (payloads: readonly DeliverPayload[], deliveryPrefix = "d") => {
+  const deliver = async (
+    payloads: readonly DeliverPayload[],
+    deliveryPrefix = "d",
+    auth: SessionAuthContext | null = null,
+  ) => {
     const delivery: DeliverHookPayload = {
-      auth: null,
+      auth,
       deliveryMetadata: payloads.map((_, payloadIndex) => ({
         channelKind: "http",
         channelName: "test",
@@ -127,6 +143,7 @@ async function createParentWithRelays(prompts: readonly RelayedPrompt[]) {
   };
 
   return {
+    context: () => step.serializedContext,
     deliver,
     relay: async (events: SubagentInteractionHookPayload["events"]) => {
       const published = await emitProxiedSubagentEvent({
@@ -496,6 +513,183 @@ describe("ingestDeliveryStep stale child routes", () => {
         status: "settled",
       });
       expect(parent.sessionState().hasProxyInputRequests).toBe(false);
+    });
+  });
+
+  it("taints steeredBy when another authenticated user answers a workflow ask relay and refuses anonymous answers", async () => {
+    await runtime.run(async () => {
+      const alice: SessionAuthContext = {
+        attributes: {},
+        authenticator: "slack-webhook",
+        issuer: "slack:T1",
+        principalId: "slack:T1:U_ALICE",
+        principalType: "user",
+      };
+      const bob: SessionAuthContext = {
+        attributes: {},
+        authenticator: "slack-webhook",
+        issuer: "slack:T1",
+        principalId: "slack:T1:U_BOB",
+        principalType: "user",
+      };
+      const delivered: unknown[] = [];
+      stubHost(async (_token, payload) => {
+        delivered.push(payload);
+        return "delivered";
+      });
+      const parent = await createParentWithRelays(
+        [
+          {
+            interactionId: "ask-steered-1",
+            kind: "question",
+            prompt: "Target environment?",
+            route: { childContinuationToken: "workflow-control-hook" },
+            workflowAsk: { control: "workflow-control-hook" },
+          },
+        ],
+        { turnAuth: alice },
+      );
+
+      const anonResult = await parent.deliver(
+        [{ answers: [{ interactionId: "ask-steered-1", text: "prod" }] }],
+        "anon",
+        null,
+      );
+      expect(anonResult.kind).toBe("consumed");
+      expect(delivered).toEqual([]);
+      const afterAnon = storedProjection(parent.state()).view;
+      expect(afterAnon.interactions["ask-steered-1"]).toMatchObject({ status: "open" });
+      expect(afterAnon.deliveries["anon-0"]).toMatchObject({
+        outcome: "refused",
+        reason: UNAUTHENTICATED_QUESTION_FEEDBACK,
+        status: "settled",
+      });
+      expect(parent.context()[SteeredByKey.name]).toBeUndefined();
+
+      const bobResult = await parent.deliver(
+        [{ answers: [{ interactionId: "ask-steered-1", text: "staging" }] }],
+        "bob",
+        bob,
+      );
+      expect(bobResult.kind).toBe("consumed");
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]).toMatchObject({
+        kind: "answer",
+        requestId: "ask-steered-1",
+        responderAuth: bob,
+      });
+      expect(storedProjection(parent.state()).view.interactions["ask-steered-1"]).toMatchObject({
+        outcome: "accepted",
+        status: "settled",
+      });
+      expect(parent.context()[AuthKey.name]).toEqual(alice);
+      expect(parent.context()[SteeredByKey.name]).toEqual([bob]);
+      expect(parent.sessionState().hasProxyInputRequests).toBe(false);
+    });
+  });
+
+  it("updates detached Code Mode authSnapshot.steeredBy in sessionState when another user answers a workflow ask relay", async () => {
+    await runtime.run(async () => {
+      const { authContextToJson } = await import("#execution/core/continuation-auth.js");
+      const { readTurnState, writeTurnState } = await import("#harness/session-machine/state.js");
+      const { readDurableSession, replaceDurableSessionSnapshot } =
+        await import("#execution/durable-session-store.js");
+      const alice: SessionAuthContext = {
+        attributes: {},
+        authenticator: "slack-webhook",
+        issuer: "slack:T1",
+        principalId: "slack:T1:U_ALICE",
+        principalType: "user",
+      };
+      const bob: SessionAuthContext = {
+        attributes: {},
+        authenticator: "slack-webhook",
+        issuer: "slack:T1",
+        principalId: "slack:T1:U_BOB",
+        principalType: "user",
+      };
+      const carol: SessionAuthContext = {
+        attributes: {},
+        authenticator: "slack-webhook",
+        issuer: "slack:T1",
+        principalId: "slack:T1:U_CAROL",
+        principalType: "user",
+      };
+      stubHost(async () => "delivered");
+      const parent = await createParentWithRelays(
+        [
+          {
+            interactionId: "ask-detached-1",
+            kind: "question",
+            prompt: "Confirm target?",
+            route: { childContinuationToken: "workflow-control-hook" },
+            workflowAsk: { control: "workflow-control-hook" },
+          },
+        ],
+        {
+          prepareSessionState: (base) => {
+            const session = readDurableSession(base);
+            const updated = writeTurnState(session, {
+              batches: [
+                {
+                  assistant: [],
+                  key: { sequence: 1, stepIndex: 0, turnId: "turn_0" },
+                  owner: "cm-detached-1",
+                  work: {
+                    probe: {
+                      call: { input: {}, toolName: "deploy_workflow" },
+                      phase: {
+                        driver: {
+                          kind: "workflow-tool",
+                          onSteer: "keep",
+                          state: { runId: "wrun_detached_1" },
+                          version: 1,
+                        },
+                        kind: "running_driver",
+                      },
+                    },
+                  },
+                },
+              ],
+              detached: [
+                {
+                  callId: "cm-detached-1",
+                  detached: true,
+                  kind: "builtin-durable",
+                  onSteer: "keep",
+                  state: { state: null, toolName: "workflow" },
+                  task: {
+                    authSnapshot: {
+                      current: authContextToJson(alice),
+                      initiator: authContextToJson(alice),
+                      steeredBy: [authContextToJson(carol)],
+                    },
+                    holdsTurn: true,
+                    status: "working",
+                    taskId: "cm-detached-1",
+                    taskKind: "tool",
+                    toolName: "workflow",
+                  },
+                  version: 1,
+                },
+              ],
+              remembered: {},
+            });
+            return replaceDurableSessionSnapshot({ session: updated, state: base });
+          },
+          turnAuth: alice,
+        },
+      );
+
+      const bobResult = await parent.deliver(
+        [{ answers: [{ interactionId: "ask-detached-1", text: "prod" }] }],
+        "bob",
+        bob,
+      );
+      expect(bobResult.kind).toBe("consumed");
+      const detached = readTurnState(parent.state()).detached;
+      const cm = detached?.find((entry) => entry.callId === "cm-detached-1");
+      expect(cm?.task?.authSnapshot?.steeredBy).toEqual([carol, bob]);
     });
   });
 });

@@ -329,6 +329,10 @@ describe("referenceCompaction()", () => {
         role: "tool",
       },
       answer("The first answer survives."),
+      ...Array.from({ length: 6 }, (_, index): EveModelMessage[] => [
+        user(`Follow-up ${index}.`),
+        answer(`Reply ${index}.`),
+      ]).flat(),
       answer(filler),
       user("Now."),
     ];

@@ -16,6 +16,10 @@ import {
   resolveDevelopmentClientAddress,
   stampDevelopmentClientAddress,
 } from "#internal/http/dev-client-address.js";
+import {
+  createCompiledChannelRoutePlan,
+  normalizeRoutePattern,
+} from "#compiler/channel-route-plan.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
 import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import {
@@ -23,7 +27,7 @@ import {
   WORKFLOW_WEBHOOK_ROUTE_PATTERN,
 } from "#protocol/routes.js";
 import { localDev, routeAuth } from "#channel/auth/definitions.js";
-import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 
 export interface InProcessHttpServerOptions {
@@ -205,10 +209,10 @@ export async function startInProcessHttpServer(
     }
 
     const resolveAppRoot = (): string => {
-      const compiled = getAgent().compiled;
+      const agent = getAgent();
       if (options.appRoot !== undefined) return options.appRoot;
-      if (compiled?.agentGraph !== undefined) return compiled.agentGraph.appRoot;
-      const source = compiled?.compiledArtifactsSource;
+      if (agent.appRoot !== undefined) return agent.appRoot;
+      const source = agent.source;
       return source?.kind === "disk" || source?.kind === "memory"
         ? (source.sandboxAppRoot ?? source.appRoot)
         : process.cwd();
@@ -227,21 +231,44 @@ export async function startInProcessHttpServer(
     let buildingState: Promise<MountedRouterState> | undefined;
 
     const buildRouterState = async (currentAgent: SessionAgent): Promise<MountedRouterState> => {
-      const compiled = currentAgent.compiled;
-      if (compiled === undefined) {
-        throw new Error("In-process HTTP server requires a compiled agent bundle.");
+      if (currentAgent.config === undefined) {
+        throw new Error("In-process HTTP server requires an AgentConfig.");
       }
-      const source = compiled.compiledArtifactsSource;
+      const source = currentAgent.source;
       const hostMetadata =
-        compiled.hostMetadata ??
-        (await (
-          await import("#runtime/loaders/bundled-artifacts.js")
-        ).loadHostMetadata({ compiledArtifactsSource: source }));
-      const rootNodeMeta = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
+        currentAgent.hostMetadata ??
+        (source !== undefined
+          ? await (
+              await import("#execution/session/runtime-artifacts-source.js")
+            ).loadHostMetadata({ compiledArtifactsSource: source })
+          : undefined);
+      const rootNodeMeta = hostMetadata?.nodes[ROOT_COMPILED_AGENT_NODE_ID];
+      const channelRoutes =
+        rootNodeMeta?.channelRoutes ??
+        createCompiledChannelRoutePlan({
+          channels: (
+            await (
+              await import("#compiler/default-channels.js")
+            ).resolveInProcessHttpChannels(currentAgent)
+          ).map((ch) => ({
+            ...(ch.adapter?.kind !== undefined && { adapterKind: ch.adapter.kind }),
+            ...(ch.cors !== undefined && { cors: ch.cors }),
+            exportName: ch.exportName ?? "default",
+            kind: "channel" as const,
+            ...(ch.manifest !== undefined && { manifest: ch.manifest }),
+            logicalPath: ch.logicalPath,
+            method: ch.method,
+            name: ch.name,
+            sourceId: ch.sourceId,
+            sourceKind: "module" as const,
+            urlPath: ch.urlPath,
+          })),
+          nodeId: ROOT_COMPILED_AGENT_NODE_ID,
+        });
       const artifactsConfig = resolveArtifactsConfig();
       const routeTable = createHostRouteTable({
-        channelRoutes: rootNodeMeta.channelRoutes,
-        graph: compiled.graph,
+        agentConfig: currentAgent.config,
+        channelRoutes,
         mode: "development",
         scheduleRegistrations: [],
         vercel: false,
@@ -334,13 +361,22 @@ export async function startInProcessHttpServer(
             continue;
           }
           httpApp.on(route.method, route.path, async (event: H3Event) => {
-            if (
-              route.allow !== undefined &&
-              event.req.method === "HEAD" &&
-              !route.allow.includes("HEAD")
-            ) {
+            if (route.method === "GET" && event.req.method === "HEAD") {
+              const pattern = normalizeRoutePattern(route.path);
+              const allow = [
+                ...new Set(
+                  routeTable.routes
+                    .filter(
+                      (candidate) =>
+                        candidate.method !== "WEBSOCKET" &&
+                        candidate.method !== "ALL" &&
+                        normalizeRoutePattern(candidate.path) === pattern,
+                    )
+                    .map((candidate) => candidate.method),
+                ),
+              ];
               return new Response(null, {
-                headers: { Allow: route.allow.join(", ") },
+                headers: { Allow: allow.join(", ") },
                 status: 405,
               });
             }

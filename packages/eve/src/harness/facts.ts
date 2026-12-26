@@ -24,6 +24,7 @@ export function usageOf(counts: Partial<Usage>): Usage {
     cacheWriteTokens: tokens(counts.cacheWriteTokens),
     costUsd: isUsageReading(counts.costUsd) ? counts.costUsd : undefined,
     inputTokens: tokens(counts.inputTokens),
+    marketCostUsd: isUsageReading(counts.marketCostUsd) ? counts.marketCostUsd : undefined,
     outputTokens: tokens(counts.outputTokens),
   });
 }

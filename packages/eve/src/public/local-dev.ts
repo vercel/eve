@@ -1,1 +1,4 @@
-export { getLocalDevCapability, type LocalDevCapability } from "#runtime/local-dev-capability.js";
+export {
+  getLocalDevCapability,
+  type LocalDevCapability,
+} from "#services/dev-client/local-dev-capability.js";

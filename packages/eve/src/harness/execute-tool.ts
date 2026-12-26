@@ -3,7 +3,7 @@ import type { FlexibleSchema } from "ai";
 import type { Approval } from "#approval/definition.js";
 import type { AlsContext } from "#context/container.js";
 import type { ToolRegistration } from "#execution/core/tool-registration.js";
-import type { WorkflowProgramOptions } from "#execution/core/workflow-entry-point.js";
+import type { WorkflowProgramOptions } from "#execution/core/tool-registration.js";
 import type { JsonValue } from "#shared/json.js";
 import type { SkillLoadProvenance } from "#shared/step-catalog.js";
 import type { PreparedToolBehavior } from "#tools/behavior.js";
@@ -36,7 +36,6 @@ export interface HarnessToolDefinition {
     readonly ctx?: AlsContext;
   }) => void | Promise<void>;
   readonly prewarmKey?: string;
-  readonly promotesToTask?: boolean;
   readonly registration?: ToolRegistration;
   readonly rootOnly?: boolean;
   readonly skillLoad?: (input: unknown) => SkillLoadProvenance | undefined;
@@ -62,16 +61,14 @@ export const isWorkflowTool = (d: HarnessToolDefinition | undefined): boolean =>
 export const isProgramTool = (d: HarnessToolDefinition | undefined): boolean =>
   d?.workflowProgram?.tools === true;
 
+export const isDetachingResumable = (d: HarnessToolDefinition | undefined): boolean =>
+  d?.registration?.kind === "durable" && d.registration.detaches === true;
+
 export const startsTasks = (d: HarnessToolDefinition | undefined): boolean => {
+  if (isDetachingResumable(d)) return true;
   const h = d?.behavior?.handling;
   return (
     h?.kind === "dispatch" &&
     (h.target.kind !== "workflow-tool-call" || h.target.entryPoint !== "execute")
   );
 };
-
-export async function cancelPromotedTasks(
-  tasks: readonly { readonly onCancel?: () => Promise<void> | void }[],
-): Promise<void> {
-  await Promise.allSettled(tasks.map((task) => task.onCancel?.()));
-}

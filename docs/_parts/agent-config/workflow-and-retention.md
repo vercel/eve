@@ -133,8 +133,7 @@ export default defineAgent({
 ```
 
 The resolved value applies to every run of the session, including runs after a
-redeploy. Session timeout and [workflow tool](/docs/tools/workflows) runs keep the
-World's default.
+redeploy, session timeout runs, and [workflow tool](/docs/tools/workflows) runs.
 
 Retention applies per agent. A [subagent](/docs/subagents) with its own session uses
 its own explicit value or derives retention from its resolved trace decision,

@@ -95,11 +95,13 @@ A workflow tool body receives its signals from its context or, in a `serve` body
 `receive()` resolves:
 
 - **`abortSignal`** aborts when the call's work should stop. `eve__task_cancel`, `session.cancel()`,
-  `session.clear()`, a cancelled or failed turn, and the end of the session abort it. For an `execute` call, so does a
-  steering message that arrives while the turn waits on it. `execute` and `task` bodies read it as
-  `ctx.abortSignal`. In a `serve` body, each call from `receive()` carries its own `abortSignal`.
-  Calls in one stretch of work share one signal, and the next stretch gets a new one. Pass the
-  signal to the steps and `ctx.agent` sends that should stop.
+  `session.clear()`, a cancelled or failed turn, and the end of the session abort it. For an
+  `execute` call, a steering message detaches the call to the background by default
+  (`defaultSteeringHarness`); it aborts `ctx.abortSignal` immediately when the call is parked on an
+  open `ctx.ask()` prompt or when a harness overrides `steerWork` to `"cancel"`. `execute` and
+  `task` bodies read it as `ctx.abortSignal`. In a `serve` body, each call from `receive()` carries
+  its own `abortSignal`. Calls in one stretch of work share one signal, and the next stretch gets a
+  new one. Pass the signal to the steps and `ctx.agent` sends that should stop.
 - **`ctx.ask(request)`** withdraws the question when the call's `abortSignal` aborts.
   `ctx.ask(request, { signal })` also withdraws it when `signal` aborts. In a `serve` body,
   `ctx.reply()` withdraws the open questions of the calls it answers. A withdrawn question resolves
@@ -107,10 +109,11 @@ A workflow tool body receives its signals from its context or, in a `serve` body
   `outcome: "withdrawn"` so channels stop offering it. A person's answer that reached the session
   first still wins, so branch on `status`, not on the signal.
 
-After a steering message, the call ends with what the body returns. See
-[Stop early for a new message](/docs/tools/workflows#stop-early-for-a-new-message). A
-question in an `execute` call lapses once the conversation moves on, as `ask_question`'s does. A
-question in a task stays open:
+When steering aborts `ctx.abortSignal` (on an open `ctx.ask()` prompt or with
+`steerWork: () => "cancel"`), the call ends with what the body returns. See
+[Stop early for a new message](/docs/tools/workflows#stop-early-for-a-new-message). A question in an
+`execute` call lapses once the conversation moves on, as `ask_question`'s does. A question in a task
+stays open:
 
 ```ts
 async execute({ service }, ctx) {

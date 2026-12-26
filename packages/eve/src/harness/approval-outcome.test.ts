@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  PERSON_DENIED_MESSAGE,
   resolveApprovalOutcome,
   TOOL_EXECUTION_DENIED_MESSAGE,
   unavailableToolMessage,
@@ -15,17 +16,23 @@ describe("resolveApprovalOutcome", () => {
       }),
     ).toEqual({
       approved: false,
-      reason: `${TOOL_EXECUTION_DENIED_MESSAGE} The person who denied it wrote: "only the three-pack, with a $50 minimum"`,
+      reason: `${PERSON_DENIED_MESSAGE} The person who denied it wrote: "only the three-pack, with a $50 minimum"`,
       status: "denied",
     });
   });
 
-  it.each([undefined, "", "   "])("uses the bare denial when the note is %j", (text) => {
+  it.each([undefined, "", "   "])("says a person denied it when the note is %j", (text) => {
     expect(resolveApprovalOutcome({ optionId: "cancel", text })).toEqual({
       approved: false,
-      reason: TOOL_EXECUTION_DENIED_MESSAGE,
+      reason: "The person asked to approve this call declined it, so it did not run.",
       status: "denied",
     });
+  });
+
+  it("tells a person's denial apart from a denial no person made", () => {
+    expect(resolveApprovalOutcome({ optionId: "deny" }).reason).not.toBe(
+      TOOL_EXECUTION_DENIED_MESSAGE,
+    );
   });
 });
 

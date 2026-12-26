@@ -165,4 +165,34 @@ describe("createSessionTimeoutControl", () => {
     expect(startSessionTimeoutStep).toHaveBeenCalledOnce();
     expect(cancelSessionTimeoutStep).not.toHaveBeenCalled();
   });
+
+  it("forwards session retention when arming and extending the timer", async () => {
+    vi.mocked(startSessionTimeoutStep)
+      .mockResolvedValueOnce({ runId: "timer-1" })
+      .mockResolvedValueOnce({ runId: "timer-2" });
+    const control = createSessionTimeoutControl({
+      retention: 0,
+      sessionId: "wrun_1",
+      timeoutMs: TIMEOUT_MS,
+    })!;
+
+    await control.start();
+    expect(startSessionTimeoutStep).toHaveBeenCalledWith({
+      deadline: new Date(BOOT.getTime() + TIMEOUT_MS),
+      ownerRunId: "owner-1",
+      retention: 0,
+      token: "eve:session:wrun_1:inbox",
+    });
+
+    vi.setSystemTime(BOOT.getTime() + 20_000);
+    control.recordActivity();
+    vi.setSystemTime(BOOT.getTime() + TIMEOUT_MS);
+    await expect(control.handleTimerElapsed()).resolves.toBe("extended");
+    expect(startSessionTimeoutStep).toHaveBeenLastCalledWith({
+      deadline: new Date(BOOT.getTime() + 20_000 + TIMEOUT_MS),
+      ownerRunId: "owner-1",
+      retention: 0,
+      token: "eve:session:wrun_1:inbox",
+    });
+  });
 });

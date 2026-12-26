@@ -1,6 +1,6 @@
-import type { ModelRouting } from "#shared/agent-definition.js";
+import { isDynamicModelDefinition, type ModelRouting } from "#shared/agent-definition.js";
 import { parseModelHelper } from "#shared/model-helper.js";
-import { inspectApplication } from "#services/inspect-application.js";
+import { classifyModelRouting, inspectApplication } from "#services/inspect-application.js";
 
 import { readAuthoredModelSelection } from "./model-source-change.js";
 
@@ -12,14 +12,18 @@ interface CurrentAgentModel {
 async function readCurrentAgentModel(appRoot: string): Promise<CurrentAgentModel> {
   try {
     const { compiledState } = await inspectApplication(appRoot);
-    const config = compiledState?.graph.root.agent.config;
+    const config = compiledState?.agentConfig;
     const model = config?.model;
-    const authored =
-      model?.source === undefined ? undefined : await readAuthoredModelSelection(appRoot);
+    const isString = typeof model === "string";
+    const authored = isString ? undefined : await readAuthoredModelSelection(appRoot);
     const helper = authored === undefined ? undefined : parseModelHelper(authored)?.helper;
+    const routing =
+      model === undefined || typeof model === "function" || isDynamicModelDefinition(model)
+        ? null
+        : classifyModelRouting(model as never, config?.modelOptions?.providerOptions);
     return {
-      routing: config?.modelRouting ?? null,
-      editable: model !== undefined && (model.source === undefined || helper !== undefined),
+      routing,
+      editable: model !== undefined && (isString || helper !== undefined),
     };
   } catch {
     return {

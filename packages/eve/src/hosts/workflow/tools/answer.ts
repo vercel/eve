@@ -1,3 +1,4 @@
+import type { SessionAuthContext } from "#channel/types.js";
 import type {
   WorkflowToolRunAnswer,
   WorkflowToolRunControlMessage,
@@ -13,6 +14,7 @@ export async function sendWorkflowAskAnswers(
   route: WorkflowAskRoute,
   responses: readonly Answer[] | undefined,
   responder?: Principal,
+  responderAuth?: SessionAuthContext,
 ): Promise<void> {
   for (const response of responses ?? []) {
     const { optionId, text } = response;
@@ -23,6 +25,7 @@ export async function sendWorkflowAskAnswers(
     const answer: WorkflowToolRunControlMessage = {
       kind: "answer",
       requestId: response.interactionId,
+      ...(responderAuth !== undefined && { responderAuth }),
       response: answered,
     };
     await resumeRoutedHook(route.control, answer);

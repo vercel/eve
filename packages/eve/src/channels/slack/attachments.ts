@@ -197,8 +197,10 @@ export function createSlackFetchFile(input: {
     if (!isConfiguredSlackFileUrl(api, url) && !isSlackFileUrl(url)) {
       return null;
     }
+    const appId = context?.state.appId;
     const installationTeamId = context?.state.installationTeamId;
     const token = await resolveSlackBotToken(input.botToken, {
+      ...(typeof appId === "string" && appId.length > 0 && { appId }),
       teamId: typeof installationTeamId === "string" ? installationTeamId : undefined,
     });
     const response = await (api?.fetch ?? fetch)(url, {

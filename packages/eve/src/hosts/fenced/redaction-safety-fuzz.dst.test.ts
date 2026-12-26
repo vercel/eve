@@ -3,10 +3,7 @@ import { z } from "zod";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { MAX_INLINE_HISTORY_RESULT_BYTES } from "#execution/tool-port/project-tool-output.js";
-import {
-  createBuiltinDurableDriver,
-  defineBuiltinDurableTool,
-} from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { defineHarness, type HarnessOn } from "#shared/harness-definition.js";
 import { captureConsoleOutput } from "#testing/log-records.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -51,7 +48,7 @@ const redactBatches: readonly { readonly label: string; readonly indices: readon
 
 describe("canary redaction & safety-floor adversarial property fuzzers", () => {
   it.each(redactBatches)(
-    "never leaks secret canaries across standard & durable tools x ok/error x toModelOutput/toolResult ($label)",
+    "never leaks secret canaries across standard & { done } | { wait } | { detach } x ok/error x toModelOutput/toolResult ($label)",
     async ({ indices }) => {
       captureConsoleOutput();
       const variants = [
@@ -59,9 +56,14 @@ describe("canary redaction & safety-floor adversarial property fuzzers", () => {
         "std-json",
         "std-content",
         "std-err-text",
-        "durable-immediate",
-        "durable-sleep",
-        "durable-err",
+        "inline-done-ok",
+        "inline-done-err",
+        "keep-done-ok",
+        "keep-done-err",
+        "wait-ok",
+        "wait-err",
+        "detach-ok",
+        "detach-err",
       ] as const;
 
       for (const s of indices) {
@@ -70,7 +72,7 @@ describe("canary redaction & safety-floor adversarial property fuzzers", () => {
         const variant = s < variants.length ? variants[s]! : rng.pick(variants);
         const canaryRaw = `CANARY_RAW_SECRET_${seed}_${rng.int(1000, 9999)}`;
         const canaryHarness = `CANARY_HARNESS_SECRET_${seed}_${rng.int(1000, 9999)}`;
-        const isErr = variant === "std-err-text" || variant === "durable-err";
+        const isErr = variant === "std-err-text" || variant.endsWith("-err");
         const prompts: string[] = [];
         let clock = 10_000;
 
@@ -139,22 +141,31 @@ describe("canary redaction & safety-floor adversarial property fuzzers", () => {
           toModelOutput: project,
         });
 
-        const durableBody = async (
-          _input: Record<string, never>,
-          ctx: { sleep(ms: number): Promise<void> },
-        ) => {
-          if (variant === "durable-sleep") await ctx.sleep(1_000);
-          return payload;
-        };
-
-        const durableTool = defineBuiltinDurableTool<Record<string, never>>({
-          description: "Durable tool with secret canary.",
+        const resumableTool = defineResumableTool({
+          description: "Resumable tool with secret canary.",
+          ...(variant.startsWith("detach-") && { detaches: true as const }),
           inputSchema: z.object({}),
-          run: durableBody,
+          onSteer: variant.startsWith("keep-") || variant.startsWith("detach-") ? "keep" : "cancel",
+          resume: () => ({ done: payload, ...(isErr && { isError: true }) }),
+          start: (_input, ctx) => {
+            if (variant.startsWith("wait-")) {
+              return { state: { waiting: true }, wait: { wakeAt: ctx.now() + 1_000 } };
+            }
+            if (variant.startsWith("detach-")) {
+              return {
+                detach: {
+                  receipt: "detached-receipt",
+                  state: { running: true },
+                  wait: { wakeAt: ctx.now() + 1_000 },
+                },
+              };
+            }
+            return { done: payload, ...(isErr && { isError: true }) };
+          },
           toModelOutput: project,
         });
 
-        const toolName = variant.startsWith("durable-") ? "dur_secret" : "std_secret";
+        const toolName = variant.startsWith("std-") ? "std_secret" : "res_secret";
         let step = 0;
         const { model } = createScriptedModel(
           (opts) => {
@@ -175,18 +186,15 @@ describe("canary redaction & safety-floor adversarial property fuzzers", () => {
             model,
             modelContextWindowTokens: 128_000,
             name: `redact-${seed}`,
-            tools: { dur_secret: durableTool, std_secret: standardTool },
+            tools: { res_secret: resumableTool, std_secret: standardTool },
           },
-          continuations: [
-            createBuiltinDurableDriver({ dur_secret: durableBody }, { now: () => clock }),
-          ],
           now: () => clock,
           sessionId: `sess-redact-${seed}`,
           storage: memory(),
         });
 
         const first = await session.send("run");
-        if (variant === "durable-sleep") {
+        if (variant.startsWith("wait-") || variant.startsWith("detach-")) {
           clock += 5_000;
           const woke = await session.wake();
           expect(woke?.settledTurn?.output ?? first.settledTurn?.output).toBeDefined();

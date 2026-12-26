@@ -4,7 +4,7 @@ import { createEvalClient } from "#cli/eval/eval-client.js";
 import { executeEval } from "#evals/runner/execute-eval.js";
 import { resolveEvalTargetHandle } from "#evals/target.js";
 import type { EveEval, EveEvalResult } from "#evals/types.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 
 export interface InProcessEvalHarness {
   readonly client: Client;

@@ -57,6 +57,13 @@ export function canAdmitDuringActiveTurn(
   fallbackTurnAuth?: PrincipalAuth | null,
   recordAuth?: SessionAuthRecord,
 ): boolean {
+  if (
+    entry.continuationWakes !== undefined &&
+    entry.continuationWakes.length > 0 &&
+    !hasTurnPayload(entry)
+  ) {
+    return true;
+  }
   const turnAuth = recordAuth === undefined ? fallbackTurnAuth : recordAuth.current;
   return (
     activeStepAdmission(
@@ -84,7 +91,9 @@ export function hasAdmittablePendingInput(
 export const cancelMatchesTurn = (
   cancel: boolean | string | undefined,
   turnId: string | undefined,
-): boolean => cancel === true || (turnId !== undefined && cancel === turnId);
+): boolean =>
+  cancel === true ||
+  (turnId !== undefined && typeof cancel === "string" && cancel.length > 0 && cancel === turnId);
 
 export const hasActiveCancel = (
   record: Pick<SessionRecord, "cancelRequested" | "state">,
@@ -359,6 +368,7 @@ const PENDING_DELIVERY_KEYS = [
   "outputSchema",
   "answers",
   "authorizationCallbacks",
+  "continuationWakes",
   "runtimeActionResults",
   "delegatedUsage",
   "deliveries",

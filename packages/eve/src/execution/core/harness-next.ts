@@ -4,6 +4,7 @@ import { contextStorage } from "#context/container.js";
 import { harnessObserverContext } from "#definitions/harness/context.js";
 import { hasStage, once, runOnion, stepCatalog } from "#definitions/harness/stack.js";
 import { enforceBudget } from "#execution/core/budget.js";
+import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { parkOrDispatchBatch, resolveHitlHandlers } from "#execution/core/hitl-handlers.js";
 import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
@@ -13,6 +14,7 @@ import {
   failTurn,
   prepareModelCall,
   stepSourceOf,
+  workingTaskIdsOf,
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
@@ -40,7 +42,9 @@ import { cancel, setNextState } from "#harness/session-machine/transitions.js";
 import type { StepResult } from "#harness/types.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { CallRow } from "#protocol/session-projection/tables.js";
+import { earliestWakeAt, isRunnableContinuation } from "#kernel/continuation.js";
 import { nextTaskHold } from "#kernel/session-state.js";
+import { dueContinuations } from "#kernel/wait.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import type {
   HarnessAction,
@@ -97,7 +101,7 @@ export async function runNextStage(
   const lastStep = input.lastStep?.();
 
   const session = store.session();
-  const workingTaskIds = runtime.hostPorts.host.backgroundTasks?.workingTaskIds(session) ?? [];
+  const workingTaskIds = workingTaskIdsOf(runtime, store);
   const history = session.history;
   let baseCtx: HarnessObserverContext | undefined;
   const contextOf = (): HarnessObserverContext =>
@@ -203,8 +207,20 @@ export async function runNextStage(
         state: nextTaskHold.write(cur.state, { taskIds: workingTaskIds, turnId }),
       });
     }
+    const detachedConts = dueContinuations(
+      inspectContinuations(runtime, store, turnId).filter((c) => c.detached === true),
+      runtime.config.now?.() ?? Date.now(),
+    );
+    if (detachedConts.some(isRunnableContinuation)) {
+      return { outcome: { kind: "continue" }, session: store.session() };
+    }
+    const wakeAt = earliestWakeAt(detachedConts);
     return {
-      outcome: { kind: "waiting", hold: { kind: "tasks", taskIds: workingTaskIds } },
+      outcome: {
+        kind: "waiting",
+        hold: { kind: "tasks", taskIds: workingTaskIds },
+        ...(wakeAt !== undefined && { wakeAt }),
+      },
       session: store.session(),
     };
   }
@@ -411,8 +427,9 @@ async function executeHarnessCalls(
     ),
   );
 
-  const { asks, clearances, continuations, denied, promoted, settled, signIns, workflow } =
-    await executeCalls(executableCalls, {
+  const { asks, clearances, continuations, denied, settled, signIns } = await executeCalls(
+    executableCalls,
+    {
       abortSignal: options.abortSignal,
       approvalMemory: resolveHitlHandlers(runtime.config)?.humanInputContext(store).approvalMemory,
       beforeToolStart: async () => {
@@ -426,7 +443,8 @@ async function executeHarnessCalls(
       publish: store.publish,
       ...(schedule !== undefined && { schedule }),
       tools: catalog,
-    });
+    },
+  );
   const parts = [...settled, ...denied].map(({ part }) => part);
   const assistantMessage: ModelMessage = { content: [...toolCalls], role: "assistant" };
   const rawResponseMessages: ModelMessage[] = parts.length
@@ -449,7 +467,7 @@ async function executeHarnessCalls(
     endsTurnTools(catalog, true),
   );
 
-  if (asks.length || workflow.length || continuations.length || promoted.length || signIns.length) {
+  if (asks.length || continuations.length || signIns.length) {
     return await parkOrDispatchBatch(
       runtime,
       store,
@@ -463,13 +481,7 @@ async function executeHarnessCalls(
         asks,
         clearances,
         continuations,
-        promoted,
         signIns,
-        workflowCalls: workflow.map(({ callId: toolCallId, input, toolName }) => ({
-          input,
-          toolCallId,
-          toolName,
-        })),
       },
     );
   }

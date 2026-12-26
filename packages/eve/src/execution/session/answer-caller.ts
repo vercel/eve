@@ -2,7 +2,6 @@ import type { SessionAuthContext } from "#channel/types.js";
 import { principalOf } from "#execution/session/principal.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { interactionOwner } from "#protocol/session-projection/selectors.js";
 import type { SessionStateMap, HarnessStepInput } from "#harness/types.js";
 
 export function attributeAnswers(input: {
@@ -20,9 +19,7 @@ export function attributeAnswers(input: {
   const open = openRequests(view);
   const own = new Map(
     open.flatMap((row) =>
-      row.origin === undefined && interactionOwner(view, row).taskId === undefined
-        ? [[row.interactionId, row.request.kind] as const]
-        : [],
+      row.origin === undefined ? [[row.interactionId, row.request.kind] as const] : [],
     ),
   );
   const openIds = new Set(open.map((row) => row.interactionId));
@@ -34,10 +31,11 @@ export function attributeAnswers(input: {
   }
   return {
     ...stepInput,
-    answers: kept.map((answer) =>
-      own.get(answer.interactionId) === "approval"
+    answers: kept.map((answer) => {
+      const kind = own.get(answer.interactionId);
+      return kind === "approval" || kind === "question"
         ? { ...answer, responder: input.responder }
-        : answer,
-    ),
+        : answer;
+    }),
   };
 }

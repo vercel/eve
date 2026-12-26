@@ -18,9 +18,12 @@
   "InstrumentationState",
   "InstrumentationTurn",
   "InstrumentationUsage",
+  "OtelDeclaration",
+  "OtelOptions",
   "TraceCaptureContext",
   "TraceCapturePolicy",
   "TracePolicyDecision",
   "defineInstrumentation",
-  "disableInstrumentation"
+  "disableInstrumentation",
+  "otel"
 ]

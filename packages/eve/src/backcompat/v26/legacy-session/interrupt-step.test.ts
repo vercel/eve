@@ -3,7 +3,7 @@ import { EntityConflictError } from "@workflow/errors";
 import { interruptLegacySessionStep } from "./interrupt-step.js";
 import { importConversation } from "./snapshot.js";
 import type { PreparedLegacySession } from "./prepare-step.js";
-import { isInboxToolResultFromRecordedWorkflowToolRun } from "#execution/core/workflow-tool-runs.js";
+import { liveWorkflowRuns } from "#execution/tools/workflow/continuation-state.js";
 const mocks = vi.hoisted(() => ({ cancel: vi.fn(), children: vi.fn(), settle: vi.fn() }));
 vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   cancelRun: mocks.cancel,
@@ -57,14 +57,7 @@ describe("legacy pending work", () => {
     expect(result.sessionState.snapshot.session.state).not.toHaveProperty(
       "eve.runtime.workflowToolRuns",
     );
-    expect(
-      isInboxToolResultFromRecordedWorkflowToolRun(result.sessionState.snapshot.session.state, {
-        kind: "tool-result",
-        callId: "call",
-        toolName: "tool",
-        output: "late",
-      }),
-    ).toBe(false);
+    expect(liveWorkflowRuns(result.sessionState.snapshot.session.state)).toEqual([]);
     expect(mocks.settle).not.toHaveBeenCalled();
   });
   it("discovers both pre-registry formats during conversation import", async () => {

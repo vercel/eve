@@ -329,4 +329,35 @@ describe("compactionContext", () => {
     expect(compacted).toBeDefined();
     expect(JSON.stringify(compacted)).toContain("cloned summary");
   });
+
+  it("exposes promptMessages lazily and isolates mutations from the source messages", async () => {
+    let reads = 0;
+    const projected = [
+      {
+        get content() {
+          reads += 1;
+          return "Client context:\nPage: /home";
+        },
+        kind: "context.instruction",
+        role: "user",
+      },
+      ...history,
+    ] as HarnessModelMessage[];
+
+    const ctx = await compactionContext(run(), {
+      history,
+      promptMessages: projected,
+      tokens: 1_234,
+    });
+
+    expect(reads).toBe(0);
+    const seen = ctx.promptMessages;
+    expect(reads).toBe(1);
+    expect(seen).toEqual([
+      { content: "Client context:\nPage: /home", kind: "context.instruction", role: "user" },
+      ...eveHistory,
+    ]);
+    (seen as EveModelMessage[]).push({ content: "mutated", kind: "user", role: "user" });
+    expect(projected).toHaveLength(2);
+  });
 });

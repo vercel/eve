@@ -1,4 +1,4 @@
-import type { HostBuildMetadata } from "#shared/host-metadata.js";
+import type { StaticNodeSlotMap } from "#compiler/static-agent-entry.js";
 import {
   bundleAuthoredAgentEntryForGeneration,
   bundleAuthoredModuleForGeneration,
@@ -8,7 +8,7 @@ import {
 import { collectHostTracedDependencies } from "#internal/host-traced-dependencies.js";
 import { resolveInstrumentationLayout } from "#internal/instrumentation-layout.js";
 import type { AuthoredWorkflowModules } from "#internal/workflow-build/builder-support.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import { mapConcurrent } from "#shared/map-concurrent.js";
 
 interface PreparedAuthoredRuntimeInstrumentation {
@@ -27,9 +27,10 @@ export interface PreparedAuthoredRuntimeModules {
 export async function prepareAuthoredRuntimeModules(input: {
   readonly agentEntryPath: string;
   readonly appRoot: string;
-  readonly graph: ResolvedAgentGraphBundle;
   readonly hostMetadata: HostBuildMetadata;
+  readonly nodeSlots: Readonly<Record<string, StaticNodeSlotMap>>;
   readonly portable?: boolean;
+  readonly staticResources: Readonly<Record<string, unknown>>;
 }): Promise<PreparedAuthoredRuntimeModules> {
   const hostBundle = {
     tracedDependencies: collectHostTracedDependencies(input.hostMetadata),
@@ -41,10 +42,11 @@ export async function prepareAuthoredRuntimeModules(input: {
           agentEntryPath: input.agentEntryPath,
           appRoot: input.appRoot,
           data: "factory",
-          graph: input.graph,
           hostBundle,
           hostMetadata: input.hostMetadata,
+          nodeSlots: input.nodeSlots,
           portable: true,
+          staticResources: input.staticResources,
         }).then(({ authoredWorkflowModules, code }) => ({
           agentEntryCode: code,
           authoredWorkflowModules,
@@ -53,9 +55,10 @@ export async function prepareAuthoredRuntimeModules(input: {
       : await bundleAuthoredRuntimeEntriesForGeneration({
           agentEntryPath: input.agentEntryPath,
           appRoot: input.appRoot,
-          graph: input.graph,
           hostBundle,
           hostMetadata: input.hostMetadata,
+          nodeSlots: input.nodeSlots,
+          staticResources: input.staticResources,
         }).then(({ authoredWorkflowModules, chunks: entryChunks }) => ({
           agentEntryCode: entryChunks[COMPILED_AGENT_ENTRY_FILE_NAME]!,
           authoredWorkflowModules,

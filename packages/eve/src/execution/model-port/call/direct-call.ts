@@ -10,6 +10,7 @@ import {
   toAiSdkMessages,
 } from "#execution/model-port/message-codec.js";
 import {
+  applyConversationCacheControl,
   applyLastToolCacheBreakpoint,
   modelIdentity,
   omitPromptCaching,
@@ -52,8 +53,8 @@ import { credentialedModelOf } from "./credentialed-model.js";
 import { normalizeModelStreamError } from "./errors.js";
 import { withGatewayTraceContext } from "./model.js";
 import { modelInstructions, publicToolsFromToolSet } from "./request.js";
+import { extractProviderCosts } from "#shared/provider-cost.js";
 import {
-  extractGatewayCostUsd,
   extractTokenUsageDelta,
   gatewayModelId,
   readResponseModelId,
@@ -264,6 +265,11 @@ export async function createDirectModelCaller(
           runtimeContext,
           turnId: input.telemetryTurnId,
         });
+        const foldedMessages = foldCompactionSummaryMessages(messages);
+        const requestMessages =
+          !disableProviderCaching && preparedProfile.anthropicCache !== undefined
+            ? applyConversationCacheControl(foldedMessages, preparedProfile.anthropicCache)
+            : foldedMessages;
         const stream = streamModelAttempt(
           definedFields({
             reasoning,
@@ -277,7 +283,7 @@ export async function createDirectModelCaller(
               !activeIsNative && typeof shaped.maxOutputTokens === "number"
                 ? shaped.maxOutputTokens
                 : undefined,
-            messages: foldCompactionSummaryMessages(messages),
+            messages: requestMessages,
             model: withGatewayTraceContext(
               active.model,
               active.profile,
@@ -310,7 +316,7 @@ export async function createDirectModelCaller(
           responseModelId: readResponseModelId({ providerMetadata, response }),
           text,
           usage: extractTokenUsageDelta({
-            costUsd: extractGatewayCostUsd(providerMetadata),
+            ...extractProviderCosts(providerMetadata),
             usage,
           }),
         };

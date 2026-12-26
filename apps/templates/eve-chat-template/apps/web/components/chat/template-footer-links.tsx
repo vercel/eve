@@ -28,6 +28,33 @@ Use the repository README, docs/setup-and-deploy.md, and scripts/setup.sh as the
 
 Do not print secrets in the final answer. Ask before deleting or overwriting any existing project files.`;
 const DEPLOY_ENV_VARS = ["EVE_CHAT_PASSWORD"] as const;
+const DEPLOY_CONNECTORS = [
+  {
+    type: "slack",
+    env: "SLACK_CONNECTOR",
+    triggers: true,
+    triggerPath: "/eve/v1/slack",
+    optional: true,
+  },
+  {
+    type: "notion",
+    method: "mcp",
+    env: "NOTION_CONNECTOR",
+    optional: true,
+  },
+  {
+    type: "linear",
+    method: "mcp",
+    env: "LINEAR_CONNECTOR",
+    optional: true,
+  },
+  {
+    type: "sentry",
+    method: "mcp",
+    env: "SENTRY_CONNECTOR",
+    optional: true,
+  },
+] as const;
 const DEPLOY_URL = (() => {
   const params = new URLSearchParams([
     [
@@ -53,6 +80,7 @@ const DEPLOY_URL = (() => {
     ["project-name", "eve Chat Template"],
     ["repository-name", "eve-chat-template"],
     ["repository-url", GITHUB_URL],
+    ["connect", JSON.stringify(DEPLOY_CONNECTORS)],
   ]);
 
   return `https://vercel.com/new/clone?${params.toString()}`;

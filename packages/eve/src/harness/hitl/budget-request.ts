@@ -38,8 +38,12 @@ export function createSessionLimitContinuationRequest(input: {
 }
 
 export function toJsonUsage(usage: TokenUsage): JsonObject {
-  const { costUsd, ...tokens } = usage;
-  return costUsd === undefined ? tokens : { ...tokens, costUsd };
+  const { costUsd, marketCostUsd, ...tokens } = usage;
+  return {
+    ...tokens,
+    ...(costUsd !== undefined && { costUsd }),
+    ...(marketCostUsd !== undefined && { marketCostUsd }),
+  };
 }
 
 import { isSessionLimitContinuationRequestId } from "#kernel/admission.js";

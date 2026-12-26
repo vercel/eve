@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
-import { createEveAuthPorts } from "#runtime/auth-ports.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
+import { createEveAuthPorts } from "#connections/auth-ports.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import {
   ALICE,
@@ -296,22 +296,25 @@ describe("core subagent edge cases", () => {
   });
 
   it("stops a subagent waiting on a relayed options-only question when the user moves on", async () => {
-    const confirmTool = defineBuiltinDurableTool({
+    const confirmTool = defineResumableTool({
       description: "Ask an options-only confirmation.",
       inputSchema: { properties: {}, type: "object" },
       onSteer: "cancel",
-      run: async (_input, ctx) => ({
-        answer:
-          (
-            await ctx.ask({
-              allowFreeform: false,
-              options: [
-                { id: "yes", label: "Yes" },
-                { id: "no", label: "No" },
-              ],
-              prompt: "Apply to web?",
-            })
-          ).optionId ?? "",
+      resume: (_state, event) => ({
+        done: { answer: event.kind === "answer" ? (event.answer.optionId ?? "") : "" },
+      }),
+      start: () => ({
+        state: null,
+        wait: {
+          ask: {
+            allowFreeform: false,
+            options: [
+              { id: "yes", label: "Yes" },
+              { id: "no", label: "No" },
+            ],
+            prompt: "Apply to web?",
+          },
+        },
       }),
     });
     const session = openSubagentSession(

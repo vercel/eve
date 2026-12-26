@@ -179,6 +179,14 @@ import { sleep } from "eve/tools/sleep";
 export default sleep;
 ```
 
+Cap each wait with `createSleep({ maxSeconds })`:
+
+```ts title="agent/tools/sleep.ts"
+import { createSleep } from "eve/tools/sleep";
+
+export default createSleep({ maxSeconds: 15 * 60 });
+```
+
 Customize it by wrapping the framework definition:
 
 ```ts title="agent/tools/sleep.ts"

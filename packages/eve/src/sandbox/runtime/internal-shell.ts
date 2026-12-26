@@ -25,8 +25,23 @@ export type ConnectionBoundedSpawner = (
 
 export type ConnectionCanonicalFileWriter = (options: SandboxWriteFilesOptions) => Promise<void>;
 
+export type CanonicalWorkspaceFileResolution =
+  | {
+      readonly status: "ok";
+      readonly canonicalRoot: string;
+      readonly canonicalTarget: string;
+    }
+  | { readonly status: "outside_workspace" | "not_regular_file" | "missing" };
+
+export type CanonicalWorkspaceFileResolver = (options: {
+  readonly path: string;
+  readonly root: string;
+  readonly signal?: AbortSignal;
+}) => Promise<CanonicalWorkspaceFileResolution>;
+
 export interface ConnectionFastPaths {
   readonly jobsRoot?: string;
+  readonly resolveCanonicalWorkspaceFile?: CanonicalWorkspaceFileResolver;
   readonly runFast?: ConnectionCommandRunner;
   readonly runLogin?: ConnectionCommandRunner;
   readonly skillsRoot?: string;
@@ -57,6 +72,7 @@ export type SessionCanonicalFileWriter = (options: CanonicalWriteFilesOptions) =
 
 export interface SessionFastPaths {
   readonly jobsRoot?: string;
+  readonly resolveCanonicalWorkspaceFile?: CanonicalWorkspaceFileResolver;
   readonly runFast?: SessionCommandRunner;
   readonly skillsRoot?: string;
   readonly spawnBounded?: SessionBoundedSpawner;
@@ -107,11 +123,29 @@ export function forwardSessionFastPaths<Target extends object>(
     sessionFastPaths.set(target, paths);
     return target;
   }
-  const { jobsRoot, runFast, skillsRoot, spawnBounded, writeCanonicalFiles } = paths;
+  const {
+    jobsRoot,
+    resolveCanonicalWorkspaceFile,
+    runFast,
+    skillsRoot,
+    spawnBounded,
+    writeCanonicalFiles,
+  } = paths;
   sessionFastPaths.set(target, {
     ...(jobsRoot !== undefined && { jobsRoot }),
+    ...(resolveCanonicalWorkspaceFile !== undefined && {
+      resolveCanonicalWorkspaceFile: (options) =>
+        resolveCanonicalWorkspaceFile({ ...options, signal: wrapSignal(options.signal) }),
+    }),
     ...(runFast !== undefined && {
-      runFast: (options) => runFast({ ...options, signal: wrapSignal(options.signal) }),
+      runFast: (options) =>
+        runFast({
+          ...options,
+          signal:
+            Reflect.get(options, Symbol.for("eve.sandbox.cleanup")) === true
+              ? AbortSignal.timeout(5_000)
+              : wrapSignal(options.signal),
+        }),
     }),
     ...(skillsRoot !== undefined && { skillsRoot }),
     ...(spawnBounded !== undefined && {
@@ -123,6 +157,15 @@ export function forwardSessionFastPaths<Target extends object>(
     }),
   });
   return target;
+}
+
+export async function resolveCanonicalWorkspaceFileFastPath(
+  sandbox: object,
+  options: { readonly path: string; readonly root: string; readonly signal?: AbortSignal },
+): Promise<CanonicalWorkspaceFileResolution | undefined> {
+  const resolver = sessionFastPaths.get(sandbox)?.resolveCanonicalWorkspaceFile;
+  if (resolver === undefined) return undefined;
+  return await resolver(options);
 }
 
 export async function runInternalCommand(

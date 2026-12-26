@@ -1,21 +1,23 @@
 export {
-  defineDurableTool,
-  type CoreDurableToolBody,
-  type CoreDurableToolContext,
+  defineResumableTool,
   type DurableBatchCallRecord,
   type DurableCancelProjection,
-  type DurableCancelView,
-  type DurableCursor,
   type DurableToolAskOutcome,
-  type DurableToolBatchContext,
-  type DurableToolBody,
   type DurableToolCallBatchOptions,
-  type DurableToolConfig,
-  type DurableToolContext,
   type DurableToolOutcome,
+  type DurableToolPolicy,
   type DurableToolQuestion,
   type DurableToolRequest,
-} from "#execution/durable/index.js";
+  type ResumableToolConfig,
+  type ResumableToolContext,
+  type ResumableToolSpec,
+  type ToolQuestion,
+  type ToolTransition,
+  type ToolWait,
+  type ToolWakeEvent,
+} from "#hosts/fenced/durable-tools.js";
+export { ASK_QUESTION_SPEC, SLEEP_SPEC } from "#tools/core-default-specs.js";
+export { defineBatchResumableTool } from "#hosts/fenced/durable-tools.js";
 export { defineRouteTool } from "#execution/catalog/route-tool.js";
 export {
   buildDirectoryHarness,
@@ -39,6 +41,7 @@ export {
 export {
   CompactionOverflowError,
   defineInternalHarness,
+  type AttachmentByteReader,
   type AttachmentRenderDecision,
   type AttachmentView,
   type HarnessMount,
@@ -89,7 +92,7 @@ export {
 export {
   createWorkspaceHarness,
   type WorkspaceHarnessOptions,
-} from "#compiler/stack/instructions.js";
+} from "#execution/instructions/layer.js";
 export type {
   Route,
   RouteContext,

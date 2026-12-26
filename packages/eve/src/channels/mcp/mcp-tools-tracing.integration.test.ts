@@ -31,7 +31,7 @@ import {
 } from "#channel/route-context.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { mcpChannel } from "#channels/mcp/index.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { TraceCapturePolicy } from "#shared/trace-policy.js";
 import { defineJsonSchema } from "#tools/schema.js";
 

@@ -1,4 +1,5 @@
 import type { RecoveryRound, RecoveryPanel } from "./recovery.js";
+import type { FollowUp } from "./follow-ups.js";
 import type { TranscriptLabel } from "./transcripts.js";
 import type { SandboxSession } from "eve/sandbox";
 import type { AgentReasoningDefinition, AgentStaticModelDefinition } from "eve";
@@ -59,6 +60,7 @@ export interface Observation {
   diagnostic?: { field: "code" | "error.code"; key: string; status?: number; conflicting?: true };
   classification?: "resolved" | "unresolved" | "changed" | "unchanged" | "lost";
   transcript?: TranscriptLabel;
+  followUp?: FollowUp;
   feedback?: "correction" | "success" | "failure";
   confidence?: number;
   revision?: string;
@@ -263,6 +265,8 @@ export interface TranscriptInsights {
   reviewed: number;
   unavailable: number;
   sessions: number;
+  /** Repeated inferred signals by distinct enrolled people, separate from ranked findings. */
+  followUps?: { patterns: { pattern: string; people: number; measured: number }[] };
   patterns: Finding[];
 }
 /** An aggregate issue with its supporting sample and principal counts. */
@@ -404,6 +408,7 @@ export interface Experiment {
   traces?: TraceInsights;
   transcripts?: TranscriptInsights;
   failureCoverage?: Report["failureCoverage"];
+  correctionOutcomes?: Report["correctionOutcomes"];
   context?: AnalysisContext;
   hypothesis?: Hypothesis;
   attempts: number;
@@ -451,6 +456,8 @@ export interface Report {
     | "interrupted";
   checks: Check[];
   findings: Finding[];
+  /** Distinct turns with explicit negative feedback by execution outcome. Completion does not imply task success. */
+  correctionOutcomes?: { completed: number; failed: number; cancelled: number; unknown: number };
   /** Failed tool calls and same-call classification changes, without individual error fingerprints. */
   failureCoverage?: Pick<FailureCoverage, "failures" | "uncategorized" | "comparison"> & {
     /** Per-window counts. Candidates are hypotheses, never credited as classifications. Missing for partial evidence. */
@@ -597,12 +604,14 @@ export interface SelfImprovementOptions {
     traces?: { maxRuns?: number; concurrency?: number };
     /**
      * Review completed text exchanges with an eve decision model at turn settlement. Off unless
-     * set. Sends the request and final reply to the model and retains only a fixed label.
+     * set. Sends the request and final reply to the model and retains only fixed labels.
      * `sampleRate` is the fraction of eligible turns to review (default 1).
      */
     transcripts?: {
       model: string;
       sampleRate?: number;
+      /** Opt in private callers to bounded follow-up classification and aggregate reporting to cycle readers. */
+      includeFollowUps?: FrictionOptions["include"];
       /** Strip channel wrappers or skip the review by returning undefined. Runs locally before model I/O. */
       selectRequest?: (input: {
         channel: string;

@@ -11,13 +11,13 @@ import {
   parentModelLayerFor,
   staticModelLayer,
 } from "#compiler/stack/compiled-stack.js";
-import { readDynamicSubagentSelections, subagentLayerFor } from "#compiler/stack/subagents.js";
+import { readDynamicSubagentSelections, subagentLayerFor } from "#execution/subagents/layer.js";
 import { staticToolsLayer } from "#compiler/stack/tools.js";
 import { resolveStep } from "#definitions/harness/stack.js";
 import { dynamicEvaluate } from "#dynamic/definition.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { createModelMetadata } from "#internal/model-catalog.js";
-import { installLocalDevCapabilityEnvironment } from "#runtime/local-dev-capability.js";
+import { installLocalDevCapabilityEnvironment } from "#services/dev-client/local-dev-capability.js";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { defineSelfModificationAgent, type SelfModificationAgentOptions } from "./agent.js";

@@ -1,10 +1,16 @@
 import { resolvedPromptLabel, responderName } from "#channel/resolved-prompt.js";
 import { optionStyle, type RequestSettlement } from "#channel/interaction-prompts.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
+import type { Answer } from "#shared/input.js";
+import { renderTextInteraction, textReplyInstruction } from "#shared/resolve-text.js";
 import type { CardChild } from "chat";
 import { Actions, Button, Card, CardText } from "chat";
 
 const FREEFORM_HINT = "Reply with your answer.";
+
+const CARD_ACTION_KEY = /^(\d+)\.(\d+)$/u;
+
+const CARD_ACTION_ANSWER_PREFIX = "chat_sdk_card:";
 
 export function renderInteractions(
   requests: readonly Interaction[],
@@ -20,10 +26,10 @@ export function renderInteractions(
   };
   return {
     card: Card({
-      children: requests.flatMap((request) => {
+      children: requests.flatMap((request, requestIndex) => {
         const label = outcome(request);
         return label === undefined
-          ? renderInteraction(request, inputActionPrefix)
+          ? renderInteraction(request, requestIndex, inputActionPrefix)
           : [CardText(request.request.prompt), CardText(label)];
       }),
     }),
@@ -45,31 +51,19 @@ export function renderRetiredInputRequest(label: string) {
 function renderInteractionText(request: Interaction): string {
   const options = request.request.options ?? [];
   if (options.length === 0) return `${request.request.prompt}\n\n${FREEFORM_HINT}`;
-  return [
-    request.request.prompt,
-    "",
-    ...options.map((option, index) => {
-      const description = option.description ? ` - ${option.description}` : "";
-      return `${index + 1}. ${option.label}${description}`;
-    }),
-    "",
-    request.request.allowFreeform === true
-      ? "Reply with a number, or with your own answer."
-      : "Reply with a number to choose.",
-  ].join("\n");
+  return `${renderTextInteraction(request.request)}\n\n${textReplyInstruction(request.request)}`;
 }
 
-function renderInteraction(request: Interaction, inputActionPrefix: string) {
+function renderInteraction(request: Interaction, requestIndex: number, inputActionPrefix: string) {
   const children: CardChild[] = [CardText(request.request.prompt)];
   if (request.request.options && request.request.options.length > 0) {
     children.push(
       Actions(
-        request.request.options.map((option) =>
+        request.request.options.map((option, optionIndex) =>
           Button({
-            id: encodeInputAction(inputActionPrefix, request.interactionId, option.id),
+            id: `${inputActionPrefix}${requestIndex}.${optionIndex}`,
             label: option.label,
             style: optionStyle(option),
-            value: option.id,
           }),
         ),
       ),
@@ -82,17 +76,21 @@ function renderInteraction(request: Interaction, inputActionPrefix: string) {
   return children;
 }
 
-function encodeInputAction(prefix: string, requestId: string, optionId: string): string {
-  return `${prefix}${encodeURIComponent(requestId)}:${encodeURIComponent(optionId)}`;
-}
-
 export function decodeInputAction(
   actionId: string,
   prefix: string,
   value: string | undefined,
-): { interactionId: string; optionId: string } | null {
+  messageId: string | undefined,
+): Answer | null {
   if (!actionId.startsWith(prefix)) return null;
   const encoded = actionId.slice(prefix.length);
+  if (CARD_ACTION_KEY.test(encoded)) {
+    if (!messageId) return null;
+    return {
+      interactionId: `${CARD_ACTION_ANSWER_PREFIX}${encoded}:${messageId}`,
+      optionId: encoded,
+    };
+  }
   const separator = encoded.indexOf(":");
   if (separator <= 0) return null;
   try {
@@ -102,4 +100,34 @@ export function decodeInputAction(
   } catch {
     return null;
   }
+}
+
+export interface SettledCardRequest {
+  readonly interactionId: string;
+  readonly optionIds: readonly string[];
+}
+
+export function resolveCardActionAnswer(
+  cards: Readonly<Record<string, { readonly requests: readonly Interaction[] }>> | undefined,
+  answer: Answer,
+  settledCards?: Readonly<Record<string, readonly SettledCardRequest[]>>,
+): Answer {
+  if (!answer.interactionId.startsWith(CARD_ACTION_ANSWER_PREFIX)) return answer;
+  const rest = answer.interactionId.slice(CARD_ACTION_ANSWER_PREFIX.length);
+  const separator = rest.indexOf(":");
+  const key = CARD_ACTION_KEY.exec(rest.slice(0, separator));
+  if (separator <= 0 || key === null) return answer;
+  const messageId = rest.slice(separator + 1);
+  const requestIndex = Number(key[1]);
+  const optionIndex = Number(key[2]);
+  const request = cards?.[messageId]?.requests[requestIndex];
+  const option = request?.request.options?.[optionIndex];
+  if (request !== undefined && option !== undefined) {
+    return { interactionId: request.interactionId, optionId: option.id };
+  }
+  const settled = settledCards?.[messageId]?.[requestIndex];
+  const settledOptionId = settled?.optionIds[optionIndex];
+  return settled === undefined || settledOptionId === undefined
+    ? answer
+    : { interactionId: settled.interactionId, optionId: settledOptionId };
 }

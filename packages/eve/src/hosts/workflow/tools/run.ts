@@ -34,8 +34,8 @@ export async function runWorkflowToolRun(
   const owner = createBlockingWorkflow(input, host);
   const inbox = openWorkflowToolRunOwnerInbox();
   const isTask = input.entry.entryPoint !== "execute";
-  if (isTask && !(await owner.register())) {
-    await reportTaskStarted(run, host);
+  if (!(await owner.register())) {
+    if (isTask) await reportTaskStarted(run, host);
     return;
   }
   const started = startWorkflowBody({ ...run, host, owner: inbox.owner });
@@ -148,6 +148,9 @@ async function reportTaskStarted(
 function applyControlMessage(started: StartedWorkflowBody, message: unknown): void {
   if (!isWorkflowToolRunControlMessage(message)) return;
   if (isWorkflowToolRunAskDecision(message)) {
+    if (message.kind === "answer" && message.responderAuth !== undefined) {
+      started.taintSteeredBy(message.responderAuth);
+    }
     started.asks.settle(message);
     return;
   }

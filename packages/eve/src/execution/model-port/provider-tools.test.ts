@@ -1,4 +1,4 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { anthropic } from "@ai-sdk/anthropic";

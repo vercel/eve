@@ -69,6 +69,7 @@ export async function turnWorkflow(rawInput: unknown): Promise<void> {
     sessionId,
     sessionState: interrupted.sessionState,
     sessionTimeoutControl: createSessionTimeoutControl({
+      ...(prepared.input.retention !== undefined && { retention: prepared.input.retention }),
       sessionId,
       timeoutMs: prepared.sessionTimeoutMs,
     }),

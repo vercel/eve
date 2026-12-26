@@ -135,21 +135,79 @@ export async function runMcpTool(
   return { ...output, _boundary: boundary };
 }
 
+interface ParsedSemver {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly prerelease: readonly string[] | undefined;
+}
+
+const SEMVER_RE =
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+function parseSemver(version: string): ParsedSemver | undefined {
+  const match = SEMVER_RE.exec(version.trim());
+  if (match === null) return undefined;
+  const [, major, minor, patch, prerelease] = match;
+  if (major === undefined || minor === undefined || patch === undefined) return undefined;
+  return {
+    major: Number(major),
+    minor: Number(minor),
+    patch: Number(patch),
+    prerelease: prerelease === undefined ? undefined : prerelease.split("."),
+  };
+}
+
+function comparePrerelease(a: readonly string[], b: readonly string[]): number {
+  const length = Math.min(a.length, b.length);
+  for (let i = 0; i < length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (left === undefined || right === undefined || left === right) continue;
+    const leftNum = /^\d+$/.test(left);
+    const rightNum = /^\d+$/.test(right);
+    if (leftNum && rightNum) return Number(left) - Number(right);
+    if (leftNum !== rightNum) return leftNum ? -1 : 1;
+    return left < right ? -1 : 1;
+  }
+  return a.length - b.length;
+}
+
+const TARGET_VERSION = parseSemver(AGENT_BROWSER_SANDBOX_VERSION);
+
 function assertMatchingVersion(installed: string | undefined): void {
-  if (installed !== undefined && !matchesPackageMinor(installed)) {
+  if (installed !== undefined && !isCompatibleVersion(installed)) {
     throw versionMismatchError(installed);
   }
 }
 
 function versionMismatchError(installed: string): Error {
+  const label = installed.trim() || "unknown";
+  const requirement =
+    TARGET_VERSION === undefined
+      ? AGENT_BROWSER_SANDBOX_VERSION
+      : `${TARGET_VERSION.major}.${TARGET_VERSION.minor}.x >= ${AGENT_BROWSER_SANDBOX_VERSION}`;
   return new Error(
-    `agent-browser ${installed} in the sandbox does not match @eve/agent-browser ${AGENT_BROWSER_SANDBOX_VERSION}. Install agent-browser@${AGENT_BROWSER_SANDBOX_VERSION} or set installSpec to it.`,
+    `agent-browser ${label} in the sandbox does not match @eve/agent-browser (requires ${requirement}). Install agent-browser@${AGENT_BROWSER_SANDBOX_VERSION} or set installSpec to it.`,
   );
 }
 
-function matchesPackageMinor(version: string): boolean {
-  const minor = (v: string) => v.split(".").slice(0, 2).join(".");
-  return minor(version) === minor(AGENT_BROWSER_SANDBOX_VERSION);
+function isCompatibleVersion(version: string): boolean {
+  const installed = parseSemver(version);
+  if (installed === undefined || TARGET_VERSION === undefined) return false;
+  if (installed.major !== TARGET_VERSION.major || installed.minor !== TARGET_VERSION.minor) {
+    return false;
+  }
+  if (installed.patch !== TARGET_VERSION.patch) {
+    return installed.patch > TARGET_VERSION.patch;
+  }
+  if (TARGET_VERSION.prerelease === undefined) {
+    return installed.prerelease === undefined;
+  }
+  if (installed.prerelease === undefined) {
+    return true;
+  }
+  return comparePrerelease(installed.prerelease, TARGET_VERSION.prerelease) >= 0;
 }
 
 function configEnv(): string[] {
@@ -188,7 +246,7 @@ async function installIfMissingOrStale(
 ): Promise<void> {
   const config = extension.config;
   const installed = await probeVersion(sandbox, abortSignal);
-  if (installed !== undefined && matchesPackageMinor(installed)) {
+  if (installed !== undefined && isCompatibleVersion(installed)) {
     return;
   }
   const userOwned = config.installSpec !== undefined || config.binary !== "agent-browser";
@@ -207,7 +265,7 @@ async function installIfMissingOrStale(
     abortSignal,
   );
   const reinstalled = await probeVersion(sandbox, abortSignal);
-  if (reinstalled === undefined || !matchesPackageMinor(reinstalled)) {
+  if (reinstalled === undefined || !isCompatibleVersion(reinstalled)) {
     throw versionMismatchError(reinstalled ?? "missing");
   }
 }

@@ -7,14 +7,12 @@ import { after, before, test } from "node:test";
 
 import type { ToolDefinition } from "eve/tools";
 
-import { buildAgentGraphFromSource } from "../../../eve/dist/src/compiler/build-agent-graph.js";
-import type { CompilerDiagnostic } from "../../../eve/dist/src/compiler/diagnostics.js";
-import { discoverAgent } from "../../../eve/dist/src/discover/discover-agent.js";
+import { buildStaticManifest } from "../../../eve/dist/src/compiler/build-manifest.js";
+import { dynamicEvaluate, isDynamicSentinel } from "../../../eve/dist/src/dynamic/definition.js";
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
 } from "../../../eve/dist/src/internal/nitro/host/build-extension.js";
-import { declared } from "../../../eve/dist/src/runtime/types.js";
 import { toInputSchema } from "../../../eve/dist/src/tools/schema.js";
 
 const packageRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -59,37 +57,34 @@ async function compileConsumer(name: string, gitConfig: string) {
     `import git from "eve-git";\nexport default git(${gitConfig});\n`,
   );
   await writeFile(join(appRoot, "agent", "instructions.md"), "Publish changes.\n");
-  const discovered = await discoverAgent({ appRoot, agentRoot: join(appRoot, "agent") });
+  const result = await buildStaticManifest({ startPath: appRoot, writeToDisk: false });
   assert.deepEqual(
-    discovered.diagnostics.filter((item) => item.severity === "error"),
+    result.diagnostics.filter((item) => item.severity === "error"),
     [],
   );
-  const diagnostics: CompilerDiagnostic[] = [];
-  const { graph } = await buildAgentGraphFromSource(discovered.manifest, { diagnostics });
-  assert.deepEqual(
-    diagnostics.filter((item) => item.severity === "error"),
-    [],
-  );
-  return graph.root.agent;
+  return result;
 }
 
 test("built extension mounts as git with only session-resolved GitHub contributions", async () => {
-  const agent = await compileConsumer("git-manifest-consumer", "{}");
-  assert.ok(declared(agent, "skill").some(({ slug }) => slug === "git__pr"));
-  assert.ok(declared(agent, "instructions").some(({ slug }) => slug === "git__github"));
-  assert.ok(declared(agent, "tool").some(({ slug }) => slug === "git__gh"));
-  assert.ok(!agent.tools.some(({ name }) => name.startsWith("git__")));
+  const result = await compileConsumer("git-manifest-consumer", "{}");
+  const rootSlots = result.nodeSlots.__root__!;
+  assert.ok(Object.keys(rootSlots.skills).includes("git__pr"));
+  assert.ok(
+    rootSlots.instructions.some((entry) => entry.sourceId.includes("ext:git:instructions/github")),
+  );
+  assert.ok(Object.keys(rootSlots.tools).includes("git__gh"));
+  assert.ok(isDynamicSentinel(result.agentConfig.tools?.git__gh));
 });
 
 test("git__gh resolves an executable tool when GitHub is configured", async () => {
-  const agent = await compileConsumer(
+  const result = await compileConsumer(
     "git-gh-consumer",
     '{ github: { connector: "github/acme-bot", authorize: () => true, async broker() {}, principalType: "app" } }',
   );
-  const resolver = declared(agent, "tool").find(({ slug }) => slug === "git__gh");
-  assert.ok(resolver);
+  const entry = result.agentConfig.tools?.git__gh;
+  assert.ok(isDynamicSentinel(entry));
 
-  const tool = (await resolver.evaluate({} as never)) as ToolDefinition | null;
+  const tool = (await dynamicEvaluate(entry)({} as never)) as ToolDefinition | null;
   assert.ok(tool, "gh resolved to null with github configured");
   const schema = toInputSchema(tool.inputSchema);
   assert.ok(schema);

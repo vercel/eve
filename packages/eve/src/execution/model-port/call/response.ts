@@ -31,7 +31,6 @@ export function withCallResults(input: {
     approvalRequests: calls.approvals,
     continuations: calls.continuations,
     policyApprovals: calls.policyApprovals,
-    promotedTasks: calls.promotedTasks,
     response: {
       ...stepResult.response,
       messages: appendMissingToolResultMessages({
@@ -44,7 +43,6 @@ export function withCallResults(input: {
       ...((stepResult.toolResults ?? []) as TypedToolResult<ToolSet>[]),
       ...calls.toolResults,
     ],
-    workflow: calls.workflow,
   };
 }
 

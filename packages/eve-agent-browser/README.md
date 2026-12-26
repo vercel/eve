@@ -2,7 +2,7 @@
 
 An [eve](https://eve.dev) extension that gives your agent 42 browser automation tools backed by [agent-browser](https://agent-browser.dev), running inside the agent's sandbox. Tools cover navigation, accessibility snapshots with element refs, form interaction, screenshots, JavaScript evaluation, tabs, and network and console inspection.
 
-This package ports [`@agent-browser/eve`](https://github.com/vercel-labs/agent-browser/tree/main/packages/%40agent-browser/eve) into the eve workspace. It targets agent-browser 0.45.0 and requires eve 1.0 or later.
+This package ports [`@agent-browser/eve`](https://github.com/vercel-labs/agent-browser/tree/main/packages/%40agent-browser/eve) into the eve workspace. It targets agent-browser 0.45.1 and requires eve 1.0 or later.
 
 ## Install and mount
 
@@ -63,7 +63,7 @@ export default browser({
 
   // Installation
   autoInstall: true,
-  installSpec: undefined, // defaults to agent-browser@0.45.0; must match its minor
+  installSpec: undefined, // defaults to agent-browser@0.45.1; same minor, at least 0.45.1
   installBrowser: true,
   installSystemDependencies: true,
 
@@ -130,7 +130,7 @@ export default disableTool();
 
 Each tool runs one `agent-browser mcp call` process in the sandbox returned by `ctx.getSandbox()`. Browser state lives in the session daemon inside that sandbox. Calls pass the tool context's cancellation signal to sandbox commands and have a 180-second response deadline for sandbox acquisition, installation, version probes, and command execution. A deadline reports failure; it does not confirm that the underlying process stopped. Inspect the live page before repeating a state-changing action after a timeout.
 
-With auto-install enabled, the extension probes the CLI on every call. A missing or different-minor default install is replaced. An installed custom binary or custom install spec with a mismatched version produces an install hint instead. Responses carrying another minor version are rejected even when auto-install is disabled. Snapshot retries once after a reported CDP error.
+With auto-install enabled, the extension probes the CLI on every call. A missing, different-minor, or older-patch default install is replaced. An installed custom binary or custom install spec with an incompatible version produces an install hint instead. Responses carrying an incompatible version (another minor or a patch older than 0.45.1) are rejected even when auto-install is disabled. Snapshot retries once after a reported CDP error.
 
 ## Develop
 
@@ -145,7 +145,7 @@ pnpm --filter @eve/agent-browser typecheck
 
 Tests exercise the built extension against in-memory sandbox doubles. They don't launch Chromium or verify a live sandbox provider.
 
-The MCP catalog and sandbox command helpers in `extension/lib/mcp-tools.json`, `shared.ts`, and `version.ts` are copied from `vercel-labs/agent-browser` at commit `f0a98351ec920bd826b22c98dacf8414f04b9832` (agent-browser 0.45.0), under Apache-2.0. When upgrading the CLI target, refresh those files together, review the exposed tools against the catalog, and run the package tests. The published sandbox helpers use these local copies, so consumers don't need `@agent-browser/sandbox`.
+The MCP catalog and sandbox command helpers in `extension/lib/mcp-tools.json`, `shared.ts`, and `version.ts` are copied from `vercel-labs/agent-browser` at commit `d0f06133e8e30f699c6ac7d435e4dd04c899beea` (agent-browser 0.45.1), under Apache-2.0. When upgrading the CLI target, refresh those files together, review the exposed tools against the catalog, and run the package tests. The published sandbox helpers use these local copies, so consumers don't need `@agent-browser/sandbox`.
 
 ## License
 

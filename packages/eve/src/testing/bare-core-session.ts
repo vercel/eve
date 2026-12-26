@@ -25,7 +25,6 @@ import {
   type CoreSessionSendOptions,
 } from "#embed/core-session.js";
 import { compactHistory } from "#execution/compaction/control.js";
-import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
 import type { AgentSettings } from "#execution/core/effective-agent-config.js";
 import { createKernel } from "#execution/core/kernel-host.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
@@ -417,10 +416,7 @@ export function createBareStepRunner({
     },
   };
   return async (session, input) => {
-    const hostPorts = mergeCoreHost(
-      mergeCoreHost(coreHost(), { host: { backgroundTasks: defaultBackgroundTasksPort } }),
-      config.hostPorts ?? {},
-    );
+    const hostPorts = mergeCoreHost(coreHost(), config.hostPorts ?? {});
     const defaultSession = {
       auth: { current: null, initiator: null },
       sessionId: session.sessionId,

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import { McpConnectionClient } from "#connections/runtime/mcp-client.js";
 import type { McpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 
 export class McpClientPool {
   readonly #entries = new Map<string, PoolEntry>();

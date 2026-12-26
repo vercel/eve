@@ -17,14 +17,13 @@ import {
   type ResolveHarnessModel,
 } from "#definitions/harness/model-stage.js";
 import { announce } from "#definitions/messages.js";
-import type { StackContinuationBuilder } from "#execution/core/continuation-driver.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
-import type { BackgroundTasksPort, HarnessSession } from "#harness/types.js";
+import type { HarnessSession } from "#harness/types.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
@@ -151,7 +150,6 @@ export const section = (
 });
 
 export type StepInfo = {
-  readonly backgroundTasks?: BackgroundTasksPort;
   readonly endsTurn: boolean;
   readonly finalReplyOnly: boolean;
   readonly session: Pick<HarnessSession, "outputSchema" | "rootSessionId"> & {
@@ -164,7 +162,6 @@ export type StepSource = {
   readonly ctx: ContextAccessor;
   readonly endsTurn?: boolean;
   readonly finalReplyOnly: boolean;
-  readonly hostPorts?: { readonly host: { readonly backgroundTasks?: BackgroundTasksPort } };
   readonly session: StepInfo["session"] & { readonly history?: readonly ModelMessage[] };
   readonly view?: () => SessionView;
 };
@@ -212,7 +209,6 @@ type Resolver<T> = (run: InternalLayerRun, below: () => Promise<T>) => Promise<T
 
 export type HarnessLayer = {
   readonly compiledHook?: true;
-  readonly continuationBuilder?: StackContinuationBuilder;
   readonly definition?: HD.HarnessDefinition;
   readonly id?: string;
   readonly install?: (ctx: ContextContainer) => Promise<void> | void;
@@ -220,6 +216,7 @@ export type HarnessLayer = {
   readonly prepareAnnouncements?: (run: InternalLayerRun) => Promise<unknown>;
   readonly prepareSystem?: (run: InternalLayerRun) => Promise<unknown>;
   readonly prepareTools?: (run: InternalLayerRun) => Promise<unknown>;
+  readonly prepareTurnContext?: (run: InternalLayerRun) => (() => void) | undefined;
   readonly resolveAnnouncements?: Resolver<Readonly<Record<string, Announcement>>>;
   readonly resolveHarnessModel?: ResolveHarnessModel;
   readonly resolveMessages?: Resolver<readonly AnchoredEntry[]>;
@@ -240,7 +237,6 @@ export const EMPTY_STACK: HarnessStack = { activeStages: 0, layers: [], naked: f
 export const observerCtxFor = (run: InternalLayerRun): HD.HarnessObserverContext => {
   const s = run.where.step;
   const base = HC.harnessObserverContext(run.container, {
-    backgroundTasks: s?.backgroundTasks,
     finalReplyOnly: s?.finalReplyOnly,
     history: run.where.history ?? run.where.call?.record ?? [],
     outputSchema: s?.session.outputSchema,
@@ -319,6 +315,8 @@ function publicToolsResolver(layer: HarnessLayer): Resolver<ToolTable> | undefin
     const toolsCtx: HD.HarnessToolsContext = {
       ...observerCtxFor(run),
       isSubagent,
+      listLazy: async (filter) =>
+        (await runOutsideReadOnlyState(async () => (await load()).lazySource?.list(filter))) ?? [],
       model: run.model,
       get namespaces() {
         return (lower ?? run.tools).lazySource?.namespaces ?? [];
@@ -512,13 +510,34 @@ export const takeBlockingFailure = (ctx: object): unknown => {
   return failure;
 };
 
-const stageEntries = <K extends "request" | "toolResult">(stack: HarnessStack, stage: K) =>
-  hasStage(stack, stage)
-    ? stack.layers.flatMap((layer) => {
-        const fn = (layer.definition as HD.InternalHarnessDefinition | undefined)?.[stage];
-        return typeof fn === "function" ? [{ fn, label: layer.label }] : [];
-      })
-    : [];
+function stageEntries<K extends "request" | "steerWork" | "toolResult">(
+  stack: HarnessStack,
+  stage: K,
+): { readonly fn: NonNullable<HD.HarnessDefinition[K]>; readonly label: string }[] {
+  if (!hasStage(stack, stage)) return [];
+  return stack.layers.flatMap((layer) => {
+    const fn = layer.definition?.[stage];
+    return typeof fn === "function" ? [{ fn, label: layer.label }] : [];
+  });
+}
+
+export const hasSteerWorkStage = (stack: HarnessStack | undefined): boolean =>
+  stack !== undefined && hasStage(stack, "steerWork");
+
+export function evaluateSteerWork(
+  stack: HarnessStack,
+  ctx: HD.HarnessSteerWorkContext,
+  defaultAction: "keep" | "cancel",
+): Promise<HD.SteerWorkDecision> {
+  const layers = stageEntries(stack, "steerWork");
+  if (layers.length === 0) return Promise.resolve(defaultAction);
+  return runOnion(
+    layers,
+    undefined,
+    ({ fn }, _, below) => runInReadOnlyState(() => fn(ctx, below), "steerWork"),
+    (): HD.SteerWorkDecision => defaultAction,
+  );
+}
 
 export function runRequestStage(
   stack: HarnessStack,
@@ -588,7 +607,6 @@ const makeWhere = (
   metadataOnly: extra.metadataOnly,
   signal: extra.run?.abortSignal ?? step.config.abortSignal,
   step: {
-    backgroundTasks: step.hostPorts?.host.backgroundTasks,
     endsTurn: step.endsTurn ?? false,
     finalReplyOnly: step.finalReplyOnly,
     session: step.session,
@@ -673,7 +691,6 @@ export function harnessStepDraft(
                 definition: HC.coreToolDefinition(
                   REPLY_TOOL_NAME,
                   HC.structuredReplyTool(outputSchema, {
-                    backgroundTasks: input.where.step?.backgroundTasks,
                     framework: true,
                     session: input.where.step?.session,
                   }),
@@ -712,15 +729,61 @@ export function harnessStepDraft(
   const loadSystem = runStage<readonly Section[]>([], "System", async () =>
     baseRun(await loadTools(), []),
   );
+  const runTurnContext = runStage<readonly EveModelMessage[]>([], "TurnContext", async () =>
+    baseRun(await loadTools(), await loadSystem()),
+  );
+  const prepareTurnContextLayers: NonNullable<HarnessLayer["prepareTurnContext"]>[] = [];
+  if (hasNativeAsyncContext) {
+    for (const layer of stack.layers) {
+      if (layer.prepareTurnContext !== undefined) {
+        prepareTurnContextLayers.push(layer.prepareTurnContext);
+      } else if (typeof layer.definition?.turnContext === "function") {
+        break;
+      }
+    }
+    prepareTurnContextLayers.reverse();
+  }
   return {
     announcements: runStage<Readonly<Record<string, Announcement>>>({}, "Announcements", async () =>
       baseRun(await loadTools(), []),
     ),
     system: loadSystem,
     tools: loadTools,
-    turnContext: runStage<readonly EveModelMessage[]>([], "TurnContext", async () =>
-      baseRun(await loadTools(), await loadSystem()),
-    ),
+    turnContext:
+      prepareTurnContextLayers.length === 0
+        ? runTurnContext
+        : once(() =>
+            withCtx(async () => {
+              const tools = await loadTools();
+              const controller = new AbortController();
+              const outerSignal = input.where.signal;
+              const onOuterAbort = () => controller.abort(outerSignal?.reason);
+              if (outerSignal !== undefined) {
+                if (outerSignal.aborted) controller.abort(outerSignal.reason);
+                else outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+              }
+              const earlyRun: InternalLayerRun = {
+                ...baseRun(tools, []),
+                where: { ...input.where, signal: controller.signal },
+              };
+              const cleanups: (() => void)[] = [];
+              for (const prepare of prepareTurnContextLayers) {
+                try {
+                  const cleanup = prepare(earlyRun);
+                  if (cleanup !== undefined) cleanups.push(cleanup);
+                } catch {}
+              }
+              try {
+                return await runTurnContext();
+              } catch (error) {
+                controller.abort(error);
+                throw error;
+              } finally {
+                outerSignal?.removeEventListener("abort", onOuterAbort);
+                for (const cleanup of cleanups) cleanup();
+              }
+            }),
+          ),
   };
 }
 

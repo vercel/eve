@@ -8,11 +8,13 @@ import { contextStorage } from "#context/container.js";
 import { UploadPolicyKey } from "#context/keys.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreAgent } from "#embed/core-agent.js";
-import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
+import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
 import {
   assertChannelBindingMatch,
+  canAdmitDuringActiveTurn,
+  createInitialSessionRecord,
   fromPendingDelivery,
   joinSessionContext,
   parseSessionRecord,
@@ -335,7 +337,7 @@ describe("SessionRecord v1 schema & context split", () => {
       return createFencedActorRuntime({
         ...core,
         continuations: [
-          createBuiltinDurableDriver({ durable_sleep: durableSleep.body }, { now: () => clock }),
+          createResumableToolDriver({ durable_sleep: durableSleep.spec }, { now: () => clock }),
         ],
         lines,
         now: () => clock,
@@ -395,7 +397,7 @@ describe("SessionRecord v1 schema & context split", () => {
       return createFencedActorRuntime({
         ...core,
         continuations: [
-          createBuiltinDurableDriver({ sleep: durableSleep.body }, { now: () => clock }),
+          createResumableToolDriver({ sleep: durableSleep.spec }, { now: () => clock }),
         ],
         lines,
         now: () => clock,
@@ -541,5 +543,36 @@ describe("SessionRecord v1 schema & context split", () => {
     });
     expect(projectChannelBinding(undefined, taken, facts, 0)?.dispatchedSeq).toBe(-1);
     expect(projectChannelBinding(undefined, taken, facts)?.dispatchedSeq).toBe(-1);
+  });
+
+  it("preserves turnPolicy queue on mixed continuationWakes and message inputs while still admitting pure wakes", () => {
+    const state = createInitialSessionRecord("sess-wake-queue", 1_000).state;
+    const alice = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "human" as const,
+    };
+
+    expect(
+      canAdmitDuringActiveTurn(
+        state,
+        { continuationWakes: [{ callId: "c1", hookToken: "tok-1" }] },
+        alice,
+      ),
+    ).toBe(true);
+
+    expect(
+      canAdmitDuringActiveTurn(
+        state,
+        {
+          auth: alice,
+          continuationWakes: [{ callId: "c1", hookToken: "tok-1" }],
+          message: "Wait until turn finishes",
+          turnPolicy: "queue",
+        },
+        alice,
+      ),
+    ).toBe(false);
   });
 });

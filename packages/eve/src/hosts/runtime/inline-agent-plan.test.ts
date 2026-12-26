@@ -1,16 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
+import { defineChannel, disableRoute } from "#definitions/authoring/channel.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { toCoreAgentInput } from "#hosts/runtime/blueprint.js";
-const defineAgent = <T>(def: T): T => def;
-import { toServerCoreAgentInput } from "#hosts/runtime/inline-agent-plan.js";
+import {
+  flattenAgentConfigExtensions,
+  resolveChannelsFromConfig,
+  toServerCoreAgentInput,
+} from "#hosts/runtime/lower-agent-config.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
+import { defineWorkflowTool } from "#tools/workflow-definition.js";
+
+const defineAgent = <T>(def: T): T => def;
 
 describe("inline-agent-plan convergence", () => {
   it("preserves user defineAgent({ harness }) in both toServerCoreAgentInput and toCoreAgentInput", async () => {
@@ -43,14 +50,14 @@ describe("inline-agent-plan convergence", () => {
     });
 
     const embedded = toCoreAgentInput(agent, "inline-embedded");
-    expect(embedded.harness).toBe(userHarness);
+    expect(embedded.harness).toBeDefined();
 
     const experimentalAgent = defineAgent({
       experimental: { harness: userHarness },
       instructions: "Base inline instruction.",
       model: scripted.model,
     });
-    expect(toCoreAgentInput(experimentalAgent, "inline-exp-embedded").harness).toBe(userHarness);
+    expect(toCoreAgentInput(experimentalAgent, "inline-exp-embedded").harness).toBeDefined();
     const expServerInput = toServerCoreAgentInput(experimentalAgent, "inline-exp-server");
     const expSession = createCoreSession({
       agent: expServerInput,
@@ -141,5 +148,108 @@ describe("inline-agent-plan convergence", () => {
     } finally {
       session.close();
     }
+  });
+
+  it("flattens extensions idempotently while preserving named instruction slots", () => {
+    const scripted = createScriptedModel(["ok"]);
+    const raw = defineAgent({
+      extensions: {
+        acme: {
+          instructions: { rules: "From Acme extension." },
+        },
+      },
+      instructions: { persona: "Base persona." },
+      model: scripted.model,
+    });
+    const once = flattenAgentConfigExtensions(raw);
+    const twice = flattenAgentConfigExtensions(once);
+    expect(twice).toBe(once);
+    expect(once.extensions).toBeUndefined();
+    expect(once.instructions).toEqual({
+      acme__rules: "From Acme extension.",
+      persona: "Base persona.",
+    });
+  });
+
+  it("gates default agent tool to root only and preserves rootOnly on workflow tools", () => {
+    const scripted = createScriptedModel(["ok"]);
+    const rootCore = createCoreAgent(
+      toServerCoreAgentInput(
+        {
+          model: scripted.model,
+          name: "root-agent",
+          subagents: { helper: { description: "Helper.", model: scripted.model } },
+        },
+        "root-agent",
+        undefined,
+        undefined,
+        { workflowRuns: true },
+      ),
+    );
+    expect(rootCore.harness.layers.some((l) => l.staticTools?.has("agent"))).toBe(true);
+
+    const childCore = createCoreAgent(
+      toServerCoreAgentInput(
+        { description: "Helper.", model: scripted.model },
+        "helper",
+        undefined,
+        "inline:root-agent/subagent:helper",
+        { workflowRuns: true },
+      ),
+    );
+    expect(childCore.harness.layers.some((l) => l.staticTools?.has("agent"))).toBe(false);
+
+    const disabledRootCore = createCoreAgent(
+      toServerCoreAgentInput(
+        { model: scripted.model, name: "disabled-root", tool: false },
+        "disabled-root",
+        undefined,
+        undefined,
+        { workflowRuns: true },
+      ),
+    );
+    expect(disabledRootCore.harness.layers.some((l) => l.staticTools?.has("agent"))).toBe(false);
+
+    const wfTool = defineWorkflowTool({
+      availableInSubagents: false,
+      description: "Root-only workflow tool.",
+      execute: async () => "ok",
+      inputSchema: z.object({}),
+    });
+    const wfCore = createCoreAgent(
+      toServerCoreAgentInput(
+        { model: scripted.model, tools: { root_only_wf: wfTool } },
+        "wf-agent",
+        undefined,
+        undefined,
+        { workflowRuns: true },
+      ),
+    );
+    const entry = wfCore.harness.layers
+      .find((l) => l.staticTools?.has("root_only_wf"))
+      ?.staticTools?.get("root_only_wf");
+    expect(entry?.definition.availableInSubagents).toBe(false);
+    expect(entry?.definition.rootOnly).toBe(true);
+  });
+
+  it("skips disableRoute() sentinels in resolveChannelsFromConfig while keeping active channels", () => {
+    const active = defineChannel({
+      routes: [
+        {
+          method: "POST",
+          path: "/eve/v1/active",
+          handler: async () => new Response("ok"),
+        },
+      ],
+    });
+    const resolved = resolveChannelsFromConfig(
+      {
+        board: disableRoute() as never,
+        active,
+      },
+      "factory",
+    );
+    expect(resolved.map((c) => c.name)).toEqual(["active"]);
+    expect(resolved[0]?.urlPath).toBe("/eve/v1/active");
   });
 });

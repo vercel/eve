@@ -1,1 +1,9 @@
-["PrewarmSessionResult", "SessionEmitDataOptions", "SessionEndOptions", "sessions"]
+[
+  "ActiveTurnSnapshot",
+  "ActiveTurnTaskSummary",
+  "ActiveTurnWaitKind",
+  "PrewarmSessionResult",
+  "SessionEmitDataOptions",
+  "SessionEndOptions",
+  "sessions"
+]

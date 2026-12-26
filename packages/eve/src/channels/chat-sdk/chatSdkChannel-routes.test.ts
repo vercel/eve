@@ -196,6 +196,45 @@ describe("chatSdkChannel typed answers", () => {
   });
 });
 
+describe("chatSdkChannel pressed card buttons", () => {
+  it("resolves a pressed button's key against the card it was posted on", async () => {
+    const bridge = chatSdkChannel({
+      adapters: { test: testAdapter() },
+      logger: "warn",
+      state: memoryState(),
+      userName: "bot",
+    });
+    if (!isCompiledChannel(bridge.channel)) throw new Error("Expected a compiled channel.");
+    const interactionId = "e216a297-6d46-43dc-9274-d84e9c0e8371";
+    const state: Pick<ChatSdkChannelState, "pendingInputCards"> = {
+      pendingInputCards: {
+        "message-1": {
+          requests: [
+            {
+              interactionId,
+              request: {
+                kind: "approval",
+                options: [
+                  { id: "approve", label: "Approve" },
+                  { id: "deny", label: "Deny" },
+                ],
+              },
+            } as never,
+          ],
+          resolved: {},
+        },
+      },
+    };
+
+    const delivered = await bridge.channel.adapter.deliver?.(
+      { answers: [{ interactionId: "chat_sdk_card:0.1:message-1", optionId: "0.1" }] },
+      { session: { auth: { current: null } }, state } as never,
+    );
+
+    expect(delivered).toMatchObject({ answers: [{ interactionId, optionId: "deny" }] });
+  });
+});
+
 describe("chatSdkChannel completing a streamed reply", () => {
   function streamingReply(streamingEditIntervalMs = 0) {
     const adapter = testAdapter();
@@ -843,5 +882,122 @@ describe("chatSdkChannel uploadPolicy and fetchFile", () => {
     });
     await expect(compiled.adapter.fetchFile!(ref.toString())).rejects.toThrow("upload limit");
     expect(customFetchFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes receive() with an explicit continuationToken override and rejects empty overrides", async () => {
+    const adapter = testAdapter();
+    const bridge = chatSdkChannel({
+      adapters: { test: adapter },
+      concurrency: "concurrent",
+      logger: "warn",
+      state: memoryState(),
+      userName: "bot",
+    });
+    const compiled = compiledChannel(bridge.channel);
+    const send = vi.fn().mockResolvedValue({ deliveryId: "d1", sessionId: "s1" });
+    const from = vi.fn(() => ({ send }));
+
+    await compiled.receive!(
+      {
+        auth: null,
+        message: "hello",
+        target: {
+          adapterName: "test",
+          continuationToken: "user-session-2",
+          threadId: "test:channel:thread",
+        },
+      },
+      { from: from as never, resolveSession: vi.fn() },
+    );
+    expect(from).toHaveBeenCalledWith("user-session-2");
+
+    await expect(
+      compiled.receive!(
+        {
+          auth: null,
+          message: "hello",
+          target: {
+            adapterName: "test",
+            continuationToken: "   ",
+            threadId: "test:channel:thread",
+          },
+        },
+        { from: from as never, resolveSession: vi.fn() },
+      ),
+    ).rejects.toThrow("continuationToken must be a non-empty string");
+  });
+});
+
+describe("chatSdkChannel initialization retries", () => {
+  function bridgeWith(adapter: TestAdapter & Adapter) {
+    return chatSdkChannel({
+      adapters: { test: adapter },
+      concurrency: "concurrent",
+      logger: "silent",
+      state: memoryState(),
+      userName: "bot",
+    });
+  }
+
+  it("retries adapter initialization on the next webhook after a transient failure", async () => {
+    const adapter = testAdapter();
+    const initialize = adapter.initialize.bind(adapter);
+    let calls = 0;
+    adapter.initialize = async (chat) => {
+      calls += 1;
+      if (calls === 1) throw new Error("transient adapter failure");
+      await initialize(chat);
+    };
+    const bridge = bridgeWith(adapter);
+
+    await expect(firePress(bridge.channel)).rejects.toThrow("transient adapter failure");
+    const response = await firePress(bridge.channel);
+
+    expect(response.status).toBe(200);
+    expect(calls).toBe(2);
+    await firePress(bridge.channel);
+    expect(calls).toBe(2);
+  });
+
+  it("retries after the state adapter fails to connect", async () => {
+    const adapter = testAdapter();
+    const state = memoryState();
+    const connect = state.connect.bind(state);
+    let connects = 0;
+    state.connect = async () => {
+      connects += 1;
+      if (connects === 1) throw new Error("transient state failure");
+      await connect();
+    };
+    const bridge = chatSdkChannel({
+      adapters: { test: adapter },
+      concurrency: "concurrent",
+      logger: "silent",
+      state,
+      userName: "bot",
+    });
+
+    await expect(firePress(bridge.channel)).rejects.toThrow("transient state failure");
+    const response = await firePress(bridge.channel);
+
+    expect(response.status).toBe(200);
+    expect(connects).toBe(2);
+  });
+
+  it("shares one adapter initialization between concurrent webhooks", async () => {
+    const adapter = testAdapter();
+    const initialize = adapter.initialize.bind(adapter);
+    let calls = 0;
+    adapter.initialize = async (chat) => {
+      calls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await initialize(chat);
+    };
+    const bridge = bridgeWith(adapter);
+
+    const responses = await Promise.all([firePress(bridge.channel), firePress(bridge.channel)]);
+
+    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    expect(calls).toBe(1);
   });
 });

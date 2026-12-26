@@ -1,8 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
+
+import { isCompiledChannel, setChannelInstrumentationKind } from "#channel/compiled-channel.js";
+import { attachSlackFiles } from "#channels/slack/attach-files.js";
+import { slackChannel } from "#channels/slack/slackChannel.js";
 
 import { executeBashOnSandbox } from "#sandbox/runtime/bash.js";
 import { runInternalCommand } from "#sandbox/runtime/internal-shell.js";
@@ -388,5 +392,98 @@ describe.skipIf(process.platform === "win32")("HostSandbox live host execution",
     }
 
     expect(await readFile(sentinel, "utf8")).toBe("precious\n");
+  });
+
+  it("verifies canonical workspace files for attachSlackFiles without bash or GNU realpath", async () => {
+    const parent = await createScratchDirectory("eve-host-attach-");
+    const workdir = join(parent, "workdir");
+    const storagePath = join(parent, "storage");
+    const outsideFile = join(parent, "secret.txt");
+    await mkdir(join(workdir, "subdir"), { recursive: true });
+    await mkdir(storagePath, { recursive: true });
+    await writeFile(outsideFile, "top-secret");
+    await writeFile(join(workdir, "report.csv"), "a,b\n1,2\n");
+    await symlink(outsideFile, join(workdir, "escape.txt"));
+
+    const harness = createSandboxEnvironmentHarness(
+      HostSandbox.environment({
+        cwd: workdir,
+        env: { PATH: "" },
+        inheritEnv: false,
+        shell: "/bin/sh",
+      }),
+    );
+    const { sandbox, state } = await harness.start({
+      appRoot: storagePath,
+      sandboxName: "host-attach-session",
+    });
+
+    const uploaded: Uint8Array[] = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/chat.getPermalink")) return Response.json({ ok: true });
+      if (url.endsWith("/files.getUploadURLExternal")) {
+        return Response.json({
+          file_id: "F_HOST_1",
+          ok: true,
+          upload_url: "https://slack-host-test.local/upload/F_HOST_1",
+        });
+      }
+      if (url.includes("/upload/")) {
+        uploaded.push(new Uint8Array(await new Response(init?.body).arrayBuffer()));
+        return new Response("OK", { status: 200 });
+      }
+      if (url.endsWith("/files.completeUploadExternal")) {
+        return Response.json({ files: [{ id: "F_HOST_1" }], ok: true });
+      }
+      if (url.endsWith("/conversations.replies")) {
+        return Response.json({ messages: [{ files: [{ id: "F_HOST_1" }] }], ok: true });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const channel = slackChannel({
+      api: { apiBaseUrl: "https://slack-host-test.local/api/", fetch: mockFetch },
+      credentials: { botToken: "xoxb-host-test" },
+    });
+    if (isCompiledChannel(channel)) setChannelInstrumentationKind(channel, "channel:slack");
+    const ctx = {
+      abortSignal: new AbortController().signal,
+      channel: {
+        kind: "channel:slack",
+        metadata: { channelId: "C_HOST", threadTs: "1700000000.000100" },
+      } as never,
+      getSandbox: vi.fn(async () => sandbox) as never,
+    };
+
+    try {
+      await expect(attachSlackFiles(ctx, channel, [{ path: "escape.txt" }])).resolves.toMatchObject(
+        {
+          error: expect.stringContaining("outside the sandbox"),
+          success: false,
+        },
+      );
+      await expect(attachSlackFiles(ctx, channel, [{ path: "subdir" }])).resolves.toMatchObject({
+        error: expect.stringContaining("not a regular file"),
+        success: false,
+      });
+      await expect(
+        attachSlackFiles(ctx, channel, [{ path: "missing.csv" }]),
+      ).resolves.toMatchObject({
+        error: expect.stringContaining("not found"),
+        success: false,
+      });
+      await expect(attachSlackFiles(ctx, channel, [{ path: "report.csv" }])).resolves.toEqual({
+        attached: ["report.csv"],
+        success: true,
+      });
+      expect(uploaded.map((bytes) => new TextDecoder().decode(bytes))).toEqual(["a,b\n1,2\n"]);
+    } finally {
+      await harness.endSession({
+        appRoot: storagePath,
+        sandboxName: "host-attach-session",
+        state,
+      });
+    }
   });
 });

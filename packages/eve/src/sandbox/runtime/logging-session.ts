@@ -8,6 +8,7 @@ import type {
   SandboxWriteFilesOptions,
   SandboxWriteTextFileOptions,
 } from "#shared/sandbox-session.js";
+import { wrapSandboxSession } from "#sandbox/runtime/session-wrap.js";
 import { truncateTail } from "#sandbox/runtime/truncate-output.js";
 
 const MAX_LOG_VALUE_LENGTH = 240;
@@ -19,8 +20,7 @@ export function createLoggingSandboxSession(input: {
 }): SandboxSession {
   const { log, session } = input;
 
-  return {
-    ...session,
+  return wrapSandboxSession(session, {
     async run(options: SandboxRunOptions) {
       log?.(`preparation run: ${formatCommand(options.command)}`);
       const result = await session.run(options);
@@ -53,7 +53,7 @@ export function createLoggingSandboxSession(input: {
       log?.(`preparation remove path: ${options.path}`);
       return await session.removePath(options);
     },
-  };
+  });
 }
 
 function formatPreparationRunFailure(

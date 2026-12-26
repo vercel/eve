@@ -1,22 +1,23 @@
 import { z } from "zod";
-import { defineBuiltinDurableTool, type BuiltinDurableBody } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool, type ResumableToolSpec } from "#hosts/fenced/durable-tools.js";
 import type { JsonValue } from "#shared/json.js";
 import type { ToolDefinition } from "#tools/definition.js";
 
 export function createDurableSleepTool(): {
-  readonly body: BuiltinDurableBody<{ readonly ms: number }>;
+  readonly spec: ResumableToolSpec<{ readonly ms: number }, { readonly ms: number }, JsonValue>;
   readonly tool: ToolDefinition<{ readonly ms: number }, JsonValue>;
 } {
-  const body: BuiltinDurableBody<{ readonly ms: number }> = async ({ ms }, ctx) => {
-    await ctx.sleep(ms);
-    return { sleptMs: ms };
+  const spec: ResumableToolSpec<{ readonly ms: number }, { readonly ms: number }, JsonValue> = {
+    resume: ({ ms }) => ({ done: { sleptMs: ms } }),
+    start: ({ ms }, ctx) => ({ state: { ms }, wait: { wakeAt: ctx.now() + Math.max(0, ms) } }),
   };
   return {
-    body,
-    tool: defineBuiltinDurableTool({
+    spec,
+    tool: defineResumableTool({
       description: "Pause execution durably for the requested duration in milliseconds.",
       inputSchema: z.object({ ms: z.number().nonnegative() }),
-      run: body,
+      onSteer: "keep",
+      ...spec,
     }),
   };
 }

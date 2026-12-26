@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ContextContainer } from "#context/container.js";
 import { AuthKey, SandboxKey, SessionIdKey } from "#context/keys.js";
 import { withContextScope } from "#execution/session/step-scope/run-step.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { createSessionAgent } from "#definitions/session-agent.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { withSandboxConnectionDisposal } from "#sandbox/runtime/connection-disposal.js";
 import {
@@ -11,18 +11,18 @@ import {
   sandboxConnectionPool,
   type SandboxConnectionPoolScope,
 } from "#sandbox/runtime/connection-pool.js";
-import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
+import { ensureSandboxAccess } from "#sandbox/ensure.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
-import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
+import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 import type { SandboxConnection } from "#sandbox/provider.js";
 import type { SandboxState } from "#sandbox/state.js";
 
-vi.mock("#runtime/sandbox/prepared-artifacts.js", () => ({
+vi.mock("#sandbox/prepared-artifacts.js", () => ({
   loadSandboxPreparedArtifact: vi.fn(async () => null),
 }));
 
@@ -298,16 +298,23 @@ describe("SandboxConnectionPool", () => {
 
   it("integrates with sandboxProvider, ignores ephemeral auth.attributes, and discards on step failure", async () => {
     const fixture = createTestSandboxProvider({ idleTimeoutMs: 60_000 });
-    const agent = fromCompiledBundle({
-      compiledArtifactsSource,
-      graph: {
-        root: {
-          agent: { config: { name: "test-agent" }, connections: [], definitions: [] },
-          nodeId: "__root__",
-          sandboxRegistry: fixture.registry,
-        },
-      },
-    } as never);
+    const agent = createSessionAgent({
+      adapters: undefined as never,
+      connections: () => undefined,
+      delegates: () => ({}),
+      harness: async () => ({ activeStages: 0, layers: [], naked: false }),
+      id: () => "test-agent",
+      name: () => "test-agent",
+      reference: () => ({ kind: "bundle", source: compiledArtifactsSource }),
+      revision: async () => "test",
+      roster: () => undefined as never,
+      sandbox: async () => ({
+        registry: fixture.registry,
+        template: { compiledArtifactsSource },
+      }),
+      settings: () => ({}),
+      source: compiledArtifactsSource,
+    });
     const makeCtx = (requestNonce: string) => {
       const ctx = new ContextContainer();
       ctx.set(AuthKey, {

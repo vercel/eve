@@ -133,6 +133,9 @@ export default defineHook({
           : {
               current: event.data.turnId,
               previous: state.current,
+              ...(state.history &&
+                state.history.turn === state.current &&
+                state.current === event.data.follows && { history: state.history }),
               currentTargets: [],
               previousTargets: state.currentTargets,
               pendingObservations: state.pendingObservations ?? [],
@@ -274,11 +277,11 @@ export default defineHook({
             const signal = AbortSignal.any([ctx.occurrence.abortSignal, AbortSignal.timeout(2500)]);
             signal.throwIfAborted();
             const result = await awaitChunkWithSignal(
-              reviewExchange(review, ctx.view, event.data.turnId, ctx.session.auth, signal),
+              reviewExchange(extension.config, ctx, event.data.turnId, signal),
               signal,
             );
             if (result.aborted) sample.transcript = "unavailable";
-            else if (result.value) sample.transcript = result.value;
+            else if (result.value) Object.assign(sample, result.value);
           } catch {
             sample.transcript = "unavailable";
           }

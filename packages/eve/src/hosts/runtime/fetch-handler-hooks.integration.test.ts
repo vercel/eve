@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SUBAGENT_SESSION_MARKER } from "#embed/core-subagents.js";
+import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
 import { EVE_STREAM_TAIL_INDEX_HEADER } from "#protocol/session-http.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { createScriptedModel } from "#testing/scripted-model.js";

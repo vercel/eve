@@ -1,6 +1,6 @@
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { PreparedDispatchTarget } from "#tools/behavior.js";
-import type { WorkflowToolEntryPoint } from "#execution/core/workflow-entry-point.js";
+import type { WorkflowToolEntryPoint } from "#execution/core/tool-registration.js";
 
 export function entryPointOf(
   definition: HarnessToolDefinition | undefined,

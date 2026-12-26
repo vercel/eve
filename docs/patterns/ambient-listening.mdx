@@ -271,7 +271,75 @@ Keep `guidance` and `context` limited to text you wrote. Never put message text 
 
 To run without a decision model, remove the two `if (await skip...) return null;` lines. Each accepted unmentioned message then starts or joins an agent turn.
 
-If you enable [multiplayer steering](../concepts/security-model#let-another-persons-message-join) with `turnPolicy: { mode: "steer", principal: "retain" }`, return it only on addressed messages (mentions and DMs) rather than setting it at the channel level. Otherwise unmentioned side-chat can interrupt another person's active turn, trigger the caller identity hold, or end that turn early if the model calls `no_reply`.
+If you enable [multiplayer steering](../concepts/security-model#let-another-persons-message-join) with `turnPolicy: { mode: "steer", principal: "retain" }`, avoid setting it at the channel level on an ambient thread. Otherwise unmentioned side-chat can interrupt another person's active turn, trigger the caller identity hold, or end that turn early if the model calls `no_reply`.
+
+## Triage messages during an active turn
+
+Call `ctx.activeTurn()` in `onMessage` to inspect a thread's running or paused turn before fetching thread history or calling `decide`. It returns a server-side, token-free [`ActiveTurnSnapshot`](/docs/channels/custom#active-turn-snapshots) without waking or creating a session, or `undefined` when the thread has no session.
+
+- **Same-caller fast path:** When `active.status !== "idle"` and `active.caller?.id === auth.principalId`, steer the turn directly without a Slack history fetch or decision-model call.
+- **Channel-owned screening for other participants:** When someone else posts without a mention during an active turn, screen the message in `onMessage` and return `null` for side-chat. Dropped messages never reach the session or add their author to `steeredBy`.
+
+```ts title="agent/channels/slack.ts"
+import { connectSlackCredentials } from "@vercel/connect/eve";
+import { defaultSlackAuth, slackChannel } from "eve/channels/slack";
+import { skipFollowedReply } from "../lib/ambient/filter";
+
+const THREAD_GUIDANCE =
+  "This reply doesn't mention you. Answer only if it's meant for you; " +
+  "otherwise call `no_reply`.";
+
+const ACTIVE_TURN_GUIDANCE =
+  "Another participant posted during an active turn. Address any relevant note " +
+  "without dropping the original caller's request, and do not call `no_reply` " +
+  "just because this note is unrelated.";
+
+export default slackChannel({
+  credentials: connectSlackCredentials("slack/my-agent"),
+  async onMessage(ctx, message) {
+    if (message.author?.isBot !== false) return null;
+
+    const auth = defaultSlackAuth(message, ctx);
+    const isDirectMessage = message.raw.channel_type === "im";
+    if (ctx.isBotMentioned() || ctx.slack.codeChannel || isDirectMessage) {
+      return { auth };
+    }
+
+    if (ctx.edit) {
+      return { auth, status: "deferred", guidance: THREAD_GUIDANCE };
+    }
+    if (message.threadTs === message.ts) return null;
+
+    const active = await ctx.activeTurn();
+    if (active === undefined) return null;
+
+    // Fast-path follow-ups from the active turn's caller without a history fetch or decide() call.
+    if (
+      active.status !== "idle" &&
+      auth !== null &&
+      active.caller?.id === auth.principalId
+    ) {
+      return { auth, turnPolicy: "steer" };
+    }
+
+    // Screen other participants' unmentioned messages before letting them join an active turn.
+    if (await skipFollowedReply(ctx, message)) return null;
+
+    if (active.status !== "idle") {
+      return {
+        auth,
+        status: "deferred",
+        guidance: ACTIVE_TURN_GUIDANCE,
+        turnPolicy: { mode: "steer", principal: "retain" },
+      };
+    }
+
+    return { auth, status: "deferred", guidance: THREAD_GUIDANCE };
+  },
+});
+```
+
+When a long turn on Vercel Workflow exceeds the bounded tail read, `active.truncated` is `true` and `active.caller` is unset. The fast path then skips and falls through to `skipFollowedReply`. `ctx.activeTurn()` is advisory: eve's turn admission and approval rules still enforce caller identity checks.
 
 ## Tune and monitor
 

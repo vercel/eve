@@ -1,4 +1,5 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { ActiveTurnSnapshot } from "#shared/active-turn.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 
@@ -353,6 +354,8 @@ export interface Runtime {
   getStreamTailInfo?(sessionId: string): Promise<SessionStreamTailInfo>;
 
   getStreamVersion?(sessionId: string): Promise<string | undefined>;
+
+  getTurnState?(sessionId: string): Promise<ActiveTurnSnapshot>;
 
   readChildBinding?(
     sessionId: string,

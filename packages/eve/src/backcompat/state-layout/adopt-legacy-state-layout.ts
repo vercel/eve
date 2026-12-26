@@ -2,8 +2,8 @@ import { resolveKey } from "#context/key.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import { IncompatibleStateLayoutError } from "#context/serialize.js";
 import { mountedStateKeyName } from "#definitions/authoring/state.js";
-import { loadHostMetadata } from "#runtime/loaders/bundled-artifacts.js";
-import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
+import { loadHostMetadata } from "#execution/session/runtime-artifacts-source.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 
 const AGENT_FIELDS: ReadonlySet<string> = new Set([
   BUNDLE_CONTEXT_KEY_NAME,
@@ -12,14 +12,13 @@ const AGENT_FIELDS: ReadonlySet<string> = new Set([
 
 export async function adoptLegacyStateLayout(
   data: Record<string, unknown>,
-  bundle: CompiledBundle,
+  agent: Pick<SessionAgent, "hostMetadata" | "source">,
 ): Promise<Record<string, unknown>> {
   const mounts =
-    bundle.extensionMounts ??
-    bundle.hostMetadata?.extensionMounts ??
-    bundle.agentGraph?.extensionMounts ??
-    (await loadHostMetadata({ compiledArtifactsSource: bundle.compiledArtifactsSource }))
-      .extensionMounts;
+    agent.hostMetadata?.extensionMounts ??
+    (agent.source !== undefined
+      ? (await loadHostMetadata({ compiledArtifactsSource: agent.source })).extensionMounts
+      : []);
   const adopted: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(data)) {
     if (value === undefined) continue;

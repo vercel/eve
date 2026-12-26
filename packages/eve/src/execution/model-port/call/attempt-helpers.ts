@@ -62,7 +62,8 @@ import { credentialErrorIn, rejectsCredential, toModelCallError } from "./errors
 import { buildGatewayAttributionHeaders, gatewayAgentTag } from "./model.js";
 import { modelInstructions, withTrailingUserNote } from "./request.js";
 
-const MODEL_OUTPUT_TIMEOUT_MS = 10 * 60_000;
+const MODEL_FIRST_CHUNK_TIMEOUT_MS = 4 * 60_000;
+const MODEL_OUTPUT_TIMEOUT_MS = 6 * 60_000;
 const EMPTY_META: CallAttemptMeta = { explicit: new Set() };
 
 class WrappedStageError {
@@ -121,6 +122,7 @@ export function streamModelAttempt(
 ): ReturnType<typeof streamText<ToolSet>> {
   validateToolChoiceAndTimeout(override.toolChoice, override.timeout, options.tools, "call");
   const toolChoice = toAiSdkToolChoice(override.toolChoice);
+  const totalMs = override.timeout?.totalMs;
   return streamText({
     ...options,
     ...(toolChoice !== undefined && { toolChoice }),
@@ -128,7 +130,8 @@ export function streamModelAttempt(
     reasoning: override.reasoning ?? options.reasoning,
     timeout: {
       chunkMs: override.timeout?.chunkMs ?? MODEL_OUTPUT_TIMEOUT_MS,
-      firstChunkMs: override.timeout?.firstChunkMs ?? MODEL_OUTPUT_TIMEOUT_MS,
+      firstChunkMs: override.timeout?.firstChunkMs ?? MODEL_FIRST_CHUNK_TIMEOUT_MS,
+      ...(totalMs !== undefined && { totalMs }),
     },
   });
 }
@@ -353,6 +356,7 @@ export function refreshSwitchedRequest(
   defaultTools?: HarnessRequest["tools"],
 ): HarnessRequest {
   return definedFields<HarnessRequest>({
+    allowEmptyStop: current.allowEmptyStop,
     instructions: explicit.has("instructions")
       ? current.instructions
       : (defaultInstructions ?? current.instructions),

@@ -4,7 +4,7 @@ import type { Route, RouteMiss } from "./step-catalog.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import { isObject } from "#shared/guards.js";
 import type { Callable as CoreCallable } from "#shared/step-catalog.js";
 import type { DynamicToolEntry } from "#tools/definition.js";

@@ -180,7 +180,7 @@ export function assembleCoreAgent(
   const toolMap = new Map<string, HarnessToolDefinition>();
   for (const [name, def] of Object.entries(tools ?? {})) {
     toolMap.set(name, coreToolDefinition(name, def));
-    if (Object.isExtensible(def)) {
+    if (Object.isExtensible(def) && !(DEFINITION_KEY in def)) {
       Object.defineProperty(def, DEFINITION_KEY, {
         configurable: true,
         value: `tool:${JSON.stringify([name, def.description])}`,
@@ -218,7 +218,7 @@ export function assembleCoreAgent(
       resolveTools: async (_run, below) => {
         const lower = await below();
         const entries = new Map(lower.entries);
-        for (const [name, entry] of staticEntries) if (!entries.has(name)) entries.set(name, entry);
+        for (const [name, entry] of staticEntries) entries.set(name, entry);
         return { ...lower, entries };
       },
       staticTools: staticEntries,
@@ -243,15 +243,20 @@ export function assembleCoreAgent(
     {
       id: "core.model",
       label: "core#model",
-      resolveModel: (run, below) => {
+      resolveModel: async (run, below) => {
         if (run.where.model?.purpose === "compaction") {
-          const reference =
-            run.container.get(DynamicSubagentAgentConfigKey)?.compaction?.model ??
-            compaction?.model;
-          return reference !== undefined ? { reference } : below();
+          const dynamicCompaction = run.container.get(DynamicSubagentAgentConfigKey)?.compaction
+            ?.model;
+          if (dynamicCompaction !== undefined) return { reference: dynamicCompaction };
+          return (
+            (await below()) ??
+            (compaction?.model !== undefined ? { reference: compaction.model } : undefined)
+          );
         }
+        const lower = await below();
+        if (lower !== undefined) return lower;
         return model === undefined
-          ? below()
+          ? undefined
           : typeof model === "string"
             ? { reference: modelReference }
             : { model, reference: modelReference };

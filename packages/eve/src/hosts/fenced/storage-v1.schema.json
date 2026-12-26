@@ -108,6 +108,7 @@
         "outputSchema": { "type": "object" },
         "answers": { "type": "array" },
         "authorizationCallbacks": { "type": "array" },
+        "continuationWakes": { "type": "array" },
         "runtimeActionResults": { "type": "array" },
         "delegatedUsage": { "type": "object" },
         "deliveries": { "type": "array" },

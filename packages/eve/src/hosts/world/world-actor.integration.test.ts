@@ -4,7 +4,7 @@ import type { World } from "@workflow/world";
 import { z } from "zod";
 import { defineState } from "#definitions/authoring/state.js";
 import { mockModel } from "#evals/mock-model.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import type { WorldActorRuntime } from "#hosts/world/world-actor.js";
 import { createWorldAgentRuntime } from "#hosts/world/world-subagents.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -225,16 +225,17 @@ function backendSuite(name: string, open: () => Promise<TestWorldBackend>) {
           modelContextWindowTokens: 128_000,
           name: "world-durable",
           tools: {
-            job: defineBuiltinDurableTool({
+            job: defineResumableTool<
+              { readonly ms: number },
+              { readonly fetched: { readonly ok: true } }
+            >({
               description: "Fetch, then sleep.",
               inputSchema: z.object({ ms: z.number() }),
-              run: async ({ ms }, ctx) => {
-                const fetched = await ctx.step("fetch", () => {
-                  stepRuns.push("fetch");
-                  return { ok: true };
-                });
-                await ctx.sleep(ms);
-                return { fetched };
+              onSteer: "keep",
+              resume: ({ fetched }) => ({ done: { fetched } }),
+              start: ({ ms }, ctx) => {
+                stepRuns.push("fetch");
+                return { state: { fetched: { ok: true } }, wait: { wakeAt: ctx.now() + ms } };
               },
             }),
           },

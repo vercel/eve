@@ -25,8 +25,15 @@
   },
   "e2e": {
     "modelMatrix": "full",
+    "additionalModels": [
+      {
+        "name": "gemini-helium",
+        "id": "google/gemini-helium"
+      }
+    ],
     "optionalModels": [
-      "anthropic-opus"
+      "anthropic-opus",
+      "gemini-helium"
     ]
   }
 }

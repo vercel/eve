@@ -1,9 +1,9 @@
 {
   "id": "07-durable-tools-ended-guard",
-  "invariant": "A durable tool body that was cancelled or has finished starts no further ctx.step and commits nothing more.",
+  "invariant": "An aborted resumable tool body throws cancellation instead of settling as a tool error and committing.",
   "file": "packages/eve/src/hosts/fenced/durable-tools.ts",
-  "find": "const ended = () => closed || signal?.aborted === true;",
-  "replace": "const ended = () => false;",
-  "test": "src/embed/core-session.test.ts",
-  "filter": "stops a durable body at session\\.cancel\\(\\) before it starts another ctx\\.step"
+  "find": "if (stepRt.config.abortSignal?.aborted || error instanceof SessionLimitDeclinedError)",
+  "replace": "if (error instanceof SessionLimitDeclinedError)",
+  "test": "src/hosts/fenced/durable-tools.test.ts",
+  "filter": "does not settle or commit when a resumable tool throws after abortSignal aborts"
 }

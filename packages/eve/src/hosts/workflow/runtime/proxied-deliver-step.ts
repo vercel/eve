@@ -1,3 +1,7 @@
+import {
+  isUnauthenticatedQuestionResponder,
+  UNAUTHENTICATED_QUESTION_FEEDBACK,
+} from "#approval/requester-only.js";
 import { userPartsOf } from "#execution/attachments/user-parts.js";
 import { selectDeliveryPayloads } from "#execution/session/delivery-batches.js";
 import { routeAnswer } from "#harness/session-machine/host-transitions.js";
@@ -17,15 +21,28 @@ import { StrandedSessionOwnerError } from "#hosts/workflow/session-inbox/owner.j
 import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
 import { buildAdapterContext } from "#channel/adapter-context.js";
-import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
+import type { DeliverHookPayload, DeliverPayload, SessionAuthContext } from "#channel/types.js";
 import { contextStorage } from "#context/container.js";
-import { AuthKey } from "#context/keys.js";
+import { AuthKey, SteeredByKey } from "#context/keys.js";
 import { appendSerializedTurnDeliveryIds } from "#context/turn-authority-host.js";
 import { setChannelContext } from "#execution/channel-context.js";
 import { coalesceDeliverPayloads } from "#execution/deliver-payloads.js";
-import { type DurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
+import { taintContinuationsForQuestionResponder } from "#execution/core/continuation-auth.js";
+import {
+  type DurableSessionState,
+  readDurableSession,
+  replaceDurableSessionSnapshot,
+} from "#execution/durable-session-store.js";
+import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
+import { saveContinuations } from "#harness/session-machine/transitions.js";
+import { isObject } from "#shared/guards.js";
 import { isSteeringDelivery } from "#execution/session/input-queue.js";
 import { continueTurnAuth, resolveTurnPrincipal } from "#execution/session/principal.js";
+import {
+  ANONYMOUS_PRINCIPAL,
+  principalOf as canonicalPrincipalOf,
+  taintSteeredBy,
+} from "#kernel/principal.js";
 import {
   type PublishedSessionEvents,
   type SessionStepInput,
@@ -33,12 +50,8 @@ import {
 } from "#execution/publish-session-events.js";
 import { type WithSessionStateDelta } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
-import {
-  ChannelKey,
-  compiledBundleOf,
-  SessionAgentKey,
-} from "#runtime/sessions/runtime-context-keys.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
+import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import {
   RemoteAgentSessionGoneError,
   resolveRemoteAgentStreamHeaders,
@@ -130,6 +143,11 @@ export async function routeProxiedDeliver(
     readonly source?: DeliverySource;
   }[] = [];
   const answers: ResponseSubmittedData[] = [];
+  const refusedResponses: { readonly responseId: string; readonly reason: string }[] = [];
+  const turnAuth = serializedContext[AuthKey.name] as SessionAuthContext | null | undefined;
+  const responderAuth = sourceDelivery.auth !== undefined ? sourceDelivery.auth : turnAuth;
+  let steeredByWorkflowAsk = false;
+  const answeredQuestionInteractionIds: string[] = [];
 
   for (const [sourcePayloadIndex, payload] of sourceDelivery.payloads.entries()) {
     const routed = routeDeliverPayload({
@@ -139,18 +157,52 @@ export async function routeProxiedDeliver(
       state: durableSession.state,
     });
     parentActions.push(...routed.parentActions);
+    const allowedForChildren: RoutedDeliverPayload["forChildren"][number][] = [];
+    const refusedChildren: {
+      readonly forChild: RoutedDeliverPayload["forChildren"][number];
+      readonly reason: string;
+    }[] = [];
+    for (const forChild of routed.forChildren) {
+      if (
+        forChild.workflowAsk !== undefined &&
+        isUnauthenticatedQuestionResponder(turnAuth, responderAuth)
+      ) {
+        refusedChildren.push({ forChild, reason: UNAUTHENTICATED_QUESTION_FEEDBACK });
+        continue;
+      }
+      if (forChild.workflowAsk !== undefined) {
+        steeredByWorkflowAsk = true;
+      }
+      for (const answer of forChild.payload.answers) {
+        if (
+          forChild.workflowAsk !== undefined ||
+          tables.interactions[answer.interactionId]?.request.kind === "question"
+        ) {
+          answeredQuestionInteractionIds.push(answer.interactionId);
+        }
+      }
+      allowedForChildren.push(forChild);
+    }
     const payloadMetadata = (sourceDelivery.deliveryMetadata ?? []).filter(
       (metadata) => metadata.payloadIndex === sourcePayloadIndex,
     );
     const refusedOnly =
-      routed.forChildren.length === 0 &&
-      routed.refused.length > 0 &&
+      allowedForChildren.length === 0 &&
+      (routed.refused.length > 0 || refusedChildren.length > 0) &&
       !hasDeliverableParentContent(routed.forSelf);
     if (refusedOnly) {
-      const reason = staleRelayedAnswerReason(
-        routed.refused.map((answer) => answer.interactionId),
-        tables,
-      );
+      const reasons = [
+        ...(routed.refused.length > 0
+          ? [
+              staleRelayedAnswerReason(
+                routed.refused.map((answer) => answer.interactionId),
+                tables,
+              ),
+            ]
+          : []),
+        ...new Set(refusedChildren.map(({ reason }) => reason)),
+      ];
+      const reason = reasons.join("\n");
       const deliveryMetadata = deliveryMetadataOf(payload.metadata);
       for (const metadata of payloadMetadata) {
         refusedDeliveries.push({
@@ -164,9 +216,23 @@ export async function routeProxiedDeliver(
       parentPayloads.set(sourcePayloadIndex, routed.forSelf);
     }
     const answeredBy = payloadMetadata[0]?.deliveryId;
-    if (routed.forChildren.length > 0 && answeredBy !== undefined) {
-      const message = routed.forChildren.find((forChild) => forChild.message !== undefined);
-      const askedIn = routed.forChildren
+    const recordForwarded = (response: Answer): string => {
+      const index = (payload.answers ?? []).indexOf(response);
+      const value: { optionId?: string; text?: string } = {};
+      if (response.optionId !== undefined) value.optionId = response.optionId;
+      if (response.text !== undefined) value.text = response.text;
+      const responseId = `response_${answeredBy}_forwarded_${index === -1 ? `typed_0` : String(index)}`;
+      answers.push({
+        deliveryId: answeredBy!,
+        interactionId: response.interactionId,
+        responseId,
+        value,
+      });
+      return responseId;
+    };
+    if (allowedForChildren.length > 0 && answeredBy !== undefined) {
+      const message = allowedForChildren.find((forChild) => forChild.message !== undefined);
+      const askedIn = allowedForChildren
         .flatMap((child) => child.payload.answers)
         .map((response) => tables.interactions[response.interactionId])
         .find((row) => {
@@ -195,23 +261,29 @@ export async function routeProxiedDeliver(
           source: deliverySourceOf(metadata, { scheduleId: sourceDelivery.schedule?.definition }),
         });
       }
-      for (const forChild of routed.forChildren) {
+      for (const forChild of allowedForChildren) {
+        for (const response of forChild.payload.answers) recordForwarded(response);
+      }
+    } else if (refusedChildren.length > 0 && !refusedOnly && answeredBy !== undefined) {
+      for (const metadata of payloadMetadata) {
+        routedDeliveries.push({
+          continues: true,
+          deliveryId: metadata.deliveryId,
+          principal: principalOf(sourceDelivery.auth),
+          source:
+            metadata.channelKind === undefined ? undefined : { channel: metadata.channelKind },
+        });
+      }
+    }
+    if (refusedChildren.length > 0 && answeredBy !== undefined) {
+      for (const { forChild, reason } of refusedChildren) {
         for (const response of forChild.payload.answers) {
-          const index = (payload.answers ?? []).indexOf(response);
-          const value: { optionId?: string; text?: string } = {};
-          if (response.optionId !== undefined) value.optionId = response.optionId;
-          if (response.text !== undefined) value.text = response.text;
-          answers.push({
-            deliveryId: answeredBy,
-            interactionId: response.interactionId,
-            responseId: `response_${answeredBy}_forwarded_${index === -1 ? `typed_0` : String(index)}`,
-            value,
-          });
+          refusedResponses.push({ reason, responseId: recordForwarded(response) });
         }
       }
     }
 
-    for (const [childIndex, forChild] of routed.forChildren.entries()) {
+    for (const [childIndex, forChild] of allowedForChildren.entries()) {
       if (forChild.workflowAsk !== undefined || forChild.message !== undefined) {
         for (const { interactionId } of forChild.payload.answers)
           resolvedRequests.add(interactionId);
@@ -269,13 +341,73 @@ export async function routeProxiedDeliver(
     }
   }
 
+  const authenticatedResponder =
+    responderAuth != null && canonicalPrincipalOf(responderAuth) !== ANONYMOUS_PRINCIPAL
+      ? responderAuth
+      : undefined;
+  let nextSessionState = input.sessionState;
+  if (answeredQuestionInteractionIds.length > 0 && authenticatedResponder !== undefined) {
+    const view = sessionView(storedProjection(durableSession.state), durableSession.state);
+    const turn = view.turn;
+    const targetIds: string[] = [];
+    for (const interactionId of answeredQuestionInteractionIds) {
+      const row = tables.interactions[interactionId];
+      if (row?.origin !== undefined) {
+        if ("callId" in row.origin && typeof row.origin.callId === "string") {
+          targetIds.push(row.origin.callId);
+        }
+        if ("taskId" in row.origin && typeof row.origin.taskId === "string") {
+          targetIds.push(row.origin.taskId);
+        }
+      }
+      if (row?.subject !== undefined) {
+        if ("callId" in row.subject) targetIds.push(row.subject.callId);
+        if ("taskId" in row.subject) targetIds.push(row.subject.taskId);
+      }
+      const routeRunId = requests.get(interactionId)?.runId;
+      if (routeRunId !== undefined) {
+        for (const entry of turn.detached ?? []) {
+          if (isObject(entry.state) && entry.state.runId === routeRunId) {
+            targetIds.push(entry.callId);
+            if (entry.task?.taskId !== undefined) targetIds.push(entry.task.taskId);
+          }
+        }
+        for (const batch of turn.batches) {
+          for (const [workCallId, work] of Object.entries(batch.work)) {
+            if (
+              work.phase.kind === "running_driver" &&
+              isObject(work.phase.driver.state) &&
+              work.phase.driver.state.runId === routeRunId
+            ) {
+              targetIds.push(workCallId);
+            }
+          }
+        }
+      }
+    }
+    const tainted = taintContinuationsForQuestionResponder(turn, targetIds, authenticatedResponder);
+    if (tainted.updates.length > 0) {
+      const nextSession = saveTransition(
+        durableSession,
+        saveContinuations(
+          sessionView(storedProjection(durableSession.state), durableSession.state),
+          tainted.updates,
+        ),
+      );
+      nextSessionState = replaceDurableSessionSnapshot({
+        session: nextSession,
+        state: input.sessionState,
+      });
+    }
+  }
   const published: PublishedSessionEvents = {
     serializedContext: joinAnswerToTurn(serializedContext, {
       auth: typedAnswer ? sourceDelivery.auth : undefined,
       deliveryIds: answerDeliveryIds,
       preserveAuthAttributes: sourceDelivery.preserveAuthAttributes,
+      steeredByResponder: steeredByWorkflowAsk ? authenticatedResponder : undefined,
     }),
-    sessionState: input.sessionState,
+    sessionState: nextSessionState,
   };
   let cancelled = false;
   const consumed = routedDeliveries.filter((delivery) => delivery.consumed !== undefined);
@@ -345,6 +477,7 @@ export async function routeProxiedDeliver(
             child.workflowAsk,
             [response],
             principalOf(sourceDelivery.auth),
+            authenticatedResponder,
           );
           delivered.add(response.interactionId);
           decided.push({ answer: response, outcome: "accepted" });
@@ -352,11 +485,8 @@ export async function routeProxiedDeliver(
       } else if (child.remote !== undefined) {
         const { remote } = child;
         const ctx = await deserializeContext(serializedContext);
-        const bundle = compiledBundleOf(ctx);
         const headers = await resolveRemoteAgentStreamHeaders({
-          bundle,
-          subagentRegistry:
-            bundle === undefined ? ctx.get(SessionAgentKey)?.roster({}).remote : undefined,
+          subagentRegistry: ctx.get(SessionAgentKey)?.roster({}).remote,
           name: remote.name,
           dynamicBinding: remote.dynamicBinding,
           resolverId: remote.resolverId,
@@ -419,6 +549,7 @@ export async function routeProxiedDeliver(
         ],
         deliveries: routedDeliveries,
         forwarded: answers,
+        ...(refusedResponses.length > 0 && { refused: refusedResponses }),
         relays: Object.keys(receiptRoutes).length === 0 ? undefined : receiptRoutes,
         withdrawn: withdrawn.size === 0 ? undefined : [...withdrawn],
       }),
@@ -482,6 +613,7 @@ function joinAnswerToTurn(
     readonly auth: DeliverHookPayload["auth"];
     readonly deliveryIds: readonly string[];
     readonly preserveAuthAttributes?: readonly string[];
+    readonly steeredByResponder?: SessionAuthContext;
   },
 ): Record<string, unknown> {
   const joined = { ...serializedContext };
@@ -492,6 +624,17 @@ function joinAnswerToTurn(
       undefined,
       answer.preserveAuthAttributes,
     );
+  }
+  if (answer.steeredByResponder !== undefined) {
+    const existing = (joined[SteeredByKey.name] as readonly SessionAuthContext[] | undefined) ?? [];
+    const next = taintSteeredBy(
+      existing,
+      joined[AuthKey.name] as SessionAuthContext | null | undefined,
+      answer.steeredByResponder,
+    );
+    if (next.length > 0) {
+      joined[SteeredByKey.name] = next;
+    }
   }
   if (answer.deliveryIds.length > 0) {
     appendSerializedTurnDeliveryIds(joined, answer.deliveryIds);

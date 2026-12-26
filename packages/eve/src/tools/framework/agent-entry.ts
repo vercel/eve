@@ -2,6 +2,7 @@ import type { ModelOption } from "#models/options.js";
 import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
 import type { AgentModelsToolInput } from "#tools/framework/agent-contract.js";
 import { EXPLICIT_REASONING_LEVELS } from "#shared/agent-definition.js";
+import { STATIC_ONLY_TOOL } from "#shared/dynamic-sentinel.js";
 import type { JsonObject } from "#shared/json.js";
 import {
   attachAgentToolModels,
@@ -23,7 +24,9 @@ export type { AgentModelsToolInput, AgentToolModelResolver, AgentToolResolvedMod
 export type AgentTool = typeof agentTool;
 
 /** An `agent({ models })` tool: the model may run each new task on another model. */
-export type AgentModelsTool = WorkflowServeToolDefinition<AgentModelsToolInput, unknown>;
+export type AgentModelsTool = WorkflowServeToolDefinition<AgentModelsToolInput, unknown> & {
+  readonly [STATIC_ONLY_TOOL]: true;
+};
 
 /** One model an `agent({ models })` tool offers. */
 export type AgentToolModel = ModelOption;
@@ -141,21 +144,24 @@ export function agent(options: AgentToolOptions = {}): AgentTool | AgentModelsTo
     required: ["message"],
     additionalProperties: false,
   });
-  return attachAgentToolModels(
-    frameworkTool(
-      defineWorkflowTool({
-        availableInSubagents: false,
-        description: [
-          `Delegate an independent, self-contained subtask to a copy of yourself, optionally on another model${isStatic ? "" : " or reasoning effort"}.`,
-          "Prefer doing routine file reads, targeted edits, and test runs directly; delegate only when isolated exploration, a different model, or genuinely independent work saves effort.",
-          `A task keeps the model${isStatic ? "" : " and reasoning effort"} it started with.`,
-          "Specify the goal, expected output, and whether it may edit files (if so, give it a non-overlapping scope).",
-        ].join(" "),
-        inputSchema,
-        serve: providedWorkflowTools.agentModelsServe,
-      }),
+  return Object.assign(
+    attachAgentToolModels(
+      frameworkTool(
+        defineWorkflowTool({
+          availableInSubagents: false,
+          description: [
+            `Delegate an independent, self-contained subtask to a copy of yourself, optionally on another model${isStatic ? "" : " or reasoning effort"}.`,
+            "Prefer doing routine file reads, targeted edits, and test runs directly; delegate only when isolated exploration, a different model, or genuinely independent work saves effort.",
+            `A task keeps the model${isStatic ? "" : " and reasoning effort"} it started with.`,
+            "Specify the goal, expected output, and whether it may edit files (if so, give it a non-overlapping scope).",
+          ].join(" "),
+          inputSchema,
+          serve: providedWorkflowTools.agentModelsServe,
+        }),
+      ),
+      models,
     ),
-    models,
+    { [STATIC_ONLY_TOOL]: true as const },
   );
 }
 

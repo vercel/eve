@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { ResolvedSkillDefinition } from "#runtime/types.js";
+import type { NamedSkillDefinition } from "#shared/skill-definition.js";
 import type {
   CatalogSkill,
   SkillLoadProvenance,
@@ -15,8 +15,8 @@ import type { CallRecord } from "#definitions/harness/stack.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 
 function createTestSkill(
-  overrides: Partial<ResolvedSkillDefinition> = {},
-): ResolvedSkillDefinition {
+  overrides: Partial<NamedSkillDefinition & { readonly logicalPath?: string }> = {},
+): NamedSkillDefinition {
   const name = overrides.name ?? "test-skill";
 
   return {
@@ -27,7 +27,7 @@ function createTestSkill(
     sourceId: "test-skill-source",
     sourceKind: "markdown",
     ...overrides,
-  } as ResolvedSkillDefinition;
+  } as NamedSkillDefinition;
 }
 
 describe("formatAvailableSkillsSection", () => {

@@ -16,7 +16,6 @@ import type { AuthorizationSignal } from "#harness/authorization.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SignInWaiter } from "#harness/hitl/sign-ins.js";
 import type {
-  BackgroundTasksPort,
   HarnessSession,
   HarnessStepInput,
   SessionPublication,
@@ -29,7 +28,7 @@ import type {
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { RenderAttachment } from "#shared/harness-definition.js";
-import type { JsonObject } from "#shared/json.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { WebSearchSelection } from "#shared/web-search.js";
@@ -243,13 +242,6 @@ export interface GatewayModelPort {
   ): LanguageModel;
 }
 
-export interface TaskPromotionInfo {
-  readonly handoff: JsonObject;
-  readonly onCancel?: () => Promise<void> | void;
-  readonly preview?: string;
-  readonly workflowId: string;
-}
-
 export interface ProviderHostPort {
   readonly gateway?: GatewayModelPort;
   readonly modelErrors?: ModelErrorsPort;
@@ -267,12 +259,47 @@ export interface AuthHostPort {
   readonly modelCredentials?: ModelCredentialsPort;
 }
 
+export interface WorkflowRunAddress {
+  readonly hookToken: string;
+  readonly runId: string;
+}
+
+export type WorkflowRunEntry =
+  | { readonly entryPoint: "execute" }
+  | { readonly entryPoint: "task"; readonly taskId: string }
+  | { readonly entryPoint: "serve"; readonly taskId: string };
+
+export interface WorkflowRunStartRequest {
+  readonly auth: import("#kernel/continuation.js").DetachedTaskAuthSnapshot;
+  readonly callId: string;
+  readonly entry: WorkflowRunEntry;
+  readonly executeInput?: JsonValue;
+  readonly hookToken: string;
+  readonly input: JsonObject;
+  readonly sequence: number;
+  readonly stepIndex: number;
+  readonly toolName: string;
+  readonly turnId: string;
+  readonly workflowId: string;
+}
+
+export interface WorkflowRunsPort {
+  start(request: WorkflowRunStartRequest): Promise<WorkflowRunAddress>;
+  send(address: WorkflowRunAddress, command: JsonObject): Promise<boolean>;
+  interrupt(address: WorkflowRunAddress): Promise<void>;
+  stop(
+    targets: readonly { readonly address: WorkflowRunAddress; readonly ends: boolean }[],
+    stop: { readonly kind: "cancel" | "end"; readonly reason: string },
+    options?: { readonly waitForEnd?: boolean },
+  ): Promise<readonly string[] | void>;
+}
+
 export interface ExecutionHostPort {
   readonly attachments?: AttachmentStager;
-  readonly backgroundTasks?: BackgroundTasksPort;
-  readonly inspectTaskPromotion?: (value: unknown) => TaskPromotionInfo | undefined;
   readonly sandbox?: SandboxLifecyclePort;
+  readonly sessions?: import("#execution/core/sessions-port.js").ChildSessionsHostPort;
   readonly stepLifecycle?: StepLifecyclePort;
+  readonly workflowRuns?: WorkflowRunsPort;
 }
 
 export interface CoreHost {
@@ -356,6 +383,18 @@ function currentModuleFrame(): string | undefined {
 export const CORE_HOST_REALM = coreHostRealmFor(currentModuleFrame());
 const CORE_HOST_SCOPE = Symbol.for(`eve.core-host${CORE_HOST_REALM}`);
 
+function resolveTelemetry(t: TelemetryHost | undefined): ResolvedTelemetryHost {
+  if (t === undefined) return DEFAULT_TELEMETRY;
+  const out: ResolvedTelemetryHost = {
+    packageUserAgent: (t.packageUserAgent ?? DEFAULT_TELEMETRY.packageUserAgent).bind(t),
+    recordErrorOnActiveSpan: t.recordErrorOnActiveSpan.bind(t),
+  };
+  if (t.inspectError) out.inspectError = t.inspectError.bind(t);
+  if (t.redactsErrorContent) out.redactsErrorContent = t.redactsErrorContent.bind(t);
+  if (t.redactSpanAttributes) out.redactSpanAttributes = t.redactSpanAttributes.bind(t);
+  return out;
+}
+
 export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
   return {
     ...(host.auth !== undefined && { auth: host.auth }),
@@ -364,13 +403,7 @@ export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
       ...host.provider,
       webSearchProvider: host.provider?.webSearchProvider ?? DEFAULT_WEB_SEARCH_PROVIDER,
     },
-    telemetry:
-      host.telemetry === undefined
-        ? DEFAULT_TELEMETRY
-        : {
-            ...host.telemetry,
-            packageUserAgent: host.telemetry.packageUserAgent ?? DEFAULT_TELEMETRY.packageUserAgent,
-          },
+    telemetry: resolveTelemetry(host.telemetry),
   };
 }
 

@@ -255,7 +255,7 @@ Open the matching local URL and make sure the Vercel App contains the same callb
 
 ## Optional Vercel Connect Integrations
 
-Slack, Notion, Linear, and Sentry are optional and are not part of the required deploy button flow.
+Slack, Notion, Linear, and Sentry are optional. You can add them during the **Deploy with Vercel** flow, or skip them and create connectors manually later.
 
 Create any connectors you want to use:
 

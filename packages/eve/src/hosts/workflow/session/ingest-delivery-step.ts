@@ -3,7 +3,7 @@ import { buildAdapterContext } from "#channel/adapter-context.js";
 import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
 import { ChannelInstrumentationKey } from "#context/keys.js";
-import { deserializeContext } from "#runtime/sessions/serialize-context.js";
+import { deserializeContext } from "#execution/session/serialize-context.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { routeProxiedDeliver } from "#hosts/workflow/runtime/proxied-deliver-step.js";
 import {
@@ -21,19 +21,21 @@ import {
 } from "#execution/session/ingest-delivery.js";
 import type { WithSessionStateDelta } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { formatSupersededTasksContext } from "#execution/tasks/session.js";
-import { cancelTasks } from "#hosts/workflow/tasks/steps.js";
-import type { TaskRecord } from "#execution/tasks/table.js";
+import { cancelWorkflowWork } from "#execution/tools/workflow/cancel-work.js";
+import {
+  formatSupersededTasksContext,
+  type WorkflowToolTaskSummary,
+} from "#execution/tools/workflow/continuation-state.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { createLogger } from "#context/logging.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 
 const log = createLogger("execution.session.ingest-delivery");
 
 interface IngestStepInput extends IngestDeliveryInput {
   readonly route?: false;
-  readonly waiting?: readonly TaskRecord[];
+  readonly waiting?: readonly WorkflowToolTaskSummary[];
 }
 
 export async function ingestDeliveryStep(
@@ -72,7 +74,7 @@ async function ingest(
     payloads: accepted.map((payload) => ({ input: { message: payload.message }, payload })),
     status: (deliveryId) => view.deliveries[deliveryId]?.status,
   });
-  const cancelled = await cancelTasks({
+  const cancelled = await cancelWorkflowWork({
     ...input,
     ...(await publishSessionEvents({ ...input, ...state }, [admitDeliveries(deliveries)])),
     reason: "superseded-by-message",

@@ -76,6 +76,7 @@ const CALL_KEYS: readonly CallOverrideKey[] = [
   "providerOptions",
   "toolChoice",
   "timeout",
+  "allowEmptyStop",
 ];
 
 function mergeCallOverride(

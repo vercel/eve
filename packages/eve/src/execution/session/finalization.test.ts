@@ -1,14 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { finalizeSession } from "#execution/session/finalization.js";
 import { createDurableSessionState } from "#execution/durable-session-store.js";
-import { writeTaskTable } from "#execution/tasks/table.js";
 import {
   reportChildSessionTeardownFailureStep,
   terminateChildSessionsStep,
 } from "#hosts/workflow/runtime/terminate-child-sessions-step.js";
 import { takeSessionUsageDelta } from "#harness/session-usage.js";
 import { withSessionUsage } from "#testing/session-usage.js";
-import { registerWorkflowToolRun } from "#execution/core/workflow-tool-runs.js";
+import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
+import { saveContinuations, suspendStep } from "#harness/session-machine/transitions.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import { WORKFLOW_TOOL_CONTINUATION_KIND } from "#execution/tools/workflow/continuation-state.js";
 import type { HarnessSession } from "#harness/types.js";
 import { closeSessionStreamStep } from "#hosts/workflow/runtime/close-session-stream-step.js";
 import { emitTerminalSessionCompletionStep } from "#hosts/workflow/runtime/terminal-session-completion-step.js";
@@ -76,21 +78,40 @@ function subagentSession() {
 }
 
 function sessionWithTaskRun() {
-  return createDurableSessionState({
-    session: writeTaskTable(baseSession(), {
-      tasks: [
-        {
-          calls: [{ callId: "call-1", turnId: "turn_0" }],
-          id: "task-1",
-          kind: "agent",
-          name: "researcher",
+  const base = baseSession();
+  const session = saveTransition(
+    base,
+    saveContinuations(sessionView(storedProjection(base.state), base.state), [
+      {
+        callId: "task-1",
+        detached: true,
+        kind: WORKFLOW_TOOL_CONTINUATION_KIND,
+        onSteer: "keep",
+        state: {
+          activeCalls: [{ callId: "call-1", turnId: "turn_0" }],
+          hookToken: "hook-1",
+          phase: "detached",
           resumable: false,
-          results: [],
-          run: { hookToken: "hook-1", runId: "run-1", started: true },
+          runId: "run-1",
+          started: true,
+          taskId: "task-1",
+          taskKind: "agent",
+          toolName: "researcher",
         },
-      ],
-    }),
-  });
+        task: {
+          holdsTurn: true,
+          status: "working",
+          taskId: "task-1",
+          taskKind: "agent",
+          toolName: "researcher",
+          waitingOn: "hook",
+        },
+        version: 1,
+        waiting: { hookTokens: ["hook-1"] },
+      },
+    ]),
+  );
+  return createDurableSessionState({ session });
 }
 
 beforeEach(() => vi.clearAllMocks());
@@ -325,14 +346,43 @@ describe("session finalization with an unsettled caller", () => {
   });
 
   it("terminates the workflow tool calls a turn waits on when no task run is live", async () => {
-    const sessionState = createDurableSessionState({
-      session: registerWorkflowToolRun(baseSession(), {
-        address: { hookToken: "hook-call-1", runId: "run-call-1" },
-        callId: "call-1",
-        origin: { stepIndex: 0, turnId: "turn_0" },
-        toolName: "deploy",
+    const base = baseSession();
+    const parked = saveTransition(
+      base,
+      suspendStep(sessionView(storedProjection(base.state), base.state), {
+        event: { sequence: 0, stepIndex: 0, turnId: "turn_0" },
+        messages: [
+          {
+            content: [{ input: {}, toolCallId: "call-1", toolName: "deploy", type: "tool-call" }],
+            role: "assistant",
+          },
+        ],
+        tasks: [],
       }),
-    });
+    );
+    const withRun = saveTransition(
+      parked,
+      saveContinuations(sessionView(storedProjection(parked.state), parked.state), [
+        {
+          callId: "call-1",
+          kind: WORKFLOW_TOOL_CONTINUATION_KIND,
+          onSteer: "cancel",
+          state: {
+            callId: "call-1",
+            hookToken: "hook-call-1",
+            phase: "running",
+            runId: "run-call-1",
+            sequence: 0,
+            stepIndex: 0,
+            toolName: "deploy",
+            turnId: "turn_0",
+          },
+          version: 1,
+          waiting: { hookTokens: ["hook-call-1"] },
+        },
+      ]),
+    );
+    const sessionState = createDurableSessionState({ session: withRun });
     await finalizeSession(
       { kind: "expired" },
       {

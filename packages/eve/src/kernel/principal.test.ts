@@ -6,6 +6,7 @@ import {
   resolvePostDeliverPrincipal,
   resolvePreDeliverPrincipal,
   steeredByAfter,
+  taintSteeredBy,
   type PrincipalAuth,
 } from "#kernel/principal.js";
 
@@ -193,5 +194,56 @@ describe("kernel/principal", () => {
     const between = run(true);
     expect(between.pre).toBe(incoming);
     expect(between.post).toBe(incoming);
+  });
+
+  it("taints steeredBy when another authenticated user answers a question without changing turnAuth or clearing prior taints", () => {
+    const alice = auth("alice");
+    const bob = auth("bob");
+    const carol = auth("carol");
+
+    expect(taintSteeredBy([], alice, bob)).toEqual([bob]);
+    expect(taintSteeredBy([bob], alice, alice)).toEqual([bob]);
+    expect(taintSteeredBy([bob], alice, carol)).toEqual([bob, carol]);
+    expect(taintSteeredBy([], null, bob)).toEqual([]);
+
+    const questionPost = resolvePostDeliverPrincipal({
+      currentAuth: alice,
+      deferCallerSteeredClear: false,
+      deliveryAuth: bob,
+      deliverySteeredBy: undefined,
+      hadInitiator: true,
+      hasAnswers: true,
+      hasQuestionAnswers: true,
+      hasDelivery: true,
+      ignoredActiveDelivery: false,
+      principalPolicy: "match",
+      previousAuth: alice,
+      previousSteeredBy: [],
+      resolvedHasMessage: false,
+      sessionStarted: true,
+      startedBetweenTurns: false,
+    });
+    expect(questionPost.turnAuth).toBe(alice);
+    expect(questionPost.steeredBy).toEqual([bob]);
+
+    const approvalPost = resolvePostDeliverPrincipal({
+      currentAuth: alice,
+      deferCallerSteeredClear: false,
+      deliveryAuth: bob,
+      deliverySteeredBy: undefined,
+      hadInitiator: true,
+      hasAnswers: true,
+      hasQuestionAnswers: false,
+      hasDelivery: true,
+      ignoredActiveDelivery: false,
+      principalPolicy: "match",
+      previousAuth: alice,
+      previousSteeredBy: [],
+      resolvedHasMessage: false,
+      sessionStarted: true,
+      startedBetweenTurns: false,
+    });
+    expect(approvalPost.turnAuth).toBe(alice);
+    expect(approvalPost.steeredBy).toEqual([]);
   });
 });

@@ -139,7 +139,7 @@ test("rule 25 flags only actual call expressions, not strings or declarations", 
   checkRule25(
     makeFile(
       "packages/eve/src/a.ts",
-      `import { installBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
+      `import { installBundledCompiledArtifacts } from "#compiler/resolve/bundled-artifacts.js";
        const code = "installBundledCompiledArtifacts(x)";`,
     ),
     state,
@@ -174,7 +174,7 @@ test("rule 28 checks real imports in scaffold files and ignores template strings
   checkRule28(
     makeFile(
       "packages/eve/src/setup/scaffold/bad.ts",
-      `import { something } from "#runtime/index.js";`,
+      `import { something } from "#execution/session/runtime-session.js";`,
     ),
     violations,
   );
@@ -470,7 +470,6 @@ test("rules 74–79 reject upward and cross-domain imports without changing test
     ["client/example.ts", 'const template = `import("#internal/example.js");`;', undefined],
     ["harness/example.ts", 'import { x } from "#execution/host.js";', 83],
     ["harness/example.ts", 'import { x } from "#internal/helper.js";', 83],
-    ["harness/example.ts", 'import { x } from "#runtime/registry.js";', 83],
     ["harness/example.ts", 'import { x } from "#hosts/local/runtime.js";', 83],
     ["harness/example.ts", 'import type { T } from "#execution/core-host.js";', undefined],
     ["hosts/workflow/example.ts", 'import("#hosts/local/workflow-shim.js");', 84],
@@ -501,13 +500,6 @@ test("rule 80 contains Workflow SDK imports and directives, leaving only exact e
     ["execution/tool.ts", 'const snippet = `"use step";`;', false],
     ["execution/tool.test.ts", 'import("#hosts/workflow/tools/run.js");', false],
     ["hosts/local/new.ts", 'import("#hosts/workflow/tools/run.js");', true],
-    ["execution/session/task-steps.ts", 'import("../../hosts/workflow/tasks/steps.js");', false],
-    [
-      "execution/session/task-steps.ts",
-      'import "#hosts/workflow/tasks/steps.js"; import("../../hosts/workflow/tasks/steps.js");',
-      true,
-    ],
-    ["execution/session/task-steps.ts", "export {};", true],
     ["backcompat/v26/example.ts", 'import "#hosts/workflow/runtime/start.js";', false],
     ["testing/example.ts", 'import "#hosts/workflow/runtime/start.js";', false],
     ["hosts/workflow/runtime/start.ts", 'export * from "workflow/runtime";', false],
@@ -558,7 +550,7 @@ test("rules 81–82 keep built-in adapters out of runtime and public entries thi
     ["public/channels/index.ts", 'export * from "#internal/channel.js";', 82],
     ["public/memory/index.ts", "export const implementedHere = () => true;", 82],
     ["public/memory/index.ts", 'export * from "#memory/index.js";', undefined],
-    ["runtime/example.ts", 'import("#public/memory/index.js");', 82],
+    ["execution/example.ts", 'import("#public/memory/index.js");', 82],
     ["sandbox/providers/docker.ts", 'import("#public/sandbox/provider.js");', undefined],
     ["tools/provided/sleep.ts", 'import("#public/tools/index.js");', undefined],
     ["public/react/index.ts", 'export * from "#client/frameworks/react/index.js";', undefined],
@@ -604,13 +596,13 @@ test("guard allowlists and baselines reference only existing source files", () =
   assert.deepEqual(missing, []);
 });
 
-test("rule 44 blocks #runtime/sandbox/* inside sandbox bindings and providers", () => {
+test("rule 44 blocks sandbox orchestration imports inside sandbox bindings and providers", () => {
   const cases = [
-    ["sandbox/runtime/bindings/docker.ts", 'import "#runtime/sandbox/ensure.js";', [44]],
-    ["sandbox/runtime/bindings/docker.ts", 'import "#runtime/sandbox/prewarm.js";', [44]],
+    ["sandbox/runtime/bindings/docker.ts", 'import "#sandbox/ensure.js";', [44]],
+    ["sandbox/runtime/bindings/docker.ts", 'import "#sandbox/prewarm.js";', [44]],
     [
       "sandbox/providers/docker.ts",
-      'import "#runtime/sandbox/ensure.js"; export const p = defineSandboxProvider({});',
+      'import "#sandbox/ensure.js"; export const p = defineSandboxProvider({});',
       [44],
     ],
     [
@@ -664,17 +656,17 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
   const cases = [
     // Rule 86: context/ core purity
     ["context/example.ts", 'import { x } from "#internal/secret.js";', 86],
-    ["context/example.ts", 'import { x } from "#runtime/channels/registry.js";', 86],
+    ["context/example.ts", 'import { x } from "#channel/registry.js";', 86],
     ["context/example.ts", 'import { x } from "#hosts/workflow/world.js";', 86],
     ["context/example.ts", 'import type { T } from "#internal/session-history.js";', undefined],
     ["context/example.ts", 'import { x } from "#shared/json.js";', undefined],
-    ["context/example.ts", 'import { x } from "#runtime/sessions/session-agent.js";', 86],
+    ["context/example.ts", 'import { x } from "#execution/session/session-agent.js";', 86],
     ["context/example.ts", 'import { z } from "zod";', undefined],
     ["context/example.ts", 'import { generateText } from "ai";', undefined],
     // Rule 87: extended leaf domains (acp, source-change, setup, memory, framework)
-    ["runtime/example.ts", 'import "#acp/server.js";', 87],
+    ["execution/example.ts", 'import "#acp/server.js";', 87],
     ["cli/acp/command.ts", 'import "#acp/server.js";', undefined],
-    ["runtime/example.ts", 'import "#source-change/apply-model-selection.js";', 87],
+    ["execution/example.ts", 'import "#source-change/apply-model-selection.js";', 87],
     ["setup/flows/model.ts", 'import "#source-change/apply-model-selection.js";', undefined],
     ["execution/example.ts", 'import "#setup/prompter.js";', 87],
     ["public/internal/scaffold.ts", 'import "#setup/scaffold/create/project.js";', undefined],
@@ -684,7 +676,7 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
       undefined,
     ],
     ["execution/example.ts", 'import "#memory/index.js";', 87],
-    ["compiler/stack/compiled-agent.ts", 'import "#memory/definition.js";', undefined],
+    ["compiler/stack/compiled-stack.ts", 'import "#memory/definition.js";', undefined],
     ["public/memory/index.ts", 'import "#memory/index.js";', undefined],
     ["execution/example.ts", 'import "#framework/host-inventory.js";', 87],
     ["compiler/channel-route-plan.ts", 'import "#framework/host-inventory.js";', undefined],
@@ -693,14 +685,8 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
       'import "#framework/adapters/vercel/vercel-services-config.js";',
       undefined,
     ],
-    // Rule 88: discover -> runtime -> compiler DAG
+    // Rule 88: discover -> compiler DAG
     ["discover/example.ts", 'import "#compiler/build-agent-graph.js";', 88],
-    ["runtime/example.ts", 'import "#compiler/stack/compiled-agent.js";', 88],
-    [
-      "runtime/sessions/compiled-session-agent.ts",
-      'import("#compiler/stack/compiled-agent.js");',
-      undefined,
-    ],
     // Rule 89: execution/core/ directional guard
     ["execution/core/example.ts", 'import { x } from "#hosts/workflow/world.js";', 89],
     ["execution/core/example.ts", 'import { x } from "#internal/helper.js";', 89],
@@ -714,7 +700,7 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
     ],
     ["execution/core/example.ts", 'import { x } from "#kernel/turn.js";', undefined],
     // Rule 92 (and Rule 75): client/ allowlist
-    ["client/example.ts", 'import { x } from "#runtime/types.js";', 92],
+    ["client/example.ts", 'import { x } from "#models/resolve-model.js";', 92],
     ["client/example.ts", 'import { x } from "#harness/types.js";', 92],
     ["client/example.ts", 'import { x } from "#hosts/local/runtime.js";', 92],
     ["client/example.ts", 'import { x } from "#internal/helper.js";', 75],
@@ -742,7 +728,10 @@ test("rule 90 counts internal inbound by domain and tui outbound", () => {
     tuiOutboundByFile: new Map(),
   };
   checkRule90(
-    makeFile("packages/eve/src/runtime/a.ts", 'import "#internal/a.js";\nimport "#internal/b.js";'),
+    makeFile(
+      "packages/eve/src/execution/a.ts",
+      'import "#internal/a.js";\nimport "#internal/b.js";',
+    ),
     r90,
   );
   checkRule90(makeFile("packages/eve/src/internal/b.ts", 'import "#internal/a.js";'), r90);
@@ -754,7 +743,7 @@ test("rule 90 counts internal inbound by domain and tui outbound", () => {
     ),
     r90,
   );
-  assert.equal(r90.internalInboundByDomain.get("packages/eve/src/runtime"), 1);
+  assert.equal(r90.internalInboundByDomain.get("packages/eve/src/execution"), 1);
   assert.equal(r90.internalInboundByDomain.get("packages/eve/src/cli"), 1);
   assert.equal(r90.internalInboundByDomain.has("packages/eve/src/internal"), false);
   assert.equal(r90.internalInboundByDomain.has("packages/eve/src/testing"), false);

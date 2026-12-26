@@ -7,8 +7,8 @@ import {
 import type { CreateRuntime } from "#execution/node-step.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import type { SessionLineStore } from "#shared/session-line-store.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { HookNotFoundError, isRunNotFound, isRunTargetGone } from "#shared/run-errors.js";
 

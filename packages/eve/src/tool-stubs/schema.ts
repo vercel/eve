@@ -1,6 +1,7 @@
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import type { StandardSchemaV1 } from "#shared/standard-schema.js";
+import { compileBoundedRegex } from "#tools/json-schema-regex.js";
 import { createJsonSchemaValidator } from "#tools/json-schema-validator.js";
 
 export interface StubValidator {
@@ -160,12 +161,16 @@ function findInvalidRegexPattern(
     seen.add(node);
 
     if (Object.hasOwn(node, "pattern") && typeof node.pattern === "string") {
-      try {
-        new RegExp(node.pattern, "u");
-      } catch {
+      const compiled = compileBoundedRegex(node.pattern);
+      if (typeof compiled === "string") {
         return {
           location: formatPointer([...path, "pattern"]),
-          message: "Invalid regex pattern.",
+          message:
+            compiled === "invalid"
+              ? "Invalid regex pattern."
+              : compiled === "limit"
+                ? "Regex pattern exceeds complexity limit."
+                : "Unsupported regex pattern.",
         };
       }
     }

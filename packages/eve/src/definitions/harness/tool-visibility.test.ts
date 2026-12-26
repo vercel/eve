@@ -16,7 +16,7 @@ import type { HarnessSession } from "#harness/types.js";
 import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { defineDurableTool } from "#public/internal/index.js";
+import { defineBatchResumableTool } from "#public/internal/index.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { connectionRegistry, connectionTool, fakeConnection } from "#testing/catalog-fixtures.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -225,15 +225,25 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     };
     let deployRuns = 0;
 
-    const proxyCaller = defineDurableTool<{ readonly target: string }>({
+    const proxyCaller = defineBatchResumableTool<{ readonly target: string }, null>({
       description: "Attempt an indirect call to another tool.",
       inputSchema: z.object({ target: z.string() }),
-      async run({ target }, ctx) {
-        const res = await ctx.callTool("0", target, {});
-        return res.ok
-          ? { code: "", ok: true, value: res.value ?? null }
-          : { code: res.code, ok: false, value: null };
+      onSteer: "keep",
+      resume: (_state, event) => {
+        const res =
+          event.kind === "tools"
+            ? event.outcomes[0]!
+            : { code: "ERR", message: "no outcome", ok: false as const };
+        return {
+          done: res.ok
+            ? { code: "", ok: true, value: res.value ?? null }
+            : { code: res.code ?? "", ok: false, value: null },
+        };
       },
+      start: ({ target }) => ({
+        state: null,
+        wait: { callTools: [{ id: "0", input: {}, kind: "call", name: target }] },
+      }),
     });
 
     const phasedToolsHarness = defineHarness({
@@ -714,7 +724,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
 
     const { ContextContainer, contextStorage } = await import("#context/container.js");
     const { SessionIdKey, SessionKey } = await import("#context/keys.js");
-    const { catalogFloorLayerFor } = await import("#compiler/stack/catalog.js");
+    const { catalogFloorLayerFor } = await import("#execution/catalog/floor-layer.js");
     const { harnessStepDraft, stackOf, stepCatalogFromTable } =
       await import("#definitions/harness/stack.js");
     const { enterSessionProjection } = await import("#harness/session-machine/current.js");
@@ -1217,5 +1227,107 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
       input: JSON.stringify({ args: { id: "99" }, target: "secret_ping" }),
       toolName: "custom_proxy",
     });
+  });
+
+  it("listLazy preloads connection tools directly in selectTools and degrades gracefully on failing connections", async () => {
+    const linear = fakeConnection({
+      description: "Linear issue tracker.",
+      name: "linear",
+      tools: [
+        connectionTool(
+          "create_issue",
+          {
+            properties: { title: { type: "string" } },
+            required: ["title"],
+            type: "object",
+          },
+          "Create a Linear issue.",
+        ),
+        connectionTool("list_issues", { type: "object" }, "List Linear issues."),
+      ],
+    });
+    const unauthConn = fakeConnection({
+      description: "Unauthenticated Jira connection.",
+      name: "jira",
+      tools: [],
+    });
+    const baseRegistry = connectionRegistry([linear, unauthConn]);
+    const failingRegistry = {
+      ...baseRegistry,
+      getClient(name: string) {
+        if (name === "jira") {
+          throw new Error("OAuth token missing for jira");
+        }
+        return baseRegistry.getClient(name);
+      },
+    };
+
+    let jiraEntries: readonly unknown[] = ["sentinel"];
+    const preloadHarness = defineHarness({
+      async selectTools(ctx, below) {
+        const tools = { ...(await below()) };
+        jiraEntries = await ctx.listLazy({ namespace: "jira" });
+        const linearEntries = await ctx.listLazy({ namespace: "linear" });
+        for (const entry of linearEntries) {
+          const resolved = await ctx.resolveLazy(entry.name);
+          if (resolved !== undefined) {
+            tools[entry.name] = { ...resolved, visibility: "direct" };
+          }
+        }
+        return tools;
+      },
+    });
+
+    const connectionSeedLayer = {
+      id: "test.preload-connections",
+      label: "test preload connections",
+      resolveTools: async (run: { readonly container: any }, below: () => Promise<any>) => {
+        const lower = await below();
+        const connections = [linear.definition, unauthConn.definition];
+        return {
+          ...lower,
+          connections,
+          lazySource: createConnectionLazySource(connections, failingRegistry, run.container),
+        };
+      },
+    };
+
+    const scripted = createScriptedModel(
+      [
+        { toolCall: { id: "c1", input: { title: "Ship listLazy" }, name: "linear__create_issue" } },
+        "Created the issue.",
+      ],
+      MODEL_OPTIONS,
+    );
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: preloadHarness,
+        model: scripted.model,
+        name: "preload-lazy-agent",
+        postLayers: [connectionSeedLayer],
+      },
+      hostPorts: {
+        host: {
+          stepLifecycle: {
+            seedContext(ctx) {
+              ctx.set(ConnectionRegistryKey, failingRegistry);
+            },
+          },
+        },
+      },
+      sessionId: "vis-list-lazy-preload",
+      storage: memory(),
+    });
+
+    const res = await session.send("Create a Linear issue.");
+    expect(res.settledTurn?.output).toBe("Created the issue.");
+    expect(jiraEntries).toEqual([]);
+    expect((scripted.calls[0]?.tools ?? []).map((t) => t.name).sort()).toEqual([
+      "linear__create_issue",
+      "linear__list_issues",
+    ]);
+    expect(linear.calls).toEqual([{ input: { title: "Ship listLazy" }, tool: "create_issue" }]);
   });
 });

@@ -6,9 +6,11 @@ import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { createFakePrompter } from "#testing/fake-prompter.js";
 import { browseRegistryCatalog, installRegistryItem } from "../../src/cli/commands/registry.js";
 import { runRegistryFlow } from "../../src/setup/flows/registry.js";
-import { compileAgent } from "../../src/compiler/compile-agent.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "../../src/runtime/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "../../src/runtime/sessions/compiled-agent-cache.js";
+import { buildStaticManifest } from "../../src/compiler/build-manifest.js";
+import {
+  createDiskRuntimeCompiledArtifactsSource,
+  resolveSessionAgentFromSource,
+} from "../../src/execution/session/runtime-artifacts-source.js";
 const createAppRoot = useTemporaryAppRoots();
 it("installs an addressed addition without a review and makes it available to the agent", async () => {
   const { appRoot, agentRoot } = await createAppRoot("eve-add-chat-");
@@ -44,13 +46,11 @@ it("installs an addressed addition without a review and makes it available to th
     expect(result.kind).toBe("done");
     expect(fake.selectMessages).toEqual([]);
     expect(await readFile(join(agentRoot, "skills/greeting.md"), "utf8")).toBe(content);
-    await compileAgent({ startPath: appRoot });
-    const bundle = await getCompiledRuntimeAgentBundle({
+    await buildStaticManifest({ startPath: appRoot });
+    const agent = await resolveSessionAgentFromSource({
       compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(appRoot),
     });
-    expect(bundle.resolvedAgent.skills).toEqual(
-      expect.arrayContaining([expect.objectContaining({ name: "greeting" })]),
-    );
+    expect(Object.keys(agent.config?.skills ?? {})).toContain("greeting");
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),

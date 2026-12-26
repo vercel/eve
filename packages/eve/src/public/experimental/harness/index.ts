@@ -29,11 +29,17 @@ export {
   defaultMaxStepsHarness,
   type MaxStepsHarnessOptions,
 } from "#execution/core/max-steps-harness.js";
+export { defaultSteeringHarness } from "#execution/core/steering-harness.js";
 export {
   createStructuredOutputHarness,
   defaultStructuredOutputHarness,
   type StructuredOutputHarnessOptions,
 } from "#execution/core/structured-output-harness.js";
+export {
+  createToolOutputBudgetHarness,
+  defaultToolOutputBudgetHarness,
+  type ToolOutputBudgetHarnessOptions,
+} from "#execution/core/tool-output-budget-harness.js";
 export { defaultRecoveryHarness } from "#execution/model-port/default-policies.js";
 export { CompactionOverflowError } from "#shared/compaction.js";
 export type { EveModelMessage } from "#shared/eve-message.js";
@@ -41,6 +47,9 @@ export {
   defineHarness,
   isHarness,
   isModelCallError,
+  type AttachmentByteReader,
+  type AttachmentRenderDecision,
+  type AttachmentView,
   type Below,
   type Harness,
   type HarnessAction,
@@ -73,6 +82,7 @@ export {
   type HarnessRequest,
   type HarnessRequestContext,
   type HarnessStage,
+  type HarnessSteerWorkContext,
   type HarnessTaskEntry,
   type HarnessTasksSnapshot,
   type HarnessTool,
@@ -84,10 +94,14 @@ export {
   type InstructionBlock,
   type ModelCallError,
   type ModelErrorReason,
+  type RenderAttachment,
+  type RequestAttachments,
+  type SteerWorkDecision,
   type ToolDirectory,
   type ToolDirectoryEntry,
   type ToolDirectoryFilter,
   type ToolDirectoryNamespace,
+  type ToolOutputFileStorageControl,
   type ToolVisibility,
 } from "#shared/harness-definition.js";
 export type { InstructionsInput } from "#shared/instructions.js";

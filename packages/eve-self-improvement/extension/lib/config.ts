@@ -159,6 +159,7 @@ export const configSchema = z
           .object({
             model: z.string().trim().min(1),
             sampleRate: z.number().positive().max(1).default(1),
+            includeFollowUps: callback<FrictionOptions["include"]>().optional(),
             selectRequest: callback<NonNullable<TranscriptOptions["selectRequest"]>>().optional(),
           })
           .optional(),

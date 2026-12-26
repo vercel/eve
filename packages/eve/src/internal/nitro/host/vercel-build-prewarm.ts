@@ -1,5 +1,5 @@
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
-import { prewarmAppSandboxes } from "#runtime/sandbox/prewarm.js";
+import { prewarmAppSandboxes } from "#sandbox/prewarm.js";
 
 type PrewarmAppSandboxesInput = Parameters<typeof prewarmAppSandboxes>[0];
 

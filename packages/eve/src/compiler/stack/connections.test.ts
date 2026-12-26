@@ -4,7 +4,7 @@ import { defineMcpClientConnection } from "#definitions/authoring/connections/mc
 import { defineOpenAPIConnection } from "#definitions/authoring/connections/openapi.js";
 import { beforeModelCall, evaluationError, definitionSession } from "./stack.fixtures.js";
 import { ParentSessionKey } from "#context/keys.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";
 
 const mcp = (url: string, extra: object = {}) =>

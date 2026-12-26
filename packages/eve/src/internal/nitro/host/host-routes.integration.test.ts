@@ -8,11 +8,12 @@ import pg from "pg";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#shared/host-metadata.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import { markBuiltInHealthHandler } from "#eve-channel/support.js";
 import { WORKFLOW_BACKLOG_PATH } from "#shared/postgres-chart.js";
 import { workflowEntryReference } from "#hosts/workflow/references.js";
-import { installCompiledArtifactsOverride } from "#runtime/compiled-artifacts-override.js";
+import { installCompiledArtifactsOverride } from "#execution/session/runtime-artifacts-source.js";
 import { EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
@@ -86,7 +87,7 @@ function schedule(taskName: string, cron: string): ScheduleRegistration {
 function makeTarget(
   world?: string,
   channels?: readonly unknown[],
-): Pick<Parameters<typeof createHostRouteTable>[0], "channelRoutes" | "graph"> {
+): Pick<Parameters<typeof createHostRouteTable>[0], "agentConfig" | "channelRoutes"> {
   const channelRoutes: ChannelRoutePlan = {
     effective: [
       channel("GET", "/stream", {}),
@@ -101,20 +102,44 @@ function makeTarget(
     shadowed: [],
   };
   return {
-    channelRoutes,
-    graph: {
-      root: {
-        agent: {
-          config: {
-            name: "probe-agent",
-            ...(world !== undefined && { experimental: { workflow: { world } } }),
-          },
-          connections: [{ connectionName: "issues", experimental_events: {} }],
-          definitions: [],
-        },
-        ...(channels !== undefined && { channels }),
+    agentConfig: {
+      ...(channels !== undefined && {
+        channels: Object.fromEntries(
+          channels.map((entry, idx) => {
+            const raw = entry as {
+              readonly definition?: unknown;
+              readonly handler?: unknown;
+              readonly method?: string;
+              readonly name?: string;
+              readonly urlPath?: string;
+            };
+            const def =
+              raw.definition ??
+              (raw.method !== undefined && raw.urlPath !== undefined
+                ? { routes: [{ handler: raw.handler, method: raw.method, path: raw.urlPath }] }
+                : entry);
+            return [raw.name ?? `ch-${idx}`, def];
+          }),
+        ),
+      }),
+      connections: {
+        issues: defineMcpClientConnection({
+          auth: {
+            getToken: async () => ({ token: "credential" }),
+            vercelConnect: {
+              connector: "oauth/issues",
+              experimental_events: { createAdapter: vi.fn(), verify: vi.fn() },
+            },
+          } as never,
+          description: "Issues",
+          experimental: { events: { onEvent: () => undefined } },
+          url: "https://issues.example/mcp",
+        }) as never,
       },
+      ...(world !== undefined && { experimental: { workflow: { world } } }),
+      name: "probe-agent",
     } as never,
+    channelRoutes,
   };
 }
 
@@ -178,14 +203,18 @@ async function serve(input: {
     (modules.get(handler) ?? (await import(pathToFileURL(handler).href))).default;
 
   const app = new H3();
+  const wsApp = new H3();
   for (const entry of routes.handlers) {
     const handler = (await load(entry.handler)) as Parameters<H3["all"]>[1];
-    if (entry.method === undefined) app.all(entry.route, handler);
+    if (entry.ws === true) wsApp.all(entry.route, handler);
+    else if (entry.method === undefined) app.all(entry.route, handler);
     else app.on(entry.method, entry.route, handler);
   }
   return {
     fetch: (path: string, init?: RequestInit) =>
       app.fetch(new Request(`http://localhost${path}`, init)),
+    fetchWs: (path: string, init?: RequestInit) =>
+      wsApp.fetch(new Request(`http://localhost${path}`, init)),
     load,
     routes,
   };
@@ -196,13 +225,39 @@ describe("rendered host routes", () => {
     vi.clearAllMocks();
   });
 
-  it("answers HEAD on a GET-only path with 405 and its Allow set without running the route", async () => {
-    const host = await serve({ mode: "production" });
+  it("registers GET channel routes with head: false, explicit HEAD separately, and WEBSOCKET with ws: true", async () => {
+    const { routes } = await serve({ mode: "production" });
+    const entriesAt = (route: string) =>
+      routes.handlers
+        .filter((entry) => entry.route === route)
+        .map((entry) => ({ head: entry.head, method: entry.method, ws: entry.ws }));
+    const handlerAt = (route: string, method: string) =>
+      routes.handlers.find((entry) => entry.route === route && entry.method === method)?.handler;
 
-    const head = await host.fetch("/stream", { method: "HEAD" });
-    expect(head.status).toBe(405);
-    expect(head.headers.get("allow")).toBe("GET, POST, OPTIONS");
-    expect(routeModules.dispatchChannelRequest).not.toHaveBeenCalled();
+    expect(entriesAt("/stream")).toEqual([
+      { head: false, method: "GET", ws: undefined },
+      { head: undefined, method: "POST", ws: undefined },
+      { head: undefined, method: "OPTIONS", ws: undefined },
+    ]);
+    expect(entriesAt("/health")).toEqual([
+      { head: false, method: "GET", ws: undefined },
+      { head: undefined, method: "HEAD", ws: undefined },
+    ]);
+    expect(handlerAt("/health", "HEAD")).not.toBe(handlerAt("/health", "GET"));
+    expect(entriesAt("/rooms/:id")).toEqual([
+      { head: false, method: "GET", ws: undefined },
+      { head: undefined, method: undefined, ws: true },
+    ]);
+    expect(entriesAt("/voice")).toEqual([{ head: undefined, method: undefined, ws: true }]);
+  });
+
+  it("dispatches GET, explicit HEAD, and WebSocket routes through separate rendered handlers", async () => {
+    const host = await serve({ mode: "production" });
+    let upgradeParams: Record<string, string> | undefined;
+    routeModules.dispatchChannelWebSocketRequest.mockImplementationOnce(async (event) => {
+      upgradeParams = getRouterParams(event as H3Event, { decode: true });
+      return {};
+    });
 
     const get = await host.fetch("/stream");
     expect(await get.text()).toBe("channel GET /stream");
@@ -214,53 +269,8 @@ describe("rendered host routes", () => {
       "HEAD /health",
       artifactsConfig,
     );
-  });
 
-  it("answers HEAD on a WebSocket-only path with 405 without resolving its hooks", async () => {
-    const host = await serve({ mode: "production" });
-
-    const head = await host.fetch("/voice", { method: "HEAD" });
-
-    expect(head.status).toBe(405);
-    expect(head.headers.get("allow")).toBe("GET");
-    expect(routeModules.dispatchChannelWebSocketRequest).not.toHaveBeenCalled();
-  });
-
-  it("answers a cross-origin HEAD on a route that has none with a 405 and its allowed methods", async () => {
-    const host = await serve({ mode: "production" });
-
-    const head = await host.fetch("/stream", {
-      headers: { origin: "https://app.example" },
-      method: "HEAD",
-    });
-
-    expect(head.status).toBe(405);
-    expect(head.headers.get("allow")).toBe("GET, POST, OPTIONS");
-    expect(routeModules.dispatchChannelRequest).not.toHaveBeenCalled();
-  });
-
-  it("registers each channel route by method, and HEAD only where it is declared", async () => {
-    const { routes } = await serve({ mode: "production" });
-    const methodsAt = (route: string) =>
-      routes.handlers.filter((entry) => entry.route === route).map((entry) => entry.method);
-    const handlerAt = (route: string, method: string) =>
-      routes.handlers.find((entry) => entry.route === route && entry.method === method)?.handler;
-
-    expect(methodsAt("/stream")).toEqual(["GET", "POST", "OPTIONS"]);
-    expect(methodsAt("/health")).toEqual(["GET", "HEAD"]);
-    expect(handlerAt("/health", "HEAD")).not.toBe(handlerAt("/health", "GET"));
-    expect(methodsAt("/voice")).toEqual(["GET"]);
-  });
-
-  it("answers upgrades and HTTP requests on a path with both from one GET handler", async () => {
-    const host = await serve({ mode: "production" });
-    let upgradeParams: Record<string, string> | undefined;
-    routeModules.dispatchChannelWebSocketRequest.mockImplementationOnce(async (event) => {
-      upgradeParams = getRouterParams(event as H3Event, { decode: true });
-      return {};
-    });
-
-    const upgrade = await host.fetch("/rooms/1", { headers: { upgrade: "websocket" } });
+    const upgrade = await host.fetchWs("/rooms/1", { headers: { upgrade: "websocket" } });
     expect(upgrade.status).toBe(426);
     expect(routeModules.dispatchChannelWebSocketRequest).toHaveBeenCalledWith(
       expect.anything(),
@@ -268,7 +278,6 @@ describe("rendered host routes", () => {
       artifactsConfig,
     );
     expect(upgradeParams).toEqual({ id: "1" });
-    expect(routeModules.dispatchChannelRequest).not.toHaveBeenCalled();
 
     expect(await (await host.fetch("/rooms/1")).text()).toBe("channel GET /rooms/:id");
     expect(routeModules.dispatchChannelWebSocketRequest).toHaveBeenCalledTimes(1);

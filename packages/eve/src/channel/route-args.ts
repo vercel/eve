@@ -5,8 +5,8 @@ import {
   createChannelDeliveryMetadata,
   type ChannelDeliverySource,
 } from "#channel/delivery-metadata.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { createEmitChannelEventFn } from "#runtime/subscriptions/emit.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { createEmitChannelEventFn } from "#execution/subscriptions/emit.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import { createAttachSessionFn } from "#channel/session.js";
 import type { SkillFileSource } from "#channel/skill-files.js";
@@ -39,7 +39,7 @@ export interface ChannelRoutePorts {
   readonly waitUntil: (task: Promise<unknown>) => void;
   readonly skillFiles?: SkillFileSource;
   readonly subscriptionCatalog?: ChannelSubscriptionsDefinition["catalog"];
-  readonly compiledArtifactsSource: () => RuntimeCompiledArtifactsSource;
+  readonly compiledArtifactsSource?: () => RuntimeCompiledArtifactsSource;
   readonly remoteAgentStreamHeaders?: RemoteAgentStreamHeadersResolver;
 }
 

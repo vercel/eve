@@ -24,7 +24,7 @@ Only the first defined handler runs. A hook that returns `null` drops the messag
 
 - `onAppMention(ctx, message)` handles mentions from `app_mention` or non-DM channel `message` events that mention the bot. Both events can invoke it for the same message (deduplication ensures only the first starts a turn), so keep any side effects in `onAppMention` idempotent. By default, it identifies the sender within their workspace.
 - `onDirectMessage(ctx, message)` handles DMs, which need `message.im` and `im:history`. It never receives bot messages.
-- `onMessage(ctx, message)` handles other posted messages. `ctx.isBotMentioned()` and `ctx.isSubscribed()` let you answer only mentions or active threads.
+- `onMessage(ctx, message)` handles other posted messages. `ctx.isBotMentioned()`, `ctx.isSubscribed()`, and `ctx.activeTurn()` let you answer mentions, follow active threads, or inspect a running turn without waking the session.
 - `onMessageEdited(ctx, edit)` handles a person's edit to their own message in a thread that already has a session. See [Message edits](#message-edits).
 
 Without `onMessageEdited`, `onAppMention`, `onDirectMessage`, and `onMessage` also decide [edits](#message-edits) to the messages they receive. `ctx.edit` holds the edit while a hook decides one, and is unset for a new message. A hook with side effects, such as `ctx.send()`, `ctx.end()`, or a decision model call, should check `ctx.edit` so an edit doesn't repeat them.

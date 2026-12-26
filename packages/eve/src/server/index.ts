@@ -8,7 +8,14 @@ import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
 import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { Delivery } from "#shared/delivery.js";
-import type { SessionReader } from "#shared/session.js";
+import type {
+  ActiveTurnSnapshot,
+  ActiveTurnTaskSummary,
+  ActiveTurnWaitKind,
+  SessionReader,
+} from "#shared/session.js";
+
+export type { ActiveTurnSnapshot, ActiveTurnTaskSummary, ActiveTurnWaitKind };
 
 /** Options for emitting session-scoped custom data with `sessions.emitData()`. */
 export type SessionEmitDataOptions = Pick<EmitDataOptions, "id">;

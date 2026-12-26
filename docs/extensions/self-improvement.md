@@ -65,7 +65,7 @@ statuses, error codes, finish reasons, step counts and token usage. Pass optiona
 
 `Report.failureCoverage` counts failed or degraded tool executions, including retries, and how many lack a specific category or error code. A generic `CALL_FAILED` or `ACTION_RESULT_FAILED` code alone does not explain a failure. A blocked repeat still appears in the session as a failed call but does not count as another execution.
 
-The extension checks known error names, codes, HTTP status fields, and explicit diagnostics before it falls back to error text. It keeps the host's specific category. If a tool replaces an error before returning it, preserve a safe error name or classify the result in `telemetry.classify`. Don't put private details in identifiers. The extension cannot recover information that the tool discarded.
+The host’s specific category takes precedence. Before falling back to text, the extension checks error names, codes, HTTP statuses and explicit diagnostics. If a tool replaces an error, preserve a safe name or use `telemetry.classify`. Never include private details in identifiers.
 
 Use `toolFailureCategory` from `@eve/self-improvement/telemetry` in a tool adapter to label a known failure **before** replacing its message. Pass the tool name and the original `error` or failed `output`. The helper returns a built-in category or `undefined`; it does not decide whether the call failed, run the host classifier, or store anything. For example, a tracing adapter can use the same categories as the observation hook:
 
@@ -164,7 +164,7 @@ for eligibility, retention, and coverage limits.
 
 ## Learn from completed conversations
 
-Set `telemetry.transcripts` on the host to review new exchanges as turns finish. This is independent of `telemetry.traces` and `telemetry.friction`: it works with `privateTelemetry`, never fetches saved chats or changes trace capture, and does not inherit `friction.include` or `friction.shareWithCycles`. It is off by default.
+To review new exchanges at turn settlement, set `telemetry.transcripts`. It is off by default and independent of traces and weekly friction. It works with `privateTelemetry` without fetching saved chats or changing trace capture.
 
 ```ts
 telemetry: {
@@ -175,11 +175,15 @@ telemetry: {
 },
 ```
 
-Each sampled exchange adds one [decision model](/docs/guides/decide) call at turn settlement. It can add cost and latency. The extension passes a 2.5-second abort signal, disables retries and requests zero data retention and no transcripts from AI Gateway. The host's model routing and instrumentation policies still apply. Sampling is stable per turn and defaults to all eligible exchanges.
+Sampling is stable per turn (default 100%). Each sample adds one [decision](/docs/guides/decide) call with a 2.5-second abort signal and no retries. This can add cost and latency. It requests zero retention and no transcripts from AI Gateway. Host routing and instrumentation policies still apply.
 
-The model sees one authenticated user's text request and the final text reply, each at most 6,000 characters. The extension skips mixed senders, multiple deliveries, attachments, schedules, delegated turns and missing replies. It does not include tool calls, reasoning or prior messages. Channel text can contain a wrapper. Use `selectRequest({ channel, caller, text })` to strip it or return `undefined` to skip a channel or sender. The hook ignores inputs over 32,000 characters before selection.
+The model sees one authenticated user's request and final text reply (6,000 characters each), not tools, reasoning or prior messages. Use `selectRequest({ channel, caller, text })` to strip wrappers or skip by returning `undefined`. Inputs over 32,000 characters before selection, mixed senders, multiple deliveries, attachments, schedules, delegated turns and missing replies are skipped.
 
-The private observation keeps only the selected label or an unavailable marker, not the exchange. Each cycle reports review coverage and counts a pattern once per session. It takes at least three sessions and two distinct callers to rank a `friction` finding. These are possible problems, not explicit feedback: missed intent, ignored constraints, redundant questions, unfulfilled actions or excessive detail. The analyst must reproduce a problem before proposing a change.
+Only fixed labels or an unavailable marker remain. Reports count coverage and possible problems, not complaints. Ranking requires three sessions and two callers. Reproduce a problem before proposing changes.
+
+Set `transcripts.includeFollowUps(caller, conversation)` to return `true` only for consenting private users. The same call can use two prior task and response labels for 30 minutes. **Cycle readers** can see recurring suspected corrections and stated limitations by distinct people, not verified product gaps. See [follow-up safeguards](https://github.com/vercel/eve/tree/main/packages/eve-self-improvement#follow-up-review).
+
+On complete windows, `Report.correctionOutcomes` groups explicit corrections and failure reports by root turn outcome, once per caller and turn. Unmatched or conflicting outcomes stay unknown. Completion does not prove success.
 
 ## Choose who can run it
 

@@ -1,6 +1,6 @@
 import { postedIn, signInChallengeText, type SignInSurface } from "#channel/sign-in.js";
 import { surfaceEvents } from "#channel/surface.js";
-import { renderTextInteraction } from "#shared/resolve-text.js";
+import { renderTextInteraction, textReplyInstruction } from "#shared/resolve-text.js";
 import type { SessionAuthContext } from "#channel/types.js";
 
 import type {
@@ -93,9 +93,5 @@ async function showPrompt(channel: TwilioEventContext, request: Interaction): Pr
     await channel.twilio.sendMessage(body);
     return;
   }
-  const instruction =
-    request.request.allowFreeform === true
-      ? "Reply with a number, or with your own answer."
-      : "Reply with a number to choose.";
-  await channel.twilio.sendMessage(`${body}\n\n${instruction}`);
+  await channel.twilio.sendMessage(`${body}\n\n${textReplyInstruction(request.request)}`);
 }

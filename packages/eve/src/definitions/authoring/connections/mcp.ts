@@ -51,6 +51,8 @@ export interface McpClientConnectionDefinition {
    * @default false
    */
   readonly forwardPrincipal?: boolean;
+  /** Discover SEP-2640 skills and load their text resources on demand. Defaults to false. */
+  readonly skills?: boolean;
   /**
    * How long eve waits, in milliseconds, for the server to list its tools or
    * events before it reports the connection as unavailable for that search.

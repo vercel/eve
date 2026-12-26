@@ -6,46 +6,47 @@ import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 
 import type { SessionCapabilities, TurnCaller } from "#channel/types.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
-import { publishDispatchedCallsStep } from "#hosts/workflow/runtime/coordination-dispatch-step.js";
+import type { SessionStepInput } from "#execution/publish-session-events.js";
 import type {
-  CoordinationDispatchInput,
-  CoordinationDispatchResult,
-} from "#execution/coordination-dispatch-shared.js";
-import type { WithSessionStateDelta } from "#execution/session/state-delta.js";
+  SessionStateTransition,
+  WithSessionStateDelta,
+} from "#execution/session/state-delta.js";
 import type { SessionInputQueue } from "#execution/session/input-queue.js";
-import { taskToolResult, type TaskToolCall } from "#protocol/task-calls.js";
-import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { resolveTurnPrincipal } from "#execution/session/principal.js";
 import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
-import { renderTaskWaitResult } from "#execution/tasks/render.js";
-import { answerTaskCancel, cancelWorkingTasks } from "#execution/session/task-steps.js";
-import { sessionTaskTable, sessionTaskWaitResult } from "#execution/tasks/session.js";
-import { taskPauseWake } from "#execution/tasks/table.js";
-import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import type { SessionInboxReader } from "#execution/session-inbox/inbox.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import {
   handleWorkflowToolRunMessage,
   isAppliedRunMessage,
   takeLeadingAppliedRunMessages,
+  withdrawOutcomeRunQuestions,
 } from "#execution/session/workflow-tool-run.js";
 import type {
   AppliedRunMessage,
   ApplyRunMessagesInput,
   ApplyRunMessagesResult,
 } from "#hosts/workflow/tools/apply-run-messages.js";
-import { interruptWorkflowToolRun } from "#hosts/workflow/tools/interrupt.js";
 import {
   isAgentSessionMessage,
+  runMessageBatchBudget,
   type WorkflowToolRunMessage,
 } from "#execution/tools/workflow/messages.js";
+import {
+  activeWorkflowRunCallIds,
+  hasWorkingDetachedTasks,
+  isContinuationWakeMessage,
+  toContinuationWake,
+  workingDetachedWorkflowTasks,
+  type WorkflowToolWakeMessage,
+} from "#execution/tools/workflow/continuation-state.js";
+import type { WorkflowWorkCancellationInput } from "#execution/tools/workflow/cancel-work.js";
 import type { TurnPause } from "#execution/session/pending-turn-state.js";
 import type {
   RefreshChannelStatusInput,
   RefreshChannelStatusResult,
 } from "#execution/session/status-keepalive-step.js";
 import type {
-  RuntimeActionResultStepInput,
   SuspendedStatusKeepalive,
   TurnOutcome,
   TurnStepInput,
@@ -56,15 +57,7 @@ import { exhaustedStepError } from "#execution/workflow-errors.js";
 import { isObject, readNonEmptyString } from "#shared/guards.js";
 import { ActiveTurn } from "#execution/session/active-turn.js";
 import type { TurnControl } from "#execution/session/turn-control.js";
-import {
-  findBlockingWorkflowToolRun,
-  isInboxToolResultFromRecordedWorkflowToolRun,
-} from "#execution/core/workflow-tool-runs.js";
 import { nextTaskHold } from "#kernel/session-state.js";
-import { resolveRuntimeActionResultsForCallIds } from "#shared/action-results.js";
-import type { RuntimeActionResult } from "#shared/action-types.js";
-import type { TokenUsage } from "#shared/token-usage.js";
-import { startTaskToolCallsStep } from "#hosts/workflow/session/task-tool-tracing-step.js";
 
 export function hasDelegatedCallerContext(serializedContext: Record<string, unknown>): boolean {
   if (earlierRemoteCaller(serializedContext) !== undefined) return false;
@@ -86,10 +79,11 @@ const NO_INPUT_CAPABILITY_ERROR_MESSAGE =
 
 export interface SessionTurnHost {
   runTurnStep(input: TurnStepInput): Promise<TurnStepResult>;
-  dispatchRuns(
-    input: CoordinationDispatchInput,
-  ): Promise<WithSessionStateDelta<CoordinationDispatchResult>>;
   applyRunMessages(input: ApplyRunMessagesInput): Promise<ApplyRunMessagesResult>;
+  cancelWork?(
+    input: SessionStepInput & WorkflowWorkCancellationInput,
+  ): Promise<SessionStateTransition>;
+  retireIdleTasks?(input: SessionStepInput): Promise<SessionStateTransition>;
   refreshChannelStatus?(
     input: RefreshChannelStatusInput,
   ): Promise<WithSessionStateDelta<RefreshChannelStatusResult>>;
@@ -159,7 +153,7 @@ export class SessionExecution {
       const outcome = await this.runTurnSteps(turn, delivery);
       await this.handleBoundaryMessages(turn.takeBoundaryMessages(), outcome.kind === "done");
       if (outcome.kind === "park" && outcome.settled !== undefined) {
-        await cancelWorkingTasks(this.input.cursor, "turn-ended");
+        await this.cancelWorkingTasks("turn-ended");
       }
       return {
         ...outcome,
@@ -171,6 +165,19 @@ export class SessionExecution {
     }
   }
 
+  async cancelWorkingTasks(
+    reason: "turn-cancelled" | "turn-ended",
+    options: { readonly turnCalls?: boolean } = {},
+  ): Promise<void> {
+    const { cursor, host } = this.input;
+    if (host.cancelWork === undefined) return;
+    const state = cursor.sessionState.snapshot.session.state;
+    const taskIds = workingDetachedWorkflowTasks(state).map((task) => task.taskId);
+    const turnCalls = options.turnCalls === true && activeWorkflowRunCallIds(state).length > 0;
+    if (taskIds.length === 0 && !turnCalls) return;
+    await cursor.advance((current) => host.cancelWork!({ ...current, reason, taskIds, turnCalls }));
+  }
+
   private async handleBoundaryMessages(
     messages: readonly WorkflowToolRunMessage[],
     ending = false,
@@ -178,6 +185,7 @@ export class SessionExecution {
   ): Promise<void> {
     let applied: AppliedRunMessage[] = [];
     for (const message of messages) {
+      if (isContinuationWakeMessage(message)) continue;
       if (!isAppliedRunMessage(message)) {
         await this.applyRunMessages(applied, turn);
         applied = [];
@@ -200,6 +208,14 @@ export class SessionExecution {
     if (cancelled || pendingSessionEnd(this.input.cursor.serializedContext) !== undefined) {
       turn?.abort();
     }
+  }
+
+  private async prepareContinuationWakes(
+    messages: readonly WorkflowToolWakeMessage[],
+  ): Promise<TurnStepPayload["continuationWakes"]> {
+    if (messages.length === 0) return undefined;
+    await withdrawOutcomeRunQuestions(this.input.cursor, messages);
+    return messages.map(toContinuationWake);
   }
 
   private async runTurnSteps(
@@ -261,13 +277,13 @@ export class SessionExecution {
       ) {
         return await this.finishCancelledTurn(turn);
       }
-      const waitsOnCalls = result.action === "paused" && result.on === "calls";
-      if (!settles && !waitsOnCalls && turn.signal.aborted) {
+      if (!settles && turn.signal.aborted) {
         return await this.finishCancelledTurn(turn);
       }
 
       switch (result.action) {
         case "done":
+          await this.drainContinuationWakes(turn);
           return {
             isError: result.isError,
             kind: "done",
@@ -275,17 +291,33 @@ export class SessionExecution {
             usage: result.usage,
             usageDelta: result.usageDelta,
           };
-        case "parked":
+        case "parked": {
+          if (!settles) {
+            const trailingWakes = await this.prepareContinuationWakes(turn.takeContinuationWakes());
+            if (trailingWakes !== undefined) {
+              nextStepInput = { continuationWakes: trailingWakes };
+              continue;
+            }
+          } else {
+            await this.drainContinuationWakes(turn);
+          }
           return { kind: "park", settled: result.settled };
+        }
         case "paused": {
           const resumed = await this.resume(turn, result, stepAdmission);
           if (resumed === "cancelled") return await this.finishCancelledTurn(turn);
           nextStepInput = resumed;
           continue;
         }
-        case "continue":
-          nextStepInput = this.withSteering(turn, {});
+        case "continue": {
+          const continuationWakes = await this.prepareContinuationWakes(
+            turn.takeContinuationWakes(),
+          );
+          nextStepInput = this.withSteering(turn, {
+            ...(continuationWakes !== undefined && { continuationWakes }),
+          });
           continue;
+        }
       }
     }
   }
@@ -295,7 +327,14 @@ export class SessionExecution {
     input: Omit<TurnStepPayload, "context" | "delivery">,
   ): TurnStepPayload | undefined {
     const steering = turn.takeSteering();
-    if (steering === undefined && input.runtimeResults === undefined) return undefined;
+    if (
+      steering === undefined &&
+      input.runtimeResults === undefined &&
+      input.continuationWakes === undefined &&
+      input.continuationWake === undefined
+    ) {
+      return undefined;
+    }
     return { ...input, ...steering };
   }
 
@@ -323,9 +362,14 @@ export class SessionExecution {
       paused.on === "interaction"
         ? { attemptIds: new Set(paused.attemptIds), requestIds: new Set(paused.requestIds) }
         : undefined;
-    const calls = paused.on === "calls" ? await this.startCallWait(paused) : undefined;
+    const CONTINUATION_WAKE_ID = "__continuation_wake__";
+    const continuationWakeAt = paused.wakeAt;
+    let continuationTimer: Promise<string> | undefined =
+      continuationWakeAt !== undefined
+        ? this.input.host.until(continuationWakeAt).then(() => CONTINUATION_WAKE_ID)
+        : undefined;
     const keepalive =
-      (paused.on === "tasks" || paused.on === "calls") &&
+      (paused.on === "continuations" || paused.on === "tasks") &&
       paused.statusKeepalive !== undefined &&
       this.input.host.refreshChannelStatus !== undefined
         ? paused.statusKeepalive
@@ -349,15 +393,27 @@ export class SessionExecution {
         const steering = turn.takeSteering({ heldSince });
         if (steering !== undefined) return steering;
       }
-      if (paused.on === "tasks") {
-        const wake = taskPauseWake(sessionTaskTable(this.input.cursor), interrupted);
-        if (wake !== undefined) {
-          const input = this.withSteering(turn, {});
-          return wake === "settled" ? { taskWake: true, input } : input;
+      if (paused.on === "continuations" || paused.on === "tasks") {
+        const applied = turn.takeAppliedRunMessages();
+        if (applied.length > 0) {
+          await this.applyRunMessages(applied, turn);
+          continue;
+        }
+        const readyWakes = await this.prepareContinuationWakes(turn.takeContinuationWakes());
+        if (readyWakes !== undefined) {
+          return this.withSteering(turn, { continuationWakes: readyWakes });
         }
       }
-      const runtimeResults = await calls?.ready(interrupted);
-      if (runtimeResults !== undefined) return this.withSteering(turn, { runtimeResults });
+      if (paused.on === "tasks") {
+        const state = this.input.cursor.sessionState.snapshot.session.state;
+        if (!hasWorkingDetachedTasks(state)) {
+          return { taskWake: true, input: this.withSteering(turn, {}) };
+        }
+        if (interrupted) {
+          const steering = turn.takeSteering();
+          if (steering !== undefined) return steering;
+        }
+      }
 
       if (keepalive !== undefined) {
         if (turn.awaitsPerson || keepaliveRefreshes >= keepalive.maxRefreshes) {
@@ -369,17 +425,31 @@ export class SessionExecution {
             .then(() => STATUS_KEEPALIVE_TIMER_ID);
         }
       }
-      const timers = calls?.timers() ?? [];
-      const next = await turn.nextRuntimeEvent(
-        keepaliveTimer === undefined ? timers : [...timers, keepaliveTimer],
-      );
+      const timers = [
+        ...(continuationTimer !== undefined ? [continuationTimer] : []),
+        ...(keepaliveTimer !== undefined ? [keepaliveTimer] : []),
+      ];
+      const next = await turn.nextRuntimeEvent(timers);
       if (next === "cancelled") return next;
       switch (next.kind) {
         case "steering":
-          if (!interrupted) await calls?.interrupt();
+          if (paused.on === "continuations") {
+            const continuationWakes = await this.prepareContinuationWakes(
+              turn.takeContinuationWakes(),
+            );
+            const steering = turn.takeSteering() ?? this.withSteering(turn, {});
+            return {
+              ...(continuationWakes !== undefined && { continuationWakes }),
+              ...steering,
+            };
+          }
           interrupted = true;
           continue;
         case "timeout":
+          if (next.callId === CONTINUATION_WAKE_ID) {
+            continuationTimer = undefined;
+            return this.withSteering(turn, {});
+          }
           if (next.callId === STATUS_KEEPALIVE_TIMER_ID) {
             keepaliveTimer = undefined;
             keepaliveRefreshes += 1;
@@ -393,14 +463,21 @@ export class SessionExecution {
             }
             continue;
           }
-          calls?.timedOut(next.callId);
           continue;
         case "runtime-action-result":
-          calls?.acceptInbox(next.results);
           continue;
         case "workflow": {
-          const result = await this.handleWorkflowMessage(next.message, turn);
-          if (result !== undefined) calls?.acceptRun(result, next.message);
+          if (isContinuationWakeMessage(next.message)) {
+            const admits = runMessageBatchBudget();
+            admits(next.message);
+            const batch = [next.message, ...turn.takeLeadingContinuationWakes(admits)];
+            const continuationWakes = await this.prepareContinuationWakes(batch);
+            if (continuationWakes !== undefined) {
+              return this.withSteering(turn, { continuationWakes });
+            }
+            continue;
+          }
+          await this.handleWorkflowMessage(next.message, turn);
           continue;
         }
         case "input":
@@ -409,53 +486,38 @@ export class SessionExecution {
     }
   }
 
-  private async startCallWait(
-    paused: Extract<TurnPause, { readonly on: "calls" }>,
-  ): Promise<CallWait> {
-    const dispatched = paused.dispatch ? await this.dispatchRuns() : [];
-    const wait = new CallWait(this.input, paused.callIds, dispatched);
-    await wait.answerTaskToolCalls(paused.taskToolCalls);
-    return wait;
-  }
-
-  private async dispatchRuns(): Promise<readonly RuntimeActionResult[]> {
-    const { cursor } = this.input;
-    const dispatched = await cursor.advance(({ serializedContext, sessionState }) =>
-      this.input.host.dispatchRuns({
-        serializedContext,
-        sessionState,
-        workflowToolRunOwner: {
-          inbox: sessionInboxHookToken(sessionCommandHookToken(this.input.sessionId)),
-        },
-      }),
-    );
-    const { executing, refused, started } = dispatched.pending;
-    if (executing.length > 0 || started.length > 0 || refused.length > 0) {
-      await cursor.advance((state) =>
-        publishDispatchedCallsStep({ ...state, pending: dispatched.pending }),
-      );
-    }
-    return dispatched.results;
-  }
-
-  async handleWorkflowMessage(
-    message: WorkflowToolRunMessage,
-    turn?: ActiveTurn,
-  ): Promise<RuntimeActionResult | undefined> {
+  async handleWorkflowMessage(message: WorkflowToolRunMessage, turn?: ActiveTurn): Promise<void> {
+    if (isContinuationWakeMessage(message)) return;
     if (isAppliedRunMessage(message)) {
       const following =
         turn?.takeAppliedRunMessages() ?? takeLeadingAppliedRunMessages(this.input.inbox);
       await this.applyRunMessages([message, ...following], turn);
-      return undefined;
+      return;
     }
-    return await handleWorkflowToolRunMessage({
+    await handleWorkflowToolRunMessage({
       cursor: this.input.cursor,
       message,
     });
   }
 
   async cancelTurnWork(): Promise<void> {
-    await cancelWorkingTasks(this.input.cursor, "turn-cancelled", { turnCalls: true });
+    await this.cancelWorkingTasks("turn-cancelled", { turnCalls: true });
+  }
+
+  private async drainContinuationWakes(turn: ActiveTurn): Promise<void> {
+    const cursor = this.input.cursor;
+    for (let i = 0; i < 64; i += 1) {
+      const wakes = await this.prepareContinuationWakes(turn.takeContinuationWakes());
+      if (wakes === undefined) break;
+      await cursor.advanceWithHistory((state) =>
+        this.input.host.runTurnStep({
+          ...state,
+          ...(!turn.signal.aborted && { abortSignal: turn.signal }),
+          input: { continuationWakes: wakes },
+          steeringSignal: turn.steeringSignal,
+        }),
+      );
+    }
   }
 
   private async finishCancelledTurn(turn: ActiveTurn): Promise<TurnOutcome> {
@@ -466,142 +528,4 @@ export class SessionExecution {
       ? { cancelled: true, kind: "park" }
       : { cancelled: true, cancelledBy: controlDeliveryOf(by), kind: "park" };
   }
-}
-
-class CallWait {
-  private readonly cursor: SessionStateCursor;
-  private readonly until: SessionTurnHost["until"];
-  private readonly callIds: readonly string[];
-  private readonly results: RuntimeActionResult[] = [];
-  private readonly acceptedAtMs = new Map<string, number>();
-  private readonly delegatedUsage = new Map<string, TokenUsage>();
-  private taskWaits: TaskWait[] = [];
-
-  constructor(
-    session: Pick<SessionExecutionInput, "cursor" | "host">,
-    callIds: readonly string[],
-    dispatched: readonly RuntimeActionResult[],
-  ) {
-    this.cursor = session.cursor;
-    this.until = session.host.until;
-    this.callIds = callIds;
-    const acceptedAtMs = Date.now();
-    for (const result of dispatched) this.accept(result, acceptedAtMs);
-  }
-
-  async ready(interrupted: boolean): Promise<RuntimeActionResultStepInput | undefined> {
-    this.taskWaits = await this.resolveTaskWaits(interrupted);
-    const ready = resolveRuntimeActionResultsForCallIds({
-      pendingCallIds: this.callIds,
-      results: this.results,
-    });
-    if (ready === undefined) return undefined;
-    const delegatedUsage = ready.flatMap((result) => {
-      const usage = this.delegatedUsage.get(result.callId);
-      return usage === undefined ? [] : [[result.callId, usage] as const];
-    });
-    return {
-      acceptedAtMsByCallId: Object.fromEntries(
-        ready.map((result) => [result.callId, this.acceptedAtMs.get(result.callId)!]),
-      ),
-      ...(delegatedUsage.length > 0 && { delegatedUsage: Object.fromEntries(delegatedUsage) }),
-      results: ready,
-    };
-  }
-
-  timers(): readonly Promise<string>[] {
-    return this.taskWaits.flatMap((wait) => (wait.timer === undefined ? [] : [wait.timer]));
-  }
-
-  timedOut(callId: string): void {
-    for (const wait of this.taskWaits) {
-      if (wait.callId === callId) wait.timedOut = true;
-    }
-  }
-
-  acceptInbox(results: readonly RuntimeActionResult[]): void {
-    const snapshot = this.cursor.sessionState.snapshot.session.state;
-    const acceptedAtMs = Date.now();
-    for (const result of results) {
-      if (
-        result.kind === "tool-result" &&
-        isInboxToolResultFromRecordedWorkflowToolRun(snapshot, result)
-      ) {
-        this.accept(result, acceptedAtMs);
-      }
-    }
-  }
-
-  acceptRun(result: RuntimeActionResult, message: WorkflowToolRunMessage): void {
-    this.accept(result);
-    if (message.kind === "outcome" && message.usage !== undefined) {
-      this.delegatedUsage.set(result.callId, message.usage);
-    }
-  }
-
-  async interrupt(): Promise<void> {
-    const state = this.cursor.sessionState.snapshot.session.state;
-    const runs = this.callIds.flatMap((callId) => {
-      if (this.acceptedAtMs.has(callId)) return [];
-      const run = findBlockingWorkflowToolRun(state, callId);
-      return run === undefined ? [] : [run.address];
-    });
-    await Promise.all(runs.map((run) => interruptWorkflowToolRun(run)));
-  }
-
-  async answerTaskToolCalls(calls: readonly TaskToolCall[]): Promise<void> {
-    const waits: TaskWait[] = [];
-    const startedAtMs = calls.length === 0 ? 0 : await startTaskToolCallsStep();
-    for (const call of calls) {
-      if (call.kind === TASK_WAIT_TOOL_NAME) {
-        waits.push(startTaskWait(call, startedAtMs, this.until));
-        continue;
-      }
-      this.accept(await answerTaskCancel(this.cursor, call));
-    }
-    this.taskWaits = waits;
-    this.taskWaits = await this.resolveTaskWaits(false);
-  }
-
-  private accept(result: RuntimeActionResult, acceptedAtMs = Date.now()): void {
-    this.results.push(result);
-    this.acceptedAtMs.set(result.callId, acceptedAtMs);
-  }
-
-  private async resolveTaskWaits(interrupted: boolean): Promise<TaskWait[]> {
-    const waiting: TaskWait[] = [];
-    for (const wait of this.taskWaits) {
-      const result = sessionTaskWaitResult(this.cursor, { interrupted, timedOut: wait.timedOut });
-      if (result === undefined) {
-        waiting.push(wait);
-        continue;
-      }
-      const text = renderTaskWaitResult(result, Date.now() - wait.startedAtMs);
-      this.accept(taskToolResult(wait.callId, TASK_WAIT_TOOL_NAME, text));
-    }
-    return waiting;
-  }
-}
-
-interface TaskWait {
-  readonly callId: string;
-  readonly startedAtMs: number;
-  readonly timer?: Promise<string>;
-  timedOut: boolean;
-}
-
-function startTaskWait(
-  call: Extract<TaskToolCall, { readonly kind: typeof TASK_WAIT_TOOL_NAME }>,
-  startedAtMs: number,
-  until: SessionTurnHost["until"],
-): TaskWait {
-  const { callId, timeoutMs } = call;
-  const timer =
-    timeoutMs === undefined ? undefined : until(startedAtMs + timeoutMs).then(() => callId);
-  return {
-    callId,
-    startedAtMs,
-    timedOut: timeoutMs === 0,
-    timer,
-  };
 }

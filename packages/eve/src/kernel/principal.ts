@@ -102,6 +102,27 @@ export function steeredByAfter<A extends PrincipalAuth, S extends PrincipalAuth 
     : [...steeredBy, sender];
 }
 
+export function taintSteeredBy<A extends PrincipalAuth, S extends PrincipalAuth = A>(
+  steeredBy: readonly A[],
+  caller: PrincipalAuth | null | undefined,
+  responder: S | null | undefined,
+): readonly (A | S)[] {
+  if (
+    caller === undefined ||
+    caller === null ||
+    principalOf(caller) === ANONYMOUS_PRINCIPAL ||
+    responder === undefined ||
+    responder === null ||
+    principalOf(responder) === ANONYMOUS_PRINCIPAL ||
+    principalOf(responder) === principalOf(caller)
+  ) {
+    return steeredBy;
+  }
+  return steeredBy.some((person) => principalOf(person) === principalOf(responder))
+    ? steeredBy
+    : [...steeredBy, responder];
+}
+
 export interface TurnPrincipalContext<A extends PrincipalAuth> {
   readonly deliveryAuth: A | null | undefined;
   readonly deliverySteeredBy: readonly A[] | undefined;
@@ -173,6 +194,7 @@ export function resolvePostDeliverPrincipal<A extends PrincipalAuth>(
     readonly deferCallerSteeredClear: boolean;
     readonly hadInitiator: boolean;
     readonly hasAnswers: boolean;
+    readonly hasQuestionAnswers?: boolean;
     readonly ignoredActiveDelivery: boolean;
     readonly resolvedHasMessage: boolean;
   },
@@ -206,6 +228,8 @@ export function resolvePostDeliverPrincipal<A extends PrincipalAuth>(
     else if (!input.startedBetweenTurns && !shouldDeferCallerClear) {
       steeredBy = steeredByAfter(input.previousSteeredBy ?? [], turnAuth, input.deliveryAuth);
     }
+  } else if (input.hasAnswers && input.hasQuestionAnswers === true && !input.startedBetweenTurns) {
+    steeredBy = taintSteeredBy(input.previousSteeredBy ?? [], turnAuth, input.deliveryAuth);
   } else if (!input.startedBetweenTurns) {
     steeredBy = input.previousSteeredBy ?? [];
   }

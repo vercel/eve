@@ -562,3 +562,40 @@ describe("resolveAssistantStepText", () => {
     expect(resolveAssistantStepText([], " \n\t")).toBeNull();
   });
 });
+
+describe("coalesceTurnInputs auth preservation", () => {
+  const alice = {
+    attributes: {},
+    authenticator: "oauth",
+    principalId: "alice",
+    principalType: "user" as const,
+  };
+  const bob = {
+    attributes: {},
+    authenticator: "oauth",
+    principalId: "bob",
+    principalType: "user" as const,
+  };
+
+  it("preserves queued cross-principal auth when coalescing an answer-only delivery", () => {
+    const merged = coalesceTurnInputs(
+      { auth: bob, message: "Bob's steer" },
+      {
+        answers: [{ deliveryId: "d1", interactionId: "i1", optionId: "approve", responseId: "r1" }],
+        auth: alice,
+      },
+    );
+    expect(merged.auth).toEqual(bob);
+    expect(merged.message).toBe("Bob's steer");
+    expect(merged.answers).toHaveLength(1);
+  });
+
+  it("preserves a cross-principal steerer in steeredBy when another principal's message coalesces behind it", () => {
+    const merged = coalesceTurnInputs<HarnessStepInput>(
+      { auth: bob, message: "Bob's steer" },
+      { auth: alice, message: "Alice's follow-up" },
+    );
+    expect(merged.auth).toEqual(alice);
+    expect(merged.steeredBy).toEqual([bob]);
+  });
+});

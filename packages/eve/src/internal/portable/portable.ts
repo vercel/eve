@@ -1,20 +1,21 @@
 import { cp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { createCompileMetadata } from "#compiler/artifacts.js";
-import { BUNDLE_FORMAT_VERSION } from "#shared/bundle-format.js";
-import { compileAgent } from "#compiler/compile-agent.js";
+import { buildStaticManifest, createCompileMetadata } from "#compiler/build-manifest.js";
+import {
+  createDiskRuntimeCompiledArtifactsSource,
+  resolveRuntimeCompilerArtifactPaths,
+} from "#execution/session/runtime-artifacts-source.js";
+import { resolvePackageRoot } from "#internal/application/package.js";
+import { prepareAuthoredRuntimeModules } from "#internal/authored-runtime-modules.js";
+import { copyJustBashSandboxTemplates } from "#internal/just-bash-template-staging.js";
 import {
   assertPortableAgentEntryCode,
   assertPortableMetadata,
   canonicalHostRoots,
 } from "#internal/portable/portable-guard.js";
-import { resolvePackageRoot } from "#internal/application/package.js";
-import { prepareAuthoredRuntimeModules } from "#internal/authored-runtime-modules.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/bundled-artifacts.js";
-import { copyJustBashSandboxTemplates } from "#internal/just-bash-template-staging.js";
-import { prewarmAppSandboxes } from "#runtime/sandbox/prewarm.js";
+import { prewarmAppSandboxes } from "#sandbox/prewarm.js";
+import { BUNDLE_FORMAT_VERSION } from "#shared/bundle-format.js";
 
 type PrewarmAppSandboxesInput = Parameters<typeof prewarmAppSandboxes>[0];
 
@@ -47,7 +48,7 @@ export async function compilePortableBundle(
   input: CompilePortableBundleInput,
 ): Promise<PortableBundle> {
   const outDir = resolve(input.outDir);
-  const compiled = await compileAgent({ startPath: input.startPath });
+  const compiled = await buildStaticManifest({ startPath: input.startPath });
   const target = resolveRuntimeCompilerArtifactPaths(outDir).compileDirectoryPath;
   if (await outputReplacesSource(target, compiled.paths.compileDirectoryPath)) {
     throw new Error(
@@ -57,9 +58,10 @@ export async function compilePortableBundle(
   const prepared = await prepareAuthoredRuntimeModules({
     agentEntryPath: compiled.paths.agentEntryPath,
     appRoot: compiled.project.appRoot,
-    graph: compiled.graph,
     hostMetadata: compiled.hostMetadata,
+    nodeSlots: compiled.nodeSlots,
     portable: true,
+    staticResources: compiled.staticResources,
   });
   const hostRoots = await canonicalHostRoots([compiled.project.appRoot, resolvePackageRoot()]);
   await assertPortableAgentEntryCode(prepared.agentEntryCode, hostRoots);
@@ -77,8 +79,10 @@ export async function compilePortableBundle(
 
   if (input.prewarmSandboxes !== false) {
     await prewarmAppSandboxes({
+      agentConfig: compiled.agentConfig,
       appRoot: compiled.project.appRoot,
       dispatch: input.prewarmDispatch,
+      hostMetadata: compiled.hostMetadata,
       log: input.log,
     });
   }

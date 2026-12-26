@@ -1,4 +1,13 @@
 export {
+  attachSlackFiles,
+  slackAttachFilesTool,
+  type SlackAttachFileInput,
+  type SlackAttachFilesOptions,
+  type SlackAttachFilesResult,
+  type SlackAttachFilesToolOptions,
+} from "#channels/slack/attach-files.js";
+
+export {
   openCodeChannel,
   type SlackCodeChannelOpenResult,
 } from "#channels/slack/open-code-channel.js";
@@ -45,8 +54,12 @@ export type {
   SlackShortcutContext,
   SlackShortcutMessage,
   SlackMentionResult,
+  SlackMessageKind,
   SlackModalView,
   SlackReceiveTarget,
+  SlackSessionKeyContext,
+  SlackSessionKeyResolver,
+  SlackSessionKeySource,
   SlackSessionTarget,
   SlackRespondOptions,
   SlackSendOptions,

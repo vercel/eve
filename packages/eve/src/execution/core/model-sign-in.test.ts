@@ -450,8 +450,10 @@ describe("a model that needs the caller's credential over coreTestSession", () =
     expect(signInOpenedEvents(events)).toEqual([]);
     expect(billing.evictions).toBe(0);
     expect(summaries).toBe(1);
-    expect(ofType(events, "session.ended").at(-1)?.data).toMatchObject({
+    expect(ofType(events, "session.ended")).toEqual([]);
+    expect(ofType(events, "turn.settled").at(-1)?.data).toMatchObject({
       error: { code: "MODEL_CALL_FAILED" },
+      outcome: "failed",
     });
   });
 

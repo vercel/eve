@@ -42,6 +42,7 @@ import type { SessionSendOptions } from "#shared/session-types.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { toChannelLocalContinuationToken } from "#channel/continuation-token.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
+import { IDLE_ACTIVE_TURN } from "#shared/active-turn.js";
 
 export interface InternalSession extends Session {
   getChildBinding?(childSessionId: string): Promise<RemoteChildBinding | undefined>;
@@ -248,6 +249,12 @@ export function createSession(
     },
     emitData(kind: string, value: JsonValue, options?: Pick<EmitDataOptions, "id">) {
       return emitSessionData(runtime, id, kind, value, options);
+    },
+    async getTurnState() {
+      if (runtime.getTurnState !== undefined) {
+        return await runtime.getTurnState(id);
+      }
+      return IDLE_ACTIVE_TURN;
     },
     stream(options?: SessionStreamOptions) {
       return {

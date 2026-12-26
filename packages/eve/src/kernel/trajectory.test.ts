@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { createCoreSession, memory, type CoreSessionHandle } from "#embed/core-session.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import type { ActorDeliverResult } from "#hosts/fenced/fenced-actor.js";
 import { eventsOf } from "#harness/publication.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
@@ -258,16 +258,14 @@ async function runRealSessionTrajectory(
             },
             inputSchema: z.object({ target: z.string() }),
           }),
-          poll_job: defineBuiltinDurableTool({
+          poll_job: defineResumableTool<{ readonly jobId: string }, { readonly ticket: string }>({
             description: "Poll a background job durably.",
             inputSchema: z.object({ jobId: z.string() }),
-            run: async ({ jobId }: { readonly jobId: string }, ctx) => {
-              const ticket = await ctx.step("init", () => {
-                pollStepRunsByJob.set(jobId, (pollStepRunsByJob.get(jobId) ?? 0) + 1);
-                return `ticket-${jobId}`;
-              });
-              await ctx.sleep(1_500);
-              return { done: true, ticket };
+            onSteer: "keep",
+            resume: ({ ticket }) => ({ done: { done: true, ticket } }),
+            start: ({ jobId }, ctx) => {
+              pollStepRunsByJob.set(jobId, (pollStepRunsByJob.get(jobId) ?? 0) + 1);
+              return { state: { ticket: `ticket-${jobId}` }, wait: { wakeAt: ctx.now() + 1_500 } };
             },
           }),
           read_status: defineTool({

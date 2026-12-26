@@ -1,36 +1,71 @@
-import type { InvokeToolFn } from "#channel/invoke-tool.js";
 import { withAgentApprovalOnEntries } from "#approval/agent.js";
-import { resolveAgentApproval } from "#runtime/agent/resolve-approval.js";
+import type { InvokeToolFn } from "#channel/invoke-tool.js";
+import type { InvocableToolCandidate } from "#channel/tool-eligibility.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import { invokeTool, type InvokeToolRuntime } from "#execution/invoke-tool.js";
-import { createNodeHarnessTools } from "#execution/node-step.js";
+import {
+  materializeCompiledArtifactsSource,
+  resolveSessionAgentFromSource,
+  type RuntimeCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
-import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
-import { materializeCompiledArtifactsSource } from "#runtime/compiled-artifacts-override.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { AgentNodeBundle } from "#runtime/graph.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { toServerCoreAgentInput } from "#hosts/runtime/lower-agent-config.js";
+import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import type { HarnessToolMap } from "#harness/types.js";
 import type { InvokeToolTraceOrigin } from "#instrumentation/tracing/eve/invoke-tool-span.js";
+import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 
-function invokeToolRuntimeFromBundle(input: {
-  readonly bundle: AgentNodeBundle;
+async function invokeToolRuntimeFromAgent(input: {
+  readonly agent: SessionAgent;
   readonly callbackBaseUrl: string;
   readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
-}): LoadedInvokeToolRuntime {
-  const node = input.bundle.graph.root;
-  const tools = withAgentApprovalOnEntries(
-    createNodeHarnessTools({ node }),
-    resolveAgentApproval(input.bundle),
-  );
+}): Promise<LoadedInvokeToolRuntime> {
+  const staticTools =
+    input.agent.config !== undefined
+      ? createCoreAgent(
+          toServerCoreAgentInput(
+            input.agent.config,
+            input.agent.name ?? input.agent.id,
+            undefined,
+            undefined,
+            input.agent.appRoot !== undefined ? { appRoot: input.agent.appRoot } : undefined,
+          ),
+        ).tools
+      : new Map<string, HarnessToolDefinition>();
+  const rawTools = new Map<string, HarnessToolDefinition>();
+  const manifestTools: InvocableToolCandidate[] = [];
+  for (const [name, definition] of staticTools) {
+    rawTools.set(name, definition);
+    manifestTools.push({
+      ...(definition.behavior?.handling?.kind === "provider-tool" && {
+        behavior: {
+          availability: definition.behavior.availability,
+          handling: definition.behavior.handling,
+        },
+      }),
+      execute: definition.execute,
+      name,
+      owner: definition.frameworkTool
+        ? { feature: "eve", kind: "framework" }
+        : { kind: "application" },
+      sourceId: `tool:${name}`,
+    });
+  }
+  const tools: HarnessToolMap = withAgentApprovalOnEntries(rawTools, input.agent.config?.approval);
+  const sandbox = await input.agent.sandbox();
   return {
-    ...(input.bundle.appRoot !== undefined && { appRoot: input.bundle.appRoot }),
-    bundle: input.bundle,
+    ...(input.agent.appRoot !== undefined && { appRoot: input.agent.appRoot }),
+    agent: input.agent,
     callbackBaseUrl: input.callbackBaseUrl,
     compiledArtifactsSource: input.compiledArtifactsSource,
-    manifest: { tools: node.agent.tools },
-    nodeId: node.nodeId,
-    prepareSandboxes: input.bundle.prepareSandboxes,
-    preparedArtifacts: input.bundle.sandboxPreparedArtifacts,
-    sandboxRegistry: node.sandboxRegistry,
+    manifest: { tools: manifestTools },
+    nodeId: input.agent.nodeId ?? ROOT_RUNTIME_AGENT_NODE_ID,
+    prepareSandboxes: sandbox?.template.prepareSandboxes,
+    preparedArtifacts: sandbox?.template.preparedArtifacts,
+    sandboxRegistry:
+      sandbox?.registry ?? ({ sandbox: { definition: { kind: "parent" } } } as never),
     tools,
   };
 }
@@ -46,10 +81,7 @@ export function createRouteInvokeTool(input: {
   return async (name, toolInput, options) => {
     const callbackBaseUrl = resolveWorkflowCallbackBaseUrl(new URL(input.requestUrl).origin);
     runtime ??= loadInvokeToolRuntime({
-      bundle:
-        input.config.kind === "development"
-          ? input.config.inProcess?.getAgent().compiled
-          : undefined,
+      agent: input.config.kind === "development" ? input.config.inProcess?.getAgent() : undefined,
       callbackBaseUrl,
       compiledArtifactsSource: input.compiledArtifactsSource,
     }).catch((error: unknown) => {
@@ -69,16 +101,16 @@ export function createRouteInvokeTool(input: {
 export type LoadedInvokeToolRuntime = Omit<InvokeToolRuntime, "agentName" | "origin">;
 
 export async function loadInvokeToolRuntime(input: {
-  readonly bundle?: AgentNodeBundle;
+  readonly agent?: SessionAgent;
   readonly callbackBaseUrl: string;
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
 }): Promise<LoadedInvokeToolRuntime> {
   const compiledArtifactsSource =
-    input.bundle?.compiledArtifactsSource ??
+    input.agent?.source ??
     (await materializeCompiledArtifactsSource(input.compiledArtifactsSource));
-  const bundle = input.bundle ?? (await getCompiledRuntimeAgentBundle({ compiledArtifactsSource }));
-  return invokeToolRuntimeFromBundle({
-    bundle,
+  const agent = input.agent ?? (await resolveSessionAgentFromSource({ compiledArtifactsSource }));
+  return await invokeToolRuntimeFromAgent({
+    agent,
     callbackBaseUrl: input.callbackBaseUrl,
     compiledArtifactsSource,
   });

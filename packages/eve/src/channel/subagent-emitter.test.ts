@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
-import {
-  createRuntimeAdapterRegistry,
-  deserializeRuntimeAdapter,
-} from "#runtime/channels/registry.js";
+import { createRuntimeAdapterRegistry, deserializeRuntimeAdapter } from "#channel/registry.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
 
 describe("subagent adapter", () => {
   it("round-trips durable delegation metadata through the ChannelKey codec", async () => {
-    const { ChannelKey } = await import("#runtime/sessions/runtime-context-keys.js");
+    const { ChannelKey } = await import("#execution/session/runtime-context-keys.js");
     const codec = ChannelKey.codec;
 
     if (codec === undefined) {

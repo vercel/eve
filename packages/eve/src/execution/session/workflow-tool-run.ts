@@ -5,7 +5,6 @@ import {
   runMessageBatchBudget,
   type WorkflowToolAskRequest,
   type WorkflowToolRunMessage,
-  type WorkflowToolRunOutcomeMessage,
   type WorkflowToolRunRequestMessage,
   type WorkflowToolRunWithdrawMessage,
 } from "#execution/tools/workflow/messages.js";
@@ -15,20 +14,14 @@ import {
 } from "#hosts/workflow/tools/withdraw-step.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { isWorkflowMessage, type SessionInboxReader } from "#execution/session-inbox/inbox.js";
-import { isTaskRunMessage } from "#execution/tasks/session.js";
-import { isActiveTaskRun, readTaskTable } from "#execution/tasks/table.js";
-import { storedProjection } from "#harness/session-machine/view.js";
 import {
-  workflowToolRunOutcomeToToolResult,
-  workflowAskPayload,
-} from "#hosts/workflow/tools/owner-inbox.js";
-import {
-  findBlockingWorkflowToolRun,
-  isInboxToolResultFromRecordedWorkflowToolRun,
-} from "#execution/core/workflow-tool-runs.js";
+  isActiveWorkflowTaskRun,
+  isContinuationWakeMessage,
+  type WorkflowToolWakeMessage,
+} from "#execution/tools/workflow/continuation-state.js";
+import { workflowAskPayload } from "#hosts/workflow/tools/owner-inbox.js";
 import { runProxySubagentEventStep } from "#hosts/workflow/subagents/event-proxy-step.js";
 import type { WorkflowAskRoute } from "#harness/hitl/relays.js";
-import type { RuntimeActionResult } from "#shared/action-types.js";
 
 interface HandlerInput<T> {
   readonly cursor: SessionStateCursor;
@@ -36,7 +29,7 @@ interface HandlerInput<T> {
 }
 
 export function isAppliedRunMessage(message: WorkflowToolRunMessage): message is AppliedRunMessage {
-  return isAgentSessionMessage(message) || message.kind === "report" || isTaskRunMessage(message);
+  return isAgentSessionMessage(message) || message.kind === "report";
 }
 
 export function takeLeadingAppliedRunMessages(
@@ -49,42 +42,41 @@ export function takeLeadingAppliedRunMessages(
   );
 }
 
-export async function handleWorkflowToolRunMessage(
-  input: HandlerInput<Exclude<WorkflowToolRunMessage, AppliedRunMessage>>,
-): Promise<RuntimeActionResult | undefined> {
-  const { message } = input;
-  switch (message.kind) {
-    case "started":
-    case "reply":
-    case "usage":
-      return undefined;
-    case "outcome":
-      return await handleWorkflowToolRunOutcome({ ...input, message });
-    case "request":
-      await handleWorkflowToolRunRequest({ ...input, message });
-      return undefined;
-    case "withdraw":
-      await handleWorkflowToolRunWithdraw({ ...input, message });
-      return undefined;
+export function takeLeadingContinuationWakeMessages(
+  inbox: SessionInboxReader,
+  admits = runMessageBatchBudget(),
+): WorkflowToolWakeMessage[] {
+  return inbox.takeLeading(
+    (payload): payload is WorkflowToolWakeMessage =>
+      isWorkflowMessage(payload) && isContinuationWakeMessage(payload) && admits(payload),
+  );
+}
+
+export async function withdrawOutcomeRunQuestions(
+  cursor: SessionStateCursor,
+  messages: readonly WorkflowToolWakeMessage[],
+): Promise<void> {
+  if (!cursor.sessionState.hasProxyInputRequests) return;
+  const runIds = new Set(
+    messages.flatMap((message) => (message.kind === "outcome" ? [message.from.runId] : [])),
+  );
+  for (const runId of runIds) {
+    await cursor.advance((current) => withdrawFinishedRunQuestionsStep({ ...current, runId }));
   }
 }
 
-async function handleWorkflowToolRunOutcome(
-  input: HandlerInput<WorkflowToolRunOutcomeMessage>,
-): Promise<RuntimeActionResult | undefined> {
-  const { cursor, message } = input;
-  const state = cursor.sessionState.snapshot.session.state;
-  const recorded = findBlockingWorkflowToolRun(state, message.from.callId, message.from.turnId);
-  if (recorded?.address.runId !== message.from.runId) return undefined;
-
-  const result = workflowToolRunOutcomeToToolResult(message);
-  if (!isInboxToolResultFromRecordedWorkflowToolRun(state, result)) return undefined;
-
-  if (cursor.sessionState.hasProxyInputRequests) {
-    const { runId } = message.from;
-    await cursor.advance((current) => withdrawFinishedRunQuestionsStep({ ...current, runId }));
+export async function handleWorkflowToolRunMessage(
+  input: HandlerInput<Exclude<WorkflowToolRunMessage, AppliedRunMessage | WorkflowToolWakeMessage>>,
+): Promise<void> {
+  const { message } = input;
+  switch (message.kind) {
+    case "request":
+      await handleWorkflowToolRunRequest({ ...input, message });
+      return;
+    case "withdraw":
+      await handleWorkflowToolRunWithdraw({ ...input, message });
+      return;
   }
-  return result;
 }
 
 async function handleWorkflowToolRunRequest(
@@ -93,12 +85,7 @@ async function handleWorkflowToolRunRequest(
   const { cursor, message } = input;
   const { runId, taskId } = message.from;
   const state = cursor.sessionState.snapshot.session.state;
-  if (
-    taskId !== undefined &&
-    (!isActiveTaskRun(readTaskTable(state), taskId, runId) ||
-      storedProjection(state).view?.tasks[taskId]?.status === "ended")
-  )
-    return;
+  if (taskId !== undefined && !isActiveWorkflowTaskRun(state, taskId, runId)) return;
   const { request } = message;
   if (request.kind === "relay") {
     await deliverWorkflowRelay({ ...message, request }, async () => {

@@ -10,6 +10,7 @@ import { type AlsContext, loadContext } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import { SandboxKey, SessionKey } from "#context/keys.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
+import { LiveStepScopeKey } from "#execution/core/step-session.js";
 
 export function buildCallbackContext(
   ctx: Pick<AlsContext, "get" | "require"> = loadContext(),
@@ -55,6 +56,27 @@ function wrapSandboxFallback(
   }) as RuntimeSandboxSession;
 }
 
+const wrappedSandboxCache = new WeakMap<SandboxSession, WeakMap<object, RuntimeSandboxSession>>();
+const abortBoundSandboxCache = new WeakMap<object, WeakMap<AbortSignal, RuntimeSandboxSession>>();
+
+function cachedPair<A extends object, B extends object, V>(
+  cache: WeakMap<A, WeakMap<B, V>>,
+  a: A,
+  b: B,
+  create: () => V,
+): V {
+  let inner = cache.get(a);
+  const existing = inner?.get(b);
+  if (existing !== undefined) return existing;
+  const value = create();
+  if (inner === undefined) {
+    inner = new WeakMap();
+    cache.set(a, inner);
+  }
+  inner.set(b, value);
+  return value;
+}
+
 export function sandboxOf(
   ctx: Pick<ContextReader, "get">,
   sandboxPort?: SandboxLifecyclePort,
@@ -74,17 +96,47 @@ export function sandboxOf(
       if (sandbox === null) {
         throw new Error("The sandbox is not available in the current authored runtime context.");
       }
-      const deleteSandbox: RuntimeSandboxSession["delete"] = async (options) => {
-        if (access.delete === undefined) {
-          throw new Error("The active sandbox runtime does not support deletion.");
-        }
-        await access.delete(options);
-      };
-      const stop = async () => await access.stop();
-      const wrap = (sandboxPort ?? hostOf(ctx).host?.sandbox)?.wrapSandboxLifecycle;
-      return wrap !== undefined
-        ? wrap(sandbox, deleteSandbox, stop)
-        : wrapSandboxFallback(sandbox, deleteSandbox, stop);
+      return cachedPair(wrappedSandboxCache, sandbox, access, () => {
+        const deleteSandbox: RuntimeSandboxSession["delete"] = async (options) => {
+          if (access.delete === undefined) {
+            throw new Error("The active sandbox runtime does not support deletion.");
+          }
+          await access.delete(options);
+        };
+        const stop = async () => await access.stop();
+        const wrap = (sandboxPort ?? hostOf(ctx).host?.sandbox)?.wrapSandboxLifecycle;
+        return wrap !== undefined
+          ? wrap(sandbox, deleteSandbox, stop)
+          : wrapSandboxFallback(sandbox, deleteSandbox, stop);
+      });
     });
   }) as SessionContext["getSandbox"];
+}
+
+export function boundSandboxOf(
+  ctx: Pick<ContextReader, "get"> | undefined,
+  signal: AbortSignal,
+): SessionContext["getSandbox"] | undefined {
+  if (!ctx?.get(SessionKey)) return undefined;
+  const base = sandboxOf(ctx);
+  const bind = hostOf(ctx).host?.sandbox?.bindSandboxAbortSignal;
+  return (async (env?: Parameters<SessionContext["getSandbox"]>[0]) => {
+    const s = await (env === undefined ? base() : base(env));
+    return bind ? cachedPair(abortBoundSandboxCache, s, signal, () => bind(s, signal)) : s;
+  }) as SessionContext["getSandbox"];
+}
+
+export function boundSessionsOf(
+  ctx: AlsContext | undefined,
+  callId: string,
+  extra?: {
+    readonly runtime?: import("#execution/core/step-session.js").StepRuntime;
+    readonly store?: import("#execution/core/step-session.js").SessionStore;
+  },
+): import("#execution/core/sessions-port.js").ChildSessionsPort | undefined {
+  const scope = ctx?.get(LiveStepScopeKey);
+  const runtime = extra?.runtime ?? scope?.runtime;
+  const store = extra?.store ?? scope?.store;
+  const port = runtime?.hostPorts?.host?.sessions ?? (ctx ? hostOf(ctx).host?.sessions : undefined);
+  return port?.createPort({ callId, ctx, ...(runtime && { runtime }), ...(store && { store }) });
 }

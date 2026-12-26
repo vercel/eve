@@ -31,7 +31,7 @@ import {
   validateSchedulePayload,
   type ScheduleCollectionPayload,
 } from "#schedules/runtime/payload.js";
-import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
 
 export { SCHEDULE_APP_AUTH } from "#channel/schedule-auth.js";
 

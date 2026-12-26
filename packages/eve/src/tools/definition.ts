@@ -10,14 +10,22 @@ import type { InstrumentationChannel } from "#shared/instrumentation-channel.js"
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { AlsContext } from "#context/container.js";
 import type { SessionContext } from "#context/session-context.js";
-import { stampDefinitionKey } from "#internal/authored-definition/source-identity.js";
-import { isPlainRecord } from "#shared/guards.js";
+import {
+  registrationOf,
+  withRegistration,
+  wrapResumableSpecStart,
+} from "#execution/core/tool-registration.js";
+import {
+  registerDefinitionSource,
+  stampDefinitionKey,
+} from "#internal/authored-definition/source-identity.js";
+import { isObject, isPlainRecord } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { TokenResult } from "#shared/connection-types.js";
 import type { ToolAuthOptions, ToolAuthProvider } from "#tools/auth.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
-import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
+import { STATIC_ONLY_TOOL, TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import type { WebSearchToolDefinition } from "#shared/web-search.js";
 import type { ToolModelOutput, ToolModelOutputContext } from "#tools/model-output.js";
 
@@ -35,7 +43,6 @@ export type {
 } from "#tools/model-output.js";
 
 export type ToolExecuteOptions = Omit<ToolExecutionOptions<unknown>, "context"> & {
-  readonly allowTaskPromotion?: boolean;
   readonly approval?: { readonly responder: SessionAuthContext };
   readonly ctx?: AlsContext;
   readonly excludedTools?: readonly string[];
@@ -263,6 +270,7 @@ export type ToolContext = SessionContext & {
    * Pass `{ id }` to reconcile updates in place, or `{ scope: "session" }` for session-level data.
    */
   emitData(kind: string, value: JsonValue, options?: EmitDataOptions): void;
+  readonly sessions?: import("#execution/core/sessions-port.js").ChildSessionsPort;
   readonly toolDirectory?: ToolDirectory;
 };
 
@@ -301,7 +309,9 @@ export interface ApprovalResponder extends SessionAuthContext {
  * for an extension's resolver.
  */
 export type DynamicToolEntry =
-  | Pick<ToolDefinition, "description" | "inputSchema">
+  | (Pick<ToolDefinition, "description" | "inputSchema"> & {
+      readonly [STATIC_ONLY_TOOL]?: never;
+    })
   | WebSearchToolDefinition;
 
 /**
@@ -548,8 +558,41 @@ export function stampToolDefinition<
   }
   normalizeToolMetadata(definition.title, definition.annotations, `${definer}:`);
   Object.assign(definition, { [TOOL_BRAND]: true });
+  if (definer === "defineTool") {
+    const reg = registrationOf(definition);
+    if (
+      reg?.kind === "durable" &&
+      !reg.external &&
+      reg.spec !== undefined &&
+      reg.execute !== undefined &&
+      definition.execute !== reg.execute &&
+      typeof definition.execute === "function"
+    ) {
+      Object.assign(
+        definition,
+        withRegistration({
+          ...reg,
+          execute: definition.execute,
+          spec: wrapResumableSpecStart(
+            reg.spec,
+            definition.execute as (input: unknown, ctx: unknown) => unknown,
+          ),
+        }),
+      );
+    }
+  }
   stampDefinitionKey(definition, `tool:${definition.description}`);
   return definition;
+}
+
+export function registerStaticToolSource(toolName: string, entry: unknown): void {
+  if (!isObject(entry)) return;
+  const description = Reflect.get(entry, "description");
+  registerDefinitionSource(
+    entry,
+    { kind: "tool", logicalPath: `tools/${toolName}.ts`, name: toolName },
+    typeof description === "string" ? `tool:${description}` : undefined,
+  );
 }
 
 /**

@@ -16,7 +16,7 @@ import { ScheduleIdKey } from "#context/keys.js";
 import type { RunHandle, Runtime, SessionAuthContext } from "#channel/types.js";
 import { slackChannel } from "#channels/slack/slackChannel.js";
 import { isScheduleAuth } from "#public/schedules/index.js";
-import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
 import {
   defineDynamicSchedules,
   type DynamicSchedulesRunArgs,

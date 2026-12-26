@@ -89,14 +89,14 @@ describe("handoff state inspection", () => {
     expect(isSessionStateIdleForHandoff(checkpoint(pending))).toBe(false);
   });
 
-  it("rejects corrupt running work before a retained-request shortcut", () => {
+  it("rejects corrupt turn state before a retained-request shortcut", () => {
     const state = {
       ...betweenTurns().state,
       "eve.runtime.hitl.requests": { signIns: [] },
-      "eve.work": "corrupt",
+      "eve.harness.turnState": "corrupt",
     };
     expect(() => isSessionStateIdleForHandoff(checkpoint({ state }))).toThrow(
-      "Corrupt running-work record",
+      "pre-v20 turn shape without batches",
     );
   });
 

@@ -1,6 +1,6 @@
 {
   "name": "@eve/self-improvement",
-  "version": "0.8.2",
+  "version": "0.9.1",
   "description": "Evidence-backed self-improvement for eve agents on Vercel",
   "keywords": [
     "eve",
@@ -57,8 +57,8 @@
     "test:blob": "node scripts/verify-blob.mjs"
   },
   "dependencies": {
-    "@vercel/oidc": "6.0.5",
-    "@vercel/sandbox": "3.6.1",
+    "@vercel/oidc": "6.0.8",
+    "@vercel/sandbox": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {

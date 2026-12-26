@@ -17,6 +17,41 @@ const isNegativeFeedback = (o: Observation): boolean =>
   o.kind === "feedback" &&
   (o.feedback === "correction" || o.feedback === "failure") &&
   (o.confidence ?? 0) >= 0.8;
+
+type CorrectionOutcome = "completed" | "failed" | "cancelled" | "unknown";
+
+const feedbackKey = ({ session, turn, principal }: Observation) =>
+  JSON.stringify([session, turn, principal]);
+
+export function correctionOutcomes(
+  observations: readonly Observation[],
+): Record<CorrectionOutcome, number> | undefined {
+  const corrected = new Map<string, CorrectionOutcome | undefined>();
+  for (const o of observations) {
+    if (!o.delegated && isNegativeFeedback(o)) corrected.set(feedbackKey(o), undefined);
+  }
+  if (!corrected.size) return;
+
+  for (const o of observations) {
+    if (o.kind !== "turn" || o.target !== "agent" || o.delegated) continue;
+    if (!o.session || !o.turn || !o.principal) continue;
+    const key = feedbackKey(o);
+    if (!corrected.has(key)) continue;
+    const previous = corrected.get(key);
+    const { outcome } = o;
+    if (
+      (previous !== undefined && previous !== outcome) ||
+      (outcome !== "completed" && outcome !== "failed" && outcome !== "cancelled")
+    )
+      corrected.set(key, "unknown");
+    else corrected.set(key, outcome);
+  }
+
+  const counts = { completed: 0, failed: 0, cancelled: 0, unknown: 0 };
+  for (const outcome of corrected.values()) counts[outcome ?? "unknown"]++;
+  return counts;
+}
+
 const isCall = (o: Observation): boolean => o.kind === "tool" || o.kind === "turn";
 export function withoutRoots(
   observations: readonly Observation[],

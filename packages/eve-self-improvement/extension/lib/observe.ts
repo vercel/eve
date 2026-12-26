@@ -10,6 +10,7 @@ import {
 } from "./config.js";
 import { store, storageBackend, type Storage } from "./store.js";
 import type { FrictionIssue, FrictionPattern } from "./friction-types.js";
+import type { ReviewHistory } from "./follow-ups.js";
 import type { Observation } from "./types.js";
 
 const PURGE_INTERVAL_MS = 3_600_000;
@@ -36,6 +37,7 @@ export const feedbackScope = defineState<{
   previous: string | null;
   currentTargets: string[];
   previousTargets: string[];
+  history?: ReviewHistory;
   pendingObservations?: Observation[];
   friction?: { answer: "previous" | "current"; issue?: FrictionIssue; pattern?: FrictionPattern };
 }>("feedback-scope", () => ({

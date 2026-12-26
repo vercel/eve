@@ -25,10 +25,15 @@ import { AuthKey, ContinuationTokenKey, SessionIdKey, SessionKey } from "#contex
 import { createLogger } from "#context/logging.js";
 import { defineChannel, type ChannelDefinition } from "#definitions/authoring/channel.js";
 import type { ActorChannelHost, ChannelBatchItem } from "#hosts/fenced/actor-channel.js";
+import { projectActiveTurnFromRecord } from "#hosts/fenced/active-turn.js";
 import type { ChannelBindingRecord, ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { createEventReader } from "#protocol/session-lines.js";
-import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
+import {
+  copyView,
+  emptySessionView,
+  foldReceivedEvent,
+} from "#protocol/session-projection/fold.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { Delivery } from "#shared/delivery.js";
 import { checkJsonBounds } from "#shared/json-bounds.js";
@@ -293,6 +298,8 @@ export function createEmbeddedChannelRuntime(
         })(),
       ),
     getStreamTailIndex: channel.getStreamTailIndex,
+    getTurnState: async (sessionId) =>
+      projectActiveTurnFromRecord(await backend.readRecord(sessionId)),
     ...(channel.hasRunnableOwner !== undefined && { hasRunnableOwner: channel.hasRunnableOwner }),
     async prewarmSession(sessionId) {
       await backend.prewarm(sessionId);
@@ -464,7 +471,7 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
         };
       }
       const live = ensureLiveSlice(drive, adapter, binding, sessionId);
-      const view = structuredClone(beforeView);
+      const view = copyView(beforeView);
       const reader = createEventReader();
       let sawEnded = ended;
 

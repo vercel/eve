@@ -1,7 +1,11 @@
+import { ScheduleDispatcher } from "#channel/schedule.js";
 import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
 import { createScheduleRegistrations } from "#schedules/runtime/register.js";
-import { loadResolvedCompiledSchedules } from "#schedules/runtime/resolve-schedule.js";
+import {
+  loadResolvedCompiledSchedules,
+  resolveSchedulesFromConfig,
+} from "#schedules/runtime/resolve-schedule.js";
 
 export interface DispatchScheduleInDevResult {
   readonly scheduleId: string;
@@ -30,6 +34,36 @@ export async function dispatchScheduleInDev(input: {
 }): Promise<DispatchScheduleInDevResult> {
   if (!input.artifactsConfig.appRoot) {
     throw new Error('Dev schedule dispatch requires "appRoot" in the artifacts config.');
+  }
+
+  const inProcess = input.artifactsConfig.inProcess;
+  if (inProcess !== undefined && inProcess.getAgent().source === undefined) {
+    const agent = inProcess.getAgent();
+    const schedules = resolveSchedulesFromConfig(agent.config?.schedules, agent.name ?? agent.id);
+    const registrations = createScheduleRegistrations(schedules);
+    const registration = registrations.find(
+      (candidate) => candidate.scheduleId === input.scheduleId,
+    );
+    if (registration === undefined) {
+      throw new UnknownDevScheduleError(
+        input.scheduleId,
+        registrations.map((candidate) => candidate.scheduleId),
+      );
+    }
+    const schedule = schedules.find((candidate) => candidate.name === registration.scheduleId)!;
+    const dispatcher = new ScheduleDispatcher({
+      channels: agent.channels?.() ?? [],
+      runtime: inProcess.runtime,
+    });
+    const result = await dispatcher.trigger({
+      ...(schedule.markdown !== undefined && { markdown: schedule.markdown }),
+      ...(schedule.run !== undefined && { run: schedule.run }),
+      scheduleId: schedule.name,
+    });
+    return {
+      scheduleId: schedule.name,
+      sessionIds: result.sessions.map((session) => session.sessionId),
+    };
   }
 
   const compiledArtifactsSource = resolveNitroCompiledArtifactsSource(input.artifactsConfig);

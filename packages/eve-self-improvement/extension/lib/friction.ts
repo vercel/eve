@@ -30,7 +30,7 @@ function monday(at: number) {
 }
 
 type Context = Pick<ToolContext, "session" | "conversation">;
-function privateCaller({ session, conversation }: Context) {
+export function privateCaller({ session, conversation }: Context) {
   const caller = session.auth.current;
   if (
     !caller ||

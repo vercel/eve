@@ -5,11 +5,10 @@ import {
   isJSONRPCRequest,
   McpServer,
   ProtocolError,
-  ProtocolErrorCode,
-  ResourceNotFoundError,
   type CacheHint,
   type JSONRPCRequest,
   type McpServerOptions,
+  type SdkLogger,
   type StandardSchemaWithJSON,
   type ToolAnnotations,
 } from "@modelcontextprotocol/server";
@@ -25,6 +24,10 @@ type McpToolAnnotations = ToolAnnotations;
 type StandardSchemaIssue = StandardSchemaV1.Issue;
 
 const log = createLogger("mcp.server");
+const mcpSdkLogger: SdkLogger = {
+  debug: (...args) => log.debug(args.map(String).join(" ")),
+  warn: (...args) => log.warn(args.map(String).join(" ")),
+};
 
 export const MCP_PROTOCOL_VERSION = "2026-07-28";
 export const MCP_REQUEST_BODY_MAX_BYTES = 1024 * 1024;
@@ -119,46 +122,8 @@ export interface McpServerTool {
   register(server: McpServer, auth: SessionAuthContext | null): void;
 }
 
-export interface McpResourceRequestContext {
-  readonly auth: SessionAuthContext | null;
-  readonly signal: AbortSignal;
-}
-
-export interface McpListedResource {
-  readonly uri: string;
-  readonly name: string;
-  readonly description?: string;
-  readonly mimeType?: string;
-  readonly size?: number;
-  readonly _meta?: Record<string, unknown>;
-}
-
-export type McpReadResourceContent =
-  | {
-      readonly uri: string;
-      readonly mimeType?: string;
-      readonly text: string;
-      readonly _meta?: Record<string, unknown>;
-    }
-  | {
-      readonly uri: string;
-      readonly mimeType?: string;
-      readonly blob: string;
-      readonly _meta?: Record<string, unknown>;
-    };
-
-export interface McpResourceProvider {
-  readonly readCacheHint?: CacheHint;
-  list(context: McpResourceRequestContext): Promise<readonly McpListedResource[]>;
-  read(
-    uri: string,
-    context: McpResourceRequestContext,
-  ): Promise<McpReadResourceContent | undefined>;
-}
-
 export interface McpServerFeature {
   readonly capabilities: McpJsonObject;
-  readonly resources?: McpResourceProvider;
   register?(server: McpServer): void;
 }
 
@@ -340,6 +305,7 @@ export function createMcpStreamableHttpServer(
       },
       {
         legacy: "stateless",
+        logger: mcpSdkLogger,
         maxRequestBodySize: MCP_REQUEST_BODY_MAX_BYTES,
       },
     );
@@ -455,9 +421,13 @@ async function probeEarlierValidationFailure(
     headers,
     method: request.method,
   });
-  const probe = createMcpHandler(() => new McpServer({ name: "eve-mcp-preflight", version: "0" }), {
-    legacy: "reject",
-  });
+  const probe = createMcpHandler(
+    () => new McpServer({ name: "eve-mcp-preflight", version: "0" }, { logger: mcpSdkLogger }),
+    {
+      legacy: "reject",
+      logger: mcpSdkLogger,
+    },
+  );
   try {
     const response = await probe.fetch(probeRequest, { parsedBody });
     if (response.status === 406 || response.status === 415) {
@@ -544,6 +514,7 @@ function createServer(
       ]),
     ),
     capabilities,
+    logger: mcpSdkLogger,
     maxToolInputElements: 10_000,
   };
   if (instructions !== undefined) serverOptions.instructions = instructions;
@@ -561,56 +532,11 @@ function createServer(
       });
     }
   }
-  const resourceProviders: McpResourceProvider[] = [];
   for (const feature of options.features ?? []) {
     feature.register?.(server);
-    if (feature.resources !== undefined) resourceProviders.push(feature.resources);
-  }
-  if (resourceProviders.length > 0) {
-    registerResourceHandlers(server, resourceProviders, auth);
   }
 
   return server;
-}
-
-function registerResourceHandlers(
-  server: McpServer,
-  providers: readonly McpResourceProvider[],
-  auth: SessionAuthContext | null,
-): void {
-  const low = server.server;
-
-  low.setRequestHandler("resources/list", async (request, context) => {
-    rejectResourceCursor(request.params?.cursor);
-    const resources: McpListedResource[] = [];
-    for (const provider of providers) {
-      resources.push(...(await provider.list({ auth, signal: context.mcpReq.signal })));
-    }
-    return { resources };
-  });
-
-  low.setRequestHandler("resources/templates/list", async (request) => {
-    rejectResourceCursor(request.params?.cursor);
-    return { resourceTemplates: [] };
-  });
-
-  low.setRequestHandler("resources/read", async (request, context) => {
-    const uri = request.params?.uri;
-    if (typeof uri !== "string") {
-      throw new ProtocolError(ProtocolErrorCode.InvalidParams, "params.uri must be a string.");
-    }
-    for (const provider of providers) {
-      const content = await provider.read(uri, { auth, signal: context.mcpReq.signal });
-      if (content !== undefined) return { contents: [content], ...provider.readCacheHint };
-    }
-    throw new ResourceNotFoundError(uri);
-  });
-}
-
-function rejectResourceCursor(cursor: unknown): void {
-  if (cursor !== undefined) {
-    throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Unknown cursor.");
-  }
 }
 
 function declaredClientCapabilities(

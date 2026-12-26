@@ -10,7 +10,9 @@ import {
   type DockerSandboxExtensions,
 } from "#sandbox/runtime/bindings/docker-connection.js";
 import {
+  copyDockerResources,
   DOCKER_RESOURCES_MOUNT_PATH,
+  removeDockerResources,
   runDockerBaseSetup,
   startDockerContainer,
 } from "#sandbox/runtime/bindings/docker-container.js";
@@ -240,7 +242,6 @@ export function createDockerSandboxProvider(
           image: baseImage,
           initialNetworkPolicy: "allow-all",
           options,
-          resourcesPath,
           role: "template-build",
         });
 
@@ -248,10 +249,17 @@ export function createDockerSandboxProvider(
           const buildContainerIdentity = await resolveDockerHandleIdentity(cli, buildContainerName);
           context.log("preparing base runtime inside container");
           await runDockerBaseSetup(cli, buildContainerIdentity);
+          if (resourcesPath !== undefined) {
+            context.log("copying resources into container");
+            await copyDockerResources(cli, buildContainerIdentity, resourcesPath);
+          }
           await context.populate(
             createDockerConnection({ cli, containerIdentity: buildContainerIdentity }),
             resourcesPath === undefined ? undefined : { mountedAt: DOCKER_RESOURCES_MOUNT_PATH },
           );
+          if (resourcesPath !== undefined) {
+            await removeDockerResources(cli, buildContainerIdentity);
+          }
 
           context.log("stopping template build container");
           expectDockerSuccess(

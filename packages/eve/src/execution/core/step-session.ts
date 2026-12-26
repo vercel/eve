@@ -1,7 +1,7 @@
 import type { ModelMessage } from "ai";
 
 import type { AlsContext } from "#context/container.js";
-import { resolveKey, type ContextKey } from "#context/key.js";
+import { ContextKey, resolveKey } from "#context/key.js";
 import {
   ParentSessionKey,
   ScheduleIdKey,
@@ -51,11 +51,17 @@ import type {
 } from "#harness/types.js";
 import { hasWakingTurnInput } from "#shared/client-context.js";
 import { createErrorId, createLogger } from "#context/logging.js";
+import { holdingDetachedTaskIds, type ContinuationSteerPolicy } from "#kernel/continuation.js";
 import { sessionWait, type SessionWait, type WaitFacts } from "#kernel/wait.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toErrorMessage } from "#shared/errors.js";
 
 const log = /*#__PURE__*/ createLogger("harness.step");
+
+export const LiveStepScopeKey = /*#__PURE__*/ new ContextKey<{
+  readonly runtime: StepRuntime;
+  readonly store: SessionStore;
+}>("eve.liveStepScope");
 
 export interface SessionStore {
   readonly session: () => HarnessSession;
@@ -154,7 +160,13 @@ export function createStepRuntimeAndStore(input: {
     setFrameworkTools: input.setFrameworkTools,
   };
 
+  if (ctx !== undefined) ctx.setVirtualContext(LiveStepScopeKey, { runtime, store });
+
   return { runtime, store };
+}
+
+export function workingTaskIdsOf(_runtime: StepRuntime, store: SessionStore): readonly string[] {
+  return holdingDetachedTaskIds(store.view().turn.detached);
 }
 
 export function hasQueuedTurnInput(view: SessionView): boolean {
@@ -189,8 +201,9 @@ export function parkSession(
   runtime: StepRuntime,
   store: SessionStore,
   wakeAt?: number,
+  steerActions?: Readonly<Record<string, ContinuationSteerPolicy>>,
 ): StepResult {
-  const wait = waitOf(runtime, store);
+  const wait = waitOf(runtime, store, steerActions ? { steerActions } : undefined);
   if (
     wait.kind === "runnable" &&
     (wait.continuation !== undefined || hasQueuedTurnInput(store.view()))

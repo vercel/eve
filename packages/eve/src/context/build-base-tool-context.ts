@@ -1,4 +1,4 @@
-import { buildCallbackContext } from "#context/build-callback-context.js";
+import { boundSessionsOf, buildCallbackContext } from "#context/build-callback-context.js";
 import type { SessionContext } from "#context/session-context.js";
 import { hostOf, type SandboxLifecyclePort } from "#context/core-host.js";
 import { EMPTY_TOOL_DIRECTORY, type ToolDirectory } from "#shared/harness-definition.js";
@@ -7,8 +7,8 @@ import type { ToolExecuteOptions } from "#tools/definition.js";
 
 type BaseToolContext = SessionContext & {
   readonly abortSignal: AbortSignal;
-  readonly allowTaskPromotion?: boolean;
   readonly callId: string;
+  readonly sessions?: import("#execution/core/sessions-port.js").ChildSessionsPort;
   readonly toolDirectory: ToolDirectory;
   readonly toolName: string;
 };
@@ -16,7 +16,7 @@ type BaseToolContext = SessionContext & {
 export function buildBaseToolContext(input: {
   readonly options: Pick<
     ToolExecuteOptions,
-    "abortSignal" | "allowTaskPromotion" | "ctx" | "toolCallId" | "toolDirectory"
+    "abortSignal" | "ctx" | "toolCallId" | "toolDirectory"
   >;
   readonly sandbox?: SandboxLifecyclePort;
   readonly toolName: string;
@@ -32,14 +32,13 @@ export function buildBaseToolContext(input: {
     return bind === undefined ? session : bind(session, signal);
   }) as SessionContext["getSandbox"];
 
+  const sessions = boundSessionsOf(input.options.ctx, input.options.toolCallId);
   return {
     ...callbackContext,
-    ...(input.options.allowTaskPromotion !== undefined && {
-      allowTaskPromotion: input.options.allowTaskPromotion,
-    }),
     abortSignal: signal,
     callId: input.options.toolCallId,
     getSandbox,
+    ...(sessions !== undefined && { sessions }),
     toolDirectory: input.options.toolDirectory ?? EMPTY_TOOL_DIRECTORY,
     toolName: input.toolName,
   };

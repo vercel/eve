@@ -1,8 +1,69 @@
-import { slackChannel } from "eve/channels/slack";
+import { GET, type ActiveTurnSnapshot } from "eve/channels";
+import {
+  defaultSlackAuth,
+  slackChannel,
+  slackContinuationToken,
+  type SlackChannel,
+} from "eve/channels/slack";
 
-/** Validates and previews Alice's review form; the eval signs its own Slack requests. */
-export default slackChannel({
-  credentials: { signingSecret: "e2e-slack-signing-secret" },
+import { readTriageDecisions, recordTriageDecision, slackApiStub } from "../lib/turn-state";
+
+const slack = slackChannel({
+  api: { fetch: slackApiStub },
+  credentials: {
+    botToken: "xoxb-e2e-agent-channels",
+    signingSecret: "e2e-slack-signing-secret",
+  },
+  onAppMention(ctx, message) {
+    return { auth: defaultSlackAuth(message, ctx) };
+  },
+  async onMessage(ctx, message) {
+    if (message.author?.isBot !== false) return null;
+    const auth = defaultSlackAuth(message, ctx);
+    if (ctx.isBotMentioned() || message.raw.channel_type === "im") {
+      return { auth };
+    }
+    if (message.threadTs === message.ts && !ctx.edit) return null;
+
+    const active = await ctx.activeTurn();
+    if (active === undefined) {
+      recordTriageDecision(message.channelId, message.threadTs, {
+        active: null,
+        classifierCalled: false,
+        decision: "drop_no_session",
+        fastPath: false,
+        userId: message.author.userId,
+      });
+      return null;
+    }
+
+    if (active.status !== "idle" && auth !== null && active.caller?.id === auth.principalId) {
+      recordTriageDecision(message.channelId, message.threadTs, {
+        active,
+        classifierCalled: false,
+        decision: "steer_caller",
+        fastPath: true,
+        userId: message.author.userId,
+      });
+      return { auth, turnPolicy: "steer" };
+    }
+
+    const relevant = message.text.toLowerCase().includes("rollout");
+    recordTriageDecision(message.channelId, message.threadTs, {
+      active,
+      classifierCalled: true,
+      decision: relevant ? "steer_participant" : "drop_sidechat",
+      fastPath: false,
+      userId: message.author.userId,
+    });
+    if (!relevant) return null;
+
+    return {
+      auth,
+      status: "deferred",
+      turnPolicy: active.status !== "idle" ? { mode: "steer", principal: "retain" } : "steer",
+    };
+  },
   onView(event) {
     if (event.type !== "submit" || event.callbackId !== "sales_review") return;
     const line = event.values.line;
@@ -33,3 +94,28 @@ export default slackChannel({
     };
   },
 });
+
+const channel: SlackChannel = {
+  ...slack,
+  routes: [
+    ...slack.routes,
+    GET("/eve/v1/slack-triage/state", async (request, { resolveSession }) => {
+      const url = new URL(request.url);
+      const channelId = url.searchParams.get("channel");
+      const threadTs = url.searchParams.get("ts");
+      if (channelId === null || threadTs === null) {
+        return new Response(null, { status: 400 });
+      }
+      const session = await resolveSession(slackContinuationToken({ channelId, threadTs }));
+      const snapshot: ActiveTurnSnapshot | null =
+        session === undefined ? null : await session.getTurnState();
+      return Response.json({
+        sessionId: session?.id ?? null,
+        snapshot,
+        triageLog: readTriageDecisions(channelId, threadTs),
+      });
+    }),
+  ],
+};
+
+export default channel;

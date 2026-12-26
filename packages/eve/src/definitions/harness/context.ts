@@ -4,19 +4,23 @@ import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import { contextStorage } from "#context/container.js";
 import { hostOf } from "#context/core-host.js";
 import type { ContextReader } from "#context/key.js";
-import { PendingDataPublicationsKey } from "#context/keys.js";
+import { PendingDataPublicationsKey, ToolChannelKey } from "#context/keys.js";
 import { sessionFrameOf } from "#definitions/frame.js";
 import { declarationVersionFor, overrideDeclarationVersion } from "#definitions/memo-version.js";
 import {
   FRAMEWORK_TOOL,
+  isInteractionOnly,
   programOf,
   registrationOf,
   TOOL_REGISTRATION,
 } from "#execution/core/tool-registration.js";
 import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
-import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
+import { renderFinalOutputWhileWorkingError } from "#execution/tasks/render.js";
+import { taskRequestKindsFor } from "#protocol/session-projection/task-requests.js";
+import { isRootOnlyTool, startsTasks, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import { appliedSession, currentView, enteredView } from "#harness/session-machine/current.js";
-import type { BackgroundTasksPort, HarnessSession } from "#harness/types.js";
+import type { HarnessSession } from "#harness/types.js";
+import { holdingDetachedTaskIds } from "#kernel/continuation.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
 import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
 import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
@@ -32,11 +36,13 @@ import {
   type HarnessContext,
   type HarnessModelSnapshot,
   type HarnessObserverContext,
+  type HarnessTaskEntry,
   type HarnessTasksSnapshot,
   type HarnessTool,
   type InstructionBlock,
   type InstructionsInput,
 } from "#shared/harness-definition.js";
+import { detachedContinuations } from "#harness/session-machine/view.js";
 import {
   assertWebSearchToolName,
   isBrandedWebSearchTool,
@@ -64,7 +70,6 @@ const activeStore = () => contextStorage.getStore();
 export function structuredReplyTool(
   schema: JsonObject,
   options?: {
-    readonly backgroundTasks?: BackgroundTasksPort;
     readonly framework?: boolean;
     readonly session?: Pick<HarnessSession, "state">;
   },
@@ -77,9 +82,10 @@ export function structuredReplyTool(
     execute: async (value: unknown) => {
       const ctx = activeStore();
       const session = options?.session ?? (ctx && appliedSession<HarnessSession>(ctx));
-      const port = options?.backgroundTasks ?? hostOf(ctx).host?.backgroundTasks;
-      const working = session?.state && port?.workingTaskIds(session as HarnessSession);
-      if (working?.length) throw new Error(port!.workingError(working));
+      const working = session?.state
+        ? holdingDetachedTaskIds(detachedContinuations(session.state))
+        : [];
+      if (working.length) throw new Error(renderFinalOutputWhileWorkingError(working));
       return value as JsonValue;
     },
     inputSchema: toolSchema,
@@ -94,7 +100,6 @@ export function structuredReplyTool(
 }
 
 export type HarnessWhere = {
-  readonly backgroundTasks?: BackgroundTasksPort;
   readonly finalReplyOnly?: boolean;
   readonly history: readonly ModelMessage[];
   readonly instructions?: readonly InstructionBlock[];
@@ -110,7 +115,6 @@ export type HarnessWhere = {
 export function tasksSnapshotOf(
   container: ContextReader | undefined = activeStore(),
   options?: {
-    readonly backgroundTasks?: BackgroundTasksPort;
     readonly finalReplyOnly?: boolean;
     readonly session?: Pick<HarnessSession, "state">;
     readonly view?: SessionView;
@@ -119,25 +123,52 @@ export function tasksSnapshotOf(
   if (container === undefined) return undefined;
   const session = options?.session ?? appliedSession<HarnessSession>(container);
   if (session === undefined) return undefined;
-  return (options?.backgroundTasks ?? hostOf(container).host?.backgroundTasks)?.snapshot?.(
-    session,
-    options?.view ?? enteredView(container),
-    { finalReplyOnly: options?.finalReplyOnly },
+  const detached = detachedContinuations(session.state).filter(
+    (entry) => entry.task?.status !== "cancelled",
   );
+  const resolvedView = options?.view ?? enteredView(container);
+  const workingEntries = detached.filter((entry) => entry.task?.status !== "idle");
+  const idleEntries = detached.filter((entry) => entry.task?.status === "idle").slice(-10);
+  const kinds =
+    resolvedView !== undefined && workingEntries.length > 0
+      ? taskRequestKindsFor(
+          resolvedView,
+          workingEntries.map((entry) => entry.task?.taskId ?? entry.callId),
+        )
+      : undefined;
+  const working: HarnessTaskEntry[] = workingEntries.map((entry) => {
+    const id = entry.task?.taskId ?? entry.callId;
+    const waitingOn = kinds?.get(id);
+    const hasWaitingOn = waitingOn !== undefined && waitingOn.length > 0;
+    const personWait =
+      hasWaitingOn ||
+      entry.task?.waitingOn === "person" ||
+      (entry.waiting?.askIds?.length ?? 0) > 0;
+    return {
+      id,
+      status: personWait ? "waiting_on_person" : "working",
+      tool: entry.task?.toolName ?? entry.kind,
+      ...(hasWaitingOn && { waitingOn }),
+    };
+  });
+  const idle: HarnessTaskEntry[] = idleEntries.map((entry) => ({
+    id: entry.task?.taskId ?? entry.callId,
+    status: "idle",
+    tool: entry.task?.toolName ?? entry.kind,
+  }));
+  return {
+    ...(options?.finalReplyOnly !== undefined && { finalReplyOnly: options.finalReplyOnly }),
+    idle,
+    pendingResults: 0,
+    working,
+  };
 }
 
 export function harnessObserverContext(
   container: ContextReader,
   where: Pick<
     HarnessWhere,
-    | "backgroundTasks"
-    | "finalReplyOnly"
-    | "history"
-    | "outputSchema"
-    | "session"
-    | "sessionId"
-    | "tasks"
-    | "view"
+    "finalReplyOnly" | "history" | "outputSchema" | "session" | "sessionId" | "tasks" | "view"
   >,
 ): HarnessObserverContext {
   const view = where.view ?? currentView(container);
@@ -165,7 +196,6 @@ export function harnessObserverContext(
   const tasks =
     where.tasks ??
     tasksSnapshotOf(container, {
-      backgroundTasks: where.backgroundTasks,
       finalReplyOnly: where.finalReplyOnly,
       session: where.session,
       view,
@@ -187,20 +217,13 @@ export function harnessContext(container: ContextReader, where: HarnessWhere): H
   };
 }
 
-function definitionStartsTasks(definition: HarnessToolDefinition): boolean {
-  if (definition.promotesToTask === true) return true;
-  const handling = definition.behavior?.handling;
-  if (handling?.kind !== "dispatch") return false;
-  return handling.target.kind !== "workflow-tool-call" || handling.target.entryPoint !== "execute";
-}
-
 export function toPublicTool(name: string, { definition, source }: ToolEntry): HarnessTool {
   const src = source ?? definition.source;
   return {
     description: definition.description,
     name,
     ...(src !== undefined && { source: src }),
-    ...(definitionStartsTasks(definition) && { startsTasks: true }),
+    ...(startsTasks(definition) && { startsTasks: true }),
     visibility: definition.deferred === true ? "deferred" : "direct",
   };
 }
@@ -494,11 +517,11 @@ export function coreToolDefinition(
     "agentApprovalIncluded",
     "approval",
     "availableInSubagents",
+    "behavior",
     "deferred",
     "endsTurn",
     "frameworkAction",
     "label",
-    "promotesToTask",
     "skillLoad",
     "toModelOutput",
   ] as const) {
@@ -508,6 +531,7 @@ export function coreToolDefinition(
   if (outputSchema !== undefined) out.outputSchema = outputSchema;
   const get = (k: symbol) => Reflect.get(def, k);
   if (get(FRAMEWORK_TOOL) === true) out.frameworkTool = true;
+  if (isInteractionOnly(def) || isInteractionOnly(def.execute)) out.interactionOnly = true;
   if (reg !== undefined) {
     out[TOOL_REGISTRATION] = reg;
     out.registration = reg;
@@ -548,16 +572,17 @@ export function coreToolDefinition(
         ...(options.approval !== undefined && { responder: options.approval.responder }),
         scope: name,
       });
+      const toolChannel = store?.get(ToolChannelKey);
       const invoke = () =>
         execute(toolInput, {
           ...base,
           ...(toolAuth?.approval !== undefined && { approval: toolAuth.approval }),
-          channel: { kind: "unknown", metadata: {} },
+          channel: toolChannel?.channel ?? { kind: "unknown", metadata: {} },
           emitData,
           getToken: toolAuth?.getToken ?? (async () => deny("OAuth token")()),
           messages: options.messages,
           requireAuth: toolAuth?.requireAuth ?? deny("OAuth authorization"),
-          to: deny("channel messaging"),
+          to: toolChannel?.to ?? deny("channel messaging"),
         } as ToolContext);
       const result = toolAuth?.run ? toolAuth.run(invoke) : invoke();
       if (typeof (result as AsyncIterable<unknown> | null)?.[Symbol.asyncIterator] === "function") {

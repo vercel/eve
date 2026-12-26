@@ -3,7 +3,12 @@ import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 import type { ApprovalMemory } from "#approval/evaluation.js";
 import { hasNativeAsyncContext } from "#context/container.js";
 import { createLogger } from "#context/logging.js";
-import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
+import { hasSteerWorkStage } from "#definitions/harness/stack.js";
+import {
+  workingTaskIdsOf,
+  type SessionStore,
+  type StepRuntime,
+} from "#execution/core/step-session.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { emitStreamContent } from "#execution/model-port/stream/emission.js";
 import { interruptStreamOnFailure } from "#execution/model-port/stream/interruptible-stream.js";
@@ -56,7 +61,8 @@ import {
   ModelStreamStalledError,
 } from "./errors.js";
 import { answerSkippedToolCalls, extractToolResultCallIds, withCallResults } from "./response.js";
-import { extractGatewayCostUsd, runUsageOf } from "./usage.js";
+import { extractProviderCosts } from "#shared/provider-cost.js";
+import { runUsageOf } from "./usage.js";
 
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 
@@ -82,6 +88,7 @@ export async function executeAttemptStream(
   onInterruptedNote: (note: HarnessModelMessage) => void,
   modelSnapshot?: HarnessModelSnapshot,
   unfoldedMessages: readonly ModelMessage[] = messages,
+  allowEmptyStop?: boolean,
 ): Promise<HarnessStepResult> {
   const beforeToolStart = async () => {
     await runtime.config.checkpoint?.(store.session());
@@ -147,10 +154,7 @@ export async function executeAttemptStream(
         {
           excludedActionToolNames: new Set(),
           finalReplyOnly: runtime.finalReplyOnly,
-          held:
-            runtime.finalReplyOnly &&
-            (runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()).length ?? 0) >
-              0,
+          held: runtime.finalReplyOnly && workingTaskIdsOf(runtime, store).length > 0,
           interruptSignal: generation.signal,
           onProviderToolResult: (result) => {
             appendProviderToolResult({
@@ -188,7 +192,7 @@ export async function executeAttemptStream(
         }
       }
       assertUsableResponse(stepResult, responseMessages, {
-        allowEmptyStop: !runtime.hasDelegatedCaller,
+        allowEmptyStop: allowEmptyStop ?? !runtime.hasDelegatedCaller,
         hasInlineResults: trailingInlineToolResultParts.length > 0,
         ...(stepResult.finishReason === "length" &&
           startedToolNames.size > 0 && { truncatedToolNames: [...startedToolNames] }),
@@ -198,7 +202,7 @@ export async function executeAttemptStream(
         if (notifiedInlineUsage) return;
         notifiedInlineUsage = true;
         const earlyUsage = runUsageOf({
-          costUsd: extractGatewayCostUsd(stepResult.providerMetadata),
+          ...extractProviderCosts(stepResult.providerMetadata),
           usage: stepResult.usage,
         });
         if (earlyUsage) onEarlyUsage(earlyUsage);
@@ -253,6 +257,11 @@ export async function executeAttemptStream(
           telemetry,
           toolCalls: batchToolCalls,
           tools: catalog,
+          view: () => store.view(),
+          ...(hasSteerWorkStage(runtime.config.harness) &&
+            runtime.config.steeringSignal !== undefined && {
+              yieldSignal: runtime.config.steeringSignal,
+            }),
         });
       };
       const mergeSettledEager = (
@@ -337,8 +346,6 @@ export async function executeAttemptStream(
         ...calls.signIns.map((s) => s.callId),
         ...calls.approvals.map((a) => a.call.callId),
         ...calls.continuations.map((c) => c.callId),
-        ...calls.promotedTasks.map((p) => p.callId),
-        ...calls.workflow.map((w) => w.callId),
       ]);
       const notRun = answerSkippedToolCalls(stepResult, catalog, handled);
       onStepSettled();

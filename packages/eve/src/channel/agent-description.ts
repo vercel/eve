@@ -5,18 +5,30 @@ import {
   type SkillFileSource,
   SkillReadError,
 } from "#channel/skill-files.js";
-import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
+import type { WorkspaceResourceRoot } from "#compiler/types.js";
+import { isDynamicSentinel } from "#dynamic/definition.js";
 import {
   getRuntimeCompiledArtifactsCacheKey,
+  resolveRuntimeCompiledArtifactsVersionedCacheKey,
+  resolveSessionAgentFromSource,
   type RuntimeCompiledArtifactsSource,
-} from "#runtime/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
-import { getActiveRuntimeSession } from "#runtime/sessions/runtime-session.js";
-import type { ResolvedAgent } from "#runtime/types.js";
-import type { JsonObject } from "#shared/json.js";
+} from "#execution/session/runtime-artifacts-source.js";
+import { getActiveRuntimeSession } from "#execution/session/runtime-session.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { flattenAgentConfigExtensions } from "#hosts/runtime/blueprint.js";
 import { normalizeSkillPackage } from "#sandbox/skill-package.js";
+import type { NamedSkillDefinition } from "#shared/skill-definition.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
+import type { JsonObject } from "#shared/json.js";
 import type { ToolAnnotations } from "#tools/definition.js";
-import { serializeInputSchema, serializeOutputSchema } from "#tools/schema.js";
+import { isFrameworkTool } from "#tools/provided/framework-tool.js";
+import {
+  serializeInputSchema,
+  serializeOutputSchema,
+  toInputSchema,
+  toOutputSchema,
+} from "#tools/schema.js";
+import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 
 /** One compiled tool a caller can invoke outside a turn. */
 export interface AgentToolDescription {
@@ -49,9 +61,6 @@ export interface AgentSkillDescription {
 /**
  * The caller-facing view of an agent: its name, description, the compiled
  * tools `invokeTool` can run, and its compiled skills, each sorted by name.
- * Unlike `GET /eve/v1/info`, it carries no paths, config, diagnostics, or
- * other inspection detail, so channels can publish it as is. Tools and
- * skills added by dynamic resolvers and subagents are not listed.
  */
 export interface AgentDescription {
   readonly name: string;
@@ -79,14 +88,23 @@ export async function loadDescribedAgent(
   const version = await resolveRuntimeCompiledArtifactsVersionedCacheKey(compiledArtifactsSource);
   const cached = session.describedAgents.get(sourceKey);
   if (cached?.version === version) return await cached.agent;
-  const agent = getCompiledRuntimeAgentBundle({ compiledArtifactsSource }).then(
-    (bundle): DescribedAgent => ({
-      description: describeResolvedAgent(bundle.resolvedAgent),
-      files: createCompiledSkillFileSource({
-        compiledArtifactsSource,
-        workspaceResourceRoot: bundle.resolvedAgent.workspaceResourceRoot,
-      }),
-    }),
+  const agent = resolveSessionAgentFromSource({ compiledArtifactsSource }).then(
+    (resolved): DescribedAgent => {
+      const config = resolved.config!;
+      const resourceRoot = resolved.hostMetadata?.nodes[ROOT_COMPILED_AGENT_NODE_ID]
+        ?.workspaceResourceRoot ?? { logicalPath: "", rootEntries: [] };
+      const files =
+        resourceRoot.contentHash !== undefined
+          ? createCompiledSkillFileSource({
+              compiledArtifactsSource,
+              workspaceResourceRoot: resourceRoot,
+            })
+          : createConfigSkillFileSource(config);
+      return {
+        description: describeAgentConfig(config, resolved.name ?? resolved.id),
+        files,
+      };
+    },
   );
   agent.catch(() => {
     if (session.describedAgents.get(sourceKey)?.agent === agent) {
@@ -134,9 +152,35 @@ export function createAgentDescriptionRouteArgs(
   return createDescribedAgentRouteArgs(() => loadDescribedAgent(resolveCompiledArtifactsSource()));
 }
 
-function createResolvedSkillFileSource(agent: ResolvedAgent): SkillFileSource {
+function extractSkillSources(config: RuntimeAgentDefinition): NamedSkillDefinition[] {
+  const flat = flattenAgentConfigExtensions(config);
+  const out: NamedSkillDefinition[] = [];
+  for (const [key, entry] of Object.entries(flat.skills ?? {})) {
+    if (isDynamicSentinel(entry) || typeof entry !== "object" || entry === null) continue;
+    const rec = entry as {
+      readonly content?: string;
+      readonly description?: string;
+      readonly files?: Readonly<Record<string, Uint8Array | string>>;
+      readonly license?: string;
+      readonly metadata?: Readonly<Record<string, string>>;
+      readonly name?: string;
+    };
+    if (typeof rec.description !== "string") continue;
+    out.push({
+      content: typeof rec.content === "string" ? rec.content : "",
+      description: rec.description,
+      ...(rec.files !== undefined && { files: rec.files }),
+      ...(rec.license !== undefined && { license: rec.license }),
+      ...(rec.metadata !== undefined && { metadata: rec.metadata }),
+      name: typeof rec.name === "string" ? rec.name : key,
+    });
+  }
+  return out;
+}
+
+function createConfigSkillFileSource(config: RuntimeAgentDefinition): SkillFileSource {
   const packages = new Map(
-    agent.skills.map((skill) => [skill.name, normalizeSkillPackage(skill)] as const),
+    extractSkillSources(config).map((skill) => [skill.name, normalizeSkillPackage(skill)] as const),
   );
   return {
     async listFiles(skill) {
@@ -169,66 +213,75 @@ function createResolvedSkillFileSource(agent: ResolvedAgent): SkillFileSource {
 
 export function createResolvedAgentDescriptionRouteArgs(
   resolveAgent: () => {
-    readonly agent: ResolvedAgent;
+    readonly config: RuntimeAgentDefinition;
     readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
     readonly fallbackName?: string;
+    readonly workspaceResourceRoot?: WorkspaceResourceRoot;
   },
 ): { readonly args: AgentDescriptionRouteArgs; readonly skillFiles: SkillFileSource } {
   return createDescribedAgentRouteArgs(async () => {
-    const { agent, compiledArtifactsSource, fallbackName } = resolveAgent();
+    const { compiledArtifactsSource, config, fallbackName, workspaceResourceRoot } = resolveAgent();
     const files =
-      compiledArtifactsSource?.kind === "memory" &&
-      agent.workspaceResourceRoot.contentHash !== undefined
+      compiledArtifactsSource?.kind === "memory" && workspaceResourceRoot?.contentHash !== undefined
         ? createCompiledSkillFileSource({
             compiledArtifactsSource,
-            workspaceResourceRoot: agent.workspaceResourceRoot,
+            workspaceResourceRoot,
           })
-        : createResolvedSkillFileSource(agent);
+        : createConfigSkillFileSource(config);
     return {
-      description: describeResolvedAgent(agent, fallbackName),
+      description: describeAgentConfig(config, fallbackName),
       files,
     };
   });
 }
 
-export function describeResolvedAgent(
-  agent: ResolvedAgent,
+export function describeAgentConfig(
+  rawConfig: RuntimeAgentDefinition,
   fallbackName?: string,
 ): AgentDescription {
-  const tools = agent.tools
-    .filter(
-      (tool) =>
-        tool.execute !== undefined &&
-        tool.behavior?.handling === undefined &&
-        tool.owner.kind !== "framework",
-    )
-    .sort((left, right) => comparePaths(left.name, right.name))
-    .map((tool): AgentToolDescription => {
-      const description: { -readonly [K in keyof AgentToolDescription]: AgentToolDescription[K] } =
-        {
-          approval: tool.approval !== undefined,
-          description: tool.description,
-          inputSchema: serializeInputSchema(tool.inputSchema) ?? {},
-          name: tool.name,
-        };
-      const outputSchema = serializeOutputSchema(tool.outputSchema);
-      if (outputSchema !== undefined) description.outputSchema = outputSchema;
-      if (tool.title !== undefined) description.title = tool.title;
-      if (tool.annotations !== undefined) {
-        description.annotations = Object.freeze({ ...tool.annotations });
-      }
-      return description;
+  const config = flattenAgentConfigExtensions(rawConfig);
+  const tools: AgentToolDescription[] = [];
+  for (const [name, entry] of Object.entries(config.tools ?? {})) {
+    if (
+      isDynamicSentinel(entry) ||
+      typeof entry !== "object" ||
+      entry === null ||
+      isFrameworkTool(entry) ||
+      isWorkflowToolDefinition(entry)
+    ) {
+      continue;
+    }
+    const rec = entry as {
+      readonly annotations?: ToolAnnotations;
+      readonly approval?: unknown;
+      readonly description?: string;
+      readonly execute?: unknown;
+      readonly inputSchema?: unknown;
+      readonly outputSchema?: unknown;
+      readonly title?: string;
+    };
+    if (typeof rec.execute !== "function" || typeof rec.description !== "string") continue;
+    const outputSchema = serializeOutputSchema(toOutputSchema(rec.outputSchema as never));
+    tools.push({
+      ...(rec.annotations !== undefined && {
+        annotations: Object.freeze({ ...rec.annotations }),
+      }),
+      approval: rec.approval !== undefined,
+      description: rec.description,
+      inputSchema: serializeInputSchema(toInputSchema((rec.inputSchema ?? null) as never)) ?? {},
+      name,
+      ...(outputSchema !== undefined && { outputSchema }),
+      ...(rec.title !== undefined && { title: rec.title }),
     });
-  const skills = [...agent.skills]
+  }
+  tools.sort((left, right) => comparePaths(left.name, right.name));
+  const skills = extractSkillSources(config)
     .sort((left, right) => comparePaths(left.name, right.name))
     .map(({ name, description }) => ({ name, description }));
-  const result: { -readonly [K in keyof AgentDescription]: AgentDescription[K] } = {
-    name: agent.config?.name ?? fallbackName ?? "eve",
+  return {
+    ...(config.description !== undefined && { description: config.description }),
+    name: config.name ?? fallbackName ?? "eve",
     skills,
     tools,
   };
-  if (agent.config?.description !== undefined) {
-    result.description = agent.config.description;
-  }
-  return result;
 }

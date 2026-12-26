@@ -1680,7 +1680,8 @@ describe("stopInterruptedSteps", () => {
     expect(kept?.work["notify-1"]?.phase).toEqual({
       kind: "settled",
       result: {
-        reason: 'Tool execution was denied. The person who denied it wrote: "Not yet"',
+        reason:
+          'The person asked to approve this call declined it, so it did not run. The person who denied it wrote: "Not yet"',
         type: "execution-denied",
       },
     });
@@ -1767,7 +1768,7 @@ describe("stopInterruptedSteps", () => {
     expect(result.stopped).toHaveLength(1);
     expect(result.turn.batches).toEqual([]);
     expect(JSON.stringify(result.history)).toContain(
-      'Tool execution was denied. The person who denied it wrote: \\"Not yet\\"',
+      'The person asked to approve this call declined it, so it did not run. The person who denied it wrote: \\"Not yet\\"',
     );
   });
 

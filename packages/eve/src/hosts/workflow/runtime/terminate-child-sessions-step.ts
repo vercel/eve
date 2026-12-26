@@ -1,6 +1,6 @@
 import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
 import { stopRuns } from "#execution/stop-runs.js";
-import { liveRuns } from "#execution/tasks/table.js";
+import { liveWorkflowRuns } from "#execution/tools/workflow/continuation-state.js";
 import { createLogger, logError } from "#context/logging.js";
 
 const log = createLogger("execution.terminate-child-sessions");
@@ -12,7 +12,7 @@ export async function terminateChildSessionsStep(input: {
 
   let runs;
   try {
-    runs = liveRuns(readDurableSession(input.sessionState).state);
+    runs = liveWorkflowRuns(readDurableSession(input.sessionState).state);
   } catch (error) {
     logError(log, "failed to read child sessions for termination", error, {
       parentSessionId: input.sessionState.sessionId,

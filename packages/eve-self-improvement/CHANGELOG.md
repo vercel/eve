@@ -1,5 +1,29 @@
 # @eve/self-improvement
 
+## 0.9.1
+
+Released 2026-12-25 · [Compare with 0.9.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.9.0...%40eve%2Fself-improvement%400.9.1)
+
+### Features
+
+- Upgrade vendored runtime dependencies (`@vercel/sandbox` 5.4.1, `@vercel/connect` 3.0.8, `@vercel/oidc` 6.0.8, `@vercel/queue` 0.12.1, `@modelcontextprotocol/server` 2.6.0, `chat` 4.49.0, and `ai` 7.1.20) to shrink duplicate runtime bundles, adopt native `McpServer.registerResource()` registration (including the `skill://{+path}` resource template) and structured MCP SDK logging, support named Vercel Drive snapshot mounts (`VercelSandboxMount`), add `CardText` `color` support, and align `@eve/self-improvement` and `@eve/video` with the updated SDKs. ([#8322](https://github.com/vercel/eve/pull/8322))
+
+### Dependencies
+
+- Updated eve to 1.28.0.
+
+## 0.9.0
+
+Released 2026-12-22 · [Compare with 0.8.2](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.8.2...%40eve%2Fself-improvement%400.9.0)
+
+### Features
+
+- Self-improvement reports now show how corrected turns ended and can identify recurring follow-up requests from consenting users without retaining prior messages. ([#8198](https://github.com/vercel/eve/pull/8198))
+
+### Dependencies
+
+- Updated eve to 1.25.0.
+
 ## 0.8.2
 
 Released 2026-12-21 · [Compare with 0.8.1](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.8.1...%40eve%2Fself-improvement%400.8.2)

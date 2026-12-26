@@ -11,7 +11,7 @@ import type { SessionTimeoutControl, SessionTimeoutInput } from "#execution/sess
 export function createSessionTimeoutControl(
   input: SessionTimeoutInput,
 ): SessionTimeoutControl | undefined {
-  const { sessionId, timeoutMs } = input;
+  const { retention, sessionId, timeoutMs } = input;
   if (timeoutMs === false) return undefined;
   let lastActivityAt =
     input.deadline === undefined ? Date.now() : input.deadline.getTime() - timeoutMs;
@@ -23,6 +23,7 @@ export function createSessionTimeoutControl(
       active = await startSessionTimeoutStep({
         deadline: new Date(lastActivityAt + timeoutMs),
         ownerRunId: getWorkflowMetadata().workflowRunId,
+        ...(retention !== undefined && { retention }),
         token: sessionCommandHookToken(sessionId),
       });
     })();

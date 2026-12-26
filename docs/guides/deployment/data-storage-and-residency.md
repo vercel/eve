@@ -28,10 +28,7 @@ This page describes eve's behavior. Whether a configuration meets a legal, regul
 
 ### Run-data retention
 
-Under the default trace policy, private and unknown-audience sessions outside development request deletion (`retention: 0`) when each run ends; see [Run data retention](/docs/agent-config#run-data-retention). At `0`, a supporting World deletes inputs, outputs, errors, event payloads, and stream contents, and these remain:
-
-- **Run, step, and event records**, for the World's default period. They include IDs, timestamps, statuses, step names, and attributes, which can contain content such as eve's session title.
-- **Session timeout and [workflow tool](/docs/tools/workflows) runs**, which always keep the World's default retention.
+Under the default trace policy, private and unknown-audience sessions outside development request deletion (`retention: 0`) when each run ends; see [Run data retention](/docs/agent-config#run-data-retention). At `0`, a supporting World deletes inputs, outputs, errors, event payloads, and stream contents across the session's runs, including session timeout and [workflow tool](/docs/tools/workflows) runs. Run, step, and event records remain for the World's default period; they include IDs, timestamps, statuses, step names, and attributes, which can contain content such as eve's session title.
 
 Workflow deletion doesn't touch traces or data held outside the World. At `0`, payloads still stay until the session ends, 30 idle days by default. Lower `limits.sessionTimeoutMs` to shorten that.
 

@@ -42,13 +42,17 @@ export function createExternalsPolicy(input: {
   const untracedExternals = Object.entries(OPTIONAL_ENGINE_PACKAGES_BY_BACKEND_NAME)
     .filter(([backendName]) => !backendNames.has(backendName))
     .map(([, packageName]) => packageName);
+  const configuredExternals = new Set(hostMetadata.externalDependencies);
+  const traceDeps = collectHostTracedDependencies(hostMetadata).map((dependency) =>
+    configuredExternals.has(dependency) ? `${dependency}*` : dependency,
+  );
 
   return {
     checkedExternals: hostMetadata.externalDependencies,
     pruneSandboxProviders:
       input.preset === "vercel" &&
       ![...backendNames].some((backendName) => LOCAL_SANDBOX_BACKEND_NAMES.has(backendName)),
-    traceDeps: collectHostTracedDependencies(hostMetadata),
+    traceDeps: [...new Set(traceDeps)],
     untracedExternals,
   };
 }

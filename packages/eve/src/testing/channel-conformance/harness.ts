@@ -11,8 +11,10 @@ import { createChannelOperations } from "#channel/channel-operations.js";
 import { type CompiledChannel, isCompiledChannel } from "#channel/compiled-channel.js";
 import { type RouteHandlerArgs, isHttpRouteDefinition } from "#channel/routes.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import {
+  createBundledRuntimeCompiledArtifactsSource,
+  resolveSessionAgentFromSource,
+} from "#execution/session/runtime-artifacts-source.js";
 import { createAttachSessionFn, type Session } from "#channel/session.js";
 import { attachRouteSessionCreator } from "#channel/route-context.js";
 import type { SessionAuthContext } from "#channel/types.js";
@@ -623,8 +625,10 @@ async function converse(
 
   await runtime.run(async () => {
     const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-    const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
-    const entry = bundle.graph.root.channels.find((candidate) => candidate.name === channelName);
+    const resolvedAgent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
+    const entry = (resolvedAgent.channels?.() ?? []).find(
+      (candidate) => candidate.name === channelName,
+    );
     if (entry?.adapter === undefined) throw new Error(`Expected the ${channelName} adapter.`);
     const { adapter, turnPolicy } = entry;
     const host = await conformanceHost(options.host ?? "in-process", compiledArtifactsSource);
