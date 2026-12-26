@@ -358,7 +358,7 @@ export interface InstrumentationTurnSettledEvent {
   /** The eve error code, when known. Retained even when outputs are not recorded. */
   readonly errorCode?: string;
   readonly idempotencyKey: string;
-  /** The schedule occurrence ID when this turn ran for a dynamic schedule firing. */
+  /** The schedule occurrence ID when a root turn ran for a dynamic schedule firing. Metadata: retained even when outputs are not recorded. */
   readonly scheduleOccurrenceId?: string;
   readonly sessionId: string;
   /** Number of model steps executed during this turn, when known. */

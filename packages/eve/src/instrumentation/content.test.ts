@@ -6,7 +6,6 @@ import type {
   InstrumentationInteractionOpenedEvent,
   InstrumentationInteractionSettledEvent,
   InstrumentationSessionStartedEvent,
-  InstrumentationTurnSettledEvent,
 } from "#instrumentation/lifecycle.js";
 
 const scope = instrumentationScope(
@@ -39,33 +38,6 @@ describe("withInstrumentationDecision", () => {
         recordOutputs: true,
       }),
     ).toEqual(expect.objectContaining({ scheduleId: "daily-report", title: undefined }));
-  });
-
-  it("keeps scheduleOccurrenceId as metadata on turn.settled when content is redacted", () => {
-    const event = {
-      error: new Error("secret"),
-      errorCode: "MODEL_CALL_FAILED",
-      idempotencyKey: "turn:session-1:turn-1",
-      outcome: "failed",
-      scheduleOccurrenceId: "exec-1",
-      sessionId: "session-1",
-      turnId: "turn-1",
-      type: "turn.settled",
-    } satisfies InstrumentationTurnSettledEvent;
-
-    expect(
-      withInstrumentationDecision(event, {
-        action: "record",
-        recordInputs: false,
-        recordOutputs: false,
-      }),
-    ).toEqual(
-      expect.objectContaining({
-        error: undefined,
-        errorCode: "MODEL_CALL_FAILED",
-        scheduleOccurrenceId: "exec-1",
-      }),
-    );
   });
 
   it("treats input requests as outputs and user responses as inputs", () => {

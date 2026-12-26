@@ -243,9 +243,10 @@ function instrumentationEventsOf(
           errorCode: outcome === "failed" ? event.data.error?.code : undefined,
           idempotencyKey: turnIdempotencyKey(sessionId, turnId),
           outcome,
-          ...(input.scheduleOccurrenceId !== undefined && {
-            scheduleOccurrenceId: input.scheduleOccurrenceId,
-          }),
+          ...(input.parentLineage === undefined &&
+            input.scheduleOccurrenceId !== undefined && {
+              scheduleOccurrenceId: input.scheduleOccurrenceId,
+            }),
           sessionId,
           ...(steps !== undefined && { steps }),
           ...(toolCalls !== undefined && { toolCalls }),
