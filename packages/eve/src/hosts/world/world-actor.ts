@@ -1593,10 +1593,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     sessionId: string,
     input: HarnessStepInput,
     options: WorldDriveOptions | undefined,
-    accept: (accepted: WorldDeliverResult, nextLineSeq?: number) => void = (
+    accept: (accepted: WorldDeliverResult, nextLineSeq?: number, duplicate?: boolean) => void = (
       _accepted,
       nextLineSeq,
-    ) => options?.onAccepted?.({ nextLineSeq }),
+      duplicate,
+    ) => options?.onAccepted?.({ ...(duplicate !== undefined && { duplicate }), nextLineSeq }),
   ): Promise<WorldDeliverResult> {
     return claimed(sessionId, async (local) => {
       const startedAt = now();
@@ -1741,7 +1742,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         if (claim.acquired && claim.takeover !== true) {
           io.beginLocalFeed(handle, claim.record.fence, claim.record.nextLineSeq ?? 0);
         }
-        accept(report(claim.record, !claim.acquired, { deliveryId }), claim.record.nextLineSeq);
+        accept(
+          report(claim.record, !claim.acquired, { deliveryId }),
+          claim.record.nextLineSeq,
+          claim.duplicate ?? (claim.acquired && !posted ? false : undefined),
+        );
         if (claim.acquired) {
           waiter.fence = claim.record.fence;
           driveInRequest(sessionId, claim, local, driveOptions(options, startedAt), sent).catch(
