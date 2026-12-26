@@ -185,7 +185,6 @@ export interface BoardChannelState {
   answeredNoSync?: Record<string, boolean>;
   /** The request a typed reply answers: the prompt queue head. */
   shownPromptId?: string;
-  /** Open prompts already posted as plain text (without a card ID in `cards`), by interaction ID. */
   shownPrompts?: Record<string, string>;
   pendingSignIns?: Record<string, string>;
   /** The open approval, question, and budget cards in this thread, by interaction ID, for the edit when they settle. */
