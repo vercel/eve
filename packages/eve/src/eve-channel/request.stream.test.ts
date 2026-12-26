@@ -267,7 +267,7 @@ describe("createSessionStreamResponse", () => {
     expect(follows).toEqual([true, true]);
   });
 
-  it.fails("reconnects a followed earlier eve's session without reading its history again", async () => {
+  it("reconnects a followed earlier eve's session without reading its history again", async () => {
     vi.useFakeTimers();
     const v26 = (type: string, data: object) => ({
       data: { sequence: 0, turnId: "turn_0", ...data },
