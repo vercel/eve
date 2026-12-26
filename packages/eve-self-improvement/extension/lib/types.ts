@@ -553,9 +553,20 @@ export interface SelfImprovementOptions {
     /** Trusted commands outside the candidate; defaults to existing test/typecheck/build scripts. */
     commands?: string[];
 
-    /** Auth is attached only after Vercel confirms the exact deployment identity. */
-    authHeaders?: (environment: "production" | "preview") => Promise<Record<string, string>>;
-    smoke?: { message: string; toolName: string; expectedOutput: unknown };
+    /** Resolve isolated application credentials after deployment verification. The origin is the actual smoke destination, including a verified production alias. */
+    authHeaders?: (
+      environment: "production" | "preview",
+      target?: Readonly<{ origin: string; deploymentId: string; sha: string }>,
+    ) => Promise<Record<string, string>>;
+    smoke?: {
+      message: string;
+      toolName: string;
+      expectedOutput: unknown;
+      /** Named agent mounted at `/eve/<agent>`. Omit for the default `/eve/v1` routes. */
+      agent?: string;
+      /** Create an idle session before sending the first message so the host can bind ownership. Defaults to a single POST. */
+      createSessionFirst?: boolean;
+    };
     /** Trusted independent evaluation for learned proposals. Return a frozen roster before evaluating. */
     recovery?: (input: {
       baseline: string;

@@ -109,7 +109,9 @@ After rejection, a new call with the same JSON input, tool and caller in this tu
 
 ### Test recovery decisions
 
-For inferred associations and later proposals for a tool with a retained checkpoint, supply `verification.recovery` alongside smoke, authentication and `verification.change`. Until the challenge passes, the controller cannot verify the proposal. These proposals always require human review.
+Inferred associations and later proposals for a tool with retained history need a passing `verification.recovery` challenge and human review. Smoke and `verification.change` must pass first.
+
+For `/eve/support`, set `verification.smoke.agent` to `"support"`. Set `verification.smoke.createSessionFirst: true` to let the app bind ownership before sending the first message. By default the verifier creates and sends together at `/eve/v1`. `verification.authHeaders(environment, target)` receives the verified `origin`, `deploymentId` and `sha` for isolated test credentials.
 
 The trusted host receives `{ target, baseline, head, previousHeads, previous, preview }` after the normal preview checks pass. `previous`, if present, identifies the last roster by head, digest (`seal`) and size (`count`). Return a `RecoveryPanel` from `@eve/self-improvement/core`:
 
@@ -200,14 +202,7 @@ export default selfImprovement({
 });
 ```
 
-Decide from the verified identity, never from message text. An authorized
-cycle can run in a shared thread and reports back there. While another
-participant's message is steering the caller's turn, the tools refuse without
-asking `authorize`. The caller picks the
-evidence window with `hours` (default 24, at most 168 hours or the observation
-retention). The work always uses the configured service credentials, not the
-caller's. Delegated sessions continue only for the person who started the
-cycle.
+Decide from the verified identity, never from message text. Authorized cycles report back in the requesting thread. While another participant steers the turn, tools refuse before calling `authorize`. Set `hours` for the evidence window (default 24, maximum 168 or the observation retention, whichever is less). Work uses service credentials, not the caller's. Only the initiator can continue delegated sessions.
 
 ## Connect services
 
@@ -234,15 +229,7 @@ verification uses a fresh sandbox and the pinned package manager.
 
 ## Send reports to Slack
 
-Configure `report` on the mount with a trusted callback that sends through the
-host agent's bot. It receives the date, decision, findings, PR/release links,
-checks, and next-action reason. It runs for PR updates and no-change decisions.
-Having a Slack channel installed does not configure this callback automatically.
-
-Bind the authorized bot and recipient server-side. Use the supplied report `id`
-as a stable delivery key, reconcile uncertain sends, and return a confirmed
-`{ status: "sent" | "already-sent", id, url }` receipt. The callback owns message
-formatting. Types are available from `@eve/self-improvement/core`.
+Configure `report` explicitly. On PR updates and no-change decisions, it receives the date, decision, findings, links, checks and next action. Format the message and bind the bot and recipient on the server. Use the report `id` to reconcile uncertain sends. Return a confirmed `{ status: "sent" | "already-sent", id, url }` receipt. Import types from `@eve/self-improvement/core`.
 
 ## Run it the first time
 

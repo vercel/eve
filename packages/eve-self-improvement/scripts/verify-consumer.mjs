@@ -132,6 +132,13 @@ export const friction: FrictionOptions = {
 export const frictionTop = (report: FrictionReport) => report.status === "ready" ? report.top : [];
 export const reportStatus = (report: Report) => report.status;
 export const replay = async (panel: RecoveryPanel) => (await panel.evaluate()).results.map(row => row.after);
+export const verification: NonNullable<SelfImprovementOptions["verification"]> = {
+  smoke: { agent: "support", createSessionFirst: true, message: "Check the sum.", toolName: "add", expectedOutput: 42 },
+  authHeaders: async (environment, target) => {
+    if (!target) throw new Error("Expected a verified destination");
+    return { origin: target.origin, "x-fixture-target": [environment, target.deploymentId, target.sha].join(":") };
+  },
+};
 export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verification"]>["publisher"]> = async ({ sha, deployment }) => ({ name: "publisher identity", status: sha === deployment.sha ? "passed" : "failed", reason: "Compared the actual published source" });
 `,
   );

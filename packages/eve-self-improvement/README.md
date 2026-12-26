@@ -1,8 +1,18 @@
 # @eve/self-improvement
 
-An installable eve extension that turns observed failures into tested source changes. It includes a Vercel-hosted coordinator, analyst and coding agent, private evidence/experiment storage, signed PR publishing, review reconciliation, release verification and rollback. Automatic shipping connects to your trusted release service; coding needs no desktop runner or GitHub Actions.
+**Turn one user's workaround into a fix for everyone.**
 
-Capability, correctness, UX, reliability and performance come first. Cost is telemetry, not the objective. Sparse traffic can produce `insufficient-evidence` or `no-findings`; neither creates an arbitrary PR.
+Your agent can pull a week of sales in seconds, but a full month times out. So your users run several smaller reports and stitch them together by hand.
+
+`@eve/self-improvement` turns recurring production failures into tested pull requests. For that monthly report, your agent could propose fetching orders in smaller batches and combining them automatically. Ship the fix once, and everyone gets the whole month in one answer. No model retraining required.
+
+## How it works
+
+[Start a run](#run-it) on demand or set your own schedule. By default, you decide what ships.
+
+1. **Find the pattern.** An analyst agent looks for repeated tool failures, slow responses and user corrections. Without enough evidence, it stops there.
+2. **Test a fix.** A coding agent reproduces the problem in Vercel Sandbox, edits your agent's code and runs tests. You review the proposed change in a draft pull request.
+3. **Build on what works.** Each new run can learn from how people use the updated agent. With [recovery checks](#verify-candidates-and-enable-shipping) configured, fixes must solve new cases without losing earlier wins. Fixing monthly reports shouldn't break weekly ones.
 
 ## Install
 
@@ -172,13 +182,17 @@ Checks distinguish **passed**, **failed**, **unavailable** and **pending**. `las
 
 ### Run it
 
+The extension prioritizes capability, correctness, user experience, reliability and performance. It tracks cost but doesn't optimize for cost alone. A run that returns `insufficient-evidence` or `no-findings` doesn't create a PR.
+
 The extension has no built-in schedule; nothing runs until someone asks. After deploying, an authorized person asks the agent for a first run, such as "run self-improvement for the last 24 hours". Afterwards the agent asks whether they want recurring runs and, in a chat channel such as Slack, where results should go. The cadence is theirs to choose. A recurring run is a schedule they create through the host agent's own scheduling tools, so it runs as them and needs the same authorization as an ad-hoc request. Under the default `owner` policy that schedule must run privately; channel delivery comes from `report`.
 
 `self-improvement__cycle` authorizes a caller the host authorizes (by default the configured owner in a private direct conversation or personal schedule), and returns a coordinator delegation when needed. The coordinator's tools enforce a durable state machine; eve hosts its sessions on Vercel Workflow. Recorded runtime call facts prevent task start receipts from completing a stage or releasing its lease. Conditional Blob writes or Postgres leases/fences prevent overlapping work, deterministic branches reconcile uncertain publication, and each cycle resumes an interrupted PR/release. External reviews can remain pending until the next run. A failed immutable head is verified once; a new published head starts fresh verification. Comments, submitted reviews and thread bodies have per-entry and aggregate display limits. Complete-content digests invalidate earlier decisions on edits. Omitted or truncated feedback blocks automatic acceptance, merging and new deployments; all review states and unresolved-thread metadata remain available and blocking. Every cycle still monitors the last production release while analysis or PR review is pending. Release recovery pauses that experiment durably and resumes it after recovery work completes; interrupted release-journal writes are retried before shipped state is cleared. Callers the host does not authorize and forged schedule text cannot start privileged self-improvement.
 
 ## Verify candidates and enable shipping
 
-The default policy is `propose`. The hosted maintainer already checks out code, edits/tests it in Vercel Sandbox and publishes a signed draft PR. GitHub tokens stay at the firewall/server; candidate processes receive no production credentials. The publisher supports ordinary non-executable files and refuses secrets, internal runtime directories, workflow files and configured `policy.protectedPaths`. Native signing is needed for executable/symlink/mode changes.
+The default policy is `propose`. The coordinator, analyst and coding agent run on Vercel, so you don't need a desktop runner or GitHub Actions. The extension stores evidence and experiment history privately, publishes signed commits, tracks review feedback and checks each new revision.
+
+GitHub tokens stay at the firewall/server; candidate processes receive no production credentials. The publisher supports ordinary non-executable files and refuses secrets, internal runtime directories, workflow files and configured `policy.protectedPaths`. Native signing is needed for executable/symlink/mode changes.
 
 Independent verification checks the **published head** in a fresh sandbox: a clean install with the exact `packageManager`, existing typecheck/test/build scripts and `build:web` when present. Set `verification.commands` if your script names differ. Candidate-reported test results cannot satisfy this gate.
 
@@ -205,6 +219,10 @@ policy: {
   requiredChecks: [/* exact required check contexts for this repository */],
 },
 ```
+
+For a named agent such as `/eve/support`, set `verification.smoke.agent` to `"support"`, not a URL. Omit it for `/eve/v1`. If the application must claim the session before it can start a turn, set `verification.smoke.createSessionFirst: true`. The verifier waits for the idle session before sending the message to that session. A failed create does not fall back to a combined request. Other hosts continue to send the first message during creation.
+
+The verifier calls `authHeaders(environment, target)` after checking the deployment. `target` gives the actual HTTPS `origin`, `deploymentId` and source `sha`. This lets a host scope an isolated test identity to a specific deployment and supply the matching `Origin` when required. Existing one-argument callbacks still work. Return a nonempty `Authorization`, `Cookie` or `X-API-Key` header. Never forward a person's session or infrastructure credentials. Redirects are refused. Only the named tool's matching completed result in the smoke message's turn counts. Missing authentication, a refused request or an unrelated result cannot unlock recovery.
 
 The verification/report callbacks supply project-specific **evidence**. Their types are exported from `@eve/self-improvement/core`:
 
