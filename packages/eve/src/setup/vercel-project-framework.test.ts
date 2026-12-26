@@ -5,7 +5,7 @@ import { captureVercel, type VercelCaptureResult } from "#setup/primitives/index
 
 import { createFakePrompter } from "#testing/fake-prompter.js";
 import { readProjectLink } from "./project-resolution.js";
-import { resolveVercelHostFrameworkPreset } from "./scaffold/index.js";
+import { resolveVercelHostFrameworkPreset } from "./scaffold/update/channels.js";
 import {
   ensureCreatedProjectFramework,
   syncHostFrameworkPreset,
@@ -21,8 +21,8 @@ vi.mock("./project-resolution.js", async (importOriginal) => {
   return { ...original, readProjectLink: vi.fn() };
 });
 
-vi.mock("./scaffold/index.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("./scaffold/index.js")>();
+vi.mock("./scaffold/update/channels.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./scaffold/update/channels.js")>();
   return { ...original, resolveVercelHostFrameworkPreset: vi.fn() };
 });
 

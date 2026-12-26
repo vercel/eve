@@ -1,6 +1,6 @@
 import type { EveProjectContext } from "#internal/project-context.js";
 import { findEveProjectContext } from "#internal/project-context.js";
-import { isEveProject } from "#setup/scaffold/index.js";
+import { isEveProject } from "#setup/scaffold/create/project-meta.js";
 
 export const NOT_AN_AGENT_MESSAGE =
   "No eve agent in this directory. Run `eve init <name>`, then run this command from inside the new project.";

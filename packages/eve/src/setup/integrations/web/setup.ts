@@ -4,7 +4,6 @@ import semver from "semver";
 import type { RegistrySetupCompletion } from "#setup/registry-setup-protocol.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
 import type { PackageManagerKind } from "#setup/package-manager.js";
-import { WEB_APP_TANSTACK_TEMPLATE_FILES } from "#setup/scaffold/create/web-template.js";
 import { installScaffoldDependencies } from "../shared/scaffold.js";
 import { prepareWebAuthScaffold } from "./auth-scaffold.js";
 import { WEB_AUTHENTICATION_QUESTION } from "./auth-options.js";
@@ -62,7 +61,6 @@ export default await withEve({
 });
 `;
 
-const TANSTACK_REGISTRY_VITE_CONFIG = WEB_APP_TANSTACK_TEMPLATE_FILES["vite.config.ts"];
 const TANSTACK_PEER_SERVICE_VERCEL_CONFIG = peerServiceVercelConfig(
   "tanstack-start",
   "node ../../node_modules/vite/bin/vite.js build",
@@ -179,11 +177,14 @@ async function hostConfig(
 ) {
   const vercelServices = plan.hosting === "vercel";
   if (plan.framework === "tanstack") {
+    const { WEB_APP_TANSTACK_TEMPLATE_FILES } =
+      await import("#setup/scaffold/create/web-template.js");
+    const tanstackRegistryViteConfig = WEB_APP_TANSTACK_TEMPLATE_FILES["vite.config.ts"];
     const { file, sources } = FRAMEWORK_HOSTED_CONFIGS.tanstack;
     return {
       path: join(webRoot, file),
-      source: vercelServices ? TANSTACK_REGISTRY_VITE_CONFIG : sources[0],
-      owned: [TANSTACK_REGISTRY_VITE_CONFIG, ...sources],
+      source: vercelServices ? tanstackRegistryViteConfig : sources[0],
+      owned: [tanstackRegistryViteConfig, ...sources],
     };
   }
   const { file, sources: hostedNextConfigs } = FRAMEWORK_HOSTED_CONFIGS.next;

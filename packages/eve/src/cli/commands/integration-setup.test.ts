@@ -30,8 +30,8 @@ class SetupProcess {
   off() {}
 }
 
-vi.mock("#setup/scaffold/index.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#setup/scaffold/index.js")>()),
+vi.mock("#setup/scaffold/create/project-meta.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#setup/scaffold/create/project-meta.js")>()),
   isEveProject,
 }));
 vi.mock("#setup/integrations/runner.js", () => ({ runIntegrationSetup: vi.fn() }));

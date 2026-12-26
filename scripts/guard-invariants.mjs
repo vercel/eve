@@ -1567,7 +1567,7 @@ async function main() {
     violations.push({
       rule: 90,
       file,
-      message: `TUI module has ${now} \`#setup/flows/*\` / \`#internal/*\` import${now === 1 ? "" : "s"} (baseline: ${was}). Keep \`cli/dev/tui/\` isolated behind CLI/controller seams.`,
+      message: `TUI module has ${now} \`#setup/*\` / \`#internal/*\` / \`#cli/commands/*\` / non-TUI \`#cli/dev/*\` import${now === 1 ? "" : "s"} (baseline: ${was}). Keep \`cli/dev/tui/\` isolated behind CLI/controller seams.`,
     });
   }
 

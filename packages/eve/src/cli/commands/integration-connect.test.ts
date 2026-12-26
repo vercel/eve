@@ -8,8 +8,8 @@ import { runIntegrationConnect, runIntegrationConnectCommand } from "./integrati
 
 const { isEveProject } = vi.hoisted(() => ({ isEveProject: vi.fn(async () => true) }));
 
-vi.mock("#setup/scaffold/index.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#setup/scaffold/index.js")>()),
+vi.mock("#setup/scaffold/create/project-meta.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#setup/scaffold/create/project-meta.js")>()),
   isEveProject,
 }));
 

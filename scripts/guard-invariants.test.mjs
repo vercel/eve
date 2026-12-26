@@ -739,7 +739,15 @@ test("rule 90 counts internal inbound by domain and tui outbound", () => {
   checkRule90(
     makeFile(
       "packages/eve/src/cli/dev/tui/example.ts",
-      'import "#setup/flows/login.js";\nimport "#internal/user-agent.js";\nimport "#cli/format.js";',
+      [
+        'import "#setup/flows/login.js";',
+        'import "#setup/prompter.js";',
+        'import "#internal/user-agent.js";',
+        'import "#cli/commands/info.js";',
+        'import "#cli/dev/environment.js";',
+        'import "#cli/dev/tui/traces/trace-store.js";',
+        'import "#cli/format.js";',
+      ].join("\n"),
     ),
     r90,
   );
@@ -747,7 +755,7 @@ test("rule 90 counts internal inbound by domain and tui outbound", () => {
   assert.equal(r90.internalInboundByDomain.get("packages/eve/src/cli"), 1);
   assert.equal(r90.internalInboundByDomain.has("packages/eve/src/internal"), false);
   assert.equal(r90.internalInboundByDomain.has("packages/eve/src/testing"), false);
-  assert.equal(r90.tuiOutboundByFile.get("packages/eve/src/cli/dev/tui/example.ts"), 2);
+  assert.equal(r90.tuiOutboundByFile.get("packages/eve/src/cli/dev/tui/example.ts"), 5);
 });
 
 test("rule 93 validates public exports, build excludes, and CI extension cache paths", async () => {
