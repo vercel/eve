@@ -594,6 +594,19 @@ describe("search", () => {
       expect((await ranked("refund"))[0]).toBe("support__refund");
     });
 
+    it("matches words in non-Latin scripts, alone or mixed with Latin words", async () => {
+      const search = await searchFor([
+        inlineTool("refund_order", { deferred: true, description: "주문 환불하기" }),
+        inlineTool("cancel_order", { deferred: true, description: "Отменить заказ" }),
+        inlineTool("list_orders", { deferred: true, description: "List orders." }),
+      ]);
+      const ranked = async (query: string) => names(await search({ query }));
+
+      expect(await ranked("주문 환불")).toEqual(["refund_order"]);
+      expect(await ranked("заказ")).toEqual(["cancel_order"]);
+      expect(await ranked("환불 orders")).toContain("refund_order");
+    });
+
     it("keeps a name without a namespace whole for exact and prefix matches", async () => {
       const search = await searchFor([
         inlineTool("xrefund", { deferred: true, description: "Refund a charge." }),
