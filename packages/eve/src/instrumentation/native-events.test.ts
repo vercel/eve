@@ -26,6 +26,7 @@ function session(
     readonly audience?: ChannelAudience;
     readonly capturesContent?: boolean;
     readonly frameworkTools?: readonly string[];
+    readonly scheduleOccurrenceId?: string;
   } = {},
 ) {
   const ctx = new ContextContainer();
@@ -43,6 +44,7 @@ function session(
       publish: async (event) => void heard.push(event),
     },
     isFrameworkTool: (name) => options.frameworkTools?.includes(name) === true,
+    scheduleOccurrenceId: options.scheduleOccurrenceId,
     sessionId: "s",
   })!;
   return {
@@ -636,6 +638,23 @@ describe("interactions", () => {
       outcome: "completed",
       steps: 1,
       toolCalls: 1,
+      turnId: "turn_0",
+    });
+    expect(of(heard, "turn.settled")[0]).not.toHaveProperty("scheduleOccurrenceId");
+  });
+
+  it("includes scheduleOccurrenceId on turn.settled when present", async () => {
+    const { commit, heard } = session({ scheduleOccurrenceId: "exec-1" });
+    await commit(...opening);
+    await commit({
+      data: { outcome: "completed", turnId: "turn_0" },
+      scope: turn,
+      type: "turn.settled",
+    } as SessionEvent);
+
+    expect(of(heard, "turn.settled")[0]).toMatchObject({
+      outcome: "completed",
+      scheduleOccurrenceId: "exec-1",
       turnId: "turn_0",
     });
   });
