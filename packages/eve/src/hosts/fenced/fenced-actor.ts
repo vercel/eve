@@ -762,14 +762,6 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       return committing;
     };
 
-    const driver = createActorSliceDriver(
-      effectiveConfig,
-      drive,
-      { publisher, commit },
-      leaseLost.signal,
-      claimSignal,
-      priority,
-    );
     const driveStartedAt = now();
     const handoverDeadline =
       maxDurationMs !== undefined
@@ -778,6 +770,14 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     const shouldHandover = () =>
       shutdownSignal?.aborted === true ||
       (handoverDeadline !== undefined && now() >= handoverDeadline);
+    const driver = createActorSliceDriver(
+      effectiveConfig,
+      drive,
+      { publisher, commit },
+      leaseLost.signal,
+      claimSignal,
+      priority,
+    );
     let lastResult: ActorDeliverResult | undefined;
 
     try {
@@ -814,7 +814,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       while (true) {
         sliceStartChunks = drive.record.historyChunkIds;
         const plan = planActorSlice(drive, session, maxStepsPerTurn);
-        const slice = await driver.execute(plan, session);
+        const slice = await driver.execute(plan, session, shouldHandover);
         const { ended, handover, turn, wakeAt } = await driver.complete(
           plan,
           slice,

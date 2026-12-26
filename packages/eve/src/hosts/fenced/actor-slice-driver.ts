@@ -37,7 +37,7 @@ export function createActorSliceDriver(
   const { local } = drive;
   const now = config.now ?? Date.now;
   return {
-    async execute(plan: ActorSlicePlan, session: HarnessSession) {
+    async execute(plan: ActorSlicePlan, session: HarnessSession, shouldHandover?: () => boolean) {
       let open = true;
       const slice = new AbortController();
       local.slice = slice;
@@ -90,6 +90,7 @@ export function createActorSliceDriver(
           ...(config.sessionUsageLimit !== undefined && {
             sessionUsageLimit: config.sessionUsageLimit,
           }),
+          ...(shouldHandover !== undefined && { shouldStop: shouldHandover }),
           steeringSignal: local.steering.signal,
           stop: plan.stop,
           uploadPolicy: drive.record.activeUploadPolicy,
