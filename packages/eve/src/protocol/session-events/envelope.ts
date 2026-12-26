@@ -16,8 +16,9 @@ export interface CommitLine<TFact = unknown> {
   readonly outOfBand?: true;
 }
 
-/** A preview of a value a later fact completes. Any progress record may be missing. */
+/** A preview of a value a later fact completes. Any progress record may be missing. `at` is its write time, absent on older lines (readers use the previous commit line's). */
 export interface ProgressLine<TProgress = unknown> {
+  readonly at?: string;
   readonly progress: TProgress;
 }
 
