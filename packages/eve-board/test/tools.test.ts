@@ -1197,6 +1197,10 @@ test("cancel_task cancels ready, waiting, blocked, and claimed tasks within scop
   assert.equal(canceledBlocked.task.task.state, "canceled");
   assert.equal(canceledBlocked.task.task.blocked, null);
   assert.equal(canceledBlocked.task.task.reason, "Duplicate of merged work");
+  await workerClient.reply(blockedTask.id, { text: "Late approval reply" });
+  const afterReply = await workerClient.thread(blockedTask.id);
+  assert.equal(afterReply.message.task?.state, "canceled");
+  assert.equal(afterReply.message.task?.blocked, null);
 
   const claimedByOther = await run(
     create,
