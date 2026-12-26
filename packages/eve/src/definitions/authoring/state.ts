@@ -1,6 +1,11 @@
 import { ContextKey } from "#context/key.js";
 import { type AlsContext, loadContext } from "#context/container.js";
-import { isInReadOnlyState, readOnlyStateStage } from "#context/read-only-state.js";
+import {
+  activeStagedStateWrites,
+  isInReadOnlyState,
+  readOnlyStateStage,
+  type StagedStateWrites,
+} from "#context/read-only-state.js";
 import { isInWorkflowStep } from "#context/workflow-step.js";
 import { snapshotValue } from "#shared/value-delta.js";
 
@@ -75,6 +80,14 @@ function createStateHandle<T>(name: string, initial: () => T): StateHandle<T> {
       if (isInReadOnlyState()) {
         return ctx.has(key) ? snapshotValue(ctx.require(key)) : initial();
       }
+      const staged = activeStagedStateWrites();
+      if (staged !== undefined) {
+        const value = readStaged(ctx, staged, key, initial);
+        if (!staged.has(key.name)) {
+          staged.set(key.name, { key: key as ContextKey<unknown>, value });
+        }
+        return value;
+      }
       return editableState(ctx, key, initial);
     },
 
@@ -88,10 +101,32 @@ function createStateHandle<T>(name: string, initial: () => T): StateHandle<T> {
         );
       }
       const ctx = loadStateContext();
+      const staged = activeStagedStateWrites();
+      if (staged !== undefined) {
+        staged.set(key.name, {
+          key: key as ContextKey<unknown>,
+          value: fn(readStaged(ctx, staged, key, initial)),
+        });
+        return;
+      }
       const current = editableState(ctx, key, initial);
       ctx.set(key, fn(current));
     },
   };
+}
+
+function readStaged<T>(
+  ctx: AlsContext,
+  staged: StagedStateWrites,
+  key: ContextKey<T>,
+  initial: () => T,
+): T {
+  const entry = staged.get(key.name);
+  return entry !== undefined
+    ? (entry.value as T)
+    : ctx.has(key)
+      ? snapshotValue(ctx.require(key))
+      : initial();
 }
 
 function editableState<T>(ctx: AlsContext, key: ContextKey<T>, initial: () => T): T {

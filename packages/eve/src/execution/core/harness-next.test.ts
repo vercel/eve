@@ -124,8 +124,8 @@ describe("runNextStage default policies", () => {
   it("keeps prepared direct-turn input before the harness reply in history", async () => {
     const { runtime, store } = setupHarnessTurn(
       defineHarness({
-        next: (ctx) => ({
-          settle: `${ctx.input}; history: ${ctx.history.map((m) => m.content).join(", ")}`,
+        next: async (ctx) => ({
+          settle: `${ctx.input}; history: ${(await ctx.getHistory()).map((m) => m.content).join(", ")}`,
         }),
       }),
     );

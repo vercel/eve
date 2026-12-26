@@ -37,9 +37,8 @@ import { defineState } from "#definitions/authoring/state.js";
 import { placeAnchored } from "#definitions/messages.js";
 import {
   effectiveModelId,
-  observerCtxFor,
+  TurnContextEvaluatedKey,
   type HarnessLayer,
-  type InternalLayerRun,
 } from "#definitions/harness/stack.js";
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import type { JsonValue } from "#shared/json.js";
@@ -87,10 +86,6 @@ interface MemoryRecallState extends Recalls {
   readonly turn?: number | null;
 }
 
-type RecallOutcome =
-  | { readonly ok: true; readonly value: MemoryRecallState }
-  | { readonly error: unknown; readonly ok: false };
-
 const EMPTY_RECALL_STATE: MemoryRecallState = {
   batches: [],
   cleared: null,
@@ -98,22 +93,12 @@ const EMPTY_RECALL_STATE: MemoryRecallState = {
   scope: "",
 };
 const stepRecallCache = new WeakMap<ContextContainer, Map<string, MemoryRecallState>>();
-const inflightRecallCache = new WeakMap<ContextContainer, Map<string, Promise<RecallOutcome>>>();
 
 function stepCacheFor(container: ContextContainer): Map<string, MemoryRecallState> {
   let cache = stepRecallCache.get(container);
   if (cache === undefined) {
     cache = new Map();
     stepRecallCache.set(container, cache);
-  }
-  return cache;
-}
-
-function inflightCacheFor(container: ContextContainer): Map<string, Promise<RecallOutcome>> {
-  let cache = inflightRecallCache.get(container);
-  if (cache === undefined) {
-    cache = new Map();
-    inflightRecallCache.set(container, cache);
   }
   return cache;
 }
@@ -127,13 +112,10 @@ function principalKeyOf(principal: SessionAuthContext | null | undefined): strin
   return principal === undefined || principal === null ? "" : JSON.stringify(principal);
 }
 
-function buildMemoryHarness(
+export function createMemoryHarness(
   memory: ResolvedMemoryDefinition,
   options?: MemoryLayerOptions,
-): {
-  readonly harness: Harness;
-  readonly prepareTurnContext: (run: InternalLayerRun) => (() => void) | undefined;
-} {
+): Harness {
   const id = `memory:${memory.slot}:recall`;
   const append = memory.supersede === "append";
   const recallState = defineState<MemoryRecallState>(
@@ -142,21 +124,17 @@ function buildMemoryHarness(
   );
   const latestEvaluated = new WeakMap<ContextContainer, MemoryRecallState>();
 
-  const startRecallFor = (
+  const evaluateRecallFor = async (
     container: ContextContainer,
     scopeCtx: ScopeContext,
-    history: readonly ModelMessage[],
+    loadHistory: () => Promise<readonly ModelMessage[]>,
     rawPrevious: MemoryRecallState,
-  ): {
-    readonly cacheKey?: string;
-    readonly inflight?: Map<string, Promise<RecallOutcome>>;
-    readonly promise: Promise<RecallOutcome>;
-  } => {
+  ): Promise<MemoryRecallState> => {
     const defsState = readDefinitionsState(container);
     const latest = defsState.latest;
     const revision = defsState.revision ?? "";
     const turn = latest["turn.started"] ?? null;
-    if (turn === null) return { promise: Promise.resolve({ ok: true, value: EMPTY_RECALL_STATE }) };
+    if (turn === null) return EMPTY_RECALL_STATE;
     const cleared = latest["context.settled:clear"] ?? null;
     const compacted = append ? (latest["context.settled:compaction"] ?? null) : null;
     const previous: MemoryRecallState =
@@ -175,7 +153,7 @@ function buildMemoryHarness(
     const cacheKey = `${id}:${configKey}:${turn}:${cleared ?? ""}:${compacted ?? ""}:${principalKey}:${steeredBy}`;
     const cache = stepCacheFor(container);
     const cached = cache.get(cacheKey);
-    if (cached !== undefined) return { promise: Promise.resolve({ ok: true, value: cached }) };
+    if (cached !== undefined) return cached;
     if (
       previous.turn === turn &&
       previous.cleared === cleared &&
@@ -185,101 +163,43 @@ function buildMemoryHarness(
       previous.configKey === configKey
     ) {
       cache.set(cacheKey, previous);
-      return { promise: Promise.resolve({ ok: true, value: previous }) };
+      return previous;
     }
-    const inflight = inflightCacheFor(container);
-    const existing = inflight.get(cacheKey);
-    if (existing !== undefined) return { cacheKey, inflight, promise: existing };
-    const promise: Promise<RecallOutcome> = (async () => {
-      try {
-        const recalled = await recallOnce(memory, { ...scopeCtx, history }, cleared, options);
-        const next: MemoryRecallState =
-          recalled === null
-            ? {
-                batches: [],
-                cleared,
-                compacted,
-                configKey,
-                principal,
-                scope: "",
-                steeredBy,
-                turn,
-              }
-            : {
-                ...accumulate(
-                  previous.batches.length > 0 ? (previous as never) : null,
-                  recalled,
-                  validateMemoryRecallResult(recalled.result as never, memory.slot),
-                  append,
-                ),
-                callerScoped: recalled.callerScoped,
-                cleared,
-                compacted,
-                configKey,
-                principal,
-                steeredBy,
-                turn,
-              };
-        const normalized: MemoryRecallState = JSON.parse(JSON.stringify(next));
-        if (!scopeCtx.abortSignal.aborted) cache.set(cacheKey, normalized);
-        return { ok: true, value: normalized };
-      } catch (error) {
-        return { error, ok: false };
-      }
-    })();
-    inflight.set(cacheKey, promise);
-    void promise.then((outcome) => {
-      if (outcome.ok && inflight.get(cacheKey) === promise) inflight.delete(cacheKey);
-    });
-    return { cacheKey, inflight, promise };
+    const history = await loadHistory();
+    const recalled = await recallOnce(memory, { ...scopeCtx, history }, cleared, options);
+    const next: MemoryRecallState =
+      recalled === null
+        ? {
+            batches: [],
+            cleared,
+            compacted,
+            configKey,
+            principal,
+            scope: "",
+            steeredBy,
+            turn,
+          }
+        : {
+            ...accumulate(
+              previous.batches.length > 0 ? (previous as never) : null,
+              recalled,
+              validateMemoryRecallResult(recalled.result as never, memory.slot),
+              append,
+            ),
+            callerScoped: recalled.callerScoped,
+            cleared,
+            compacted,
+            configKey,
+            principal,
+            steeredBy,
+            turn,
+          };
+    const normalized: MemoryRecallState = JSON.parse(JSON.stringify(next));
+    if (!scopeCtx.abortSignal.aborted) cache.set(cacheKey, normalized);
+    return normalized;
   };
 
-  const evaluateRecallFor = async (
-    container: ContextContainer,
-    scopeCtx: ScopeContext,
-    history: readonly ModelMessage[],
-    rawPrevious: MemoryRecallState,
-  ): Promise<MemoryRecallState> => {
-    const { cacheKey, inflight, promise } = startRecallFor(
-      container,
-      scopeCtx,
-      history,
-      rawPrevious,
-    );
-    const outcome = await promise;
-    if (!outcome.ok) {
-      if (cacheKey !== undefined && inflight?.get(cacheKey) === promise) {
-        inflight.delete(cacheKey);
-      }
-      throw outcome.error;
-    }
-    return outcome.value;
-  };
-
-  const prepareTurnContext = (run: InternalLayerRun): (() => void) | undefined => {
-    const container = run.container instanceof ContextContainer ? run.container : activeContainer();
-    if (container === undefined) return undefined;
-    const obs = observerCtxFor(run);
-    const scopeCtx: ScopeContext = {
-      abortSignal: obs.abortSignal ?? neverAborted,
-      channel: obs.channel,
-      conversation: obs.conversation,
-      ctx: container,
-      session: obs.session,
-    };
-    const { cacheKey, inflight, promise } = startRecallFor(
-      container,
-      scopeCtx,
-      toAiSdkMessages(obs.history),
-      recallState.get(),
-    );
-    if (cacheKey === undefined || inflight === undefined) return undefined;
-    return () => {
-      if (inflight.get(cacheKey) === promise) inflight.delete(cacheKey);
-    };
-  };
-
-  const harness = defineHarness({
+  return defineHarness({
     call: async (_ctx, below) => {
       const res = await below();
       const container = activeContainer();
@@ -307,7 +227,7 @@ function buildMemoryHarness(
               memory,
               {
                 container,
-                history: toAiSdkMessages(ctx.history),
+                history: toAiSdkMessages(await ctx.getHistory()),
                 signal: ctx.abortSignal,
               },
               {
@@ -331,11 +251,9 @@ function buildMemoryHarness(
           detach?.();
         }
         if (captureFailed) throw captureError;
-        if (
-          compacted === undefined ||
-          compacted === ctx.history ||
-          JSON.stringify(compacted) === JSON.stringify(ctx.history)
-        ) {
+        if (compacted === undefined) return compacted;
+        const history = await ctx.getHistory();
+        if (compacted === history || JSON.stringify(compacted) === JSON.stringify(history)) {
           return compacted;
         }
         await runCapture();
@@ -352,7 +270,7 @@ function buildMemoryHarness(
             memory,
             {
               container,
-              history: toAiSdkMessages(ctx.history),
+              history: toAiSdkMessages(await ctx.getHistory()),
               signal: neverAborted,
             },
             options,
@@ -364,6 +282,16 @@ function buildMemoryHarness(
       if (ctx.purpose !== "turn") return await below();
       const container = activeContainer();
       if (container === undefined) return await below();
+      const evaluatedTurnId = container.get(TurnContextEvaluatedKey);
+      const currentTurn = readDefinitionsState(container).latest["turn.started"] ?? null;
+      const previous = recallState.get();
+      if (
+        evaluatedTurnId !== undefined &&
+        evaluatedTurnId === ctx.turn?.id &&
+        previous.turn !== currentTurn
+      ) {
+        return await below();
+      }
       const scopeCtx: ScopeContext = {
         abortSignal: ctx.abortSignal ?? neverAborted,
         channel: ctx.channel,
@@ -373,7 +301,12 @@ function buildMemoryHarness(
       };
       const [req, current] = await Promise.all([
         below(),
-        evaluateRecallFor(container, scopeCtx, toAiSdkMessages(ctx.history), recallState.get()),
+        evaluateRecallFor(
+          container,
+          scopeCtx,
+          async () => toAiSdkMessages(await ctx.getHistory()),
+          previous,
+        ),
       ]);
       latestEvaluated.set(container, current);
       if (current.batches.length === 0) return req;
@@ -416,33 +349,28 @@ function buildMemoryHarness(
       };
       const [lower, next] = await Promise.all([
         lowerPromise,
-        evaluateRecallFor(container, scopeCtx, toAiSdkMessages(ctx.history), recallState.get()),
+        evaluateRecallFor(
+          container,
+          scopeCtx,
+          async () => toAiSdkMessages(await ctx.getHistory()),
+          recallState.get(),
+        ),
       ]);
       recallState.update(() => next);
       return lower;
     },
   });
-
-  return { harness, prepareTurnContext };
-}
-
-export function createMemoryHarness(
-  memory: ResolvedMemoryDefinition,
-  options?: MemoryLayerOptions,
-): Harness {
-  return buildMemoryHarness(memory, options).harness;
 }
 
 export function memoryLayer(
   memory: ResolvedMemoryDefinition,
   options?: MemoryLayerOptions,
 ): HarnessLayer {
-  const { harness, prepareTurnContext } = buildMemoryHarness(memory, options);
+  const harness = createMemoryHarness(memory, options);
   return {
     definition: harness.layers[0],
     id: `memory:${memory.slot}:recall`,
     label: memory.logicalPath,
-    prepareTurnContext,
   };
 }
 

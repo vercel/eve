@@ -178,11 +178,11 @@ export function createBackgroundTasksHarness(options: BackgroundTasksHarnessOpti
 
   return defineHarness({
     call: (ctx, below) =>
-      commitAfterTurnCall(ctx, below, () => {
+      commitAfterTurnCall(ctx, below, async () => {
         const offeredTools =
           Object.hasOwn(ctx.request.tools, TASK_WAIT_TOOL_NAME) ||
           Object.hasOwn(ctx.request.tools, TASK_CANCEL_TOOL_NAME);
-        const hasTasks = hasActiveTasks(ctx.tasks);
+        const hasTasks = hasActiveTasks(await ctx.getTasks());
         const prev = offered.read();
         if ((offeredTools && !prev.toolsOffered) || (hasTasks && !prev.statusAnnounced)) {
           offered.update((cur) => ({
@@ -198,37 +198,37 @@ export function createBackgroundTasksHarness(options: BackgroundTasksHarnessOpti
       },
     }),
     async request(ctx, below) {
-      if (
-        ctx.purpose === "turn" &&
-        ctx.tasks !== undefined &&
-        (hasActiveTasks(ctx.tasks) || offered.read().statusAnnounced)
-      ) {
-        const { finalReplyOnly, idle, working } = ctx.tasks;
-        const rendered = renderTasksNote({ idle, working });
-        ctx.announce({
-          initial: "",
-          key: "eve.tasks.status",
-          kind: "context.state",
-          render: () => rendered,
-          value: rendered,
-        });
-        ctx.announce({
-          initial: "",
-          key: "eve.tasks.guidance",
-          kind: "context.state",
-          render: () =>
-            finalReplyOnly === true ? FINAL_REPLY_TASK_SYSTEM_BLOCK : TASK_SYSTEM_BLOCK,
-          value: finalReplyOnly === true ? "final-reply" : "root",
-        });
+      if (ctx.purpose === "turn") {
+        const tasks = await ctx.getTasks();
+        if (tasks !== undefined && (hasActiveTasks(tasks) || offered.read().statusAnnounced)) {
+          const { finalReplyOnly, idle, working } = tasks;
+          const rendered = renderTasksNote({ idle, working });
+          ctx.announce({
+            initial: "",
+            key: "eve.tasks.status",
+            kind: "context.state",
+            render: () => rendered,
+            value: rendered,
+          });
+          ctx.announce({
+            initial: "",
+            key: "eve.tasks.guidance",
+            kind: "context.state",
+            render: () =>
+              finalReplyOnly === true ? FINAL_REPLY_TASK_SYSTEM_BLOCK : TASK_SYSTEM_BLOCK,
+            value: finalReplyOnly === true ? "final-reply" : "root",
+          });
+        }
       }
       return await below();
     },
     ...(!skipTaskTools && {
       async selectTools(ctx, below) {
-        const lower = { ...(await below()) };
+        const [base, tasks] = await Promise.all([below(), ctx.getTasks()]);
+        const lower = { ...base };
         const offer =
           offered.read().toolsOffered ||
-          hasActiveTasks(ctx.tasks) ||
+          hasActiveTasks(tasks) ||
           Object.keys(sessionTables(ctx.view).tasks).length > 0 ||
           hasDynamicSubagents ||
           Object.values(lower).some((t) => t.startsTasks === true);

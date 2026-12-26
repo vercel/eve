@@ -965,7 +965,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
       },
       async selectTools(ctx, below) {
         const lower = await below();
-        namespacesSeenBeforeBelow.push(ctx.namespaces.map((n) => n.name));
+        namespacesSeenBeforeBelow.push((await ctx.getNamespaces()).map((n) => n.name));
         const resolved = await ctx.resolveLazy("linear__create_issue");
         return resolved
           ? { ...lower, linear__create_issue: { ...resolved, visibility: "direct" } }

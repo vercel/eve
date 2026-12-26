@@ -4,10 +4,11 @@ import { hasNativeAsyncContext } from "#context/container.js";
 import type { CredentialedModel } from "#context/core-host.js";
 import { AgentSessionRuntimeOverridesKey, AuthKey, HistoryStateKey } from "#context/keys.js";
 import { createLogger, logError } from "#context/logging.js";
-import { partsOf, toPublicTools } from "#definitions/harness/context.js";
+import { partsOf, tasksSnapshotOf, toPublicTools } from "#definitions/harness/context.js";
 import {
   DefinitionFailedError,
   hasStage,
+  once,
   resolveStep,
   runCallStage,
   stepCatalogFromTable,
@@ -330,6 +331,7 @@ export async function runModelStep(
 
   const prepareMessages = async (reusedDraft?: HarnessStepDraft) => {
     cachedPrepare = undefined;
+    entryEstimatedInputTokens = undefined;
     const call = {
       currentInput: new Set(turnMessages),
       historyState: runtime.ctx.get(HistoryStateKey) ?? {},
@@ -441,19 +443,15 @@ export async function runModelStep(
     initialMessages = fromAiSdkMessages(nonSystemMessages);
     draft = undefined;
     cachedPrepare = undefined;
+    entryEstimatedInputTokens = undefined;
     refreshCallStage?.({
       next: { instructions: initialInstructions, messages: initialMessages },
       prev: { instructions: initialInstructions, messages: prevMessages },
     });
   };
-  const updateEntryTokens = () => {
+  const estimateEntryTokens = (envelope = requestEnvelopeTokens) => {
     const comp = store.session().compaction;
-    entryEstimatedInputTokens = getInputTokenCount(
-      request.history,
-      comp,
-      requestEnvelopeTokens,
-      comp.requestEnvelopeTokens,
-    );
+    return getInputTokenCount(request.history, comp, envelope, comp.requestEnvelopeTokens);
   };
 
   let result: HarnessStepResult | undefined;
@@ -482,21 +480,28 @@ export async function runModelStep(
       tools: draftTools,
     });
     const hasCompactStage = hasStage(stack, "compact");
-    if (hasStage(stack, "call")) {
-      requestEnvelopeTokens = envelopeOf(
-        (await prepare(baseRequest, baseTurnTarget())).envelopeTokens,
-      );
-      updateEntryTokens();
-    }
+    const getEstimatedInputTokens = async (): Promise<number | undefined> => {
+      if (entryEstimatedInputTokens === undefined) {
+        entryEstimatedInputTokens = estimateEntryTokens(
+          envelopeOf((await prepare(baseRequest, baseTurnTarget())).envelopeTokens),
+        );
+      }
+      return entryEstimatedInputTokens;
+    };
     const callPosition = store.position();
     result = await runCallStage<HarnessStepResult, ResolvedTurnTarget>(
       stack,
       {
         abortSignal: generation.signal,
         compact: async () => false,
-        get estimatedInputTokens() {
-          return entryEstimatedInputTokens;
-        },
+        getEstimatedInputTokens,
+        getTasks: once(() =>
+          tasksSnapshotOf(runtime.ctx, {
+            finalReplyOnly: runtime.finalReplyOnly,
+            session: store.session(),
+            view: store.view().projection.view,
+          }),
+        ),
         get hasEmittedOutput() {
           return acceptedOutput || retryBlocked !== undefined;
         },
@@ -606,7 +611,7 @@ export async function runModelStep(
             }
             await prepareMessages(compactedDraft);
             initialMessages = fromAiSdkMessages(request.nonSystemMessages);
-            updateEntryTokens();
+            entryEstimatedInputTokens = estimateEntryTokens();
             refresh({
               next: {
                 instructions: initialInstructions,

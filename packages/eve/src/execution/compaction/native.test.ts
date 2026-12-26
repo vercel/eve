@@ -437,7 +437,10 @@ describe("default compaction on an AI Gateway openai/ model", () => {
     const strategy: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return undefined;
       await ctx.call({
-        messages: [...ctx.history, { content: "STRATEGY-CALL", kind: "user", role: "user" }],
+        messages: [
+          ...(await ctx.getHistory()),
+          { content: "STRATEGY-CALL", kind: "user", role: "user" },
+        ],
       });
       return undefined;
     };

@@ -8,7 +8,7 @@ import type {
 } from "#context/core-host.js";
 import type { ContextAccessor } from "#context/key.js";
 import { AgentSessionRuntimeOverridesKey } from "#context/keys.js";
-import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
+import { harnessObserverContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
   DefinitionFailedError,
   mergeProviderOptionsShallow,
@@ -196,8 +196,6 @@ export async function runShapedRequest(
   attempt: number,
   model: HarnessModelSnapshot,
   history: readonly ModelMessage[],
-  instructions: readonly InstructionBlock[],
-  tools: Readonly<Record<string, HarnessTool>>,
   toolDirectory: ToolDirectory,
   baseRequest: HarnessRequest,
   announce?: (announcement: HarnessAnnouncementInput) => void,
@@ -208,20 +206,15 @@ export async function runShapedRequest(
   const shaped = await runRequestStage(
     stack,
     () => ({
-      ...harnessContext(runtime.ctx, {
-        ...(runtime.config.abortSignal !== undefined && {
-          abortSignal: runtime.config.abortSignal,
-        }),
+      ...harnessObserverContext(runtime.ctx, {
         finalReplyOnly: runtime.finalReplyOnly,
         history,
-        instructions,
-        model,
         outputSchema: session.outputSchema,
         session,
         ...(sessionId !== undefined && { sessionId }),
-        tools,
         view: store.view().projection.view,
       }),
+      ...(runtime.config.abortSignal !== undefined && { abortSignal: runtime.config.abortSignal }),
       announce: announce ?? (() => {}),
       attachments: {
         renderWith(render: RenderAttachment) {
@@ -230,10 +223,10 @@ export async function runShapedRequest(
         },
       },
       attempt,
+      getToolDirectory: async () => toolDirectory,
       model,
       purpose,
       step: store.position().stepIndex,
-      toolDirectory,
     }),
     async () => baseRequest,
   );

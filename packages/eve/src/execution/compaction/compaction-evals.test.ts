@@ -79,10 +79,10 @@ describe("compaction over coreTestSession", () => {
       },
       tools: { catalog_probe: catalogProbe },
       selectTools: async (ctx, below) => {
-        const current = await below();
+        const [current, history] = await Promise.all([below(), ctx.getHistory()]);
         const expanded =
           ctx.input.includes("[expand-envelope]") ||
-          JSON.stringify(ctx.history).includes("[expand-envelope]");
+          JSON.stringify(history).includes("[expand-envelope]");
         if (expanded) return current;
         const { catalog_probe: _hidden, ...rest } = current;
         return rest;
@@ -191,7 +191,7 @@ describe("compaction over coreTestSession", () => {
     const CONTEXT_WINDOW_TOKENS = 100_000;
 
     const keepLatestTurn: HarnessCompactionStrategy = async (ctx) => {
-      const { history } = ctx;
+      const history = await ctx.getHistory();
       if (!ctx.requested && !ctx.overflow && ctx.tokens <= 0.2 * CONTEXT_WINDOW_TOKENS) {
         return undefined;
       }

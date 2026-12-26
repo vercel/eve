@@ -36,6 +36,7 @@ import {
   checkRule95,
   checkRule96WorkflowQuarantine,
   checkRule97NoFunctionToStringCacheKey,
+  checkRule98NoHarnessLayerPrepareHooks,
   checkWorkflowBoundary,
   WORKFLOW_ENTRY_CALLERS,
   WORKFLOW_QUARANTINE_FILES,
@@ -1086,6 +1087,39 @@ test("rule 97 bans prepare.toString() cache keys in sandbox and hosts", () => {
     makeFile(
       "packages/eve/src/hosts/runtime/inline-sandbox.ts",
       `export const key = (rev: string) => \`inline:\${rev}\`;`,
+    ),
+    clean,
+  );
+  assert.deepEqual(clean, []);
+});
+
+test("rule 98 bans prepare* hooks on HarnessLayer", () => {
+  const violations = [];
+  checkRule98NoHarnessLayerPrepareHooks(
+    makeFile(
+      "packages/eve/src/definitions/harness/stack.ts",
+      `export type HarnessLayer = {
+        readonly label: string;
+        readonly prepareTurnContext?: () => void;
+        readonly prepareTools?: () => Promise<void>;
+      };`,
+    ),
+    violations,
+  );
+  assert.equal(violations.length, 2);
+  assert.deepEqual(
+    violations.map((v) => v.rule),
+    [98, 98],
+  );
+
+  const clean = [];
+  checkRule98NoHarnessLayerPrepareHooks(
+    makeFile(
+      "packages/eve/src/definitions/harness/stack.ts",
+      `export type HarnessLayer = {
+        readonly label: string;
+        readonly resolveTools?: () => Promise<void>;
+      };`,
     ),
     clean,
   );

@@ -203,8 +203,10 @@ export interface HarnessTasksSnapshot {
 export interface HarnessObserverContext extends SessionFrame {
   readonly abortSignal?: AbortSignal;
   readonly input: string;
-  readonly history: readonly EveModelMessage[];
-  readonly tasks?: HarnessTasksSnapshot;
+  /** Loads the session's conversation history as normalized eve messages. */
+  getHistory(): Promise<readonly EveModelMessage[]>;
+  /** Loads a snapshot of detached background tasks for the current session, when available. */
+  getTasks(): Promise<HarnessTasksSnapshot | undefined>;
 }
 
 /** Context passed to a harness `model` stage. */
@@ -216,8 +218,10 @@ export interface HarnessModelContext extends HarnessObserverContext {
 /** Context passed to a harness `selectTools` stage. */
 export interface HarnessToolsContext extends HarnessObserverContext {
   readonly isSubagent?: boolean;
-  readonly model: HarnessModelSnapshot | undefined;
-  readonly namespaces: readonly ToolDirectoryNamespace[];
+  /** Resolves the active model snapshot for this step, when one is configured. */
+  getModel(): Promise<HarnessModelSnapshot | undefined>;
+  /** Resolves the lazy tool directory namespaces contributed by inner layers. */
+  getNamespaces(): Promise<readonly ToolDirectoryNamespace[]>;
   /** Lists available lazy tools matching an optional directory filter. */
   listLazy(filter?: ToolDirectoryFilter): Promise<readonly ToolDirectoryEntry[]>;
   /** Resolves a lazy tool by name into a {@link HarnessTool} handle for direct exposure. */
@@ -226,15 +230,14 @@ export interface HarnessToolsContext extends HarnessObserverContext {
 
 /** Context passed to a harness `instructions` stage. */
 export interface HarnessInstructionsContext extends HarnessObserverContext {
-  readonly model: HarnessModelSnapshot | undefined;
-  readonly tools: Readonly<Record<string, HarnessTool>>;
+  /** Resolves the active model snapshot for this step, when one is configured. */
+  getModel(): Promise<HarnessModelSnapshot | undefined>;
+  /** Resolves the effective public tools selected for this step. */
+  getTools(): Promise<Readonly<Record<string, HarnessTool>>>;
 }
 
-/** Context passed to stages that run after instructions are resolved. */
-export interface HarnessContext extends HarnessInstructionsContext {
-  readonly abortSignal?: AbortSignal;
-  readonly instructions: readonly InstructionBlock[];
-}
+/** Minimal context passed to a harness `turnContext` stage. */
+export interface HarnessTurnContext extends HarnessObserverContext {}
 
 /** Request parameters for auxiliary model calls inside a `compact` stage. */
 export interface HarnessCompactionCallRequest extends HarnessModelOptions {
@@ -273,7 +276,7 @@ export interface HarnessCompactionTuning {
 }
 
 /** Context passed to a harness `compact` stage. */
-export interface HarnessCompactContext extends HarnessContext {
+export interface HarnessCompactContext extends HarnessObserverContext {
   readonly changeId?: string;
   readonly model: HarnessModelSnapshot;
   readonly native?: HarnessNativeCompaction;
@@ -282,13 +285,17 @@ export interface HarnessCompactContext extends HarnessContext {
   }) => Promise<SandboxSession | undefined>;
   readonly requested: boolean;
   readonly overflow: boolean;
-  /** Exact projected conversation messages of the triggering model step. */
-  readonly promptMessages?: readonly EveModelMessage[];
   readonly tokens: number;
   readonly fixedTokens: number;
   readonly threshold?: number;
   readonly triggerInputTokens?: number | null;
   readonly tuning?: HarnessCompactionTuning;
+  /** Resolves the active system instruction blocks for this step. */
+  getInstructions(): Promise<readonly InstructionBlock[]>;
+  /** Resolves the exact projected conversation messages of the triggering model step, when available. */
+  getPromptMessages(): Promise<readonly EveModelMessage[] | undefined>;
+  /** Resolves the effective public tools selected for this step. */
+  getTools(): Promise<Readonly<Record<string, HarnessTool>>>;
   estimate(messages: readonly EveModelMessage[]): number;
   call(request: HarnessCompactionCallRequest): Promise<HarnessCompactionCallResult>;
   readonly abortSignal: AbortSignal;
@@ -432,13 +439,14 @@ export type HarnessAnnouncementInput =
   | ((request: HarnessRequest) => HarnessAnnouncement | undefined);
 
 /** Context passed to a harness `request` stage. */
-export interface HarnessRequestContext extends HarnessContext {
+export interface HarnessRequestContext extends HarnessObserverContext {
   readonly model: HarnessModelSnapshot;
   readonly purpose: "turn" | "compaction";
   readonly step: number;
   readonly attempt: number;
-  readonly toolDirectory: ToolDirectory;
   readonly attachments?: RequestAttachments;
+  /** Resolves the finalized tool directory for this request. */
+  getToolDirectory(): Promise<ToolDirectory>;
   announce(announcement: HarnessAnnouncementInput): void;
 }
 
@@ -547,13 +555,15 @@ export interface HarnessCallOverrides extends HarnessModelOptions {
 
 interface HarnessCallContextBase {
   readonly abortSignal?: AbortSignal;
-  readonly estimatedInputTokens?: number;
+  /** Resolves the estimated input token count for the current attempt, or `undefined` when overrides invalidated the baseline estimate. */
+  getEstimatedInputTokens(): Promise<number | undefined>;
+  /** Loads a snapshot of detached background tasks for the current session, when available. */
+  getTasks(): Promise<HarnessTasksSnapshot | undefined>;
   readonly hasEmittedOutput: boolean;
   readonly model: HarnessModelSnapshot;
   readonly request: HarnessRequest;
   readonly sessionId: string;
   readonly step: number;
-  readonly tasks?: HarnessTasksSnapshot;
   readonly turnId: string;
 }
 
@@ -591,7 +601,7 @@ export interface HarnessDefinition {
         below: Below<readonly InstructionBlock[]>,
       ) => Maybe<InstructionsInput>);
   readonly turnContext?: (
-    ctx: HarnessContext,
+    ctx: HarnessTurnContext,
     below: Below<readonly EveModelMessage[]>,
   ) => Maybe<readonly EveModelMessage[]>;
   readonly compact?: HarnessCompactionStrategy;

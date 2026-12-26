@@ -98,20 +98,20 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
     } as const;
 
     const observer = defineHarness({
-      call(ctx, below) {
-        seenInCall.push(ctx.tasks);
+      async call(ctx, below) {
+        seenInCall.push(await ctx.getTasks());
         return below();
       },
-      instructions(ctx, below) {
-        seenInInstructions.push(ctx.tasks);
+      async instructions(ctx, below) {
+        seenInInstructions.push(await ctx.getTasks());
         return below();
       },
-      next(ctx, below) {
-        seenInNext.push(ctx.tasks);
+      async next(ctx, below) {
+        seenInNext.push(await ctx.getTasks());
         return below();
       },
-      request(ctx, below) {
-        seenInRequest.push(ctx.tasks);
+      async request(ctx, below) {
+        seenInRequest.push(await ctx.getTasks());
         return below();
       },
     });
@@ -163,11 +163,12 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
     const customNarrator = defineHarness({
       async request(ctx, below) {
         const req = await below();
-        if (ctx.purpose === "turn" && ctx.tasks !== undefined) {
+        const tasks = ctx.purpose === "turn" ? await ctx.getTasks() : undefined;
+        if (tasks !== undefined) {
           const line =
-            ctx.tasks.working.length === 0
+            tasks.working.length === 0
               ? "CUSTOM_STATUS: all jobs done"
-              : `CUSTOM_STATUS: ${ctx.tasks.working.map((t) => `${t.tool}#${t.id}`).join(",")}`;
+              : `CUSTOM_STATUS: ${tasks.working.map((t) => `${t.tool}#${t.id}`).join(",")}`;
           ctx.announce({
             initial: "",
             key: "eve.tasks.status",

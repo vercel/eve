@@ -357,10 +357,10 @@ describe("createCoreSession coherence", () => {
     const session = coreTestSession({
       agent: {
         harness: defineHarness({
-          next(ctx) {
+          async next(ctx) {
             reasons.push(ctx.reason);
             if (ctx.reason === "input") return { call: [{ tool: "lookup" }] };
-            if (ctx.reason === "call" && (ctx.tasks?.working.length ?? 0) > 0) {
+            if (ctx.reason === "call" && ((await ctx.getTasks())?.working.length ?? 0) > 0) {
               return { wait: "tasks" };
             }
             return { settle: "Review complete." };

@@ -97,15 +97,14 @@ describe("defineHarness stages end-to-end", () => {
 
     const harness = defineHarness({
       instructions: async (ctx, below) => {
-        seenHistoryLengths.instructions.push(ctx.history.length);
+        seenHistoryLengths.instructions.push((await ctx.getHistory()).length);
         return [...(await below()), "Harness rule: stay brief."];
       },
       tools: {
         ping: simpleTool("Returns pong.", () => ({ pong: true })),
       },
-      request: async (ctx, below) => {
+      request: async (_ctx, below) => {
         const req = await below();
-        expect(req.instructions).toEqual(ctx.instructions);
         const { ephemeral_drop: _dropped, ...tools } = req.tools;
         return {
           ...req,
@@ -119,7 +118,7 @@ describe("defineHarness stages end-to-end", () => {
         };
       },
       selectTools: async (ctx, below) => {
-        seenHistoryLengths.tools.push(ctx.history.length);
+        seenHistoryLengths.tools.push((await ctx.getHistory()).length);
         const current = await below();
         return Object.fromEntries(
           Object.entries(current)
@@ -348,25 +347,30 @@ describe("defineHarness stages end-to-end", () => {
           harness: defineHarness([
             {
               compact: async (ctx, below) => {
-                order.push(`outer:${ctx.history.length}`);
+                const [history, instructions, tools] = await Promise.all([
+                  ctx.getHistory(),
+                  ctx.getInstructions(),
+                  ctx.getTools(),
+                ]);
+                order.push(`outer:${history.length}`);
                 seenCompactSnapshots.push({
-                  history: ctx.history.map(({ content, origin, role }) => ({
+                  history: history.map(({ content, origin, role }) => ({
                     content,
                     ...(origin !== undefined && { origin }),
                     role,
                   })),
                   input: ctx.input,
-                  instructions: ctx.instructions,
+                  instructions,
                   model: {
                     contextWindowTokens: ctx.model.contextWindowTokens,
                     id: ctx.model.id,
                     provider: ctx.model.provider,
                   },
                   sessionId: ctx.session.id,
-                  toolNames: Object.keys(ctx.tools),
+                  toolNames: Object.keys(tools),
                   turnId: ctx.turn?.id,
                 });
-                if (ctx.history.length < 3) return undefined;
+                if (history.length < 3) return undefined;
                 return await below();
               },
               tools: {
@@ -379,8 +383,9 @@ describe("defineHarness stages end-to-end", () => {
             },
             {
               compact: async (ctx) => {
-                order.push(`inner:${ctx.history.length}`);
-                if (ctx.history.length < 3) return undefined;
+                const history = await ctx.getHistory();
+                order.push(`inner:${history.length}`);
+                if (history.length < 3) return undefined;
                 return [
                   {
                     content: "Harness compacted checkpoint.",

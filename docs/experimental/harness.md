@@ -60,6 +60,8 @@ Operational defaults live in the harness stack, while config-declared safety con
 
 Stages compose like an onion: the outermost layer runs first, receives `(ctx, below)`, and calls `await below()` to delegate to the next inner layer. Return a modified value to wrap inner behavior, or return without calling `below()` to override it.
 
+During step preparation, eve evaluates `model`, `selectTools`, `instructions`, and `turnContext` concurrently. Stage contexts expose cross-stage snapshots through memoized async getters (`ctx.getHistory()`, `ctx.getTasks()`, `ctx.getModel()`, `ctx.getTools()`, `ctx.getNamespaces()`, `ctx.getToolDirectory()`, `ctx.getInstructions()`, `ctx.getPromptMessages()`, and `ctx.getEstimatedInputTokens()`) so layers only await data they read, while `turnContext` (`HarnessTurnContext`) and `request` (`HarnessRequestContext`) keep minimal context shapes (`request` reads effective `instructions` and `tools` from `await below()`).
+
 | Stage          | What it shapes or observes                                                                                                                                                                                                 |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tools`        | Static `defineTool()` or `webSearch()` definitions contributed by this layer.                                                                                                                                              |
