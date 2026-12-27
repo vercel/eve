@@ -1,4 +1,4 @@
-FROM rust:1.85-bookworm
+FROM rust:1.89-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
