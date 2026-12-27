@@ -1,0 +1,18 @@
+{
+  "name": "goals-eval",
+  "version": "v1",
+  "sources": [
+    {
+      "category": "multi-agent",
+      "kind": "path",
+      "dir": "datasets/goals-eval",
+      "tasks": ["courier", "election", "trains"]
+    },
+    {
+      "category": "optimization",
+      "kind": "path",
+      "dir": "datasets/goals-eval",
+      "tasks": ["toy-schedule", "vliw-perf-takehome", "prop-amm"]
+    }
+  ]
+}

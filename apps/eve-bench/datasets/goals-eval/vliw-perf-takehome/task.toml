@@ -1,0 +1,19 @@
+schema_version = "1.4"
+
+[task]
+name = "goals-eval/vliw-perf-takehome"
+version = "1.0.0"
+description = "Optimize VLIW SIMD kernel cycles in perf_takehome.py (baseline 147734 cycles) from anthropics/original_performance_takehome."
+keywords = ["goals-eval", "optimization", "vliw", "simd", "python"]
+
+[agent]
+timeout_sec = 1800
+
+[verifier]
+timeout_sec = 300
+
+[environment]
+build_timeout_sec = 600
+cpus = 4
+memory_mb = 4096
+allow_internet = false
