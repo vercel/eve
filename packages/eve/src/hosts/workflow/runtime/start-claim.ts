@@ -1,4 +1,62 @@
+import { context, trace } from "@opentelemetry/api";
 import type { World } from "@workflow/world";
+import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
+import {
+  getWorld,
+  start,
+  type Run,
+  type StartOptionsWithoutDeploymentId,
+  type WorkflowFunction,
+  type WorkflowMetadata,
+} from "#hosts/workflow/runtime/runtime.js";
+import { currentEveVersion } from "#hosts/workflow/session-inbox/runnable-owner.js";
+import { isAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
+
+export type StartClaim = (runId: string) => NonNullable<StartOptionsWithoutDeploymentId["hook"]>;
+
+export async function withWorkflowStartContext<TResult>(
+  callback: () => Promise<TResult>,
+): Promise<TResult> {
+  const activeContext = context.active();
+  const workflowContext = isAgentTraceContext(activeContext)
+    ? trace.deleteSpan(activeContext)
+    : activeContext;
+  return await context.with(workflowContext, callback);
+}
+
+export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult>(
+  workflow: WorkflowFunction<TArgs, TResult> | WorkflowMetadata,
+  args: TArgs,
+  deploymentId: string,
+  options?: StartOptionsWithoutDeploymentId,
+  claim?: StartClaim,
+): Promise<Run<unknown> | Run<TResult>> {
+  return await withWorkflowStartContext(async () => {
+    if (deploymentId.length === 0 || deploymentId === "latest") {
+      throw new Error("Workflow starts require an exact deployment id.");
+    }
+    const startOptions = {
+      ...options,
+      allowReservedAttributes: true,
+      attributes: { ...options?.attributes, [EVE_VERSION_ATTRIBUTE]: currentEveVersion() },
+      deploymentId,
+    };
+    if (claim === undefined) return await start(workflow, args, startOptions);
+    const pinned = pinRunId(options?.world ?? (await getWorld()), startOptions);
+    const run = await start(workflow, args, {
+      ...startOptions,
+      hook: claim(pinned.runId),
+      world: pinned.world,
+    });
+    if (run.runId !== pinned.runId) {
+      await run.cancel().catch(() => {});
+      throw new Error(
+        `Workflow started run "${run.runId}" instead of the pinned "${pinned.runId}", so its claimed hook names the wrong run.`,
+      );
+    }
+    return run;
+  });
+}
 
 export function assertStartClaims(world: World): void {
   if (world.capabilities?.atomicStartHook?.active === true) return;

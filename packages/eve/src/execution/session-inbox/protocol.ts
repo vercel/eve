@@ -24,6 +24,12 @@ export class SessionInboxPayloadError extends Error {
   }
 }
 
+export function withoutOfferedTakeover(delivery: DeliverHookPayload): DeliverHookPayload {
+  if (delivery.offeredTakeover === undefined) return delivery;
+  const { offeredTakeover: _offeredTakeover, ...rest } = delivery;
+  return rest;
+}
+
 export function decodeSessionInboxPayload(value: unknown): DecodedSessionInbox {
   if (value === null || typeof value !== "object" || !("kind" in value)) {
     throw new SessionInboxPayloadError("Session inbox payload must be an object with a kind.");
@@ -59,6 +65,9 @@ export function decodeSessionInboxPayload(value: unknown): DecodedSessionInbox {
         }),
         ...(command.preserveAuthAttributes !== undefined && {
           preserveAuthAttributes: command.preserveAuthAttributes,
+        }),
+        ...(command.offeredTakeover !== undefined && {
+          offeredTakeover: command.offeredTakeover,
         }),
         ...(command.steeredBy !== undefined && { steeredBy: command.steeredBy }),
         ...(command.reply === true && { reply: true }),

@@ -648,6 +648,7 @@ describe("createWorkflowRuntime#createSession", () => {
         allowSpeculativeDecisions: true,
         attributes: {
           "$eve.direct_reply": "1",
+          "$eve.handoff_offer": "1",
           "$eve.is_otel_trace_enabled": "false",
           "$eve.is_trace_content_visible": "false",
           "$eve.prewarm": "1",
@@ -1019,6 +1020,7 @@ describe("createWorkflowRuntime#createSession", () => {
         attributes: {
           "$eve.channel_request_id": "req_run",
           "$eve.direct_reply": "1",
+          "$eve.handoff_offer": "1",
           "$eve.is_otel_trace_enabled": "false",
           "$eve.is_trace_content_visible": "false",
           "$eve.prewarm": "1",
@@ -1079,6 +1081,7 @@ describe("createWorkflowRuntime#createSession", () => {
       allowSpeculativeDecisions: true,
       attributes: {
         "$eve.direct_reply": "1",
+        "$eve.handoff_offer": "1",
         "$eve.is_otel_trace_enabled": "false",
         "$eve.parent": "parent-session",
         "$eve.parent_call": "call-1",
@@ -1120,6 +1123,7 @@ describe("createWorkflowRuntime#createSession", () => {
       allowSpeculativeDecisions: true,
       attributes: {
         "$eve.direct_reply": "1",
+        "$eve.handoff_offer": "1",
         "$eve.is_otel_trace_enabled": "false",
         "$eve.is_trace_content_visible": "false",
         "$eve.prewarm": "1",
@@ -1138,6 +1142,47 @@ describe("createWorkflowRuntime#createSession", () => {
       },
       world: expect.any(Object),
     });
+  });
+
+  it("sets offersSupported only when the world supports offered handoffs", async () => {
+    const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
+    mockBundleAndRun(compiledArtifactsSource);
+    startMock.mockResolvedValue({ runId: OWNER_RUN_ID });
+
+    getWorldMock.mockResolvedValue({
+      ...world,
+      capabilities: {
+        atomicStartHook: { active: true },
+        deploymentAffinity: true,
+        hookForceClaim: true,
+        hookRetention: { active: true },
+        resolvedHookResume: true,
+      },
+    });
+    await buildRuntime(compiledArtifactsSource).createSession({
+      adapter,
+      auth: null,
+      input: { message: "capable world" },
+    });
+    expect(startMock.mock.calls[0]![1][0]).toMatchObject({ offersSupported: true });
+
+    startMock.mockClear();
+    getWorldMock.mockResolvedValue({
+      ...world,
+      capabilities: {
+        atomicStartHook: { active: true },
+        deploymentAffinity: true,
+        hookForceClaim: true,
+        hookRetention: { active: false },
+        resolvedHookResume: true,
+      },
+    });
+    await buildRuntime(compiledArtifactsSource).createSession({
+      adapter,
+      auth: null,
+      input: { message: "no retention world" },
+    });
+    expect(startMock.mock.calls[0]![1][0]).not.toHaveProperty("offersSupported");
   });
 
   it("does not open the workflow event stream until the events stream is read", async () => {

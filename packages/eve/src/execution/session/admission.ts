@@ -21,6 +21,7 @@ import {
 import {
   decodeSessionInboxPayload,
   SessionInboxPayloadError,
+  withoutOfferedTakeover,
 } from "#execution/session-inbox/protocol.js";
 import { reportDroppedWirePayloadStep } from "#hosts/workflow/runtime/report-dropped-wire-payload-step.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
@@ -77,11 +78,13 @@ export async function admitSessionInboxPayload(
       await input.emitData(command.data);
       return { kind: "consumed" };
     case "deliver": {
-      const admission = input.queue.enqueueDelivery(command);
+      if (command.offeredTakeover?.runId === input.inbox.ownerRunId()) {
+        return { kind: "consumed" };
+      }
+      const delivery = withoutOfferedTakeover(command);
+      const admission = input.queue.enqueueDelivery(delivery);
       if (admission === undefined) {
-        await input.cursor.advance((state) =>
-          settleDuplicateDeliveryStep({ ...state, delivery: command }),
-        );
+        await input.cursor.advance((state) => settleDuplicateDeliveryStep({ ...state, delivery }));
         return { kind: "consumed" };
       }
       return { admission, kind: "delivery" };

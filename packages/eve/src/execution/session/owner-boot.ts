@@ -180,6 +180,7 @@ export async function bootInitialOwner<Hook extends InboxHook>(
             ? { kind: "first-message" }
             : { input: createInitialDelivery(input, serializedContext), kind: "turn" },
         initialTurnControl: prepared.turnControl,
+        ...(input.offersSupported === true && { offersSupported: true }),
         retention: input.retention,
         serializedContext,
         sessionId,

@@ -36,18 +36,36 @@ function makeInbox(
   } = {},
 ): {
   readonly inbox: SessionInboxHandle;
-  push(payload: SessionInboxPayload): void;
+  push(payload: SessionInboxPayload, token?: string): void;
+  takeOver(token: string): void;
 } {
-  const buffered: SessionInboxPayload[] = [];
-  let waiter: ((result: IteratorResult<SessionInboxPayload>) => void) | undefined;
+  const TAKEN_OVER = Symbol("taken-over");
+  const hooks = new Map<
+    string,
+    {
+      buffered: SessionInboxPayload[];
+      reject?: (error: unknown) => void;
+      resolve?: (value: IteratorResult<SessionInboxPayload>) => void;
+    }
+  >();
+  const ensure = (token: string) => {
+    let entry = hooks.get(token);
+    if (entry === undefined) {
+      entry = { buffered: [] };
+      hooks.set(token, entry);
+    }
+    return entry;
+  };
   const hook = (token: string): InboxHook => ({
     [Symbol.asyncIterator]() {
+      const entry = ensure(token);
       return {
         next: () => {
-          const next = buffered.shift();
+          const next = entry.buffered.shift();
           if (next !== undefined) return Promise.resolve({ done: false, value: next });
-          return new Promise<IteratorResult<SessionInboxPayload>>((resolve) => {
-            waiter = resolve;
+          return new Promise<IteratorResult<SessionInboxPayload>>((resolve, reject) => {
+            entry.resolve = resolve;
+            entry.reject = reject;
           });
         },
       };
@@ -58,18 +76,30 @@ function makeInbox(
     inbox: createSessionInbox({
       confirm: async () => {},
       dispose: options.dispose ?? (async () => {}),
-      isTakenOver: () => false,
+      isTakenOver: (error) => error === TAKEN_OVER,
       open: (token) => hook(token),
       ownerRunId: () => "owner-1",
     }),
-    push(payload) {
-      if (waiter !== undefined) {
-        const resolve = waiter;
-        waiter = undefined;
+    push(payload, token) {
+      const target = token !== undefined ? ensure(token) : hooks.values().next().value;
+      if (target === undefined) return;
+      if (target.resolve !== undefined) {
+        const resolve = target.resolve;
+        target.resolve = undefined;
+        target.reject = undefined;
         resolve({ done: false, value: payload });
         return;
       }
-      buffered.push(payload);
+      target.buffered.push(payload);
+    },
+    takeOver(token) {
+      const target = ensure(token);
+      if (target.reject !== undefined) {
+        const reject = target.reject;
+        target.resolve = undefined;
+        target.reject = undefined;
+        reject(TAKEN_OVER);
+      }
     },
   };
 }
@@ -130,11 +160,14 @@ function makeHost(action: "done" | "parked", moves?: SessionHost["moves"]): Sess
 
 function makeMoves(
   tryPrewarmTransfer: NonNullable<SessionHost["moves"]>["tryPrewarmTransfer"],
+  overrides?: Partial<NonNullable<SessionHost["moves"]>>,
 ): NonNullable<SessionHost["moves"]> {
   return {
     adoptTakeover: vi.fn(async () => ({ kind: "transferred" as const })),
     awaitAnchoredResult: vi.fn(async () => ({ output: "handed-off" })),
     disposeAnchor: vi.fn(async () => {}),
+    hasOpenOffer: false,
+    publishOffer: vi.fn(async () => {}),
     tryCompactionTransfer: vi.fn(async () => ({
       kind: "retained" as const,
       reason: "same-deployment" as const,
@@ -144,6 +177,8 @@ function makeMoves(
       kind: "retained" as const,
       reason: "same-deployment" as const,
     })),
+    withdrawOffer: vi.fn(async () => ({ kind: "withdrawn" as const })),
+    ...overrides,
   };
 }
 
@@ -290,5 +325,252 @@ describe("runPreparedSession deferred session timeout", () => {
       expect.objectContaining({ error: failure, kind: "failed" }),
       expect.anything(),
     );
+  });
+
+  it("does not publish a handoff offer for a single-turn session that completes immediately", async () => {
+    const publishOffer = vi.fn(async () => {});
+    const host = makeHost(
+      "done",
+      makeMoves(
+        vi.fn(async () => ({ kind: "retained" as const, reason: "same-deployment" as const })),
+        { publishOffer },
+      ),
+    );
+
+    await runPreparedSession(makeBoot(makeTimeout(async () => {})), makeInbox().inbox, host);
+
+    expect(publishOffer).not.toHaveBeenCalled();
+  });
+
+  it("publishes an offer when parking idle and withdraws it before consuming the next event", async () => {
+    const order: string[] = [];
+    const { inbox, push } = makeInbox();
+    await inbox.claimSessionHook("channel:alice");
+    const publishOffer = vi.fn(async () => {
+      order.push("publishOffer");
+      push({ deliveryId: "reset-1", kind: "reset" });
+    });
+    const withdrawOffer = vi.fn(async () => {
+      order.push("withdrawOffer");
+      return { kind: "transferred" as const };
+    });
+    const host = makeHost(
+      "parked",
+      makeMoves(
+        vi.fn(async () => ({ kind: "retained" as const, reason: "same-deployment" as const })),
+        { publishOffer, withdrawOffer },
+      ),
+    );
+
+    await expect(
+      runPreparedSession(makeBoot(makeTimeout(async () => {})), inbox, host),
+    ).resolves.toEqual({ output: "handed-off" });
+    expect(order).toEqual(["publishOffer", "withdrawOffer"]);
+    expect(finalizeSession).not.toHaveBeenCalled();
+  });
+
+  it("does not block an incoming turn while publishOffer is still in flight", async () => {
+    const slowPublish = Promise.withResolvers<void>();
+    const { inbox, push } = makeInbox();
+    await inbox.claimSessionHook("channel:alice");
+    let openOffer = false;
+    const moves = makeMoves(
+      vi.fn(async () => ({ kind: "retained" as const, reason: "same-deployment" as const })),
+      {
+        get hasOpenOffer() {
+          return openOffer;
+        },
+        publishOffer: vi.fn(async () => {
+          openOffer = true;
+          await slowPublish.promise;
+        }),
+        withdrawOffer: vi.fn(async () => {
+          openOffer = false;
+          return { kind: "withdrawn" as const };
+        }),
+      },
+    );
+    const host = makeHost("parked", moves);
+    const secondTurnDone = Promise.withResolvers<void>();
+    vi.mocked(host.runTurnStep)
+      .mockResolvedValueOnce({ action: "parked", settled: { output: "turn-1" }, stateDelta: {} })
+      .mockImplementationOnce(async () => {
+        secondTurnDone.resolve();
+        return { action: "done", output: "turn-2", stateDelta: {} };
+      });
+
+    const run = runPreparedSession(makeBoot(makeTimeout(async () => {})), inbox, host);
+    await vi.waitFor(() => expect(moves.publishOffer).toHaveBeenCalledOnce());
+
+    push({ kind: "send", payload: { message: "turn 2 arrives while publishing" } });
+    await secondTurnDone.promise;
+    expect(moves.withdrawOffer).toHaveBeenCalled();
+    expect(openOffer).toBe(false);
+    slowPublish.resolve();
+    await expect(run).resolves.toEqual({ output: "" });
+    expect(host.runTurnStep).toHaveBeenCalledTimes(2);
+  });
+
+  it("fences timerFailure via withdrawOffer so D_old does not fail a session transferred to D_new", async () => {
+    const timerStart = Promise.withResolvers<void>();
+    const { inbox } = makeInbox();
+    await inbox.claimSessionHook("channel:alice");
+    const withdrawOffer = vi.fn(async () => ({ kind: "transferred" as const }));
+    const host = makeHost(
+      "parked",
+      makeMoves(
+        vi.fn(async () => ({ kind: "retained" as const, reason: "same-deployment" as const })),
+        { withdrawOffer },
+      ),
+    );
+
+    const run = runPreparedSession(makeBoot(makeTimeout(() => timerStart.promise)), inbox, host);
+    await vi.waitFor(() => expect(host.runTurnStep).toHaveBeenCalledOnce());
+    timerStart.reject(new Error("timeout workflow failed"));
+
+    await expect(run).resolves.toEqual({ output: "handed-off" });
+    expect(withdrawOffer).toHaveBeenCalledOnce();
+    expect(finalizeSession).not.toHaveBeenCalled();
+  });
+
+  it("shares an in-flight withdrawOffer when timerFailure rejects mid-supervision", async () => {
+    const timerStart = Promise.withResolvers<void>();
+    const supervision = Promise.withResolvers<{ readonly kind: "transferred" }>();
+    const { inbox, push } = makeInbox();
+    await inbox.claimSessionHook("channel:alice");
+    let inFlight: Promise<{ readonly kind: "transferred" }> | undefined;
+    let calls = 0;
+    const withdrawOffer = vi.fn(() => {
+      calls += 1;
+      inFlight ??= supervision.promise;
+      return inFlight;
+    });
+    const host = makeHost(
+      "parked",
+      makeMoves(
+        vi.fn(async () => ({ kind: "retained" as const, reason: "same-deployment" as const })),
+        { withdrawOffer },
+      ),
+    );
+
+    const run = runPreparedSession(makeBoot(makeTimeout(() => timerStart.promise)), inbox, host);
+    await vi.waitFor(() => expect(host.runTurnStep).toHaveBeenCalledOnce());
+
+    push({ kind: "send", payload: { message: "supervision copy" } });
+    await vi.waitFor(() => expect(calls).toBe(1));
+
+    timerStart.reject(new Error("timeout workflow failed mid-supervision"));
+    await vi.waitFor(() => expect(calls).toBe(2));
+
+    supervision.resolve({ kind: "transferred" });
+    await expect(run).resolves.toEqual({ output: "handed-off" });
+    expect(finalizeSession).not.toHaveBeenCalled();
+  });
+
+  it("wakes stopSandboxOnceIdle immediately on partial alias takeover via whenArrival", async () => {
+    const { inbox, takeOver } = makeInbox();
+    await inbox.claimSessionHook("stable");
+    await inbox.claimSessionHook("alias");
+    const idleStarted = Promise.withResolvers<void>();
+    const withdrawOffer = vi.fn(async () => ({ kind: "transferred" as const }));
+    const host: SessionHost = {
+      ...makeHost(
+        "parked",
+        makeMoves(
+          vi.fn(async () => ({ kind: "retained" as const, reason: "same-deployment" as const })),
+          { withdrawOffer },
+        ),
+      ),
+      until: () => {
+        idleStarted.resolve();
+        return new Promise<never>(() => {});
+      },
+    };
+    const baseBoot = makeBoot(makeTimeout(async () => {}));
+    const boot: SessionBoot = {
+      ...baseBoot,
+      sessionState: {
+        ...baseBoot.sessionState,
+        snapshot: {
+          ...baseBoot.sessionState.snapshot,
+          session: {
+            ...baseBoot.sessionState.snapshot.session,
+            sandboxState: {
+              running: { idleTimeoutMs: 300_000 },
+              session: null,
+            },
+          },
+        },
+      },
+    };
+
+    const run = runPreparedSession(boot, inbox, host);
+    await idleStarted.promise;
+
+    takeOver("alias");
+    await expect(run).resolves.toEqual({ output: "handed-off" });
+    expect(withdrawOffer).toHaveBeenCalledOnce();
+    expect(finalizeSession).not.toHaveBeenCalled();
+  });
+
+  it("arms the sandbox idle timer and publishes an offer after an empty final handover arrives", async () => {
+    const { inbox, push } = makeInbox();
+    await inbox.claimSessionHooks(["stable"], {
+      force: true,
+      handover: "old-run:0",
+    });
+    const idleStarted = Promise.withResolvers<void>();
+    const publishOffer = vi.fn(async () => {});
+    const host: SessionHost = {
+      ...makeHost(
+        "parked",
+        makeMoves(
+          vi.fn(async () => ({ kind: "retained" as const, reason: "same-deployment" as const })),
+          { publishOffer },
+        ),
+      ),
+      until: () => {
+        idleStarted.resolve();
+        return new Promise<never>(() => {});
+      },
+    };
+    const baseBoot = makeBoot(makeTimeout(async () => {}));
+    const boot: SessionBoot = {
+      ...baseBoot,
+      sessionState: {
+        ...baseBoot.sessionState,
+        snapshot: {
+          ...baseBoot.sessionState.snapshot,
+          session: {
+            ...baseBoot.sessionState.snapshot.session,
+            sandboxState: {
+              running: { idleTimeoutMs: 300_000 },
+              session: null,
+            },
+          },
+        },
+      },
+    };
+
+    const run = runPreparedSession(boot, inbox, host);
+    await vi.waitFor(() => expect(host.runTurnStep).toHaveBeenCalledOnce());
+    expect(publishOffer).not.toHaveBeenCalled();
+
+    push(
+      {
+        attemptKey: "old-run:0",
+        final: true,
+        index: 0,
+        kind: "handover",
+        payloads: [],
+      },
+      "stable",
+    );
+
+    await idleStarted.promise;
+    await vi.waitFor(() => expect(publishOffer).toHaveBeenCalledOnce());
+
+    push({ deliveryId: "reset-1", kind: "reset" }, "stable");
+    await expect(run).resolves.toEqual({ output: "" });
   });
 });

@@ -152,7 +152,12 @@ describe("prepareSuccessorStep", () => {
     expect(get).toHaveBeenCalledWith(SessionAgentKey);
     expect(readDurableSessionMock).toHaveBeenCalledWith(checkpoint.sessionState);
     expect(setAttributesMock).toHaveBeenCalledWith(
-      expect.objectContaining({ "$eve.session": "session-1" }),
+      expect.objectContaining({
+        "$eve.direct_reply": "1",
+        "$eve.handoff_offer": "1",
+        "$eve.prewarm": "1",
+        "$eve.session": "session-1",
+      }),
       { allowReservedAttributes: true },
     );
   });
@@ -363,8 +368,19 @@ describe("startSuccessorStep", () => {
           },
         ],
         "deployment-b",
-        retention === undefined ? undefined : { experimental_retention: retention },
+        {
+          attributes: {
+            "$eve.direct_reply": "1",
+            "$eve.prewarm": "1",
+            "$eve.session": "anchor-1",
+          },
+          ...(retention !== undefined && { experimental_retention: retention }),
+        },
       );
+      const startArgs = startWorkflowOnDeploymentMock.mock.calls[0]!;
+      expect(startArgs[1][0]).not.toHaveProperty("leaseClaimedAtStart");
+      expect(startArgs[1][0]).not.toHaveProperty("offersSupported");
+      expect(startArgs[3].attributes).not.toHaveProperty("$eve.handoff_offer");
     },
   );
 

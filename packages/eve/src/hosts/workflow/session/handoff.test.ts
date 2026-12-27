@@ -7,6 +7,7 @@ import { SESSION_CHECKPOINT_VERSION } from "#execution/session/checkpoint.js";
 import type { TurnSelection } from "#execution/session/input-queue.js";
 import type { SessionInboxHandle, SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 
+const publishHandoffOfferStepMock = vi.fn();
 const reportSessionHandoffRetainedStepMock = vi.fn();
 const sendSessionHandoverPartStepMock = vi.fn();
 const reportHandoverPartStuckStepMock = vi.fn();
@@ -23,6 +24,7 @@ const endedRuns = new Set<string>();
 
 vi.mock("#hosts/workflow/session/handoff-steps.js", () => ({
   hasRunEndedStep: async (input: { runId: string }) => endedRuns.has(input.runId),
+  publishHandoffOfferStep: (...args: unknown[]) => publishHandoffOfferStepMock(...args),
   reportHandoverPartStuckStep: (...args: unknown[]) => reportHandoverPartStuckStepMock(...args),
   reportSessionHandoffRetainedStep: (...args: unknown[]) =>
     reportSessionHandoffRetainedStepMock(...args),
@@ -43,8 +45,11 @@ vi.mock("@workflow/core", () => ({
 }));
 
 beforeEach(() => {
+  publishHandoffOfferStepMock.mockResolvedValue("published");
   sendSessionHandoverPartStepMock.mockResolvedValue("delivered");
-  sleepMock.mockResolvedValue(undefined);
+  sleepMock.mockImplementation((ms: number) =>
+    ms >= 60_000 ? new Promise<void>(() => {}) : Promise.resolve(undefined),
+  );
   vi.spyOn(Date, "now").mockImplementation(() => now);
 });
 
@@ -201,7 +206,7 @@ describe("SessionHandoff", () => {
     expect(sendSessionHandoverPartStepMock).not.toHaveBeenCalled();
   });
 
-  it("fences at the deadline once one early message waits, and watches a live lease holder", async () => {
+  it("fences at the deadline on compaction once an early message waits, and watches a live lease holder", async () => {
     let pending = false;
     const inbox = createInbox({ hasPending: () => pending });
     const deadline = Promise.withResolvers<void>();
@@ -209,7 +214,7 @@ describe("SessionHandoff", () => {
     installActivation();
     leaseHolder = "candidate-1";
     startSuccessorStepMock.mockResolvedValue(STARTED);
-    const outcome = createHandoff(inbox).tryTransfer(selection("deployment-b"), state());
+    const outcome = createHandoff(inbox).tryCompactionTransfer(state());
 
     await vi.waitFor(() => expect(arrivals).toHaveLength(1));
     expect(sleepMock).not.toHaveBeenCalled();
@@ -232,7 +237,7 @@ describe("SessionHandoff", () => {
     });
   });
 
-  it("arms the boot deadline and reclaims hooks when a candidate takes an alias then stalls", async () => {
+  it("arms the boot deadline on compaction and reclaims hooks when a candidate takes an alias then stalls", async () => {
     const deadline = Promise.withResolvers<void>();
     const claimedTokens = [...TOKENS];
     sleepMock.mockReturnValueOnce(deadline.promise);
@@ -240,7 +245,7 @@ describe("SessionHandoff", () => {
     installActivation();
     leaseHolder = "candidate-1";
     startSuccessorStepMock.mockResolvedValue(STARTED);
-    const outcome = createHandoff(inbox).tryTransfer(selection("deployment-b"), state());
+    const outcome = createHandoff(inbox).tryCompactionTransfer(state());
 
     await vi.waitFor(() => expect(arrivals).toHaveLength(1));
     expect(sleepMock).not.toHaveBeenCalled();
@@ -261,8 +266,9 @@ describe("SessionHandoff", () => {
     });
   });
 
-  it("counts input accepted during the start step and wins the lease from a candidate that never boots", async () => {
-    const inbox = createInbox({ hasPending: () => true });
+  it("arms the boot deadline unconditionally for delivery-bearing transfers without waiting for another message", async () => {
+    const inbox = createInbox();
+    sleepMock.mockResolvedValueOnce(undefined);
     installActivation();
     startSuccessorStepMock.mockImplementation(async () => {
       now = 30_000;
@@ -295,7 +301,7 @@ describe("SessionHandoff", () => {
     await vi.waitFor(() => expect(watchedRuns).toEqual(["candidate-1"]));
     expect(reportSessionHandoffRetainedStepMock).not.toHaveBeenCalled();
     expect(inbox.claimSessionHooks).not.toHaveBeenCalled();
-    expect(sleepMock).not.toHaveBeenCalled();
+    expect(sleepMock).toHaveBeenCalledWith(5 * 60_000);
     takeover.resolve();
 
     await expect(outcome).resolves.toEqual({ kind: "transferred" });
@@ -454,6 +460,227 @@ describe("SessionHandoff", () => {
       expect.objectContaining({ error: "unsupported checkpoint", reason: "activation-failed" }),
     );
   });
+
+  it("publishes an offer and defers activation disposal when the owner wins the lease", async () => {
+    installActivation();
+    const inbox = createInbox();
+    const handoff = createHandoff(inbox);
+
+    await handoff.publishOffer(state());
+    expect(handoff.hasOpenOffer).toBe(true);
+    expect(publishHandoffOfferStepMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        activationToken: "owner-1:handoff:0",
+        attemptKey: "owner-1:0",
+        hookTokens: TOKENS,
+        sessionId: "session-1",
+        sourceRunId: "owner-1",
+      }),
+    );
+
+    await expect(handoff.withdrawOffer()).resolves.toEqual({ kind: "withdrawn" });
+    expect(handoff.hasOpenOffer).toBe(false);
+    expect(created.map((hook) => hook.token)).toContain("eve:handoff:lease:owner-1:0");
+    const firstActivation = created.find((hook) => hook.token === "owner-1:handoff:0");
+    expect(firstActivation?.dispose).not.toHaveBeenCalled();
+
+    await handoff.publishOffer(state());
+    expect(firstActivation?.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("skips offer publishing when the world does not support offered handoffs", async () => {
+    installActivation();
+    const handoff = createHandoff(createInbox(), { offersSupported: false });
+
+    await handoff.publishOffer(state());
+    expect(handoff.hasOpenOffer).toBe(false);
+    expect(publishHandoffOfferStepMock).not.toHaveBeenCalled();
+    expect(created).toEqual([]);
+  });
+
+  it("skips offer publishing before calling publishHandoffOfferStep when checkpoint exceeds size cap", async () => {
+    installActivation();
+    const handoff = createHandoff(createInbox());
+    const oversized = {
+      ...state(),
+      serializedContext: { huge: "x".repeat(2 * 1024 * 1024 + 1024) },
+    };
+
+    await handoff.publishOffer(oversized);
+    expect(handoff.hasOpenOffer).toBe(false);
+    expect(publishHandoffOfferStepMock).not.toHaveBeenCalled();
+    expect(created).toEqual([]);
+  });
+
+  it("clears the open offer and disposes activation when publishOffer is skipped before write", async () => {
+    installActivation();
+    publishHandoffOfferStepMock.mockResolvedValueOnce("skipped");
+    const handoff = createHandoff(createInbox());
+
+    await handoff.publishOffer(state());
+    expect(created.find((hook) => hook.token === "owner-1:handoff:0")?.dispose).toHaveBeenCalled();
+
+    await expect(handoff.withdrawOffer()).resolves.toEqual({ kind: "withdrawn" });
+    expect(created.map((hook) => hook.token)).not.toContain("eve:handoff:lease:owner-1:0");
+  });
+
+  it("supervises a live offered candidate, drops its tagged copy, and forwards racing messages in FIFO order", async () => {
+    const tagged: SessionInboxPayload = {
+      kind: "send",
+      offeredTakeover: {
+        attemptKey: "owner-1:0",
+        runId: "candidate-1",
+        targetDeploymentId: "deployment-b",
+      },
+      payload: { message: "M1" },
+    };
+    const racing1: SessionInboxPayload = { kind: "send", payload: { message: "M2" } };
+    const racing2: SessionInboxPayload = { kind: "send", payload: { message: "M3" } };
+    const inbox = createInbox({ takenOver: true, unread: [racing1, tagged, racing2] });
+    installActivation();
+    const handoff = createHandoff(inbox);
+
+    await handoff.publishOffer(state());
+    leaseHolder = "candidate-1";
+
+    await expect(handoff.withdrawOffer()).resolves.toEqual({ kind: "transferred" });
+    expect(sleepMock).not.toHaveBeenCalled();
+    expect(sendSessionHandoverPartStepMock.mock.calls.map(([call]) => call)).toEqual([
+      {
+        bufferedPayloadCount: 2,
+        part: { attemptKey: "owner-1:0", index: 0, payloads: [racing1] },
+        sessionId: "session-1",
+      },
+      {
+        bufferedPayloadCount: 2,
+        part: { attemptKey: "owner-1:0", index: 1, payloads: [racing2] },
+        sessionId: "session-1",
+      },
+      {
+        bufferedPayloadCount: 2,
+        part: { attemptKey: "owner-1:0", final: true, index: 2, payloads: [] },
+        sessionId: "session-1",
+      },
+    ]);
+  });
+
+  it("retains tagged M1, logs real targetDeploymentId, and avoids retrying the broken deployment", async () => {
+    const tagged: SessionInboxPayload = {
+      delivery: {
+        acceptedDeploymentId: "deployment-b",
+        channelKind: "http",
+        channelName: "http",
+        deliveryId: "delivery-deployment-b",
+      },
+      kind: "send",
+      offeredTakeover: {
+        attemptKey: "owner-1:0",
+        runId: "candidate-1",
+        targetDeploymentId: "deployment-b",
+      },
+      payload: { message: "M1" },
+    };
+    const unread = [tagged];
+    const inbox = createInbox({ unread });
+    installActivation();
+    const handoff = createHandoff(inbox);
+
+    await handoff.publishOffer(state());
+    leaseHolder = "candidate-1";
+    endedRuns.add("candidate-1");
+
+    await expect(handoff.withdrawOffer()).resolves.toEqual({ kind: "withdrawn" });
+    expect(inbox.claimSessionHooks).toHaveBeenCalledWith(["channel:current"], { force: true });
+    expect(inbox.claimSessionHook).toHaveBeenCalledWith("eve:session:session-1:inbox", {
+      force: true,
+    });
+    expect(reportSessionHandoffRetainedStepMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reason: "activation-failed",
+        targetDeploymentId: "deployment-b",
+      }),
+    );
+    expect(sendSessionHandoverPartStepMock).not.toHaveBeenCalled();
+    expect(unread).toEqual([tagged]);
+
+    await expect(handoff.tryTransfer(selection("deployment-b"), state())).resolves.toEqual({
+      kind: "retained",
+      reason: "activation-failed",
+    });
+    expect(startSuccessorStepMock).not.toHaveBeenCalled();
+  });
+
+  it("deduplicates concurrent withdrawOffer calls while supervision is in flight", async () => {
+    const takeover = Promise.withResolvers<void>();
+    const inbox = createInbox({ whenTakenOver: takeover.promise });
+    installActivation();
+    const handoff = createHandoff(inbox);
+
+    await handoff.publishOffer(state());
+    leaseHolder = "candidate-1";
+
+    const first = handoff.withdrawOffer();
+    const second = handoff.withdrawOffer();
+    await vi.waitFor(() =>
+      expect(created.filter((hook) => hook.token === "eve:handoff:lease:owner-1:0")).toHaveLength(
+        1,
+      ),
+    );
+    takeover.resolve();
+
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { kind: "transferred" },
+      { kind: "transferred" },
+    ]);
+    expect(created.filter((hook) => hook.token === "eve:handoff:lease:owner-1:0")).toHaveLength(1);
+  });
+
+  it("hands over cleanly without reclaiming hooks when an offered candidate took over and already ended", async () => {
+    const inbox = createInbox({ takenOver: true });
+    installActivation();
+    const handoff = createHandoff(inbox);
+
+    await handoff.publishOffer(state());
+    leaseHolder = "candidate-1";
+    endedRuns.add("candidate-1");
+
+    await expect(handoff.withdrawOffer()).resolves.toEqual({ kind: "transferred" });
+    expect(inbox.claimSessionHooks).not.toHaveBeenCalled();
+    expect(sendSessionHandoverPartStepMock).toHaveBeenCalledOnce();
+  });
+
+  it("arms the 5-minute boot deadline during offered supervision and reports real targetDeploymentId", async () => {
+    const tagged: SessionInboxPayload = {
+      kind: "send",
+      offeredTakeover: {
+        attemptKey: "owner-1:0",
+        runId: "candidate-1",
+        targetDeploymentId: "deployment-b",
+      },
+      payload: { message: "M1" },
+    };
+    const inbox = createInbox({ unread: [tagged] });
+    const deadline = Promise.withResolvers<void>();
+    sleepMock.mockReturnValueOnce(deadline.promise);
+    installActivation();
+    const handoff = createHandoff(inbox);
+
+    await handoff.publishOffer(state());
+    leaseHolder = "candidate-1";
+    const withdrawal = handoff.withdrawOffer();
+
+    await vi.waitFor(() => expect(sleepMock).toHaveBeenCalledWith(5 * 60_000));
+    deadline.resolve();
+    await vi.waitFor(() => expect(watchedRuns).toEqual(["candidate-1"]));
+    endedRuns.add("candidate-1");
+    candidateEnded.resolve();
+
+    await expect(withdrawal).resolves.toEqual({ kind: "withdrawn" });
+    expect(inbox.claimSessionHooks).toHaveBeenCalled();
+    expect(reportSessionHandoffRetainedStepMock).toHaveBeenCalledWith(
+      expect.objectContaining({ targetDeploymentId: "deployment-b" }),
+    );
+  });
 });
 
 const created: { token: string; dispose: ReturnType<typeof vi.fn> }[] = [];
@@ -523,12 +750,16 @@ function state() {
   };
 }
 
-function createHandoff(inbox: SessionInboxHandle): SessionHandoff {
+function createHandoff(
+  inbox: SessionInboxHandle,
+  options?: { readonly offersSupported?: boolean },
+): SessionHandoff {
   return new SessionHandoff({
     checkpoint: { sessionTimeoutMs: 60_000 },
     deploymentId: "deployment-a",
     inbox,
     isInitialOwner: true,
+    offersSupported: options?.offersSupported ?? true,
     sessionId: "session-1",
     sessionWritable: new WritableStream<Uint8Array>(),
   });
@@ -547,7 +778,7 @@ function createInbox(
   return {
     abandonHandover: vi.fn(),
     awaitingHandover: input.awaitingHandover ?? false,
-    takenOver: false,
+    takenOver: input.takenOver ?? false,
     whenHandoverSettled: () => new Promise<void>(() => {}),
     claimSessionHook: vi.fn(async () => {}),
     claimSessionHooks: vi.fn(async () => {}),
@@ -559,6 +790,7 @@ function createInbox(
     dispose: vi.fn(async () => {}),
     drain: vi.fn(() => input.unread ?? []),
     hasPending: vi.fn(input.hasPending ?? (() => false)),
+    peek: () => [...(input.unread ?? [])],
     whenPending: () => new Promise<void>(() => {}),
     whenArrival: () => new Promise<void>((resolve) => arrivals.push(resolve)),
     whenBlockedOnHandover: () => new Promise<void>(() => {}),

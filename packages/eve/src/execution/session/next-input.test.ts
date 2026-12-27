@@ -35,7 +35,7 @@ interface ScriptedRead {
 }
 
 type MockInbox = SessionInbox &
-  Pick<SessionInboxHandle, "awaitingHandover" | "whenHandoverSettled">;
+  Pick<SessionInboxHandle, "awaitingHandover" | "whenArrival" | "whenHandoverSettled">;
 
 function createMockInbox(reads: readonly ScriptedRead[]): MockInbox {
   const remaining = [...reads];
@@ -54,6 +54,7 @@ function createMockInbox(reads: readonly ScriptedRead[]): MockInbox {
     hasPending() {
       return remaining.length > 0;
     },
+    whenArrival: () => new Promise<void>(() => {}),
     whenPending: () => new Promise<void>(() => {}),
     async next() {
       const read = remaining.shift();
@@ -425,6 +426,68 @@ describe("nextTurnDelivery", () => {
       delivery: { payloads: [{ message: "parent turn" }] },
       kind: "turn",
     });
+  });
+
+  it("returns transferred from beforeConsume before reading the arrived payload", async () => {
+    const inbox = createMockInbox([messageRead("arrived")]);
+    const nextSpy = vi.spyOn(inbox, "next");
+    const beforeConsume = vi.fn(async () => "transferred" as const);
+
+    await expect(nextTurnDelivery({ ...waitInput(inbox), beforeConsume })).resolves.toEqual({
+      kind: "transferred",
+    });
+    expect(beforeConsume).toHaveBeenCalledOnce();
+    expect(nextSpy).not.toHaveBeenCalled();
+  });
+
+  it("returns transferred immediately when whileWaiting transfers ownership", async () => {
+    const inbox = createMockInbox([]);
+    const whileWaiting = vi.fn(async () => "transferred" as const);
+
+    await expect(nextTurnDelivery({ ...waitInput(inbox), whileWaiting })).resolves.toEqual({
+      kind: "transferred",
+    });
+    expect(whileWaiting).toHaveBeenCalledOnce();
+  });
+
+  it("wakes on partial takeover via whenArrival, runs beforeConsume, and resumes waiting if inbox stays empty", async () => {
+    const arrival = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<void>();
+    const reads: { result: IteratorResult<SessionInboxPayload> }[] = [];
+    let arrivalWaits = 0;
+    const inbox = {
+      ...createMockInbox([]),
+      hasPending: () => reads.length > 0,
+      async next() {
+        const read = reads.shift();
+        if (read === undefined) throw new Error("Mock inbox exhausted.");
+        if (read.result.done) return undefined;
+        return read.result.value;
+      },
+      whenArrival: () => {
+        arrivalWaits += 1;
+        return arrivalWaits === 1 ? arrival.promise : new Promise<void>(() => {});
+      },
+      whenPending: () => pending.promise,
+    };
+    vi.mocked(ingestDelivery).mockResolvedValueOnce({
+      delivery: { kind: "deliver", payloads: [{ message: "after recovery" }] },
+      kind: "queue",
+      stateDelta: {},
+    });
+    const beforeConsume = vi.fn(async () => "continue" as const);
+    const nextPromise = nextTurnDelivery({ ...waitInput(inbox), beforeConsume });
+
+    arrival.resolve();
+    await vi.waitFor(() => expect(beforeConsume).toHaveBeenCalledTimes(1));
+
+    reads.push(messageRead("after recovery"));
+    pending.resolve();
+    await expect(nextPromise).resolves.toMatchObject({
+      delivery: { payloads: [{ message: "after recovery" }] },
+      kind: "turn",
+    });
+    expect(beforeConsume.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 });
 

@@ -10,7 +10,6 @@ import { prewarmWorkflowSession } from "#hosts/workflow/runtime/session-prewarm.
 import { readRemoteChildBinding } from "#execution/child-binding.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { context, trace } from "@opentelemetry/api";
 import {
   EntityConflictError,
   HookConflictError,
@@ -35,25 +34,27 @@ import {
   buildSessionAttributes,
   buildSubagentRootAttributes,
   EVE_DIRECT_REPLY_ATTRIBUTE,
+  EVE_HANDOFF_OFFER_ATTRIBUTE,
   EVE_STREAM_VERSION_ATTRIBUTE,
-  EVE_VERSION_ATTRIBUTE,
   EVE_PREWARM_ATTRIBUTE,
   readParentLineage,
 } from "#execution/eve-workflow-attributes.js";
 import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createLogger } from "#context/logging.js";
 import { formatCapabilityError } from "#internal/capability-error.js";
 import {
   getRun,
   getWorld,
-  start,
   type Run,
   type StartOptionsWithoutDeploymentId,
   type WorkflowFunction,
   type WorkflowMetadata,
 } from "#hosts/workflow/runtime/runtime.js";
-import { assertStartClaims, pinRunId } from "#hosts/workflow/runtime/start-claim.js";
+import {
+  assertStartClaims,
+  startWorkflowOnDeployment,
+} from "#hosts/workflow/runtime/start-claim.js";
+import { supportsOfferedTakeoverWorld } from "#hosts/workflow/session-inbox/runnable-owner.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { runtimeNodeId } from "#execution/session/session-agent.js";
 import { normalizeEveAttributes } from "#shared/normalize-attributes.js";
@@ -86,7 +87,6 @@ import {
   sessionAddressAttributes,
   sessionMembersAttribute,
 } from "#execution/session-members.js";
-import { isAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
   sessionCommandHookToken,
@@ -122,8 +122,6 @@ import {
   strandedIfDeploymentDeleted,
 } from "#hosts/workflow/session-inbox/owner.js";
 import { describeStrandedSession, SessionStrandedError } from "#shared/session-stranded-error.js";
-const EVE_PACKAGE_INFO = resolveInstalledPackageInfo();
-
 const log = createLogger("execution.workflow-runtime");
 
 interface WorkflowHookRecord {
@@ -191,6 +189,7 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
     const attributes = {
       ...sessionAttributes,
       [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
+      [EVE_HANDOFF_OFFER_ATTRIBUTE]: "1",
       [EVE_PREWARM_ATTRIBUTE]: "1",
       [EVE_STREAM_VERSION_ATTRIBUTE]: EVE_MESSAGE_STREAM_VERSION,
       [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
@@ -207,10 +206,12 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
     };
 
     const { continuationToken } = input;
-    assertStartClaims(await getWorld());
+    const world = await getWorld();
+    assertStartClaims(world);
     const hasContinuation = continuationToken !== undefined && continuationToken !== "";
     const workflowInput: InitialWorkflowEntryInput = {
       ...workflowInputBase,
+      ...(supportsOfferedTakeoverWorld(world) && { offersSupported: true }),
       startClaim: hasContinuation ? "continuation" : "inbox",
     };
 
@@ -653,41 +654,7 @@ export async function startWorkflowOnCurrentDeployment<TArgs extends unknown[], 
   );
 }
 
-type StartClaim = (runId: string) => { readonly token: string; readonly metadata?: unknown };
-
-export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult>(
-  workflow: WorkflowFunction<TArgs, TResult> | WorkflowMetadata,
-  args: TArgs,
-  deploymentId: string,
-  options?: StartOptionsWithoutDeploymentId,
-  claim?: StartClaim,
-): Promise<Run<unknown> | Run<TResult>> {
-  return await withWorkflowStartContext(async () => {
-    if (deploymentId.length === 0 || deploymentId === "latest") {
-      throw new Error("Workflow starts require an exact deployment id.");
-    }
-    const startOptions = {
-      ...options,
-      allowReservedAttributes: true,
-      attributes: { ...options?.attributes, [EVE_VERSION_ATTRIBUTE]: EVE_PACKAGE_INFO.version },
-      deploymentId,
-    };
-    if (claim === undefined) return await start(workflow, args, startOptions);
-    const pinned = pinRunId(await getWorld(), startOptions);
-    const run = await start(workflow, args, {
-      ...startOptions,
-      hook: claim(pinned.runId),
-      world: pinned.world,
-    });
-    if (run.runId !== pinned.runId) {
-      await run.cancel().catch(() => {});
-      throw new Error(
-        `Workflow started run "${run.runId}" instead of the pinned "${pinned.runId}", so its claimed hook names the wrong run.`,
-      );
-    }
-    return run;
-  });
-}
+export { startWorkflowOnDeployment };
 
 export async function resolveCurrentWorkflowDeploymentId(): Promise<string> {
   const deploymentId =
@@ -704,14 +671,6 @@ async function resolveCurrentPrewarmDeploymentId(): Promise<string | undefined> 
   const world = await getWorld();
   if (world.capabilities?.deploymentAffinity !== true) return undefined;
   return (await world.getDeploymentId?.())?.trim() || undefined;
-}
-
-async function withWorkflowStartContext<TResult>(callback: () => Promise<TResult>) {
-  const activeContext = context.active();
-  const workflowContext = isAgentTraceContext(activeContext)
-    ? trace.deleteSpan(activeContext)
-    : activeContext;
-  return await context.with(workflowContext, callback);
 }
 
 registerDefaultSessionRuntimeFactory((options) =>
