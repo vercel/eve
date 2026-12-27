@@ -22,8 +22,12 @@ export function routesToOwnerDeployment(world: Pick<World, "capabilities">): boo
   return world.capabilities?.deploymentAffinity === true;
 }
 
+export function installedEveVersion(): string {
+  return resolveInstalledPackageInfo().version;
+}
+
 function isRunnableOwnerRun(run: Pick<OwnerRun, "attributes">): boolean {
-  return run.attributes[EVE_VERSION_ATTRIBUTE] === resolveInstalledPackageInfo().version;
+  return run.attributes[EVE_VERSION_ATTRIBUTE] === installedEveVersion();
 }
 
 export async function findRetiredOwnerRun(

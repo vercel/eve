@@ -2,13 +2,15 @@ import { createTestSessionState } from "#testing/session-state.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trace } from "@opentelemetry/api";
 
-import { HookNotFoundError } from "@workflow/errors";
+import { HookConflictError, HookNotFoundError, WorkflowWorldError } from "@workflow/errors";
 import { IncompatibleStateLayoutError } from "#execution/session/serialize-context.js";
 import {
   SESSION_CHECKPOINT_VERSION,
   type SessionCheckpoint,
 } from "#execution/session/checkpoint.js";
 import {
+  abortHandoffPortalStep,
+  deliverHandoffPortalStep,
   prepareSuccessorStep,
   signalSessionAnchorStep,
   signalSessionOwnerActivationStep,
@@ -16,6 +18,8 @@ import {
   sendSessionHandoverPartStep,
   type SuccessorStartInput,
 } from "#hosts/workflow/session/handoff-steps.js";
+import type { HandoffPortalHookHandle } from "#execution/session/entry-input.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { positionState } from "#testing/session-machine.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
@@ -296,8 +300,9 @@ describe("startSuccessorStep", () => {
     readDurableSessionMock.mockReturnValue({ state: undefined });
   });
 
-  it("sets maxRetries=0 so speculative run-ahead does not start a successor before its event writes commit", () => {
+  it("sets maxRetries=0 so speculative run-ahead does not start or transfer to a successor before handoff eligibility commits", () => {
     expect(startSuccessorStep.maxRetries).toBe(0);
+    expect(deliverHandoffPortalStep.maxRetries).toBe(0);
   });
 
   it.each([
@@ -356,17 +361,145 @@ describe("startSuccessorStep", () => {
             handoffVersion: 3,
             hookTokens: input.hookTokens,
             kind: "handoff",
+            leaseClaimedAtStart: false,
             ownerDeploymentId: "deployment-b",
             sessionWritable,
             sessionId: "anchor-1",
+            sourceEveVersion: resolveInstalledPackageInfo().version,
             sourceRunId: "owner-1",
           },
         ],
         "deployment-b",
-        retention === undefined ? undefined : { experimental_retention: retention },
+        {
+          attributes: {
+            "$eve.direct_reply": "1",
+            "$eve.prewarm": "1",
+            "$eve.session": "anchor-1",
+          },
+          ...(retention !== undefined && { experimental_retention: retention }),
+        },
       );
     },
   );
+
+  it("omits atomic start hook and $eve.handoff_portal on cross-deployment fallback starts for rolling-upgrade compatibility", async () => {
+    getWorldMock.mockResolvedValue({
+      capabilities: {
+        atomicStartHook: { active: true },
+        hookForceClaim: true,
+        hookRetention: { active: true },
+      },
+      getDeploymentId: async () => "deployment-a",
+    });
+    startWorkflowOnDeploymentMock.mockResolvedValue({ runId: "owner-2" });
+
+    await expect(startSuccessorStep(startInput())).resolves.toEqual({
+      kind: "started",
+      runId: "owner-2",
+    });
+
+    const startOptions = startWorkflowOnDeploymentMock.mock.calls[0]![3] as {
+      readonly attributes: Record<string, string>;
+      readonly hook?: unknown;
+    };
+    expect(startWorkflowOnDeploymentMock.mock.calls[0]![1][0]).toMatchObject({
+      leaseClaimedAtStart: false,
+    });
+    expect(startOptions.hook).toBeUndefined();
+    expect(startOptions.attributes["$eve.handoff_portal"]).toBeUndefined();
+  });
+
+  it("claims the attempt lease atomically and stamps $eve.handoff_portal on same-deployment handoffs", async () => {
+    getWorldMock.mockResolvedValue({
+      capabilities: {
+        atomicStartHook: { active: true },
+        hookForceClaim: true,
+        hookRetention: { active: true },
+      },
+      getDeploymentId: async () => "deployment-b",
+    });
+    startWorkflowOnDeploymentMock.mockResolvedValue({ runId: "owner-2" });
+
+    await expect(startSuccessorStep(startInput())).resolves.toEqual({
+      kind: "started",
+      runId: "owner-2",
+    });
+
+    expect(startWorkflowOnDeploymentMock).toHaveBeenCalledWith(
+      expect.anything(),
+      [expect.objectContaining({ leaseClaimedAtStart: true })],
+      "deployment-b",
+      expect.objectContaining({
+        attributes: expect.objectContaining({ "$eve.handoff_portal": "1" }),
+        hook: { minRetention: "7d", token: "eve:handoff:lease:owner-1:0" },
+      }),
+    );
+  });
+
+  it.each([
+    ["owner-2", { kind: "started", runId: "owner-2" }],
+    ["owner-1", { kind: "not-idle" }],
+  ] as const)(
+    "maps a same-deployment atomic start HookConflictError for %s",
+    async (conflictingRunId, expected) => {
+      getWorldMock.mockResolvedValue({
+        capabilities: {
+          atomicStartHook: { active: true },
+          hookForceClaim: true,
+          hookRetention: { active: true },
+        },
+        getDeploymentId: async () => "deployment-b",
+      });
+      startWorkflowOnDeploymentMock.mockRejectedValue(
+        new HookConflictError("eve:handoff:lease:owner-1:0", conflictingRunId),
+      );
+
+      await expect(startSuccessorStep(startInput())).resolves.toEqual(expected);
+    },
+  );
+
+  it("falls back to non-atomic start when same-deployment start({ hook }) is refused pre-admission", async () => {
+    getWorldMock.mockResolvedValue({
+      capabilities: {
+        atomicStartHook: { active: true },
+        hookForceClaim: true,
+        hookRetention: { active: true },
+      },
+      getDeploymentId: async () => "deployment-b",
+    });
+    startWorkflowOnDeploymentMock
+      .mockRejectedValueOnce(
+        new WorkflowWorldError(
+          "start({ hook }) requires the target deployment (deployment-b) to support atomic start Hooks. No run was created.",
+          { code: "WORLD_CONTRACT_ERROR" },
+        ),
+      )
+      .mockResolvedValueOnce({ runId: "owner-2" });
+
+    await expect(startSuccessorStep(startInput())).resolves.toEqual({
+      kind: "started",
+      runId: "owner-2",
+    });
+
+    expect(startWorkflowOnDeploymentMock).toHaveBeenCalledTimes(2);
+    expect(startWorkflowOnDeploymentMock.mock.calls[1]![1][0]).toMatchObject({
+      leaseClaimedAtStart: false,
+    });
+    expect(startWorkflowOnDeploymentMock.mock.calls[1]![3]).not.toHaveProperty("hook");
+  });
+
+  it("aborts a mismatched portal in parallel while starting the fallback successor", async () => {
+    const portal = createPortalHandle();
+    resumeHookMock.mockResolvedValue({});
+    startWorkflowOnDeploymentMock.mockResolvedValue({ runId: "owner-2" });
+
+    await expect(startSuccessorStep({ ...startInput(), abortPortal: portal })).resolves.toEqual({
+      kind: "started",
+      runId: "owner-2",
+    });
+
+    expect(resumeHookMock).toHaveBeenCalledWith(portal, { kind: "abort" });
+  });
 
   function startInput(): SuccessorStartInput & {
     readonly delivery: { readonly kind: "deliver"; readonly payloads: { message: string }[] };
@@ -383,6 +516,109 @@ describe("startSuccessorStep", () => {
       targetDeploymentId: "deployment-b",
     };
   }
+});
+
+describe("deliverHandoffPortalStep & abortHandoffPortalStep", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getWorldMock.mockResolvedValue({ name: "mock-world" });
+    readDurableSessionMock.mockReturnValue({ state: undefined });
+  });
+
+  it("delivers the transfer message to the portal handle", async () => {
+    const portal = createPortalHandle();
+    resumeHookMock.mockResolvedValue({});
+    const sessionWritable = new WritableStream<Uint8Array>();
+
+    await expect(
+      deliverHandoffPortalStep({
+        activationToken: "owner-1:handoff:0",
+        anchorRunId: "anchor-1",
+        attemptKey: "owner-1:0",
+        checkpoint: createCheckpoint(),
+        delivery: { kind: "deliver", payloads: [{ message: "hello" }] },
+        hookTokens: ["eve:session:anchor-1:inbox"],
+        portal,
+        sessionWritable,
+        sourceRunId: "owner-1",
+      }),
+    ).resolves.toEqual({ kind: "delivered", runId: portal.runId });
+
+    expect(resumeHookMock).toHaveBeenCalledWith(
+      portal,
+      expect.objectContaining({
+        activationToken: "owner-1:handoff:0",
+        attemptKey: "owner-1:0",
+        handoffVersion: 3,
+        kind: "transfer",
+        sessionId: "anchor-1",
+        sourceEveVersion: resolveInstalledPackageInfo().version,
+        sourceRunId: "owner-1",
+      }),
+    );
+  });
+
+  it("retries a transient HookNotFoundError on a brand-new portal and succeeds when it appears", async () => {
+    const portal = { ...createPortalHandle(), createdAt: new Date() };
+    resumeHookMock
+      .mockRejectedValueOnce(new HookNotFoundError(portal.token))
+      .mockResolvedValueOnce({});
+
+    await expect(
+      deliverHandoffPortalStep({
+        activationToken: "owner-1:handoff:0",
+        anchorRunId: "anchor-1",
+        attemptKey: "owner-1:0",
+        checkpoint: createCheckpoint(),
+        delivery: { kind: "deliver", payloads: [{ message: "hello" }] },
+        hookTokens: ["eve:session:anchor-1:inbox"],
+        portal,
+        sessionWritable: new WritableStream<Uint8Array>(),
+        sourceRunId: "owner-1",
+      }),
+    ).resolves.toEqual({ kind: "delivered", runId: portal.runId });
+
+    expect(resumeHookMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns portal-gone when the portal hook has already expired or ended", async () => {
+    const portal = createPortalHandle();
+    resumeHookMock.mockRejectedValue(new HookNotFoundError(portal.token));
+
+    await expect(
+      deliverHandoffPortalStep({
+        activationToken: "owner-1:handoff:0",
+        anchorRunId: "anchor-1",
+        attemptKey: "owner-1:0",
+        checkpoint: createCheckpoint(),
+        delivery: { kind: "deliver", payloads: [{ message: "hello" }] },
+        hookTokens: ["eve:session:anchor-1:inbox"],
+        portal,
+        sessionWritable: new WritableStream<Uint8Array>(),
+        sourceRunId: "owner-1",
+      }),
+    ).resolves.toEqual({ kind: "portal-gone" });
+  });
+
+  it("ignores HookNotFoundError when aborting an already-closed portal", async () => {
+    const portal = createPortalHandle();
+    resumeHookMock.mockRejectedValue(new HookNotFoundError(portal.token));
+    await expect(abortHandoffPortalStep({ portal })).resolves.toBeUndefined();
+    expect(cancelRunMock).not.toHaveBeenCalled();
+  });
+
+  it("falls back to cancelling the portal run when resumeHook abort fails", async () => {
+    const world = { name: "mock-world" };
+    getWorldMock.mockResolvedValue(world);
+    const portal = createPortalHandle();
+    resumeHookMock.mockRejectedValue(new Error("resume failed"));
+    cancelRunMock.mockResolvedValue(undefined);
+
+    await expect(abortHandoffPortalStep({ portal })).resolves.toBeUndefined();
+    expect(cancelRunMock).toHaveBeenCalledWith(world, portal.runId, {
+      cancelReason: "Handoff portal aborted",
+    });
+  });
 });
 
 describe("signalSessionOwnerActivationStep", () => {
@@ -521,6 +757,24 @@ function validate(checkpoint: SessionCheckpoint) {
     sessionId: "session-1",
     source: NO_ADDRESSES,
   });
+}
+
+function createPortalHandle(): HandoffPortalHookHandle {
+  return {
+    createdAt: new Date("2026-12-01T00:00:00.000Z"),
+    environment: "preview",
+    hookId: "hook_portal_1",
+    isWebhook: false,
+    ownerId: "team_test",
+    projectId: "prj_test",
+    resumeContext: {
+      deploymentId: "deployment-b",
+      encryptionPublicKey: "pub-key",
+      workflowName: "workflow//eve//workflowEntry",
+    },
+    runId: "wrun_portal_1",
+    token: "eve:handoff:portal:test-1",
+  };
 }
 
 function createCheckpoint(): SessionCheckpoint {

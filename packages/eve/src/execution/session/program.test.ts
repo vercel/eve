@@ -132,9 +132,12 @@ function makeMoves(
   tryPrewarmTransfer: NonNullable<SessionHost["moves"]>["tryPrewarmTransfer"],
 ): NonNullable<SessionHost["moves"]> {
   return {
+    abortUnusedPortals: vi.fn(async () => {}),
     adoptTakeover: vi.fn(async () => ({ kind: "transferred" as const })),
     awaitAnchoredResult: vi.fn(async () => ({ output: "handed-off" })),
     disposeAnchor: vi.fn(async () => {}),
+    prepareWhenIdle: vi.fn(),
+    takeUnusedPortals: vi.fn(() => []),
     tryCompactionTransfer: vi.fn(async () => ({
       kind: "retained" as const,
       reason: "same-deployment" as const,

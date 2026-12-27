@@ -1,6 +1,14 @@
-import { HookNotFoundError } from "@workflow/errors";
+import {
+  HookConflictError,
+  HookNotFoundError,
+  START_HOOK_ADMISSION_DISABLED,
+  START_HOOK_ADMISSION_REJECTED,
+  WorkflowRunNotFoundError,
+  WorkflowWorldError,
+} from "@workflow/errors";
 import type { SessionHandoverPayload } from "#execution/session-inbox/inbox.js";
 import { findSessionHookHolder } from "#hosts/workflow/session-inbox/owner.js";
+import { abortOrCancelPortal } from "#hosts/workflow/session-inbox/portal.js";
 import { mapConcurrent } from "#shared/map-concurrent.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import {
@@ -8,8 +16,11 @@ import {
   IncompatibleStateLayoutError,
 } from "#execution/session/serialize-context.js";
 import type { SessionCheckpointMigration } from "#backcompat/checkpoints/checkpoint-migrations.js";
-import { readDurableSession } from "#execution/durable-session-read.js";
-import { isSessionStateIdleForHandoff } from "#hosts/workflow/session/handoff-state.js";
+import {
+  isSessionStateIdleForHandoff,
+  validateCheckpointIdleState,
+  validateCheckpointTimeout,
+} from "#hosts/workflow/session/handoff-state.js";
 import { type SessionOwnerActivation } from "#hosts/workflow/session/handoff.js";
 import {
   SESSION_CHECKPOINT_VERSION,
@@ -17,7 +28,14 @@ import {
 } from "#execution/session/checkpoint.js";
 import { createLogger } from "#context/logging.js";
 import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
-import { cancelRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
+import {
+  cancelRun,
+  getWorld,
+  resumeHook,
+  type StartOptionsWithoutDeploymentId,
+} from "#hosts/workflow/runtime/runtime.js";
+import { resolveCurrentDeploymentId } from "#hosts/workflow/runtime/start-claim.js";
+import { isHookConflictError } from "#hosts/workflow/runtime/hook-ownership.js";
 import { isRunInactive } from "#shared/run-errors.js";
 import {
   hasRunEnded,
@@ -25,13 +43,17 @@ import {
 } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { workflowEntryReference } from "#hosts/workflow/runtime/workflow-references.js";
 import {
+  handoffLeaseToken,
   SESSION_HANDOFF_VERSION,
+  type HandoffPortalHookHandle,
+  type HandoffPortalTransferMessage,
   type HandoffWorkflowEntryInput,
   type SessionHandoffStart,
 } from "#execution/session/entry-input.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   EVE_DIRECT_REPLY_ATTRIBUTE,
+  EVE_HANDOFF_PORTAL_ATTRIBUTE,
   EVE_SESSION_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
   EVE_PREWARM_ATTRIBUTE,
@@ -44,8 +66,116 @@ import type { WorkflowRunAddress } from "#context/core-host.js";
 import { DEPLOYMENT_HANDOFF_TASK_END_REASON } from "#execution/tools/workflow/continuation-state.js";
 
 const log = createLogger("execution.handoff");
+const PORTAL_DELIVERY_RETRY_DELAYS_MS = [100, 200] as const;
+const PORTAL_FRESH_WINDOW_MS = 5_000;
+
+async function abortPortalsBestEffort(
+  portals: readonly HandoffPortalHookHandle[] | undefined,
+): Promise<void> {
+  if (portals === undefined || portals.length === 0) return;
+  try {
+    const world = await getWorld();
+    await Promise.allSettled(portals.map((portal) => abortOrCancelPortal(world, portal)));
+  } catch {}
+}
+
+export type PortalDeliveryInput = SessionHandoffStart & {
+  readonly abortPortals?: readonly HandoffPortalHookHandle[];
+  readonly activationToken: string;
+  readonly anchorRunId: string;
+  readonly attemptKey: string;
+  readonly checkpoint: SessionCheckpoint;
+  readonly hookTokens: readonly string[];
+  readonly portal: HandoffPortalHookHandle;
+  readonly sessionWritable: WritableStream<Uint8Array>;
+  readonly sourceRunId: string;
+};
+
+export type PortalDeliveryResult =
+  | { readonly kind: "delivered"; readonly runId: string }
+  | { readonly kind: "not-idle" }
+  | { readonly kind: "portal-gone" };
+
+export async function deliverHandoffPortalStep(
+  input: PortalDeliveryInput,
+): Promise<PortalDeliveryResult> {
+  "use step";
+  const {
+    abortPortals,
+    activationToken,
+    anchorRunId,
+    attemptKey,
+    checkpoint,
+    hookTokens,
+    portal,
+    sessionWritable,
+    sourceRunId,
+    ...start
+  } = input;
+  const extraAborts = abortPortalsBestEffort(abortPortals);
+  try {
+    if (!isSessionStateIdleForHandoff(checkpoint)) return { kind: "not-idle" };
+    const message: HandoffPortalTransferMessage = {
+      ...start,
+      activationToken,
+      attemptKey,
+      checkpoint,
+      handoffVersion: SESSION_HANDOFF_VERSION,
+      hookTokens,
+      kind: "transfer",
+      sessionId: anchorRunId,
+      sessionWritable,
+      sourceEveVersion: resolveInstalledPackageInfo().version,
+      sourceRunId,
+    };
+    const createdAtMs =
+      portal.createdAt instanceof Date
+        ? portal.createdAt.getTime()
+        : new Date(portal.createdAt).getTime();
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await resumeHook(portal, message);
+        return { kind: "delivered", runId: portal.runId };
+      } catch (error) {
+        const transientNotYetVisible =
+          HookNotFoundError.is(error) || WorkflowRunNotFoundError.is(error);
+        const retryDelayMs = PORTAL_DELIVERY_RETRY_DELAYS_MS[attempt];
+        if (
+          transientNotYetVisible &&
+          retryDelayMs !== undefined &&
+          Number.isFinite(createdAtMs) &&
+          Date.now() - createdAtMs < PORTAL_FRESH_WINDOW_MS
+        ) {
+          await new Promise<void>((resolve) => setTimeout(resolve, retryDelayMs));
+          continue;
+        }
+        if (HookNotFoundError.is(error) || isRunInactive(error)) return { kind: "portal-gone" };
+        throw error;
+      }
+    }
+  } finally {
+    await extraAborts;
+  }
+}
+deliverHandoffPortalStep.maxRetries = 0;
+
+export async function abortHandoffPortalStep(input: {
+  readonly portal: HandoffPortalHookHandle;
+}): Promise<void> {
+  "use step";
+  await abortOrCancelPortal(await getWorld(), input.portal);
+}
+
+export async function abortHandoffPortalsStep(input: {
+  readonly portals: readonly HandoffPortalHookHandle[];
+}): Promise<void> {
+  "use step";
+  await abortPortalsBestEffort(input.portals);
+}
 
 export type SuccessorStartInput = SessionHandoffStart & {
+  readonly abortPortal?: HandoffPortalHookHandle;
+  readonly abortPortals?: readonly HandoffPortalHookHandle[];
   readonly activationToken: string;
   readonly anchorRunId: string;
   readonly attemptKey: string;
@@ -61,9 +191,26 @@ export type SuccessorStart =
   | { readonly kind: "unsupported" }
   | { readonly kind: "started"; readonly runId: string };
 
+function isStartHookPreAdmissionRefusal(error: unknown): boolean {
+  if (!WorkflowWorldError.is(error)) return false;
+  if (
+    error.code === START_HOOK_ADMISSION_REJECTED ||
+    error.code === START_HOOK_ADMISSION_DISABLED
+  ) {
+    return true;
+  }
+  return (
+    (error.code === "WORLD_CONTRACT_ERROR" || error.code === "TIMEOUT") &&
+    error.message.includes("start({ hook") &&
+    error.message.includes("No run was created")
+  );
+}
+
 export async function startSuccessorStep(input: SuccessorStartInput): Promise<SuccessorStart> {
   "use step";
   const {
+    abortPortal,
+    abortPortals,
     activationToken,
     anchorRunId,
     checkpoint,
@@ -71,35 +218,89 @@ export async function startSuccessorStep(input: SuccessorStartInput): Promise<Su
     targetDeploymentId,
     ...start
   } = input;
-  const { capabilities } = await getWorld();
-  if (capabilities?.hookForceClaim !== true || capabilities.hookRetention?.active !== true) {
-    log.warn("session handoff unavailable: the Workflow world cannot force-claim hooks", {
+  const portalsToAbort: HandoffPortalHookHandle[] = [
+    ...(abortPortal === undefined ? [] : [abortPortal]),
+    ...(abortPortals ?? []),
+  ];
+  const portalAbort = abortPortalsBestEffort(portalsToAbort);
+  try {
+    const world = await getWorld();
+    const { capabilities } = world;
+    if (capabilities?.hookForceClaim !== true || capabilities.hookRetention?.active !== true) {
+      log.warn("session handoff unavailable: the Workflow world cannot force-claim hooks", {
+        sessionId: anchorRunId,
+      });
+      return { kind: "unsupported" };
+    }
+    if (!isSessionStateIdleForHandoff(checkpoint)) return { kind: "not-idle" };
+    const currentDeploymentId = await resolveCurrentDeploymentId(world);
+    const isSameDeployment =
+      currentDeploymentId !== undefined && targetDeploymentId === currentDeploymentId;
+    const sourceEveVersion = resolveInstalledPackageInfo().version;
+    const baseOptions: StartOptionsWithoutDeploymentId = {
+      attributes: {
+        [EVE_SESSION_ATTRIBUTE]: anchorRunId,
+        [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
+        ...(isSameDeployment && { [EVE_HANDOFF_PORTAL_ATTRIBUTE]: "1" }),
+        [EVE_PREWARM_ATTRIBUTE]: "1",
+      },
+      ...(checkpoint.retention !== undefined && { experimental_retention: checkpoint.retention }),
+    };
+    const workflowInputBase: HandoffWorkflowEntryInput = {
+      ...start,
+      activationToken,
+      checkpoint,
+      handoffVersion: SESSION_HANDOFF_VERSION,
+      kind: "handoff",
+      ownerDeploymentId: targetDeploymentId,
+      sessionWritable,
       sessionId: anchorRunId,
-    });
-    return { kind: "unsupported" };
+      sourceEveVersion,
+    };
+    if (isSameDeployment && capabilities.atomicStartHook?.active === true) {
+      try {
+        const run = await startWorkflowOnDeployment(
+          workflowEntryReference,
+          [{ ...workflowInputBase, leaseClaimedAtStart: true }],
+          targetDeploymentId,
+          {
+            ...baseOptions,
+            hook: { minRetention: "7d", token: handoffLeaseToken(start.attemptKey) },
+          },
+        );
+        return { kind: "started", runId: run.runId };
+      } catch (error) {
+        if (HookConflictError.is(error) || isHookConflictError(error)) {
+          const conflictingRunId = error.conflictingRunId;
+          if (typeof conflictingRunId === "string") {
+            if (conflictingRunId === start.sourceRunId) return { kind: "not-idle" };
+            return { kind: "started", runId: conflictingRunId };
+          }
+          throw error;
+        }
+        if (!isStartHookPreAdmissionRefusal(error)) throw error;
+      }
+    }
+    const run = await startWorkflowOnDeployment(
+      workflowEntryReference,
+      [{ ...workflowInputBase, leaseClaimedAtStart: false }],
+      targetDeploymentId,
+      baseOptions,
+    );
+    return { kind: "started", runId: run.runId };
+  } finally {
+    await portalAbort;
   }
-  if (!isSessionStateIdleForHandoff(checkpoint)) return { kind: "not-idle" };
-  const workflowInput: HandoffWorkflowEntryInput = {
-    ...start,
-    activationToken,
-    checkpoint,
-    handoffVersion: SESSION_HANDOFF_VERSION,
-    kind: "handoff",
-    ownerDeploymentId: targetDeploymentId,
-    sessionWritable,
-    sessionId: anchorRunId,
-  };
-  const run = await startWorkflowOnDeployment(
-    workflowEntryReference,
-    [workflowInput],
-    targetDeploymentId,
-    checkpoint.retention === undefined
-      ? undefined
-      : { experimental_retention: checkpoint.retention },
-  );
-  return { kind: "started", runId: run.runId };
 }
 startSuccessorStep.maxRetries = 0;
+
+export async function verifySourceAddressesStep(input: {
+  readonly hookTokens: readonly string[];
+  readonly sourceRunId: string;
+}): Promise<boolean> {
+  "use step";
+  return await holdsEveryAddress({ hookTokens: input.hookTokens, runId: input.sourceRunId });
+}
 
 export async function hasRunEndedStep(input: { readonly runId: string }): Promise<boolean> {
   "use step";
@@ -133,12 +334,8 @@ export async function prepareSuccessorStep(input: {
   };
   const checkpoint =
     migration.kind === "pre-v27" ? migration.imported.checkpoint : migration.checkpoint;
-  const timeout = checkpoint.sessionTimeoutMs;
-  if (
-    timeout !== false &&
-    (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout < 0)
-  )
-    return refuse("Session checkpoint contains an invalid timeout duration.");
+  const timeoutError = validateCheckpointTimeout(checkpoint);
+  if (timeoutError !== undefined) return refuse(timeoutError);
   let context: Awaited<ReturnType<typeof deserializeContext>>;
   try {
     context = await deserializeContext(checkpoint.serializedContext);
@@ -147,10 +344,8 @@ export async function prepareSuccessorStep(input: {
     throw error;
   }
   sessionAgent(context);
-  readDurableSession(checkpoint.sessionState);
-  if (!isSessionStateIdleForHandoff(checkpoint)) {
-    return refuse("Session checkpoint contains pending work and cannot be handed off.");
-  }
+  const idleError = validateCheckpointIdleState(checkpoint);
+  if (idleError !== undefined) return refuse(idleError);
   if (!(await holdsEveryAddress(input.source))) return { kind: "source-gone" };
   await recordSessionOwner(input.sessionId);
   if (migration.kind === "pre-v27")
@@ -195,6 +390,7 @@ async function recordSessionOwner(sessionId: string): Promise<void> {
     {
       [EVE_SESSION_ATTRIBUTE]: sessionId,
       [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
+      [EVE_HANDOFF_PORTAL_ATTRIBUTE]: "1",
       [EVE_PREWARM_ATTRIBUTE]: "1",
       [EVE_VERSION_ATTRIBUTE]: resolveInstalledPackageInfo().version,
     },
@@ -204,9 +400,18 @@ async function recordSessionOwner(sessionId: string): Promise<void> {
 
 export async function signalSessionOwnerActivationStep(input: {
   readonly activation: SessionOwnerActivation;
+  readonly detail?: string;
+  readonly sessionId?: string;
   readonly token: string;
 }): Promise<void> {
   "use step";
+  if (input.activation.kind === "incompatible" && input.detail !== undefined) {
+    log.warn("session handoff refused: this deployment cannot read the checkpoint", {
+      detail: input.detail,
+      readableCheckpointVersion: SESSION_CHECKPOINT_VERSION,
+      sessionId: input.sessionId,
+    });
+  }
   try {
     await resumeHook(input.token, input.activation);
   } catch (error) {

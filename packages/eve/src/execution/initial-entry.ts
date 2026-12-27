@@ -1,9 +1,13 @@
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
 import type { RunInput } from "#channel/types.js";
+import { ContextContainer } from "#context/container.js";
 import { SessionPredecessorKey } from "#context/keys.js";
 import { serializeContext } from "#execution/session/serialize-context.js";
-import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
+import type {
+  AgentSessionRuntimeOverrides,
+  AgentWorkflowRetentionDefinition,
+} from "#shared/agent-definition.js";
 import { agentLimits } from "#execution/core/effective-agent-config.js";
 import { buildRunContext } from "#execution/runtime-context.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
@@ -43,6 +47,21 @@ export interface PreparedInitialEntry {
   readonly agent: SessionAgent;
   readonly entry: Omit<InitialWorkflowEntryInput, "ownerDeploymentId">;
   readonly serializedContext: Record<string, unknown>;
+}
+
+export function resolveDefaultSessionRetention(
+  agent: Pick<SessionAgent, "id" | "settings">,
+): AgentWorkflowRetentionDefinition | undefined {
+  if (agent.settings.retention !== undefined) return agent.settings.retention;
+  const traceDecision = initializeSessionInstrumentation({
+    agentName: agent.id,
+    ctx: new ContextContainer(),
+  });
+  return traceDecision.action === "record" &&
+    traceDecision.recordInputs &&
+    traceDecision.recordOutputs
+    ? undefined
+    : 0;
 }
 
 export async function prepareInitialEntry(

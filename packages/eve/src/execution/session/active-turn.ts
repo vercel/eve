@@ -38,6 +38,7 @@ import { readDurableSession } from "#execution/durable-session-read.js";
 import { openRequests, openSignIns } from "#protocol/session-projection/reader.js";
 import { activeTurnId, storedProjection, turnPosition } from "#harness/session-machine/view.js";
 import { selectDeliveryPayloads } from "#execution/session/delivery-batches.js";
+import { withoutHandoffPortal } from "#execution/session/entry-input.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import { answersDeliveryId } from "#shared/answers-delivery-id.js";
@@ -292,6 +293,11 @@ export class ActiveTurn {
       if (!responses.some((response) => requestIds.has(response.interactionId))) {
         if (flags.mappedForHeldRequest) continue;
         flags.mappedForHeldRequest = true;
+        if (delivery.handoffPortal !== undefined) {
+          this.input.queue.recordUnusedPortal(delivery.handoffPortal.hook);
+          delivery = withoutHandoffPortal(delivery);
+          this.input.queue.replaceDelivery(sequence, delivery);
+        }
         const target = delivery;
         const mapped = await this.input.cursor.advance((state) =>
           mapHeldAnswersStep({ delivery: target, requestIds: [...requestIds], ...state }),
@@ -300,6 +306,10 @@ export class ActiveTurn {
         delivery = mapped.delivery;
       }
       this.forget(sequence);
+      if (delivery.handoffPortal !== undefined) {
+        this.input.queue.recordUnusedPortal(delivery.handoffPortal.hook);
+        delivery = withoutHandoffPortal(delivery);
+      }
       const context = this.input.queue.context(sequence);
       const split = isSteeringDelivery(delivery, this.identity, { heldOnPerson: true })
         ? undefined
@@ -373,13 +383,18 @@ export class ActiveTurn {
   private async ingest(sequence: number): Promise<boolean> {
     const delivery = this.input.queue.delivery(sequence);
     if (delivery === undefined) return false;
+    const portal = delivery.handoffPortal;
     const ingested = await this.input.cursor.advance((state) =>
       ingestDelivery({ ...state, delivery, turn: this.identity }),
     );
     if (ingested.kind === "cancel-turn" || ingested.kind === "consumed") {
+      if (portal !== undefined) this.input.queue.recordUnusedPortal(portal.hook);
       this.input.queue.replaceDelivery(sequence, undefined);
       if (ingested.kind === "cancel-turn") this.abort();
       return false;
+    }
+    if (portal !== undefined && ingested.delivery.handoffPortal === undefined) {
+      this.input.queue.recordUnusedPortal(portal.hook);
     }
     this.input.queue.replaceDelivery(
       sequence,

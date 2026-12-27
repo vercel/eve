@@ -10,6 +10,7 @@ interface DeliverLike {
   readonly auth?: SessionAuthContext | null;
   readonly caller?: TurnCaller;
   readonly deliveryMetadata?: readonly ChannelDeliveryMetadataEntry[];
+  readonly handoffPortal?: unknown;
   readonly kind: "deliver";
   readonly payloads: readonly DeliverPayload[];
   readonly preserveAuthAttributes?: readonly string[];
@@ -65,6 +66,7 @@ export function coalesceDeliveries<T extends DeliverLike>(items: readonly T[]): 
     payloads,
   };
   const writable = merged as { -readonly [K in keyof DeliverLike]: DeliverLike[K] };
+  delete writable.handoffPortal;
   if (preserveAuthAttributes === undefined) delete writable.preserveAuthAttributes;
   else writable.preserveAuthAttributes = preserveAuthAttributes;
   if (steeredBy === undefined) delete writable.steeredBy;
@@ -91,9 +93,11 @@ export function selectDeliveryPayloads<T extends DeliverLike>(
       .filter((entry) => entry.payloadIndex === index)
       .map((entry) => ({ ...entry, payloadIndex })),
   );
-  return {
+  const result: T = {
     ...delivery,
     payloads: selected.map(({ payload }) => payload),
     deliveryMetadata: metadata.length === 0 ? undefined : metadata,
   };
+  delete (result as { -readonly [K in keyof DeliverLike]: DeliverLike[K] }).handoffPortal;
+  return result;
 }

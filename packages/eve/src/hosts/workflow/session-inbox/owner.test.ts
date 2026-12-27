@@ -2,10 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HookNotFoundError } from "@workflow/errors";
 import { issueInboxHandle, readInboxHandle } from "#hosts/workflow/session-inbox/handle.js";
 import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 
 const runtime = vi.hoisted(() => ({
-  resumeHook: vi.fn(),
+  getHookByToken: vi.fn(),
   getWorld: vi.fn(),
+  resumeHook: vi.fn(),
+  start: vi.fn(),
 }));
 vi.mock("#hosts/workflow/runtime/runtime.js", async (importActual) => ({
   ...(await importActual<typeof import("#hosts/workflow/runtime/runtime.js")>()),
@@ -165,4 +168,317 @@ describe("reusing a session inbox handle", () => {
       expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(hook.token, payload);
     },
   );
+});
+
+describe("ingress handoff portal pre-boot", () => {
+  const sessionToken = sessionInboxHookToken(sessionCommandHookToken("wrun_session_1"));
+  const ownerHookOn = (deploymentId: string) => ({
+    ...hook,
+    resumeContext: { ...hook.resumeContext, deploymentId },
+    runId: `wrun_${deploymentId}`,
+    token: sessionToken,
+  });
+  const sendPayload = { kind: "send", payload: { message: "Alice follows up." } } as const;
+
+  function portalWorld(options?: { readonly ownerAttributes?: Record<string, string> }) {
+    const queue = vi.fn(async () => {});
+    const create = vi.fn(async (runId: string, request: Record<string, unknown>) => {
+      const eventData = request.eventData as Record<string, unknown>;
+      return {
+        run: {
+          createdAt: new Date("2026-12-01T00:00:00.000Z"),
+          deploymentId: eventData.deploymentId,
+          encryptionPublicKey: "portal-pub-key",
+          executionContext: {
+            hookResumeInputVersion: 1,
+            nodeVersion: "v22.0.0",
+            workflowCoreVersion: "5.13.2",
+          },
+          runId,
+          specVersion: 10,
+          startHook: {
+            hookId: "hook_portal_1",
+            token: (eventData.startHook as { token: string }).token,
+          },
+          workflowName: "workflow//eve//workflowEntry",
+        },
+      };
+    });
+    const runsGet = vi.fn(async (runId: string) => ({
+      attributes: options?.ownerAttributes ?? {},
+      runId,
+    }));
+    return {
+      capabilities: {
+        atomicStartHook: { active: true },
+        deploymentAffinity: true,
+        hookForceClaim: true,
+        hookRetention: { active: true },
+        resolvedHookResume: true,
+      },
+      events: { create },
+      queue,
+      runs: { get: runsGet },
+    };
+  }
+
+  function mockPortalStart(options?: { readonly holdCreate?: Promise<void> }) {
+    runtime.start.mockImplementation(
+      async (_workflow: unknown, _args: unknown[], startOptions: Record<string, unknown>) => {
+        const world = startOptions.world as {
+          events: { create: (runId: string, request: Record<string, unknown>) => Promise<unknown> };
+          queue: (name: string, message: Record<string, unknown>) => Promise<unknown>;
+        };
+        const runCreationData = {
+          deploymentId: startOptions.deploymentId,
+          encryptionPublicKey: "portal-pub-key",
+          executionContext: {
+            hookResumeInputVersion: 1,
+            nodeVersion: "v22.0.0",
+            workflowCoreVersion: "5.13.2",
+          },
+          startHook: {
+            hookId: "hook_portal_1",
+            token: (startOptions.hook as { token: string }).token,
+          },
+          workflowName: "workflow//eve//workflowEntry",
+        };
+        await world.queue("workflow", {
+          runId: "wrun_portal_1",
+          runInput: { ...runCreationData, specVersion: 10 },
+        });
+        if (options?.holdCreate !== undefined) await options.holdCreate;
+        await world.events.create("wrun_portal_1", {
+          eventData: runCreationData,
+          eventType: "run_created",
+          specVersion: 10,
+        });
+        return { cancel: vi.fn(async () => {}), runId: "wrun_portal_1" };
+      },
+    );
+  }
+
+  it("pre-boots a same-deployment portal in parallel with resumeHook(holder) in one lookup", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    const oldOwnerHook = ownerHookOn("dpl_old_parallel");
+    runtime.getWorld.mockResolvedValue(
+      portalWorld({ ownerAttributes: { "$eve.handoff_portal": "1" } }),
+    );
+    runtime.getHookByToken.mockResolvedValue(oldOwnerHook);
+    const holdCreate = Promise.withResolvers<void>();
+    mockPortalStart({ holdCreate: holdCreate.promise });
+    let resumeStartedWhileStartPending = false;
+    runtime.resumeHook.mockImplementationOnce(async () => {
+      resumeStartedWhileStartPending = true;
+      holdCreate.resolve();
+      return oldOwnerHook;
+    });
+
+    await resumeRunnableHook(sessionToken, sendPayload, undefined, undefined, {
+      retention: 0,
+      sessionId: "wrun_session_1",
+    });
+
+    expect(resumeStartedWhileStartPending).toBe(true);
+    expect(runtime.getHookByToken).toHaveBeenCalledExactlyOnceWith(sessionToken);
+    expect(runtime.start).toHaveBeenCalledOnce();
+    const [, [portalArg], startOpts] = runtime.start.mock.calls[0] as [
+      unknown,
+      [Record<string, unknown>],
+      Record<string, unknown>,
+    ];
+    expect(portalArg).toMatchObject({
+      kind: "handoff-portal",
+      ownerDeploymentId: "dpl_new",
+      retention: 0,
+      sessionId: "wrun_session_1",
+    });
+    expect(portalArg).not.toHaveProperty("armIdleTimeout");
+    expect(startOpts).toMatchObject({
+      attributes: expect.objectContaining({ "$eve.handoff_portal": "1" }),
+      deploymentId: "dpl_new",
+      experimental_retention: 0,
+    });
+    expect(sendPayload).not.toHaveProperty("handoffPortal");
+    expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(
+      oldOwnerHook,
+      expect.objectContaining({
+        ...sendPayload,
+        handoffPortal: {
+          hook: expect.objectContaining({
+            environment: "preview",
+            hookId: "hook_portal_1",
+            isWebhook: false,
+            ownerId: "team_test",
+            projectId: "prj_test",
+            resumeContext: expect.objectContaining({
+              deploymentId: "dpl_new",
+              encryptionPublicKey: "portal-pub-key",
+              hookResumeInputVersion: 1,
+              nodeVersion: "v22.0.0",
+              runSpecVersion: 10,
+              workflowCoreVersion: "5.13.2",
+              workflowName: "workflow//eve//workflowEntry",
+            }),
+            runId: "wrun_portal_1",
+            specVersion: 10,
+            token: portalArg.portalToken,
+          }),
+          retention: 0,
+        },
+      }),
+    );
+  });
+
+  it("bypasses a stale cached inbox handle from dpl_old on dpl_new and pre-boots a portal", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    const oldOwnerHook = ownerHookOn("dpl_old_stale_handle");
+    const staleHandle = issueInboxHandle(oldOwnerHook)!;
+    runtime.getWorld.mockResolvedValue(
+      portalWorld({ ownerAttributes: { "$eve.handoff_portal": "1" } }),
+    );
+    runtime.getHookByToken.mockResolvedValue(oldOwnerHook);
+    runtime.resumeHook.mockResolvedValue(oldOwnerHook);
+    mockPortalStart();
+
+    await resumeRunnableHook(sessionToken, sendPayload, staleHandle);
+
+    expect(runtime.getHookByToken).toHaveBeenCalledExactlyOnceWith(sessionToken);
+    expect(runtime.start).toHaveBeenCalledOnce();
+    expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(
+      oldOwnerHook,
+      expect.objectContaining({
+        ...sendPayload,
+        handoffPortal: expect.objectContaining({
+          hook: expect.objectContaining({ runId: "wrun_portal_1" }),
+        }),
+      }),
+    );
+  });
+
+  it("keeps an accepted send when start() fails after world.queue emitted the portal seed", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    const oldOwnerHook = ownerHookOn("dpl_old_late_start_fail");
+    const world = portalWorld({ ownerAttributes: { "$eve.handoff_portal": "1" } });
+    world.events.create.mockRejectedValueOnce(new Error("run_created failed"));
+    runtime.getWorld.mockResolvedValue(world);
+    runtime.getHookByToken.mockResolvedValue(oldOwnerHook);
+    runtime.resumeHook.mockResolvedValue(oldOwnerHook);
+    mockPortalStart();
+
+    const resumed = await resumeRunnableHook(sessionToken, sendPayload);
+
+    expect(resumed).toEqual(oldOwnerHook);
+    expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(
+      oldOwnerHook,
+      expect.objectContaining({
+        ...sendPayload,
+        handoffPortal: expect.objectContaining({
+          hook: expect.objectContaining({ runId: "wrun_portal_1" }),
+        }),
+      }),
+    );
+  });
+
+  it("caches non-portal-capable old deployments once owner attributes exist and skips portal pre-boot", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    const legacyHook = ownerHookOn("dpl_old_legacy_cache");
+    const world = portalWorld({ ownerAttributes: { "$eve.session": "wrun_session_1" } });
+    runtime.getWorld.mockResolvedValue(world);
+    runtime.getHookByToken.mockResolvedValue(legacyHook);
+    runtime.resumeHook.mockResolvedValue(legacyHook);
+    mockPortalStart();
+
+    await resumeRunnableHook(sessionToken, sendPayload);
+    expect(runtime.start).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(world.runs.get).toHaveBeenCalledOnce());
+    await Promise.resolve();
+
+    runtime.start.mockClear();
+    runtime.resumeHook.mockClear();
+    await resumeRunnableHook(sessionToken, sendPayload);
+    expect(runtime.start).not.toHaveBeenCalled();
+    expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(legacyHook, sendPayload);
+  });
+
+  it("does not cache false when an in-flight successor has not yet written owner attributes", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    const inflightHook = ownerHookOn("dpl_old_inflight_attrs");
+    const world = portalWorld({ ownerAttributes: {} });
+    runtime.getWorld.mockResolvedValue(world);
+    runtime.getHookByToken.mockResolvedValue(inflightHook);
+    runtime.resumeHook.mockResolvedValue(inflightHook);
+    mockPortalStart();
+
+    await resumeRunnableHook(sessionToken, sendPayload);
+    await vi.waitFor(() => expect(world.runs.get).toHaveBeenCalledOnce());
+    await Promise.resolve();
+
+    runtime.start.mockClear();
+    await resumeRunnableHook(sessionToken, sendPayload);
+    expect(runtime.start).toHaveBeenCalledOnce();
+  });
+
+  it("skips portal pre-boot for HITL answer payloads and same-deployment holders", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    const oldOwnerHook = ownerHookOn("dpl_old_answers");
+    runtime.getWorld.mockResolvedValue(portalWorld());
+    runtime.getHookByToken.mockResolvedValue(oldOwnerHook);
+    runtime.resumeHook.mockResolvedValue(oldOwnerHook);
+    const answerPayload = {
+      kind: "send",
+      payload: { answers: [{ interactionId: "req-1", value: "approved" }] },
+    };
+
+    await resumeRunnableHook(sessionToken, answerPayload);
+    expect(runtime.start).not.toHaveBeenCalled();
+
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_old_answers");
+    await resumeRunnableHook(sessionToken, sendPayload);
+    expect(runtime.start).not.toHaveBeenCalled();
+  });
+
+  it("cancels an orphaned portal run if start() succeeds without capturing a seed", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    const oldOwnerHook = ownerHookOn("dpl_old_orphan");
+    const cancel = vi.fn(async () => {});
+    runtime.getWorld.mockResolvedValue(portalWorld());
+    runtime.getHookByToken.mockResolvedValue(oldOwnerHook);
+    runtime.start.mockResolvedValue({ cancel, runId: "wrun_portal_orphan" });
+    runtime.resumeHook.mockResolvedValue(oldOwnerHook);
+
+    await resumeRunnableHook(sessionToken, sendPayload);
+
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(oldOwnerHook, sendPayload);
+  });
+
+  it("falls back cleanly to delivering without a portal when portal pre-boot throws", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    const oldOwnerHook = ownerHookOn("dpl_old_throw");
+    runtime.getWorld.mockResolvedValue(portalWorld());
+    runtime.getHookByToken.mockResolvedValue(oldOwnerHook);
+    runtime.start.mockRejectedValue(new Error("start throttled"));
+    runtime.resumeHook.mockResolvedValue(oldOwnerHook);
+
+    await resumeRunnableHook(sessionToken, sendPayload);
+
+    expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(oldOwnerHook, sendPayload);
+  });
+
+  it("awaits aborting the pre-booted portal if resuming the holder fails", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    const oldOwnerHook = ownerHookOn("dpl_old_resume_fail");
+    runtime.getWorld.mockResolvedValue(portalWorld());
+    runtime.getHookByToken.mockResolvedValue(oldOwnerHook);
+    mockPortalStart();
+    const deliveryFailure = new Error("holder unavailable");
+    runtime.resumeHook.mockRejectedValueOnce(deliveryFailure).mockResolvedValueOnce({});
+
+    await expect(resumeRunnableHook(sessionToken, sendPayload)).rejects.toBe(deliveryFailure);
+
+    expect(runtime.resumeHook).toHaveBeenCalledTimes(2);
+    expect(runtime.resumeHook.mock.calls[1]?.[0]).toMatchObject({ runId: "wrun_portal_1" });
+    expect(runtime.resumeHook.mock.calls[1]?.[1]).toEqual({ kind: "abort" });
+  });
 });

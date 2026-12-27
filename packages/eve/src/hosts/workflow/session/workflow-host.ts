@@ -12,6 +12,7 @@ import { refreshChannelStatusStep } from "#hosts/workflow/session/status-keepali
 import { workflowToolStubs } from "#hosts/workflow/host/tool-stubs.js";
 
 export function workflowSessionHost(boot: SessionBoot, inbox: SessionInboxHandle): SessionHost {
+  let pendingOwnerAttributes = boot.ensureSessionOwnerAttributes;
   return {
     moves: new SessionHandoff({
       checkpoint: {
@@ -20,6 +21,7 @@ export function workflowSessionHost(boot: SessionBoot, inbox: SessionInboxHandle
         sessionTimeoutMs: boot.sessionTimeoutMs,
       },
       deploymentId: boot.deploymentId,
+      ...(boot.disposePortalHook !== undefined && { disposePortalHook: boot.disposePortalHook }),
       inbox,
       isInitialOwner: boot.anchor.kind === "self",
       sessionId: boot.sessionId,
@@ -29,8 +31,16 @@ export function workflowSessionHost(boot: SessionBoot, inbox: SessionInboxHandle
     cancelWork: (input) => cancelWorkflowWorkStep(input),
     refreshChannelStatus: (input) => refreshChannelStatusStep(input),
     retireIdleTasks: (input) => retireIdleWorkflowTasksStep(input),
-    runTurnStep: (input) =>
-      turnStep(boot.retention === undefined ? input : { ...input, retention: boot.retention }),
+    runTurnStep: async (input) => {
+      const ownerAttributes = pendingOwnerAttributes;
+      const result = await turnStep({
+        ...input,
+        ...(boot.retention !== undefined && { retention: boot.retention }),
+        ...(ownerAttributes !== undefined && { ensureSessionOwnerAttributes: ownerAttributes }),
+      });
+      if (result.ownerAttributesSynced === true) pendingOwnerAttributes = undefined;
+      return result;
+    },
     until: (at) => sleep(new Date(at)),
     toolStubs: workflowToolStubs,
   };

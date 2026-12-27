@@ -9,6 +9,15 @@ import {
   supportsDirectReplyOwner,
   type OwnerRun,
 } from "#hosts/workflow/session-inbox/runnable-owner.js";
+import {
+  abortOrCancelPortal,
+  canPrebootHandoffPortal,
+  isPortalCapableWorld,
+  isPortalEligiblePayload,
+  prepareHandoffPortal,
+  type HandoffPortalStartOptions,
+  type PreparedHandoffPortal,
+} from "#hosts/workflow/session-inbox/portal.js";
 import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
 import {
   getHookByToken,
@@ -16,6 +25,7 @@ import {
   resumeHook,
   type Hook,
 } from "#hosts/workflow/runtime/runtime.js";
+import { resolveCurrentDeploymentId } from "#hosts/workflow/runtime/start-claim.js";
 import { isObject } from "#shared/guards.js";
 
 export const DIRECT_REPLY_UNSUPPORTED_MESSAGE =
@@ -56,26 +66,19 @@ export class StrandedSessionOwnerError extends Error {
   }
 }
 
-async function currentDeploymentIdOf(
-  world: Awaited<ReturnType<typeof getWorld>>,
-): Promise<string | undefined> {
-  const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
-  if (hosted !== undefined && hosted.length > 0 && hosted !== "latest") return hosted;
-  try {
-    const id = (await world.getDeploymentId?.())?.trim();
-    if (id !== undefined && id.length > 0 && id !== "latest") return id;
-  } catch {}
-  return undefined;
-}
-
 export async function resumeRunnableHook(
   token: string,
   payload: unknown,
   inbox?: string,
   remembered?: InboxHook,
+  portalOptions?: HandoffPortalStartOptions,
 ): Promise<Awaited<ReturnType<typeof resumeHook>>> {
   const directReply = isDirectReplyPayload(payload);
-  const world = inbox !== undefined || remembered !== undefined ? await getWorld() : undefined;
+  const checkPortal =
+    isSessionInboxHookToken(token) && !directReply && isPortalEligiblePayload(payload);
+  const world =
+    inbox !== undefined || remembered !== undefined || checkPortal ? await getWorld() : undefined;
+  let currentDeploymentId: string | undefined;
   if (
     world !== undefined &&
     routesToOwnerDeployment(world) &&
@@ -85,9 +88,9 @@ export async function resumeRunnableHook(
   ) {
     const parsed =
       inbox !== undefined && inbox.length <= 8_192 ? readInboxHandle(inbox) : undefined;
-    const currentDeploymentId =
+    currentDeploymentId =
       parsed !== undefined || remembered !== undefined
-        ? await currentDeploymentIdOf(world)
+        ? await resolveCurrentDeploymentId(world)
         : undefined;
     const isFreshForDeployment = (candidate: InboxHook | undefined): candidate is InboxHook =>
       candidate !== undefined &&
@@ -124,6 +127,43 @@ export async function resumeRunnableHook(
       if (holder === undefined) throw new HookNotFoundError(token);
       await assertRunnableSessionOwner(holder);
       await assertDirectReplyOwner(holder.runId);
+    } else if (checkPortal && world !== undefined && isPortalCapableWorld(world)) {
+      const deploymentId = currentDeploymentId ?? (await resolveCurrentDeploymentId(world));
+      if (deploymentId !== undefined) {
+        const holder = await findSessionHookHolder(token);
+        if (holder === undefined) throw new HookNotFoundError(token);
+        let preparedPortal: PreparedHandoffPortal | undefined;
+        if (canPrebootHandoffPortal(world, holder, payload, deploymentId)) {
+          const resolved = await portalOptions?.resolve?.();
+          const retention =
+            resolved !== undefined
+              ? resolved.retention
+              : portalOptions !== undefined && "retention" in portalOptions
+                ? portalOptions.retention
+                : 0;
+          const workflowVm = resolved?.workflowVm ?? portalOptions?.workflowVm;
+          preparedPortal = await prepareHandoffPortal({
+            currentDeploymentId: deploymentId,
+            holder,
+            ...(retention !== undefined && { retention }),
+            ...(portalOptions?.sessionId !== undefined && { sessionId: portalOptions.sessionId }),
+            ...(workflowVm !== undefined && { workflowVm }),
+            world,
+          });
+        }
+        const payloadToSend =
+          preparedPortal === undefined
+            ? payload
+            : { ...payload, handoffPortal: preparedPortal.portal };
+        const resumePromise = resumeHook(holder, payloadToSend);
+        if (preparedPortal === undefined) return await resumePromise;
+        const [resumeOutcome] = await Promise.allSettled([resumePromise, preparedPortal.settled]);
+        if (resumeOutcome.status === "rejected") {
+          await abortOrCancelPortal(world, preparedPortal.portal.hook).catch(() => {});
+          throw resumeOutcome.reason;
+        }
+        return resumeOutcome.value;
+      }
     } else {
       await assertRunnableSessionInbox(token);
     }

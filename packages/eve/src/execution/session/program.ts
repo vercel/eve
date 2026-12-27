@@ -41,7 +41,11 @@ import {
   toContinuationWake,
 } from "#execution/tools/workflow/continuation-state.js";
 import { runMessageBatchBudget } from "#execution/tools/workflow/messages.js";
-import type { TurnOutcome, TurnStepPayload } from "#execution/session/turn-step-types.js";
+import type {
+  SessionOwnerAttributeSeed,
+  TurnOutcome,
+  TurnStepPayload,
+} from "#execution/session/turn-step-types.js";
 import { settleCancelledTurnStep } from "#hosts/workflow/runtime/settle-cancelled-turn-step.js";
 import { finalizeSession, type SessionTerminalOutcome } from "#execution/session/finalization.js";
 import { type SessionInboxHandle } from "#execution/session-inbox/inbox.js";
@@ -50,7 +54,11 @@ import type { SessionHandoff } from "#hosts/workflow/session/handoff.js";
 import { prewarmSessionStep } from "#hosts/workflow/session/prewarm-step.js";
 import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
 import type { SandboxRunning } from "#sandbox/state.js";
-import type { WorkflowEntryResult } from "#execution/session/entry-input.js";
+import {
+  withoutHandoffPortal,
+  type HandoffPortalHookHandle,
+  type WorkflowEntryResult,
+} from "#execution/session/entry-input.js";
 
 function createSafeOuterWorkflowError(): Error {
   const error = new Error("Agent workflow failed. Inspect the private session trace for details.");
@@ -80,6 +88,8 @@ export interface SessionBoot {
   readonly capabilities?: SessionCapabilities;
   readonly compactFirst?: boolean;
   readonly deploymentId: string;
+  readonly disposePortalHook?: () => Promise<void>;
+  readonly ensureSessionOwnerAttributes?: SessionOwnerAttributeSeed;
   readonly history: HarnessModelMessage[];
   readonly initialTurnControl?: TurnControl;
   readonly retireIdleTasks?: boolean;
@@ -108,15 +118,19 @@ interface SessionProgress {
 
 export type SessionMoves = Pick<
   SessionHandoff,
+  | "abortUnusedPortals"
   | "adoptTakeover"
   | "awaitAnchoredResult"
   | "disposeAnchor"
+  | "prepareWhenIdle"
+  | "takeUnusedPortals"
   | "tryCompactionTransfer"
   | "tryPrewarmTransfer"
   | "tryTransfer"
 >;
 
 const RETAINED: SessionMoves = {
+  abortUnusedPortals: async () => {},
   adoptTakeover: async () => {
     throw new Error("A session its host keeps in one place can't be taken over.");
   },
@@ -124,6 +138,8 @@ const RETAINED: SessionMoves = {
     throw new Error("A session its host keeps in one place never moves, so nothing anchors it.");
   },
   disposeAnchor: async () => {},
+  prepareWhenIdle: () => {},
+  takeUnusedPortals: () => [],
   tryCompactionTransfer: async () => ({ kind: "retained", reason: "same-deployment" }),
   tryPrewarmTransfer: async () => ({ kind: "retained", reason: "same-deployment" }),
   tryTransfer: async () => ({ kind: "retained", reason: "same-deployment" }),
@@ -152,21 +168,42 @@ export async function runPreparedSession(
   });
   const progress: SessionProgress = { caller: boot.caller };
   const handoff = host.moves ?? RETAINED;
+  const queue = new SessionInputQueue(boot.admittedDeliveryKeys);
+  const drainedInboxPortals: HandoffPortalHookHandle[] = [];
+  const collectInboxPortals = (): void => {
+    try {
+      for (const payload of inbox.drain()) {
+        if (
+          (payload.kind === "send" || payload.kind === "deliver") &&
+          payload.handoffPortal !== undefined
+        ) {
+          drainedInboxPortals.push(payload.handoffPortal.hook);
+        }
+      }
+    } catch {}
+  };
+  const cleanupUnusedPortals = async (): Promise<void> => {
+    const portals = [...queue.drainAllUnusedPortals(), ...drainedInboxPortals.splice(0)];
+    await handoff.abortUnusedPortals(portals);
+  };
   let result: WorkflowEntryResult = { output: "", isError: true };
   let loop: SessionLoopOutcome | undefined;
   let finalizing = false;
   try {
     result = await runServingToolStubs(host.toolStubs, scope, boot.sessionId, async () => {
       try {
-        loop = await runSessionLoop(boot, { cursor, host, inbox, progress });
+        loop = await runSessionLoop(boot, { cursor, host, inbox, progress, queue });
       } finally {
+        if (loop?.kind !== "transferred") collectInboxPortals();
         await inbox.dispose();
       }
       if (loop.kind === "transferred") {
+        await cleanupUnusedPortals();
         if (boot.anchor.kind !== "self") return { output: "" };
         result = await handoff.awaitAnchoredResult();
         return result;
       }
+      await cleanupUnusedPortals();
       finalizing = true;
       result = await finalizeSession(loop.outcome, {
         caller: progress.caller,
@@ -178,6 +215,8 @@ export async function runPreparedSession(
     return result;
   } catch (error) {
     if (!finalizing) {
+      collectInboxPortals();
+      await cleanupUnusedPortals();
       await finalizeSession(
         { error, kind: "failed", turnId: progress.turnId },
         { caller: progress.caller, cursor, sessionWritable: boot.sessionWritable },
@@ -230,6 +269,7 @@ async function reportResultToAnchor(
       await boot.anchor.notify?.(result);
       return;
     case "successor":
+      await handoff.disposeAnchor();
       if (loop?.kind === "transferred") return;
       await boot.anchor.notify(result);
       return;
@@ -243,11 +283,11 @@ async function runSessionLoop(
     readonly host: SessionHost;
     readonly inbox: SessionInboxHandle;
     readonly progress: SessionProgress;
+    readonly queue: SessionInputQueue;
   },
 ): Promise<SessionLoopOutcome> {
-  const { cursor, host, inbox, progress } = deps;
+  const { cursor, host, inbox, progress, queue } = deps;
   const handoff = host.moves ?? RETAINED;
-  const queue = new SessionInputQueue(boot.admittedDeliveryKeys);
   const unstarted: ControlSettlement[] = [];
   const unstartedData: DataEmittedData[] = [];
   const started = () =>
@@ -417,8 +457,7 @@ async function runSessionLoop(
     }
   };
 
-  let turnControl =
-    boot.initialTurnControl ?? (boot.anchor.kind === "self" ? createTurnControl() : undefined);
+  let turnControl: TurnControl | undefined = boot.initialTurnControl ?? createTurnControl();
   let compactionHandoffDue = false;
   const runTurn = async (payload: TurnStepPayload | undefined): Promise<TurnOutcome> => {
     const caller = progress.caller;
@@ -455,14 +494,22 @@ async function runSessionLoop(
   const runDeliveredTurn = async (
     next: Extract<NextTurnInstruction, { kind: "turn" }>,
   ): Promise<SessionActionResult> => {
+    const pendingAbortPortals = unstartedData.length > 0 ? [] : queue.takeUnusedPortals();
     const transfer =
       unstartedData.length > 0
         ? { kind: "continue" as const }
-        : await handoff.tryTransfer(next, transferState());
+        : await handoff.tryTransfer(next, transferState(), pendingAbortPortals);
     if (transfer.kind === "transferred") return transfer;
-    if (next.delivery.caller !== undefined) progress.caller = next.delivery.caller;
+    if (unstartedData.length > 0 && next.delivery.handoffPortal !== undefined) {
+      queue.recordUnusedPortal(next.delivery.handoffPortal.hook);
+    }
+    for (const portal of handoff.takeUnusedPortals()) {
+      queue.recordUnusedPortal(portal);
+    }
+    const delivery = withoutHandoffPortal(next.delivery);
+    if (delivery.caller !== undefined) progress.caller = delivery.caller;
     const payload = next.context === undefined ? {} : { context: next.context };
-    return { action: await runTurn({ ...payload, delivery: next.delivery }), kind: "action" };
+    return { action: await runTurn({ ...payload, delivery }), kind: "action" };
   };
   const settleCancelledTurn = async (reportUsage: boolean, control?: ControlDelivery) => {
     const settled = await cursor.advanceWithHistory((state) =>
@@ -544,12 +591,15 @@ async function runSessionLoop(
           .finally(() => {
             prewarmSettled = true;
           });
+        if (!inbox.hasPending() && queue.pendingCount === 0) handoff.prepareWhenIdle();
         return await awaitPrewarmedAction();
       case "parked":
         return { action: { kind: "park" }, kind: "action" };
       case "turn": {
         const { input } = boot.start;
-        const action = await runTurn(input === undefined ? undefined : { delivery: input });
+        const action = await runTurn(
+          input === undefined ? undefined : { delivery: withoutHandoffPortal(input) },
+        );
         return { action, kind: "action" };
       }
     }
@@ -627,6 +677,7 @@ async function runSessionLoop(
       if (transferred !== undefined) return transferred;
 
       armTimer();
+      if (!inbox.hasPending() && queue.pendingCount === 0) handoff.prepareWhenIdle();
 
       turnControl ??= createTurnControl();
       const next = await nextParkedActivity();

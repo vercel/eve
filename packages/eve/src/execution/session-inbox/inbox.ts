@@ -76,6 +76,51 @@ export interface SessionInboxReader {
   ownerRunId(): string;
 }
 
+export interface LocalCancelSignal {
+  readonly aborted: boolean;
+  readonly reason?: unknown;
+  onAbort(listener: () => void): () => void;
+}
+
+export interface LocalCancelController {
+  readonly signal: LocalCancelSignal;
+  abort(reason?: unknown): void;
+}
+
+export function createLocalCancelController(): LocalCancelController {
+  let aborted = false;
+  let reason: unknown;
+  const listeners = new Set<() => void>();
+  return {
+    abort(nextReason?: unknown) {
+      if (aborted) return;
+      aborted = true;
+      reason = nextReason;
+      const snapshot = Array.from(listeners);
+      listeners.clear();
+      for (const listener of snapshot) listener();
+    },
+    signal: {
+      get aborted() {
+        return aborted;
+      },
+      get reason() {
+        return reason;
+      },
+      onAbort(listener) {
+        if (aborted) {
+          listener();
+          return () => {};
+        }
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    },
+  };
+}
+
 export interface SessionHookClaimOptions {
   readonly force?: boolean;
   readonly confirmAfter?: Promise<unknown>;
@@ -102,7 +147,7 @@ export interface SessionInboxHandle extends SessionInbox {
   whenBlockedOnHandover(): Promise<void>;
   whenArrival(): Promise<void>;
   readonly takenOver: boolean;
-  whenTakenOver(signal?: AbortSignal): Promise<void>;
+  whenTakenOver(signal?: LocalCancelSignal): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -248,9 +293,9 @@ export function createSessionInbox<Hook extends InboxHook>(
       }
     } catch (error) {
       if (source.stopping || source.replaced) return;
+      const index = sources.indexOf(source);
+      if (index >= 0) sources.splice(index, 1);
       if (transport.isTakenOver(error)) {
-        const index = sources.indexOf(source);
-        if (index >= 0) sources.splice(index, 1);
         takenOverTokens.add(source.token);
         for (const resolve of arrivalWaiters) resolve();
         arrivalWaiters.clear();
@@ -368,12 +413,16 @@ export function createSessionInbox<Hook extends InboxHook>(
       for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason;
     },
     async whenTakenOver(signal) {
-      signal?.addEventListener("abort", notify, { once: true });
-      while (sources.length > 0 || takenOverTokens.size === 0) {
-        throwIfFailed();
-        if (stopped) throw new Error("The session inbox was disposed before a takeover.");
-        if (signal?.aborted === true) throw signal.reason;
-        await wait();
+      const unsubscribe = signal?.onAbort(notify);
+      try {
+        while (sources.length > 0 || takenOverTokens.size === 0) {
+          throwIfFailed();
+          if (stopped) throw new Error("The session inbox was disposed before a takeover.");
+          if (signal?.aborted === true) throw signal.reason;
+          await wait();
+        }
+      } finally {
+        unsubscribe?.();
       }
     },
     async next() {

@@ -36,6 +36,7 @@ import {
   StrandedSessionOwnerError,
   strandedIfDeploymentDeleted,
 } from "#hosts/workflow/session-inbox/owner.js";
+import type { HandoffPortalStartOptions } from "#hosts/workflow/session-inbox/portal.js";
 import { withPreV27Answers } from "#backcompat/v26/pre-v27-inbox.js";
 import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
 import {
@@ -53,6 +54,10 @@ export interface ResumedSessionInboxHook {
   readonly startAddress?: string;
 }
 
+export interface ResumeSessionInboxOptions {
+  readonly portal?: Omit<HandoffPortalStartOptions, "sessionId">;
+}
+
 export async function resumeSessionInbox(
   address: string | SessionInboxAddress,
   command:
@@ -61,12 +66,20 @@ export async function resumeSessionInbox(
     | SessionTimeoutHookPayload
     | SessionFailurePayload
     | SessionPrewarmPayload,
+  options?: ResumeSessionInboxOptions,
 ): Promise<ResumedSessionInboxHook> {
   command = withPreV27Answers(command);
   const token = logicalSessionToken(address);
   const knownSessionId = typeof address === "string" ? undefined : address.sessionId;
   const physicalToken = sessionInboxHookToken(token);
   const remembered = recallInboxOwner(physicalToken);
+  const portalOptions: HandoffPortalStartOptions | undefined =
+    options?.portal === undefined && knownSessionId === undefined
+      ? undefined
+      : {
+          ...options?.portal,
+          ...(knownSessionId !== undefined && { sessionId: knownSessionId }),
+        };
   let hook: Awaited<ReturnType<typeof resumeRunnableHook>>;
   try {
     hook = await resumeCurrentOwner(
@@ -74,6 +87,7 @@ export async function resumeSessionInbox(
       command,
       typeof address === "string" ? undefined : address.inbox,
       remembered?.hook,
+      portalOptions,
     );
   } catch (error) {
     forgetInboxOwner(physicalToken);
@@ -150,9 +164,10 @@ async function resumeCurrentOwner(
   command: unknown,
   inbox: string | undefined,
   remembered: InboxHook | undefined,
+  portalOptions?: HandoffPortalStartOptions,
 ): Promise<Awaited<ReturnType<typeof resumeRunnableHook>>> {
   try {
-    return await resumeRunnableHook(token, command, inbox, remembered);
+    return await resumeRunnableHook(token, command, inbox, remembered, portalOptions);
   } catch (error) {
     if (!isOwnerDeploymentDeletedError(error)) throw error;
     const holder = await findSessionHookHolder(token);
@@ -161,7 +176,8 @@ async function resumeCurrentOwner(
       () => undefined,
       (cause: unknown) => cause ?? error,
     );
-    if (readFailure === undefined) return await resumeRunnableHook(token, command);
+    if (readFailure === undefined)
+      return await resumeRunnableHook(token, command, undefined, undefined, portalOptions);
     const stranded = await strandedIfDeploymentDeleted(readFailure, holder);
     throw stranded === readFailure ? error : stranded;
   }

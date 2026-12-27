@@ -10,8 +10,15 @@ import type { TokenUsage } from "#shared/token-usage.js";
 import type { SessionHandoverObservation } from "#execution/session-inbox/inbox.js";
 import type { ContinuationWakePayload } from "#kernel/continuation.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
+import type { HandoffPortalHookHandle } from "#execution/session/entry-input.js";
 
 export type { ContinuationWakePayload };
+
+export interface SessionOwnerAttributeSeed {
+  readonly sessionId: string;
+  readonly sessionIdStamped?: boolean;
+  readonly sourceEveVersion?: string;
+}
 
 export interface RuntimeActionResultStepInput {
   readonly acceptedAtMsByCallId?: Readonly<Record<string, number>>;
@@ -30,6 +37,8 @@ export interface TurnStepPayload {
 }
 
 export interface TurnStepInput {
+  readonly abortPortals?: readonly HandoffPortalHookHandle[];
+  readonly ensureSessionOwnerAttributes?: SessionOwnerAttributeSeed;
   readonly handover?: SessionHandoverObservation;
   readonly abortSignal?: AbortSignal;
   readonly caller?: TurnCaller;
@@ -73,6 +82,7 @@ export type DurableStepResult = (
 ) &
   DurableStepResultFields & {
     readonly compacted?: true;
+    readonly ownerAttributesSynced?: true;
   };
 
 export type TurnStepResult = WithSessionStateDelta<DurableStepResult>;

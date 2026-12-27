@@ -1,3 +1,4 @@
+import { withoutHandoffPortal } from "#execution/session/entry-input.js";
 import { answerFromText } from "#shared/resolve-text.js";
 import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
@@ -32,10 +33,16 @@ export interface IngestDeliveryInput {
 export async function ingestDelivery(
   input: SessionStepInput & IngestDeliveryInput,
 ): Promise<WithSessionStateDelta<IngestDecision>> {
-  if (routesToChildren(input.delivery, input.sessionState)) return await ingestDeliveryStep(input);
+  if (routesToChildren(input.delivery, input.sessionState))
+    return await ingestDeliveryStep({ ...input, delivery: withoutHandoffPortal(input.delivery) });
   const waiting = waitingTasks(input, input.delivery, input.turn);
   if (waiting.length === 0) return { delivery: input.delivery, kind: "queue", stateDelta: {} };
-  return await ingestDeliveryStep({ ...input, route: false, waiting });
+  return await ingestDeliveryStep({
+    ...input,
+    delivery: withoutHandoffPortal(input.delivery),
+    route: false,
+    waiting,
+  });
 }
 
 export function waitingTasks(
