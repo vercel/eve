@@ -1,5 +1,18 @@
 # eve
 
+## 1.29.0
+
+Released 2026-12-27 · [Compare with 1.28.0](https://github.com/vercel/eve/compare/eve%401.28.0...eve%401.29.0)
+
+### Features
+
+- Include `scheduleOccurrenceId` on instrumentation `turn.settled` events for root turns started by a dynamic schedule firing, so instrumentation providers can match turn completion to the schedule occurrence. ([#8361](https://github.com/vercel/eve/pull/8361))
+
+### Bug Fixes
+
+- Preserve the original `provider/model` ID without a duplicate `gateway/` prefix on compaction model events and telemetry when using resolved AI Gateway models. ([#8340](https://github.com/vercel/eve/pull/8340))
+- Fix `eve__search` rejecting queries written only in non-Latin scripts (Korean, Japanese, Cyrillic, ...); words in those scripts now count for queries and tool descriptions. ([#8330](https://github.com/vercel/eve/pull/8330))
+
 ## 1.28.0
 
 Released 2026-12-25 · [Compare with 1.27.0](https://github.com/vercel/eve/compare/eve%401.27.0...eve%401.28.0)
