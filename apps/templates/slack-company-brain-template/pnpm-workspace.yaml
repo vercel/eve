@@ -7,5 +7,3 @@ minimumReleaseAgeExclude:
   - ai
   - eve
   - workflow
-  - "typescript@7.1.2"
-  - "@typescript/*@7.1.2"
