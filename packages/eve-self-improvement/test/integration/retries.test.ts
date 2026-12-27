@@ -154,3 +154,44 @@ test("separates adjusted-input self-healing and later-turn human recovery from s
   assert.equal(result.selfHealedAdjusted.has(overlappingFail), false);
   assert.equal(result.recoveredAfterHuman.has(delegatedUnrecovered), false);
 });
+
+test("recovery sweep scales linearly-logarithmically on 50,000 calls and preserves zero-duration tie exclusions", () => {
+  const zeroDurationTie = attempt(100, {
+    session: "tie-session",
+    turn: "t1",
+    outcome: "failed",
+    fingerprint: "f1",
+  });
+  const tieResult = retryOutcomes([
+    zeroDurationTie,
+    attempt(100, {
+      session: "tie-session",
+      turn: "t1",
+      durationMs: 0,
+      fingerprint: "f2",
+    }),
+    attempt(100, {
+      session: "tie-session",
+      turn: "t2",
+      durationMs: 0,
+      fingerprint: "f3",
+    }),
+  ]);
+  assert.equal(tieResult.selfHealedAdjusted.size, 0);
+  assert.equal(tieResult.recoveredAfterHuman.size, 0);
+
+  const calls: Observation[] = [];
+  for (let i = 0; i < 25_000; i++)
+    calls.push(attempt(10 + i * 2, { turn: `ok-${i}`, fingerprint: `ok-${i}` }));
+  for (let i = 0; i < 25_000; i++)
+    calls.push(
+      attempt(100_000 + i * 2, {
+        turn: `fail-${i}`,
+        fingerprint: `fail-${i}`,
+        outcome: "failed",
+      }),
+    );
+  const large = retryOutcomes(calls);
+  assert.equal(large.selfHealedAdjusted.size, 0);
+  assert.equal(large.recoveredAfterHuman.size, 0);
+});

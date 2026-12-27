@@ -13,6 +13,46 @@ function timedWindow(call: Observation): { start: number; end: number } | undefi
   return { start: call.at - duration, end: call.at };
 }
 
+function markLaterDistinctSuccess(
+  failures: { call: Observation; end: number; key: string }[],
+  successes: { start: number; end: number; key: string }[],
+  target: Set<Observation>,
+): void {
+  if (!failures.length || !successes.length) return;
+  failures.sort((a, b) => b.end - a.end);
+  successes.sort((a, b) => b.start - a.start);
+  let best1: { key: string; maxEnd: number } | undefined;
+  let best2: { key: string; maxEnd: number } | undefined;
+  const record = (key: string, end: number) => {
+    if (best1 && best1.key === key) {
+      if (end > best1.maxEnd) best1.maxEnd = end;
+      return;
+    }
+    if (best2 && best2.key === key) {
+      if (end > best2.maxEnd) {
+        best2.maxEnd = end;
+        if (best1 && best2.maxEnd > best1.maxEnd) [best1, best2] = [best2, best1];
+      }
+      return;
+    }
+    if (!best1 || end > best1.maxEnd) {
+      best2 = best1;
+      best1 = { key, maxEnd: end };
+    } else if (!best2 || end > best2.maxEnd) {
+      best2 = { key, maxEnd: end };
+    }
+  };
+  let j = 0;
+  for (const failure of failures) {
+    while (j < successes.length && successes[j]!.start >= failure.end) {
+      const s = successes[j++]!;
+      record(s.key, s.end);
+    }
+    const candidate = best1 && best1.key !== failure.key ? best1 : best2;
+    if (candidate && candidate.maxEnd > failure.end) target.add(failure.call);
+  }
+}
+
 export function retryOutcomes(calls: readonly Observation[]) {
   const recovered = new Set<Observation>();
   const retried = new Set<Observation>();
@@ -69,42 +109,28 @@ export function retryOutcomes(calls: readonly Observation[]) {
     }
   }
   for (const group of byTurn.values()) {
-    const successes: { call: Observation; start: number; end: number }[] = [];
+    const successes: { start: number; end: number; key: string }[] = [];
+    const failures: { call: Observation; end: number; key: string }[] = [];
     for (const call of group) {
-      if (isFailure(call) || !call.fingerprint) continue;
-      const span = timedWindow(call);
-      if (span) successes.push({ call, ...span });
-    }
-    if (!successes.length) continue;
-    for (const call of group) {
-      if (!isFailure(call) || recovered.has(call) || !call.fingerprint) continue;
+      if (!call.fingerprint) continue;
       const span = timedWindow(call);
       if (!span) continue;
-      if (
-        successes.some(
-          (s) => s.call.fingerprint !== call.fingerprint && span.end <= s.start && span.end < s.end,
-        )
-      )
-        selfHealedAdjusted.add(call);
+      if (!isFailure(call)) successes.push({ ...span, key: call.fingerprint });
+      else if (!recovered.has(call)) failures.push({ call, end: span.end, key: call.fingerprint });
     }
+    markLaterDistinctSuccess(failures, successes, selfHealedAdjusted);
   }
   for (const group of byRootSession.values()) {
-    const successes: { call: Observation; start: number; end: number }[] = [];
+    const successes: { start: number; end: number; key: string }[] = [];
+    const failures: { call: Observation; end: number; key: string }[] = [];
     for (const call of group) {
-      if (isFailure(call)) continue;
-      const span = timedWindow(call);
-      if (span) successes.push({ call, ...span });
-    }
-    if (!successes.length) continue;
-    for (const call of group) {
-      if (!isFailure(call) || recovered.has(call) || selfHealedAdjusted.has(call)) continue;
       const span = timedWindow(call);
       if (!span) continue;
-      if (
-        successes.some((s) => s.call.turn !== call.turn && span.end <= s.start && span.end < s.end)
-      )
-        recoveredAfterHuman.add(call);
+      if (!isFailure(call)) successes.push({ ...span, key: call.turn });
+      else if (!recovered.has(call) && !selfHealedAdjusted.has(call))
+        failures.push({ call, end: span.end, key: call.turn });
     }
+    markLaterDistinctSuccess(failures, successes, recoveredAfterHuman);
   }
   return { recovered, retried, repeatedFailures, selfHealedAdjusted, recoveredAfterHuman };
 }
