@@ -185,6 +185,8 @@ export interface InvestigationRecord {
   findingId: string;
   target: string;
   metric: Metric;
+  createdAt?: number;
+  updatedAt?: number;
   lastCheckedAt: number;
   lastBase: string;
   lastOutcome:

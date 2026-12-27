@@ -160,12 +160,13 @@ export function rankFindings(
       count: number,
       summary: string,
       principalCount = principals.size,
+      sampleCount = calls.length,
     ): Finding => ({
       id: digest([target, metric]).slice(0, 24),
       target,
       metric,
       count,
-      samples: calls.length,
+      samples: sampleCount,
       principals: principalCount,
       summary,
     });
@@ -175,13 +176,14 @@ export function rankFindings(
           "correction",
           corrected.size,
           `${corrected.size}/${turns.size} distinct turns corrected or reported failed across ${principals.size} principals`,
+          principals.size,
+          turns.size,
         ),
       );
     const failed = calls.filter(isFailure);
     const failures = failed.length;
-    const degraded = failed.filter((o) => o.outcome !== "failed").length;
     const signatureFindings: Finding[] = [];
-    let signatureFailures = 0;
+    const emittedCalls = new Set<Observation>();
     if (target !== "agent" && failures >= 3) {
       const bySignature = new Map<string, Observation[]>();
       for (const o of failed) {
@@ -197,7 +199,7 @@ export function rankFindings(
       for (const [signature, group] of bySignature) {
         const sigPrincipals = new Set(group.map((o) => o.principal));
         if (group.length < 3 || sigPrincipals.size < 2) continue;
-        signatureFailures += group.length;
+        for (const o of group) emittedCalls.add(o);
         signatureFindings.push({
           id: digest([target, "failure", signature]).slice(0, 24),
           target,
@@ -210,15 +212,19 @@ export function rankFindings(
       }
     }
     findings.push(...signatureFindings);
-    if (failures >= 2 && (signatureFindings.length === 0 || failures - signatureFailures >= 2))
+    const remainingFailed = signatureFindings.length
+      ? failed.filter((o) => !emittedCalls.has(o))
+      : failed;
+    const remainingDegraded = remainingFailed.filter((o) => o.outcome !== "failed").length;
+    if (remainingFailed.length >= 2)
       findings.push(
         finding(
           "failure",
-          failures,
-          degraded
-            ? `${failures}/${calls.length} observed executions failed (${failures - degraded} threw, ${degraded} returned a failure result)`
-            : `${failures}/${calls.length} observed executions failed`,
-          new Set(failed.map((o) => o.principal)).size,
+          remainingFailed.length,
+          remainingDegraded
+            ? `${remainingFailed.length}/${calls.length} ${signatureFindings.length ? "remaining " : ""}observed executions failed (${remainingFailed.length - remainingDegraded} threw, ${remainingDegraded} returned a failure result)`
+            : `${remainingFailed.length}/${calls.length} ${signatureFindings.length ? "remaining " : ""}observed executions failed`,
+          new Set(remainingFailed.map((o) => o.principal)).size,
         ),
       );
 
@@ -241,26 +247,29 @@ export function rankFindings(
       )
         continue;
     }
-    const durations = calls.flatMap((o) =>
-      o.durationMs !== undefined && Number.isFinite(o.durationMs) && o.durationMs >= 0
-        ? [o.durationMs]
-        : [],
+    const measured = calls.filter(
+      (o) => o.durationMs !== undefined && Number.isFinite(o.durationMs) && o.durationMs >= 0,
     );
+    const durations = measured.map((o) => o.durationMs!);
     if (durations.length >= 5 && p95(durations) > 2000)
       findings.push(
         finding(
           "latency",
           durations.length,
           `p95 ${Math.round(p95(durations))}ms across ${durations.length} completed ${target === "agent" ? "turns" : "tool calls"}`,
+          new Set(measured.map((o) => o.principal)).size,
         ),
       );
     const fingerprints = new Set<string>();
+    const repeatedPrincipals = new Set<string>();
     let repeated = 0;
     for (const call of calls)
       if (call.fingerprint) {
         const key = `${turnKey(call)}:${call.fingerprint}`;
-        if (fingerprints.has(key)) repeated++;
-        else fingerprints.add(key);
+        if (fingerprints.has(key)) {
+          repeated++;
+          repeatedPrincipals.add(call.principal);
+        } else fingerprints.add(key);
       }
     if (repeated >= 2)
       findings.push(
@@ -268,6 +277,7 @@ export function rankFindings(
           "redundancy",
           repeated,
           `${repeated} repeated HMAC argument fingerprints within turns; verify that repetition was unnecessary`,
+          repeatedPrincipals.size,
         ),
       );
   }

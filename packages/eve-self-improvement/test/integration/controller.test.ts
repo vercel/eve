@@ -11,7 +11,12 @@ import {
   MERGED,
 } from "./fixtures.js";
 import type { RecoveryWrite } from "../../extension/lib/storage.js";
-import type { Active, Experiment, ReviewFeedback } from "../../extension/lib/types.js";
+import type {
+  Active,
+  Experiment,
+  InvestigationRecord,
+  ReviewFeedback,
+} from "../../extension/lib/types.js";
 
 const c = config();
 let metadata = evidence();
@@ -2047,9 +2052,13 @@ test("no-action advances through the top-10 queue in the same cycle, records inv
   const firstRecord = records.get(`investigation:${firstFinding.id}`) as {
     lastOutcome: string;
     consecutiveRejections: number;
+    createdAt: number;
+    updatedAt: number;
   };
   assert.equal(firstRecord.lastOutcome, "no-action");
   assert.equal(firstRecord.consecutiveRejections, 1);
+  assert.equal(firstRecord.createdAt, now);
+  assert.equal(firstRecord.updatedAt, now);
 
   const third = await acceptAnalysis(
     active.lease,
@@ -2094,4 +2103,195 @@ test("no-action advances through the top-10 queue in the same cycle, records inv
   assert.notEqual(active.experiment!.finding.id, firstFinding.id);
   assert.notEqual(active.experiment!.finding.id, secondFinding.id);
   assert.equal(active.experiment!.finding.target, "git__gh");
+});
+
+test("proposal preserves rejection streak so closing its PR advances cooldown to 4 days, and merging clears it", async (t) => {
+  const { digest } = await import("../../extension/lib/config.js");
+  const { isFindingCooledDown } = await import("../../extension/lib/analyze.js");
+  const day = 86_400_000;
+  let now = 10 * day;
+  t.mock.method(Date, "now", () => now);
+  const finding = {
+    id: digest(["search", "failure"]).slice(0, 24),
+    target: "search",
+    metric: "failure" as const,
+    count: 4,
+    samples: 10,
+    principals: 2,
+    summary: "Four failures",
+  };
+  reset({
+    ...experiment(),
+    base: BASE,
+    status: "analyzing",
+    finding,
+    attempts: 0,
+  });
+  await acceptAnalysis(
+    active.lease,
+    JSON.stringify({ findingId: finding.id, decision: "no-action", reason: "First decline" }),
+  );
+  let record = records.get(`investigation:${finding.id}`) as InvestigationRecord;
+  assert.equal(record.consecutiveRejections, 1);
+  assert.equal(record.totalInvestigations, 1);
+  const initialCreatedAt = record.createdAt;
+
+  now += 2 * day;
+  active.lease.until = now + 60_000;
+  active.experiment = {
+    ...experiment(),
+    base: HEAD,
+    status: "analyzing",
+    finding,
+    attempts: 0,
+  };
+  await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: finding.id,
+      hypothesis: "Fix retry bug",
+      change: "Retry on transient error",
+      regression: "Check retry succeeds once",
+    }),
+  );
+  record = records.get(`investigation:${finding.id}`) as InvestigationRecord;
+  assert.equal(record.lastOutcome, "proposed");
+  assert.equal(record.consecutiveRejections, 1);
+  assert.equal(record.totalInvestigations, 2);
+  assert.equal(record.createdAt, initialCreatedAt);
+  assert.equal(record.updatedAt, now);
+
+  active.experiment!.status = "review";
+  active.experiment!.candidate = candidate();
+  prState = { state: "closed", merged: false };
+  await advance(active.lease);
+  record = records.get(`investigation:${finding.id}`) as InvestigationRecord;
+  assert.equal(record.lastOutcome, "rejected");
+  assert.equal(record.consecutiveRejections, 2);
+  assert.equal(record.totalInvestigations, 2);
+  assert.equal(
+    isFindingCooledDown(finding, [], MERGED, now + 3 * day, [record]),
+    true,
+    "second rejection after proposed PR cools down past day 3 (4-day backoff)",
+  );
+
+  now += 4 * day;
+  active.lease.until = now + 60_000;
+  active.experiment = {
+    ...experiment(),
+    base: MERGED,
+    status: "review",
+    finding,
+    candidate: { ...candidate(), base: MERGED },
+    verifiedHead: HEAD,
+  };
+  prState = { state: "closed", merged: true, head: { sha: HEAD }, merge_commit_sha: MERGED };
+  t.mock.method(GitHub.prototype, "api", async (path: string) =>
+    path.includes("/commits/")
+      ? { commit: { verification: { verified: true } } }
+      : { id: 1, full_name: "fixture/agent" },
+  );
+  await advance(active.lease);
+  record = records.get(`investigation:${finding.id}`) as typeof record;
+  assert.equal(record.lastOutcome, "merged");
+  assert.equal(record.consecutiveRejections, 0);
+});
+
+test("storage failure during no-action handoff keeps the queue intact for retry without double-counting", async (t) => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const first = {
+    id: "finding-one",
+    target: "tool_a",
+    metric: "failure" as const,
+    count: 3,
+    samples: 10,
+    principals: 2,
+    summary: "First",
+  };
+  const second = {
+    id: "finding-two",
+    target: "tool_b",
+    metric: "failure" as const,
+    count: 2,
+    samples: 10,
+    principals: 2,
+    summary: "Second",
+  };
+  reset({
+    ...experiment(),
+    base: BASE,
+    status: "analyzing",
+    finding: first,
+    queue: [{ finding: second }],
+    context: {
+      source: {
+        window: { from: 1, to: 2 },
+        complete: true,
+        observationsComplete: true,
+        reasons: [],
+        checks: [],
+      },
+      overview: {
+        window: { from: 1, to: 2 },
+        tools: [],
+        turns: {},
+        rejectedCalls: 0,
+        feedback: {},
+        runs: {},
+        telemetryGaps: 0,
+      },
+      otherFindings: [second],
+      history: [],
+    },
+    attempts: 0,
+  });
+  const originalPut = db.put.bind(db);
+  let failSave = false;
+  const originalSave = db.save.bind(db);
+  const putMock = t.mock.method(db, "put", async (key: string, value: unknown) => {
+    if (key.startsWith("investigation:") && !failSave) throw new Error("Transient put error");
+    return originalPut(key, value);
+  });
+  await assert.rejects(
+    acceptAnalysis(
+      active.lease,
+      JSON.stringify({ findingId: first.id, decision: "no-action", reason: "Skip first" }),
+    ),
+    /Transient put error/,
+  );
+  assert.equal(active.experiment!.status, "analyzing");
+  assert.equal(active.experiment!.queue?.length, 1);
+  assert.ok(active.experiment!.context);
+
+  putMock.mock.restore();
+  failSave = true;
+  const saveMock = t.mock.method(db, "save", async () => {
+    throw new Error("Transient save error");
+  });
+  await assert.rejects(
+    acceptAnalysis(
+      active.lease,
+      JSON.stringify({ findingId: first.id, decision: "no-action", reason: "Skip first" }),
+    ),
+    /Transient save error/,
+  );
+  assert.equal(active.experiment!.status, "analyzing");
+  assert.equal(active.experiment!.queue?.length, 1);
+  assert.ok(active.experiment!.context);
+
+  saveMock.mock.restore();
+  db.save = originalSave;
+  const resumed = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({ findingId: first.id, decision: "no-action", reason: "Skip first" }),
+  );
+  assert.equal(resumed.action, "analyze");
+  assert.equal(active.experiment!.finding.id, second.id);
+  const firstRecord = records.get(`investigation:${first.id}`) as {
+    consecutiveRejections: number;
+    totalInvestigations: number;
+  };
+  assert.equal(firstRecord.consecutiveRejections, 1);
+  assert.equal(firstRecord.totalInvestigations, 1);
 });

@@ -1020,3 +1020,200 @@ test("rankFindings builds a diversified top-10 queue weighted by principals and 
     "recurring named failure signature becomes its own Sentry issue",
   );
 });
+
+test("split signatures are excluded from the remaining coarse failure finding", () => {
+  const observations = [
+    ...Array.from({ length: 3 }, (_, i) =>
+      observation(i, {
+        target: "git__gh",
+        session: `s-sig-${i}`,
+        turn: `t-sig-${i}`,
+        principal: `p-sig-${i}`,
+        outcome: "failed",
+        attributes: { failure: "gh api:jq_parse", errorCategory: "jq_parse" },
+      }),
+    ),
+    ...Array.from({ length: 2 }, (_, i) =>
+      observation(10 + i, {
+        target: "git__gh",
+        session: `s-other-${i}`,
+        turn: `t-other-${i}`,
+        principal: `p-other-${i}`,
+        outcome: "failed",
+        error: { code: "TIMEOUT" },
+      }),
+    ),
+  ];
+  const failureFindings = rankFindings(evidence(observations)).filter(
+    (f) => f.metric === "failure",
+  );
+  assert.equal(failureFindings.length, 2);
+  const signature = failureFindings.find((f) => f.summary.includes("gh api:jq_parse"));
+  const coarse = failureFindings.find((f) => f.summary.includes("remaining observed executions"));
+  assert.deepEqual(
+    [signature?.count, signature?.samples, signature?.principals],
+    [3, 5, 3],
+    "signature finding keeps its own count and principals",
+  );
+  assert.deepEqual(
+    [coarse?.count, coarse?.samples, coarse?.principals],
+    [2, 5, 2],
+    "remaining coarse finding excludes the 3 emitted signature failures",
+  );
+});
+
+test("tool correction findings use distinct turns as samples for cooldown rate comparisons", () => {
+  const priorTurns = Array.from({ length: 40 }, (_, i) =>
+    observation(i, {
+      target: "search",
+      session: `ps-${i}`,
+      turn: `pt-${i}`,
+      principal: `pp-${i % 4}`,
+    }),
+  );
+  const priorFeedback = Array.from({ length: 4 }, (_, i) =>
+    observation(100 + i, {
+      kind: "feedback",
+      target: "search",
+      session: `ps-${i}`,
+      turn: `pt-${i}`,
+      principal: `pp-${i % 4}`,
+      feedback: "correction",
+      confidence: 1,
+    }),
+  );
+  const [priorCorrection] = rankFindings(evidence([...priorTurns, ...priorFeedback])).filter(
+    (f) => f.metric === "correction",
+  );
+  assert.deepEqual([priorCorrection?.count, priorCorrection?.samples], [4, 40]);
+
+  const currentCalls = Array.from({ length: 40 }, (_, i) =>
+    Array.from({ length: 4 }, (_, j) =>
+      observation(200 + i * 4 + j, {
+        target: "search",
+        session: `cs-${i}`,
+        turn: `ct-${i}`,
+        principal: `cp-${i % 4}`,
+      }),
+    ),
+  ).flat();
+  const currentFeedback = Array.from({ length: 8 }, (_, i) =>
+    observation(500 + i, {
+      kind: "feedback",
+      target: "search",
+      session: `cs-${i}`,
+      turn: `ct-${i}`,
+      principal: `cp-${i % 4}`,
+      feedback: "correction",
+      confidence: 1,
+    }),
+  );
+  const [currentCorrection] = rankFindings(evidence([...currentCalls, ...currentFeedback])).filter(
+    (f) => f.metric === "correction",
+  );
+  assert.deepEqual([currentCorrection?.count, currentCorrection?.samples], [8, 40]);
+  const day = 86_400_000;
+  const now = 10 * day;
+  assert.equal(
+    isFindingCooledDown(
+      currentCorrection!,
+      [
+        {
+          ...experiment(),
+          base: "base-1",
+          status: "rejected",
+          createdAt: now - day,
+          updatedAt: now - day,
+          finding: priorCorrection!,
+        },
+      ],
+      "base-2",
+      now,
+    ),
+    false,
+    "doubled per-turn correction rate breaks out even with 4x more calls per turn",
+  );
+});
+
+test("latency and redundancy rank by observed callers rather than feedback authors", () => {
+  const widespreadSlow = Array.from({ length: 10 }, (_, i) =>
+    observation(i, {
+      target: "wide_tool",
+      session: `ws-${i}`,
+      turn: `wt-${i}`,
+      principal: `wp-${i}`,
+      durationMs: 5000,
+    }),
+  );
+  const narrowSlow = Array.from({ length: 5 }, (_, i) =>
+    observation(100 + i, {
+      target: "narrow_tool",
+      session: `ns-${i}`,
+      turn: `nt-${i}`,
+      principal: "np-0",
+      durationMs: 5000,
+    }),
+  );
+  const narrowFeedback = observation(150, {
+    kind: "feedback",
+    target: "narrow_tool",
+    session: "ns-0",
+    turn: "nt-0",
+    principal: "np-0",
+    feedback: "correction",
+    confidence: 1,
+  });
+  const prior = evidence([
+    observation(900, { target: "narrow_tool", session: "old", turn: "old", principal: "np-0" }),
+    observation(901, {
+      kind: "feedback",
+      target: "narrow_tool",
+      session: "old",
+      turn: "old",
+      principal: "np-0",
+      feedback: "correction",
+      confidence: 1,
+    }),
+  ]);
+  const latency = rankFindings(
+    evidence([...widespreadSlow, ...narrowSlow, narrowFeedback]),
+    prior,
+  ).filter((f) => f.metric === "latency");
+  assert.equal(latency[0]?.target, "wide_tool");
+  assert.equal(latency[0]?.principals, 10);
+  assert.equal(latency[1]?.target, "narrow_tool");
+  assert.equal(latency[1]?.principals, 1);
+
+  const wideRepeat = Array.from({ length: 3 }, (_, i) => [
+    observation(200 + i * 2, {
+      target: "wide_repeat",
+      session: `wr-${i}`,
+      turn: `wrt-${i}`,
+      principal: `wrp-${i}`,
+      fingerprint: "dup",
+    }),
+    observation(201 + i * 2, {
+      target: "wide_repeat",
+      session: `wr-${i}`,
+      turn: `wrt-${i}`,
+      principal: `wrp-${i}`,
+      fingerprint: "dup",
+    }),
+  ]).flat();
+  const narrowRepeat = Array.from({ length: 5 }, (_, i) =>
+    observation(300 + i, {
+      target: "narrow_repeat",
+      session: "nr-0",
+      turn: "nrt-0",
+      principal: "nrp-0",
+      fingerprint: "dup",
+    }),
+  );
+  const redundancy = rankFindings(evidence([...wideRepeat, ...narrowRepeat])).filter(
+    (f) => f.metric === "redundancy",
+  );
+  assert.equal(redundancy[0]?.target, "wide_repeat");
+  assert.equal(redundancy[0]?.principals, 3);
+  assert.equal(redundancy[1]?.target, "narrow_repeat");
+  assert.equal(redundancy[1]?.principals, 1);
+});

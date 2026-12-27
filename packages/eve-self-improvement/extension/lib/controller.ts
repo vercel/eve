@@ -195,16 +195,33 @@ async function recordInvestigation(
   const db = store(c);
   const key = `investigation:${e.finding.id}`;
   const previous = await db.get<InvestigationRecord>(key);
+  const now = Date.now();
   const rejected = outcome === "no-action" || outcome === "rejected";
+  const sameBase = previous?.lastBase === e.base;
+  const sameOutcome = sameBase && previous.lastOutcome === outcome;
+  const consecutiveRejections =
+    outcome === "merged" || outcome === "shipped"
+      ? 0
+      : rejected
+        ? sameOutcome
+          ? Math.max(1, previous.consecutiveRejections)
+          : (previous?.consecutiveRejections ?? 0) + 1
+        : (previous?.consecutiveRejections ?? 0);
+  const totalInvestigations =
+    sameBase && (previous.lastOutcome === outcome || previous.lastOutcome === "proposed")
+      ? previous.totalInvestigations
+      : (previous?.totalInvestigations ?? 0) + 1;
   const record: InvestigationRecord = {
     findingId: e.finding.id,
     target: e.finding.target,
     metric: e.finding.metric,
-    lastCheckedAt: Date.now(),
+    createdAt: previous?.createdAt ?? now,
+    updatedAt: now,
+    lastCheckedAt: now,
     lastBase: e.base,
     lastOutcome: outcome,
-    consecutiveRejections: rejected ? (previous?.consecutiveRejections ?? 0) + 1 : 0,
-    totalInvestigations: (previous?.totalInvestigations ?? 0) + 1,
+    consecutiveRejections,
+    totalInvestigations,
     lastFinding: {
       count: e.finding.count,
       samples: e.finding.samples,
@@ -619,6 +636,7 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
   if (declined.success) {
     if (declined.data.findingId !== e.finding.id)
       throw new Error("Analyst decision names a different finding");
+    const db = store(c);
     const savedContext = e.context;
     const remainingQueue = e.queue ?? [];
     const reason = `No change justified by the evidence: ${declined.data.reason.slice(0, 4000)}`;
@@ -626,23 +644,25 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
       ...(e.triage ?? []),
       { finding: e.finding, outcome: "no-action", reason: declined.data.reason.slice(0, 400) },
     ];
-    e.status = "rejected";
-    delete e.context;
-    delete e.queue;
-    e.reason = reason;
-    if (!remainingQueue.length && triage.length > 1) e.triage = triage;
-    await save(c, active);
-    await recordInvestigation(c, e, "no-action", declined.data.reason);
+    const { context: _context, queue: _queue, ...withoutTransient } = e;
+    const rejectedExperiment: Experiment = {
+      ...withoutTransient,
+      status: "rejected",
+      reason,
+      updatedAt: Date.now(),
+      ...(!remainingQueue.length && triage.length > 1 && { triage }),
+    };
     const next = remainingQueue[0];
     if (next) {
       const rest = remainingQueue.slice(1);
-      const priorInvestigation = await store(c).get<InvestigationRecord>(
+      const priorInvestigation = await db.get<InvestigationRecord>(
         `investigation:${next.finding.id}`,
       );
+      const now = Date.now();
       const nextExperiment: Experiment = {
         id: digest([next.finding.id, e.base]).slice(0, 24),
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
+        createdAt: now,
+        updatedAt: now,
         rootSession: e.rootSession,
         ...(e.previousRootSessions && { previousRootSessions: e.previousRootSessions }),
         ...(e.requester && { requester: e.requester }),
@@ -674,10 +694,15 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
         attempts: 0,
         checks: [],
       };
+      await db.put(`experiment:${e.id}`, rejectedExperiment, c.privacy.ledgerDays);
+      await recordInvestigation(c, e, "no-action", declined.data.reason);
       active.experiment = nextExperiment;
       await save(c, active);
       return { action: "analyze", lease, payload: analysisPayload(nextExperiment) };
     }
+    await recordInvestigation(c, e, "no-action", declined.data.reason);
+    active.experiment = rejectedExperiment;
+    await save(c, active);
     return { action: "done", lease };
   }
   if ((parsed as { decision?: unknown } | null)?.decision === "no-action")
