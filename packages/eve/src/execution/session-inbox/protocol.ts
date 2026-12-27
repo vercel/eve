@@ -61,7 +61,6 @@ export function decodeSessionInboxPayload(value: unknown): DecodedSessionInbox {
           preserveAuthAttributes: command.preserveAuthAttributes,
         }),
         ...(command.steeredBy !== undefined && { steeredBy: command.steeredBy }),
-        ...(command.handoffPortal !== undefined && { handoffPortal: command.handoffPortal }),
         ...(command.reply === true && { reply: true }),
       };
     }

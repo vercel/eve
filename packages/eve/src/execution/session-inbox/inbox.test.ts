@@ -791,21 +791,6 @@ describe("createSessionInbox", () => {
     expect(auth.return).not.toHaveBeenCalled();
   });
 
-  it("removes a source from claimedTokens when its reader fails with a non-takeover error", async () => {
-    const failure = new Error("transport broken");
-    const broken = createMockHook({
-      reads: [Promise.reject(failure)],
-      token: "stable",
-    });
-    installHooks(broken);
-    const inbox = createSessionInbox(workflowInboxTransport("session-1"));
-
-    await inbox.claimSessionHook("stable");
-    await expect(inbox.next()).rejects.toBe(failure);
-    expect(inbox.claimedTokens).toEqual([]);
-    await inbox.dispose();
-  });
-
   it("cancels whenTakenOver via LocalCancelController without an AbortController", async () => {
     installHooks(createMockHook({ token: "stable" }));
     const inbox = createSessionInbox(workflowInboxTransport("session-1"));

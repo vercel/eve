@@ -10,6 +10,7 @@ import { prewarmWorkflowSession } from "#hosts/workflow/runtime/session-prewarm.
 import { readRemoteChildBinding } from "#execution/child-binding.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { context, trace } from "@opentelemetry/api";
 import {
   EntityConflictError,
   HookConflictError,
@@ -34,7 +35,6 @@ import {
   buildSessionAttributes,
   buildSubagentRootAttributes,
   EVE_DIRECT_REPLY_ATTRIBUTE,
-  EVE_HANDOFF_PORTAL_ATTRIBUTE,
   EVE_STREAM_VERSION_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
   EVE_PREWARM_ATTRIBUTE,
@@ -53,11 +53,7 @@ import {
   type WorkflowFunction,
   type WorkflowMetadata,
 } from "#hosts/workflow/runtime/runtime.js";
-import {
-  assertStartClaims,
-  pinRunId,
-  withWorkflowStartContext,
-} from "#hosts/workflow/runtime/start-claim.js";
+import { assertStartClaims, pinRunId } from "#hosts/workflow/runtime/start-claim.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { runtimeNodeId } from "#execution/session/session-agent.js";
 import { normalizeEveAttributes } from "#shared/normalize-attributes.js";
@@ -72,16 +68,7 @@ import {
   readSessionStreamVersion,
 } from "#execution/session-event-stream.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
-import {
-  prepareInitialEntry,
-  resolveDefaultSessionRetention,
-  type SessionRuntimeConfig,
-} from "#execution/initial-entry.js";
-import { resolveSessionAgentFromSource } from "#execution/session/runtime-artifacts-source.js";
-import type {
-  AgentWorkflowRetentionDefinition,
-  AgentWorkflowVmDefinition,
-} from "#shared/agent-definition.js";
+import { prepareInitialEntry, type SessionRuntimeConfig } from "#execution/initial-entry.js";
 import {
   activeCommandResult,
   identifyCommand,
@@ -99,6 +86,7 @@ import {
   sessionAddressAttributes,
   sessionMembersAttribute,
 } from "#execution/session-members.js";
+import { isAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
   sessionCommandHookToken,
@@ -124,7 +112,6 @@ import {
   requireSessionId,
   resolveSessionInbox,
   resumeSessionInbox,
-  type ResumeSessionInboxOptions,
 } from "#hosts/workflow/session-inbox/resume.js";
 import { logicalSessionToken } from "#shared/session-inbox-address.js";
 import {
@@ -169,42 +156,6 @@ function sessionHandle(
 export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
   installWorkflowHost();
   const servedAgent = config?.compiledArtifactsSource?.agentId;
-  let portalConfigPromise:
-    | Promise<{
-        readonly retention?: AgentWorkflowRetentionDefinition;
-        readonly workflowVm?: AgentWorkflowVmDefinition;
-      }>
-    | undefined;
-  const resolvePortalConfig = (): Promise<
-    | {
-        readonly retention?: AgentWorkflowRetentionDefinition;
-        readonly workflowVm?: AgentWorkflowVmDefinition;
-      }
-    | undefined
-  > => {
-    if (config === undefined) return Promise.resolve(undefined);
-    portalConfigPromise ??= (async () => {
-      const agent =
-        config.agent ??
-        (await resolveSessionAgentFromSource({
-          compiledArtifactsSource: config.compiledArtifactsSource,
-          ...(config.dynamicSubagentAgentConfig !== undefined && {
-            dynamicSubagentAgentConfig: config.dynamicSubagentAgentConfig,
-          }),
-          nodeId: config.nodeId,
-        }));
-      return {
-        retention: resolveDefaultSessionRetention(agent),
-        ...(agent.settings.workflowVm !== undefined && { workflowVm: agent.settings.workflowVm }),
-      };
-    })().catch(() => {
-      portalConfigPromise = undefined;
-      return { retention: 0 as AgentWorkflowRetentionDefinition };
-    });
-    return portalConfigPromise;
-  };
-  const resumeOptions: ResumeSessionInboxOptions | undefined =
-    config === undefined ? undefined : { portal: { resolve: resolvePortalConfig } };
   const startSession = async (
     input: RunInput,
     predecessor?: SessionPredecessor,
@@ -240,7 +191,6 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
     const attributes = {
       ...sessionAttributes,
       [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
-      [EVE_HANDOFF_PORTAL_ATTRIBUTE]: "1",
       [EVE_PREWARM_ATTRIBUTE]: "1",
       [EVE_STREAM_VERSION_ATTRIBUTE]: EVE_MESSAGE_STREAM_VERSION,
       [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
@@ -324,7 +274,7 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
     const { continuationToken, successor } = input;
     const command = identifyCommand(input.command);
     try {
-      return await dispatchWorkflowCommand(continuationToken, command, resumeOptions);
+      return await dispatchWorkflowCommand(continuationToken, command);
     } catch (error) {
       if (!(error instanceof StrandedSessionOwnerError)) throw error;
       if (command.kind !== "send" || successor === undefined) {
@@ -359,7 +309,7 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
     async dispatchSession<TCommand extends SessionCommand>(
       input: DispatchSessionInput<TCommand>,
     ): Promise<SessionCommandResult<TCommand>> {
-      return await dispatchWorkflowSessionCommand(input, resumeOptions);
+      return await dispatchWorkflowSessionCommand(input);
     },
 
     async getEventStream(
@@ -437,7 +387,6 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
 async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
   token: string | SessionInboxAddress,
   command: TCommand,
-  resumeOptions?: ResumeSessionInboxOptions,
 ): Promise<SessionCommandResult<TCommand>> {
   if (command.kind === "prewarm") {
     return (
@@ -454,10 +403,7 @@ async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
   let inbox: string | undefined;
   let startAddress: string | undefined;
   try {
-    const resumed =
-      resumeOptions === undefined
-        ? await resumeSessionInbox(token, command)
-        : await resumeSessionInbox(token, command, resumeOptions);
+    const resumed = await resumeSessionInbox(token, command);
     inbox = resumed.inbox;
     startAddress = resumed.startAddress;
     hook = { runId: resumed.ownerRunId, sessionId: await resumed.sessionId };
@@ -556,12 +502,11 @@ function sessionStrandedError(
 
 export async function dispatchWorkflowSessionCommand<TCommand extends SessionCommand>(
   input: DispatchSessionInput<TCommand>,
-  resumeOptions?: ResumeSessionInboxOptions,
 ): Promise<SessionCommandResult<TCommand>> {
   const address = { sessionId: input.sessionId, inbox: input.inbox };
   const command = identifyCommand(input.command);
   try {
-    return await dispatchWorkflowCommand(address, command, resumeOptions);
+    return await dispatchWorkflowCommand(address, command);
   } catch (error) {
     if (!(error instanceof StrandedSessionOwnerError)) throw error;
     return await settleStrandedCommand(address, command, error);
@@ -759,6 +704,14 @@ async function resolveCurrentPrewarmDeploymentId(): Promise<string | undefined> 
   const world = await getWorld();
   if (world.capabilities?.deploymentAffinity !== true) return undefined;
   return (await world.getDeploymentId?.())?.trim() || undefined;
+}
+
+async function withWorkflowStartContext<TResult>(callback: () => Promise<TResult>) {
+  const activeContext = context.active();
+  const workflowContext = isAgentTraceContext(activeContext)
+    ? trace.deleteSpan(activeContext)
+    : activeContext;
+  return await context.with(workflowContext, callback);
 }
 
 registerDefaultSessionRuntimeFactory((options) =>

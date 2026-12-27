@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { workflowOwnerPorts } from "#hosts/workflow/session/entry.js";
+import { workflowEntry, workflowOwnerPorts } from "#hosts/workflow/session/entry.js";
 import { bootInitialOwner } from "#execution/session/owner-boot.js";
 import { createSessionInbox } from "#execution/session-inbox/inbox.js";
+import { SESSION_CHECKPOINT_VERSION } from "#execution/session/checkpoint.js";
+import { createTestSessionState } from "#testing/session-state.js";
+import { prepareSuccessorStep } from "#hosts/workflow/session/handoff-steps.js";
 import { startSessionTimeoutStep } from "#hosts/workflow/session/timeout-steps.js";
 import { resolveInitialTurnCallerStep } from "#hosts/workflow/subagents/parent-notification.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
@@ -57,6 +60,19 @@ vi.mock("../runtime/hook-ownership.js", () => ({
 vi.mock("../../../execution/eve-workflow-attributes.js", () => ({
   readChannelRequestId: vi.fn(),
   readRootSessionId: vi.fn(),
+}));
+vi.mock("./handoff-steps.js", () => ({
+  endRetiredTaskRunsStep: vi.fn(),
+  prepareSuccessorStep: vi.fn(async () => ({ kind: "source-gone" as const })),
+  readSessionStreamTailStep: vi.fn(),
+  signalSessionAnchorStep: vi.fn(),
+  signalSessionOwnerActivationStep: vi.fn(),
+}));
+vi.mock("./handoff.js", () => ({
+  claimHandoffHooks: vi.fn(async () => {}),
+  claimHandoffLease: vi.fn(async () => {}),
+  sendSessionHandover: vi.fn(async () => {}),
+  sessionAnchorToken: (sessionId: string) => `${sessionId}:anchor`,
 }));
 
 function deferred<T>(): Deferred<T> {
@@ -403,5 +419,56 @@ describe("bootInitialOwner", () => {
 
     await boot!.session.sessionTimeoutControl!.start();
     expect(startSessionTimeoutStep).toHaveBeenCalledWith(expect.objectContaining({ retention: 0 }));
+  });
+
+  it("omits history and forwards ownerAttributes when preparing a handoff successor", async () => {
+    const sessionState = createTestSessionState({
+      continuationToken: "channel:current",
+      sessionId: "session-1",
+    });
+
+    await workflowEntry({
+      activationToken: "source-1:handoff:0",
+      attemptKey: "source-1:0",
+      checkpoint: {
+        admittedDeliveryKeys: ["delivery-1"],
+        history: [{ content: "large prior conversation", kind: "user", role: "user" }],
+        retention: 0,
+        serializedContext: { "eve.bundle": { source: { kind: "bundled" } } },
+        sessionState,
+        sessionTimeoutMs: 60_000,
+        version: SESSION_CHECKPOINT_VERSION,
+      },
+      delivery: { kind: "deliver", payloads: [{ message: "hello" }] },
+      handoffVersion: 3,
+      hookTokens: ["eve:session:session-1:inbox"],
+      kind: "handoff",
+      ownerAttributesStamped: true,
+      ownerDeploymentId: "deployment-2",
+      sessionId: "session-1",
+      sessionWritable: new WritableStream<Uint8Array>(),
+      sourceEveVersion: "1.2.3",
+      sourceRunId: "source-1",
+    });
+
+    expect(prepareSuccessorStep).toHaveBeenCalledWith({
+      migration: {
+        checkpoint: {
+          serializedContext: { "eve.bundle": { source: { kind: "bundled" } } },
+          sessionState,
+          sessionTimeoutMs: 60_000,
+        },
+        kind: "current",
+      },
+      ownerAttributes: {
+        sourceEveVersion: "1.2.3",
+        stamped: true,
+      },
+      sessionId: "session-1",
+      source: {
+        hookTokens: ["eve:session:session-1:inbox"],
+        runId: "source-1",
+      },
+    });
   });
 });

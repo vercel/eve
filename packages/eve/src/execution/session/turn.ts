@@ -232,14 +232,12 @@ export class SessionExecution {
       const observation = this.input.inbox.handoverObservation;
       const handover =
         observation?.attemptKey === this.observedHandoverAttemptKey ? undefined : observation;
-      const abortPortals = this.input.queue.takeUnusedPortals();
       const stepInput = nextStepInput;
       const taskWake = stepInput !== undefined && "taskWake" in stepInput;
       const result = await cursor.advanceWithHistory((state) => {
         const run = (recover?: TurnStepInput["recover"]) =>
           this.input.host.runTurnStep({
             ...state,
-            ...(abortPortals.length > 0 && { abortPortals }),
             handover,
             abortSignal: turn.signal,
             caller,

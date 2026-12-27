@@ -3,13 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeliverHookPayload } from "#channel/types.js";
 import { createTestSessionState } from "#testing/session-state.js";
 import { SessionHandoff, type SessionOwnerActivation } from "#hosts/workflow/session/handoff.js";
-import type { HandoffPortalDescriptor } from "#execution/session/entry-input.js";
 import { SESSION_CHECKPOINT_VERSION } from "#execution/session/checkpoint.js";
 import type { TurnSelection } from "#execution/session/input-queue.js";
 import type { SessionInboxHandle, SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 
-const abortHandoffPortalStepMock = vi.fn();
-const deliverHandoffPortalStepMock = vi.fn();
 const reportSessionHandoffRetainedStepMock = vi.fn();
 const sendSessionHandoverPartStepMock = vi.fn();
 const reportHandoverPartStuckStepMock = vi.fn();
@@ -25,13 +22,11 @@ const watchedRuns: string[] = [];
 const endedRuns = new Set<string>();
 
 vi.mock("#hosts/workflow/session/handoff-steps.js", () => ({
-  abortHandoffPortalStep: (...args: unknown[]) => abortHandoffPortalStepMock(...args),
-  deliverHandoffPortalStep: (...args: unknown[]) => deliverHandoffPortalStepMock(...args),
   hasRunEndedStep: async (input: { runId: string }) => endedRuns.has(input.runId),
   reportHandoverPartStuckStep: (...args: unknown[]) => reportHandoverPartStuckStepMock(...args),
   reportSessionHandoffRetainedStep: (...args: unknown[]) =>
     reportSessionHandoffRetainedStepMock(...args),
-  reportSessionTakenOverOutsideAttemptStep: vi.fn(async () => {}),
+  reportSessionTakenOverOutsideAttemptStep: vi.fn(),
   sendSessionHandoverPartStep: (...args: unknown[]) => sendSessionHandoverPartStepMock(...args),
   startSuccessorStep: (...args: unknown[]) => startSuccessorStepMock(...args),
 }));
@@ -461,139 +456,26 @@ describe("SessionHandoff", () => {
     );
   });
 
-  it("pre-creates anchor and activation hooks when idle, reuses them on transfer, and disposes unused hooks", async () => {
-    installActivation();
+  it("pre-creates anchor and next activation hook when idle and reuses the prepared hook on transfer", async () => {
+    installActivation({ error: new Error("first failed"), kind: "failed", payloads: [] });
     startSuccessorStepMock.mockResolvedValue(STARTED);
-    const handoff = createHandoff(createInbox({ takenOver: true }));
+    const handoff = createHandoff(createInbox());
 
     handoff.prepareWhenIdle();
     handoff.prepareWhenIdle();
     expect(created.map((hook) => hook.token)).toEqual(["session-1:anchor", "owner-1:handoff:0"]);
 
     await expect(handoff.tryTransfer(selection("deployment-b"), state())).resolves.toEqual({
-      kind: "transferred",
+      kind: "retained",
+      reason: "activation-failed",
     });
-    expect(created.map((hook) => hook.token)).toEqual(["session-1:anchor", "owner-1:handoff:0"]);
+    expect(created.filter((hook) => hook.token === "owner-1:handoff:0")).toHaveLength(1);
 
     handoff.prepareWhenIdle();
-    const unused = created.find((hook) => hook.token === "owner-1:handoff:1");
-    expect(unused).toBeDefined();
-    await handoff.disposeAnchor();
-    expect(unused?.dispose).toHaveBeenCalledOnce();
+    expect(created.map((hook) => hook.token)).toContain("owner-1:handoff:1");
   });
 
-  it("does not arm the 5-minute boot deadline timer when takeover already completed", async () => {
-    installActivation();
-    startSuccessorStepMock.mockResolvedValue(STARTED);
-    const inbox = createInbox({
-      claimedTokens: [],
-      hasPending: () => true,
-      takenOver: true,
-      takenOverNow: true,
-    });
-
-    await expect(
-      createHandoff(inbox).tryTransfer(selection("deployment-b"), state()),
-    ).resolves.toEqual({ kind: "transferred" });
-    expect(sleepMock).not.toHaveBeenCalled();
-  });
-
-  it("transfers via deliverHandoffPortalStep and strips handoffPortal from the forwarded delivery", async () => {
-    installActivation();
-    const portal = portalDescriptor("deployment-b");
-    deliverHandoffPortalStepMock.mockResolvedValue({ kind: "delivered", runId: portal.hook.runId });
-    const inbox = createInbox({ takenOver: true });
-    const handoff = createHandoff(inbox);
-
-    await expect(handoff.tryTransfer(selection("deployment-b", portal), state())).resolves.toEqual({
-      kind: "transferred",
-    });
-
-    expect(deliverHandoffPortalStepMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        activationToken: "owner-1:handoff:0",
-        attemptKey: "owner-1:0",
-        portal: portal.hook,
-      }),
-    );
-    expect(deliverHandoffPortalStepMock.mock.calls[0]![0].delivery).not.toHaveProperty(
-      "handoffPortal",
-    );
-    expect(startSuccessorStepMock).not.toHaveBeenCalled();
-    expect(handoff.takeUnusedPortals()).toEqual([]);
-  });
-
-  it("falls back to startSuccessorStep with abortPortal when the portal reports portal-gone", async () => {
-    installActivation();
-    const portal = portalDescriptor("deployment-b");
-    deliverHandoffPortalStepMock.mockResolvedValue({ kind: "portal-gone" });
-    startSuccessorStepMock.mockResolvedValue(STARTED);
-    const handoff = createHandoff(createInbox({ takenOver: true }));
-
-    await expect(handoff.tryTransfer(selection("deployment-b", portal), state())).resolves.toEqual({
-      kind: "transferred",
-    });
-
-    expect(startSuccessorStepMock).toHaveBeenCalledWith(
-      expect.objectContaining({ abortPortal: portal.hook }),
-    );
-  });
-
-  it("aborts a portal whose retention does not match the checkpoint and falls back to startSuccessorStep", async () => {
-    installActivation();
-    const portal = portalDescriptor("deployment-b", 0);
-    startSuccessorStepMock.mockResolvedValue(STARTED);
-    const handoff = createHandoff(createInbox({ takenOver: true }));
-
-    await expect(handoff.tryTransfer(selection("deployment-b", portal), state())).resolves.toEqual({
-      kind: "transferred",
-    });
-
-    expect(deliverHandoffPortalStepMock).not.toHaveBeenCalled();
-    expect(startSuccessorStepMock).toHaveBeenCalledWith(
-      expect.objectContaining({ abortPortal: portal.hook }),
-    );
-  });
-
-  it("records unused portals for off-critical-path cleanup when ownership is retained", async () => {
-    installActivation();
-    const portal = portalDescriptor("deployment-a");
-    const handoff = createHandoff(createInbox());
-
-    await expect(handoff.tryTransfer(selection("deployment-a", portal), state())).resolves.toEqual({
-      kind: "retained",
-      reason: "same-deployment",
-    });
-
-    expect(handoff.takeUnusedPortals()).toEqual([portal.hook]);
-    expect(handoff.takeUnusedPortals()).toEqual([]);
-  });
-
-  it("keeps the boot deadline armed and retries portal abort on ambiguous deliverHandoffPortalStep errors", async () => {
-    installActivation();
-    const portal = portalDescriptor("deployment-b");
-    deliverHandoffPortalStepMock.mockRejectedValue(new Error("delivery timed out"));
-    abortHandoffPortalStepMock.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
-      endedRuns.add(portal.hook.runId);
-    });
-    const deadline = Promise.withResolvers<void>();
-    sleepMock.mockReturnValueOnce(deadline.promise);
-    const inbox = createInbox();
-
-    const outcome = createHandoff(inbox).tryTransfer(selection("deployment-b", portal), state());
-    await vi.waitFor(() => expect(sleepMock).toHaveBeenCalledOnce());
-    expect(watchedRuns).toEqual([portal.hook.runId]);
-
-    deadline.resolve();
-    await expect(outcome).resolves.toEqual({ kind: "retained", reason: "activation-failed" });
-    expect(abortHandoffPortalStepMock).toHaveBeenCalledTimes(2);
-    expect(inbox.claimSessionHooks).toHaveBeenCalledWith(["channel:current"], { force: true });
-    expect(inbox.claimSessionHook).toHaveBeenCalledWith("eve:session:session-1:inbox", {
-      force: true,
-    });
-  });
-
-  it("disposes preparedActivation on adoptTakeover and disposes anchor even if preparedActivation dispose fails", async () => {
+  it("disposes preparedActivation on adoptTakeover", async () => {
     installActivation();
     const handoff = createHandoff(createInbox());
     handoff.prepareWhenIdle();
@@ -601,57 +483,55 @@ describe("SessionHandoff", () => {
 
     await handoff.adoptTakeover();
     expect(prepared.dispose).toHaveBeenCalledOnce();
+  });
 
+  it("disposes preparedActivation on awaitAnchoredResult", async () => {
+    installActivation();
+    const handoff = createHandoff(createInbox());
     handoff.prepareWhenIdle();
-    const nextPrepared = created.find(
-      (hook) => hook.token === "owner-1:handoff:0" && hook !== prepared,
-    )!;
+    const prepared = created.find((hook) => hook.token === "owner-1:handoff:0")!;
+
+    await expect(handoff.awaitAnchoredResult()).resolves.toEqual({ output: "done" });
+    expect(prepared.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("still disposes the anchor when disposing preparedActivation fails", async () => {
+    installActivation();
+    const handoff = createHandoff(createInbox());
+    handoff.prepareWhenIdle();
+    const prepared = created.find((hook) => hook.token === "owner-1:handoff:0")!;
     const anchor = created.find((hook) => hook.token === "session-1:anchor")!;
-    nextPrepared.dispose.mockRejectedValueOnce(new Error("dispose failed"));
+    prepared.dispose.mockRejectedValueOnce(new Error("dispose failed"));
 
     await expect(handoff.disposeAnchor()).rejects.toThrow("dispose failed");
     expect(anchor.dispose).toHaveBeenCalledOnce();
   });
 
-  it("keeps portalUnconfirmed armed and schedules a retry when deadline abort fails", async () => {
+  it("hands over immediately without arming the boot deadline timer when already taken over", async () => {
     installActivation();
-    const portal = portalDescriptor("deployment-b");
-    deliverHandoffPortalStepMock.mockRejectedValue(new Error("delivery timed out"));
-    abortHandoffPortalStepMock
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error("cancel transiently failed"))
-      .mockImplementationOnce(async () => {
-        endedRuns.add(portal.hook.runId);
-      });
-    const firstDeadline = Promise.withResolvers<void>();
-    const retryDeadline = Promise.withResolvers<void>();
-    sleepMock.mockReturnValueOnce(firstDeadline.promise).mockReturnValueOnce(retryDeadline.promise);
-    const inbox = createInbox();
+    let takenOver = false;
+    let claimedTokens = ["eve:session:session-1:inbox"];
+    const inbox = createInbox({
+      claimedTokens,
+      takenOver: true,
+    });
+    Object.defineProperty(inbox, "claimedTokens", {
+      get: () => claimedTokens,
+    });
+    Object.defineProperty(inbox, "takenOver", {
+      get: () => takenOver,
+    });
+    startSuccessorStepMock.mockImplementation(async () => {
+      claimedTokens = [];
+      takenOver = true;
+      return STARTED;
+    });
 
-    const outcome = createHandoff(inbox).tryTransfer(selection("deployment-b", portal), state());
-    await vi.waitFor(() => expect(sleepMock).toHaveBeenCalledTimes(1));
-
-    firstDeadline.resolve();
-    await vi.waitFor(() => expect(sleepMock).toHaveBeenCalledTimes(2));
-    expect(sleepMock).toHaveBeenLastCalledWith(10_000);
-
-    retryDeadline.resolve();
-    await expect(outcome).resolves.toEqual({ kind: "retained", reason: "activation-failed" });
-    expect(abortHandoffPortalStepMock).toHaveBeenCalledTimes(3);
-  });
-
-  it("disposes a deferred portalHook off-critical-path in prepareWhenIdle and on disposeAnchor", async () => {
-    installActivation();
-    const disposePortalOnPark = vi.fn(async () => {});
-    const parkedHandoff = createHandoff(createInbox(), disposePortalOnPark);
-    parkedHandoff.prepareWhenIdle();
-    parkedHandoff.prepareWhenIdle();
-    expect(disposePortalOnPark).toHaveBeenCalledOnce();
-
-    const disposePortalOnExit = vi.fn(async () => {});
-    const exitingHandoff = createHandoff(createInbox(), disposePortalOnExit);
-    await exitingHandoff.disposeAnchor();
-    expect(disposePortalOnExit).toHaveBeenCalledOnce();
+    await expect(
+      createHandoff(inbox).tryTransfer(selection("deployment-b"), state()),
+    ).resolves.toEqual({ kind: "transferred" });
+    expect(sleepMock).not.toHaveBeenCalled();
+    expect(sendSessionHandoverPartStepMock).toHaveBeenCalledOnce();
   });
 });
 
@@ -682,34 +562,7 @@ function installActivation(...verdicts: SessionOwnerActivation[]): void {
   });
 }
 
-function portalDescriptor(
-  deploymentId: string,
-  retention?: HandoffPortalDescriptor["retention"],
-): HandoffPortalDescriptor {
-  return {
-    hook: {
-      createdAt: new Date("2026-12-01T00:00:00.000Z"),
-      environment: "preview",
-      hookId: "hook_portal_1",
-      isWebhook: false,
-      ownerId: "team_test",
-      projectId: "prj_test",
-      resumeContext: {
-        deploymentId,
-        encryptionPublicKey: "pub-key",
-        workflowName: "workflow//eve//workflowEntry",
-      },
-      runId: "wrun_portal_1",
-      token: "eve:handoff:portal:1",
-    },
-    ...(retention !== undefined && { retention }),
-  };
-}
-
-function delivery(
-  acceptedDeploymentId: string,
-  handoffPortal?: HandoffPortalDescriptor,
-): DeliverHookPayload {
+function delivery(acceptedDeploymentId: string): DeliverHookPayload {
   return {
     deliveryMetadata:
       acceptedDeploymentId === "latest"
@@ -723,18 +576,14 @@ function delivery(
               payloadIndex: 0,
             },
           ],
-    ...(handoffPortal !== undefined && { handoffPortal }),
     kind: "deliver",
     payloads: [{ message: "hello" }],
   };
 }
 
-function selection(
-  acceptedDeploymentId: string,
-  handoffPortal?: HandoffPortalDescriptor,
-): TurnSelection {
+function selection(acceptedDeploymentId: string): TurnSelection {
   return {
-    delivery: delivery(acceptedDeploymentId, handoffPortal),
+    delivery: delivery(acceptedDeploymentId),
     handoffEligible: true,
     kind: "turn",
     sequences: [0],
@@ -753,14 +602,10 @@ function state() {
   };
 }
 
-function createHandoff(
-  inbox: SessionInboxHandle,
-  disposePortalHook?: () => Promise<void>,
-): SessionHandoff {
+function createHandoff(inbox: SessionInboxHandle): SessionHandoff {
   return new SessionHandoff({
     checkpoint: { sessionTimeoutMs: 60_000 },
     deploymentId: "deployment-a",
-    ...(disposePortalHook !== undefined && { disposePortalHook }),
     inbox,
     isInitialOwner: true,
     sessionId: "session-1",
@@ -773,7 +618,6 @@ function createInbox(
     readonly awaitingHandover?: boolean;
     readonly claimedTokens?: readonly string[];
     readonly takenOver?: boolean;
-    readonly takenOverNow?: boolean;
     readonly unread?: SessionInboxPayload[];
     readonly whenTakenOver?: Promise<void>;
     readonly hasPending?: () => boolean;
@@ -782,7 +626,7 @@ function createInbox(
   return {
     abandonHandover: vi.fn(),
     awaitingHandover: input.awaitingHandover ?? false,
-    takenOver: input.takenOverNow ?? false,
+    takenOver: false,
     whenHandoverSettled: () => new Promise<void>(() => {}),
     claimSessionHook: vi.fn(async () => {}),
     claimSessionHooks: vi.fn(async () => {}),

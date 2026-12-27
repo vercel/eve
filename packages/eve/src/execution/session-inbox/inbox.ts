@@ -293,9 +293,9 @@ export function createSessionInbox<Hook extends InboxHook>(
       }
     } catch (error) {
       if (source.stopping || source.replaced) return;
-      const index = sources.indexOf(source);
-      if (index >= 0) sources.splice(index, 1);
       if (transport.isTakenOver(error)) {
+        const index = sources.indexOf(source);
+        if (index >= 0) sources.splice(index, 1);
         takenOverTokens.add(source.token);
         for (const resolve of arrivalWaiters) resolve();
         arrivalWaiters.clear();

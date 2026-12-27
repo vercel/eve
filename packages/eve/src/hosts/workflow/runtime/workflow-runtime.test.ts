@@ -648,7 +648,6 @@ describe("createWorkflowRuntime#createSession", () => {
         allowSpeculativeDecisions: true,
         attributes: {
           "$eve.direct_reply": "1",
-          "$eve.handoff_portal": "1",
           "$eve.is_otel_trace_enabled": "false",
           "$eve.is_trace_content_visible": "false",
           "$eve.prewarm": "1",
@@ -1020,7 +1019,6 @@ describe("createWorkflowRuntime#createSession", () => {
         attributes: {
           "$eve.channel_request_id": "req_run",
           "$eve.direct_reply": "1",
-          "$eve.handoff_portal": "1",
           "$eve.is_otel_trace_enabled": "false",
           "$eve.is_trace_content_visible": "false",
           "$eve.prewarm": "1",
@@ -1081,7 +1079,6 @@ describe("createWorkflowRuntime#createSession", () => {
       allowSpeculativeDecisions: true,
       attributes: {
         "$eve.direct_reply": "1",
-        "$eve.handoff_portal": "1",
         "$eve.is_otel_trace_enabled": "false",
         "$eve.parent": "parent-session",
         "$eve.parent_call": "call-1",
@@ -1123,7 +1120,6 @@ describe("createWorkflowRuntime#createSession", () => {
       allowSpeculativeDecisions: true,
       attributes: {
         "$eve.direct_reply": "1",
-        "$eve.handoff_portal": "1",
         "$eve.is_otel_trace_enabled": "false",
         "$eve.is_trace_content_visible": "false",
         "$eve.prewarm": "1",

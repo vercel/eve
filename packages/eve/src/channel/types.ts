@@ -2,7 +2,6 @@ import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { ActiveTurnSnapshot } from "#shared/active-turn.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
-import type { HandoffPortalDescriptor } from "#execution/session/entry-input.js";
 
 import type { RemoteChildBinding } from "#execution/child-binding.js";
 import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
@@ -115,7 +114,6 @@ export type SessionCommand =
       readonly principalPolicy?: PrincipalPolicy;
       /** @internal */
       readonly preserveAuthAttributes?: readonly string[];
-      readonly handoffPortal?: HandoffPortalDescriptor;
       readonly reply?: true;
     }
   | ({
@@ -208,7 +206,6 @@ export interface DeliverHookPayload {
   readonly principalPolicy?: PrincipalPolicy;
   /** @internal */
   readonly preserveAuthAttributes?: readonly string[];
-  readonly handoffPortal?: HandoffPortalDescriptor;
   readonly reply?: true;
 }
 

@@ -1,4 +1,3 @@
-import { withoutHandoffPortal } from "#execution/session/entry-input.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { settleDuplicateDeliveryStep } from "#hosts/workflow/session/settle-duplicate-delivery-step.js";
 
@@ -81,13 +80,7 @@ export async function admitSessionInboxPayload(
       const admission = input.queue.enqueueDelivery(command);
       if (admission === undefined) {
         await input.cursor.advance((state) =>
-          settleDuplicateDeliveryStep({
-            ...state,
-            ...(command.handoffPortal !== undefined && {
-              abortPortal: command.handoffPortal.hook,
-            }),
-            delivery: withoutHandoffPortal(command),
-          }),
+          settleDuplicateDeliveryStep({ ...state, delivery: command }),
         );
         return { kind: "consumed" };
       }

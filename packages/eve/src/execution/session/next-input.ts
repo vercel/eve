@@ -52,26 +52,13 @@ export async function nextTurnDelivery(input: {
         ? { kind: selected.control }
         : { kind: selected.control, origin: selected.origin };
     if (selected?.kind === "turn") {
-      const portal = selected.delivery.handoffPortal;
       const routed = await cursor.advance((state) =>
         ingestDelivery({ ...state, delivery: selected.delivery }),
       );
       const endAfterRoute = pendingSessionEnd(cursor.serializedContext);
-      if (endAfterRoute !== undefined) {
-        if (portal !== undefined) queue.recordUnusedPortal(portal.hook);
-        return { kind: "end", ...endAfterRoute };
-      }
-      if (routed.kind === "cancel-turn") {
-        if (portal !== undefined) queue.recordUnusedPortal(portal.hook);
-        return { kind: "cancel-turn" };
-      }
-      if (routed.kind === "consumed") {
-        if (portal !== undefined) queue.recordUnusedPortal(portal.hook);
-        continue;
-      }
-      if (portal !== undefined && routed.delivery.handoffPortal === undefined) {
-        queue.recordUnusedPortal(portal.hook);
-      }
+      if (endAfterRoute !== undefined) return { kind: "end", ...endAfterRoute };
+      if (routed.kind === "cancel-turn") return { kind: "cancel-turn" };
+      if (routed.kind === "consumed") continue;
       return { ...selected, delivery: routed.delivery };
     }
 

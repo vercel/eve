@@ -56,7 +56,6 @@ import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 import { resolveRuntimeModelReference } from "#models/resolve-model.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
-import { withoutHandoffPortal } from "#execution/session/entry-input.js";
 import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
 import { RuntimeActionSettlementTimesKey } from "#execution/runtime-action-settlement-state.js";
 import { readPendingHistory, withoutPendingHistory } from "#execution/session/pending-history.js";
@@ -292,8 +291,7 @@ async function runSessionStepBody(
   pendingFlush: PendingInstrumentationFlush,
   host: SessionStepHost,
 ): Promise<DurableStepResult> {
-  const rawDelivery =
-    input.input?.delivery === undefined ? undefined : withoutHandoffPortal(input.input.delivery);
+  const rawDelivery = input.input?.delivery;
   let delivery = rawDelivery;
   const runtimeResults = input.input?.runtimeResults;
 

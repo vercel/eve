@@ -2,10 +2,6 @@ import type { DeliverHookPayload, DeliverPayload, SessionAuthContext } from "#ch
 import { DELIVERY_IDEMPOTENCY_WINDOW } from "#channel/delivery-idempotency.js";
 import { coalesceDeliveries } from "#execution/session/delivery-batches.js";
 import {
-  withoutHandoffPortal,
-  type HandoffPortalHookHandle,
-} from "#execution/session/entry-input.js";
-import {
   canCoalesceFollowup,
   canCoalesceSteering,
   isSteeringDelivery,
@@ -64,27 +60,8 @@ export type SessionInputSelection =
 export class SessionInputQueue {
   private readonly entries: QueuedSessionInput[] = [];
   private readonly admittedKeys: Set<string>;
-  private readonly unusedPortals: HandoffPortalHookHandle[] = [];
   private nextSequence = 0;
   private prewarmDeploymentId: string | undefined;
-
-  recordUnusedPortal(portal: HandoffPortalHookHandle): void {
-    this.unusedPortals.push(portal);
-  }
-
-  takeUnusedPortals(): HandoffPortalHookHandle[] {
-    return this.unusedPortals.splice(0);
-  }
-
-  drainAllUnusedPortals(): HandoffPortalHookHandle[] {
-    const portals = this.unusedPortals.splice(0);
-    for (const entry of this.entries) {
-      if (entry.kind === "delivery" && entry.delivery.handoffPortal !== undefined) {
-        portals.push(entry.delivery.handoffPortal.hook);
-      }
-    }
-    return portals;
-  }
 
   prepareOnDeployment(deploymentId: string): void {
     this.prewarmDeploymentId = deploymentId;
@@ -239,14 +216,9 @@ export class SessionInputQueue {
     );
     const steering = end === -1 ? eligible : eligible.slice(0, end);
     this.retain((entry) => entry.kind !== "delivery" || !steering.includes(entry));
-    for (const entry of steering) {
-      if (entry.delivery.handoffPortal !== undefined) {
-        this.recordUnusedPortal(entry.delivery.handoffPortal.hook);
-      }
-    }
     return {
       ...contextOf(steering),
-      delivery: withoutHandoffPortal(combine(steering)),
+      delivery: combine(steering),
       handoffEligible: false,
       kind: "turn",
       sequences: steering.map(({ sequence }) => sequence),
@@ -265,22 +237,14 @@ export class SessionInputQueue {
     const turnEntries = [first, ...this.takeFollowingDeliveriesFrom(first)];
     const sequences = turnEntries.map(({ sequence }) => sequence);
     const combined = combine(turnEntries);
-    const handoffEligible =
-      sequences.length === 1 &&
-      sequences[0] === options?.freshSequence &&
-      combined.caller === undefined &&
-      this.entries.length === 0;
-    if (!handoffEligible) {
-      for (const entry of turnEntries) {
-        if (entry.delivery.handoffPortal !== undefined) {
-          this.recordUnusedPortal(entry.delivery.handoffPortal.hook);
-        }
-      }
-    }
     return {
       ...contextOf(turnEntries),
-      delivery: handoffEligible ? combined : withoutHandoffPortal(combined),
-      handoffEligible,
+      delivery: combined,
+      handoffEligible:
+        sequences.length === 1 &&
+        sequences[0] === options?.freshSequence &&
+        combined.caller === undefined &&
+        this.entries.length === 0,
       kind: "turn",
       sequences,
     };

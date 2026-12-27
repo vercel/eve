@@ -14,18 +14,8 @@ import {
   type SessionInboxPayload,
 } from "#execution/session-inbox/inbox.js";
 import type { TurnSelection } from "#execution/session/input-queue.js";
+import type { SessionHandoffStart, WorkflowEntryResult } from "#execution/session/entry-input.js";
 import {
-  handoffLeaseToken,
-  withoutHandoffPortal,
-  type HandoffPortalDescriptor,
-  type HandoffPortalHookHandle,
-  type SessionHandoffStart,
-  type WorkflowEntryResult,
-} from "#execution/session/entry-input.js";
-import {
-  abortHandoffPortalStep,
-  abortHandoffPortalsStep,
-  deliverHandoffPortalStep,
   hasRunEndedStep,
   reportHandoverPartStuckStep,
   reportSessionHandoffRetainedStep,
@@ -67,7 +57,6 @@ interface SessionHandoffInput {
     "admittedDeliveryKeys" | "history" | "serializedContext" | "sessionState" | "version"
   >;
   readonly deploymentId: string;
-  readonly disposePortalHook?: () => Promise<void>;
   readonly inbox: SessionInboxHandle;
   readonly isInitialOwner: boolean;
   readonly sessionId: string;
@@ -98,7 +87,7 @@ export function sessionAnchorToken(sessionId: string): string {
 
 export async function claimHandoffLease(attemptKey: string): Promise<void> {
   await claimHookOwnership(
-    createHook<never>({ minRetention: "7d", token: handoffLeaseToken(attemptKey) }),
+    createHook<never>({ minRetention: "7d", token: `eve:handoff:lease:${attemptKey}` }),
   );
 }
 
@@ -133,7 +122,6 @@ function verdictRunId(settled: AttemptSettlement): string | undefined {
 }
 
 const HANDOFF_BOOT_DEADLINE_MS = 5 * 60_000;
-const PORTAL_ABORT_RETRY_DELAY_MS = 10_000;
 
 export async function sendSessionHandover(input: {
   readonly attemptKey: string;
@@ -193,67 +181,39 @@ type RetainedAttempt = {
 export class SessionHandoff {
   private readonly input: SessionHandoffInput;
   private anchor: Hook<WorkflowEntryResult> | undefined;
-  private portalHookDispose: (() => Promise<void>) | undefined;
-  private preparedActivation:
-    | { readonly attempt: number; readonly hook: Hook<SessionOwnerActivation> }
-    | undefined;
-  private readonly unusedPortals: HandoffPortalHookHandle[] = [];
+  private preparedActivation: Hook<SessionOwnerActivation> | undefined;
   private readonly incompatibleTargetDeploymentIds = new Set<string>();
   private attempts = 0;
   private worldUnsupported = false;
 
   constructor(input: SessionHandoffInput) {
     this.input = input;
-    this.portalHookDispose = input.disposePortalHook;
   }
 
   prepareWhenIdle(): void {
-    void this.disposePortalHook().catch(() => {});
     if (this.worldUnsupported) return;
     this.ensureAnchor();
     if (this.preparedActivation === undefined) {
       const ownerRunId = getWorkflowMetadata().workflowRunId;
-      const attempt = this.attempts;
-      this.preparedActivation = {
-        attempt,
-        hook: createHook<SessionOwnerActivation>({
-          token: `${ownerRunId}:handoff:${String(attempt)}`,
-        }),
-      };
+      this.preparedActivation = createHook<SessionOwnerActivation>({
+        token: `${ownerRunId}:handoff:${String(this.attempts)}`,
+      });
     }
-  }
-
-  takeUnusedPortals(): HandoffPortalHookHandle[] {
-    return this.unusedPortals.splice(0);
-  }
-
-  async abortUnusedPortals(extra?: readonly HandoffPortalHookHandle[]): Promise<void> {
-    const portals = [...this.unusedPortals.splice(0), ...(extra ?? [])];
-    if (portals.length === 0) return;
-    await abortHandoffPortalsStep({ portals }).catch(() => {});
   }
 
   async tryTransfer(
     selection: TurnSelection,
     state: SessionTransferState,
-    extraAbortPortals?: readonly HandoffPortalHookHandle[],
   ): Promise<SessionTransferOutcome> {
-    const portal = selection.delivery.handoffPortal;
-    const delivery = withoutHandoffPortal(selection.delivery);
-    const retain = (reason: SessionRetainedReason): SessionTransferOutcome => {
-      if (extraAbortPortals !== undefined && extraAbortPortals.length > 0) {
-        this.unusedPortals.push(...extraAbortPortals);
-      }
-      if (portal !== undefined) this.unusedPortals.push(portal.hook);
-      return { kind: "retained", reason };
-    };
+    const { delivery } = selection;
     const targetDeploymentId = readAcceptedDeploymentId(delivery);
-    if (targetDeploymentId === undefined) return retain("missing-deployment");
-    if (targetDeploymentId === this.input.deploymentId) return retain("same-deployment");
+    if (targetDeploymentId === undefined) return { kind: "retained", reason: "missing-deployment" };
+    if (targetDeploymentId === this.input.deploymentId)
+      return { kind: "retained", reason: "same-deployment" };
     if (this.incompatibleTargetDeploymentIds.has(targetDeploymentId))
-      return retain("known-incompatible");
-    if (!selection.handoffEligible) return retain("busy");
-    return await this.transfer(state, targetDeploymentId, { delivery }, portal, extraAbortPortals);
+      return { kind: "retained", reason: "known-incompatible" };
+    if (!selection.handoffEligible) return { kind: "retained", reason: "busy" };
+    return await this.transfer(state, targetDeploymentId, { delivery });
   }
 
   async tryCompactionTransfer(state: SessionTransferState): Promise<SessionTransferOutcome> {
@@ -282,189 +242,89 @@ export class SessionHandoff {
     state: SessionTransferState,
     targetDeploymentId: string,
     start: SessionHandoffStart,
-    portal?: HandoffPortalDescriptor,
-    extraAbortPortals?: readonly HandoffPortalHookHandle[],
   ): Promise<SessionTransferOutcome> {
     const { inbox } = this.input;
-    const retainUnusedPortal = (reason: SessionRetainedReason): SessionTransferOutcome => {
-      if (extraAbortPortals !== undefined && extraAbortPortals.length > 0) {
-        this.unusedPortals.push(...extraAbortPortals);
-      }
-      if (portal !== undefined) this.unusedPortals.push(portal.hook);
-      return { kind: "retained", reason };
-    };
-    if (this.worldUnsupported) return retainUnusedPortal("unsupported-world");
-    if (inbox.awaitingHandover) return retainUnusedPortal("busy");
-    if (!isSessionStateIdleForHandoff(state)) return retainUnusedPortal("not-idle");
+    if (this.worldUnsupported) return { kind: "retained", reason: "unsupported-world" };
+    if (inbox.awaitingHandover) return { kind: "retained", reason: "busy" };
+    if (!isSessionStateIdleForHandoff(state)) return { kind: "retained", reason: "not-idle" };
     const ownerRunId = getWorkflowMetadata().workflowRunId;
-    const prepared = this.preparedActivation;
-    this.preparedActivation = undefined;
-    let attempt: number;
-    let activation: Hook<SessionOwnerActivation>;
-    if (prepared !== undefined && prepared.attempt === this.attempts) {
-      attempt = this.attempts++;
-      activation = prepared.hook;
-    } else {
-      if (prepared !== undefined) await disposeHook(prepared.hook);
-      attempt = this.attempts++;
-      activation = createHook<SessionOwnerActivation>({
+    const attempt = this.attempts++;
+    const activation =
+      this.preparedActivation ??
+      createHook<SessionOwnerActivation>({
         token: `${ownerRunId}:handoff:${String(attempt)}`,
       });
-    }
+    this.preparedActivation = undefined;
     const attemptKey = `${ownerRunId}:${String(attempt)}`;
     const hookTokens = inbox.claimedTokens;
     this.ensureAnchor();
     const attemptEnded = createLocalCancelController();
     const startedAt = Date.now();
     try {
-      const checkpoint: SessionCheckpoint = {
-        ...this.input.checkpoint,
-        ...state,
-        version: SESSION_CHECKPOINT_VERSION,
-      };
-      const portalMatches =
-        portal !== undefined &&
-        portal.hook.resumeContext.deploymentId === targetDeploymentId &&
-        portal.retention === this.input.checkpoint.retention;
-      const pendingExtraAborts =
-        extraAbortPortals !== undefined && extraAbortPortals.length > 0
-          ? extraAbortPortals
-          : undefined;
-      let candidateRunId: string | undefined;
-      let usedPortal = false;
-      let portalUnconfirmed = false;
-      let watch: RunWatch | undefined;
-      if (portalMatches) {
-        try {
-          const delivered = await deliverHandoffPortalStep({
-            ...start,
-            ...(pendingExtraAborts !== undefined && { abortPortals: pendingExtraAborts }),
-            activationToken: activation.token,
-            anchorRunId: this.input.sessionId,
-            attemptKey,
-            checkpoint,
-            hookTokens,
-            portal: portal.hook,
-            sessionWritable: this.input.sessionWritable,
-            sourceRunId: ownerRunId,
-          });
-          if (delivered.kind === "not-idle") return retainUnusedPortal("not-idle");
-          if (delivered.kind === "delivered") {
-            candidateRunId = delivered.runId;
-            usedPortal = true;
-          }
-        } catch {
-          if (pendingExtraAborts !== undefined) this.unusedPortals.push(...pendingExtraAborts);
-          await abortHandoffPortalStep({ portal: portal.hook }).catch(() => {});
-          candidateRunId = portal.hook.runId;
-          usedPortal = true;
-          portalUnconfirmed = true;
-          watch = watchRunEnd(candidateRunId);
+      let candidateRunId: string;
+      try {
+        const started = await startSuccessorStep({
+          ...start,
+          activationToken: activation.token,
+          anchorRunId: this.input.sessionId,
+          attemptKey,
+          checkpoint: { ...this.input.checkpoint, ...state, version: SESSION_CHECKPOINT_VERSION },
+          hookTokens,
+          sessionWritable: this.input.sessionWritable,
+          sourceRunId: ownerRunId,
+          targetDeploymentId,
+        });
+        if (started.kind === "not-idle") return { kind: "retained", reason: "not-idle" };
+        if (started.kind === "unsupported") {
+          this.worldUnsupported = true;
+          return { kind: "retained", reason: "unsupported-world" };
         }
-      }
-      if (candidateRunId === undefined) {
-        try {
-          const started = await startSuccessorStep({
-            ...start,
-            ...(portal !== undefined && { abortPortal: portal.hook }),
-            ...(!portalMatches &&
-              pendingExtraAborts !== undefined && { abortPortals: pendingExtraAborts }),
-            activationToken: activation.token,
-            anchorRunId: this.input.sessionId,
-            attemptKey,
-            checkpoint,
-            hookTokens,
-            sessionWritable: this.input.sessionWritable,
-            sourceRunId: ownerRunId,
-            targetDeploymentId,
-          });
-          if (started.kind === "not-idle") return { kind: "retained", reason: "not-idle" };
-          if (started.kind === "unsupported") {
-            this.worldUnsupported = true;
-            return { kind: "retained", reason: "unsupported-world" };
-          }
-          candidateRunId = started.runId;
-        } catch (error) {
-          if (!portalMatches && pendingExtraAborts !== undefined) {
-            this.unusedPortals.push(...pendingExtraAborts);
-          }
-          const fence = await this.fenceAttempt(attemptKey);
-          if (fence.kind !== "live") {
-            if (fence.kind === "done") await this.holdEveryToken(hookTokens);
-            await this.reportRetained("activation-failed", targetDeploymentId, error);
-            return { kind: "retained", reason: "activation-failed" };
-          }
-          candidateRunId = fence.runId;
+        candidateRunId = started.runId;
+      } catch (error) {
+        const fence = await this.fenceAttempt(attemptKey);
+        if (fence.kind !== "live") {
+          if (fence.kind === "done") await this.holdEveryToken(hookTokens);
+          await this.reportRetained("activation-failed", targetDeploymentId, error);
+          return { kind: "retained", reason: "activation-failed" };
         }
+        candidateRunId = fence.runId;
       }
       const takenOver = inbox
         .whenTakenOver(attemptEnded.signal)
         .then((): AttemptSettlement => ({ kind: "taken-over" }));
+      let watch: RunWatch | undefined;
       let deadline: Promise<AttemptSettlement> | undefined;
       while (true) {
         if (inbox.takenOver) return await this.handOver(attemptKey);
-        const needsDeadline =
-          !inbox.takenOver &&
-          (portalUnconfirmed ||
-            inbox.hasPending() ||
-            inbox.claimedTokens.length < hookTokens.length);
-        if (deadline === undefined && needsDeadline && (watch === undefined || portalUnconfirmed)) {
+        const needsDeadline = inbox.hasPending() || inbox.claimedTokens.length < hookTokens.length;
+        if (watch === undefined && deadline === undefined && needsDeadline) {
           const remaining = startedAt + HANDOFF_BOOT_DEADLINE_MS - Date.now();
           deadline = sleep(Math.max(0, remaining)).then(() => ({ kind: "deadline" }));
         }
-        const racers: Promise<AttemptSettlement>[] = [
-          takenOver,
-          activation.then((verdict) => ({ kind: "verdict", verdict })),
-        ];
-        if (watch !== undefined) racers.push(watch.ended.then(() => ({ kind: "candidate-ended" })));
-        if (deadline !== undefined && (watch === undefined || portalUnconfirmed))
-          racers.push(deadline);
-        else if (watch === undefined)
-          racers.push(inbox.whenArrival().then(() => ({ kind: "arrival" })));
         let settled: AttemptSettlement;
         try {
-          settled = await Promise.race<AttemptSettlement>(racers);
+          settled = await Promise.race<AttemptSettlement>([
+            takenOver,
+            activation.then((verdict) => ({ kind: "verdict", verdict })),
+            watch !== undefined
+              ? watch.ended.then(() => ({ kind: "candidate-ended" }))
+              : (deadline ?? inbox.whenArrival().then(() => ({ kind: "arrival" }))),
+          ]);
         } finally {
           watch?.stop();
-          watch = undefined;
         }
         if (settled.kind === "taken-over") return await this.handOver(attemptKey);
         if (settled.kind === "arrival") continue;
-        if (settled.kind === "deadline") deadline = undefined;
-        if (usedPortal) {
-          if (settled.kind === "deadline") {
-            let abortFailed = false;
-            if (portalUnconfirmed && portal !== undefined) {
-              const aborted = await abortHandoffPortalStep({ portal: portal.hook }).then(
-                () => true,
-                () => false,
-              );
-              if (aborted) portalUnconfirmed = false;
-              else abortFailed = true;
-            }
-            if (!(await hasRunEndedStep({ runId: candidateRunId }))) {
-              if (abortFailed) {
-                deadline = sleep(PORTAL_ABORT_RETRY_DELAY_MS).then(() => ({ kind: "deadline" }));
-              }
-              watch = watchRunEnd(candidateRunId);
-              continue;
-            }
-            await this.holdEveryToken(hookTokens);
-          } else if (settled.kind === "candidate-ended") {
-            await this.holdEveryToken(hookTokens);
-          }
-        } else {
-          const gaveUpRunId =
-            settled.kind === "candidate-ended" ? candidateRunId : verdictRunId(settled);
-          const fence = await this.fenceAttempt(attemptKey, gaveUpRunId);
-          if (fence.kind === "live") {
-            candidateRunId = fence.runId;
-            watch = watchRunEnd(candidateRunId);
-            continue;
-          }
-          if (fence.kind === "done" && fence.runId !== verdictRunId(settled))
-            await this.holdEveryToken(hookTokens);
+        const gaveUpRunId =
+          settled.kind === "candidate-ended" ? candidateRunId : verdictRunId(settled);
+        const fence = await this.fenceAttempt(attemptKey, gaveUpRunId);
+        if (fence.kind === "live") {
+          candidateRunId = fence.runId;
+          watch = watchRunEnd(candidateRunId);
+          continue;
         }
+        if (fence.kind === "done" && fence.runId !== verdictRunId(settled))
+          await this.holdEveryToken(hookTokens);
         const retained =
           settled.kind === "verdict"
             ? await this.recover(settled.verdict, {
@@ -484,7 +344,7 @@ export class SessionHandoff {
   }
 
   async adoptTakeover(): Promise<{ readonly kind: "transferred" }> {
-    await Promise.allSettled([this.disposePreparedActivation(), this.disposePortalHook()]);
+    await Promise.allSettled([this.disposePreparedActivation()]);
     await reportSessionTakenOverOutsideAttemptStep({ sessionId: this.input.sessionId });
     this.ensureAnchor();
     return { kind: "transferred" };
@@ -569,17 +429,11 @@ export class SessionHandoff {
   private async disposePreparedActivation(): Promise<void> {
     const prepared = this.preparedActivation;
     this.preparedActivation = undefined;
-    if (prepared !== undefined) await disposeHook(prepared.hook);
-  }
-
-  private async disposePortalHook(): Promise<void> {
-    const dispose = this.portalHookDispose;
-    this.portalHookDispose = undefined;
-    if (dispose !== undefined) await dispose();
+    if (prepared !== undefined) await disposeHook(prepared);
   }
 
   async awaitAnchoredResult(): Promise<WorkflowEntryResult> {
-    await Promise.allSettled([this.disposePreparedActivation(), this.disposePortalHook()]);
+    await Promise.allSettled([this.disposePreparedActivation()]);
     if (this.anchor === undefined) throw new Error("Session anchor was never claimed.");
     try {
       return await this.anchor;
@@ -593,7 +447,6 @@ export class SessionHandoff {
     this.anchor = undefined;
     const results = await Promise.allSettled([
       this.disposePreparedActivation(),
-      this.disposePortalHook(),
       anchor === undefined ? Promise.resolve() : disposeHook(anchor),
     ]);
     for (const result of results) {

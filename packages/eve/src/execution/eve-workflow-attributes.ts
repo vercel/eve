@@ -21,8 +21,6 @@ import { resolveForwardedTraceSeed } from "#shared/trace-policy.js";
 
 export const EVE_PREWARM_ATTRIBUTE = "$eve.prewarm";
 
-export const EVE_HANDOFF_PORTAL_ATTRIBUTE = "$eve.handoff_portal";
-
 export const EVE_DIRECT_REPLY_ATTRIBUTE = "$eve.direct_reply";
 
 export const EVE_VERSION_ATTRIBUTE = "$eve.version";
