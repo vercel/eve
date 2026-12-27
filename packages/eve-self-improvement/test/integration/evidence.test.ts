@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   describeFinding,
   isFindingCooledDown,
+  overview,
   rankFindings,
   summarizeUsage,
 } from "../../extension/lib/analyze.js";
@@ -1212,6 +1213,66 @@ test("singleton named failure signatures stay represented in the coarse failure 
   const failures = rankFindings(evidence(fiveSingletons)).filter((f) => f.metric === "failure");
   assert.equal(failures.length, 1);
   assert.deepEqual([failures[0]?.count, failures[0]?.samples, failures[0]?.principals], [5, 5, 5]);
+});
+
+test("overview rolls up categorized cross-tool failureThemes without generic or uncategorized noise", () => {
+  const data = evidence([
+    observation(1, {
+      target: "git__gh",
+      principal: "p1",
+      outcome: "failed",
+      attributes: { errorCategory: "permission" },
+    }),
+    observation(2, {
+      target: "call_kit_service",
+      principal: "p2",
+      outcome: "failed",
+      attributes: { errorCategory: "permission" },
+    }),
+    observation(3, {
+      target: "call_kit_service",
+      principal: "p3",
+      outcome: "failed",
+      attributes: { errorCategory: "permission" },
+    }),
+    observation(4, {
+      target: "bash",
+      principal: "p1",
+      outcome: "failed",
+      error: { code: "TIMEOUT" },
+    }),
+    observation(5, {
+      target: "slack",
+      principal: "p1",
+      outcome: "failed",
+      error: { code: "CALL_FAILED" },
+      attributes: { errorCategory: "other" },
+    }),
+    observation(6, {
+      target: "git__gh",
+      principal: "p4",
+      outcome: "failed",
+      repeatBlocked: true,
+      attributes: { errorCategory: "permission" },
+    }),
+  ]);
+  const summary = overview(data);
+  assert.deepEqual(summary.failureThemes, [
+    {
+      theme: "permission",
+      failures: 3,
+      tools: 2,
+      principals: 3,
+      topTools: ["call_kit_service", "git__gh"],
+    },
+    {
+      theme: "TIMEOUT",
+      failures: 1,
+      tools: 1,
+      principals: 1,
+      topTools: ["bash"],
+    },
+  ]);
 });
 
 test("tool correction findings use distinct turns as samples for cooldown rate comparisons", () => {

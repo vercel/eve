@@ -1,6 +1,6 @@
 import { retryOutcomes, isFailure, blocked } from "./retries.js";
 import { studyFailures, unexplained } from "./failure-cases.js";
-import { refineFailureSignature } from "./classify.js";
+import { hasCause, refineFailureSignature } from "./classify.js";
 import { digest } from "./config.js";
 import { metricPriority } from "./gates.js";
 import { isTranscriptLabel } from "./transcripts.js";
@@ -9,6 +9,7 @@ import type {
   Evidence,
   Experiment,
   FailureCoverage,
+  FailureTheme,
   Finding,
   FindingEvidence,
   InvestigationRecord,
@@ -788,6 +789,8 @@ export function describeFinding(
       retriedSameInput: retries.retried.size,
       repeatedFailures: retries.repeatedFailures.size,
       blockedRepeats: attempts.length - calls.length,
+      selfHealedAdjusted: retries.selfHealedAdjusted.size,
+      recoveredAfterHuman: retries.recoveredAfterHuman.size,
       unrecovered: failed.length - recovered.size,
     },
     revisions: top(revisions, 5, (v) => v.calls).map(([revision, counts]) => ({
@@ -881,6 +884,10 @@ export function overview(
 ): TelemetryOverview {
   const observations = withoutRoots(evidence.observations, excludedRoots);
   const tools = new Map<string, { calls: number; failures: number; delegated: number }>();
+  const themes = new Map<
+    string,
+    { failures: number; principals: Set<string>; tools: Map<string, number> }
+  >();
   const turns: Record<string, number> = {};
   const feedback: Record<string, number> = {};
   let rejectedCalls = 0;
@@ -888,7 +895,28 @@ export function overview(
     if (o.kind === "tool" && !blocked(o)) {
       const entry = tools.get(o.target) ?? { calls: 0, failures: 0, delegated: 0 };
       entry.calls++;
-      if (isFailure(o)) entry.failures++;
+      if (isFailure(o)) {
+        entry.failures++;
+        const rawCategory = o.attributes?.errorCategory;
+        const category =
+          typeof rawCategory === "string" && rawCategory !== "other" && rawCategory
+            ? rawCategory
+            : undefined;
+        const theme =
+          category ??
+          (o.error?.code && hasCause(undefined, o.error.code) ? o.error.code : undefined);
+        if (theme) {
+          const stats = themes.get(theme) ?? {
+            failures: 0,
+            principals: new Set<string>(),
+            tools: new Map<string, number>(),
+          };
+          stats.failures++;
+          stats.principals.add(o.principal);
+          stats.tools.set(o.target, (stats.tools.get(o.target) ?? 0) + 1);
+          themes.set(theme, stats);
+        }
+      }
       if (o.delegated) entry.delegated++;
       if (o.outcome === "rejected") rejectedCalls++;
       tools.set(o.target, entry);
@@ -897,10 +925,29 @@ export function overview(
     else if (o.kind === "feedback" && o.feedback)
       feedback[o.feedback] = (feedback[o.feedback] ?? 0) + 1;
   }
+  const failureThemes: FailureTheme[] = [...themes.entries()]
+    .sort(
+      (a, b) =>
+        b[1].principals.size - a[1].principals.size ||
+        b[1].failures - a[1].failures ||
+        a[0].localeCompare(b[0]),
+    )
+    .slice(0, MAX_ATTRIBUTE_VALUES)
+    .map(([theme, stats]) => ({
+      theme,
+      failures: stats.failures,
+      tools: stats.tools.size,
+      principals: stats.principals.size,
+      topTools: [...stats.tools.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, 3)
+        .map(([target]) => target),
+    }));
   const runs: Record<string, number> = {};
   for (const run of evidence.runs) runs[run.status] = (runs[run.status] ?? 0) + 1;
   return {
     window: evidence.window,
+    ...(failureThemes.length && { failureThemes }),
     tools: top(tools, 25, (v) => v.failures * 1e6 + v.calls).map(([target, counts]) => ({
       target,
       ...counts,

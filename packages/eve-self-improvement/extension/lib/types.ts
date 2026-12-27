@@ -169,10 +169,19 @@ export interface FailureCoverage {
   }[];
   remaining: number;
 }
+/** Cross-tool failure counts grouped by error category or specific error code. */
+export interface FailureTheme {
+  theme: string;
+  failures: number;
+  tools: number;
+  principals: number;
+  topTools: string[];
+}
 /** Window-wide tool, turn, feedback and run counts the analyst reads beside a finding. */
 export interface TelemetryOverview {
   window: Window;
   failureCoverage?: FailureCoverage;
+  failureThemes?: FailureTheme[];
   tools: { target: string; calls: number; failures: number; delegated: number }[];
   turns: Record<string, number>;
   rejectedCalls: number;
@@ -267,6 +276,8 @@ export interface FindingEvidence {
     unrecovered: number;
     repeatedFailures?: number;
     blockedRepeats?: number;
+    selfHealedAdjusted?: number;
+    recoveredAfterHuman?: number;
   };
   /** One recurring failure family. Probes are synthetic and a candidate is never a confirmed category. */
   failureCase?: {

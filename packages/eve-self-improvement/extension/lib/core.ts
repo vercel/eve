@@ -7,6 +7,7 @@ export type {
   Cohort,
   CorrectionAttribution,
   Deployment,
+  FailureTheme,
   Finding,
   FindingEvidence,
   InvestigationRecord,
