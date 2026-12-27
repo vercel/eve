@@ -694,15 +694,33 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
         attempts: 0,
         checks: [],
       };
-      await db.put(`experiment:${e.id}`, rejectedExperiment, c.privacy.ledgerDays);
-      await recordInvestigation(c, e, "no-action", declined.data.reason);
       active.experiment = nextExperiment;
       await save(c, active);
+      try {
+        await db.put(`experiment:${e.id}`, rejectedExperiment, c.privacy.ledgerDays);
+      } catch (error) {
+        console.error("[self-improvement] predecessor experiment write failed:", {
+          error: errorSummary(error),
+        });
+      }
+      try {
+        await recordInvestigation(c, e, "no-action", declined.data.reason);
+      } catch (error) {
+        console.error("[self-improvement] investigation record write failed:", {
+          error: errorSummary(error),
+        });
+      }
       return { action: "analyze", lease, payload: analysisPayload(nextExperiment) };
     }
-    await recordInvestigation(c, e, "no-action", declined.data.reason);
     active.experiment = rejectedExperiment;
     await save(c, active);
+    try {
+      await recordInvestigation(c, e, "no-action", declined.data.reason);
+    } catch (error) {
+      console.error("[self-improvement] investigation record write failed:", {
+        error: errorSummary(error),
+      });
+    }
     return { action: "done", lease };
   }
   if ((parsed as { decision?: unknown } | null)?.decision === "no-action")

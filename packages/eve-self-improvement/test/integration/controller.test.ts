@@ -2247,25 +2247,7 @@ test("storage failure during no-action handoff keeps the queue intact for retry 
     attempts: 0,
   });
   const originalPut = db.put.bind(db);
-  let failSave = false;
   const originalSave = db.save.bind(db);
-  const putMock = t.mock.method(db, "put", async (key: string, value: unknown) => {
-    if (key.startsWith("investigation:") && !failSave) throw new Error("Transient put error");
-    return originalPut(key, value);
-  });
-  await assert.rejects(
-    acceptAnalysis(
-      active.lease,
-      JSON.stringify({ findingId: first.id, decision: "no-action", reason: "Skip first" }),
-    ),
-    /Transient put error/,
-  );
-  assert.equal(active.experiment!.status, "analyzing");
-  assert.equal(active.experiment!.queue?.length, 1);
-  assert.ok(active.experiment!.context);
-
-  putMock.mock.restore();
-  failSave = true;
   const saveMock = t.mock.method(db, "save", async () => {
     throw new Error("Transient save error");
   });
@@ -2279,19 +2261,29 @@ test("storage failure during no-action handoff keeps the queue intact for retry 
   assert.equal(active.experiment!.status, "analyzing");
   assert.equal(active.experiment!.queue?.length, 1);
   assert.ok(active.experiment!.context);
+  assert.equal(records.get(`experiment:${first.id}`), undefined);
+  assert.equal(records.get(`investigation:${first.id}`), undefined);
 
   saveMock.mock.restore();
   db.save = originalSave;
+  const putMock = t.mock.method(db, "put", async (key: string, value: unknown) => {
+    if (key.startsWith("investigation:") || key === `experiment:${first.id}`)
+      throw new Error("Transient post-handoff error");
+    return originalPut(key, value);
+  });
   const resumed = await acceptAnalysis(
     active.lease,
     JSON.stringify({ findingId: first.id, decision: "no-action", reason: "Skip first" }),
   );
+  putMock.mock.restore();
   assert.equal(resumed.action, "analyze");
   assert.equal(active.experiment!.finding.id, second.id);
-  const firstRecord = records.get(`investigation:${first.id}`) as {
-    consecutiveRejections: number;
-    totalInvestigations: number;
-  };
-  assert.equal(firstRecord.consecutiveRejections, 1);
-  assert.equal(firstRecord.totalInvestigations, 1);
+  assert.equal(active.experiment!.triage?.[0]?.finding.id, first.id);
+  assert.equal(active.experiment!.triage?.[0]?.outcome, "no-action");
+  const { isFindingCooledDown } = await import("../../extension/lib/analyze.js");
+  assert.equal(
+    isFindingCooledDown(first, [active.experiment!], MERGED, now + 3600_000, []),
+    true,
+    "committed triage record keeps the declined finding cooled down even if post-handoff puts fail",
+  );
 });

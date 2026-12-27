@@ -1060,6 +1060,113 @@ test("split signatures are excluded from the remaining coarse failure finding", 
     [2, 5, 2],
     "remaining coarse finding excludes the 3 emitted signature failures",
   );
+
+  const singlePrincipalSameEvents = [
+    ...Array.from({ length: 3 }, (_, i) =>
+      observation(i, {
+        target: "git__gh",
+        session: `s-sig-${i}`,
+        turn: `t-sig-${i}`,
+        principal: "p-only-one",
+        outcome: "failed",
+        attributes: { failure: "gh api:jq_parse", errorCategory: "jq_parse" },
+      }),
+    ),
+    ...Array.from({ length: 2 }, (_, i) =>
+      observation(10 + i, {
+        target: "git__gh",
+        session: `s-other-${i}`,
+        turn: `t-other-${i}`,
+        principal: `p-other-${i}`,
+        outcome: "failed",
+        error: { code: "TIMEOUT" },
+      }),
+    ),
+  ];
+  const singleCoarse = rankFindings(evidence(singlePrincipalSameEvents)).find(
+    (f) => f.metric === "failure" && f.summary.includes("remaining observed executions"),
+  );
+  assert.deepEqual(
+    [singleCoarse?.count, singleCoarse?.samples],
+    [2, 5],
+    "coarse failure count stays invariant when the named signature comes from one principal",
+  );
+  const now = 10 * 86_400_000;
+  assert.equal(
+    isFindingCooledDown(
+      singleCoarse!,
+      [
+        {
+          ...experiment(),
+          base: "base-1",
+          status: "rejected",
+          createdAt: now - 86_400_000,
+          updatedAt: now - 86_400_000,
+          finding: coarse!,
+        },
+      ],
+      "base-2",
+      now,
+    ),
+    true,
+    "principal change on a named signature cannot falsely reopen the coarse finding",
+  );
+});
+
+test("isFindingCooledDown reconciles stale proposed records against terminal history and triage entries", () => {
+  const day = 86_400_000;
+  const now = 20 * day;
+  const finding = {
+    id: "search-failure",
+    target: "search",
+    metric: "failure" as const,
+    count: 4,
+    samples: 100,
+    principals: 2,
+    summary: "Four failures",
+  };
+  const staleProposed = {
+    findingId: finding.id,
+    target: "search",
+    metric: "failure" as const,
+    createdAt: now - 3 * day,
+    updatedAt: now - 3 * day,
+    lastCheckedAt: now - 3 * day,
+    lastBase: "base-2",
+    lastOutcome: "proposed" as const,
+    consecutiveRejections: 1,
+    totalInvestigations: 2,
+    lastFinding: { count: 4, samples: 100, principals: 2 },
+  };
+  const rejectedOnSameBase = {
+    ...experiment(),
+    id: "exp-base-2",
+    base: "base-2",
+    status: "rejected" as const,
+    createdAt: now - 3 * day,
+    updatedAt: now - 3 * day,
+    finding,
+  };
+  assert.equal(
+    isFindingCooledDown(finding, [rejectedOnSameBase], "base-3", now, [staleProposed]),
+    true,
+    "terminal rejected experiment supersedes stale proposed record and advances streak to 4-day cooldown",
+  );
+  const triagedOnly = {
+    ...experiment(),
+    id: "successor-exp",
+    base: "base-2",
+    status: "coding" as const,
+    createdAt: now - day,
+    updatedAt: now - day,
+    finding: { ...finding, id: "other-finding" },
+    triage: [{ finding, outcome: "no-action" as const, reason: "Skipped earlier in cycle" }],
+  };
+  assert.equal(
+    isFindingCooledDown(finding, [triagedOnly], "base-3", now, []),
+    true,
+    "triage entry keeps a declined finding cooled down even if its own writes failed",
+  );
 });
 
 test("tool correction findings use distinct turns as samples for cooldown rate comparisons", () => {

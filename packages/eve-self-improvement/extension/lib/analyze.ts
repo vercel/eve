@@ -97,6 +97,16 @@ function materiallyWorsened(
   return current.count >= prior.count * 1.5;
 }
 
+const activeExperimentStatuses = new Set<Experiment["status"]>([
+  "analyzing",
+  "coding",
+  "review",
+  "ready",
+  "merging",
+  "deploying",
+  "monitoring",
+]);
+
 export function isFindingCooledDown(
   finding: Finding,
   history: readonly Experiment[],
@@ -106,7 +116,37 @@ export function isFindingCooledDown(
 ): boolean {
   if (history.some((e) => e.base === base && e.finding.id === finding.id)) return true;
   const recorded = investigations.find((entry) => entry?.findingId === finding.id);
-  if (recorded) {
+  const prior = history
+    .filter((e) => e.finding.id === finding.id)
+    .sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+  const latest = prior[0];
+  const recordedAt = recorded ? (recorded.updatedAt ?? recorded.lastCheckedAt) : -1;
+  const latestAt = latest ? latest.updatedAt || latest.createdAt : -1;
+  const latestSupersedes =
+    recorded !== undefined &&
+    latest !== undefined &&
+    (latestAt > recordedAt ||
+      (latest.base === recorded.lastBase &&
+        recorded.lastOutcome === "proposed" &&
+        !activeExperimentStatuses.has(latest.status)));
+  const triaged = history
+    .flatMap((e) =>
+      (e.triage ?? [])
+        .filter((entry) => entry.finding.id === finding.id)
+        .map((entry) => ({
+          base: e.base,
+          at: e.updatedAt || e.createdAt,
+          finding: entry.finding,
+        })),
+    )
+    .sort((a, b) => b.at - a.at)[0];
+  if (triaged && triaged.at > Math.max(recordedAt, latestAt)) {
+    if (triaged.base === base) return true;
+    const cooldownMs = 2 * DAY_MS;
+    if (now - triaged.at >= cooldownMs) return false;
+    return !materiallyWorsened(finding, triaged.finding);
+  }
+  if (recorded && !latestSupersedes) {
     if (recorded.lastBase === base) return true;
     if (recorded.lastOutcome !== "no-action" && recorded.lastOutcome !== "rejected") return false;
     const streak = Math.max(1, recorded.consecutiveRejections);
@@ -114,18 +154,21 @@ export function isFindingCooledDown(
     if (now - recorded.lastCheckedAt >= cooldownMs) return false;
     return !materiallyWorsened(finding, recorded.lastFinding);
   }
-  const prior = history
-    .filter((e) => e.finding.id === finding.id)
-    .sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
-  const latest = prior[0];
   if (!latest || latest.status !== "rejected") return false;
   let consecutive = 0;
   for (const entry of prior) {
     if (entry.status !== "rejected") break;
     consecutive++;
   }
+  if (
+    recorded &&
+    latest.base === recorded.lastBase &&
+    recorded.lastOutcome === "proposed" &&
+    recorded.consecutiveRejections + 1 > consecutive
+  )
+    consecutive = recorded.consecutiveRejections + 1;
   const cooldownMs = Math.min(7, 1 << Math.min(consecutive, 3)) * DAY_MS;
-  if (now - (latest.updatedAt || latest.createdAt) >= cooldownMs) return false;
+  if (now - latestAt >= cooldownMs) return false;
   return !materiallyWorsened(finding, latest.finding);
 }
 
@@ -181,50 +224,47 @@ export function rankFindings(
         ),
       );
     const failed = calls.filter(isFailure);
-    const failures = failed.length;
     const signatureFindings: Finding[] = [];
-    const emittedCalls = new Set<Observation>();
-    if (target !== "agent" && failures >= 3) {
-      const bySignature = new Map<string, Observation[]>();
-      for (const o of failed) {
-        if (!o.attributes) continue;
+    const bySignature = new Map<string, Observation[]>();
+    const unsplitFailed: Observation[] = [];
+    for (const o of failed) {
+      if (target !== "agent" && o.attributes) {
         const refined = refineFailureSignature(target, o.attributes);
         const signature =
           refined ?? (typeof o.attributes.failure === "string" ? o.attributes.failure : undefined);
-        if (!signature || signature.endsWith(":other")) continue;
-        const group = bySignature.get(signature) ?? [];
-        group.push(o);
-        bySignature.set(signature, group);
+        if (signature && !signature.endsWith(":other")) {
+          const group = bySignature.get(signature) ?? [];
+          group.push(o);
+          bySignature.set(signature, group);
+          continue;
+        }
       }
-      for (const [signature, group] of bySignature) {
-        const sigPrincipals = new Set(group.map((o) => o.principal));
-        if (group.length < 3 || sigPrincipals.size < 2) continue;
-        for (const o of group) emittedCalls.add(o);
-        signatureFindings.push({
-          id: digest([target, "failure", signature]).slice(0, 24),
-          target,
-          metric: "failure",
-          count: group.length,
-          samples: calls.length,
-          principals: sigPrincipals.size,
-          summary: `${group.length}/${calls.length} ${target} executions failed with ${signature} across ${sigPrincipals.size} principals`,
-        });
-      }
+      unsplitFailed.push(o);
+    }
+    for (const [signature, group] of bySignature) {
+      if (group.length < 2) continue;
+      const sigPrincipals = new Set(group.map((o) => o.principal));
+      signatureFindings.push({
+        id: digest([target, "failure", signature]).slice(0, 24),
+        target,
+        metric: "failure",
+        count: group.length,
+        samples: calls.length,
+        principals: sigPrincipals.size,
+        summary: `${group.length}/${calls.length} ${target} executions failed with ${signature} across ${sigPrincipals.size} principals`,
+      });
     }
     findings.push(...signatureFindings);
-    const remainingFailed = signatureFindings.length
-      ? failed.filter((o) => !emittedCalls.has(o))
-      : failed;
-    const remainingDegraded = remainingFailed.filter((o) => o.outcome !== "failed").length;
-    if (remainingFailed.length >= 2)
+    const remainingDegraded = unsplitFailed.filter((o) => o.outcome !== "failed").length;
+    if (unsplitFailed.length >= 2)
       findings.push(
         finding(
           "failure",
-          remainingFailed.length,
+          unsplitFailed.length,
           remainingDegraded
-            ? `${remainingFailed.length}/${calls.length} ${signatureFindings.length ? "remaining " : ""}observed executions failed (${remainingFailed.length - remainingDegraded} threw, ${remainingDegraded} returned a failure result)`
-            : `${remainingFailed.length}/${calls.length} ${signatureFindings.length ? "remaining " : ""}observed executions failed`,
-          new Set(remainingFailed.map((o) => o.principal)).size,
+            ? `${unsplitFailed.length}/${calls.length} ${signatureFindings.length ? "remaining " : ""}observed executions failed (${unsplitFailed.length - remainingDegraded} threw, ${remainingDegraded} returned a failure result)`
+            : `${unsplitFailed.length}/${calls.length} ${signatureFindings.length ? "remaining " : ""}observed executions failed`,
+          new Set(unsplitFailed.map((o) => o.principal)).size,
         ),
       );
 
