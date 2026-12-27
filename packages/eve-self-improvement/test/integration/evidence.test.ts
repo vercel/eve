@@ -1167,6 +1167,51 @@ test("isFindingCooledDown reconciles stale proposed records against terminal his
     true,
     "triage entry keeps a declined finding cooled down even if its own writes failed",
   );
+
+  const thirdRejectionRecord = {
+    findingId: finding.id,
+    target: "search",
+    metric: "failure" as const,
+    createdAt: now - 10 * day,
+    updatedAt: now - 3 * day,
+    lastCheckedAt: now - 3 * day,
+    lastBase: "base-2",
+    lastOutcome: "no-action" as const,
+    consecutiveRejections: 3,
+    totalInvestigations: 3,
+    lastFinding: { count: 4, samples: 100, principals: 2 },
+  };
+  const laterSuccessorSave = {
+    ...experiment(),
+    id: "successor-same-base",
+    base: "base-2",
+    status: "review" as const,
+    createdAt: now - 3 * day,
+    updatedAt: now - 3 * day + 60_000,
+    finding: { ...finding, id: "other-finding" },
+    triage: [{ finding, outcome: "no-action" as const, reason: "Declined on base-2" }],
+  };
+  assert.equal(
+    isFindingCooledDown(finding, [laterSuccessorSave], "base-3", now, [thirdRejectionRecord]),
+    true,
+    "newer successor save on the same base preserves the recorded 7-day backoff instead of flattening to 2 days",
+  );
+});
+
+test("singleton named failure signatures stay represented in the coarse failure finding", () => {
+  const fiveSingletons = ["auth", "timeout", "conflict", "rate_limit", "not_found"].map((cat, i) =>
+    observation(i, {
+      target: "git__gh",
+      session: `s-${i}`,
+      turn: `t-${i}`,
+      principal: `p-${i}`,
+      outcome: "failed",
+      attributes: { failure: `gh api:${cat}`, errorCategory: cat },
+    }),
+  );
+  const failures = rankFindings(evidence(fiveSingletons)).filter((f) => f.metric === "failure");
+  assert.equal(failures.length, 1);
+  assert.deepEqual([failures[0]?.count, failures[0]?.samples, failures[0]?.principals], [5, 5, 5]);
 });
 
 test("tool correction findings use distinct turns as samples for cooldown rate comparisons", () => {

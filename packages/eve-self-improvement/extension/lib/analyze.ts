@@ -140,9 +140,22 @@ export function isFindingCooledDown(
         })),
     )
     .sort((a, b) => b.at - a.at)[0];
-  if (triaged && triaged.at > Math.max(recordedAt, latestAt)) {
+  const triagedUncovered =
+    triaged !== undefined &&
+    triaged.at > Math.max(recordedAt, latestAt) &&
+    !(
+      recorded &&
+      recorded.lastBase === triaged.base &&
+      (recorded.lastOutcome === "no-action" || recorded.lastOutcome === "rejected")
+    ) &&
+    !(latest && latest.base === triaged.base && latest.status === "rejected");
+  if (triagedUncovered) {
     if (triaged.base === base) return true;
-    const cooldownMs = 2 * DAY_MS;
+    const streak =
+      recorded && (recorded.lastOutcome === "no-action" || recorded.lastOutcome === "rejected")
+        ? recorded.consecutiveRejections + 1
+        : 1;
+    const cooldownMs = Math.min(7, 1 << Math.min(streak, 3)) * DAY_MS;
     if (now - triaged.at >= cooldownMs) return false;
     return !materiallyWorsened(finding, triaged.finding);
   }
@@ -242,7 +255,10 @@ export function rankFindings(
       unsplitFailed.push(o);
     }
     for (const [signature, group] of bySignature) {
-      if (group.length < 2) continue;
+      if (group.length < 2) {
+        unsplitFailed.push(...group);
+        continue;
+      }
       const sigPrincipals = new Set(group.map((o) => o.principal));
       signatureFindings.push({
         id: digest([target, "failure", signature]).slice(0, 24),
