@@ -62,6 +62,14 @@ describe("dist/vendor build assets", () => {
     };
     expect(sbom.bomFormat).toBe("CycloneDX");
     expect(sbom.components.length).toBeGreaterThan(20);
+    const bundledNames = sbom.components.map((component) => component.name);
+    expect(bundledNames).not.toContain("open-graph-scraper");
+    expect(bundledNames).not.toContain("cheerio");
+    expect(
+      sbom.components
+        .filter((component) => component.name === "domutils")
+        .map((component) => component.version),
+    ).toEqual([]);
 
     const notices = await readFile(join(DIST_ROOT, "THIRD_PARTY_NOTICES.txt"), "utf8");
     expect(notices).toContain("THIRD-PARTY SOFTWARE NOTICES AND INFORMATION");
