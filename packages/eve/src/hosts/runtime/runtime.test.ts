@@ -13,6 +13,7 @@ import {
 } from "#hosts/runtime/indexeddb-storage.js";
 import { toCoreAgentInput, type RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { createAgent } from "#hosts/runtime/create-runtime.js";
+import { createAgent as createServerAgent } from "#hosts/runtime/server-runtime.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import {
   createStorageStrategy,
@@ -1488,6 +1489,21 @@ describe("eve/experimental/agent (browser-safe core)", () => {
       );
     } finally {
       await badRt.close();
+    }
+
+    const badServerRt = createServerAgent(
+      {
+        model: createScriptedModel(["ok"]).model,
+        tools: { custom_wf: customWorkflowTool },
+      },
+      { storage: memory() },
+    );
+    try {
+      await expect(badServerRt.session("s-custom-wf-server").send("hi")).rejects.toThrow(
+        /Tool "custom_wf" uses defineWorkflowTool\(\), which requires the Workflow runtime/,
+      );
+    } finally {
+      await badServerRt.close();
     }
   });
 
