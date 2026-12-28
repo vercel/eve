@@ -46,6 +46,7 @@ export interface DefinitionsStatePatch {
 
 export interface DefinitionsBatch {
   base: DefinitionsStateBase;
+  depth: number;
   dirty: boolean;
   discarded?: Set<string>;
   memos?: Record<string, Readonly<Record<string, JsonValue>>>;
@@ -165,16 +166,21 @@ export async function withDefinitionsStateBatch<T>(
   ctx: AlsContext,
   fn: () => Promise<T>,
 ): Promise<T> {
-  if (activeBatches.has(ctx)) return await fn();
-  const batch: DefinitionsBatch = {
+  const existing = activeBatches.get(ctx);
+  const batch: DefinitionsBatch = existing ?? {
     base: ctx.get(DefinitionsStateKey) ?? EMPTY_STATE,
+    depth: 0,
     dirty: false,
   };
-  activeBatches.set(ctx, batch);
+  if (existing === undefined) activeBatches.set(ctx, batch);
+  batch.depth += 1;
   try {
     return await fn();
   } finally {
-    activeBatches.delete(ctx);
-    if (batch.dirty) ctx.set(DefinitionsStateKey, materializeBatch(batch));
+    batch.depth -= 1;
+    if (batch.depth === 0) {
+      activeBatches.delete(ctx);
+      if (batch.dirty) ctx.set(DefinitionsStateKey, materializeBatch(batch));
+    }
   }
 }

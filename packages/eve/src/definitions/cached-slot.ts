@@ -726,42 +726,44 @@ export async function restoreStack(
     }
     if (changed) ctx.set(K.HistoryStateKey, { ...history, announcements, messages });
   }
-  let cur = readDefinitionsState(ctx);
-  const invalidated = invalidateHarnessCaches(ctx, stack, input.revision ?? cur.revision);
-  const movedRevision = input.revision !== undefined && input.revision !== cur.revision;
-  if (movedRevision) {
-    const { memos: prevMemos, ...rest } = cur;
-    const moved = cur.revision !== undefined && prevMemos && Object.keys(prevMemos).length > 0;
-    if (cur.revision !== undefined)
-      log.info("The session moved to another deployment; its memos run again.");
-    cur = {
-      ...(moved ? rest : cur),
-      ...(moved && { discarded: Object.keys(prevMemos) }),
-      revision: input.revision,
-    };
-    writeDefinitionsState(ctx, cur);
-  }
-  const env = (
-    globalThis as { readonly process?: { readonly env?: Record<string, string | undefined> } }
-  ).process?.env;
-  const cold = env?.NODE_ENV !== "production" && env?.EVE_DEFINITIONS_COLD === "1";
-  const sessionId = ctx.get(K.SessionIdKey);
-  if ((invalidated || movedRevision || cold) && isNonEmptyString(sessionId))
-    forgetSessionLive(sessionId);
-  const activeIds = new Set(stack.layers.flatMap((l) => (l.id ? [l.id] : [])));
-  if (cur.slots) {
-    const slots = Object.fromEntries(Object.entries(cur.slots).filter(([id]) => activeIds.has(id)));
-    if (Object.keys(slots).length !== Object.keys(cur.slots).length)
-      writeDefinitionsState(ctx, { ...cur, slots });
-  }
-  if (input.restoreLive === false) return;
-  const failController = new AbortController();
-  const restoreSignal =
-    input.abortSignal !== undefined
-      ? AbortSignal.any([input.abortSignal, failController.signal])
-      : failController.signal;
-  const where: StepWhere = { history: input.conversation, signal: restoreSignal };
   await withDefinitionsStateBatch(ctx, async () => {
+    let cur = readDefinitionsState(ctx);
+    const invalidated = invalidateHarnessCaches(ctx, stack, input.revision ?? cur.revision);
+    const movedRevision = input.revision !== undefined && input.revision !== cur.revision;
+    if (movedRevision) {
+      const { memos: prevMemos, ...rest } = cur;
+      const moved = cur.revision !== undefined && prevMemos && Object.keys(prevMemos).length > 0;
+      if (cur.revision !== undefined)
+        log.info("The session moved to another deployment; its memos run again.");
+      cur = {
+        ...(moved ? rest : cur),
+        ...(moved && { discarded: Object.keys(prevMemos) }),
+        revision: input.revision,
+      };
+      writeDefinitionsState(ctx, cur);
+    }
+    const env = (
+      globalThis as { readonly process?: { readonly env?: Record<string, string | undefined> } }
+    ).process?.env;
+    const cold = env?.NODE_ENV !== "production" && env?.EVE_DEFINITIONS_COLD === "1";
+    const sessionId = ctx.get(K.SessionIdKey);
+    if ((invalidated || movedRevision || cold) && isNonEmptyString(sessionId))
+      forgetSessionLive(sessionId);
+    const activeIds = new Set(stack.layers.flatMap((l) => (l.id ? [l.id] : [])));
+    if (cur.slots) {
+      const slots = Object.fromEntries(
+        Object.entries(cur.slots).filter(([id]) => activeIds.has(id)),
+      );
+      if (Object.keys(slots).length !== Object.keys(cur.slots).length)
+        writeDefinitionsState(ctx, { ...cur, slots });
+    }
+    if (input.restoreLive === false) return;
+    const failController = new AbortController();
+    const restoreSignal =
+      input.abortSignal !== undefined
+        ? AbortSignal.any([input.abortSignal, failController.signal])
+        : failController.signal;
+    const where: StepWhere = { history: input.conversation, signal: restoreSignal };
     await chooseModel(stack, ctx, { container: ctx, mode: "read", where });
     const draft = harnessStepDraft(stack, { container: ctx, mode: "read", where });
     if (hasNativeAsyncContext) {

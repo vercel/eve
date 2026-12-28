@@ -67,6 +67,7 @@ import {
   restoreStack as restoreDefinitions,
   runEffects,
   slotsOf,
+  withDefinitionsStateBatch,
   writeDefinitionsState,
 } from "#definitions/cached-slot.js";
 import * as frameModule from "#definitions/frame.js";
@@ -2328,5 +2329,35 @@ describe("dynamic slot scaling and copy-on-write state batching", () => {
     });
     expect(order).toEqual(["mutate", "read"]);
     expect(seenHours).toEqual([14, 14]);
+
+    const overlapCtx = new ContextContainer();
+    const overlapTracker = countDefinitionsWrites(overlapCtx);
+    const secondEntered = Promise.withResolvers<void>();
+    const releaseSecond = Promise.withResolvers<void>();
+    try {
+      const firstBatch = withDefinitionsStateBatch(overlapCtx, async () => {
+        writeDefinitionsState(overlapCtx, { latest: {}, revision: "rev-a" });
+        await secondEntered.promise;
+      });
+      const secondBatch = withDefinitionsStateBatch(overlapCtx, async () => {
+        secondEntered.resolve();
+        await releaseSecond.promise;
+        writeDefinitionsState(overlapCtx, {
+          ...readDefinitionsState(overlapCtx),
+          slots: {
+            "tool::overlap": { digest: "d1", since: 1, value: "ok" },
+          },
+        });
+      });
+      await firstBatch;
+      expect(overlapTracker.count()).toBe(0);
+      releaseSecond.resolve();
+      await secondBatch;
+      expect(overlapTracker.count()).toBe(1);
+      expect(readDefinitionsState(overlapCtx).revision).toBe("rev-a");
+      expect(readDefinitionsState(overlapCtx).slots?.["tool::overlap"]?.value).toBe("ok");
+    } finally {
+      overlapTracker.restore();
+    }
   });
 });
