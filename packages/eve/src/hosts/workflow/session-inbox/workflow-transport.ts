@@ -1,4 +1,5 @@
 import { createHook, getWorkflowMetadata, type Hook } from "@workflow/core";
+import { SESSION_INBOX_CODE_UPGRADE_METADATA_KEY } from "#backcompat/v30-handoff/index.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
   sessionInboxHookToken,
@@ -17,7 +18,10 @@ export function workflowInboxTransport(sessionId: string): SessionInboxTransport
           ? { token: sessionInboxHookToken(token) }
           : ({
               token: sessionInboxHookToken(token),
-              metadata: { [SESSION_INBOX_SESSION_ID_METADATA_KEY]: sessionId },
+              metadata: {
+                [SESSION_INBOX_CODE_UPGRADE_METADATA_KEY]: "1",
+                [SESSION_INBOX_SESSION_ID_METADATA_KEY]: sessionId,
+              },
               ...(force === true && { experimental_force: true }),
             } as Parameters<typeof createHook>[0]),
       ),

@@ -1,8 +1,10 @@
+import { createLogger } from "#context/logging.js";
 import {
   EVE_DIRECT_REPLY_ATTRIBUTE,
   EVE_SESSION_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
 } from "#execution/eve-workflow-attributes.js";
+import type { WorkflowEntryResult } from "#execution/session/entry-input.js";
 import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import { getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { startWorkflowOnDeployment } from "#hosts/workflow/runtime/workflow-runtime.js";
@@ -10,8 +12,11 @@ import { workflowEntryReference } from "#hosts/workflow/runtime/workflow-referen
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
 import { resolveServingCodeRevision } from "#shared/code-revision.js";
+import { toErrorMessage } from "#shared/errors.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import type { WorkflowUpgradeInput } from "#hosts/workflow/session/code-upgrade.js";
+
+const log = /*#__PURE__*/ createLogger("workflow.code-upgrade");
 
 function supportsCodeUpgradeTransfer(world: unknown): boolean {
   const capabilities = (
@@ -53,7 +58,12 @@ export async function startCodeUpgradeSuccessorStep(input: {
       },
     );
     return { kind: "started", runId: run.runId };
-  } catch {
+  } catch (error) {
+    log.warn("failed to start code upgrade successor", {
+      error: toErrorMessage(error),
+      sessionId: input.upgrade.sessionId,
+      targetRevision: input.targetRevision,
+    });
     return { kind: "retained" };
   }
 }
@@ -84,9 +94,32 @@ export async function forwardCodeUpgradePayloadsStep(input: {
 
 export async function completeCodeUpgradeAnchorStep(input: {
   readonly anchorToken: string;
+  readonly result?: WorkflowEntryResult;
 }): Promise<void> {
   "use step";
   try {
-    await resumeHook(input.anchorToken, undefined);
+    await resumeHook(input.anchorToken, input.result ?? { output: "" });
+  } catch {}
+}
+
+export async function reportLegacyActivationStep(input: {
+  readonly activationToken: string;
+  readonly verdict:
+    | {
+        readonly kind: "incompatible";
+        readonly payloads: readonly [];
+        readonly reason: "checkpoint-version";
+      }
+    | {
+        readonly claimedHooks?: boolean;
+        readonly error: string;
+        readonly kind: "failed";
+        readonly payloads: readonly [];
+        readonly runId?: string;
+      };
+}): Promise<void> {
+  "use step";
+  try {
+    await resumeHook(input.activationToken, input.verdict);
   } catch {}
 }

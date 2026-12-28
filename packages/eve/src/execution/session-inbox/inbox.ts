@@ -75,6 +75,20 @@ export interface SessionInboxHandle extends SessionInbox {
   dispose(): Promise<void>;
 }
 
+function legacyHandoverPayloads(value: unknown): readonly SessionInboxPayload[] | undefined {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "kind" in value &&
+    value.kind === "handover" &&
+    "payloads" in value &&
+    Array.isArray(value.payloads)
+  ) {
+    return value.payloads as readonly SessionInboxPayload[];
+  }
+  return undefined;
+}
+
 function isHookForceClaimedError(error: unknown): boolean {
   return (
     typeof error === "object" &&
@@ -137,6 +151,18 @@ export function createSessionInbox<Hook extends InboxHook>(
         if (payload.kind === "workflow-batch") {
           queue.push(...payload.messages);
           notify();
+          continue;
+        }
+        const forwarded = legacyHandoverPayloads(payload);
+        if (forwarded !== undefined) {
+          if (forwarded.length > 0) {
+            queue.push(...forwarded);
+            for (const item of forwarded) {
+              observe(deliveryHandlers, item, isDelivery);
+              observe(interruptHandlers, item, isInterrupt);
+            }
+            notify();
+          }
           continue;
         }
         queue.push(payload);

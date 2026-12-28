@@ -5,12 +5,17 @@ import {
 import { runPreparedSession } from "#execution/session/program.js";
 import { workflowSessionHost } from "#hosts/workflow/session/workflow-host.js";
 import { createHook, getWorkflowMetadata, getWritable, type Hook } from "@workflow/core";
+import {
+  isLegacyV30HandoffEntry,
+  type LegacyV30HandoffInput,
+} from "#backcompat/v30-handoff/index.js";
 import { bootInitialOwner, type InitialOwnerPorts } from "#execution/session/owner-boot.js";
 import { createSessionTimeoutControl } from "#hosts/workflow/session/timeout-control.js";
 import { settleContinuationConflictStep } from "#hosts/workflow/runtime/continuation-conflict-step.js";
 import {
   createWorkflowCodeUpgradePort,
   isWorkflowUpgradeEntry,
+  runLegacyV30HandoffSuccessor,
   runWorkflowUpgradeSuccessor,
   workflowAnchorToken,
   type WorkflowUpgradeInput,
@@ -19,12 +24,29 @@ import type { WorkflowEntryInput, WorkflowEntryResult } from "#execution/session
 
 export type WorkflowSessionEntryInput =
   | WorkflowEntryInput
-  | { readonly upgrade: WorkflowUpgradeInput };
+  | { readonly upgrade: WorkflowUpgradeInput }
+  | LegacyV30HandoffInput;
 
 export async function workflowEntry(
   input: WorkflowSessionEntryInput,
 ): Promise<WorkflowEntryResult> {
   "use workflow";
+
+  if (isLegacyV30HandoffEntry(input)) {
+    return await runLegacyV30HandoffSuccessor(input, (boot, inbox, onUpgraded, anchorToken) =>
+      workflowSessionHost(boot, {
+        codeUpgrade: createWorkflowCodeUpgradePort({
+          anchorToken,
+          inbox,
+          onUpgraded,
+          retention: boot.retention,
+          sessionId: boot.sessionId,
+          sessionTimeoutControl: boot.sessionTimeoutControl,
+          sessionWritable: boot.sessionWritable,
+        }),
+      }),
+    );
+  }
 
   if (isWorkflowUpgradeEntry(input)) {
     const { upgrade } = input;

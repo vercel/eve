@@ -222,6 +222,9 @@ export function createLocalRuntime(
     callbackBaseUrl === undefined ? undefined : { callbackBaseUrl, deliver: deliverRouted };
   const runTurnStep = turnStepOn({
     createRuntime: () => NO_STEP_RUNTIME,
+    ...(options.agentSource !== undefined && {
+      observedRevision: () => options.agentSource!().revision,
+    }),
     setAttributes: async () => {},
     startWorkflowRun: runs.startRun,
     toolStubs,
@@ -384,11 +387,6 @@ export function createLocalRuntime(
                 return "upgraded";
               },
             }),
-            runTurnStep: (stepInput) =>
-              sessionHost.runTurnStep({
-                ...stepInput,
-                observedRevision: options.agentSource!().revision,
-              }),
           };
     actor.startSession(
       sessionId,

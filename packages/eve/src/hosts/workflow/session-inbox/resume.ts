@@ -46,8 +46,10 @@ import {
 import { isObject } from "#shared/guards.js";
 
 export interface ResumedSessionInboxHook {
+  readonly ownerDeploymentId?: string;
   readonly ownerRunId: string;
   readonly inbox?: string;
+  readonly readMetadata?: () => Promise<unknown>;
   readonly sessionId: Promise<string>;
   readonly startAddress?: string;
 }
@@ -89,8 +91,10 @@ export async function resumeSessionInbox(
     forgetInboxOwner(physicalToken);
   let identity: Promise<string> | undefined;
   return {
+    ownerDeploymentId: hook.resumeContext?.deploymentId,
     ownerRunId: hook.runId,
     inbox: issueInboxHandle(hook),
+    readMetadata: () => Promise.resolve(hook.metadata),
     get sessionId() {
       return (identity ??= (async () => {
         try {

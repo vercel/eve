@@ -242,6 +242,7 @@ export interface SessionStepHost {
   readonly callbackBaseUrl?: string;
   setAttributes(attributes: Record<string, EveAttributeValue>): Promise<void>;
   readonly createRuntime: CreateRuntime;
+  readonly observedRevision?: () => string | undefined;
   readonly startWorkflowRun?: StartWorkflowToolRun;
   readonly toolStubs?: ToolStubHost;
   readonly deliver?: DurableHost["deliver"];
@@ -910,14 +911,14 @@ async function runSessionStepBody(
       ctx,
     );
     let finalSession = aliased;
-    if (input.codeUpgrade !== undefined && stepResult.outcome.kind === "settled") {
+    if (input.codeUpgrade !== undefined) {
       const evaluated = await evaluateSessionCodeUpgrade({
         ctx,
         now: Date.now(),
         observedRevision:
           input.observedRevision ??
-          input.input?.delivery?.deliveryMetadata?.at(-1)?.observedRevision ??
-          ctx.get(ChannelDeliveryKey)?.observedRevision,
+          host.observedRevision?.() ??
+          input.input?.delivery?.deliveryMetadata?.at(-1)?.observedRevision,
         port: { ...input.codeUpgrade, upgrade: async () => "retained" },
         session: aliased,
         stack: harness,

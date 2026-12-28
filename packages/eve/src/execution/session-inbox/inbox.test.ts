@@ -383,7 +383,7 @@ describe("createSessionInbox", () => {
     ]);
     expect(createHookMock).toHaveBeenCalledTimes(2);
     expect(createHookMock).toHaveBeenCalledWith({
-      metadata: { sessionId: "session-1" },
+      metadata: { codeUpgrade: "1", sessionId: "session-1" },
       token: sessionInboxHookToken("stable"),
     });
     await inbox.dispose();
