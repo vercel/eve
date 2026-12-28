@@ -44,6 +44,7 @@ import { staticUserInstructions } from "#execution/instructions/layer.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import type { CatalogSkill } from "#execution/catalog/skills.js";
 import { announcementDigest, type Announcement } from "#harness/announcements.js";
+import { isTurnCancellation, throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import { withUsageInEffect } from "#harness/usage-sink.js";
 import type { WrittenEvent } from "#protocol/session-event.js";
 import { ChannelKey } from "#execution/session/channel-key.js";
@@ -259,7 +260,10 @@ function failDynamic(
   mode: "evaluate" | "read",
   prev: DynamicRecord | undefined,
   error: unknown,
+  signal: AbortSignal | undefined,
 ): Kept | undefined {
+  throwIfTurnAborted(signal);
+  if (isTurnCancellation(error)) throw error;
   if (mode === "evaluate") {
     log.error(`Dynamic definition "${spec.label}" failed; the turn fails.`, {
       error: toErrorMessage(error),
@@ -317,6 +321,7 @@ function prepareDynamic<TRaw>(
     if (run.mode === "read" && prev === undefined && !modelMismatch) return { kind: "skip" };
     const effectiveMode = modelMismatch ? "evaluate" : run.mode;
     const abortSignal = run.where.signal ?? neverAborted;
+    throwIfTurnAborted(abortSignal);
     const choosesModel = options?.choosesModel === true;
     const activeModelId = run.model?.id ?? effectiveModelId(ctx);
     const discarded = readDefinitionsState(ctx).discarded ?? [];
@@ -410,7 +415,7 @@ export function evaluateDynamic<TRaw>(
     const ctx = run.container as ContextContainer;
     if (prepared.kind === "failed") {
       mergeMemos(ctx, spec.id, prepared.memos);
-      return failDynamic(spec, prepared.mode, prepared.prev, prepared.error);
+      return failDynamic(spec, prepared.mode, prepared.prev, prepared.error, run.where.signal);
     }
     let kept: Kept | null | undefined;
     try {
@@ -419,7 +424,7 @@ export function evaluateDynamic<TRaw>(
         : (prepared.raw as Kept | null | undefined);
     } catch (error) {
       mergeMemos(ctx, spec.id, prepared.memos);
-      return failDynamic(spec, prepared.mode, prepared.prev, error);
+      return failDynamic(spec, prepared.mode, prepared.prev, error, run.where.signal);
     }
     const value = parseJsonValue(kept?.value ?? null);
     const digest = kept?.digest ?? digestOf(value);

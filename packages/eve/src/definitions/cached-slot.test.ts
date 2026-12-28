@@ -27,6 +27,7 @@ import {
   enterSessionProjectionAt,
 } from "#harness/session-machine/current.js";
 import { captureLogRecords } from "#testing/log-records.js";
+import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { foldLine } from "#protocol/session-projection/fold.js";
 import type { HookContext } from "#definitions/authoring/hook.js";
@@ -126,7 +127,11 @@ async function commit(ctx: ContextContainer, input: Parameters<typeof runEffects
   await contextStorage.run(ctx, async () => await runEffects(ctx, input));
 }
 
-async function beforeCall(ctx: ContextContainer, conversation: readonly ModelMessage[] = []) {
+async function beforeCall(
+  ctx: ContextContainer,
+  conversation: readonly ModelMessage[] = [],
+  abortSignal?: AbortSignal,
+) {
   const harness = await sessionHarness(ctx);
   return await contextStorage.run(ctx, async () => {
     const activeHarness = harness ?? (await sessionHarness(ctx));
@@ -138,7 +143,7 @@ async function beforeCall(ctx: ContextContainer, conversation: readonly ModelMes
           finalReplyOnly: false,
           session: { rootSessionId: ctx.get(SessionIdKey) ?? "" },
         },
-        { evaluate: { conversation } },
+        { evaluate: { abortSignal, conversation } },
       )
     ).turnContext;
   });
@@ -518,6 +523,43 @@ describe("evaluateValues", () => {
 
     expect(runs).toBe(2);
     expect((await dynamicTools(ctx)).map((tool) => tool.description)).toEqual(["Count 3."]);
+  });
+
+  it("rethrows a turn cancellation from an evaluating definition without logging it as a failure", async () => {
+    const logs = captureLogRecords();
+    const controller = new AbortController();
+    const ctx = session((ctx) =>
+      ctx.memo(
+        "recall",
+        ({ abortSignal }) =>
+          new Promise<null>((_, reject) => {
+            abortSignal.addEventListener("abort", () => reject(abortSignal.reason));
+            controller.abort(new TurnCancelledError());
+          }),
+      ),
+    );
+
+    const error = await beforeCall(ctx, [], controller.signal).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(TurnCancelledError);
+    expect(logs.records.filter(({ level }) => level === "error")).toEqual([]);
+  });
+
+  it("doesn't start a definition once the turn is cancelled", async () => {
+    const logs = captureLogRecords();
+    let runs = 0;
+    const ctx = session(() => {
+      runs += 1;
+      return null;
+    });
+    const controller = new AbortController();
+    controller.abort(new TurnCancelledError());
+
+    const error = await beforeCall(ctx, [], controller.signal).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(TurnCancelledError);
+    expect(runs).toBe(0);
+    expect(logs.records.filter(({ level }) => level === "error")).toEqual([]);
   });
 
   it("keeps the memos that ran when the definition fails after them", async () => {
