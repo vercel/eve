@@ -9,6 +9,7 @@ export interface SessionEventStreamOptions {
   readonly onEvent: (event: SessionStreamEvent, historical: boolean) => void;
   readonly onError: (error: unknown) => void;
   readonly onPosition?: (position: number) => void;
+  readonly onReconnectChange?: (reconnecting: boolean) => void;
 }
 
 export class SessionEventStream {
@@ -32,6 +33,9 @@ export class SessionEventStream {
           },
           onPosition: (position) => {
             if (!this.#controller.signal.aborted) options.onPosition?.(position);
+          },
+          onReconnectChange: (reconnecting) => {
+            if (!this.#controller.signal.aborted) options.onReconnectChange?.(reconnecting);
           },
           resolveHeaders: () => this.#headers,
           resolveReconnectPolicy: () => this.#reconnectPolicy,

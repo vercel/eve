@@ -180,9 +180,17 @@ describe("EveTUIRunner logs, rebuild status, and transport errors", () => {
 
       releaseError.resolve();
       await screen.waitForText("Error", 5_000);
-      expect(screen.snapshot().split(prompt).length - 1).toBe(1);
-
       await screen.waitForIdlePrompt(5_000);
+      await screen.waitForText(`❯ ${prompt}`, 5_000);
+      const afterError = screen.snapshot();
+      const lines = afterError.split("\n");
+      const composerLine = lines.findLastIndex((line) => line.startsWith("❯"));
+      expect(composerLine).toBeGreaterThan(-1);
+      const transcript = lines.slice(0, composerLine).join("\n");
+      expect(transcript.split(prompt).length - 1).toBe(1);
+      expect(lines[composerLine]).toContain(prompt);
+
+      input.ctrlC();
       input.type("/exit");
       input.enter();
       await runPromise;

@@ -12,6 +12,7 @@ import type {
   ClientCredentialsPolicy,
   HeadersValue,
   SendTurnPayload,
+  SessionStreamOptions,
 } from "#client/types.js";
 
 /**
@@ -68,6 +69,8 @@ export interface SessionStoreCallbacks<TData extends AppDataMap = AppDataMap> {
   readonly onEvent?: (event: SessionStreamEvent) => void;
   /** Fires once per live settled turn after its complete commit, never for catch-up (even for a local receipt). */
   readonly onFinish?: (snapshot: SessionStoreSnapshot<TData>) => void;
+  /** Reports when the session stream enters or leaves reconnect retry backoff. */
+  readonly onReconnectChange?: (reconnecting: boolean) => void;
   readonly onSessionChange?: (session: ClientSessionState | undefined) => void;
   readonly prepareSend?: PrepareSend;
 }
@@ -126,5 +129,7 @@ export interface SessionStoreInit {
    * until reopened. Defaults to always following, including between turns.
    */
   readonly followWhile?: (view: SessionView) => boolean;
+  /** Default stream reconnect policy applied when opening or resuming the session stream. */
+  readonly reconnect?: SessionStreamOptions["reconnect"];
   readonly session?: ClientSession;
 }

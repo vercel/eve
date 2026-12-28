@@ -2374,4 +2374,76 @@ describe("SessionStore with a follow predicate", () => {
       { body: { message: "hello" }, url: "https://eve.test/eve/v1/session/session_idle_op" },
     ]);
   });
+
+  it("emits onReconnectChange(false) when newSession() or detachment stops a stream during backoff", async () => {
+    vi.useFakeTimers();
+    const states: boolean[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response("unavailable", { status: 503 });
+    });
+
+    try {
+      const current = store({
+        initialSession: { sessionId: "session_backoff", streamIndex: 0 },
+        reconnect: {
+          baseDelayMs: 5_000,
+          maxAttempts: Number.POSITIVE_INFINITY,
+          maxDelayMs: 15_000,
+        },
+      });
+      current.setCallbacks({
+        onReconnectChange: (reconnecting) => {
+          states.push(reconnecting);
+        },
+      });
+      attachSessionStore(current);
+      const resuming = current.resume().catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(states).toEqual([true]);
+
+      current.newSession();
+      await resuming;
+      expect(states).toEqual([true, false]);
+
+      detachSessionStore(current);
+      expect(states).toEqual([true, false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reuses a failed optimistic submission when retrying a send with the same idempotencyKey", async () => {
+    let attempts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
+      const url =
+        typeof request === "string" ? request : request instanceof URL ? request.href : request.url;
+      if ((init?.method ?? "GET") === "POST" && url.endsWith("/session_idem")) {
+        attempts += 1;
+        if (attempts === 1) throw new TypeError("terminated");
+        return Response.json(
+          { deliveryId: "d_idem", ok: true, sessionId: "session_idem" },
+          { status: 202 },
+        );
+      }
+      return new Response(new ReadableStream(), {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "-1",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    const current = store({
+      initialSession: { sessionId: "session_idem", streamIndex: 0 },
+    });
+    await expect(current.send({ idempotencyKey: "key-1", message: "retry once" })).rejects.toThrow(
+      "terminated",
+    );
+    const firstId = current.snapshot.messages[0]?.id;
+    expect(current.snapshot.messages).toHaveLength(1);
+
+    await current.send({ idempotencyKey: "key-1", message: "retry once" });
+    expect(current.snapshot.messages).toHaveLength(1);
+    expect(current.snapshot.messages[0]?.id).toBe(firstId);
+  });
 });

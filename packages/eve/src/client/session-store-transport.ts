@@ -22,6 +22,7 @@ export interface SessionStoreStreamOpenOptions {
   readonly resolveReconnectPolicy: () => SessionStreamOptions["reconnect"];
   readonly onCaughtUp: () => void;
   readonly onPosition?: (position: number) => void;
+  readonly onReconnectChange?: (reconnecting: boolean) => void;
 }
 
 export interface SessionStoreControlOptions {
@@ -50,6 +51,7 @@ export function createHttpSessionTransport(session: ClientSession): SessionStore
       return followClientSession(session, {
         onCaughtUp: options.onCaughtUp,
         onPosition: options.onPosition,
+        onReconnectChange: options.onReconnectChange,
         resolveHeaders: options.resolveHeaders,
         resolveReconnectPolicy: options.resolveReconnectPolicy,
         signal: options.signal,

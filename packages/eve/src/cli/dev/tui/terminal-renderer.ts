@@ -7,6 +7,11 @@ import { BlockStream } from "./transcript/block-stream.js";
 import type { Block, DisplayBlock } from "./transcript/block-types.js";
 import { leadsWithGap, renderBlockLines, type PreviousBlock } from "./transcript/blocks.js";
 import { copyTextToClipboard } from "./terminal/clipboard.js";
+import {
+  defaultPromptHistoryPath,
+  loadPromptHistoryFile,
+  PromptHistoryFileWriter,
+} from "./terminal/prompt-history-file.js";
 import type {
   AgentTUIAgentHeader,
   AgentTUIInput,
@@ -127,7 +132,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
   readonly #contextSize?: number;
   readonly #onExitRequest?: () => void;
 
-  readonly #promptHistory = new PromptHistory();
+  readonly #promptHistory: PromptHistory;
+  readonly #promptHistoryWriter?: PromptHistoryFileWriter;
   readonly #killRing = new KillRing();
   readonly #turnClock = new TurnClock();
   readonly #startupQueue = new MessageQueue();
@@ -145,6 +151,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
   #vercelStatus?: VercelStatusSnapshot;
   #remoteConnection?: RemoteConnectionSnapshot;
+  #streamReconnecting = false;
   #inputText = "";
   #inputCursor = 0;
   #inputActive = false;
@@ -152,6 +159,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #hasUserMessage = false;
   #lastTurnStats?: { elapsedMs: number } & TokenUsage;
   #draft: LineState = EMPTY_LINE;
+  #lastPaintAtMs = 0;
+  #paintTimer?: ReturnType<typeof setTimeout>;
   #applyDraft?: (next: LineState) => void;
   #cancelRequested = false;
   #rejectActiveReader?: (error: Error) => void;
@@ -200,6 +209,14 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#contextSize = options?.contextSize;
     this.#diagnostics = options?.diagnostics;
     this.#onExitRequest = options?.onExitRequest;
+    if (output === process.stdout) {
+      const historyPath = defaultPromptHistoryPath();
+      const loaded = loadPromptHistoryFile(historyPath);
+      this.#promptHistory = new PromptHistory(loaded.entries);
+      this.#promptHistoryWriter = new PromptHistoryFileWriter(historyPath, loaded);
+    } else {
+      this.#promptHistory = new PromptHistory();
+    }
 
     this.#host = new TerminalHost(input, output, {
       onPaint: () => this.#paint(),
@@ -499,7 +516,13 @@ export class TerminalRenderer implements AgentTUIRenderer {
             }
             const prompt = action.text;
             if (prompt.trim().length === 0) break;
-            if (promptCommandSpec(prompt)?.spec.history !== "omit") this.#promptHistory.add(prompt);
+            if (promptCommandSpec(prompt)?.spec.history !== "omit") {
+              const previousLast = this.#promptHistory.entries().at(-1);
+              this.#promptHistory.add(prompt);
+              if (this.#promptHistoryWriter !== undefined && previousLast !== prompt) {
+                this.#promptHistoryWriter.append(prompt, this.#promptHistory.entries());
+              }
+            }
             this.#draft = EMPTY_LINE;
             this.#syncInput(EMPTY_LINE);
             if (isPromptControlCommand(prompt)) {
@@ -573,7 +596,16 @@ export class TerminalRenderer implements AgentTUIRenderer {
       if (this.#inputActive) this.#commitTurnStats();
     }
     this.#syncActivityTicker();
-    this.#paint();
+    if (
+      view.working &&
+      wasWorking &&
+      this.#hitlDrawer === undefined &&
+      this.#transientPanel === undefined
+    ) {
+      this.#schedulePaint();
+    } else {
+      this.#paint();
+    }
   }
 
   async readToolApproval(
@@ -610,6 +642,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
   setRemoteConnectionStatus(status: RemoteConnectionSnapshot): void {
     this.#remoteConnection = status;
+    this.#paint();
+  }
+
+  setStreamReconnecting(reconnecting: boolean): void {
+    if (this.#streamReconnecting === reconnecting) return;
+    this.#streamReconnecting = reconnecting;
     this.#paint();
   }
 
@@ -781,6 +819,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#rejectActiveReader = undefined;
     rejectReader?.(interruptedError());
     this.#logCapture.clearTimers();
+    this.#clearPaintTimer();
 
     this.#host.stop({
       frameKept: this.#frameKept,
@@ -985,7 +1024,27 @@ export class TerminalRenderer implements AgentTUIRenderer {
     resolve?.();
   }
 
+  #clearPaintTimer(): void {
+    if (this.#paintTimer === undefined) return;
+    clearTimeout(this.#paintTimer);
+    this.#paintTimer = undefined;
+  }
+
+  #schedulePaint(): void {
+    const elapsed = Date.now() - this.#lastPaintAtMs;
+    if (elapsed >= 33) {
+      this.#paint();
+      return;
+    }
+    if (this.#paintTimer !== undefined) return;
+    this.#paintTimer = setTimeout(() => {
+      this.#paintTimer = undefined;
+      this.#paint();
+    }, 33 - elapsed);
+  }
+
   #paint(): void {
+    this.#clearPaintTimer();
     if (!this.#host.isInteractive || this.#frameKept) return;
     if (this.#composerPending) {
       this.#paintDeferred = true;
@@ -1034,6 +1093,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
       renderBlock: (block, w, previous) => this.#renderBlock(block, w, previous),
     });
 
+    this.#lastPaintAtMs = Date.now();
     if (committed.length > 0) this.#host.live.flush(committed, liveRows);
     else this.#host.live.update(liveRows);
   }
@@ -1119,6 +1179,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
       startupQueue: this.#startupQueue,
       flowlessStatus: this.#flowlessStatus,
       cancelRequested: this.#cancelRequested,
+      streamReconnecting: this.#streamReconnecting,
       inputActive: this.#inputActive,
       inputText: this.#inputText,
       inputCursor: this.#inputCursor,

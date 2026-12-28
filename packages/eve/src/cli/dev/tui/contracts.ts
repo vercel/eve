@@ -153,6 +153,7 @@ export type AgentTUIRenderer = {
   flushDelayedDevBuildErrors?(): void;
   setVercelStatus?(status: VercelStatusSnapshot): void;
   setRemoteConnectionStatus?(status: RemoteConnectionSnapshot): void;
+  setStreamReconnecting?(reconnecting: boolean): void;
   reset?(): void;
   shutdown?(): void;
   requestInterrupt?(): void;

@@ -148,3 +148,163 @@ describe("EveTUIRunner diagnostics", () => {
     });
   });
 });
+
+describe("EveTUIRunner send resilience", () => {
+  it("retries once on a transient disconnect and restores the draft if sending keeps failing", async () => {
+    vi.useFakeTimers();
+    let attempts = 0;
+    const firstFailed = Promise.withResolvers<void>();
+    const secondDone = Promise.withResolvers<void>();
+    const restoreDraft = vi.fn();
+    const renderError = vi.fn(() => {
+      firstFailed.resolve();
+    });
+    const session = createStubSessionHandle({
+      onSend: () => {
+        attempts += 1;
+        if (attempts <= 3) throw new TypeError("terminated");
+      },
+      respond: (request) => {
+        secondDone.resolve();
+        return replyEvents("Recovered.")(request);
+      },
+    });
+
+    const prompts = ["first try", "second try"];
+    const renderer: AgentTUIRenderer = {
+      renderConversation: () => {},
+      renderError,
+      restoreDraft,
+      readInput: vi.fn(async () => {
+        const next = prompts.shift();
+        if (next === "first try") return { type: "submit", text: next } as const;
+        if (next === "second try") {
+          await firstFailed.promise;
+          return { type: "submit", text: next } as const;
+        }
+        await secondDone.promise;
+        return undefined;
+      }),
+    };
+
+    try {
+      const runPromise = new EveTUIRunner({ renderer, session }).run();
+      await vi.advanceTimersByTimeAsync(600);
+      await vi.advanceTimersByTimeAsync(600);
+      await runPromise;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(attempts).toBe(4);
+    expect(restoreDraft).toHaveBeenCalledWith("first try", { merge: true, notice: false });
+    expect(renderError).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry or restore draft when /new resets the session during a pending send or retry backoff", async () => {
+    vi.useFakeTimers();
+    const sentMessages: string[] = [];
+    const firstAttemptStarted = Promise.withResolvers<void>();
+    const restoreDraft = vi.fn();
+    const renderError = vi.fn();
+    let createdCount = 0;
+
+    const makeSession = () => {
+      const id = `stub-session-${(createdCount += 1)}`;
+      return createStubSessionHandle({
+        id,
+        onSend: (request) => {
+          sentMessages.push(`${id}:${request.message}`);
+          if (id === "stub-session-1") {
+            firstAttemptStarted.resolve();
+            throw new TypeError("terminated");
+          }
+        },
+        respond: replyEvents("Fresh session reply."),
+      });
+    };
+
+    const initialSession = makeSession();
+    const inputs: Array<{ readonly type: "submit"; readonly text: string } | undefined> = [
+      { type: "submit", text: "stale prompt" },
+      { type: "submit", text: "/new" },
+      undefined,
+    ];
+    let step = 0;
+    const renderer: AgentTUIRenderer = {
+      renderConversation: () => {},
+      renderError,
+      renderNotice: () => {},
+      renderSessionBoundary: () => {},
+      restoreDraft,
+      readInput: vi.fn(async () => {
+        step += 1;
+        if (step === 1) return inputs[0];
+        if (step === 2) {
+          await firstAttemptStarted.promise;
+          return inputs[1];
+        }
+        await vi.advanceTimersByTimeAsync(600);
+        return inputs[2];
+      }),
+    };
+
+    try {
+      const runPromise = new EveTUIRunner({
+        createSession: async () => makeSession(),
+        renderer,
+        session: initialSession,
+      }).run();
+      await vi.advanceTimersByTimeAsync(1_200);
+      await runPromise;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(sentMessages).toEqual(["stub-session-1:stale prompt"]);
+    expect(restoreDraft).not.toHaveBeenCalled();
+    expect(renderError).not.toHaveBeenCalled();
+  });
+
+  it("does not retry when a pending send rejects with AbortError", async () => {
+    vi.useFakeTimers();
+    let attempts = 0;
+    const aborted = Promise.withResolvers<void>();
+    const restoreDraft = vi.fn();
+    const renderError = vi.fn();
+    const session = createStubSessionHandle({
+      onSend: () => {
+        attempts += 1;
+        aborted.resolve();
+        throw new DOMException("The operation was aborted.", "AbortError");
+      },
+      respond: replyEvents("Unexpected."),
+    });
+
+    let step = 0;
+    const renderer: AgentTUIRenderer = {
+      renderConversation: () => {},
+      renderError,
+      restoreDraft,
+      readInput: vi.fn(async () => {
+        step += 1;
+        if (step === 1) return { type: "submit", text: "aborted prompt" } as const;
+        await aborted.promise;
+        await vi.advanceTimersByTimeAsync(600);
+        return undefined;
+      }),
+    };
+
+    try {
+      const runPromise = new EveTUIRunner({ renderer, session }).run();
+      await vi.advanceTimersByTimeAsync(1_200);
+      await runPromise;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(attempts).toBe(1);
+    expect(restoreDraft).not.toHaveBeenCalled();
+    expect(renderError).not.toHaveBeenCalled();
+  });
+});

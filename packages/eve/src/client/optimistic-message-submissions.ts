@@ -3,7 +3,10 @@ import { summarizeMessage } from "#client/session-store-helpers.js";
 import type { SendTurnPayload } from "#client/types.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 
-type Submission = LocalSubmission & { readonly deliveryId?: string };
+type Submission = LocalSubmission & {
+  readonly deliveryId?: string;
+  readonly idempotencyKey?: string;
+};
 
 let submissionSequence = 0;
 
@@ -35,8 +38,27 @@ export class OptimisticMessageSubmissions {
 
   submit(input: SendTurnPayload, turnId?: string): string | undefined {
     if (input.message === undefined) return undefined;
+    if (input.idempotencyKey !== undefined) {
+      for (const [existingId, existing] of this.#submissions) {
+        if (existing.idempotencyKey === input.idempotencyKey && existing.error !== undefined) {
+          this.#submissions.set(existingId, {
+            id: existingId,
+            message: summarizeMessage(input.message),
+            turnId,
+            idempotencyKey: input.idempotencyKey,
+          });
+          this.#publish();
+          return existingId;
+        }
+      }
+    }
     const id = crypto.randomUUID?.() ?? `submission_${(submissionSequence += 1).toString()}`;
-    this.#submissions.set(id, { id, message: summarizeMessage(input.message), turnId });
+    this.#submissions.set(id, {
+      id,
+      message: summarizeMessage(input.message),
+      turnId,
+      ...(input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
+    });
     this.#publish();
     return id;
   }
@@ -45,7 +67,14 @@ export class OptimisticMessageSubmissions {
     if (id === undefined) return this.submit(input);
     const previous = this.#submissions.get(id);
     if (input.message === undefined) this.#submissions.delete(id);
-    else this.#submissions.set(id, { ...previous, id, message: summarizeMessage(input.message) });
+    else {
+      this.#submissions.set(id, {
+        ...previous,
+        id,
+        message: summarizeMessage(input.message),
+        ...(input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
+      });
+    }
     this.#publish();
     return input.message === undefined ? undefined : id;
   }

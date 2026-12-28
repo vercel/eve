@@ -57,6 +57,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
   readonly #autoPrewarm: boolean;
   readonly #followChildStreams: NonNullable<SessionStoreInit["followAgents"]>;
   readonly #followWhile: NonNullable<SessionStoreInit["followWhile"]>;
+  readonly #reconnect: SessionStoreInit["reconnect"];
   #operationId: string | undefined;
   #operationIdStartedIdle = false;
   #externalSession: boolean;
@@ -70,6 +71,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
   #mounted = false;
   #observers = 0;
   #replacing = false;
+  #reconnecting = false;
   #streamingWhenDetached = false;
   #callbacks: SessionStoreCallbacks<TData> = {};
   #controller = new AbortController();
@@ -96,6 +98,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     this.#autoPrewarm = init.prewarm ?? false;
     this.#followChildStreams = init.followAgents ?? false;
     this.#followWhile = init.followWhile ?? (() => true);
+    this.#reconnect = init.reconnect;
     this.#operationId = init.operationId;
     this.#externalSession = init.session !== undefined;
     this.#client = this.#externalSession
@@ -504,6 +507,13 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     this.#messageSubmissions.discardUnconfirmed();
     this.#conversationClient.discardUnacceptedAnswers();
     this.#abandonLine();
+    this.#setReconnecting(false);
+  }
+
+  #setReconnecting(reconnecting: boolean): void {
+    if (this.#reconnecting === reconnecting) return;
+    this.#reconnecting = reconnecting;
+    this.#callbacks.onReconnectChange?.(reconnecting);
   }
 
   #abandonLine(): void {
@@ -630,6 +640,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     const lifetime = this.#controller;
     const opening = !this.#conversationClient.streaming;
     const stream = this.#conversationClient.stream(this.#session, {
+      ...(this.#reconnect !== undefined && { reconnect: this.#reconnect }),
       startIndex: this.#conversationClient.view.position,
       ...options,
       onEvent: (event, historical) => {
@@ -638,8 +649,12 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
       onPosition: (position) => {
         if (lifetime === this.#controller) this.#acceptPosition(position);
       },
+      onReconnectChange: (reconnecting) => {
+        if (lifetime === this.#controller) this.#setReconnecting(reconnecting);
+      },
       onError: (error) => {
         if (lifetime !== this.#controller) return;
+        this.#setReconnecting(false);
         this.#abandonLine();
         this.#fail(error);
       },
@@ -758,6 +773,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     )
       return;
     this.#conversationClient.closeStream();
+    this.#setReconnecting(false);
   }
 
   #finishTurn(turnId: string): void {

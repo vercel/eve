@@ -151,6 +151,7 @@ export interface FooterState {
   readonly startupQueue: MessageQueue;
   readonly flowlessStatus?: string;
   readonly cancelRequested: boolean;
+  readonly streamReconnecting: boolean;
   readonly inputActive: boolean;
   readonly inputText: string;
   readonly inputCursor: number;
@@ -236,6 +237,16 @@ export function renderFooter(state: FooterState): string[] {
       );
     }
     if (taskRows.length === 0 || state.cancelRequested) rows.push("");
+  }
+
+  if (state.streamReconnecting) {
+    rows.push(
+      clipVisible(
+        `${c.yellow(theme.glyph.dotActive)} ${c.dim("Reconnecting to session stream…")}`,
+        width,
+      ),
+      "",
+    );
   }
 
   if (state.inputActive) {

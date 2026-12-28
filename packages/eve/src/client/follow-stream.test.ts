@@ -601,4 +601,43 @@ describe("followStreamLines", () => {
     await rejection;
     expect(starts).toEqual([0]);
   });
+
+  it("survives more than 12 consecutive disconnects when maxAttempts is unbounded and honors maxDelayMs", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const reconnectStates: boolean[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      calls += 1;
+      if (calls <= 15) {
+        return new Response("service unavailable", { status: 503 });
+      }
+      return new Response(
+        [line("d0"), { $eve: "stream.ended" }]
+          .map((record) => `${JSON.stringify(record)}\n`)
+          .join(""),
+        { headers: { [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION } },
+      );
+    });
+
+    const positions: number[] = [];
+    const reading = (async () => {
+      for await (const { position } of followStreamLines({
+        baseUrl: "https://eve.test",
+        onReconnectChange: (reconnecting) => {
+          if (reconnectStates.at(-1) !== reconnecting) reconnectStates.push(reconnecting);
+        },
+        path: "/eve/v1/session/s/stream",
+        reconnect: { baseDelayMs: 5, maxAttempts: Number.POSITIVE_INFINITY, maxDelayMs: 20 },
+        resolveHeaders: async () => new Headers(),
+        startIndex: 0,
+      })) {
+        positions.push(position);
+      }
+    })();
+    await vi.advanceTimersByTimeAsync(500);
+    await reading;
+    expect(positions).toEqual([0]);
+    expect(calls).toBe(16);
+    expect(reconnectStates).toEqual([true, false]);
+  });
 });

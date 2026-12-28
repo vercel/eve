@@ -17,7 +17,7 @@ export type { ActiveTurnSnapshot, ActiveTurnTaskSummary, ActiveTurnWaitKind };
 
 /** Settings for opening client stream connections and retrying bounded reads. */
 export interface ReconnectOptions {
-  /** Initial delay before retrying a connection open, in milliseconds (default: 250). */
+  /** Initial delay before retrying a connection open or interrupted stream, in milliseconds (default: 250). */
   readonly baseDelayMs?: number;
 
   /**
@@ -38,7 +38,7 @@ export interface ReconnectOptions {
    */
   readonly maxConsecutiveDisconnects?: number;
 
-  /** Maximum delay between connection-open retries, in milliseconds (default: 5000). */
+  /** Maximum delay between reconnect retries, in milliseconds (default: 5000). */
   readonly maxDelayMs?: number;
 
   /**

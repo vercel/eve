@@ -55,6 +55,7 @@ interface FollowSessionOptions extends SessionStreamOptions {
   readonly opened?: PendingStream;
   readonly onCaughtUp?: () => void;
   readonly onPosition?: (position: number) => void;
+  readonly onReconnectChange?: (reconnecting: boolean) => void;
   readonly resolveReconnectPolicy?: () => SessionStreamOptions["reconnect"];
   readonly resolveHeaders?: () => Readonly<Record<string, string>> | undefined;
 }
@@ -376,6 +377,7 @@ export class ClientSession implements SessionHandle {
         this.#advanceStreamIndex(position);
         options?.onPosition?.(position);
       },
+      onReconnectChange: options?.onReconnectChange,
       resolveHeaders: options?.resolveHeaders,
       resolveReconnectPolicy: options?.resolveReconnectPolicy,
       signal: options?.signal,
@@ -397,6 +399,7 @@ export class ClientSession implements SessionHandle {
   #readStream(input: {
     readonly onCaughtUp?: () => void;
     readonly onPosition?: (position: number) => void;
+    readonly onReconnectChange?: (reconnecting: boolean) => void;
     readonly opened?: PendingStream;
     readonly resolveReconnectPolicy?: () => SessionStreamOptions["reconnect"];
     readonly follow?: boolean;
@@ -409,6 +412,7 @@ export class ClientSession implements SessionHandle {
     return followStreamIterable({
       onCaughtUp: input.onCaughtUp,
       onPosition: input.onPosition,
+      onReconnectChange: input.onReconnectChange,
       opened: input.opened,
       follow: input.follow,
       baseUrl: this.#context.baseUrl,

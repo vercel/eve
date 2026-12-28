@@ -93,6 +93,7 @@ interface FollowStreamInput {
   readonly onOpen?: (headers: Headers) => void;
   readonly onPosition?: (position: number) => void;
   readonly onCaughtUp?: () => void;
+  readonly onReconnectChange?: (reconnecting: boolean) => void;
   readonly baseUrl: string;
   readonly fetch?: typeof fetch;
   readonly resolveReconnectPolicy?: () => false | ReconnectOptions | undefined;
@@ -126,7 +127,7 @@ export async function* followStreamLines(input: FollowStreamInput): AsyncGenerat
     );
   const bounded = input.follow === false || input.onCaughtUp !== undefined;
   let startIndex = input.startIndex;
-  let reconnectDelayMs: number = RECONNECT_BACKOFF.baseDelayMs;
+  let reconnectDelayMs = resolvePolicy().baseDelayMs;
   let failures = 0;
   let tailIndex: number | undefined;
   let caughtUp = false;
@@ -177,6 +178,7 @@ export async function* followStreamLines(input: FollowStreamInput): AsyncGenerat
     }
     try {
       input.onOpen?.(connection.response.headers);
+      input.onReconnectChange?.(false);
     } catch (error) {
       connection.close();
       throw error;
@@ -199,14 +201,14 @@ export async function* followStreamLines(input: FollowStreamInput): AsyncGenerat
             switch (record.record.$eve) {
               case "progress":
                 failures = 0;
-                reconnectDelayMs = RECONNECT_BACKOFF.baseDelayMs;
+                reconnectDelayMs = retryPolicy.baseDelayMs;
                 yield { line: record.record, position: startIndex - 1 };
                 break;
               case "position":
                 if (record.record.next > startIndex) {
                   startIndex = record.record.next;
                   failures = 0;
-                  reconnectDelayMs = RECONNECT_BACKOFF.baseDelayMs;
+                  reconnectDelayMs = retryPolicy.baseDelayMs;
                 }
                 input.onPosition?.(startIndex);
                 if (noteProgress()) return;
@@ -238,7 +240,7 @@ export async function* followStreamLines(input: FollowStreamInput): AsyncGenerat
             const position = startIndex;
             startIndex += 1;
             failures = 0;
-            reconnectDelayMs = RECONNECT_BACKOFF.baseDelayMs;
+            reconnectDelayMs = retryPolicy.baseDelayMs;
             yield { line: record.kind === "invalid" ? undefined : record.line, position };
             input.onPosition?.(startIndex);
             if (noteProgress()) return;
@@ -269,9 +271,10 @@ export async function* followStreamLines(input: FollowStreamInput): AsyncGenerat
           : "The session stream kept disconnecting without making progress.",
       );
     }
+    input.onReconnectChange?.(true);
     await sleep(reconnectDelayMs, input.signal);
     if (input.signal?.aborted) return;
-    reconnectDelayMs = Math.min(reconnectDelayMs * 2, RECONNECT_BACKOFF.maxDelayMs);
+    reconnectDelayMs = Math.min(reconnectDelayMs * 2, retryPolicy.maxDelayMs);
   }
 }
 
@@ -415,6 +418,7 @@ export async function openStreamBody(
       ) {
         throw timedOut ? (headersTimeoutController.signal.reason ?? error) : error;
       }
+      input.onReconnectChange?.(true);
       await sleep(retryDelayMs, input.signal);
       retryDelayMs = Math.min(retryDelayMs * 2, retryPolicy.maxDelayMs);
       continue;
@@ -442,6 +446,7 @@ export async function openStreamBody(
     }
 
     if (attempt < retryPolicy.maxAttempts - 1) {
+      input.onReconnectChange?.(true);
       await sleep(retryDelayMs, input.signal);
       retryDelayMs = Math.min(retryDelayMs * 2, retryPolicy.maxDelayMs);
     }

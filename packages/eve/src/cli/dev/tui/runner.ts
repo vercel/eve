@@ -1,6 +1,10 @@
+import { randomUUID } from "node:crypto";
+
 import type { EveCliSetupStepEvent, EveCliSetupTerminalEvent } from "#cli/telemetry/index.js";
 import type { ConversationState } from "#client/conversation-state.js";
 import type { AgentInfoResult, Client } from "#client/index.js";
+import { isStreamDisconnectError } from "#client/ndjson.js";
+import { sleep } from "#client/open-stream.js";
 import {
   attachSessionStore,
   createSessionHandleStore,
@@ -144,6 +148,7 @@ export class EveTUIRunner {
   #serverBootError?: unknown;
   readonly #pendingStartupMessages = new MessageQueue();
   #pendingInitialOnboarding = false;
+  #retryingSends = 0;
 
   readonly #store: SessionStore;
   readonly #renderer: AgentTUIRenderer;
@@ -242,12 +247,18 @@ export class EveTUIRunner {
         : new SessionStore({
             client: options.client,
             followAgents: true,
+            ...(options.remote !== undefined && {
+              reconnect: { maxAttempts: Number.POSITIVE_INFINITY, maxDelayMs: 15_000 },
+            }),
             ...(options.initialSessionId !== undefined && {
               initialSession: { sessionId: options.initialSessionId, streamIndex: 0 },
             }),
           });
     this.#store.setCallbacks({
       onEvent: (event) => this.#observers.recordEvent(event, () => this.#store.snapshot.view),
+      onReconnectChange: (reconnecting) => {
+        this.#renderer.setStreamReconnecting?.(reconnecting);
+      },
       onSessionChange: (session) => {
         if (session !== undefined) this.#renderer.setSessionId?.(session.sessionId);
       },
@@ -700,24 +711,80 @@ export class EveTUIRunner {
   #submitMessage(message: string): void {
     const snapshot = this.#store.snapshot;
     const steering = hasOpenTurn(snapshot);
+    const targetSessionId = snapshot.session?.sessionId;
+    const hasSession = targetSessionId !== undefined;
     const sent: { text: string; deliveryId?: string } = { text: message };
     this.#sentMessage = sent;
     if (!steering) this.#cancelRequested = false;
+    const idempotencyKey = hasSession ? randomUUID() : undefined;
     const input: SendTurnPayload = steering
-      ? { message, turnPolicy: "steer" }
-      : snapshot.session === undefined
+      ? { message, turnPolicy: "steer", ...(idempotencyKey !== undefined && { idempotencyKey }) }
+      : !hasSession
         ? { message }
-        : { message, turnPolicy: "queue" };
-    void this.#store
-      .send(input)
+        : { message, turnPolicy: "queue", ...(idempotencyKey !== undefined && { idempotencyKey }) };
+    void this.#sendWithDisconnectRetry(input, targetSessionId)
       .then(({ deliveryId }) => {
         sent.deliveryId = deliveryId;
         if (!this.#disposed) this.#restoreCancelledMessage(this.#store.snapshot);
       })
       .catch((error: unknown) => {
-        if (this.#disposed || isAbortError(error)) return;
-        this.#renderSendError(steering ? "Steering failed" : "Error", error);
+        if (
+          this.#disposed ||
+          isAbortError(error) ||
+          (targetSessionId !== undefined &&
+            this.#store.snapshot.session?.sessionId !== targetSessionId)
+        ) {
+          return;
+        }
+        if (this.#sentMessage === sent) this.#sentMessage = undefined;
+        if (!this.#renderStrandedSession(error)) {
+          this.#renderer.restoreDraft?.(message, { merge: true, notice: false });
+          const reportError = error instanceof Error ? error : new Error(String(error));
+          if (this.#observers.markReportedError(reportError)) {
+            this.#remoteConnection?.reportFailure(reportError);
+            this.#renderer.renderError?.(
+              steering ? "Steering failed" : "Error",
+              this.#formatTransportError(error),
+            );
+          }
+        }
       });
+  }
+
+  async #sendWithDisconnectRetry(input: SendTurnPayload, targetSessionId: string | undefined) {
+    let suppressingError = targetSessionId !== undefined;
+    if (suppressingError) this.#retryingSends += 1;
+    const releaseSuppression = () => {
+      if (!suppressingError) return;
+      suppressingError = false;
+      this.#retryingSends -= 1;
+    };
+    try {
+      return await this.#store.send(input);
+    } catch (error) {
+      if (
+        targetSessionId === undefined ||
+        this.#disposed ||
+        this.#lifecycle?.signal.aborted ||
+        isAbortError(error) ||
+        !isStreamDisconnectError(error) ||
+        this.#store.snapshot.session?.sessionId !== targetSessionId
+      ) {
+        throw error;
+      }
+      await sleep(500, this.#lifecycle?.signal);
+      if (
+        this.#disposed ||
+        this.#lifecycle?.signal.aborted ||
+        this.#store.snapshot.session?.sessionId !== targetSessionId
+      ) {
+        throw error;
+      }
+      releaseSuppression();
+      return await this.#store.send(input);
+    } finally {
+      releaseSuppression();
+    }
   }
 
   async #prepareSend(input: SendTurnPayload): Promise<SendTurnPayload> {
@@ -732,7 +799,11 @@ export class EveTUIRunner {
     this.#renderer.renderConversation?.(
       conversationView(snapshot, data, this.#appRoot === undefined ? undefined : localFailureHint),
     );
-    if (this.#observers.markReportedError(snapshot.error) && !data.sessionFailed) {
+    if (
+      this.#retryingSends === 0 &&
+      this.#observers.markReportedError(snapshot.error) &&
+      !data.sessionFailed
+    ) {
       if (!this.#renderStrandedSession(snapshot.error)) {
         this.#remoteConnection?.reportFailure(snapshot.error);
         this.#renderer.renderError?.("Error", this.#formatTransportError(snapshot.error));

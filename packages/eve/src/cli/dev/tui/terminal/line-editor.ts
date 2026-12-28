@@ -388,10 +388,24 @@ export function movePromptLine(state: LineState, direction: "up" | "down"): Line
   };
 }
 
+export const MAX_PROMPT_HISTORY = 200;
+
 export class PromptHistory {
   readonly #entries: string[] = [];
   #index = 0;
   #draft = "";
+
+  constructor(initial?: readonly string[]) {
+    if (initial !== undefined) {
+      for (const entry of initial) {
+        this.add(entry);
+      }
+    }
+  }
+
+  entries(): readonly string[] {
+    return this.#entries;
+  }
 
   add(entry: string): void {
     const value = entry.trim();
@@ -401,6 +415,9 @@ export class PromptHistory {
       return;
     }
     this.#entries.push(entry);
+    if (this.#entries.length > MAX_PROMPT_HISTORY) {
+      this.#entries.splice(0, this.#entries.length - MAX_PROMPT_HISTORY);
+    }
     this.#resetCursor();
   }
 
