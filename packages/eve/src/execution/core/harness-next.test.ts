@@ -894,6 +894,81 @@ describe("runNextStage actions", () => {
     });
   });
 
+  it.each([16_384, 16_385, 20_000])(
+    "settles an outputSchema turn with the whole eve__reply value at %i JSON characters",
+    async (length) => {
+      const setup = setupHarnessTurn(defineHarness({}));
+      const value = { text: "x".repeat(length - '{"text":""}'.length) };
+      expect(JSON.stringify(value)).toHaveLength(length);
+      const replied = withPublished(
+        {
+          ...setup.store.session(),
+          outputSchema: {
+            properties: { text: { type: "string" } },
+            required: ["text"],
+            type: "object",
+          },
+        },
+        [
+          {
+            data: {
+              callId: "reply-large",
+              capability: { kind: "tool", name: REPLY_TOOL_NAME },
+              input: value,
+              owner: { turnId: "turn_0" },
+            },
+            type: "call.requested",
+          },
+          {
+            data: { callId: "reply-large", clearedBy: { policy: "auto" } },
+            type: "call.started",
+          },
+          {
+            data: { callId: "reply-large", outcome: "completed", output: value },
+            type: "call.settled",
+          },
+        ],
+      );
+      // The projection withholds a large settled output when it folds the next line.
+      setup.store.setSession(
+        withPublished(replied, [
+          {
+            data: {
+              callId: "after-reply",
+              capability: { kind: "tool", name: "noop" },
+              input: {},
+              owner: { turnId: "turn_0" },
+            },
+            type: "call.requested",
+          },
+        ]),
+      );
+
+      const result = await contextStorage.run(setup.runtime.ctx, () =>
+        runNextStage(setup.runtime, setup.store, {
+          defaultAction: () => ({ settle: { value } }),
+          lastStep: () => ({
+            endedTurn: true,
+            finishReason: "tool-calls",
+            text: "",
+            toolCalls: [{ callId: "reply-large", input: value, tool: REPLY_TOOL_NAME }],
+          }),
+          reason: "model",
+          runModel: async () => ({
+            outcome: { kind: "continue" },
+            session: setup.store.session(),
+          }),
+          settle: async (input) => settleTurn(setup.runtime, setup.store, input),
+        }),
+      );
+
+      expect(setup.emitted.find((event) => event.type === "turn.settled")?.data).toMatchObject({
+        outcome: "completed",
+      });
+      expect(result.outcome).toMatchObject({ kind: "settled", turn: { output: value } });
+    },
+  );
+
   it("ignores earlier completed reply receipts when this step's reply call did not complete", async () => {
     const schema = {
       properties: { answer: { type: "string" } },

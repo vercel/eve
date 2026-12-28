@@ -55,7 +55,12 @@ function structuredOutputNext(
               )
           : undefined;
     if (delivered !== undefined && !("wait" in action) && !("fail" in action)) {
-      return { settle: { value: delivered.output as JsonValue } };
+      // The projection withholds large settled outputs (`outputRef`), so fall back to the
+      // value the step already settled with when the delivered output isn't kept.
+      const value =
+        delivered.output ??
+        ("settle" in action && typeof action.settle === "object" ? action.settle.value : undefined);
+      return { settle: { value: value as JsonValue } };
     }
     if (!("settle" in action)) return action;
     if (ctx.lastStep?.finishReason !== "length" && ctx.continuations < maxRetries) {
