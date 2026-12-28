@@ -25,30 +25,7 @@ In a self-deployed `eve start` process, eve uses the SDK's local world by defaul
 
 Nitro hosts eve's HTTP routes and workflow entrypoints, but not the workflow store or the sandbox runtime. Workflow state lives in the active world, and the sandbox comes from `agent/sandbox` or the default sandbox. To choose a world for a self-hosted deployment, see [Workflow worlds](../guides/deployment/workflow-worlds) and [agent.ts](../agent-config#workflow-world).
 
-On Vercel Workflow or the Postgres world with [deployment routing](../guides/deployment/postgres-multi-deployment), the next eligible delivery to an idle session can move it to the deployment that accepted the delivery. A delivery is anything sent to the session: a message, an answer, or a control. It can arrive by session ID or by any channel address the session claimed. A message a tool sends with [`ctx.to()`](../tools#start-channel-sessions-ctxto) leaves the target session on its current deployment; its next delivery through a route, webhook, or schedule moves it. The session keeps its ID and event stream. Its next model turn uses the new deployment's system-role instructions, model, and tools. A static user-role instruction the new deployment changed joins the history again; an unchanged one isn't added again. The delivery restarts the [`sessionTimeoutMs`](../agent-config#runtime-limits) idle window whether or not the move succeeds; disabled timeouts stay disabled.
-
-A session whose checkpoint the target deployment can't read stays on its current deployment. An older release can't read a newer checkpoint. After a rollback, a session that already moved to the newer deployment stays there. The target drops state it doesn't define, such as a removed `defineState` key, and its runtime logs name the unknown key. eve doesn't otherwise validate authored session state.
-
-Messages that arrive during a handoff are accepted right away and not lost. The new deployment processes them after the delivery that triggered the move, in arrival order. Until the previous deployment forwards its messages, the new one holds back other input, including replies to tool runs and subagents. A cancel still stops the new deployment's running turn as soon as it arrives. If either run ends before the handoff finishes, the other stops waiting for it.
-
-If the target deployment rejects the session, the previous deployment keeps it. It processes the triggering delivery, then any messages that arrived during the attempt. Two runtime-log warnings explain a failed handoff:
-
-| Warning                   | Logged by                                                | Includes                          |
-| ------------------------- | -------------------------------------------------------- | --------------------------------- |
-| `session handoff refused` | The target deployment, when it can't read the checkpoint | The checkpoint version and reason |
-| `session handoff failed`  | The previous deployment                                  | The target deployment and reason  |
-
-eve doesn't move live work between deployments. A session stays on its current deployment while it has a running turn, pending human input or authorization, queued messages, or working tasks and subagents. After that work finishes, the next delivery or prewarm can move the idle session. Moving to a new deployment ends idle resumable tasks—subagents, built-in `agent` copies, and `serve` workflow tools—on the previous deployment (`task.ended` with `reason: "deployment-handoff"`), so the model starts fresh ones on the new deployment instead of calling runs on the old build.
-
-### Compaction handoff
-
-After [compaction](./default-harness#compaction) rewrites the history, eve moves the session to a fresh workflow run on its current deployment. This keeps the run history of a long session bounded. It applies to automatic compaction and to compaction a client or channel requested.
-
-The move happens once the turn ends and nothing is waiting: no queued messages, working tasks or subagents, or pending human input. Idle resumable tasks stay running across a compaction handoff because the session stays on the same deployment. If work is pending, eve tries again after a later turn ends. The new run continues with the compacted history and saved state. A message that arrives during the move is accepted right away and runs once, on the new run.
-
-The session keeps its ID, event stream, and channel addresses. Its [`sessionTimeoutMs`](../agent-config#runtime-limits) idle window still counts from the turn that compacted. If the new run can't take over the session, the current run keeps it, logs a `session handoff failed` warning, and tries again later.
-
-Both kinds of handoff need a Workflow world that supports `hookForceClaim` and `hookRetention`. Vercel Workflow, the local world, and `@workflow/world-postgres` 5.0.4 and later provide both. On other worlds, eve skips both handoffs, so a session's run history grows for as long as the session lives. The first skipped attempt logs a `session handoff unavailable` warning.
+A session stays on the deployment that created it for its lifetime. New sessions start on the newest deployment.
 
 [Stranded Sessions and Recovery](./_parts/execution-model-and-durability/stranded-sessions.mdx "eve:include")
 
@@ -114,9 +91,7 @@ Only one active session can hold a channel address. A channel-created session cl
 
 A channel send continues the address's session before creating one. A send that fails ambiguously never creates a session.
 
-Pass a [delivery idempotency key](../channels/custom#retried-deliveries) so retried input can't interrupt generation or start another turn. Each session remembers its last 1,024 distinct keys across restarts and handoffs. When sends race to start a session at a new address, every send, keyed or not, returns the winning session's ID.
-
-A handoff never leaves the session's addresses unclaimed. A delivery during a handoff is accepted immediately, never reported as an inactive session. A deployment running an earlier eve release releases its addresses briefly instead. A delivery in that interval retries until the new deployment claims the address. Either way, a channel never starts a replacement session for an address that is moving between deployments.
+Pass a [delivery idempotency key](../channels/custom#retried-deliveries) so retried input can't interrupt generation or start another turn. Each session remembers its last 1,024 distinct keys across restarts. When sends race to start a session at a new address, every send, keyed or not, returns the winning session's ID.
 
 A message by session ID or by any claimed channel address wakes a waiting session and starts the next turn. Message sends default to `turnPolicy: "steer"`. Before assistant output begins, eve stops pending model generation and applies the new message within the same turn and turn ID. This includes model requests that run provider-managed search, and interrupted search work may run again. Reasoning and search progress don't count as assistant output. A model request that has started streaming an eve tool call's input to the session stream isn't stopped. That request finishes and its tool runs before the message applies, so the model doesn't write the input again.
 

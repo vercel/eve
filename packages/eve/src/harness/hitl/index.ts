@@ -44,7 +44,6 @@ export {
 } from "./delivery.js";
 export { readHitlState } from "./requests.js";
 export { checkResponders, weighResponders, type PendingResponder } from "./responders.js";
-export { holdsHitlRequests } from "./view.js";
 
 export function takeDeferredMessage<T extends HarnessSessionBase>(
   session: T,

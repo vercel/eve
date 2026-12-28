@@ -39,7 +39,6 @@ export interface SessionEnding {
 }
 
 export interface TerminalSessionEventHost {
-  readonly assertSessionAnchorKeyAvailable: (sessionId: string) => Promise<void>;
   readonly isOwnerDeploymentDeletedError: (error: unknown) => boolean;
 }
 
@@ -71,11 +70,10 @@ export async function publishTerminalSessionEventWithHost(
       ? undefined
       : storedProjection(readDurableSession(input.sessionState).state));
   try {
-    await host.assertSessionAnchorKeyAvailable(sessionId);
     projection = await reconcilePublishedSessionLines(projection, sessionId);
   } catch (error) {
     if (host.isOwnerDeploymentDeletedError(error)) {
-      log.warn(`skipping terminal ${type} event: the session anchor deployment was deleted`, {
+      log.warn(`skipping terminal ${type} event: the session deployment was deleted`, {
         ...fields,
         error,
       });

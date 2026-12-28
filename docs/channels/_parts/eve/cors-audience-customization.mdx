@@ -222,7 +222,7 @@ eve never accepts `history` from a client request body. Resolve it on the server
 
 The stream records the entries in `data.history` on the `delivery.consumed` of the message that brought them (keeping `text` populated alongside `parts` when structured parts are supplied). History from `create()` is recorded with the first accepted message. When one turn takes in several messages, the model reads all their history first. `transcriptOf()` from `eve/client` returns text entries in that order as `{ role, text }` messages you can pass back as `history` to branch a session.
 
-Frontend `messages` show imported entries before their message, with `metadata.imported` set and your `id` in `metadata.historyId`. Structured `parts` render as text, file attachments, and completed or failed tool parts in order. Imported messages have no `metadata.turnId`, so a turn's reply never streams into one. Their message ids stay unique even when a later call reuses an `id`. Compaction, `clear()`, and handoffs treat them like any other history.
+Frontend `messages` show imported entries before their message, with `metadata.imported` set and your `id` in `metadata.historyId`. Structured `parts` render as text, file attachments, and completed or failed tool parts in order. Imported messages have no `metadata.turnId`, so a turn's reply never streams into one. Their message ids stay unique even when a later call reuses an `id`. Compaction and `clear()` treat them like any other history.
 
 ## Replace or disable the defaults
 

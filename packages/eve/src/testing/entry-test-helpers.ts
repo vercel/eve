@@ -5,7 +5,6 @@ import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/
 import { ConversationContextKey } from "#context/conversation-context.js";
 
 export function buildSerializedContext(overrides: {
-  acceptedDeploymentId?: string;
   audience?: "public" | "private" | "unknown";
   auth?: Record<string, unknown>;
   channelKind: string;
@@ -40,7 +39,6 @@ export function buildSerializedContext(overrides: {
     };
   }
   context["eve.channelDelivery"] = {
-    acceptedDeploymentId: overrides.acceptedDeploymentId,
     channelKind: overrides.channelKind,
     channelName: "test",
     deliveryId: "delivery-initial",
@@ -99,12 +97,11 @@ export async function withTimeout<T>(promise: Promise<T>, label: string): Promis
   }
 }
 
-export function handoffFollowUp(acceptedDeploymentId: string, message: string, deliveryId: string) {
+export function followUpSend(message: string, deliveryId: string) {
   return {
     turnPolicy: "queue" as const,
     auth: null,
     delivery: {
-      acceptedDeploymentId,
       channelKind: "http",
       channelName: "test",
       deliveryId,

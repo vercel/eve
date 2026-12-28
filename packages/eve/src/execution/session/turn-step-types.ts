@@ -7,7 +7,6 @@ import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SettledTurn } from "#harness/types.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
-import type { SessionHandoverObservation } from "#execution/session-inbox/inbox.js";
 import type { ContinuationWakePayload } from "#kernel/continuation.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
 
@@ -30,7 +29,6 @@ export interface TurnStepPayload {
 }
 
 export interface TurnStepInput {
-  readonly handover?: SessionHandoverObservation;
   readonly abortSignal?: AbortSignal;
   readonly caller?: TurnCaller;
   readonly steeringSignal?: AbortSignal;
@@ -71,15 +69,12 @@ export type DurableStepResult = (
     }
   | { readonly action: "cancelled" }
 ) &
-  DurableStepResultFields & {
-    readonly compacted?: true;
-  };
+  DurableStepResultFields;
 
 export type TurnStepResult = WithSessionStateDelta<DurableStepResult>;
 
 export type TurnOutcome = {
   readonly caller?: TurnCaller;
-  readonly compacted?: true;
 } & (
   | {
       readonly kind: "done";

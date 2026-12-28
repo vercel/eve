@@ -120,7 +120,7 @@ export type SessionCommand =
       readonly kind: "cancel";
       readonly turnId?: string | null;
     } & SessionControlIdentity)
-  | { readonly kind: "prewarm"; readonly targetDeploymentId?: string }
+  | { readonly kind: "prewarm" }
   | ({ readonly kind: "compact" } & SessionControlIdentity)
   | ({ readonly kind: "clear" } & SessionControlIdentity)
   | ({ readonly kind: "reset"; readonly reason?: string } & SessionControlIdentity)

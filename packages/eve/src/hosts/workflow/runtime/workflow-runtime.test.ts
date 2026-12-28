@@ -631,7 +631,6 @@ describe("createWorkflowRuntime#createSession", () => {
       [
         {
           kind: "initial",
-          ownerDeploymentId: "dpl_current",
           input: { message: "hello" },
           retention: 0,
           startClaim: "inbox",
@@ -650,7 +649,6 @@ describe("createWorkflowRuntime#createSession", () => {
           "$eve.direct_reply": "1",
           "$eve.is_otel_trace_enabled": "false",
           "$eve.is_trace_content_visible": "false",
-          "$eve.prewarm": "1",
           "$eve.session_readers": "-",
           "$eve.stream_version": "27",
           "$eve.title": "hello",
@@ -1004,7 +1002,6 @@ describe("createWorkflowRuntime#createSession", () => {
       [
         {
           kind: "initial",
-          ownerDeploymentId: "dpl_current",
           input: { message: "hello" },
           retention: 0,
           startClaim: "inbox",
@@ -1021,7 +1018,6 @@ describe("createWorkflowRuntime#createSession", () => {
           "$eve.direct_reply": "1",
           "$eve.is_otel_trace_enabled": "false",
           "$eve.is_trace_content_visible": "false",
-          "$eve.prewarm": "1",
           "$eve.session_readers": "-",
           "$eve.stream_version": "27",
           "$eve.title": "hello",
@@ -1083,7 +1079,6 @@ describe("createWorkflowRuntime#createSession", () => {
         "$eve.parent": "parent-session",
         "$eve.parent_call": "call-1",
         "$eve.parent_turn": "turn-1",
-        "$eve.prewarm": "1",
         "$eve.session_readers": "-",
         "$eve.root": "root-session",
         "$eve.stream_version": "27",
@@ -1122,7 +1117,6 @@ describe("createWorkflowRuntime#createSession", () => {
         "$eve.direct_reply": "1",
         "$eve.is_otel_trace_enabled": "false",
         "$eve.is_trace_content_visible": "false",
-        "$eve.prewarm": "1",
         "$eve.session_readers": "-",
         "$eve.stream_version": "27",
         "$eve.title": "hello",

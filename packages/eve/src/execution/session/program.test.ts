@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createInitialSessionValues } from "#execution/initial-session-values.js";
 import { finalizeSession } from "#execution/session/finalization.js";
-import { prewarmSessionStep } from "#hosts/workflow/session/prewarm-step.js";
 import {
   runPreparedSession,
   type SessionBoot,
@@ -58,7 +57,6 @@ function makeInbox(
     inbox: createSessionInbox({
       confirm: async () => {},
       dispose: options.dispose ?? (async () => {}),
-      isTakenOver: () => false,
       open: (token) => hook(token),
       ownerRunId: () => "owner-1",
     }),
@@ -77,7 +75,6 @@ function makeInbox(
 function makeTimeout(start: () => Promise<void>): SessionTimeoutControl {
   return {
     dispose: vi.fn(async () => {}),
-    getDeadline: () => new Date(),
     handleTimerElapsed: async () => "expired",
     recordActivity: vi.fn(),
     start: vi.fn(start),
@@ -97,9 +94,7 @@ function makeBoot(
   });
   return {
     admittedDeliveryKeys: [],
-    anchor: { kind: "self" },
     caller: undefined,
-    deploymentId: "dpl_1",
     history: initial.history,
     initialTurnControl: {
       cancellation: new AbortController(),
@@ -109,41 +104,20 @@ function makeBoot(
     sessionId: "session-1",
     sessionState: initial.state,
     sessionTimeoutControl: timeout,
-    sessionTimeoutMs: 60_000,
     sessionWritable: new WritableStream(),
     start,
   };
 }
 
-function makeHost(action: "done" | "parked", moves?: SessionHost["moves"]): SessionHost {
+function makeHost(action: "done" | "parked"): SessionHost {
   return {
     applyRunMessages: vi.fn(async () => ({ cancelled: false, stateDelta: {} })),
-    ...(moves !== undefined && { moves }),
     runTurnStep: vi.fn(async () =>
       action === "done"
         ? { action: "done" as const, output: "ok", stateDelta: {} }
         : { action: "parked" as const, settled: { output: "ok" }, stateDelta: {} },
     ),
     until: () => new Promise<never>(() => {}),
-  };
-}
-
-function makeMoves(
-  tryPrewarmTransfer: NonNullable<SessionHost["moves"]>["tryPrewarmTransfer"],
-): NonNullable<SessionHost["moves"]> {
-  return {
-    adoptTakeover: vi.fn(async () => ({ kind: "transferred" as const })),
-    awaitAnchoredResult: vi.fn(async () => ({ output: "handed-off" })),
-    disposeAnchor: vi.fn(async () => {}),
-    tryCompactionTransfer: vi.fn(async () => ({
-      kind: "retained" as const,
-      reason: "same-deployment" as const,
-    })),
-    tryPrewarmTransfer,
-    tryTransfer: vi.fn(async () => ({
-      kind: "retained" as const,
-      reason: "same-deployment" as const,
-    })),
   };
 }
 
@@ -174,103 +148,6 @@ describe("runPreparedSession deferred session timeout", () => {
       expect.objectContaining({ error: failure, kind: "failed" }),
       expect.anything(),
     );
-  });
-
-  it.each(["transferred", "retained"] as const)(
-    "does not abort an in-flight prewarm handoff when deferred sessionTimeout.start() rejects (%s)",
-    async (outcome) => {
-      const timerStart = Promise.withResolvers<void>();
-      const handoff = Promise.withResolvers<
-        | { readonly kind: "transferred" }
-        | { readonly kind: "retained"; readonly reason: "activation-failed" }
-      >();
-      const prewarmEntered = Promise.withResolvers<void>();
-      const disposeHook = vi.fn(async () => {});
-      const { inbox, push } = makeInbox({ dispose: disposeHook });
-      await inbox.claimSessionHook("channel:alice");
-      push({
-        expectedOwnerRunId: "owner-1",
-        kind: "session-prewarm",
-        targetDeploymentId: "dpl_2",
-      });
-
-      const timeout = makeTimeout(() => timerStart.promise);
-      const host = makeHost(
-        "parked",
-        makeMoves(
-          vi.fn(async () => {
-            prewarmEntered.resolve();
-            return await handoff.promise;
-          }),
-        ),
-      );
-
-      const run = runPreparedSession(makeBoot(timeout), inbox, host);
-      await prewarmEntered.promise;
-
-      const failure = new Error("timeout workflow throttled");
-      timerStart.reject(failure);
-      await Promise.resolve();
-      await Promise.resolve();
-
-      expect(disposeHook).not.toHaveBeenCalled();
-      expect(finalizeSession).not.toHaveBeenCalled();
-
-      if (outcome === "transferred") {
-        handoff.resolve({ kind: "transferred" });
-        await expect(run).resolves.toEqual({ output: "handed-off" });
-        expect(finalizeSession).not.toHaveBeenCalled();
-      } else {
-        push({ deliveryId: "queued-compact", kind: "compact" });
-        handoff.resolve({ kind: "retained", reason: "activation-failed" });
-        await expect(run).rejects.toThrow("Agent workflow failed.");
-        expect(host.runTurnStep).toHaveBeenCalledTimes(1);
-        expect(finalizeSession).toHaveBeenCalledWith(
-          expect.objectContaining({ error: failure, kind: "failed" }),
-          expect.anything(),
-        );
-      }
-    },
-  );
-
-  it("transfers cleanly on a first-message session if sessionTimeout.start() rejects during prewarm handoff", async () => {
-    const prewarmDone = Promise.withResolvers<void>();
-    vi.mocked(prewarmSessionStep).mockImplementationOnce(async () => {
-      prewarmDone.resolve();
-      return { stateDelta: {} };
-    });
-    const timerStart = Promise.withResolvers<void>();
-    const handoff = Promise.withResolvers<{ readonly kind: "transferred" }>();
-    const prewarmEntered = Promise.withResolvers<void>();
-    const { inbox, push } = makeInbox();
-    await inbox.claimSessionHook("channel:alice");
-    const timeout = makeTimeout(() => timerStart.promise);
-    const host = makeHost(
-      "parked",
-      makeMoves(
-        vi.fn(async () => {
-          prewarmEntered.resolve();
-          return await handoff.promise;
-        }),
-      ),
-    );
-
-    const run = runPreparedSession(makeBoot(timeout, { kind: "first-message" }), inbox, host);
-    await prewarmDone.promise;
-    await Promise.resolve();
-    await Promise.resolve();
-    push({
-      expectedOwnerRunId: "owner-1",
-      kind: "session-prewarm",
-      targetDeploymentId: "dpl_2",
-    });
-    await prewarmEntered.promise;
-    timerStart.reject(new Error("timeout workflow throttled"));
-    await Promise.resolve();
-    handoff.resolve({ kind: "transferred" });
-
-    await expect(run).resolves.toEqual({ output: "handed-off" });
-    expect(finalizeSession).not.toHaveBeenCalled();
   });
 
   it("fails an idle first-message session promptly when sessionTimeout.start() rejects", async () => {

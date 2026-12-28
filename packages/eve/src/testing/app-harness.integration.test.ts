@@ -35,7 +35,6 @@ describe("AppHarness", () => {
         const run = await startSessionOwner(workflowEntry, [
           {
             kind: "initial",
-            ownerDeploymentId: "dpl_inline",
             input: { message: "hello tenant-a" },
             serializedContext: buildSerializedContext({
               channelKind: "http",
@@ -49,7 +48,6 @@ describe("AppHarness", () => {
         const run = await startSessionOwner(workflowEntry, [
           {
             kind: "initial",
-            ownerDeploymentId: "dpl_inline",
             input: { message: "hello tenant-b" },
             serializedContext: buildSerializedContext({
               channelKind: "http",

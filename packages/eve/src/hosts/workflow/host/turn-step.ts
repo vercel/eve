@@ -1,5 +1,4 @@
 import { getWorkflowMetadata } from "@workflow/core";
-import { traceSessionHandover } from "#hosts/workflow/session/handover-tracing.js";
 import { turnStepOn, type SessionStepHost } from "#execution/session/turn-step.js";
 import type { TurnStepInput, TurnStepResult } from "#execution/session/turn-step-types.js";
 import { workflowHost } from "#hosts/workflow/host/host.js";
@@ -32,17 +31,5 @@ function workflowStepHost(retention?: AgentWorkflowRetentionDefinition): Session
 
 export async function turnStep(input: TurnStepInput): Promise<TurnStepResult> {
   "use step";
-  if (input.handover !== undefined) {
-    traceSessionHandover(
-      "inbox_unblocked",
-      input.sessionState.sessionId,
-      input.handover.attemptKey,
-      {
-        "eve.handoff.buffered_payload_count": input.handover.payloadCount,
-        "eve.handoff.applied_at_ms": input.handover.appliedAtMs,
-        "eve.handoff.applied_at_clock": "workflow",
-      },
-    );
-  }
   return await turnStepOn(workflowStepHost(input.retention))(input);
 }

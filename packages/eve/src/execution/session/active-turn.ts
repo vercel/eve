@@ -70,7 +70,6 @@ export class ActiveTurn {
   private unsubscribeDelivery: () => void;
   private steeringController: AbortController;
   caller: TurnCaller | undefined;
-  compacted = false;
 
   constructor(
     input: SessionExecutionInput,

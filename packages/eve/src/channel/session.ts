@@ -225,7 +225,7 @@ export function createSession(
     },
     async prewarm() {
       return await runtime.dispatchSession({
-        command: { kind: "prewarm", targetDeploymentId: metadata.acceptedDeploymentId },
+        command: { kind: "prewarm" },
         sessionId: id,
       });
     },

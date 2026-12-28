@@ -19,8 +19,6 @@ import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
 import { isSampledTrace } from "#shared/trace-policy.js";
 import { resolveForwardedTraceSeed } from "#shared/trace-policy.js";
 
-export const EVE_PREWARM_ATTRIBUTE = "$eve.prewarm";
-
 export const EVE_DIRECT_REPLY_ATTRIBUTE = "$eve.direct_reply";
 
 export const EVE_VERSION_ATTRIBUTE = "$eve.version";

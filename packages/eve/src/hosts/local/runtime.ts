@@ -9,10 +9,7 @@ import type {
 import { withoutActiveContextScope } from "#context/container.js";
 import { readRemoteChildBinding } from "#execution/child-binding.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import {
-  cancelWorkflowWork,
-  retireIdleWorkflowTasks,
-} from "#execution/tools/workflow/cancel-work.js";
+import { cancelWorkflowWork } from "#execution/tools/workflow/cancel-work.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import {
@@ -108,9 +105,7 @@ export interface LocalRuntime extends Runtime {
   holds(token: string): boolean;
   stepsRunning(sessionId: string): number;
   idle(): Promise<void>;
-  startEntry(
-    entry: Omit<InitialWorkflowEntryInput, "ownerDeploymentId">,
-  ): Promise<{ readonly sessionId: string }>;
+  startEntry(entry: InitialWorkflowEntryInput): Promise<{ readonly sessionId: string }>;
   registerWorkflow(workflowId: string, body: WorkflowFunction): void;
   dispose(): Promise<void>;
 }
@@ -235,7 +230,6 @@ export function createLocalRuntime(
     applyRunMessages: (i) => actor.working(() => applyMessages(i)),
     cancelWork: (i) => actor.working(() => withSessionStateDelta(i, cancelWorkflowWork)),
     refreshChannelStatus: (i) => actor.working(() => refreshChannelStatus(i)),
-    retireIdleTasks: (i) => actor.working(() => withSessionStateDelta(i, retireIdleWorkflowTasks)),
     runTurnStep: ({ abortSignal, sessionWritable, steeringSignal, ...data }) =>
       actor.working(async () => {
         const { sessionId } = data.sessionState;
@@ -299,7 +293,7 @@ export function createLocalRuntime(
   };
 
   const bootEntry = async (
-    entry: Omit<InitialWorkflowEntryInput, "ownerDeploymentId">,
+    entry: InitialWorkflowEntryInput,
     continuationToken: string | undefined,
     attributes: Readonly<Record<string, string>> = {},
   ) => {
@@ -316,13 +310,13 @@ export function createLocalRuntime(
         status: completed ? "completed" : "running",
       })),
     );
-    const boot = await bootInitialOwner({ ...entry, ownerDeploymentId: "in-process" }, sessionId, {
+    const boot = await bootInitialOwner(entry, sessionId, {
       inboxTransport: mailbox.transportFor<SessionInboxPayload | WorkflowToolRunMessageBatch>(
         sessionId,
       ),
       sessionWritable,
       timeouts: (t) =>
-        timers.timeout(t.timeoutMs, t.deadline, () => {
+        timers.timeout(t.timeoutMs, () => {
           void mailbox
             .deliver(sessionCommandHookToken(t.sessionId), {
               kind: "session-timeout",

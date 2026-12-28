@@ -60,7 +60,6 @@ export function forwardedFrom(deliveryId: string): string {
 }
 
 export type TaskCancelReason =
-  | "deployment-handoff"
   | "superseded-by-message"
   | "task-cancel"
   | "turn-cancelled"

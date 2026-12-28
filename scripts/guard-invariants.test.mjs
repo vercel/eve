@@ -630,7 +630,7 @@ test("rule 66 counts #hosts/workflow/* imports in host-neutral/local files and s
   checkRule66(
     makeFile(
       "packages/eve/src/execution/session/program.ts",
-      'import "#hosts/workflow/session/emit-data-step.js";\nimport "#hosts/workflow/session/handoff.js";',
+      'import "#hosts/workflow/session/emit-data-step.js";\nimport "#hosts/workflow/session/idle-sandbox-step.js";',
     ),
     violations,
     state,

@@ -32,7 +32,6 @@ import type { TokenUsage } from "#shared/token-usage.js";
 export const WORKFLOW_TOOL_CONTINUATION_KIND = "workflow-tool";
 export const MAX_WORKING_TASKS = 32;
 export const TASK_CANCEL_REASON = "The task was cancelled.";
-export const DEPLOYMENT_HANDOFF_TASK_END_REASON = "The session moved to a new deployment.";
 export const TURN_CANCEL_REASON = "The turn that called the tool was cancelled.";
 
 const TASK_ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
@@ -285,14 +284,6 @@ export function workingDetachedWorkflowTasks(
   return readWorkflowToolContinuations(state)
     .detached.map(({ state: s }) => s)
     .filter((s) => s.cancelled !== true && s.activeCalls.length > 0);
-}
-
-export function idleResumableWorkflowTasks(
-  state: SessionStateMap | undefined,
-): readonly WorkflowToolDetachedState[] {
-  return readWorkflowToolContinuations(state)
-    .detached.map(({ state: s }) => s)
-    .filter((s) => s.resumable && s.cancelled !== true && s.activeCalls.length === 0);
 }
 
 export function tasksAwaitingPerson(

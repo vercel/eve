@@ -78,17 +78,12 @@ export function encodeLegacyCommand(command: Command, declaredVersion: unknown):
   }
   const payloads = command.kind === "send" ? [command.payload] : command.payloads;
   const caller = command.caller;
-  let deliveryMetadata =
+  const deliveryMetadata =
     command.kind === "send"
       ? command.delivery === undefined
         ? undefined
         : [{ ...command.delivery, payloadIndex: 0 }]
       : command.deliveryMetadata;
-  if (version < 3 && deliveryMetadata !== undefined) {
-    deliveryMetadata = deliveryMetadata.map(
-      ({ acceptedDeploymentId: _deployment, ...metadata }) => metadata,
-    );
-  }
   return {
     auth: command.auth,
     caller,

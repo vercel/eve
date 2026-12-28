@@ -64,9 +64,6 @@ export const workflowRuns = {
       await import("#hosts/workflow/invocation/workflow-execution.js");
     return new WorkflowAgentInvocationExecution(input);
   },
-  async getWorldDeploymentId(): Promise<string> {
-    return await (await loadRunStorage()).getWorldDeploymentId();
-  },
   async loadCreateRuntime(): Promise<CreateRuntime> {
     return (await import("#hosts/workflow/runtime.js")).createWorkflowRuntime;
   },
@@ -105,9 +102,6 @@ export const workflowCallbacks = {
 };
 
 export const workflowStorage = {
-  async assertSessionAnchorKeyAvailable(sessionId: string): Promise<void> {
-    await (await loadRunStorage()).assertSessionAnchorKeyAvailable(sessionId);
-  },
   async readFirstRunNamespaceValue(runId: string, namespace: string): Promise<unknown> {
     return await (await loadRunStorage()).readFirstRunNamespaceValue(runId, namespace);
   },

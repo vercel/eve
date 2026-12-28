@@ -6,7 +6,7 @@ import { createSessionInbox } from "#execution/session-inbox/inbox.js";
 import { failSession, runPreparedSession, type SessionBoot } from "#execution/session/program.js";
 import { workflowSessionHost } from "#hosts/workflow/session/workflow-host.js";
 import { createSessionTimeoutControl } from "#hosts/workflow/session/timeout-control.js";
-import { recordSessionOwnerStep } from "#hosts/workflow/session/handoff-steps.js";
+import { recordSessionOwnerStep } from "#hosts/workflow/session/record-owner-step.js";
 import { completeLegacyDriverStep } from "./completion-step.js";
 import { interruptLegacySessionStep } from "./interrupt-step.js";
 import { prepareLegacySessionStep } from "./prepare-step.js";
@@ -41,22 +41,18 @@ export async function turnWorkflow(rawInput: unknown): Promise<void> {
   const initialDeliveryKey = prepared.input.delivery?.idempotencyKey;
   const boot: SessionBoot = {
     admittedDeliveryKeys: initialDeliveryKey === undefined ? [] : [initialDeliveryKey],
-    anchor: {
-      kind: "self",
-      notify: (result) =>
-        completeLegacyDriverStep({
-          completionToken: prepared.input.completionToken,
-          history: prepared.history,
-          result,
-          serializedContext: prepared.serializedContext,
-          sessionState: prepared.sessionState,
-          sessionWritable,
-        }),
-    },
     caller: undefined,
     capabilities: prepared.input.capabilities,
-    deploymentId: prepared.deploymentId,
     history: interrupted.history,
+    onComplete: (result) =>
+      completeLegacyDriverStep({
+        completionToken: prepared.input.completionToken,
+        history: prepared.history,
+        result,
+        serializedContext: prepared.serializedContext,
+        sessionState: prepared.sessionState,
+        sessionWritable,
+      }),
     start: {
       input:
         prepared.input.delivery === undefined
@@ -73,8 +69,7 @@ export async function turnWorkflow(rawInput: unknown): Promise<void> {
       sessionId,
       timeoutMs: prepared.sessionTimeoutMs,
     }),
-    sessionTimeoutMs: prepared.sessionTimeoutMs,
     sessionWritable,
   };
-  await runPreparedSession(boot, inbox, workflowSessionHost(boot, inbox));
+  await runPreparedSession(boot, inbox, workflowSessionHost(boot));
 }

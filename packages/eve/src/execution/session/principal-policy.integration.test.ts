@@ -93,7 +93,6 @@ async function withSession(
     const run = await startInProcessEntry({
       input: { message: input.message },
       kind: "initial",
-      ownerDeploymentId: "dpl_inline",
       serializedContext: {
         ...buildSerializedContext({ auth: { ...ALICE }, channelKind, continuationToken }),
         "eve.capabilities": { requestInput: true },
@@ -466,7 +465,6 @@ describe("principal policy (host, channel, and Workflow cache integration)", () 
       const run = await startInProcessEntry({
         input: { message: "Alice turn 1" },
         kind: "initial",
-        ownerDeploymentId: "dpl_inline",
         serializedContext: {
           ...buildSerializedContext({ auth: { ...ALICE }, channelKind: "http", continuationToken }),
           "eve.capabilities": { requestInput: true },

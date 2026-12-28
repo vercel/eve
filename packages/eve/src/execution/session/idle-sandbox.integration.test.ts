@@ -121,7 +121,6 @@ async function withSession(
     const run = await startInProcessEntry(
       {
         kind: "initial",
-        ownerDeploymentId: "dpl_inline",
         sessionTimeoutMs: false,
         input: options.input,
         serializedContext: {

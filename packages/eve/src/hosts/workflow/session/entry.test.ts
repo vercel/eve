@@ -73,7 +73,6 @@ function initialInput(overrides: Record<string, unknown> = {}) {
   return {
     input: { message: "hello" },
     kind: "initial" as const,
-    ownerDeploymentId: "deployment-1",
     serializedContext: {
       "eve.bundle": { source: { kind: "bundled" } },
       ...(overrides.serializedContext as Record<string, unknown> | undefined),
@@ -265,88 +264,6 @@ describe("bootInitialOwner", () => {
     });
     expect(inbox.dispose).toHaveBeenCalledOnce();
   });
-
-  it.each([
-    { buffered: false, settled: true },
-    { buffered: true, settled: false },
-  ])(
-    "handles a start-claimed continuation alias taken over before boot completes (buffered: $buffered)",
-    async ({ buffered, settled }) => {
-      const { createSessionInbox: realCreateSessionInbox } = await vi.importActual<
-        typeof import("#execution/session-inbox/inbox.js")
-      >("#execution/session-inbox/inbox.js");
-      vi.mocked(createSessionInbox).mockImplementationOnce((transport) =>
-        realCreateSessionInbox(transport),
-      );
-      const stableConfirm = deferred<void>();
-      const aliasTakenOver = deferred<void>();
-      const disposed: string[] = [];
-      const continuationConflictCommand = {
-        kind: "send",
-        payload: { message: "hello" },
-      } as const;
-      const takeoverError = Object.assign(new Error("Hook token was force-claimed."), {
-        claimedByRunId: "wrun_successor",
-        name: "HookForceClaimedError",
-      });
-
-      const bootPromise = bootInitialOwner(
-        initialInput({
-          continuationConflictCommand,
-          startClaim: "continuation",
-          serializedContext: {
-            "eve.bundle": { source: { kind: "bundled" } },
-            "eve.continuationToken": "channel:conversation-1",
-          },
-        }),
-        "session-1",
-        {
-          ...workflowOwnerPorts("session-1"),
-          inboxTransport: {
-            confirm: async (hook) => {
-              if (hook.token === "channel:conversation-1") return;
-              await stableConfirm.promise;
-            },
-            dispose: async (hook) => {
-              disposed.push(hook.token);
-            },
-            isTakenOver: (error) => error === takeoverError,
-            open: (token) => ({
-              async *[Symbol.asyncIterator]() {
-                if (token === "channel:conversation-1") {
-                  if (buffered) yield { kind: "send" as const, payload: { message: "buffered" } };
-                  aliasTakenOver.resolve();
-                  throw takeoverError;
-                }
-                await new Promise<never>(() => {});
-              },
-              token,
-            }),
-            ownerRunId: () => "session-1",
-          },
-        },
-      );
-
-      await aliasTakenOver.promise;
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      stableConfirm.resolve();
-      const boot = await bootPromise;
-
-      if (settled) {
-        expect(boot).toBeUndefined();
-        expect(settleContinuationConflictStep).toHaveBeenCalledWith({
-          command: continuationConflictCommand,
-          continuationToken: "channel:conversation-1",
-        });
-        expect(disposed).toEqual(["eve:session:session-1:inbox"]);
-      } else {
-        expect(boot).toBeDefined();
-        expect(settleContinuationConflictStep).not.toHaveBeenCalled();
-        expect(disposed).toEqual([]);
-        await boot?.inbox.dispose();
-      }
-    },
-  );
 
   it("fails the session and releases the inbox when remote callback caller resolution fails", async () => {
     const inbox = createInbox();

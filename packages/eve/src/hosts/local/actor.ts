@@ -58,9 +58,9 @@ export function createActorTimers(now: () => number = Date.now) {
         : deadline <= now()
           ? Promise.resolve()
           : new Promise<void>((r) => schedule(deadline, r)),
-    timeout(timeoutMs: number | false, deadline: Date | undefined, onExpire: () => void) {
+    timeout(timeoutMs: number | false, onExpire: () => void) {
       if (timeoutMs === false) return undefined;
-      let lastActivity = deadline ? deadline.getTime() - timeoutMs : now();
+      let lastActivity = now();
       let cancel: (() => void) | undefined;
       let stopped = false;
       const arm = () => {
@@ -72,7 +72,6 @@ export function createActorTimers(now: () => number = Date.now) {
           );
       };
       return {
-        getDeadline: () => new Date(lastActivity + timeoutMs),
         recordActivity: () => void (lastActivity = now()),
         start: async () => arm(),
         handleTimerElapsed: async (): Promise<"expired" | "extended"> =>
@@ -256,7 +255,6 @@ export function createActorMailbox(options: Omit<ActorOptions, "disposeGraceMs">
           const addr = hookAddr.get(hook);
           if (addr !== undefined) close(hook.token, addr);
         },
-        isTakenOver: () => false,
         ownerRunId: () => sessionId,
       };
     },

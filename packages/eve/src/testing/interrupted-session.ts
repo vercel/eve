@@ -153,7 +153,6 @@ export async function withInterruptedSession(
       {
         input: { message: "Help Alice with her account." },
         kind: "initial",
-        ownerDeploymentId: "dpl_inline",
         serializedContext: {
           ...buildSerializedContext({
             auth: { ...(options.initialAuth ?? ALICE) },

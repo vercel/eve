@@ -129,29 +129,6 @@ const routeWork = stepWork<
 >;
 
 describe("SessionExecution checkpoints", () => {
-  it("carries an applied handover to only the next existing turn step", async () => {
-    const handover = { attemptKey: "source-run:0", payloadCount: 2, appliedAtMs: 123456 };
-    vi.mocked(turnStep)
-      .mockReset()
-      .mockImplementation(
-        turnStepWork(async (input) => ({
-          action: "parked",
-          serializedContext: input.serializedContext,
-          sessionState: input.sessionState,
-        })),
-      );
-    const execution = createExecution({
-      inbox: { ...idleInbox(), handoverObservation: handover },
-      sessionState: state(""),
-    });
-    await execution.runTurn(undefined);
-    await execution.runTurn(undefined);
-    expect(vi.mocked(turnStep).mock.calls.map(([input]) => input.handover)).toEqual([
-      handover,
-      undefined,
-    ]);
-  });
-
   it("uses prepared cancellation and steering controls for the first step", async () => {
     const control = createTurnControl();
     vi.mocked(turnStep)
@@ -204,31 +181,6 @@ describe("SessionExecution checkpoints", () => {
     expect(turnStep).toHaveBeenCalledTimes(2);
   });
 
-  it("reports a compaction from an earlier step when the turn settles", async () => {
-    vi.mocked(turnStep)
-      .mockReset()
-      .mockImplementationOnce(
-        turnStepWork(async (input) => ({
-          action: "continue",
-          compacted: true,
-          serializedContext: input.serializedContext,
-          sessionState: input.sessionState,
-        })),
-      )
-      .mockImplementationOnce(
-        turnStepWork(async (input) => ({
-          action: "parked",
-          serializedContext: input.serializedContext,
-          sessionState: input.sessionState,
-          settled: { output: "Alice's plan is ready." },
-        })),
-      );
-    const outcome = await createExecution({
-      inbox: idleInbox(),
-      sessionState: state(""),
-    }).runTurn(undefined);
-    expect(outcome).toMatchObject({ compacted: true, kind: "park" });
-  });
   it("binds the delegated caller on the turn's first step only", async () => {
     const inbox: SessionInbox = {
       claimedTokens: [],
@@ -240,7 +192,6 @@ describe("SessionExecution checkpoints", () => {
       hasPending: () => false,
       whenPending: () => new Promise<void>(() => {}),
       next: vi.fn(),
-      restore: vi.fn(),
       onDelivery: () => () => {},
       onInterrupt: () => () => {},
     };
@@ -320,7 +271,6 @@ describe("SessionExecution checkpoints", () => {
         hasPending: () => pending.length > 0,
         whenPending: () => new Promise<void>(() => {}),
         next: vi.fn(),
-        restore: vi.fn(),
         onDelivery: (handler) => {
           deliver = handler;
           return () => {};
@@ -389,7 +339,6 @@ describe("SessionExecution checkpoints", () => {
       hasPending: () => pending.length > 0,
       whenPending: () => new Promise<void>(() => {}),
       next: vi.fn(),
-      restore: vi.fn(),
       onInterrupt: () => () => {},
       onDelivery: (handler) => {
         notify = handler;
@@ -448,7 +397,6 @@ describe("SessionExecution checkpoints", () => {
       hasPending: () => pending.length > 0,
       whenPending: () => new Promise<void>(() => {}),
       next: vi.fn(),
-      restore: vi.fn(),
       onInterrupt: () => () => {},
       onDelivery: (handler) => {
         notify = handler;
@@ -607,7 +555,6 @@ describe("SessionExecution checkpoints", () => {
       hasPending: () => pending.length > 0,
       whenPending: () => new Promise<void>(() => {}),
       next: vi.fn(),
-      restore: vi.fn(),
       onInterrupt: () => () => {},
       onDelivery: (handler) => {
         notify = handler;
@@ -667,7 +614,6 @@ describe("SessionExecution checkpoints", () => {
       hasPending: () => false,
       whenPending: () => new Promise<void>(() => {}),
       next: vi.fn(),
-      restore: vi.fn(),
       onInterrupt: () => () => {},
       onDelivery: (handler) => {
         notify = handler;
@@ -730,7 +676,6 @@ describe("SessionExecution checkpoints", () => {
         hasPending: () => false,
         whenPending: () => new Promise<void>(() => {}),
         next: vi.fn(),
-        restore: vi.fn(),
         onInterrupt: () => () => {},
         onDelivery: (handler) => {
           notify = handler;
@@ -770,7 +715,6 @@ describe("SessionExecution checkpoints", () => {
       next: vi.fn(() => new Promise<never>(() => {})),
       onDelivery: vi.fn(() => () => {}),
       onInterrupt: vi.fn(() => () => {}),
-      restore: vi.fn(),
     };
     const execution = createExecution({ inbox, sessionState });
     vi.mocked(turnStep)
@@ -822,7 +766,6 @@ describe("SessionExecution checkpoints", () => {
         interrupt = handler;
         return () => {};
       }),
-      restore: vi.fn(),
     };
     const execution = createExecution({ inbox, queue, sessionState });
     vi.mocked(turnStep).mockImplementationOnce(
@@ -847,8 +790,7 @@ describe("SessionExecution checkpoints", () => {
       kind: "park",
     });
 
-    expect(inbox.restore).not.toHaveBeenCalled();
-    expect(queue.takeNext(undefined)).toMatchObject({ delivery: followUp, kind: "turn" });
+    expect(queue.takeNext()).toMatchObject({ delivery: followUp, kind: "turn" });
   });
 
   it("keeps the superseded-task note on a follow-up that a cancelled turn never took", async () => {
@@ -875,7 +817,6 @@ describe("SessionExecution checkpoints", () => {
         interrupt = handler;
         return () => {};
       }),
-      restore: vi.fn(),
     };
     vi.mocked(ingestDelivery).mockImplementation(
       routeWork(async ({ delivery, serializedContext, sessionState: current }) => {
@@ -902,7 +843,7 @@ describe("SessionExecution checkpoints", () => {
     ).resolves.toMatchObject({ cancelled: true, kind: "park" });
 
     expect(ingestDelivery).toHaveBeenCalledWith(expect.objectContaining({ delivery: followUp }));
-    expect(queue.takeNext(undefined)).toMatchObject({
+    expect(queue.takeNext()).toMatchObject({
       context: [note],
       delivery: followUp,
       kind: "turn",
@@ -940,7 +881,6 @@ describe("SessionExecution checkpoints", () => {
       next: vi.fn(() => new Promise<never>(() => {})),
       onDelivery: vi.fn(() => () => {}),
       onInterrupt: vi.fn(() => () => {}),
-      restore: vi.fn(),
     };
     const execution = createExecution({ inbox, sessionState });
     vi.mocked(turnStep)
@@ -993,7 +933,6 @@ describe("SessionExecution checkpoints", () => {
       next: vi.fn(() => new Promise<never>(() => {})),
       onDelivery: vi.fn(() => () => {}),
       onInterrupt: vi.fn(() => () => {}),
-      restore: vi.fn(),
     };
     const execution = createExecution({ inbox, queue, sessionState: state("") });
     vi.mocked(turnStep)
@@ -1053,7 +992,6 @@ describe("SessionExecution checkpoints", () => {
         next: vi.fn(() => new Promise<never>(() => {})),
         onDelivery: vi.fn(() => () => {}),
         onInterrupt: vi.fn(() => () => {}),
-        restore: vi.fn(),
       };
       const execution = createExecution({
         capabilities,
@@ -1112,7 +1050,6 @@ describe("SessionExecution checkpoints", () => {
         next: vi.fn(() => new Promise<never>(() => {})),
         onDelivery: vi.fn(() => () => {}),
         onInterrupt: vi.fn(() => () => {}),
-        restore: vi.fn(),
       };
       const execution = createExecution({
         capabilities: { requestInput: false },
@@ -1161,7 +1098,6 @@ describe("SessionExecution checkpoints", () => {
       hasPending: () => false,
       whenPending: () => new Promise<void>(() => {}),
       next: vi.fn(),
-      restore: vi.fn(),
       onDelivery: () => () => {},
       onInterrupt: (handler) => {
         interrupt = handler;
@@ -1224,7 +1160,6 @@ describe("SessionExecution checkpoints", () => {
       next: vi.fn(async () => runtimePayloads.shift()),
       onDelivery: vi.fn(() => () => {}),
       onInterrupt: vi.fn(() => () => {}),
-      restore: vi.fn(),
     };
     const execution = createExecution({ inbox, queue, sessionState });
     vi.mocked(turnStep).mockImplementation(
@@ -1289,7 +1224,6 @@ describe("SessionExecution checkpoints", () => {
       next: vi.fn(async () => runtimePayloads.shift()),
       onDelivery: vi.fn(() => () => {}),
       onInterrupt: vi.fn(() => () => {}),
-      restore: vi.fn(),
     };
     const order: string[] = [];
     vi.mocked(turnStep)
@@ -1358,7 +1292,6 @@ describe("SessionExecution checkpoints", () => {
       next: vi.fn(async () => runtimePayloads.shift()),
       onDelivery: vi.fn(() => () => {}),
       onInterrupt: vi.fn(() => () => {}),
-      restore: vi.fn(),
     };
     vi.mocked(turnStep)
       .mockReset()
@@ -1426,7 +1359,6 @@ describe("SessionExecution checkpoints", () => {
       next: vi.fn(async () => payloads.shift()),
       onDelivery: vi.fn(() => () => {}),
       onInterrupt: vi.fn(() => () => {}),
-      restore: vi.fn(),
     };
     vi.mocked(turnStep)
       .mockReset()
@@ -1519,7 +1451,6 @@ describe("SessionExecution checkpoints", () => {
       next: vi.fn(async () => payloads.shift()),
       onDelivery: vi.fn(() => () => {}),
       onInterrupt: vi.fn(() => () => {}),
-      restore: vi.fn(),
     };
     const cursor = createCursor({ inbox, sessionState });
     publishIntoContext();
@@ -1587,7 +1518,6 @@ describe("SessionExecution checkpoints", () => {
       next: vi.fn(async () => pending.shift() ?? new Promise<never>(() => {})),
       onDelivery: vi.fn(() => () => {}),
       onInterrupt: vi.fn(() => () => {}),
-      restore: vi.fn(),
     };
     const cursor = createCursor({ inbox, sessionState });
     publishIntoContext();
@@ -1811,7 +1741,6 @@ describe("SessionExecution checkpoints", () => {
       next: vi.fn(() => new Promise<SessionInboxPayload>(() => {})),
       onDelivery: vi.fn(() => () => {}),
       onInterrupt: vi.fn(() => () => {}),
-      restore: vi.fn(),
       ownerRunId: () => "run_owner",
     };
     const deadlines: number[] = [];
@@ -1879,7 +1808,6 @@ describe("SessionExecution checkpoints", () => {
         return () => {};
       }),
       onInterrupt: vi.fn(() => () => {}),
-      restore: vi.fn(),
     };
     let continuation: { delivery?: DeliverHookPayload; steered?: boolean } = {};
     vi.mocked(turnStep)
@@ -2404,7 +2332,6 @@ describe("SessionExecution checkpoints", () => {
       hasPending: () => pending.length > 0,
       whenPending: () => new Promise<void>(() => {}),
       next: vi.fn(() => new Promise<never>(() => {})),
-      restore: vi.fn(),
       onDelivery: () => () => {},
       onInterrupt: () => () => {},
     };
@@ -2499,7 +2426,6 @@ function boundaryRunMessages() {
     hasPending: () => false,
     whenPending: () => new Promise<void>(() => {}),
     next: vi.fn(() => new Promise<never>(() => {})),
-    restore: vi.fn(),
     onDelivery: () => () => {},
     onInterrupt: () => () => {},
   };
@@ -2541,7 +2467,6 @@ function idleInbox(): SessionInbox {
     hasPending: () => false,
     whenPending: () => new Promise<void>(() => {}),
     next: vi.fn(),
-    restore: vi.fn(),
     onDelivery: () => () => {},
     onInterrupt: () => () => {},
   };

@@ -41,7 +41,7 @@ export type SessionRuntimeConfig = CompiledSessionRuntimeConfig | AgentSessionRu
 export interface PreparedInitialEntry {
   readonly input: RunInput;
   readonly agent: SessionAgent;
-  readonly entry: Omit<InitialWorkflowEntryInput, "ownerDeploymentId">;
+  readonly entry: InitialWorkflowEntryInput;
   readonly serializedContext: Record<string, unknown>;
 }
 

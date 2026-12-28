@@ -228,8 +228,7 @@ export async function startInProcessEntry(
   );
   for (const { body, workflowId } of options.workflows ?? [])
     runtime.registerWorkflow(workflowId, body);
-  const { ownerDeploymentId: _, ...initial } = entry;
-  ({ sessionId } = await runtime.startEntry(initial));
+  ({ sessionId } = await runtime.startEntry(entry));
   return {
     runId: sessionId,
     readable: sessionLineStore(sessionId).readable(sessionId),

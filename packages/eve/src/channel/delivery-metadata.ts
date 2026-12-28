@@ -4,7 +4,6 @@ export const SUBSCRIPTION_CHANNEL_KIND = "channel-subscriptions";
 export const CONNECTION_EVENT_CHANNEL_KIND = "mcp-events";
 
 export interface ChannelDeliverySource {
-  readonly acceptedDeploymentId?: string;
   readonly channelKind: string;
   readonly channelName: string;
   readonly requestId?: string;
@@ -15,7 +14,6 @@ export function createChannelDeliveryMetadata(
   source: ChannelDeliverySource,
 ): ChannelDeliveryMetadata {
   const metadata: {
-    acceptedDeploymentId?: string;
     channelKind: string;
     channelName: string;
     deliveryId: string;
@@ -26,9 +24,6 @@ export function createChannelDeliveryMetadata(
     channelName: source.channelName,
     deliveryId: crypto.randomUUID(),
   };
-  if (source.acceptedDeploymentId !== undefined) {
-    metadata.acceptedDeploymentId = source.acceptedDeploymentId;
-  }
   if (source.requestId !== undefined) metadata.requestId = source.requestId;
   if (source.requestTraceContext !== undefined) {
     metadata.requestTraceContext = source.requestTraceContext;

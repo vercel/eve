@@ -156,7 +156,6 @@ async function withWorkflowSession(
     const run = await startSessionOwner(workflowEntry, [
       {
         kind: "initial",
-        ownerDeploymentId: "dpl_inline",
         input: { message: options.message },
         serializedContext: {
           ...buildSerializedContext({

@@ -6,10 +6,7 @@ import type {
 import { withoutPreV27Answers } from "#backcompat/v26/pre-v27-inbox.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
 
-import type { SessionPrewarmPayload } from "#execution/session-inbox/prewarm-payload.js";
-
 type DecodedSessionInbox =
-  | SessionPrewarmPayload
   | DeliverHookPayload
   | SessionTimeoutHookPayload
   | Extract<
@@ -71,15 +68,6 @@ export function decodeSessionInboxPayload(value: unknown): DecodedSessionInbox {
       const delivery = value as DeliverHookPayload;
       return { ...delivery, payloads: delivery.payloads.map(withoutPreV27Answers) };
     }
-    case "session-prewarm":
-      if (
-        typeof payload.expectedOwnerRunId !== "string" ||
-        typeof payload.targetDeploymentId !== "string" ||
-        payload.targetDeploymentId.length === 0 ||
-        payload.targetDeploymentId === "latest"
-      )
-        throw new SessionInboxPayloadError("Invalid session prewarm hint.");
-      return value as SessionPrewarmPayload;
     case "cancel":
     case "clear":
     case "compact":

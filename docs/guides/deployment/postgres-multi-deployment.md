@@ -105,7 +105,7 @@ If the database already contains unpinned runs, finish or end them before enabli
 ## Release a new build
 
 1. Build and start the new deployment with a new `WORKFLOW_POSTGRES_DEPLOYMENT_ID`. Keep it out of the public proxy and start it with `eve start --no-schedules`.
-2. Cut over all customer API traffic and channel webhooks to the new deployment. Disable authored schedules on the previous deployment and enable them on [one replica](./self-hosted-operations#run-schedules) of the new deployment. Avoid serving public requests from both builds: a session can move to whichever build accepted the message, including the older one.
+2. Cut over all customer API traffic and channel webhooks to the new deployment. Disable authored schedules on the previous deployment and enable them on [one replica](./self-hosted-operations#run-schedules) of the new deployment.
 3. Keep workers on the previous deployment running with their original build and environment. Use `eve start --no-schedules` to run them without authored schedules. They don't need public traffic: eve runs queued Postgres work inside the worker process.
 4. [Retire the previous deployment](#retire-a-deployment) only after it has no active runs. Keep a copy of its build and runtime configuration until then.
 
@@ -115,13 +115,7 @@ Several deployments can drain at once. Include their workers in your [Postgres p
 
 ## What happens to existing sessions
 
-- A busy session stays on its current deployment. Running turns, pending approvals or sign-ins, queued messages, and active tasks or subagents can prevent a move.
-- An eligible idle session can move when the new deployment receives its next message. [Handoff](../../concepts/execution-model-and-durability#sessions-turns-and-steps) keeps its ID, stream, conversation, and channel addresses. Work already started, including subagent and workflow tool runs, isn't moved.
-- If the new build can't read the session's checkpoint, the current deployment keeps the session and handles the message. Look for `session handoff refused` on the target and `session handoff failed` on the source. A rollback changes where new sessions start; it doesn't automatically move existing sessions back.
-
-Even after a handoff, the session's first run stays on the original deployment until the session ends. It owns the public stream and needs its original workers to finish. Keep those workers available even if the newer deployment handles all subsequent turns.
-
-**Startup recovery in 5.5.2:** A handoff can create the new run's record with the source deployment's job prefix. Queued work still uses the target deployment ID, but restarting the target isn't guaranteed to recover an interrupted handoff run through startup recovery. Don't rely on restart alone to recover those runs.
+Existing sessions stay on the deployment that created them until they end or expire. New sessions start on the new deployment.
 
 ## Retire a deployment
 
@@ -134,7 +128,7 @@ WHERE deployment_id = 'support-2026-12-03'
   AND status IN ('pending', 'running');
 ```
 
-Substitute the deployment ID you plan to retire. Stop its workers only when the count is zero. The count includes open sessions' first runs, even after handoff. It also includes subagent sessions, workflow tool runs, and session timeout timers.
+Substitute the deployment ID you plan to retire. Stop its workers only when the count is zero. The count includes open sessions, subagent sessions, workflow tool runs, and session timeout timers.
 
 The default [`sessionTimeoutMs`](../../agent-config#runtime-limits) is a 30-day idle timeout, not a drain deadline. New messages extend the idle window, and `sessionTimeoutMs: false` disables it. End open sessions explicitly if you need to retire the deployment by a deadline.
 

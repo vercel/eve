@@ -1,11 +1,8 @@
-import { transition } from "#harness/session-machine/commit.js";
 import { describe, expect, it } from "vitest";
 
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { SessionStateMap } from "#harness/types.js";
-import { emptySessionView } from "#protocol/session-projection/fold.js";
-import { saveTransition } from "#harness/session-machine/commit.js";
-import { holdsHitlRequests, readHitlState, writeHitlState } from "./requests.js";
+import { readHitlState, writeHitlState } from "./requests.js";
 import type { Relay } from "./relays.js";
 
 function signIn(name: string, attemptId: string): AuthorizationChallenge {
@@ -61,36 +58,5 @@ describe("writeHitlState", () => {
     const persisted = JSON.parse(JSON.stringify(first)) as SessionStateMap;
     const after = save(persisted, { relays: { "q-2": route("other") } });
     expect(readHitlState(after).relays.get("q-1")).toEqual(remoteRoute);
-  });
-});
-
-describe("holdsHitlRequests", () => {
-  it("is false for a session with no sign-in or relay records", () => {
-    expect(holdsHitlRequests(undefined)).toBe(false);
-    expect(holdsHitlRequests({ "eve.unrelated": true })).toBe(false);
-    expect(holdsHitlRequests({ "eve.runtime.hitl.requests": { responders: {} } })).toBe(false);
-  });
-
-  it.each([
-    [],
-    42,
-    { signIns: false },
-    { signIns: [] },
-    { relays: 42 },
-    { relays: { request: {} } },
-  ])("keeps unreadable records blocking handoff even after cleanup: %j", (raw) => {
-    const state = { "eve.runtime.hitl.requests": raw };
-    expect(holdsHitlRequests(state)).toBe(true);
-    const saved = saveTransition(
-      { state },
-      transition({ events: [], turn: { batches: [], remembered: {} } }),
-    );
-    const cleaned = writeHitlState(saved, {}, emptySessionView());
-    expect(holdsHitlRequests(cleaned.state)).toBe(true);
-  });
-
-  it("is true for a pending sign-in or relayed request", () => {
-    expect(holdsHitlRequests(save(undefined, { signIns: [signIn("github", "a-1")] }))).toBe(true);
-    expect(holdsHitlRequests(save(undefined, { relays: { "q-1": route("child") } }))).toBe(true);
   });
 });

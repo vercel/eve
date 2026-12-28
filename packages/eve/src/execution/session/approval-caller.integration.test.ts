@@ -82,7 +82,6 @@ async function runWorkflowApprovalScenario(options: {
     const run = await startInProcessEntry(
       {
         kind: "initial",
-        ownerDeploymentId: "dpl_inline",
         input: { message: options.message },
         serializedContext: {
           ...buildSerializedContext({ auth: { ...ALICE }, channelKind: "http", continuationToken }),

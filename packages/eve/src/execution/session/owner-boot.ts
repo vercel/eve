@@ -152,12 +152,7 @@ export async function bootInitialOwner<Hook extends InboxHook>(
     if (callerResult.status === "rejected") throw callerResult.reason;
     const prepared = preparedResult.value;
     const caller = callerResult.value;
-    if (
-      prepared.kind === "alias-conflict" ||
-      (continuationToken !== "" &&
-        !inbox.claimedTokens.includes(continuationToken) &&
-        !inbox.hasPending())
-    ) {
+    if (prepared.kind === "alias-conflict") {
       if (input.continuationConflictCommand !== undefined) {
         const conflict = { command: input.continuationConflictCommand, continuationToken };
         await ports.settleContinuationConflict(conflict);
@@ -170,10 +165,8 @@ export async function bootInitialOwner<Hook extends InboxHook>(
       inbox,
       session: {
         admittedDeliveryKeys: input.idempotencyKey === undefined ? [] : [input.idempotencyKey],
-        anchor: { kind: "self" },
         caller,
         capabilities: serializedContext["eve.capabilities"] as SessionCapabilities | undefined,
-        deploymentId: input.ownerDeploymentId,
         history: created.history,
         start:
           input.input.message === undefined
@@ -185,7 +178,6 @@ export async function bootInitialOwner<Hook extends InboxHook>(
         sessionId,
         sessionState: created.state,
         sessionTimeoutControl: prepared.timeoutControl,
-        sessionTimeoutMs,
         sessionWritable,
       },
     };

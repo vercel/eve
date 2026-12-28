@@ -51,17 +51,6 @@ export function readHitlState(state: SessionStateMap | undefined): HitlState {
   };
 }
 
-export function holdsHitlRequests(state: SessionStateMap | undefined): boolean {
-  const requests = state?.[REQUESTS_KEY];
-  if (requests === undefined) return false;
-  if (!isObject(requests) || Array.isArray(requests)) return true;
-  const { signIns, relays } = requests as StoredRequests;
-  return (
-    signIns !== undefined ||
-    (relays !== undefined && (!isObject(relays) || Object.keys(relays).length > 0))
-  );
-}
-
 export interface HitlStateChange {
   readonly signIns?: readonly AuthorizationChallenge[];
   readonly relays?: Readonly<Record<string, Relay>>;

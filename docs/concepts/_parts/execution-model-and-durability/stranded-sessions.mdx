@@ -4,12 +4,12 @@ A session is stranded when a different eve version built the workflow run that h
 
 Without per-deployment routing, eve treats the world as running one eve version at a time:
 
-| World                                                                                 | When a session is stranded                                                                                                                                                                                                     |
-| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Vercel Workflow                                                                       | eve does not check. Each run keeps executing on the deployment that started it, and handoff moves idle sessions to newer deployments. See [Sessions on a deleted Vercel deployment](#sessions-on-a-deleted-vercel-deployment). |
-| Local world with `eve start`                                                          | After any upgrade that changes the eve version.                                                                                                                                                                                |
-| Postgres with [deployment routing](/docs/guides/deployment/postgres-multi-deployment) | eve skips the version check. Keep each deployment running until its runs end; Postgres doesn't report a deployment with no workers as missing.                                                                                 |
-| Postgres without deployment routing and other worlds without routing                  | Same as the local world. Serve one world from one eve version at a time.                                                                                                                                                       |
+| World                                                                                 | When a session is stranded                                                                                                                                               |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Vercel Workflow                                                                       | eve does not check. Each run keeps executing on the deployment that started it. See [Sessions on a deleted Vercel deployment](#sessions-on-a-deleted-vercel-deployment). |
+| Local world with `eve start`                                                          | After any upgrade that changes the eve version.                                                                                                                          |
+| Postgres with [deployment routing](/docs/guides/deployment/postgres-multi-deployment) | eve skips the version check. Keep each deployment running until its runs end; Postgres doesn't report a deployment with no workers as missing.                           |
+| Postgres without deployment routing and other worlds without routing                  | Same as the local world. Serve one world from one eve version at a time.                                                                                                 |
 
 eve ends a stranded session without running any of its code. When it ends depends on the kind of run:
 
@@ -116,8 +116,6 @@ On Vercel Workflow, a session's run executes only on the deployment that started
 - The replaced session's recorded history can be unreadable, because its encryption key belonged to the deleted deployment. An instruction that reads the predecessor's stream should handle that error.
 
 eve doesn't detect a deleted deployment on other session-ID paths. A send by session ID can be accepted and never processed. The session timeout doesn't end the session, because its timer ran on the deleted deployment too.
-
-A session that handed off to a newer deployment still records its events on the deployment that started it. If only that first deployment is deleted, `end()` and the [session timeout](/docs/agent-config#runtime-limits) still retire the live run cleanly. eve terminates child sessions, cleans up the sandbox on the live deployment, cancels the original run on the deleted deployment, and releases channel addresses. It skips writing to the dead stream and doesn't run channel `session.ended` handlers. Turns that try to record events on that session still fail, so keep deployments longer than the session timeout to keep conversations running.
 
 #### Sessions from session-driver releases
 

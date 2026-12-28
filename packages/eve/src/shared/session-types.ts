@@ -59,7 +59,6 @@ export interface SessionTraceSeed {
 }
 
 export interface ChannelDeliveryMetadata {
-  readonly acceptedDeploymentId?: string;
   readonly channelKind: string;
   readonly channelName: string;
   readonly deliveryId: string;

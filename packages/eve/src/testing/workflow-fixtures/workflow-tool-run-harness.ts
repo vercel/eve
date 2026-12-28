@@ -16,7 +16,6 @@ const DEPLOY_INPUT_SCHEMA = toInputSchema({
 });
 
 export function buildWorkflowToolSerializedContext(input: {
-  readonly acceptedDeploymentId?: string;
   readonly continuationToken: string;
   readonly requestInput?: boolean;
 }): Record<string, unknown> {
@@ -27,7 +26,6 @@ export function buildWorkflowToolSerializedContext(input: {
     "eve.capabilities": { requestInput: input.requestInput ?? false },
     "eve.channel": { kind: "http", state: {} },
     "eve.channelDelivery": {
-      acceptedDeploymentId: input.acceptedDeploymentId,
       channelKind: "http",
       channelName: "test",
       deliveryId: "delivery-initial",

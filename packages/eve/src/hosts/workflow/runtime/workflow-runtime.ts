@@ -1,4 +1,4 @@
-import { durableRunEnded, registerDefaultSessionRuntimeFactory } from "#execution/hosts.js";
+import { registerDefaultSessionRuntimeFactory } from "#execution/hosts.js";
 import { resolveWorkflowVmForStart } from "#hosts/workflow/runtime/vm-mode.js";
 import { workflowEntryReference } from "#hosts/workflow/runtime/workflow-references.js";
 import {
@@ -6,7 +6,6 @@ import {
   readReadableWorkflowRun,
   workflowHost,
 } from "#hosts/workflow/host/host.js";
-import { prewarmWorkflowSession } from "#hosts/workflow/runtime/session-prewarm.js";
 import { readRemoteChildBinding } from "#execution/child-binding.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
@@ -37,7 +36,6 @@ import {
   EVE_DIRECT_REPLY_ATTRIBUTE,
   EVE_STREAM_VERSION_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
-  EVE_PREWARM_ATTRIBUTE,
   readParentLineage,
 } from "#execution/eve-workflow-attributes.js";
 import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
@@ -171,10 +169,7 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
     const { agent, serializedContext } = prepared;
     const retention = prepared.entry.retention;
     const parentLineage = readParentLineage(serializedContext);
-    const workflowInputBase: InitialWorkflowEntryInput = {
-      ...prepared.entry,
-      ownerDeploymentId: await resolveCurrentWorkflowDeploymentId(),
-    };
+    const ownerDeploymentId = await resolveCurrentWorkflowDeploymentId();
     const sessionAttributes =
       parentLineage.sessionId === undefined
         ? buildSessionAttributes({
@@ -191,7 +186,6 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
     const attributes = {
       ...sessionAttributes,
       [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
-      [EVE_PREWARM_ATTRIBUTE]: "1",
       [EVE_STREAM_VERSION_ATTRIBUTE]: EVE_MESSAGE_STREAM_VERSION,
       [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
       ...(parentLineage.sessionId === undefined &&
@@ -210,7 +204,7 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
     assertStartClaims(await getWorld());
     const hasContinuation = continuationToken !== undefined && continuationToken !== "";
     const workflowInput: InitialWorkflowEntryInput = {
-      ...workflowInputBase,
+      ...prepared.entry,
       startClaim: hasContinuation ? "continuation" : "inbox",
     };
 
@@ -226,7 +220,7 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
       run = await startWorkflowOnDeployment(
         workflowEntryReference,
         [workflowInput],
-        workflowInput.ownerDeploymentId,
+        ownerDeploymentId,
         startOptions,
         (runId) => ({
           token: sessionInboxHookToken(
@@ -375,8 +369,8 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
       }
     },
 
-    async prewarmSession(sessionId: string): Promise<PrewarmSessionResult> {
-      return await prewarmWorkflowSession(sessionId, await resolveCurrentPrewarmDeploymentId());
+    async prewarmSession(): Promise<PrewarmSessionResult> {
+      return { status: "unsupported" };
     },
 
     resolveContinuation,
@@ -389,11 +383,7 @@ async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
   command: TCommand,
 ): Promise<SessionCommandResult<TCommand>> {
   if (command.kind === "prewarm") {
-    return (
-      typeof token === "string"
-        ? { status: "unsupported" }
-        : await prewarmWorkflowSession(token.sessionId, command.targetDeploymentId)
-    ) as SessionCommandResult<TCommand>;
+    return { status: "unsupported" } as SessionCommandResult<TCommand>;
   }
   if (command.kind === "emit-data") {
     const direct = await emitWorkflowDataDirect(token, command);
@@ -636,10 +626,6 @@ export async function resolveContinuation(
   return owner;
 }
 
-export async function hasRunEnded(runId: string): Promise<boolean> {
-  return await durableRunEnded(workflowHost, runId);
-}
-
 export async function startWorkflowOnCurrentDeployment<TArgs extends unknown[], TResult>(
   workflow: WorkflowFunction<TArgs, TResult> | WorkflowMetadata,
   args: TArgs,
@@ -696,14 +682,6 @@ export async function resolveCurrentWorkflowDeploymentId(): Promise<string> {
     throw new Error("Workflow runtime could not resolve an exact deployment id.");
   }
   return deploymentId;
-}
-
-async function resolveCurrentPrewarmDeploymentId(): Promise<string | undefined> {
-  const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
-  if (hosted !== undefined && hosted.length > 0) return hosted;
-  const world = await getWorld();
-  if (world.capabilities?.deploymentAffinity !== true) return undefined;
-  return (await world.getDeploymentId?.())?.trim() || undefined;
 }
 
 async function withWorkflowStartContext<TResult>(callback: () => Promise<TResult>) {
