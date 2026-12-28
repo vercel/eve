@@ -24,6 +24,7 @@ import {
   type ResolveHarnessModel,
 } from "#definitions/harness/model-stage.js";
 import { announce } from "#definitions/messages.js";
+import { withDefinitionsStateBatch } from "#definitions/harness/state-store.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -821,34 +822,36 @@ export async function resolveStep(
     }),
   );
   const withTurnContext = options?.evaluateTurnContext !== false;
-  try {
-    const stages: readonly (() => Promise<unknown>)[] = [
-      ...(options?.keepModel === true ? [] : [loadModelChoice]),
-      draft.tools,
-      draft.system,
-      draft.announcements,
-      ...(withTurnContext ? [draft.turnContext] : []),
-    ];
-    if (!hasNativeAsyncContext) {
-      for (const s of stages) await s();
-    } else {
-      await Promise.all(stages.map((s) => s()));
-    }
-    commitStagedState(container, stagedTurnContextState);
-    if (withTurnContext) {
-      if (draft.turnContextShortCircuited?.() === true) {
-        const projection = step.view?.().projection ?? currentProjection(container);
-        const turnId = projection !== undefined ? activeTurnIdOf(projection) : undefined;
-        if (turnId !== undefined) container.set(TurnContextEvaluatedKey, turnId);
-      } else if (container.has(TurnContextEvaluatedKey)) {
-        container.delete(TurnContextEvaluatedKey);
+  return await withDefinitionsStateBatch(container, async () => {
+    try {
+      const stages: readonly (() => Promise<unknown>)[] = [
+        ...(options?.keepModel === true ? [] : [loadModelChoice]),
+        draft.tools,
+        draft.system,
+        draft.announcements,
+        ...(withTurnContext ? [draft.turnContext] : []),
+      ];
+      if (!hasNativeAsyncContext) {
+        for (const s of stages) await s();
+      } else {
+        await Promise.all(stages.map((s) => s()));
       }
+      commitStagedState(container, stagedTurnContextState);
+      if (withTurnContext) {
+        if (draft.turnContextShortCircuited?.() === true) {
+          const projection = step.view?.().projection ?? currentProjection(container);
+          const turnId = projection !== undefined ? activeTurnIdOf(projection) : undefined;
+          if (turnId !== undefined) container.set(TurnContextEvaluatedKey, turnId);
+        } else if (container.has(TurnContextEvaluatedKey)) {
+          container.delete(TurnContextEvaluatedKey);
+        }
+      }
+      return { draft, turnContext: withTurnContext ? await draft.turnContext() : [] };
+    } catch (error) {
+      failController.abort(error);
+      throw error;
     }
-    return { draft, turnContext: withTurnContext ? await draft.turnContext() : [] };
-  } catch (error) {
-    failController.abort(error);
-    throw error;
-  }
+  });
 }
 
 const runStepModel = (step: StepSource, mode: "evaluate" | "read", run?: ValueRun) =>

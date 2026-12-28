@@ -150,7 +150,7 @@ export function dynamicInstructionsLayer(
         return mergeAnnouncements(lower, {
           [id]: userInstruction(
             instruction?.role === "user" ? instruction.content : undefined,
-            digestOf(value),
+            instruction?.role === "user" ? (kept?.digest ?? digestOf(value)) : "",
           ),
         });
       },
