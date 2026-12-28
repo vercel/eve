@@ -1,0 +1,59 @@
+### Simulate Slack locally (`eve/channels/slack/testing`)
+
+Use `createSlackSimulator()` from `eve/channels/slack/testing` to test `slackChannel()` hooks, Block Kit cards, HITL buttons, code channels, reactions, modals, slash commands, and file attachments in memory or over a local loopback HTTP server without connecting to a live Slack workspace.
+
+#### In-process testing
+
+Spread `simulator.channelOptions()` into `slackChannel()` and deliver signed requests built with `messageRequest()`, `actionRequest()`, `viewSubmissionRequest()`, `slashCommandRequest()`, or `stopRequest()`:
+
+```ts
+import { slackChannel } from "eve/channels/slack";
+import { createSlackSimulator } from "eve/channels/slack/testing";
+
+const simulator = createSlackSimulator();
+const channel = slackChannel({
+  ...simulator.channelOptions(),
+  codeChannels: true,
+});
+
+const mention = simulator.messageRequest({
+  channelId: "C0SIMCHAN1",
+  text: "Deploy to staging",
+  url: "https://agent.example.com/eve/v1/slack",
+});
+
+// After delivering the webhook, inspect replies or click rendered HITL buttons:
+const [approve] = simulator.findActions("C0SIMCHAN1", undefined, { label: /Approve/iu });
+const click = simulator.actionRequest({
+  action: approve!,
+  url: "https://agent.example.com/eve/v1/slack",
+});
+```
+
+Pass `strict: true` to reject unseeded channels and users with `channel_not_found` / `user_not_found`, or `methods` to override specific Slack Web API calls (such as returning HTTP `429` with `retry-after`). Unknown Slack methods fail closed with `{ ok: false, error: "unknown_method" }`.
+
+#### Loopback HTTP server for local CLIs and evals
+
+Call `await simulator.listen()` to bind a loopback HTTP server (`127.0.0.1:0`) with exact `Host` and `Origin` checks, `Bearer` authentication on `/api/*` and `/files/*`, single-use upload and action tokens on `/uploads/*` and `/actions/*`, streaming body limits, and optional `Bearer`-authenticated `/_control/seed`, `/_control/calls`, and `/_control/state` routes:
+
+```ts
+import { slackChannel } from "eve/channels/slack";
+import { createLocalSlackChannelOptions } from "eve/channels/slack/testing";
+
+const local =
+  process.env.LOCAL_SLACK_API_URL &&
+  process.env.LOCAL_SLACK_BOT_TOKEN &&
+  process.env.SLACK_SIGNING_SECRET
+    ? createLocalSlackChannelOptions({
+        apiBaseUrl: process.env.LOCAL_SLACK_API_URL,
+        botToken: process.env.LOCAL_SLACK_BOT_TOKEN,
+        signingSecret: process.env.SLACK_SIGNING_SECRET,
+      })
+    : undefined;
+
+export default slackChannel({
+  ...(local ?? {}),
+});
+```
+
+`createLocalSlackChannelOptions()` returns `undefined` on Vercel deployments (`VERCEL === "1"`), in production (`VERCEL_ENV === "production"`), and for any non-loopback URL.

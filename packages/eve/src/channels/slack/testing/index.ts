@@ -1,0 +1,41 @@
+export { createSlackSimulator } from "#channels/slack/testing/simulator.js";
+export {
+  createLocalSlackChannelOptions,
+  startSlackSimulatorServer,
+} from "#channels/slack/testing/server.js";
+export { signSlackWebhookBody } from "#channels/slack/testing/signing.js";
+
+export type {
+  LocalSlackChannelOptionsInput,
+  SlackActionFilter,
+  SlackActionRequestOptions,
+  SlackJsonObject,
+  SlackMessageRequestOptions,
+  SlackRecordedApiCall,
+  SlackRequestHeaders,
+  SlackSignRequestOptions,
+  SlackSimulatedAction,
+  SlackSimulatedChannel,
+  SlackSimulatedChannelInput,
+  SlackSimulatedChannelKind,
+  SlackSimulatedFile,
+  SlackSimulatedFileInput,
+  SlackSimulatedMessage,
+  SlackSimulatedMessageInput,
+  SlackSimulatedReaction,
+  SlackSimulatedUser,
+  SlackSimulatedUserInput,
+  SlackSimulatedView,
+  SlackSimulator,
+  SlackSimulatorChannelOptions,
+  SlackSimulatorMethodContext,
+  SlackSimulatorMethodHandler,
+  SlackSimulatorOptions,
+  SlackSimulatorSeed,
+  SlackSimulatorServer,
+  SlackSimulatorServerOptions,
+  SlackSlashCommandRequestOptions,
+  SlackStopRequestOptions,
+  SlackViewClosedRequestOptions,
+  SlackViewSubmissionRequestOptions,
+} from "#channels/slack/testing/types.js";
