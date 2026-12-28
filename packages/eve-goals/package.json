@@ -34,6 +34,14 @@
       "types": "./dist/tools/index.d.ts",
       "default": "./dist/tools/index.mjs"
     },
+    "./stores/board": {
+      "types": "./dist/extension/lib/stores/board.d.ts",
+      "default": "./dist/extension/lib/stores/board.mjs"
+    },
+    "./stores/libsql": {
+      "types": "./dist/extension/lib/stores/libsql.d.ts",
+      "default": "./dist/extension/lib/stores/libsql.mjs"
+    },
     "./stores/memory": {
       "types": "./dist/extension/lib/stores/memory.d.ts",
       "default": "./dist/extension/lib/stores/memory.mjs"

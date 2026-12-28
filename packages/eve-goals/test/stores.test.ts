@@ -6,7 +6,10 @@ import { describe, it } from "node:test";
 import { createLocalGoalsHost } from "../extension/lib/default-host.ts";
 import { createGoalHook } from "../extension/lib/goal-hook.ts";
 import type { GoalEnforcement, GoalStore } from "../extension/lib/host.ts";
+import { DatabaseSync } from "node:sqlite";
+import { createBoardGoalStore, type GoalBoardClient } from "../extension/lib/stores/board.ts";
 import { createFileGoalStore } from "../extension/lib/stores/file.ts";
+import { createLibsqlGoalStore, type LibsqlClient } from "../extension/lib/stores/libsql.ts";
 import { createMemoryGoalStore } from "../extension/lib/stores/memory.ts";
 
 function runGoalStoreSuite(
@@ -486,5 +489,65 @@ describe("createGoalHook", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("persists goals via createBoardGoalStore as default and createLibsqlGoalStore as opt-in", async () => {
+    const boardThreads: Array<{ id: string; text: string; labels: Record<string, string> }> = [];
+    const boardClient: GoalBoardClient = {
+      async post({ text, labels }) {
+        const id = `msg-${boardThreads.length + 1}`;
+        boardThreads.push({ id, text, labels: { ...(labels ?? {}) } });
+        return { id };
+      },
+      async reply() {
+        return { id: `reply-${Date.now()}` };
+      },
+      async label({ thread, set }) {
+        const found = boardThreads.find((t) => t.id === thread);
+        if (found) Object.assign(found.labels, set);
+      },
+      async listThreads() {
+        return boardThreads.map((t) => ({ id: t.id, text: t.text, labels: { ...t.labels } }));
+      },
+    };
+
+    const boardHost = createLocalGoalsHost({
+      board: boardClient,
+      now: () => new Date("2026-01-01T00:00:00.000Z"),
+    });
+    const turn = {} as never;
+    await boardHost.runOperation(
+      "goal.create",
+      { goal: "Board goal", budgetUsd: 3, startKey: "goal-board" },
+      turn,
+    );
+    assert.equal(boardThreads.length, 1);
+    const rehydrated = createBoardGoalStore(boardClient);
+    assert.equal((await rehydrated.get("goal-board"))?.goal, "Board goal");
+
+    const memDb = new DatabaseSync(":memory:");
+    const libsqlClient: LibsqlClient = {
+      async execute(stmt) {
+        if (typeof stmt === "string") {
+          memDb.exec(stmt);
+          return { rows: [] };
+        }
+        const prepared = memDb.prepare(stmt.sql);
+        const args = stmt.args ?? [];
+        if (/^\s*SELECT\b/iu.test(stmt.sql)) {
+          return { rows: prepared.all(...args) as Array<Record<string, unknown>> };
+        }
+        prepared.run(...args);
+        return { rows: [] };
+      },
+    };
+    const libsqlStore = createLibsqlGoalStore(libsqlClient);
+    await libsqlStore.create({
+      slug: "goal-libsql",
+      goal: "Libsql goal",
+      ownerUserId: "u1",
+      budgetUsdMicros: 4_000_000,
+    });
+    assert.equal((await libsqlStore.get("goal-libsql"))?.budgetUsdMicros, 4_000_000);
   });
 });
