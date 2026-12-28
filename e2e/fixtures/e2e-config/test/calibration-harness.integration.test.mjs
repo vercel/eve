@@ -171,3 +171,84 @@ test("createCalibrationHarness warns on missing contextWindowTokens for standard
     [1_234],
   );
 });
+
+test("createCalibrationHarness pairs usage with the active call after a failed or cancelled call without usage", async (t) => {
+  const sessionId = "cal-test-session-failed-then-ok";
+  clearCalibrationTelemetry(sessionId);
+  t.after(() => clearCalibrationTelemetry(sessionId));
+
+  const warnings = [];
+  t.mock.method(console, "warn", (msg) => warnings.push(String(msg)));
+
+  const harness = createCalibrationHarness({
+    minActualTokensForRatio: 1_000,
+    minEstimateRatio: 0.5,
+    maxEstimateRatio: 1.5,
+  });
+  const layer = harness.layers[0];
+
+  await assert.rejects(
+    layer.call(
+      {
+        step: 0,
+        purpose: "turn",
+        sessionId,
+        model: {
+          id: "openai/gpt-6.1-sol",
+          contextWindowTokens: 400_000,
+          maxOutputTokens: 32_768,
+        },
+        request: { instructions: [], messages: [{ role: "user", content: "first" }], tools: {} },
+        getEstimatedInputTokens: async () => 1_000,
+      },
+      async () => {
+        throw new Error("transient upstream error");
+      },
+    ),
+    /transient upstream error/u,
+  );
+
+  await layer.call(
+    {
+      step: 1,
+      purpose: "turn",
+      sessionId,
+      model: {
+        id: "anthropic/claude-opus-5.5",
+        contextWindowTokens: 200_000,
+        maxOutputTokens: 16_384,
+      },
+      request: { instructions: [], messages: [{ role: "user", content: "second" }], tools: {} },
+      getEstimatedInputTokens: async () => 10_000,
+    },
+    async () => "ok",
+  );
+  await layer.on["usage.recorded"](
+    {
+      type: "usage.recorded",
+      data: {
+        kind: "model",
+        owner: { runId: "run-2" },
+        usage: { inputTokens: 10_000 },
+      },
+    },
+    { session: { id: sessionId } },
+  );
+
+  const telemetry = readCalibrationTelemetry(sessionId);
+  assert.equal(telemetry.calls.length, 2);
+  assert.equal(telemetry.calls[0].failed, true);
+  assert.equal(telemetry.calls[0].actualInputTokens, undefined);
+  assert.equal(telemetry.calls[1].actualInputTokens, 10_000);
+  assert.deepEqual(telemetry.calibrations, [
+    {
+      step: 1,
+      modelId: "anthropic/claude-opus-5.5",
+      estimatedInputTokens: 10_000,
+      actualInputTokens: 10_000,
+      ratio: 1,
+    },
+  ]);
+  assert.deepEqual(telemetry.warnings, []);
+  assert.deepEqual(warnings, []);
+});

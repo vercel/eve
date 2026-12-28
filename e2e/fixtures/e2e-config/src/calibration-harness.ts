@@ -10,6 +10,7 @@ export interface CalibrationCallEntry {
   readonly maxOutputTokens: number | undefined;
   readonly estimatedInputTokens: number | undefined;
   actualInputTokens?: number | undefined;
+  failed?: boolean | undefined;
   readonly messageCount: number;
 }
 
@@ -103,6 +104,17 @@ function entryFor(sessionId: string): CalibrationSessionTelemetry {
   return entry;
 }
 
+function findLastCall(
+  calls: readonly CalibrationCallEntry[],
+  predicate: (entry: CalibrationCallEntry) => boolean,
+): CalibrationCallEntry | undefined {
+  for (let i = calls.length - 1; i >= 0; i -= 1) {
+    const entry = calls[i];
+    if (entry !== undefined && predicate(entry)) return entry;
+  }
+  return undefined;
+}
+
 export function isStandardProviderModelSlug(modelId: string): boolean {
   return STANDARD_PROVIDER_MODEL_SLUG.test(modelId);
 }
@@ -148,7 +160,7 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
     call: async (ctx, below) => {
       const estimatedInputTokens = await ctx.getEstimatedInputTokens();
       const telemetry = entryFor(ctx.sessionId);
-      telemetry.calls.push({
+      const callEntry: CalibrationCallEntry = {
         step: ctx.step,
         purpose: ctx.purpose,
         modelId: ctx.model.id,
@@ -156,7 +168,8 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
         maxOutputTokens: ctx.model.maxOutputTokens,
         estimatedInputTokens,
         messageCount: ctx.request.messages.length,
-      });
+      };
+      telemetry.calls.push(callEntry);
       if (
         isStandardProviderModelSlug(ctx.model.id) &&
         ctx.model.contextWindowTokens === undefined
@@ -170,7 +183,12 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
           throw new Error(message);
         }
       }
-      return await below();
+      try {
+        return await below();
+      } catch (error) {
+        callEntry.failed = true;
+        throw error;
+      }
     },
     request: async (ctx, below) => {
       const req = await below();
@@ -209,8 +227,12 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
         const actualInputTokens = event.data.usage.inputTokens;
         const telemetry = entryFor(ctx.session.id);
         telemetry.actualInputTokens.push(actualInputTokens);
-        const unpaired = telemetry.calls.find(
-          (entry) => entry.purpose === "turn" && entry.actualInputTokens === undefined,
+        const unpaired = findLastCall(
+          telemetry.calls,
+          (entry) =>
+            entry.purpose === "turn" &&
+            entry.actualInputTokens === undefined &&
+            entry.failed !== true,
         );
         if (unpaired === undefined) return;
         unpaired.actualInputTokens = actualInputTokens;
@@ -236,6 +258,14 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
             console.warn(message);
           }
         }
+      },
+      "model.settled"(event, ctx) {
+        if (event.data.outcome === "completed") return;
+        const latest = findLastCall(
+          entryFor(ctx.session.id).calls,
+          (entry) => entry.purpose === "turn" && entry.actualInputTokens === undefined,
+        );
+        if (latest !== undefined) latest.failed = true;
       },
       "context.settled"(event, ctx) {
         if (event.data.kind === "compaction" && event.data.outcome === "completed") {
