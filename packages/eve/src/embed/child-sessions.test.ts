@@ -782,7 +782,7 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
     ]);
   });
 
-  it("releases dynamically bound child runtimes when parent sessions stop and bounds the cache", async () => {
+  it("releases dynamically bound child runtimes when parent sessions stop without evicting live children", async () => {
     const runtime = createCoreActorRuntime(
       {
         defaultTools: false,
@@ -812,7 +812,13 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
       const cid = `parent-${i}::sub::task-${i}`;
       runtime.subagent?.("agent", dynamicOverride(`p${i}`), cid);
     }
-    const rebuiltAfterEviction = runtime.subagent?.("agent", dynamicOverride("p0"), p0ChildId);
-    expect(rebuiltAfterEviction).not.toBe(rebuiltAfterStop);
+    expect(runtime.subagent?.("agent", dynamicOverride("p0"), p0ChildId)).toBe(rebuiltAfterStop);
+
+    for (let i = 0; i <= 40; i++) {
+      await runtime.stopTasks(`parent-${i}`);
+    }
+    expect(runtime.subagent?.("agent", dynamicOverride("p0"), p0ChildId)).not.toBe(
+      rebuiltAfterStop,
+    );
   });
 });

@@ -772,12 +772,10 @@ export function createChildSessionsHost<
     ) {
       if (childSessionId !== undefined) {
         const live = liveChildRuntimes.get(childSessionId);
-        if (live !== undefined) return cacheBounded(liveChildRuntimes, childSessionId, live);
-        return cacheBounded(
-          liveChildRuntimes,
-          childSessionId,
-          adapter.child(target, def, [...baseRoute, target], overrides),
-        );
+        if (live !== undefined) return live;
+        const created = adapter.child(target, def, [...baseRoute, target], overrides);
+        liveChildRuntimes.set(childSessionId, created);
+        return created;
       }
       return adapter.child(target, def, [...baseRoute, target], overrides);
     }
@@ -1165,7 +1163,7 @@ export function createChildSessionsHost<
           openOverrides.model.dynamicBinding !== undefined &&
           !liveChildRuntimes.has(rec.childSessionId)
         ) {
-          cacheBounded(liveChildRuntimes, rec.childSessionId, child);
+          liveChildRuntimes.set(rec.childSessionId, child);
         }
         const turnId = env.store?.position().turnId;
         if (env.store && turnId) {
