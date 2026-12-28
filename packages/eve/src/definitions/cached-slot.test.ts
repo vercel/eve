@@ -2295,8 +2295,10 @@ describe("dynamic slot scaling and copy-on-write state batching", () => {
     enterSessionProjection(nowCtx, undefined);
     writeDefinitionsState(nowCtx, { at: "2026-06-15T14:30:00.000Z", latest: {} });
     const seenHours: number[] = [];
+    const order: string[] = [];
     const mutatingLayer = dynamicInstructionsLayer({
       evaluate: (ctx: DynamicContext) => {
+        order.push("mutate");
         seenHours.push(ctx.now.getUTCHours());
         ctx.now.setUTCHours(0, 0, 0, 0);
         return defineInstructions({ content: "Mutated local now copy." });
@@ -2309,6 +2311,7 @@ describe("dynamic slot scaling and copy-on-write state batching", () => {
     });
     const readingLayer = dynamicInstructionsLayer({
       evaluate: (ctx: DynamicContext) => {
+        order.push("read");
         seenHours.push(ctx.now.getUTCHours());
         return defineInstructions({ content: "Read sibling now copy." });
       },
@@ -2320,9 +2323,10 @@ describe("dynamic slot scaling and copy-on-write state batching", () => {
     });
     await runEvalStep(nowCtx, {
       activeStages: 0,
-      layers: [mutatingLayer, readingLayer],
+      layers: [readingLayer, mutatingLayer],
       naked: false,
     });
+    expect(order).toEqual(["mutate", "read"]);
     expect(seenHours).toEqual([14, 14]);
   });
 });
