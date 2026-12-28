@@ -150,6 +150,7 @@ function isTelemetryDumpTurn(messages: readonly EveModelMessage[]): boolean {
 
 export const telemetryHarness: Harness = defineHarness({
   async model(ctx, below) {
+    if (ctx.purpose === "compaction") return await below();
     const started = performance.now();
     const result = await below();
     addPhaseDuration(ctx.session.id, ctx.turn?.id, "model", performance.now() - started);
@@ -174,6 +175,7 @@ export const telemetryHarness: Harness = defineHarness({
     return result;
   },
   async request(ctx, below) {
+    if (ctx.purpose === "compaction") return await below();
     const started = performance.now();
     const result = await below();
     addPhaseDuration(ctx.session.id, ctx.turn?.id, "request", performance.now() - started);
@@ -188,14 +190,13 @@ export const telemetryHarness: Harness = defineHarness({
     return result;
   },
   async call(ctx, below) {
+    if (ctx.purpose === "compaction") {
+      return await below();
+    }
+
     const started = performance.now();
     const result = await below();
     const durationMs = performance.now() - started;
-
-    if (ctx.purpose === "compaction") {
-      addPhaseDuration(ctx.sessionId, ctx.turnId, "compact", durationMs);
-      return result;
-    }
 
     const phases = takeStepPhases(ctx.sessionId, ctx.turnId, durationMs);
     if (!isTelemetryDumpTurn(ctx.request.messages)) {
