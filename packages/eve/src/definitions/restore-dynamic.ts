@@ -6,7 +6,6 @@ import { sessionFrameOf } from "#definitions/frame.js";
 import { effectiveModelId } from "#definitions/harness/stack.js";
 import { openMemos } from "#definitions/memos.js";
 import { latestTurn } from "#definitions/turn.js";
-import { hasSessionLineStore, sessionLineStore } from "#execution/hosts.js";
 import { streamSessionLines } from "#execution/session-event-stream.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { configuredModelIdOf } from "#models/options.js";
@@ -14,6 +13,7 @@ import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js
 import { sessionTables, snapshotOf } from "#protocol/session-projection/session-view.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
+import { isRunNotFound } from "#shared/run-errors.js";
 
 export interface DynamicSlotBinding {
   readonly session: SessionFrame["session"];
@@ -63,10 +63,6 @@ export function serializeDynamicSlotBinding(binding: DynamicSlotBinding): JsonOb
   return JSON.parse(JSON.stringify(binding));
 }
 
-function asDynamicSlotBinding(binding: DynamicSlotBinding | JsonObject): DynamicSlotBinding {
-  return JSON.parse(JSON.stringify(binding));
-}
-
 export async function restoreDynamicSlot<T>(input: {
   readonly abortSignal?: AbortSignal;
   readonly allowMissingHost?: boolean;
@@ -78,7 +74,7 @@ export async function restoreDynamicSlot<T>(input: {
   readonly scope: string;
 }): Promise<T> {
   const { allowMissingHost, evaluate, label, purpose, restoring, scope } = input;
-  const binding = asDynamicSlotBinding(input.binding);
+  const binding = JSON.parse(JSON.stringify(input.binding)) as DynamicSlotBinding;
   const view = await foldSessionViewTo(
     binding.session.id,
     binding.position,
@@ -135,16 +131,6 @@ async function foldSessionViewTo(
   allowMissingHost = false,
 ): Promise<SessionView> {
   const view = emptySessionView();
-  const isMissingRunError = (error: unknown): boolean =>
-    error instanceof Error && error.name === "WorkflowRunNotFoundError";
-  if (allowMissingHost && !hasSessionLineStore(sessionId)) {
-    try {
-      sessionLineStore(sessionId);
-    } catch (error) {
-      if (isMissingRunError(error)) return view;
-      throw error;
-    }
-  }
   try {
     for await (const { line, position: at } of streamSessionLines(sessionId, {
       follow: false,
@@ -154,7 +140,7 @@ async function foldSessionViewTo(
       if (line !== undefined) foldLine(view, line, at);
     }
   } catch (error) {
-    if (allowMissingHost && isMissingRunError(error)) return view;
+    if (allowMissingHost && isRunNotFound(error)) return view;
     throw error;
   }
   return view;

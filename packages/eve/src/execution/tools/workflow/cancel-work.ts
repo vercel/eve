@@ -41,7 +41,6 @@ import {
   endContinuation,
   finishRun,
   saveContinuations,
-  withdrawInteractions,
 } from "#harness/session-machine/transitions.js";
 import {
   detachedContinuations,
@@ -143,7 +142,7 @@ export async function cancelWorkflowWork(
   const byTaskId = new Map(workflowDetached.map((item) => [item.state.taskId, item]));
   const updatedEntries: ToolContinuation[] = [];
   const settles: Decision[] = [];
-  const withdraws: Decision[] = [];
+  const withdraws: ((view: SessionView) => Transition | undefined)[] = [];
   const outcome: TaskCallOutcome = { reason: input.reason, status: "cancelled" };
   const targets: RunStopTarget[] = [];
   const calls = input.turnCalls === true ? waitedCallRuns(session) : [];
@@ -180,10 +179,8 @@ export async function cancelWorkflowWork(
             const childSessionId = rec.address.sessionId;
             const withdrawReason =
               input.reason === "superseded-by-message" ? "superseded-by-message" : "asker-ended";
-            withdraws.push(
-              (v) =>
-                withdrawChildSessionInteractions(v, childSessionId, withdrawReason) ??
-                withdrawInteractions(v, [], withdrawReason),
+            withdraws.push((v) =>
+              withdrawChildSessionInteractions(v, childSessionId, withdrawReason),
             );
           }
           childMap[childName] = {
@@ -240,7 +237,11 @@ export async function cancelWorkflowWork(
   const nextState = saveUpdatedContinuations(baseState, preparedSession, updatedEntries);
   const relayed = await commitSessionStep(
     { ...input, sessionState: nextState },
-    (v) => withdraws.map((d) => d(v)),
+    (v) =>
+      withdraws.flatMap((d) => {
+        const next = d(v);
+        return next === undefined ? [] : [next];
+      }),
     { origin: "relayed" },
   );
   const committed = await commitSessionStep(

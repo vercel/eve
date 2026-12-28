@@ -6,7 +6,7 @@ import {
   type AgentRouterInput,
 } from "#execution/tools/agent-router.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
-import type { JsonValue } from "#shared/json.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
 import { programCallOutputSchema } from "#tools/framework/agent-contract.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import { frameworkTool } from "./framework-tool.js";
@@ -18,10 +18,20 @@ export type { AgentRouterInput };
  */
 export type AgentRouterTool = ToolDefinition<AgentRouterInput, JsonValue>;
 
-type AgentRouterState = {
-  readonly name: string;
-  readonly target: string;
-};
+type AgentRouterState =
+  | {
+      readonly message: string;
+      readonly name: string;
+      readonly outputSchema?: JsonObject;
+      readonly phase: "chosen";
+      readonly target: string;
+      readonly toolName: string;
+    }
+  | {
+      readonly name: string;
+      readonly phase?: "dispatched";
+      readonly target: string;
+    };
 
 async function chooseTarget(
   message: string,
@@ -60,13 +70,53 @@ export function agentRouter(): AgentRouterTool {
       detaches: true,
       inputSchema: AGENT_ROUTER_INPUT_SCHEMA,
       onCancel: async (state, ctx) => {
-        if (state?.name !== undefined && ctx.sessions !== undefined) {
+        if (
+          state !== undefined &&
+          state.phase !== "chosen" &&
+          state.name !== undefined &&
+          ctx.sessions !== undefined
+        ) {
           await ctx.sessions.cancel(state.name);
           await ctx.sessions.close(state.name);
         }
       },
       onSteer: "keep",
       resume: async (state, ev, ctx) => {
+        if (state.phase === "chosen") {
+          const sessions = ctx.sessions;
+          if (sessions === undefined) {
+            throw new Error(`Tool "${state.toolName}" requires ctx.sessions.`);
+          }
+          await sessions.open(state.name, {
+            agent: state.target,
+            onSettle: "deliver",
+            ...(state.outputSchema !== undefined && { outputSchema: state.outputSchema }),
+            relayApprovals: "human",
+            toolName: state.toolName,
+          });
+          await sessions.send(state.name, state.message);
+          const dispatchedState: AgentRouterState = {
+            name: state.name,
+            phase: "dispatched",
+            target: state.target,
+          };
+          if (ctx.programCall === true) {
+            return { state: dispatchedState, wait: { child: [state.name] } };
+          }
+          return {
+            detach: {
+              receipt: renderTaskReceipt({
+                id: state.name,
+                resumable: false,
+                tool: state.toolName,
+              }),
+              state: dispatchedState,
+              taskId: state.name,
+              taskKind: "agent",
+              wait: { child: [state.name] },
+            },
+          };
+        }
         const childEv = ev.kind === "child" ? ev.childEvents[0] : undefined;
         await ctx.sessions?.close(state.name);
         if (childEv === undefined || childEv.kind === "failed") {
@@ -99,29 +149,16 @@ export function agentRouter(): AgentRouterTool {
         const target = await chooseTarget(input.message, criteria, ctx.signal);
         const name = ctx.callId;
         const outputSchema = programCallOutputSchema(ctx.programCall, input);
-        await sessions.open(name, {
-          agent: target,
-          onSettle: "deliver",
-          ...(outputSchema !== undefined && { outputSchema }),
-          relayApprovals: "human",
-          toolName,
-        });
-        await sessions.send(name, input.message);
-        if (ctx.programCall === true) {
-          return { state: { name, target }, wait: { child: [name] } };
-        }
         return {
-          detach: {
-            receipt: renderTaskReceipt({
-              id: name,
-              resumable: false,
-              tool: toolName,
-            }),
-            state: { name, target },
-            taskId: name,
-            taskKind: "agent",
-            wait: { child: [name] },
+          state: {
+            message: input.message,
+            name,
+            ...(outputSchema !== undefined && { outputSchema }),
+            phase: "chosen",
+            target,
+            toolName,
           },
+          wait: { wakeAt: 0 },
         };
       },
     }),

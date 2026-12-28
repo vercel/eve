@@ -223,7 +223,7 @@ export function createCoreActorRuntime(
           return bindCoreAgentStepLifecycle(
             {
               ...agent,
-              description: "",
+              description: agent.description ?? "",
               ...(filteredTools !== undefined && { tools: filteredTools }),
             },
             coreAgentStepLifecycleOf(agent),

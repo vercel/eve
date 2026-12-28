@@ -58,6 +58,7 @@ export interface WorkflowChildSessionRecord {
   readonly outputSchema?: JsonObject;
   readonly pendingResult?: JsonObject;
   readonly reasoning?: AgentReasoningDefinition;
+  readonly remoteReplySeed?: string;
   readonly remoteReplyToken?: string;
   readonly resumable?: true;
   readonly seq: number;

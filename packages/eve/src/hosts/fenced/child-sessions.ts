@@ -1323,15 +1323,19 @@ export function createChildSessionsHost<
           : await Promise.all(Object.entries(map).map(([k, v]) => statusOf(k, v)));
       },
       async targets() {
+        const descriptionOf = (def: unknown): string => {
+          const raw = isObject(def) ? Reflect.get(def, "description") : undefined;
+          return typeof raw === "string" ? raw : "";
+        };
         const out: Record<string, { readonly description: string }> = {};
         for (const [name, def] of Object.entries(predefined)) {
-          const rawDesc = isObject(def) ? Reflect.get(def, "description") : undefined;
-          out[name] = { description: typeof rawDesc === "string" ? rawDesc : "" };
+          out[name] = { description: descriptionOf(def) };
         }
         for (const [name, def] of dynamicDefs) {
-          if (Object.hasOwn(out, name)) continue;
-          const rawDesc = isObject(def) ? Reflect.get(def, "description") : undefined;
-          out[name] = { description: typeof rawDesc === "string" ? rawDesc : "" };
+          if (!Object.hasOwn(out, name)) out[name] = { description: descriptionOf(def) };
+        }
+        if (!Object.hasOwn(out, "agent") && adapter.selfCopy !== undefined) {
+          out.agent = { description: descriptionOf((memoizedSelfDef ??= adapter.selfCopy())) };
         }
         return out;
       },

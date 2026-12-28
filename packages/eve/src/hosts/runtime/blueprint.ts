@@ -578,6 +578,7 @@ export function lowerAgentConfigNode(
     approval: effectiveApproval,
     compaction: Object.keys(compaction).length > 0 ? compaction : undefined,
     defaultTools: def.defaultTools,
+    description: inherited?.description ?? def.description,
     eagerToolExecution: def.experimental?.eagerToolExecution === true ? true : undefined,
     harness,
     id: prepared.agentId,

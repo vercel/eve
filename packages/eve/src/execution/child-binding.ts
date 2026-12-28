@@ -1,4 +1,8 @@
-import { readInProcessRemoteBinding, registerInProcessRemoteBinding } from "#execution/hosts.js";
+import {
+  readInProcessRemoteBinding,
+  readInProcessRun,
+  registerInProcessRemoteBinding,
+} from "#execution/hosts.js";
 import { workflowStorage } from "#hosts/runtime/workflow-host.js";
 import {
   createEveSessionStreamRoutePath,
@@ -44,10 +48,12 @@ export async function recordRemoteReplySecret(
     ...(binding.childSessionId !== undefined && { childSessionId: binding.childSessionId }),
     name: binding.name,
   };
+  if (readInProcessRun(parentSessionId) !== undefined) {
+    registerInProcessRemoteBinding(parentSessionId, key, stored);
+    return;
+  }
+  await workflowStorage.writeRunNamespaceValue(parentSessionId, key, stored);
   registerInProcessRemoteBinding(parentSessionId, key, stored);
-  try {
-    await workflowStorage.writeRunNamespaceValue(parentSessionId, key, stored);
-  } catch {}
 }
 
 export async function readRemoteReplySecret(
@@ -57,6 +63,7 @@ export async function readRemoteReplySecret(
   const key = `${REMOTE_REPLY_SECRET_PREFIX}${secret}`;
   const inProcess = readInProcessRemoteBinding<unknown>(parentSessionId, key);
   if (inProcess !== undefined) return parseRemoteReplySecretBinding(inProcess);
+  if (readInProcessRun(parentSessionId) !== undefined) return undefined;
   try {
     const value = await workflowStorage.readLatestRunNamespaceValue(parentSessionId, key);
     return parseRemoteReplySecretBinding(value);

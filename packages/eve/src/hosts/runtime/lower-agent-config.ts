@@ -1197,7 +1197,6 @@ function createServerLoweringHooks(
               },
             }
           : undefined;
-      const postLayers: HarnessLayer[] = extraToolsLayer !== undefined ? [extraToolsLayer] : [];
 
       const agentId = def.id ?? `inline:${name}:${runtimeInstanceId}`;
       const compactionModel = resolveCompactionModelReference(def.compaction);
@@ -1347,7 +1346,7 @@ function createServerLoweringHooks(
           modelMetadata,
           tools: rosterTools,
         }),
-        postLayers: postLayers.length > 0 ? postLayers : undefined,
+        postLayers: extraToolsLayer !== undefined ? [extraToolsLayer] : undefined,
         ...(toolPolicyLayer !== undefined && { preLayers: [toolPolicyLayer] }),
         resolveModel:
           options.resolveModel ??

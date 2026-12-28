@@ -127,7 +127,7 @@ export function readAgentToolStaticSource(tool: unknown): StaticModuleSource | u
   return typeof tool === "object" && tool !== null ? agentToolStaticSources.get(tool) : undefined;
 }
 
-export function extractAgentToolModelsFromDynamicResult(
+function extractAgentToolModelsFromDynamicResult(
   raw: unknown,
   toolName: string | undefined,
 ): AgentToolModelsConfig | undefined {

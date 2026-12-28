@@ -251,8 +251,6 @@ export function createAgentResumableTool(
     models === undefined ? AGENT_TOOL_INPUT_SCHEMA : buildModelsInputSchema(models);
   const description = buildDescription(models);
 
-  const ref: { tool?: object } = {};
-
   const created = frameworkTool(
     defineResumableTool<AgentModelsToolInput, AgentToolState, JsonValue>({
       availableInSubagents: false,
@@ -352,7 +350,7 @@ export function createAgentResumableTool(
         };
         try {
           override = await resolveModelOverride(
-            ref.tool ?? created,
+            created,
             models,
             toolName,
             input.model,
@@ -388,7 +386,6 @@ export function createAgentResumableTool(
     }),
   );
 
-  ref.tool = created;
   return models === undefined ? created : attachAgentToolModels(created, models);
 }
 

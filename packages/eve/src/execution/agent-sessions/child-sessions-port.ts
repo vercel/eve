@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import type { ContextContainer } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SteeredByKey } from "#context/keys.js";
 import type { SessionAuth } from "#context/session-context.js";
@@ -64,6 +65,20 @@ function sessionAuthFrom(ctx: ContextContainer): SessionAuth {
     initiator,
     ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
   };
+}
+
+function deriveRemoteReplySecret(
+  seed: string,
+  input: {
+    readonly callId: string;
+    readonly childSessionId?: string;
+    readonly name: string;
+    readonly replyId: string;
+  },
+): string {
+  return createHmac("sha256", seed)
+    .update(JSON.stringify([input.name, input.callId, input.replyId, input.childSessionId ?? ""]))
+    .digest("base64url");
 }
 
 function errorMessageOf(value: unknown, fallback: string): string {
@@ -224,7 +239,10 @@ export function createWorkflowChildSessionsHostPort(
           const auth = sessionAuthFrom(ctx);
           const next = writeChildRecord(store, name, () => ({
             auth,
-            ...(resolvedTarget.kind === "remote" && { isRemote: true as const }),
+            ...(resolvedTarget.kind === "remote" && {
+              isRemote: true as const,
+              remoteReplySeed: randomBytes(32).toString("base64url"),
+            }),
             key: `${parentSessionId}:${name}:${env.callId}`,
             ...(openOptions.metadata !== undefined && { metadata: openOptions.metadata }),
             ...(openOptions.model !== undefined && { model: openOptions.model }),
@@ -271,10 +289,19 @@ export function createWorkflowChildSessionsHostPort(
               ? (rec.activeReplyId ?? `child:${name}:${seq}`)
               : `child:${name}:${seq}`;
           const isRemote = rec.isRemote === true || rec.address?.kind === "remote";
+          let remoteReplySeed = rec.remoteReplySeed;
           let remoteReplyToken = rec.remoteReplyToken;
           let remoteSecret: string | undefined;
           if (isRemote && (isFirstSend || !isSteering || remoteReplyToken === undefined)) {
-            remoteSecret = crypto.randomUUID();
+            const seed =
+              remoteReplySeed ?? remoteReplyToken ?? randomBytes(32).toString("base64url");
+            remoteReplySeed ??= seed;
+            remoteSecret = deriveRemoteReplySecret(seed, {
+              callId: effectiveCallId,
+              childSessionId: rec.address?.sessionId,
+              name,
+              replyId,
+            });
             await recordRemoteReplySecret(parentSessionId, remoteSecret, {
               callId: effectiveCallId,
               ...(rec.address !== undefined && { childSessionId: rec.address.sessionId }),
@@ -399,6 +426,7 @@ export function createWorkflowChildSessionsHostPort(
             ...(context !== undefined && { context }),
             error: undefined,
             pendingResult: undefined,
+            ...(remoteReplySeed !== undefined && { remoteReplySeed }),
             ...(remoteReplyToken !== undefined && { remoteReplyToken }),
             seq,
             state: "working",
@@ -511,10 +539,7 @@ export function createWorkflowChildSessionsHostPort(
       const { callId, detached, persist, runtime, store } = env;
       latchIncomingChildWakes(runtime, store);
       const map = readWorkflowChildSessionsState(store.session().state);
-      const tokenToChild = new Map<
-        string,
-        { readonly name: string; readonly rec: WorkflowChildSessionRecord }
-      >();
+      const hookTokens = new Set<string>();
       const readyPayloads: {
         readonly name: string;
         readonly payload: JsonValue;
@@ -523,12 +548,12 @@ export function createWorkflowChildSessionsHostPort(
       for (const name of wait.child) {
         const rec = map[name];
         if (rec === undefined || rec.closed === true || rec.activeCallId === undefined) continue;
-        tokenToChild.set(childResultHookToken(rec.activeCallId), { name, rec });
+        hookTokens.add(childResultHookToken(rec.activeCallId));
         if (rec.pendingResult !== undefined) {
           readyPayloads.push({ name, payload: rec.pendingResult, rec });
         }
       }
-      if (tokenToChild.size === 0) {
+      if (hookTokens.size === 0) {
         return { event: { childEvents: [], kind: "child" }, kind: "event" };
       }
 
@@ -593,7 +618,7 @@ export function createWorkflowChildSessionsHostPort(
         return { event: { childEvents: [], kind: "child", timedOut: true }, kind: "event" };
       }
 
-      const [firstHook, ...restHooks] = [...tokenToChild.keys()] as [string, ...string[]];
+      const [firstHook, ...restHooks] = [...hookTokens] as [string, ...string[]];
       await persist({
         hookTokens: [firstHook, ...restHooks],
         ...(wait.wakeAt !== undefined && { wakeAt: wait.wakeAt }),
