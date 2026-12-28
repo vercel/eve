@@ -75,6 +75,7 @@ class WrappedStageError {
 
 export class CompactionStageError extends WrappedStageError {}
 export class EagerRetryBlockedError extends WrappedStageError {}
+export class UsageLimitStageError extends WrappedStageError {}
 
 export interface AttemptModelTarget {
   readonly model: LanguageModel;
@@ -171,6 +172,7 @@ export function modelAttempts<TResult, TTarget = unknown>(
               options.abortSignal?.aborted === true ||
               isModelCallError(error) ||
               error instanceof CompactionStageError ||
+              error instanceof UsageLimitStageError ||
               error instanceof DefinitionFailedError ||
               isTurnCancellation(error) ||
               credentialErrorIn(error) !== undefined ||
