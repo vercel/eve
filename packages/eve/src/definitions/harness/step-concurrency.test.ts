@@ -1508,6 +1508,82 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
       turn: 1,
     });
 
+    const inPlaceCounters = defineState("test/in-place-merge", () => ({ tool: 0, turn: 0 }));
+    const inPlaceTurn = Promise.withResolvers<void>();
+    const inPlaceTool = Promise.withResolvers<void>();
+    const inPlaceStep = await openStepContext(
+      makePlan({
+        harness: defineHarness({
+          turnContext: async (_ctx, below) => {
+            try {
+              inPlaceCounters.update(() => {
+                throw new Error("caught-locally");
+              });
+            } catch {}
+            inPlaceCounters.update((c) => ({ ...c, turn: c.turn + 1 }));
+            inPlaceTurn.resolve();
+            await inPlaceTool.promise;
+            return await below();
+          },
+        }),
+        tools: {
+          dynamic: [
+            makeTool("in-place", "in_place_tool", async () => {
+              await inPlaceTurn.promise;
+              inPlaceCounters.update((c) => {
+                c.tool += 1;
+                return c;
+              });
+              inPlaceTool.resolve();
+            }),
+          ],
+        },
+      }),
+    );
+    contextStorage.run(inPlaceStep.ctx, () => inPlaceCounters.get());
+    await runStep(inPlaceStep.ctx, inPlaceStep.stack);
+    expect(contextStorage.run(inPlaceStep.ctx, () => inPlaceCounters.get())).toEqual({
+      tool: 1,
+      turn: 1,
+    });
+
+    const attemptsState = defineState("test/atomic-attempts", () => 0);
+    const budgetState = defineState("test/atomic-budget", () => 1);
+    const budgetReserved = Promise.withResolvers<void>();
+    const budgetDrained = Promise.withResolvers<void>();
+    const atomicStep = await openStepContext(
+      makePlan({
+        harness: defineHarness({
+          turnContext: async (_ctx, below) => {
+            attemptsState.update((n) => n + 1);
+            budgetState.update((n) => {
+              if (n <= 0) throw new Error("budget-exhausted");
+              return n - 1;
+            });
+            budgetReserved.resolve();
+            await budgetDrained.promise;
+            return await below();
+          },
+        }),
+        tools: {
+          dynamic: [
+            makeTool("drain", "drain_tool", async () => {
+              await budgetReserved.promise;
+              budgetState.update(() => 0);
+              budgetDrained.resolve();
+            }),
+          ],
+        },
+      }),
+    );
+    contextStorage.run(atomicStep.ctx, () => {
+      attemptsState.get();
+      budgetState.get();
+    });
+    await expect(runStep(atomicStep.ctx, atomicStep.stack)).rejects.toThrow("budget-exhausted");
+    expect(contextStorage.run(atomicStep.ctx, () => attemptsState.get())).toBe(0);
+    expect(contextStorage.run(atomicStep.ctx, () => budgetState.get())).toBe(0);
+
     let recallRuns = 0;
     let suppressTurnContext = false;
     let activeScope: string | null = "tenant-a";

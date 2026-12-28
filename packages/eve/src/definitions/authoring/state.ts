@@ -113,8 +113,9 @@ function createStateHandle<T>(name: string, initial: () => T): StateHandle<T> {
       const staged = activeStagedStateWrites();
       if (staged !== undefined) {
         const entry = ensureStagedEntry(ctx, staged, key, initial);
+        const next = fn(snapshotValue(entry.view as T));
         entry.updates.push(fn as (current: unknown) => unknown);
-        entry.view = fn(entry.view as T);
+        entry.view = next;
         return;
       }
       const current = editableState(ctx, key, initial);
@@ -134,7 +135,7 @@ function ensureStagedEntry<T>(
   if (ctx.has(key)) {
     const base = ctx.require(key);
     const entry: StagedStateEntry = {
-      base,
+      base: snapshotValue(base),
       key: key as ContextKey<unknown>,
       updates: [],
       view: snapshotValue(base),

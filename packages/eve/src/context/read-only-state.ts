@@ -5,7 +5,7 @@ import {
   withContextScopeValue,
 } from "#context/container.js";
 import type { ContextKey } from "#context/key.js";
-import { snapshotValue } from "#shared/value-delta.js";
+import { isPlainObject, snapshotValue } from "#shared/value-delta.js";
 
 const READ_ONLY_STATE = Symbol.for("eve.readOnlyState");
 const STAGED_STATE_WRITES = Symbol.for("eve.stagedStateWrites");
@@ -61,28 +61,49 @@ export function activeStagedStateWrites(): StagedStateWrites | undefined {
   return readScope<StagedStateWrites>(STAGED_STATE_WRITES);
 }
 
+function sameStateValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((value, index) => sameStateValue(value, b[index]))
+    );
+  }
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
+  const keysA = Object.keys(a);
+  if (keysA.length !== Object.keys(b).length) return false;
+  return keysA.every((key) => Object.hasOwn(b, key) && sameStateValue(a[key], b[key]));
+}
+
 export function commitStagedState(ctx: AlsContext, writes: StagedStateWrites): void {
+  const resolved: { readonly key: ContextKey<unknown>; readonly value: unknown }[] = [];
   for (const entry of writes.values()) {
     if (entry.updates.length === 0) {
       if (!ctx.has(entry.key) && entry.initialized !== undefined) {
-        ctx.set(entry.key, entry.initialized.value);
+        resolved.push({ key: entry.key, value: entry.initialized.value });
       }
       continue;
     }
     const baseUnchanged =
       entry.base === STAGED_STATE_UNSET
         ? !ctx.has(entry.key)
-        : ctx.has(entry.key) && ctx.require(entry.key) === entry.base;
+        : ctx.has(entry.key) && sameStateValue(ctx.require(entry.key), entry.base);
     if (baseUnchanged) {
-      ctx.set(entry.key, entry.view);
+      resolved.push({ key: entry.key, value: entry.view });
       continue;
     }
     let current = ctx.has(entry.key)
       ? snapshotValue(ctx.require(entry.key))
-      : entry.initialized!.value;
+      : snapshotValue(entry.initialized!.value);
     for (const fn of entry.updates) {
       current = fn(current);
     }
-    ctx.set(entry.key, current);
+    resolved.push({ key: entry.key, value: current });
+  }
+  for (const { key, value } of resolved) {
+    ctx.set(key, value);
   }
 }
