@@ -57,11 +57,15 @@ export interface CalibrationHarnessOptions {
   readonly minEstimateRatio?: number;
   readonly maxEstimateRatio?: number;
   readonly throwOnMissingContextWindow?: boolean;
+  readonly failMaxEstimateRatio?: number | false;
+  readonly minActualTokensForFailRatio?: number;
 }
 
 const DEFAULT_MIN_ACTUAL_TOKENS_FOR_RATIO = 1_000;
 const DEFAULT_MIN_ESTIMATE_RATIO = 0.25;
 const DEFAULT_MAX_ESTIMATE_RATIO = 3.0;
+const DEFAULT_FAIL_MAX_ESTIMATE_RATIO = 5.0;
+const DEFAULT_MIN_ACTUAL_TOKENS_FOR_FAIL_RATIO = 2_000;
 const MAX_STORED_SESSIONS = 200;
 
 const STANDARD_PROVIDER_MODEL_SLUG =
@@ -70,10 +74,16 @@ const STANDARD_PROVIDER_MODEL_SLUG =
 const TELEMETRY_STORE_KEY = Symbol.for("eve.e2e.calibration.telemetry");
 const SESSION_META_STORE_KEY = Symbol.for("eve.e2e.calibration.session-meta");
 
+interface PendingCalibrationFailure {
+  readonly message: string;
+  readonly runId: string;
+}
+
 interface CalibrationSessionMeta {
   readonly abandonedRunIds: Set<string>;
   readonly compactionRunIds: Set<string>;
   activeCompactionCalls: number;
+  pendingFailure: PendingCalibrationFailure | undefined;
 }
 
 function store(): Map<string, CalibrationSessionTelemetry> {
@@ -108,10 +118,19 @@ function sessionMetaFor(sessionId: string): CalibrationSessionMeta {
       abandonedRunIds: new Set<string>(),
       compactionRunIds: new Set<string>(),
       activeCompactionCalls: 0,
+      pendingFailure: undefined,
     };
     sessions.set(sessionId, meta);
   }
   return meta;
+}
+
+function consumePendingFailure(sessionId: string): string | undefined {
+  const meta = sessionMetaStore().get(sessionId);
+  if (meta === undefined || meta.pendingFailure === undefined) return undefined;
+  const { message } = meta.pendingFailure;
+  meta.pendingFailure = undefined;
+  return message;
 }
 
 function isCompactionRun(sessionId: string, runId: string): boolean {
@@ -196,8 +215,10 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
     options.minActualTokensForRatio ?? DEFAULT_MIN_ACTUAL_TOKENS_FOR_RATIO;
   const minEstimateRatio = options.minEstimateRatio ?? DEFAULT_MIN_ESTIMATE_RATIO;
   const maxEstimateRatio = options.maxEstimateRatio ?? DEFAULT_MAX_ESTIMATE_RATIO;
-  const throwOnMissingContextWindow =
-    options.throwOnMissingContextWindow ?? process.env.EVE_E2E_STRICT_CALIBRATION === "1";
+  const throwOnMissingContextWindow = options.throwOnMissingContextWindow ?? true;
+  const failMaxEstimateRatio = options.failMaxEstimateRatio ?? DEFAULT_FAIL_MAX_ESTIMATE_RATIO;
+  const minActualTokensForFailRatio =
+    options.minActualTokensForFailRatio ?? DEFAULT_MIN_ACTUAL_TOKENS_FOR_FAIL_RATIO;
 
   return defineHarness({
     call: async (ctx, below) => {
@@ -223,21 +244,39 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
         telemetry.warnings.push(message);
         console.warn(message);
         if (throwOnMissingContextWindow) {
+          callEntry.failed = true;
           throw new Error(message);
         }
       }
       const meta = ctx.purpose === "compaction" ? sessionMetaFor(ctx.sessionId) : undefined;
       if (meta !== undefined) meta.activeCompactionCalls += 1;
+      let result: Awaited<ReturnType<typeof below>>;
       try {
-        return await below();
+        result = await below();
       } catch (error) {
         callEntry.failed = true;
+        if (ctx.purpose === "turn") {
+          consumePendingFailure(ctx.sessionId);
+        }
         throw error;
       } finally {
         if (meta !== undefined) {
           meta.activeCompactionCalls = Math.max(0, meta.activeCompactionCalls - 1);
         }
       }
+      const pendingFailure =
+        ctx.purpose === "turn" ? consumePendingFailure(ctx.sessionId) : undefined;
+      if (pendingFailure !== undefined) {
+        throw new Error(pendingFailure);
+      }
+      return result;
+    },
+    next: async (ctx, below) => {
+      const pendingFailure = consumePendingFailure(ctx.session.id);
+      if (pendingFailure !== undefined) {
+        throw new Error(pendingFailure);
+      }
+      return await below();
     },
     request: async (ctx, below) => {
       const req = await below();
@@ -331,6 +370,21 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
             console.warn(message);
           }
         }
+        if (
+          failMaxEstimateRatio !== false &&
+          actualInputTokens >= minActualTokensForFailRatio &&
+          typeof unpaired.estimatedInputTokens === "number" &&
+          unpaired.estimatedInputTokens > 0
+        ) {
+          const ratio = unpaired.estimatedInputTokens / actualInputTokens;
+          if (ratio > failMaxEstimateRatio) {
+            const message =
+              `[e2e-calibration] extreme token estimate blowup for model="${unpaired.modelId}" ` +
+              `step=${unpaired.step}: estimated=${unpaired.estimatedInputTokens} ` +
+              `actual=${actualInputTokens} ratio=${ratio.toFixed(3)} exceeds ${failMaxEstimateRatio}`;
+            sessionMetaFor(ctx.session.id).pendingFailure = { message, runId };
+          }
+        }
       },
       "model.settled"(event, ctx) {
         if (event.data.outcome === "completed") return;
@@ -341,7 +395,11 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
             : "turn";
         if (event.data.outcome === "abandoned") {
           if (typeof runId === "string") {
-            sessionMetaFor(ctx.session.id).abandonedRunIds.add(runId);
+            const meta = sessionMetaFor(ctx.session.id);
+            meta.abandonedRunIds.add(runId);
+            if (meta.pendingFailure?.runId === runId) {
+              meta.pendingFailure = undefined;
+            }
             const telemetry = entryFor(ctx.session.id);
             const paired = findLastCall(telemetry.calls, (entry) => entry.runId === runId);
             if (paired !== undefined) {
@@ -350,6 +408,12 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
             }
           }
           return;
+        }
+        if (typeof runId === "string") {
+          const meta = sessionMetaStore().get(ctx.session.id);
+          if (meta?.pendingFailure?.runId === runId) {
+            meta.pendingFailure = undefined;
+          }
         }
         const latest = findLastCall(
           entryFor(ctx.session.id).calls,

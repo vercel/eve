@@ -107,18 +107,46 @@ test("createCalibrationHarness records call, request, compact, usage ratio, and 
   assert.deepEqual(warnings, []);
 });
 
-test("createCalibrationHarness warns on missing contextWindowTokens for standard slugs and out-of-band ratios", async (t) => {
-  const sessionId = "cal-test-session-warn";
-  clearCalibrationTelemetry(sessionId);
-  t.after(() => clearCalibrationTelemetry(sessionId));
+test("createCalibrationHarness throws by default on missing contextWindowTokens for standard slugs and warns when opted out", async (t) => {
+  const strictSessionId = "cal-test-session-missing-window-strict";
+  const warnSessionId = "cal-test-session-warn";
+  clearCalibrationTelemetry(strictSessionId);
+  clearCalibrationTelemetry(warnSessionId);
+  t.after(() => {
+    clearCalibrationTelemetry(strictSessionId);
+    clearCalibrationTelemetry(warnSessionId);
+  });
 
   const warnings = [];
   t.mock.method(console, "warn", (msg) => warnings.push(String(msg)));
+
+  const defaultHarness = createCalibrationHarness();
+  const defaultLayer = defaultHarness.layers[0];
+  await assert.rejects(
+    defaultLayer.call(
+      {
+        step: 0,
+        purpose: "turn",
+        sessionId: strictSessionId,
+        model: {
+          id: "google/gemini-4-neon",
+          contextWindowTokens: undefined,
+          maxOutputTokens: undefined,
+        },
+        request: { instructions: [], messages: [{ role: "user", content: "hi" }], tools: {} },
+        getEstimatedInputTokens: async () => 5_000,
+      },
+      async () => "ok",
+    ),
+    /lost contextWindowTokens hydration/u,
+  );
+  assert.equal(readCalibrationTelemetry(strictSessionId).calls[0].failed, true);
 
   const harness = createCalibrationHarness({
     minActualTokensForRatio: 1_000,
     minEstimateRatio: 0.5,
     maxEstimateRatio: 1.5,
+    throwOnMissingContextWindow: false,
   });
   const layer = harness.layers[0];
 
@@ -126,7 +154,7 @@ test("createCalibrationHarness warns on missing contextWindowTokens for standard
     {
       step: 0,
       purpose: "turn",
-      sessionId,
+      sessionId: warnSessionId,
       model: {
         id: "google/gemini-4-neon",
         contextWindowTokens: undefined,
@@ -146,14 +174,14 @@ test("createCalibrationHarness warns on missing contextWindowTokens for standard
         usage: { inputTokens: 1_500 },
       },
     },
-    { session: { id: sessionId } },
+    { session: { id: warnSessionId } },
   );
 
-  const telemetry = readCalibrationTelemetry(sessionId);
+  const telemetry = readCalibrationTelemetry(warnSessionId);
   assert.equal(telemetry.warnings.length, 2);
   assert.match(telemetry.warnings[0], /lost contextWindowTokens hydration/u);
   assert.match(telemetry.warnings[1], /outside \[0\.5, 1\.5\]/u);
-  assert.equal(warnings.length, 2);
+  assert.equal(warnings.length, 3);
 
   assert.deepEqual(
     modelInputTokens({
@@ -170,6 +198,211 @@ test("createCalibrationHarness warns on missing contextWindowTokens for standard
     }),
     [1_234],
   );
+});
+
+test("createCalibrationHarness fails turns on extreme >5x phantom-token blowups via call and next while respecting opt-out, floor, and soft warnings", async (t) => {
+  const syncSessionId = "cal-test-session-blowup-call";
+  const nextSessionId = "cal-test-session-blowup-next";
+  const softSessionId = "cal-test-session-blowup-soft";
+  const floorSessionId = "cal-test-session-blowup-floor";
+  const optOutSessionId = "cal-test-session-blowup-optout";
+  for (const id of [syncSessionId, nextSessionId, softSessionId, floorSessionId, optOutSessionId]) {
+    clearCalibrationTelemetry(id);
+  }
+  t.after(() => {
+    for (const id of [
+      syncSessionId,
+      nextSessionId,
+      softSessionId,
+      floorSessionId,
+      optOutSessionId,
+    ]) {
+      clearCalibrationTelemetry(id);
+    }
+  });
+
+  const warnings = [];
+  t.mock.method(console, "warn", (msg) => warnings.push(String(msg)));
+
+  const model = {
+    id: "openai/gpt-6.1-sol",
+    contextWindowTokens: 400_000,
+    maxOutputTokens: 32_768,
+  };
+  const request = { instructions: [], messages: [{ role: "user", content: "hi" }], tools: {} };
+  const defaultLayer = createCalibrationHarness().layers[0];
+
+  await assert.rejects(
+    defaultLayer.call(
+      {
+        step: 0,
+        purpose: "turn",
+        sessionId: syncSessionId,
+        model,
+        request,
+        getEstimatedInputTokens: async () => 12_000,
+      },
+      async () => {
+        await defaultLayer.on["usage.recorded"](
+          {
+            type: "usage.recorded",
+            data: { kind: "model", owner: { runId: "run-sync" }, usage: { inputTokens: 2_000 } },
+          },
+          { session: { id: syncSessionId } },
+        );
+        return "ok";
+      },
+    ),
+    /extreme token estimate blowup.*exceeds 5/u,
+  );
+  assert.equal(
+    await defaultLayer.next({ session: { id: syncSessionId } }, async () => "settled"),
+    "settled",
+  );
+
+  await defaultLayer.call(
+    {
+      step: 0,
+      purpose: "turn",
+      sessionId: nextSessionId,
+      model,
+      request,
+      getEstimatedInputTokens: async () => 12_000,
+    },
+    async () => "ok",
+  );
+  await defaultLayer.on["usage.recorded"](
+    {
+      type: "usage.recorded",
+      data: { kind: "model", owner: { runId: "run-next" }, usage: { inputTokens: 2_000 } },
+    },
+    { session: { id: nextSessionId } },
+  );
+  await assert.rejects(
+    defaultLayer.next({ session: { id: nextSessionId } }, async () => "settled"),
+    /extreme token estimate blowup.*exceeds 5/u,
+  );
+
+  await defaultLayer.call(
+    {
+      step: 0,
+      purpose: "turn",
+      sessionId: softSessionId,
+      model,
+      request,
+      getEstimatedInputTokens: async () => 7_000,
+    },
+    async () => {
+      await defaultLayer.on["usage.recorded"](
+        {
+          type: "usage.recorded",
+          data: { kind: "model", owner: { runId: "run-soft" }, usage: { inputTokens: 2_000 } },
+        },
+        { session: { id: softSessionId } },
+      );
+      return "ok";
+    },
+  );
+  assert.equal(
+    await defaultLayer.next({ session: { id: softSessionId } }, async () => "settled"),
+    "settled",
+  );
+  assert.equal(readCalibrationTelemetry(softSessionId).warnings.length, 1);
+
+  await defaultLayer.call(
+    {
+      step: 0,
+      purpose: "turn",
+      sessionId: floorSessionId,
+      model,
+      request,
+      getEstimatedInputTokens: async () => 15_000,
+    },
+    async () => {
+      await defaultLayer.on["usage.recorded"](
+        {
+          type: "usage.recorded",
+          data: { kind: "model", owner: { runId: "run-floor" }, usage: { inputTokens: 1_500 } },
+        },
+        { session: { id: floorSessionId } },
+      );
+      return "ok";
+    },
+  );
+  assert.equal(
+    await defaultLayer.next({ session: { id: floorSessionId } }, async () => "settled"),
+    "settled",
+  );
+
+  const optOutLayer = createCalibrationHarness({ failMaxEstimateRatio: false }).layers[0];
+  await optOutLayer.call(
+    {
+      step: 0,
+      purpose: "turn",
+      sessionId: optOutSessionId,
+      model,
+      request,
+      getEstimatedInputTokens: async () => 20_000,
+    },
+    async () => {
+      await optOutLayer.on["usage.recorded"](
+        {
+          type: "usage.recorded",
+          data: { kind: "model", owner: { runId: "run-optout" }, usage: { inputTokens: 2_000 } },
+        },
+        { session: { id: optOutSessionId } },
+      );
+      return "ok";
+    },
+  );
+  assert.equal(
+    await optOutLayer.next({ session: { id: optOutSessionId } }, async () => "settled"),
+    "settled",
+  );
+
+  const abandonedSessionId = "cal-test-session-blowup-abandoned";
+  clearCalibrationTelemetry(abandonedSessionId);
+  try {
+    await defaultLayer.call(
+      {
+        step: 0,
+        purpose: "turn",
+        sessionId: abandonedSessionId,
+        model,
+        request,
+        getEstimatedInputTokens: async () => 12_000,
+      },
+      async () => {
+        await defaultLayer.on["usage.recorded"](
+          {
+            type: "usage.recorded",
+            data: {
+              kind: "model",
+              owner: { runId: "run-abandoned-blowup" },
+              usage: { inputTokens: 2_000 },
+            },
+          },
+          { session: { id: abandonedSessionId } },
+        );
+        await defaultLayer.on["model.settled"](
+          {
+            type: "model.settled",
+            data: { runId: "run-abandoned-blowup", outcome: "abandoned" },
+          },
+          { session: { id: abandonedSessionId } },
+        );
+        return "ok";
+      },
+    );
+    assert.equal(
+      await defaultLayer.next({ session: { id: abandonedSessionId } }, async () => "settled"),
+      "settled",
+    );
+  } finally {
+    clearCalibrationTelemetry(abandonedSessionId);
+  }
+
+  assert.ok(warnings.length >= 5);
 });
 
 test("createCalibrationHarness pairs usage with the active call after a failed or cancelled call without usage", async (t) => {
