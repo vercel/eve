@@ -40,7 +40,11 @@ import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView } from "#protocol/session-projection/public-view.js";
 import { defineMemory } from "#public/memory/index.js";
 import { defineHarness, type Harness, type HarnessMount } from "#shared/harness-definition.js";
-import { flushQuiescence, transitiveReduction } from "#testing/perf-invariants.js";
+import {
+  assertFailFastCancellation,
+  flushQuiescence,
+  transitiveReduction,
+} from "#testing/perf-invariants.js";
 import { createScriptedModel, type ScriptedModelStep } from "#testing/scripted-model.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
@@ -718,80 +722,76 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
 
   it("enforces fail-fast cancellation across concurrent step stages without leaking state", async () => {
     const turnState = defineState("test/fail-fast-turn-state", () => ({ writes: 0 }));
-    const runFailFast = async (
-      build: (onSibling: (s?: AbortSignal) => Promise<void>) => AgentPlan,
-    ) => {
-      const gate = Promise.withResolvers<void>();
-      let siblingSignal: AbortSignal | undefined;
-      let abortedAtRejection = false;
-      let settled = false;
-      let ranDownstream = false;
-      const { ctx, stack } = await openStepContext(
-        build(async (signal) => {
-          siblingSignal = signal;
-          signal?.addEventListener("abort", () => gate.resolve(), { once: true });
-          await gate.promise;
-          if (!signal?.aborted) ranDownstream = true;
-        }),
-      );
-      const pending = runStep(ctx, stack);
-      void pending.catch(() => {
-        settled = true;
-        abortedAtRejection = siblingSignal?.aborted === true;
-      });
-      await flush();
-      const hung = !settled;
-      if (hung) gate.resolve();
-      await expect(pending).rejects.toThrow();
-      return {
-        abortedAtRejection,
-        hung,
-        persistedWrites: contextStorage.run(ctx, () => turnState.get().writes),
-        ranDownstream,
-      };
-    };
+    const failFastNodes = [
+      "selectTools",
+      "dynamic:tool",
+      "instructions",
+      "dynamic:instructions",
+      "memory:recall",
+      "turnContext",
+    ] as const;
 
-    expect(
-      await runFailFast((onSibling) =>
+    await assertFailFastCancellation(failFastNodes, async (enter) => {
+      const { ctx, stack } = await openStepContext(
         makePlan({
+          harness: defineHarness({
+            instructions: async (ctx, below) => {
+              const [lower] = await Promise.all([below(), enter("instructions", ctx.abortSignal)]);
+              return lower;
+            },
+            selectTools: async (ctx, below) => {
+              const [lower] = await Promise.all([below(), enter("selectTools", ctx.abortSignal)]);
+              return lower;
+            },
+            turnContext: async (ctx, below) => {
+              turnState.update((cur) => ({ writes: cur.writes + 1 }));
+              const [lower] = await Promise.all([below(), enter("turnContext", ctx.abortSignal)]);
+              return lower;
+            },
+          }),
           instructions: {
             dynamic: [
-              makeInstr("policy", "Policy.", async () => {
-                await Promise.resolve();
-                throw new Error("dynamic-instructions-boom");
-              }),
+              makeInstr("policy", "Policy.", (signal) => enter("dynamic:instructions", signal)),
             ],
           },
           memory: [
             makeMemory("notes", async ({ abortSignal }) => {
-              await onSibling(abortSignal);
+              await enter("memory:recall", abortSignal);
               return { messages: [{ content: "Late.", id: "late" }] };
             }),
           ],
-        }),
-      ),
-    ).toMatchObject({ abortedAtRejection: true, hung: false, ranDownstream: false });
-
-    const tcFail = await runFailFast((onSibling) =>
-      makePlan({
-        harness: defineHarness({
-          instructions: async (ctx, below) => {
-            await onSibling(ctx.abortSignal);
-            return await below();
+          tools: {
+            dynamic: [
+              toolLayerFor({
+                ...meta("tool", "probe"),
+                evaluate: async (ctx: {
+                  readonly memo: (
+                    k: string,
+                    fn: (o: { readonly abortSignal: AbortSignal }) => Promise<string>,
+                  ) => Promise<string>;
+                }) => {
+                  await ctx.memo("fail-fast-tool", async ({ abortSignal }) => {
+                    await enter("dynamic:tool", abortSignal);
+                    return "ok";
+                  });
+                  return {
+                    probe_tool: defineTool({
+                      description: "Probe.",
+                      execute: async () => "ok",
+                      inputSchema: EMPTY_SCHEMA,
+                    }),
+                  };
+                },
+              }),
+            ],
           },
-          turnContext: async () => {
-            turnState.update((cur) => ({ writes: cur.writes + 1 }));
-            await Promise.resolve();
-            throw new Error("turnContext-boom");
-          },
         }),
-      }),
-    );
-    expect(tcFail).toEqual({
-      abortedAtRejection: true,
-      hung: false,
-      persistedWrites: 0,
-      ranDownstream: false,
+      );
+      try {
+        await runStep(ctx, stack);
+      } finally {
+        expect(contextStorage.run(ctx, () => turnState.get().writes)).toBe(0);
+      }
     });
 
     const turnAbort = new AbortController();

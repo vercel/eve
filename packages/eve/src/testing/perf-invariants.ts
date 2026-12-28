@@ -92,9 +92,118 @@ export async function extractCausalDag(
   return transitiveReduction(nodes, reach);
 }
 
+export async function assertFailFastCancellation<T extends string>(
+  nodes: readonly T[],
+  runOnce: (
+    enter: (node: T, signal?: AbortSignal) => Promise<void>,
+    failingNode: T,
+  ) => Promise<unknown>,
+): Promise<void> {
+  for (const failingNode of nodes) {
+    const entered = new Map<T, AbortSignal | undefined>();
+    const siblingReleases: (() => void)[] = [];
+    const fault = new Error(`fail-fast-probe:${failingNode}`);
+    let markTargetRejected!: () => void;
+    const targetRejected = new Promise<void>((resolve) => {
+      markTargetRejected = resolve;
+    });
+    let settled = false;
+    let outcome:
+      | { readonly error: unknown; readonly rejected: true }
+      | { readonly rejected: false }
+      | undefined;
+    let abortedSnapshot = new Map<T, boolean>();
+
+    const running = Promise.resolve()
+      .then(() =>
+        runOnce(async (node, signal) => {
+          if (signal !== undefined || !entered.has(node)) {
+            entered.set(node, signal);
+          }
+          if (node === failingNode) {
+            await flushQuiescence(1);
+            markTargetRejected();
+            throw fault;
+          }
+          if (signal?.aborted) {
+            throw signal.reason ?? new Error(`aborted:${node}`);
+          }
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => {
+              reject(signal?.reason ?? new Error(`aborted:${node}`));
+            };
+            signal?.addEventListener("abort", onAbort, { once: true });
+            siblingReleases.push(() => {
+              signal?.removeEventListener("abort", onAbort);
+              resolve();
+            });
+          });
+        }, failingNode),
+      )
+      .then(
+        () => {
+          settled = true;
+          outcome = { rejected: false };
+        },
+        (error: unknown) => {
+          settled = true;
+          outcome = { error, rejected: true };
+          abortedSnapshot = new Map(
+            [...entered.entries()]
+              .filter(([node]) => node !== failingNode)
+              .map(([node, sig]) => [node, sig?.aborted === true]),
+          );
+        },
+      );
+
+    try {
+      await Promise.race([targetRejected, running]);
+      await flushQuiescence(6);
+      if (!settled) {
+        const started = [...entered.keys()].join(", ");
+        throw new Error(
+          `assertFailFastCancellation: outer run hung when "${failingNode}" failed (entered: ${started}).`,
+        );
+      }
+      if (!entered.has(failingNode)) {
+        throw new Error(
+          `assertFailFastCancellation: failing node "${failingNode}" was never entered.`,
+        );
+      }
+      if (outcome?.rejected !== true) {
+        throw new Error(
+          `assertFailFastCancellation: outer run resolved instead of rejecting when "${failingNode}" failed.`,
+        );
+      }
+      const siblings = [...entered.entries()].filter(([node]) => node !== failingNode);
+      if (nodes.length > 1 && siblings.length === 0) {
+        throw new Error(
+          `assertFailFastCancellation: no sibling nodes started before "${failingNode}" failed.`,
+        );
+      }
+      for (const [sibling, signal] of siblings) {
+        if (signal === undefined) {
+          throw new Error(
+            `assertFailFastCancellation: sibling "${sibling}" did not receive an AbortSignal when "${failingNode}" failed.`,
+          );
+        }
+        if (signal.aborted !== true || abortedSnapshot.get(sibling) !== true) {
+          throw new Error(
+            `assertFailFastCancellation: sibling "${sibling}" was not aborted when "${failingNode}" failed.`,
+          );
+        }
+      }
+    } finally {
+      for (const release of siblingReleases) release();
+      await running;
+    }
+  }
+}
+
 export interface WaveTracker {
   readonly waves: readonly (readonly string[])[];
   record<T>(label: string, perform: () => Promise<T> | T): Promise<T>;
+  reset(): void;
   totalCalls(): number;
   formatTrace(): string;
 }
@@ -118,8 +227,11 @@ export function createWaveTracker(): WaveTracker {
       await gate;
       return await perform();
     },
+    reset: () => {
+      waves.length = 0;
+    },
     totalCalls: () => waves.reduce((sum, ops) => sum + ops.length, 0),
-    formatTrace: () => waves.map((ops, i) => `${i + 1}: ${ops.join(", ")}`).join("\n"),
+    formatTrace: () => waves.map((ops, i) => `Wave ${i + 1}: ${ops.join(" | ")}`).join("\n"),
   };
 }
 

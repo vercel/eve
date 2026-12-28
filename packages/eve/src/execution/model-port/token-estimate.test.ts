@@ -181,13 +181,17 @@ describe("estimateTokens", () => {
     }
   });
 
-  it("drops encrypted provider content and counts file parts as media", () => {
+  it("drops wire providerOptions metadata while keeping model-visible tool outputs and file media estimates", () => {
+    const baseOpaque = { type: "custom" };
     const opaque = {
-      type: "custom",
-      providerOptions: { openai: { encryptedContent: "x".repeat(5000), itemId: "i" } },
+      ...baseOpaque,
+      providerOptions: {
+        openai: { encryptedContent: "x".repeat(5000), itemId: "i" },
+        unknownFutureProvider: { opaqueBlob: "Z".repeat(50_000) },
+      },
     };
-    expect(estimateTokens([opaque])).toBeLessThan(100);
-    const geminiToolCall = {
+    expect(estimateTokens([opaque])).toBe(estimateTokens([baseOpaque]));
+    const baseAssistant = {
       role: "assistant",
       content: [
         {
@@ -195,14 +199,29 @@ describe("estimateTokens", () => {
           toolCallId: "call_1",
           toolName: "read_file",
           input: { filePath: "a.ts" },
+        },
+        {
+          type: "reasoning",
+          text: "ok",
+        },
+      ],
+    };
+    const geminiToolCall = {
+      ...baseAssistant,
+      providerOptions: {
+        anthropic: { cacheControl: { type: "ephemeral" } },
+        unknownFutureProvider: { opaqueBlob: "W".repeat(80_000) },
+      },
+      content: [
+        {
+          ...baseAssistant.content[0],
           providerOptions: {
             googleVertex: { thoughtSignature: "A".repeat(80_000) },
             vertex: { thoughtSignature: "A".repeat(80_000) },
           },
         },
         {
-          type: "reasoning",
-          text: "ok",
+          ...baseAssistant.content[1],
           providerOptions: {
             anthropic: { signature: "B".repeat(20_000) },
             openai: { reasoningEncryptedContent: "C".repeat(20_000) },
@@ -210,7 +229,7 @@ describe("estimateTokens", () => {
         },
       ],
     };
-    expect(estimateTokens([geminiToolCall])).toBeLessThan(200);
+    expect(estimateTokens([geminiToolCall])).toBe(estimateTokens([baseAssistant]));
     const modelVisibleToolResult = {
       role: "tool",
       content: [
