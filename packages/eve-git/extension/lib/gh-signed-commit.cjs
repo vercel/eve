@@ -371,10 +371,9 @@ async function mergeBranchOnGitHub(base, head, commitMessage) {
 }
 
 async function ensureMatchingSignOff(headline, body) {
-  const trailers = parseSignedOffBy([headline, body].filter(Boolean).join("\n"));
+  const trailers = parseSignedOffBy(headline, body);
   if (trailers.length === 0) return;
   const viewer = await fetchViewerIdentity();
-  if (!viewer || !viewer.login) return;
   const login = viewer.login.toLowerCase();
   const allowedEmails = new Set([login + "@users.noreply.github.com"]);
   if (viewer.databaseId) {
@@ -384,38 +383,42 @@ async function ensureMatchingSignOff(headline, body) {
   const allowedNames = new Set([login]);
   if (viewer.name) allowedNames.add(viewer.name.trim().toLowerCase());
   const matched = trailers.some((trailer) => {
+    if (!allowedNames.has(trailer.name.trim().toLowerCase())) return false;
     const email = trailer.email.toLowerCase();
     if (allowedEmails.has(email)) return true;
-    if (!viewer.email && !email.endsWith("@users.noreply.github.com")) {
-      return allowedNames.has(trailer.name.trim().toLowerCase());
-    }
-    return false;
+    return !email.endsWith("@users.noreply.github.com");
   });
   if (matched) return;
   const expectedName = (viewer.name || viewer.login).trim();
-  const expectedEmail =
+  const exampleEmail =
     viewer.email ||
     (viewer.databaseId
       ? String(viewer.databaseId) + "+" + viewer.login + "@users.noreply.github.com"
       : viewer.login + "@users.noreply.github.com");
-  const expected = "Signed-off-by: " + expectedName + " <" + expectedEmail + ">";
+  const example = "Signed-off-by: " + expectedName + " <" + exampleEmail + ">";
   const found = trailers.map((trailer) => trailer.name + " <" + trailer.email + ">").join(", ");
   throw new Error(
-    "Signed-off-by trailer does not match the authenticated GitHub user (found " +
+    "Signed-off-by trailer does not match the authenticated GitHub user @" +
+      viewer.login +
+      " (found " +
       JSON.stringify(found) +
-      "); GitHub will author this commit as " +
-      expectedName +
-      " <" +
-      expectedEmail +
-      ">. Use " +
-      JSON.stringify(expected) +
-      " and retry. Your staged changes are preserved.",
+      "); expected name " +
+      JSON.stringify(expectedName) +
+      " with your GitHub commit email (for example " +
+      JSON.stringify(example) +
+      "). Your staged changes are preserved.",
   );
 }
 
-function parseSignedOffBy(text) {
+function parseSignedOffBy(headline, body) {
+  const text = [headline, body].filter(Boolean).join("\n\n");
+  if (!text) return [];
+  const output = execFileSync("git", ["interpret-trailers", "--parse"], {
+    input: text + "\n",
+    stdio: ["pipe", "pipe", "ignore"],
+  }).toString();
   const trailers = [];
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of output.split(/\r?\n/)) {
     const match = /^Signed-off-by:\s*(.+?)\s*<([^<>\s]+)>\s*$/i.exec(line.trim());
     if (match) trailers.push({ name: match[1].trim(), email: match[2].trim() });
   }
@@ -431,8 +434,20 @@ async function fetchViewerIdentity() {
     }),
   });
   const payload = await response.json().catch(() => null);
-  if (!response.ok || payload?.errors?.length) return null;
-  return payload?.data?.viewer ?? null;
+  if (!response.ok || payload?.errors?.length) {
+    throw new Error(
+      "GitHub viewer identity lookup failed (" +
+        (payload?.errors?.map((item) => item.message).join("; ") || response.status) +
+        "); retry gh-signed-commit. Your staged changes are preserved.",
+    );
+  }
+  const viewer = payload?.data?.viewer;
+  if (!viewer || !viewer.login) {
+    throw new Error(
+      "GitHub viewer identity lookup returned no login; retry gh-signed-commit. Your staged changes are preserved.",
+    );
+  }
+  return viewer;
 }
 
 function commitMessage(headline, body) {

@@ -297,3 +297,79 @@ test("handles private viewer email without false positives while rejecting sandb
   });
   assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
 });
+
+test("rejects wrong name with public email and wrong noreply, accepts matching name with secondary email", async () => {
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+
+  await assert.rejects(
+    publish(work, ["-b", "Signed-off-by: Wrong <alice@example.test>"]),
+    (error: unknown) => {
+      const { code, stderr } = error as { code: number; stderr: string };
+      assert.equal(code, 1);
+      assert.match(stderr, /Signed-off-by trailer does not match/u);
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    publish(work, ["-b", "Signed-off-by: Alice <999+other@users.noreply.github.com>"]),
+    (error: unknown) => {
+      const { code, stderr } = error as { code: number; stderr: string };
+      assert.equal(code, 1);
+      assert.match(stderr, /Signed-off-by trailer does not match/u);
+      return true;
+    },
+  );
+
+  const { stdout } = await publish(work, ["-b", "Signed-off-by: Alice <secondary@example.test>"]);
+  assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
+});
+
+test("ignores Signed-off-by examples in body prose with zero viewer identity calls", async () => {
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+
+  const body = "Example:\n\nSigned-off-by: eve-builder <builder@vercel.com>\n\nMore prose here.";
+  const { stdout } = await publish(work, ["-b", body]);
+
+  const requests = (await readFile(log, "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map(
+      (line) => JSON.parse(line) as { method: string; pathname: string; body?: { query?: string } },
+    );
+  assert.equal(
+    requests.some((entry) => entry.body?.query?.includes("ViewerIdentity")),
+    false,
+  );
+  assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
+});
+
+test("fails closed before writes when viewer identity lookup errors", async () => {
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+  const before = {
+    tree: await git(work, "write-tree"),
+    head: await git(work, "rev-parse", "HEAD"),
+  };
+
+  await assert.rejects(
+    publish(work, ["-b", "Signed-off-by: Alice <alice@example.test>"], {
+      FAKE_VIEWER_ERROR: "transient failure",
+    }),
+    (error: unknown) => {
+      const { code, stderr } = error as { code: number; stderr: string };
+      assert.equal(code, 1);
+      assert.match(stderr, /GitHub viewer identity lookup failed/u);
+      assert.match(stderr, /retry gh-signed-commit/u);
+      assert.match(stderr, /staged changes are preserved/u);
+      return true;
+    },
+  );
+
+  assert.equal(await git(work, "write-tree"), before.tree);
+  assert.equal(await git(work, "rev-parse", "HEAD"), before.head);
+  await assert.rejects(git(remote, "rev-parse", "--verify", "refs/heads/feature"));
+});

@@ -105,6 +105,9 @@ globalThis.fetch = async (url, init = {}) => {
 
   if (pathname === "/graphql") {
     if (body.query && body.query.includes("query ViewerIdentity")) {
+      if (process.env.FAKE_VIEWER_ERROR) {
+        return Response.json({ errors: [{ message: process.env.FAKE_VIEWER_ERROR }] });
+      }
       const viewer = process.env.FAKE_VIEWER
         ? JSON.parse(process.env.FAKE_VIEWER)
         : {
