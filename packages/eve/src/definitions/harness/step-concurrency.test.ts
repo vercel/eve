@@ -1511,11 +1511,13 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
         harness: defineHarness({
           call: async (ctx, below) => {
             estimates.push(await ctx.getEstimatedInputTokens());
-            ctx.rewriteHistory((messages) =>
-              messages.map((m) =>
-                m.role === "user" ? { ...m, content: "extra rewritten payload ".repeat(120) } : m,
-              ),
-            );
+            if (ctx.purpose === "turn") {
+              ctx.rewriteHistory((messages) =>
+                messages.map((m) =>
+                  m.role === "user" ? { ...m, content: "extra rewritten payload ".repeat(120) } : m,
+                ),
+              );
+            }
             estimates.push(await ctx.getEstimatedInputTokens());
             return await below();
           },
