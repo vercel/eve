@@ -77,6 +77,7 @@ const ControlSeedSchema = z.object({
   messages: z
     .array(
       z.object({
+        attachments: z.array(RecordSchema).optional(),
         blocks: z.array(BlockSchema).optional(),
         botId: z.string().min(1).optional(),
         channelId: z.string().min(1),
@@ -133,6 +134,7 @@ const DeliverBaseFields = {
 const ControlDeliverSchema = z.discriminatedUnion("kind", [
   z.object({
     ...DeliverBaseFields,
+    actionToken: z.string().min(1).optional(),
     attachments: z.array(RecordSchema).optional(),
     blocks: z.array(BlockSchema).optional(),
     botId: z.string().min(1).optional(),
@@ -410,6 +412,7 @@ export function slackEventChannelType(
 export function buildMessageEventEnvelope(
   identity: SlackEnvelopeIdentity,
   input: {
+    readonly actionToken?: string;
     readonly attachments?: readonly Record<string, unknown>[];
     readonly blocks?: readonly BlockKitBlock[];
     readonly botId?: string;
@@ -473,6 +476,7 @@ export function buildMessageEventEnvelope(
     user: input.userId,
   };
   if (!input.mention) event.channel_type = channelType;
+  if (input.actionToken !== undefined) event.action_token = input.actionToken;
   if (input.botId !== undefined) event.bot_id = input.botId;
   if (input.subtype !== undefined) event.subtype = input.subtype;
   if (input.blocks !== undefined) event.blocks = input.blocks;

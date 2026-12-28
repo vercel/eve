@@ -106,6 +106,7 @@ interface ActionCapability {
 }
 
 interface MutableMessageEntry {
+  attachments?: readonly Record<string, unknown>[];
   blocks?: readonly BlockKitBlock[];
   readonly botId?: string;
   readonly channelId: string;
@@ -591,6 +592,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
             .filter((item): item is StoredFileEntry => item !== undefined)
             .map((item) => materializeFile(item, origin));
     return {
+      ...(entry.attachments !== undefined && { attachments: entry.attachments }),
       ...(entry.blocks !== undefined && { blocks: entry.blocks }),
       ...(entry.botId !== undefined && { botId: entry.botId }),
       channelId: entry.channelId,
@@ -634,9 +636,13 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     };
     if (entry.threadTs !== undefined) wire.thread_ts = entry.threadTs;
     if (entry.userId !== undefined) wire.user = entry.userId;
-    if (entry.botId !== undefined) wire.bot_id = entry.botId;
+    if (entry.botId !== undefined) {
+      wire.bot_id = entry.botId;
+      wire.bot_profile = { name: entry.username ?? botName };
+    }
     if (entry.username !== undefined) wire.username = entry.username;
     if (entry.blocks !== undefined) wire.blocks = entry.blocks;
+    if (entry.attachments !== undefined) wire.attachments = entry.attachments;
     if (entry.files !== undefined) {
       wire.files = entry.files
         .map((id) => filesById.get(id))
@@ -702,6 +708,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
           )
         : undefined;
     const stored = storeMessage({
+      ...(input.attachments !== undefined && { attachments: input.attachments }),
       ...(input.blocks !== undefined && { blocks: input.blocks }),
       ...(input.botId !== undefined && { botId: input.botId }),
       channelId: input.channelId,
@@ -1717,6 +1724,9 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
       }
     } else if (shouldSeed) {
       storeMessage({
+        ...(requestOptions.attachments !== undefined && {
+          attachments: requestOptions.attachments,
+        }),
         ...(requestOptions.blocks !== undefined && { blocks: requestOptions.blocks }),
         ...(requestOptions.botId !== undefined && { botId: requestOptions.botId }),
         channelId,
@@ -1730,6 +1740,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     }
 
     const envelope = buildMessageEventEnvelope(identity(), {
+      ...(requestOptions.actionToken !== undefined && { actionToken: requestOptions.actionToken }),
       ...(requestOptions.attachments !== undefined && { attachments: requestOptions.attachments }),
       ...(requestOptions.blocks !== undefined && { blocks: requestOptions.blocks }),
       ...(requestOptions.botId !== undefined && { botId: requestOptions.botId }),

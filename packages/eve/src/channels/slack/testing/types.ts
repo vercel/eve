@@ -168,6 +168,8 @@ export interface SlackSimulatedMessageInput {
   readonly markdownText?: string;
   /** Block Kit blocks attached to the message. */
   readonly blocks?: readonly BlockKitBlock[];
+  /** Legacy Slack attachments attached to the message (for example bot unfurls and alert cards). */
+  readonly attachments?: readonly Record<string, unknown>[];
   /** Files attached to the message. */
   readonly files?: readonly SlackSimulatedFileInput[];
   /** Recipient user ID when the message is ephemeral. */
@@ -202,6 +204,8 @@ export interface SlackSimulatedMessage {
   readonly markdownText?: string;
   /** Block Kit blocks attached to the message. */
   readonly blocks?: readonly BlockKitBlock[];
+  /** Legacy Slack attachments attached to the message (for example bot unfurls and alert cards). */
+  readonly attachments?: readonly Record<string, unknown>[];
   /** Files attached to the message. */
   readonly files?: readonly SlackSimulatedFile[];
   /** Reactions currently on the message. */
@@ -391,6 +395,8 @@ export interface SlackMessageRequestOptions {
   readonly attachments?: readonly Record<string, unknown>[];
   /** Inbound files shared with the message (automatically served from `fileBaseUrl`). */
   readonly files?: readonly SlackSimulatedFileInput[];
+  /** Optional Slack `action_token` attached to the inbound event (used by Real-Time Search and `preserveAuthAttributes`). */
+  readonly actionToken?: string;
   /** Explicit Slack `event_id`. */
   readonly eventId?: string;
   /** Whether to seed the inbound message (and user/channel when not `strict`) into simulator state; defaults to `true`. */

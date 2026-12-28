@@ -348,4 +348,48 @@ describe("createSlackSimulator", () => {
     const afterTs = (JSON.parse(await afterResetReq.text()) as { event: { ts: string } }).event.ts;
     expect(afterTs > firstTs).toBe(true);
   });
+
+  it("preserves seeded bot_profile, legacy attachments, and inbound action_token", async () => {
+    const sim = createSlackSimulator();
+    sim.seedMessage({
+      attachments: [{ fallback: "Alert summary", text: "CPU high", title: "Datadog" }],
+      botId: "B0ALERT01",
+      channelId: "C0SIMCHAN1",
+      text: "",
+      ts: "1798000000.000090",
+      username: "Datadog",
+    });
+
+    await expect(
+      sim.invoke("conversations.replies", {
+        channel: "C0SIMCHAN1",
+        inclusive: true,
+        limit: 1,
+        ts: "1798000000.000090",
+      }),
+    ).resolves.toMatchObject({
+      messages: [
+        {
+          attachments: [{ text: "CPU high", title: "Datadog" }],
+          bot_id: "B0ALERT01",
+          bot_profile: { name: "Datadog" },
+          ts: "1798000000.000090",
+        },
+      ],
+      ok: true,
+    });
+
+    const req = sim.messageRequest({
+      actionToken: "act_tok_123",
+      channelId: "C0SIMCHAN1",
+      text: "Search recent deploy threads",
+    });
+    const parsed = JSON.parse(
+      await verifySlackRequest(req, {
+        signingSecret: sim.signingSecret,
+        webhookVerifier: undefined,
+      }),
+    ) as { event: { action_token?: string } };
+    expect(parsed.event.action_token).toBe("act_tok_123");
+  });
 });
