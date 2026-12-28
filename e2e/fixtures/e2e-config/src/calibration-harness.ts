@@ -8,11 +8,11 @@ export interface CalibrationCallEntry {
   readonly modelId: string;
   readonly contextWindowTokens: number | undefined;
   readonly maxOutputTokens: number | undefined;
-  readonly estimatedInputTokens: number | undefined;
+  estimatedInputTokens: number | undefined;
   actualInputTokens?: number | undefined;
   runId?: string | undefined;
   failed?: boolean | undefined;
-  readonly messageCount: number;
+  messageCount: number;
 }
 
 export interface CalibrationRequestEntry {
@@ -74,6 +74,11 @@ const STANDARD_PROVIDER_MODEL_SLUG =
 const TELEMETRY_STORE_KEY = Symbol.for("eve.e2e.calibration.telemetry");
 const SESSION_META_STORE_KEY = Symbol.for("eve.e2e.calibration.session-meta");
 
+interface ActiveTurnCall {
+  readonly entry: CalibrationCallEntry;
+  readonly getEstimatedInputTokens: () => Promise<number | undefined>;
+}
+
 interface PendingCalibrationFailure {
   readonly message: string;
   readonly runId: string;
@@ -83,6 +88,7 @@ interface CalibrationSessionMeta {
   readonly abandonedRunIds: Set<string>;
   readonly compactionRunIds: Set<string>;
   activeCompactionCalls: number;
+  activeTurnCall: ActiveTurnCall | undefined;
   pendingFailure: PendingCalibrationFailure | undefined;
 }
 
@@ -118,6 +124,7 @@ function sessionMetaFor(sessionId: string): CalibrationSessionMeta {
       abandonedRunIds: new Set<string>(),
       compactionRunIds: new Set<string>(),
       activeCompactionCalls: 0,
+      activeTurnCall: undefined,
       pendingFailure: undefined,
     };
     sessions.set(sessionId, meta);
@@ -248,8 +255,16 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
           throw new Error(message);
         }
       }
-      const meta = ctx.purpose === "compaction" ? sessionMetaFor(ctx.sessionId) : undefined;
-      if (meta !== undefined) meta.activeCompactionCalls += 1;
+      const sessionMeta = sessionMetaFor(ctx.sessionId);
+      const previousTurnCall = ctx.purpose === "turn" ? sessionMeta.activeTurnCall : undefined;
+      if (ctx.purpose === "compaction") {
+        sessionMeta.activeCompactionCalls += 1;
+      } else {
+        sessionMeta.activeTurnCall = {
+          entry: callEntry,
+          getEstimatedInputTokens: ctx.getEstimatedInputTokens,
+        };
+      }
       let result: Awaited<ReturnType<typeof below>>;
       try {
         result = await below();
@@ -260,8 +275,10 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
         }
         throw error;
       } finally {
-        if (meta !== undefined) {
-          meta.activeCompactionCalls = Math.max(0, meta.activeCompactionCalls - 1);
+        if (ctx.purpose === "compaction") {
+          sessionMeta.activeCompactionCalls = Math.max(0, sessionMeta.activeCompactionCalls - 1);
+        } else {
+          sessionMeta.activeTurnCall = previousTurnCall;
         }
       }
       const pendingFailure =
@@ -288,6 +305,16 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
         maxOutputTokens: ctx.model.maxOutputTokens,
         messageCount: req.messages.length,
       });
+      if (ctx.purpose === "turn") {
+        const activeTurnCall = sessionMetaStore().get(ctx.session.id)?.activeTurnCall;
+        if (activeTurnCall !== undefined) {
+          const refreshedEstimate = await activeTurnCall.getEstimatedInputTokens();
+          if (typeof refreshedEstimate === "number") {
+            activeTurnCall.entry.estimatedInputTokens = refreshedEstimate;
+          }
+          activeTurnCall.entry.messageCount = req.messages.length;
+        }
+      }
       return req;
     },
     compact: async (ctx, below) => {

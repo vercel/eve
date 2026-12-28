@@ -703,3 +703,117 @@ test("createCalibrationHarness excludes in-turn compaction summary usage from tu
   assert.deepEqual(telemetry.warnings, []);
   assert.deepEqual(warnings, []);
 });
+
+test("createCalibrationHarness refreshes turn estimatedInputTokens from the post-compaction request before pairing usage", async (t) => {
+  const sessionId = "cal-test-session-post-compaction-estimate";
+  clearCalibrationTelemetry(sessionId);
+  t.after(() => clearCalibrationTelemetry(sessionId));
+
+  const warnings = [];
+  t.mock.method(console, "warn", (msg) => warnings.push(String(msg)));
+
+  const layer = createCalibrationHarness().layers[0];
+  const model = {
+    id: "anthropic/claude-opus-5.5",
+    contextWindowTokens: 200_000,
+    maxOutputTokens: 16_384,
+  };
+  let currentEstimatedTokens = 28_000;
+
+  await layer.call(
+    {
+      step: 1,
+      purpose: "turn",
+      sessionId,
+      model,
+      request: {
+        instructions: [],
+        messages: [
+          { role: "user", content: "large turn 1" },
+          { role: "assistant", content: "large reply 1" },
+          { role: "user", content: "large turn 2" },
+          { role: "assistant", content: "large reply 2" },
+        ],
+        tools: {},
+      },
+      getEstimatedInputTokens: async () => currentEstimatedTokens,
+    },
+    async () => {
+      await layer.on["model.requested"](
+        { type: "model.requested", data: { runId: "run-compact", owner: { changeId: "chg-1" } } },
+        { session: { id: sessionId } },
+      );
+      await layer.call(
+        {
+          step: 0,
+          purpose: "compaction",
+          sessionId,
+          model,
+          request: {
+            instructions: [],
+            messages: [{ role: "user", content: "summarize" }],
+            tools: {},
+          },
+          getEstimatedInputTokens: async () => 18_000,
+        },
+        async () => {
+          await layer.request(
+            { attempt: 0, purpose: "compaction", session: { id: sessionId }, model },
+            async () => ({
+              instructions: [],
+              messages: [{ role: "user", content: "summarize" }],
+              tools: {},
+            }),
+          );
+          return "summary";
+        },
+      );
+      await layer.on["usage.recorded"](
+        {
+          type: "usage.recorded",
+          data: { kind: "model", owner: { runId: "run-compact" }, usage: { inputTokens: 18_000 } },
+        },
+        { session: { id: sessionId } },
+      );
+      await layer.on["context.settled"](
+        { type: "context.settled", data: { kind: "compaction", outcome: "completed" } },
+        { session: { id: sessionId } },
+      );
+
+      currentEstimatedTokens = 2_100;
+      await layer.request(
+        { attempt: 0, purpose: "turn", session: { id: sessionId }, model },
+        async () => ({
+          instructions: [],
+          messages: [
+            { role: "user", content: "compacted checkpoint" },
+            { role: "user", content: "latest turn" },
+          ],
+          tools: {},
+        }),
+      );
+      await layer.on["usage.recorded"](
+        {
+          type: "usage.recorded",
+          data: { kind: "model", owner: { runId: "run-turn" }, usage: { inputTokens: 2_050 } },
+        },
+        { session: { id: sessionId } },
+      );
+      return "ok";
+    },
+  );
+  assert.equal(await layer.next({ session: { id: sessionId } }, async () => "settled"), "settled");
+
+  const telemetry = readCalibrationTelemetry(sessionId);
+  assert.equal(telemetry.calls.length, 2);
+  assert.equal(telemetry.calls[0].purpose, "turn");
+  assert.equal(telemetry.calls[0].estimatedInputTokens, 2_100);
+  assert.equal(telemetry.calls[0].messageCount, 2);
+  assert.equal(telemetry.calls[0].actualInputTokens, 2_050);
+  assert.equal(telemetry.calibrations.length, 1);
+  assert.equal(telemetry.calibrations[0].estimatedInputTokens, 2_100);
+  assert.equal(telemetry.calibrations[0].actualInputTokens, 2_050);
+  assert.ok(Math.abs(telemetry.calibrations[0].ratio - 2_100 / 2_050) < 1e-9);
+  assert.deepEqual(telemetry.warnings, []);
+  assert.deepEqual(warnings, []);
+});
