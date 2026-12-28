@@ -396,9 +396,12 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const handleFor = async (
     sessionId: string,
     runId: string,
-    run: Pick<WorldRun, "encryptionPublicKey" | "executionContext"> | undefined,
+    run: Pick<WorldRun, "deploymentId" | "encryptionPublicKey" | "executionContext"> | undefined,
   ): Promise<RunHandle> => {
-    const key = await encryption.keyOf?.(runId);
+    const key = await encryption.keyOf?.(
+      runId,
+      run?.deploymentId === undefined ? undefined : { deploymentId: run.deploymentId },
+    );
     const cipher = await resolveWorldCipher({
       bindRunId: config.bindRunId,
       key,
@@ -437,12 +440,13 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           : minted.startsWith("wrun_")
             ? minted
             : `wrun_${minted}`;
-      const handle = await handleFor(sessionId, runId, undefined);
+      const deploymentId =
+        config.deploymentId ?? globalThis.process?.env?.VERCEL_DEPLOYMENT_ID ?? "eve";
+      const handle = await handleFor(sessionId, runId, { deploymentId });
       try {
         const created = await world.events.create(runId, {
           eventData: {
-            deploymentId:
-              config.deploymentId ?? globalThis.process?.env?.VERCEL_DEPLOYMENT_ID ?? "eve",
+            deploymentId,
             executionContext: { eveEncryption: handle.cipher.encrypted ? "aes-256-gcm" : "none" },
             input: await handle.cipher.seal(utf8.encode(JSON.stringify({ v: 1 }))),
             startHook: { token },
