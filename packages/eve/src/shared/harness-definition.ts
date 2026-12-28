@@ -630,11 +630,12 @@ export interface HarnessDefinition {
   readonly on?: HarnessOn;
 }
 
+import type { CodeUpgradeDecision } from "#kernel/upgrade.js";
+
+export type { CodeUpgradeDecision };
+
 /** Whether switching a session to a new code revision is instantaneous (`"zero"`) or requires transferring a pinned run (`"transfer"`). */
 export type CodeUpgradeTransferCost = "zero" | "transfer";
-
-/** Policy decision returned by a harness `codeUpgrade` stage when a newer code revision is observed. */
-export type CodeUpgradeDecision = "skip" | { readonly afterIdleMs: number };
 
 /** Context passed to a harness `codeUpgrade` stage when a session observes a newer code revision. */
 export interface HarnessCodeUpgradeContext extends HarnessObserverContext {

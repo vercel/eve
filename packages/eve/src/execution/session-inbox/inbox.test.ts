@@ -455,6 +455,36 @@ describe("createSessionInbox", () => {
     expect(auth.dispose).toHaveBeenCalledOnce();
     expect(auth.return).not.toHaveBeenCalled();
   });
+
+  it("tolerates HookForceClaimedError during transfer, skips disposing claimed hooks, and reclaims on retention", async () => {
+    const firstRead = Promise.withResolvers<IteratorResult<SessionInboxPayload>>();
+    const reclaimedRead = Promise.withResolvers<IteratorResult<SessionInboxPayload>>();
+    const first = createMockHook({ reads: [firstRead.promise], token: "stable" });
+    const reclaimed = createMockHook({ reads: [reclaimedRead.promise], token: "stable" });
+    installHooks(first, reclaimed);
+    const inbox = createSessionInbox(workflowInboxTransport("session-1"));
+
+    await inbox.claimSessionHook("stable");
+    const endTransfer = inbox.beginTransfer!();
+    const pendingNext = inbox.next();
+    firstRead.reject(
+      Object.assign(new Error("Hook was force-claimed."), {
+        claimedByRunId: "run-successor",
+        name: "HookForceClaimedError",
+      }),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(inbox.hasForceClaimed!()).toBe(true);
+
+    await inbox.reclaimForceClaimed!();
+    endTransfer();
+    reclaimedRead.resolve({ done: false, value: { deliveryId: "after-reclaim", kind: "cancel" } });
+    expect(await pendingNext).toEqual({ deliveryId: "after-reclaim", kind: "cancel" });
+
+    await inbox.dispose();
+    expect(first.dispose).not.toHaveBeenCalled();
+    expect(reclaimed.dispose).toHaveBeenCalledOnce();
+  });
 });
 
 function authCallback(connectionName: string): SessionInboxPayload {

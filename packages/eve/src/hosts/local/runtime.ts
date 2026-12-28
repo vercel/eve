@@ -313,13 +313,14 @@ export function createLocalRuntime(
     entry: WorkflowEntryInput,
     continuationToken: string | undefined,
     attributes: Readonly<Record<string, string>> = {},
+    usesAgentSource = false,
   ) => {
     const sessionId = `session_${createUlid()}`;
     const createdAt = new Date();
     const sessionWritable = lines.open(sessionId);
     holdStream(sessionId);
     let completed = false;
-    let pinned = options.agentSource?.();
+    let pinned = usesAgentSource ? options.agentSource?.() : undefined;
     let releasePinned: (() => void) | undefined;
     let effectiveEntry = entry;
     if (pinned !== undefined) {
@@ -339,34 +340,51 @@ export function createLocalRuntime(
         status: completed ? "completed" : "running",
       })),
     );
-    const boot = await bootInitialOwner(effectiveEntry, sessionId, {
-      inboxTransport: mailbox.transportFor<SessionInboxPayload | WorkflowToolRunMessageBatch>(
-        sessionId,
-      ),
-      sessionWritable,
-      timeouts: (t) =>
-        timers.timeout(t.timeoutMs, () => {
-          void mailbox
-            .deliver(sessionCommandHookToken(t.sessionId), {
-              kind: "session-timeout",
-              ownerRunId: t.sessionId,
-            })
-            .catch(() => {});
-        }),
-      async settleContinuationConflict({ command, continuationToken: token }) {
-        if (mailbox.holder(token) === undefined)
-          throw new Error(`No session here holds continuation "${token}".`);
-        await deliverCommand(token, command);
-      },
-    });
+    let boot: Awaited<ReturnType<typeof bootInitialOwner>>;
+    try {
+      boot = await bootInitialOwner(effectiveEntry, sessionId, {
+        inboxTransport: mailbox.transportFor<SessionInboxPayload | WorkflowToolRunMessageBatch>(
+          sessionId,
+        ),
+        sessionWritable,
+        timeouts: (t) =>
+          timers.timeout(t.timeoutMs, () => {
+            void mailbox
+              .deliver(sessionCommandHookToken(t.sessionId), {
+                kind: "session-timeout",
+                ownerRunId: t.sessionId,
+              })
+              .catch(() => {});
+          }),
+        async settleContinuationConflict({ command, continuationToken: token }) {
+          if (mailbox.holder(token) === undefined)
+            throw new Error(`No session here holds continuation "${token}".`);
+          await deliverCommand(token, command);
+        },
+      });
+    } catch (error) {
+      releasePinned?.();
+      throw error;
+    }
     if (boot === undefined) {
       releasePinned?.();
       const holder = mailbox.holder(continuationToken ?? "");
       if (holder === undefined) throw new Error("The session's address is held elsewhere.");
       return { claimedContinuation: false, sessionId: holder };
     }
+    const swapPinnedAgent = (): "retained" | "upgraded" => {
+      const latest = options.agentSource!();
+      if (latest.revision === pinned!.revision) return "retained";
+      const previousRelease = releasePinned;
+      const scoped = scopeSessionAgent(sessionId, latest.agent);
+      releasePinned = holdSessionAgent(scoped);
+      previousRelease?.();
+      pinned = latest;
+      forgetSessionLive(sessionId);
+      return "upgraded";
+    };
     const perSessionHost: SessionHost =
-      options.agentSource === undefined || pinned === undefined
+      !usesAgentSource || options.agentSource === undefined || pinned === undefined
         ? sessionHost
         : {
             ...sessionHost,
@@ -376,15 +394,7 @@ export function createLocalRuntime(
               },
               transferCost: "zero",
               async upgrade() {
-                const latest = options.agentSource!();
-                if (latest.revision === pinned!.revision) return "retained";
-                const previousRelease = releasePinned;
-                const scoped = scopeSessionAgent(sessionId, latest.agent);
-                releasePinned = holdSessionAgent(scoped);
-                previousRelease?.();
-                pinned = latest;
-                forgetSessionLive(sessionId);
-                return "upgraded";
+                return swapPinnedAgent();
               },
             }),
           };
@@ -410,25 +420,33 @@ export function createLocalRuntime(
   });
 
   const buildRuntime = (cfg: SessionRuntimeConfig): LocalRuntime => {
+    const usesAgentSource = options.agentSource !== undefined && cfg === config;
     if (cfg.agent?.reference.kind === "runtime") actor.onDispose(holdSessionAgent(cfg.agent));
     const agentId = cfg.compiledArtifactsSource?.agentId;
     const baseRuntime: LocalRuntime = {
       async createSession(input: RunInput): Promise<RunHandle> {
         const entryConfig: SessionRuntimeConfig =
-          options.agentSource !== undefined && cfg.agent !== undefined
-            ? { ...cfg, agent: options.agentSource().agent }
+          usesAgentSource && cfg.agent !== undefined
+            ? { ...cfg, agent: options.agentSource!().agent }
             : cfg;
         const prepared = await prepareInitialEntry(entryConfig, input);
         const rawAddress =
           agentId === undefined || input.continuationToken === undefined
             ? input.continuationToken
             : unscopeContinuationToken(input.continuationToken, agentId);
-        const started = await bootEntry(prepared.entry, input.continuationToken, {
-          [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
-          ...(input.parent === undefined ? sessionAddressAttributes(rawAddress) : {}),
-          ...(agentId !== undefined && { [SESSION_AGENT_ATTRIBUTE]: agentId }),
-          ...(input.externalInvocation ? buildInvocationAttributes(input.externalInvocation) : {}),
-        });
+        const started = await bootEntry(
+          prepared.entry,
+          input.continuationToken,
+          {
+            [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
+            ...(input.parent === undefined ? sessionAddressAttributes(rawAddress) : {}),
+            ...(agentId !== undefined && { [SESSION_AGENT_ATTRIBUTE]: agentId }),
+            ...(input.externalInvocation
+              ? buildInvocationAttributes(input.externalInvocation)
+              : {}),
+          },
+          usesAgentSource,
+        );
         const delivery = prepared.input.delivery;
         let events: ReadableStream | undefined;
         const base = {
@@ -448,7 +466,7 @@ export function createLocalRuntime(
               events: readSessionEventStream(started.sessionId),
             };
       },
-      startEntry: (entry) => actor.working(() => bootEntry(entry, undefined)),
+      startEntry: (entry) => actor.working(() => bootEntry(entry, undefined, {}, usesAgentSource)),
       dispatchContinuation: async ({ command, continuationToken }) =>
         await deliverCommand(continuationToken, command),
       dispatchSession: async ({ command, sessionId }) =>

@@ -3,9 +3,13 @@ import {
   parseLegacyV30Handoff,
   type LegacyV30HandoffInput,
 } from "#backcompat/v30-handoff/index.js";
+import type { DeliverHookPayload, SessionCapabilities } from "#channel/types.js";
 import type { CodeUpgradePort } from "#context/core-host.js";
 import { DURABLE_SESSION_VERSION } from "#execution/durable-session-read.js";
-import type { DurableSessionState } from "#execution/durable-session-store.js";
+import {
+  replaceDurableSessionSnapshot,
+  type DurableSessionState,
+} from "#execution/durable-session-store.js";
 import { createSessionInbox, type SessionInboxHandle } from "#execution/session-inbox/inbox.js";
 import type { WorkflowEntryResult } from "#execution/session/entry-input.js";
 import {
@@ -13,20 +17,20 @@ import {
   type SessionBoot,
   type SessionHost,
 } from "#execution/session/program.js";
-import type { SessionTimeoutControl } from "#execution/session/timeout.js";
+import type { SessionTimeoutControl, SessionTimeoutSnapshot } from "#execution/session/timeout.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { claimHookOwnership, isHookConflictError } from "#hosts/workflow/runtime/hook-ownership.js";
 import {
-  completeCodeUpgradeAnchorStep,
-  confirmCodeUpgradeStep,
   forwardCodeUpgradePayloadsStep,
-  reportLegacyActivationStep,
+  resumeCodeUpgradeHookStep,
   startCodeUpgradeSuccessorStep,
 } from "#hosts/workflow/session/code-upgrade-steps.js";
 import { createSessionTimeoutControl } from "#hosts/workflow/session/timeout-control.js";
+import { workflowSessionHost } from "#hosts/workflow/session/workflow-host.js";
 import { workflowInboxTransport } from "#hosts/workflow/session-inbox/workflow-transport.js";
 import { recordCodeUpgradeCompleted, writeCodeUpgradeState } from "#kernel/upgrade.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
+import { isObject } from "#shared/guards.js";
 import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 
 const UPGRADE_CONFIRM_TIMEOUT_MS = 30_000;
@@ -37,165 +41,205 @@ export interface WorkflowUpgradeInput {
   readonly claimedTokens: readonly string[];
   readonly confirmToken: string;
   readonly history: HarnessModelMessage[];
-  readonly remainingTimeoutMs?: number | false;
   readonly retention?: AgentWorkflowRetentionDefinition;
   readonly serializedContext: Record<string, unknown>;
   readonly sessionId: string;
   readonly sessionState: DurableSessionState;
   readonly sessionWritable: WritableStream<Uint8Array>;
+  readonly timeout?: SessionTimeoutSnapshot;
 }
 
 export function isWorkflowUpgradeEntry(
   input: unknown,
 ): input is { readonly upgrade: WorkflowUpgradeInput } {
-  return (
-    typeof input === "object" &&
-    input !== null &&
-    "upgrade" in input &&
-    typeof (input as { readonly upgrade?: unknown }).upgrade === "object" &&
-    (input as { readonly upgrade?: unknown }).upgrade !== null
-  );
+  return isObject(input) && isObject(input.upgrade);
 }
 
 export function workflowAnchorToken(sessionId: string): string {
   return `eve:session:${sessionId}:anchor`;
 }
 
-export function createWorkflowCodeUpgradePort(input: {
-  readonly anchorToken: string;
-  readonly inbox: SessionInboxHandle;
-  readonly onBeforeTransfer?: () => void;
-  readonly onUpgraded: () => void;
-  readonly retention?: AgentWorkflowRetentionDefinition;
-  readonly sessionId: string;
-  readonly sessionTimeoutControl?: SessionTimeoutControl;
-  readonly sessionWritable: WritableStream<Uint8Array>;
-}): NonNullable<SessionHost["codeUpgrade"]> {
+async function claimAliasesThenStable(
+  inbox: SessionInboxHandle,
+  sessionId: string,
+  tokens: readonly string[],
+): Promise<void> {
+  const stableToken = sessionCommandHookToken(sessionId);
+  const aliases = tokens.filter((token) => token !== stableToken);
+  if (aliases.length > 0) await inbox.claimSessionHooks(aliases, { force: true });
+  await inbox.claimSessionHook(stableToken, { force: true });
+}
+
+export function workflowCodeUpgradeHost(
+  boot: Pick<SessionBoot, "retention" | "sessionId" | "sessionTimeoutControl" | "sessionWritable">,
+  inbox: SessionInboxHandle,
+  options: {
+    readonly anchorToken: string;
+    readonly onBeforeTransfer?: () => void;
+    readonly onUpgraded: () => void;
+  },
+): SessionHost {
   let attempt = 0;
-  return (snapshot): CodeUpgradePort => ({
-    currentRevision: "",
-    transferCost: "transfer",
-    async upgrade(targetRevision) {
-      attempt += 1;
-      const runId = getWorkflowMetadata().workflowRunId;
-      const confirmToken = `eve:session:${input.sessionId}:upgrade:${runId}:${attempt}`;
-      const live = snapshot();
-      input.onBeforeTransfer?.();
-      const endTransfer = input.inbox.beginTransfer?.();
-      using confirm = createHook<{ readonly ok: boolean }>({ token: confirmToken });
-      const started = await startCodeUpgradeSuccessorStep({
-        retention: input.retention,
-        targetRevision,
-        upgrade: {
-          admittedDeliveryKeys: live.admittedDeliveryKeys,
-          anchorToken: input.anchorToken,
-          claimedTokens: live.claimedTokens,
-          confirmToken,
-          history: live.history,
-          remainingTimeoutMs: live.remainingTimeoutMs,
-          retention: input.retention,
-          serializedContext: live.serializedContext,
-          sessionId: input.sessionId,
-          sessionState: live.sessionState,
-          sessionWritable: input.sessionWritable,
-        },
-      });
-      if (started.kind !== "started") {
-        endTransfer?.();
-        return "retained";
-      }
-      const confirmation = await Promise.race([
-        confirm.then((value) => value),
-        sleep(UPGRADE_CONFIRM_TIMEOUT_MS).then(() => undefined),
-      ]);
-      if (confirmation?.ok !== true) {
-        endTransfer?.();
-        return "retained";
-      }
-      const buffered = input.inbox.drain();
-      if (buffered.length > 0) {
-        await forwardCodeUpgradePayloadsStep({ payloads: buffered, sessionId: input.sessionId });
-      }
-      await input.sessionTimeoutControl?.dispose().catch(() => undefined);
-      input.onUpgraded();
-      return "upgraded";
-    },
+  return workflowSessionHost(boot, {
+    codeUpgrade: (snapshot): CodeUpgradePort => ({
+      currentRevision: "",
+      transferCost: "transfer",
+      async upgrade(targetRevision) {
+        attempt += 1;
+        const runId = getWorkflowMetadata().workflowRunId;
+        const confirmToken = `eve:session:${boot.sessionId}:upgrade:${runId}:${attempt}`;
+        const live = snapshot();
+        options.onBeforeTransfer?.();
+        const endTransfer = inbox.beginTransfer?.();
+        using confirm = createHook<{ readonly ok: boolean }>({ token: confirmToken });
+        const started = await startCodeUpgradeSuccessorStep({
+          retention: boot.retention,
+          targetRevision,
+          upgrade: {
+            admittedDeliveryKeys: live.admittedDeliveryKeys,
+            anchorToken: options.anchorToken,
+            claimedTokens: live.claimedTokens,
+            confirmToken,
+            history: live.history,
+            retention: boot.retention,
+            serializedContext: live.serializedContext,
+            sessionId: boot.sessionId,
+            sessionState: live.sessionState,
+            sessionWritable: boot.sessionWritable,
+            ...(live.timeout !== undefined && { timeout: live.timeout }),
+          },
+        });
+        if (started.kind !== "started") {
+          endTransfer?.();
+          return "retained";
+        }
+        const confirmation = await Promise.race([
+          confirm.then((value) => value),
+          sleep(UPGRADE_CONFIRM_TIMEOUT_MS).then(() => undefined),
+        ]);
+        const takenOver =
+          confirmation?.ok === true ||
+          (confirmation === undefined &&
+            inbox.hasForceClaimed?.(sessionCommandHookToken(boot.sessionId)) === true);
+        if (!takenOver) {
+          await inbox.reclaimForceClaimed?.().catch(() => undefined);
+          endTransfer?.();
+          return "retained";
+        }
+        const buffered = inbox.drain();
+        if (buffered.length > 0) {
+          await forwardCodeUpgradePayloadsStep({
+            payloads: buffered,
+            sessionId: boot.sessionId,
+          }).catch(() => undefined);
+        }
+        await boot.sessionTimeoutControl?.dispose().catch(() => undefined);
+        options.onUpgraded();
+        return "upgraded";
+      },
+    }),
   });
 }
 
-export async function runWorkflowUpgradeSuccessor(
-  upgrade: WorkflowUpgradeInput,
-  makeHost: (boot: SessionBoot, inbox: SessionInboxHandle, onUpgraded: () => void) => SessionHost,
-): Promise<WorkflowEntryResult> {
-  if (upgrade.sessionState.version !== DURABLE_SESSION_VERSION) {
-    await confirmCodeUpgradeStep({ confirmToken: upgrade.confirmToken, ok: false });
-    return { output: "" };
-  }
-  const inbox = createSessionInbox(workflowInboxTransport(upgrade.sessionId));
-  const tokens = [sessionCommandHookToken(upgrade.sessionId), ...upgrade.claimedTokens];
-  try {
-    await inbox.claimSessionHooks(tokens, { force: true });
-  } catch {
-    await inbox.dispose().catch(() => undefined);
-    await confirmCodeUpgradeStep({ confirmToken: upgrade.confirmToken, ok: false });
-    return { output: "" };
-  }
-  await confirmCodeUpgradeStep({ confirmToken: upgrade.confirmToken, ok: true });
-  const upgradedState: DurableSessionState = {
-    ...upgrade.sessionState,
-    snapshot: {
-      ...upgrade.sessionState.snapshot,
-      session: {
-        ...upgrade.sessionState.snapshot.session,
-        state: writeCodeUpgradeState(
-          upgrade.sessionState.snapshot.session.state,
-          recordCodeUpgradeCompleted(Date.now()),
-        ),
-      },
+async function runUpgradedSuccessor(input: {
+  readonly admittedDeliveryKeys: readonly string[];
+  readonly anchorToken: string;
+  readonly capabilities?: SessionCapabilities;
+  readonly delivery?: DeliverHookPayload;
+  readonly history: HarnessModelMessage[];
+  readonly inbox: SessionInboxHandle;
+  readonly retention?: AgentWorkflowRetentionDefinition;
+  readonly serializedContext: Record<string, unknown>;
+  readonly sessionId: string;
+  readonly sessionState: DurableSessionState;
+  readonly sessionWritable: WritableStream<Uint8Array>;
+  readonly timeoutControl: SessionTimeoutControl | undefined;
+}): Promise<WorkflowEntryResult> {
+  const upgradedState = replaceDurableSessionSnapshot({
+    session: {
+      ...input.sessionState.snapshot.session,
+      state: writeCodeUpgradeState(
+        input.sessionState.snapshot.session.state,
+        recordCodeUpgradeCompleted(Date.now()),
+      ),
     },
-  };
-  const sessionTimeoutControl =
-    upgrade.remainingTimeoutMs === undefined || upgrade.remainingTimeoutMs === false
-      ? undefined
-      : createSessionTimeoutControl({
-          ...(upgrade.retention !== undefined && { retention: upgrade.retention }),
-          sessionId: upgrade.sessionId,
-          timeoutMs: upgrade.remainingTimeoutMs,
-        });
+    state: input.sessionState,
+  });
   const boot: SessionBoot = {
-    admittedDeliveryKeys: upgrade.admittedDeliveryKeys,
+    admittedDeliveryKeys: input.admittedDeliveryKeys,
     caller: undefined,
-    history: upgrade.history,
+    ...(input.capabilities !== undefined && { capabilities: input.capabilities }),
+    history: input.history,
     onComplete: async (result) => {
-      await completeCodeUpgradeAnchorStep({ anchorToken: upgrade.anchorToken, result });
+      await resumeCodeUpgradeHookStep(input.anchorToken, result);
     },
-    ...(upgrade.retention !== undefined && { retention: upgrade.retention }),
-    serializedContext: upgrade.serializedContext,
-    sessionId: upgrade.sessionId,
+    retireIdleTasks: true,
+    ...(input.retention !== undefined && { retention: input.retention }),
+    serializedContext: input.serializedContext,
+    sessionId: input.sessionId,
     sessionState: upgradedState,
-    sessionTimeoutControl,
-    sessionWritable: upgrade.sessionWritable,
-    start: { kind: "parked" },
+    sessionTimeoutControl: input.timeoutControl,
+    sessionWritable: input.sessionWritable,
+    start:
+      input.delivery !== undefined ? { input: input.delivery, kind: "turn" } : { kind: "parked" },
   };
   let transferredAgain = false;
   const result = await runPreparedSession(
     boot,
-    inbox,
-    makeHost(boot, inbox, () => {
-      transferredAgain = true;
+    input.inbox,
+    workflowCodeUpgradeHost(boot, input.inbox, {
+      anchorToken: input.anchorToken,
+      onUpgraded: () => {
+        transferredAgain = true;
+      },
     }),
   );
   return transferredAgain ? { output: "" } : result;
 }
 
+export async function runWorkflowUpgradeSuccessor(
+  upgrade: WorkflowUpgradeInput,
+): Promise<WorkflowEntryResult> {
+  if (upgrade.sessionState.version !== DURABLE_SESSION_VERSION) {
+    await resumeCodeUpgradeHookStep(upgrade.confirmToken, { ok: false });
+    return { output: "" };
+  }
+  const inbox = createSessionInbox(workflowInboxTransport(upgrade.sessionId));
+  try {
+    await claimAliasesThenStable(inbox, upgrade.sessionId, upgrade.claimedTokens);
+  } catch {
+    await inbox.dispose().catch(() => undefined);
+    await resumeCodeUpgradeHookStep(upgrade.confirmToken, { ok: false });
+    return { output: "" };
+  }
+  await resumeCodeUpgradeHookStep(upgrade.confirmToken, { ok: true }).catch(() => undefined);
+  const timeoutControl =
+    upgrade.timeout === undefined
+      ? undefined
+      : createSessionTimeoutControl({
+          ...(upgrade.timeout.deadline !== undefined && {
+            deadline: new Date(upgrade.timeout.deadline),
+          }),
+          ...(upgrade.retention !== undefined && { retention: upgrade.retention }),
+          sessionId: upgrade.sessionId,
+          timeoutMs: upgrade.timeout.timeoutMs,
+        });
+  return await runUpgradedSuccessor({
+    admittedDeliveryKeys: upgrade.admittedDeliveryKeys,
+    anchorToken: upgrade.anchorToken,
+    history: upgrade.history,
+    inbox,
+    retention: upgrade.retention,
+    serializedContext: upgrade.serializedContext,
+    sessionId: upgrade.sessionId,
+    sessionState: upgrade.sessionState,
+    sessionWritable: upgrade.sessionWritable,
+    timeoutControl,
+  });
+}
+
 export async function runLegacyV30HandoffSuccessor(
   input: LegacyV30HandoffInput,
-  makeHost: (
-    boot: SessionBoot,
-    inbox: SessionInboxHandle,
-    onUpgraded: () => void,
-    anchorToken: string,
-  ) => SessionHost,
 ): Promise<WorkflowEntryResult> {
   if (input.attemptKey !== undefined) {
     try {
@@ -207,89 +251,59 @@ export async function runLegacyV30HandoffSuccessor(
       );
     } catch (error) {
       if (isHookConflictError(error)) return { output: "" };
-      await reportLegacyActivationStep({
-        activationToken: input.activationToken,
-        verdict: { error: String(error), kind: "failed", payloads: [] },
+      await resumeCodeUpgradeHookStep(input.activationToken, {
+        error: String(error),
+        kind: "failed",
+        payloads: [],
       });
       return { output: "" };
     }
   }
-  const parsed = parseLegacyV30Handoff(input, Date.now());
+  const parsed = parseLegacyV30Handoff(input);
   if (parsed === undefined) {
-    await reportLegacyActivationStep({
-      activationToken: input.activationToken,
-      verdict: { kind: "incompatible", payloads: [], reason: "checkpoint-version" },
+    await resumeCodeUpgradeHookStep(input.activationToken, {
+      kind: "incompatible",
+      payloads: [],
+      reason: "checkpoint-version",
     });
     return { output: "" };
   }
   const inbox = createSessionInbox(workflowInboxTransport(parsed.sessionId));
   try {
-    await inbox.claimSessionHooks(parsed.hookTokens, { force: true });
+    await claimAliasesThenStable(inbox, parsed.sessionId, parsed.hookTokens);
   } catch (error) {
     const claimedHooks = (inbox.claimedTokens?.().length ?? 0) > 0;
     await inbox.dispose().catch(() => undefined);
-    await reportLegacyActivationStep({
-      activationToken: input.activationToken,
-      verdict: {
-        ...(claimedHooks && { claimedHooks }),
-        error: String(error),
-        kind: "failed",
-        payloads: [],
-        runId: getWorkflowMetadata().workflowRunId,
-      },
+    await resumeCodeUpgradeHookStep(input.activationToken, {
+      ...(claimedHooks && { claimedHooks }),
+      error: String(error),
+      kind: "failed",
+      payloads: [],
+      runId: getWorkflowMetadata().workflowRunId,
     });
     return { output: "" };
   }
-  const upgradedState: DurableSessionState = {
-    ...parsed.sessionState,
-    snapshot: {
-      ...parsed.sessionState.snapshot,
-      session: {
-        ...parsed.sessionState.snapshot.session,
-        state: writeCodeUpgradeState(
-          parsed.sessionState.snapshot.session.state,
-          recordCodeUpgradeCompleted(Date.now()),
-        ),
-      },
-    },
-  };
-  const sessionTimeoutControl =
-    parsed.remainingTimeoutMs === undefined || parsed.remainingTimeoutMs === false
+  const timeoutControl =
+    parsed.timeoutMs === undefined || parsed.timeoutMs === false
       ? undefined
       : createSessionTimeoutControl({
+          ...(parsed.timeoutDeadline !== undefined && { deadline: parsed.timeoutDeadline }),
           ...(parsed.retention !== undefined && { retention: parsed.retention }),
           sessionId: parsed.sessionId,
-          timeoutMs: parsed.remainingTimeoutMs,
+          timeoutMs: parsed.timeoutMs,
         });
-  const boot: SessionBoot = {
+  return await runUpgradedSuccessor({
     admittedDeliveryKeys: parsed.admittedDeliveryKeys,
-    caller: undefined,
-    ...(parsed.capabilities !== undefined && { capabilities: parsed.capabilities }),
+    anchorToken: parsed.anchorToken,
+    capabilities: parsed.capabilities,
+    delivery: parsed.delivery,
     history: parsed.history,
-    onComplete: async (result) => {
-      await completeCodeUpgradeAnchorStep({ anchorToken: parsed.anchorToken, result });
-    },
-    ...(parsed.retention !== undefined && { retention: parsed.retention }),
+    inbox,
+    retention: parsed.retention,
     serializedContext: parsed.serializedContext,
     sessionId: parsed.sessionId,
-    sessionState: upgradedState,
-    sessionTimeoutControl,
+    sessionState: parsed.sessionState,
     sessionWritable: parsed.sessionWritable,
-    start:
-      parsed.delivery !== undefined ? { input: parsed.delivery, kind: "turn" } : { kind: "parked" },
-  };
-  let transferredAgain = false;
-  const result = await runPreparedSession(
-    boot,
-    inbox,
-    makeHost(
-      boot,
-      inbox,
-      () => {
-        transferredAgain = true;
-      },
-      parsed.anchorToken,
-    ),
-  );
-  return transferredAgain ? { output: "" } : result;
+    timeoutControl,
+  });
 }

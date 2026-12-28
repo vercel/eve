@@ -1,4 +1,4 @@
-import type { CodeUpgradePort, HostPorts } from "#context/core-host.js";
+import type { HostPorts } from "#context/core-host.js";
 import { runCoreStep, type CoreSnapshot, type CoreStepResult } from "#execution/core/core-step.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { createActorPublisher } from "./actor-publisher.js";
@@ -40,23 +40,23 @@ export function createActorSliceDriver(
   const now = config.now ?? Date.now;
   let upgradeRelease = false;
   const currentRevision = config.codeRevision ?? resolveProcessCodeRevision();
-  const buildHostPorts = (): HostPorts | undefined => {
-    const existing = config.hostPorts?.host?.codeUpgrade;
-    if (existing !== undefined) return config.hostPorts;
-    if (currentRevision === undefined) return config.hostPorts;
-    const codeUpgrade: CodeUpgradePort = {
-      currentRevision,
-      transferCost: "zero",
-      async upgrade() {
-        upgradeRelease = true;
-        return "upgraded";
-      },
-    };
-    return {
-      ...config.hostPorts,
-      host: { ...config.hostPorts?.host, codeUpgrade },
-    };
-  };
+  const hostPorts: HostPorts | undefined =
+    config.hostPorts?.host?.codeUpgrade !== undefined || currentRevision === undefined
+      ? config.hostPorts
+      : {
+          ...config.hostPorts,
+          host: {
+            ...config.hostPorts?.host,
+            codeUpgrade: {
+              currentRevision,
+              transferCost: "zero",
+              async upgrade() {
+                upgradeRelease = true;
+                return "upgraded";
+              },
+            },
+          },
+        };
   return {
     async execute(plan: ActorSlicePlan, session: HarnessSession) {
       let open = true;
@@ -90,7 +90,7 @@ export function createActorSliceDriver(
           externalUsage: config.externalUsage,
           harness: config.harness,
           ...(config.hitl !== undefined && { hitl: config.hitl }),
-          hostPorts: buildHostPorts(),
+          hostPorts,
           input: fromPendingDelivery(drive.taken),
           maxSteps: config.maxStepsPerSlice ?? DEFAULT_MAX_STEPS_PER_SLICE,
           now,
@@ -168,7 +168,12 @@ export function createActorSliceDriver(
         slice.cancelled,
         now(),
       );
-      return { ended, handover, turn, wakeAt };
+      return {
+        ended,
+        handover: handover || (upgradeRelease && drive.record.pendingInputs.length > 0),
+        turn,
+        wakeAt,
+      };
     },
   };
 }

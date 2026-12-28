@@ -1,5 +1,8 @@
 import { createHook, getWorkflowMetadata, type Hook } from "@workflow/core";
-import { SESSION_INBOX_CODE_UPGRADE_METADATA_KEY } from "#backcompat/v30-handoff/index.js";
+import {
+  legacyHandoverPayloads,
+  SESSION_INBOX_CODE_UPGRADE_METADATA_KEY,
+} from "#backcompat/v30-handoff/index.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
   sessionInboxHookToken,
@@ -28,5 +31,6 @@ export function workflowInboxTransport(sessionId: string): SessionInboxTransport
     confirm: (hook) => claimHookOwnership(hook),
     dispose: (hook) => disposeHook(hook),
     ownerRunId: () => getWorkflowMetadata().workflowRunId,
+    unwrapPayload: legacyHandoverPayloads,
   };
 }

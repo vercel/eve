@@ -916,10 +916,9 @@ async function runSessionStepBody(
         ctx,
         now: Date.now(),
         observedRevision:
-          input.observedRevision ??
           host.observedRevision?.() ??
           input.input?.delivery?.deliveryMetadata?.at(-1)?.observedRevision,
-        port: { ...input.codeUpgrade, upgrade: async () => "retained" },
+        port: input.codeUpgrade,
         session: aliased,
         stack: harness,
       });

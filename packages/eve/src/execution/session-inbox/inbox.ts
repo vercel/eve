@@ -35,6 +35,7 @@ export interface SessionInboxTransport<Hook extends InboxHook = InboxHook> {
   confirm(hook: Hook): Promise<void>;
   dispose(hook: Hook): Promise<void>;
   ownerRunId(): string;
+  unwrapPayload?(payload: unknown): readonly SessionInboxPayload[] | undefined;
 }
 
 interface Source<Hook extends InboxHook> {
@@ -73,20 +74,8 @@ export interface SessionInboxHandle extends SessionInbox {
   beginTransfer?(): () => void;
   claimedTokens?(): readonly string[];
   dispose(): Promise<void>;
-}
-
-function legacyHandoverPayloads(value: unknown): readonly SessionInboxPayload[] | undefined {
-  if (
-    typeof value === "object" &&
-    value !== null &&
-    "kind" in value &&
-    value.kind === "handover" &&
-    "payloads" in value &&
-    Array.isArray(value.payloads)
-  ) {
-    return value.payloads as readonly SessionInboxPayload[];
-  }
-  return undefined;
+  hasForceClaimed?(token?: string): boolean;
+  reclaimForceClaimed?(): Promise<void>;
 }
 
 function isHookForceClaimedError(error: unknown): boolean {
@@ -153,21 +142,13 @@ export function createSessionInbox<Hook extends InboxHook>(
           notify();
           continue;
         }
-        const forwarded = legacyHandoverPayloads(payload);
-        if (forwarded !== undefined) {
-          if (forwarded.length > 0) {
-            queue.push(...forwarded);
-            for (const item of forwarded) {
-              observe(deliveryHandlers, item, isDelivery);
-              observe(interruptHandlers, item, isInterrupt);
-            }
-            notify();
-          }
-          continue;
+        const items = transport.unwrapPayload?.(payload) ?? [payload];
+        if (items.length === 0) continue;
+        queue.push(...items);
+        for (const item of items) {
+          observe(deliveryHandlers, item, isDelivery);
+          observe(interruptHandlers, item, isInterrupt);
         }
-        queue.push(payload);
-        observe(deliveryHandlers, payload, isDelivery);
-        observe(interruptHandlers, payload, isInterrupt);
         notify();
       }
     } catch (error) {
@@ -236,6 +217,21 @@ export function createSessionInbox<Hook extends InboxHook>(
     },
     claimedTokens: () => sources.map(({ token }) => token),
     claimSessionHook,
+    hasForceClaimed: (token?: string) =>
+      sources.some(
+        (source) => source.forceClaimed === true && (token === undefined || source.token === token),
+      ),
+    reclaimForceClaimed: async () => {
+      const lost: string[] = [];
+      for (let i = sources.length - 1; i >= 0; i -= 1) {
+        if (sources[i]!.forceClaimed === true) {
+          lost.unshift(sources[i]!.token);
+          sources.splice(i, 1);
+        }
+      }
+      if (lost.length === 0) return;
+      await Promise.allSettled(lost.map((token) => claimSessionHook(token, { force: true })));
+    },
     async claimSessionHooks(tokens, options = {}) {
       const outcomes = await Promise.allSettled(
         [...new Set(tokens)].map((token) => claimSessionHook(token, options)),

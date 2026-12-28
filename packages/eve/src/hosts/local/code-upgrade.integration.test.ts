@@ -177,10 +177,6 @@ describe("LocalRuntime session-scoped pinning and idle code upgrade", () => {
       expect(serveExecutions).toEqual(["v1:hello-v1"]);
 
       current = { agent: v2Agent, revision: "rev-2" };
-      const bridgeTurn = await (await session.send("observe v2 on v1")).result();
-      expect(bridgeTurn.reply).toContain("served-v1-");
-      await new Promise((resolve) => setTimeout(resolve, 30));
-
       const upgradedTurn = await (await session.send("call serve on v2")).result();
       expect(upgradedTurn.reply).toContain("served-v2-");
 

@@ -1,5 +1,5 @@
 import type { CodeUpgradePort } from "#context/core-host.js";
-import { isSessionStateEligibleForUpgrade } from "#execution/core/code-upgrade.js";
+import { isSessionStateEligibleForUpgrade } from "#execution/core/code-upgrade-eligibility.js";
 import { pendingSessionEnd } from "#definitions/continuation.js";
 import { settleControlDeliveryStep } from "#hosts/workflow/session/settle-control-delivery-step.js";
 import type { ControlSettlement } from "#harness/facts.js";
@@ -19,7 +19,10 @@ import {
   resolveInitialTurnCallerStep,
 } from "#hosts/workflow/subagents/parent-notification.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
-import type { DurableSessionState } from "#execution/durable-session-store.js";
+import {
+  replaceDurableSessionSnapshot,
+  type DurableSessionState,
+} from "#execution/durable-session-store.js";
 import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
 import { turnCoordinates } from "#protocol/session-projection.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
@@ -47,7 +50,7 @@ import type { TurnOutcome, TurnStepPayload } from "#execution/session/turn-step-
 import { settleCancelledTurnStep } from "#hosts/workflow/runtime/settle-cancelled-turn-step.js";
 import { finalizeSession, type SessionTerminalOutcome } from "#execution/session/finalization.js";
 import { type SessionInboxHandle } from "#execution/session-inbox/inbox.js";
-import type { SessionTimeoutControl } from "#execution/session/timeout.js";
+import type { SessionTimeoutControl, SessionTimeoutSnapshot } from "#execution/session/timeout.js";
 import { prewarmSessionStep } from "#hosts/workflow/session/prewarm-step.js";
 import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
 import type { SandboxRunning } from "#sandbox/state.js";
@@ -74,9 +77,9 @@ export interface SessionUpgradeSnapshot {
   readonly admittedDeliveryKeys: readonly string[];
   readonly claimedTokens: readonly string[];
   readonly history: HarnessModelMessage[];
-  readonly remainingTimeoutMs?: number | false;
   readonly serializedContext: Record<string, unknown>;
   readonly sessionState: DurableSessionState;
+  readonly timeout?: SessionTimeoutSnapshot;
 }
 
 export interface SessionBoot {
@@ -86,6 +89,7 @@ export interface SessionBoot {
   readonly history: HarnessModelMessage[];
   readonly initialTurnControl?: TurnControl;
   readonly onComplete?: (result: WorkflowEntryResult) => Promise<void>;
+  readonly retireIdleTasks?: boolean;
   readonly start: SessionStart;
   readonly retention?: AgentWorkflowRetentionDefinition;
   readonly serializedContext: Record<string, unknown>;
@@ -211,9 +215,9 @@ async function runSessionLoop(
     admittedDeliveryKeys: queue.admittedDeliveryKeys,
     claimedTokens: inbox.claimedTokens?.() ?? [],
     history: cursor.history,
-    remainingTimeoutMs: sessionTimeout?.remainingMs?.(),
     serializedContext: cursor.serializedContext,
     sessionState: cursor.sessionState,
+    ...(sessionTimeout?.getState !== undefined && { timeout: sessionTimeout.getState() }),
   }));
   const turnHost: SessionTurnHost =
     codeUpgrade === undefined
@@ -221,17 +225,13 @@ async function runSessionLoop(
       : {
           ...host,
           runTurnStep: (stepInput) =>
-            host.runTurnStep(
-              stepInput.codeUpgrade !== undefined
-                ? stepInput
-                : {
-                    ...stepInput,
-                    codeUpgrade: {
-                      currentRevision: codeUpgrade.currentRevision,
-                      transferCost: codeUpgrade.transferCost,
-                    },
-                  },
-            ),
+            host.runTurnStep({
+              ...stepInput,
+              codeUpgrade: {
+                currentRevision: codeUpgrade.currentRevision,
+                transferCost: codeUpgrade.transferCost,
+              },
+            }),
         };
   const unstarted: ControlSettlement[] = [];
   const unstartedData: DataEmittedData[] = [];
@@ -333,9 +333,11 @@ async function runSessionLoop(
       return;
     }
   };
-  const retireIdleServeTasks = async (): Promise<void> => {
+  const retireIdleServeTasks = async (includeAgents: boolean): Promise<void> => {
     if (host.cancelWork === undefined) return;
-    const taskIds = idleResumableWorkflowTaskIds(cursor.sessionState.snapshot.session.state);
+    const taskIds = idleResumableWorkflowTaskIds(cursor.sessionState.snapshot.session.state, {
+      includeAgents,
+    });
     if (taskIds.length === 0) return;
     await cursor
       .advance((state) =>
@@ -348,6 +350,7 @@ async function runSessionLoop(
       )
       .catch(() => undefined);
   };
+  let upgradeWindow: { readonly at: number; readonly promise: Promise<void> } | undefined;
   const upgradeOnceIdle = async (): Promise<void> => {
     if (codeUpgrade === undefined) return;
     while (!inbox.hasPending() && !upgraded) {
@@ -366,13 +369,18 @@ async function runSessionLoop(
         sessionBusy() ||
         !isSessionStateEligibleForUpgrade(state, Date.now())
       ) {
+        upgradeWindow = undefined;
         return;
       }
       if (upgradeAt > Date.now()) {
-        if (!(await beforeInbox(host.until(upgradeAt))) || inbox.hasPending() || upgraded) return;
+        if (upgradeWindow?.at !== upgradeAt) {
+          upgradeWindow = { at: upgradeAt, promise: host.until(upgradeAt) };
+        }
+        if (!(await beforeInbox(upgradeWindow.promise)) || inbox.hasPending() || upgraded) return;
+        const currentState = cursor.sessionState.snapshot.session.state;
+        if (sessionBusy() || !isSessionStateEligibleForUpgrade(currentState, Date.now())) return;
       }
-      const currentState = cursor.sessionState.snapshot.session.state;
-      if (sessionBusy() || !isSessionStateEligibleForUpgrade(currentState, Date.now())) return;
+      upgradeWindow = undefined;
       const outcome = await codeUpgrade.upgrade(target).catch(() => "retained" as const);
       if (outcome === "upgraded" && codeUpgrade.transferCost === "transfer") {
         upgraded = true;
@@ -382,18 +390,19 @@ async function runSessionLoop(
       const nextUpgrade =
         outcome === "upgraded"
           ? recordCodeUpgradeCompleted(Date.now())
-          : recordCodeUpgradeRetained(readCodeUpgradeState(currentState));
-      cursor.updateSessionState((current) => ({
-        ...current,
-        snapshot: {
-          ...current.snapshot,
+          : recordCodeUpgradeRetained(
+              readCodeUpgradeState(cursor.sessionState.snapshot.session.state),
+            );
+      cursor.updateSessionState((current) =>
+        replaceDurableSessionSnapshot({
           session: {
             ...current.snapshot.session,
             state: writeCodeUpgradeState(current.snapshot.session.state, nextUpgrade),
           },
-        },
-      }));
-      if (outcome === "upgraded") await retireIdleServeTasks();
+          state: current,
+        }),
+      );
+      if (outcome === "upgraded") await retireIdleServeTasks(false);
       return;
     }
   };
@@ -463,6 +472,31 @@ async function runSessionLoop(
     const caller = progress.caller;
     const control = turnControl;
     turnControl = undefined;
+    if (
+      started() &&
+      payload?.delivery !== undefined &&
+      codeUpgrade !== undefined &&
+      codeUpgrade.transferCost === "zero" &&
+      !sessionBusy() &&
+      isSessionStateEligibleForUpgrade(cursor.sessionState.snapshot.session.state, Date.now())
+    ) {
+      const outcome = await codeUpgrade.upgrade("").catch(() => "retained" as const);
+      if (outcome === "upgraded") {
+        cursor.updateSessionState((current) =>
+          replaceDurableSessionSnapshot({
+            session: {
+              ...current.snapshot.session,
+              state: writeCodeUpgradeState(
+                current.snapshot.session.state,
+                recordCodeUpgradeCompleted(Date.now()),
+              ),
+            },
+            state: current,
+          }),
+        );
+        await retireIdleServeTasks(false);
+      }
+    }
     idleWindow = undefined;
     progress.turnId =
       payload?.control === undefined
@@ -525,6 +559,7 @@ async function runSessionLoop(
     }
   };
   const runInitialAction = async (): Promise<SessionActionResult> => {
+    if (boot.retireIdleTasks === true) await retireIdleServeTasks(true);
     switch (boot.start.kind) {
       case "first-message":
         awaitingFirstInput = true;
@@ -547,7 +582,6 @@ async function runSessionLoop(
           });
         return await awaitPrewarmedAction();
       case "parked":
-        await retireIdleServeTasks();
         return await awaitPrewarmedAction();
       case "turn": {
         const { input } = boot.start;

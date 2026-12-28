@@ -50,6 +50,7 @@ import { formatCapabilityError } from "#internal/capability-error.js";
 import {
   getRun,
   getWorld,
+  resumeHook,
   start,
   type Run,
   type StartOptionsWithoutDeploymentId,
@@ -400,12 +401,12 @@ async function maybePrewarmLegacyWorkflowOwner(
   }
   try {
     const metadata = await resumed.readMetadata();
+    if (metadata === undefined || metadata === null) return;
     if (!isLegacyPre31Metadata(metadata)) {
       if (nativeUpgradeOwners.size >= LEGACY_OWNER_CACHE_LIMIT) nativeUpgradeOwners.clear();
       nativeUpgradeOwners.add(resumed.ownerRunId);
       return;
     }
-    const { resumeHook } = await import("#hosts/workflow/runtime/runtime.js");
     await resumeHook(
       sessionInboxHookToken(sessionCommandHookToken(sessionId)),
       createLegacyPrewarmPayload(resumed.ownerRunId, targetDeploymentId),
@@ -422,23 +423,20 @@ async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
     if (direct !== undefined) return direct as SessionCommandResult<TCommand>;
   }
   let dispatchedCommand: SessionCommand = command;
-  const observedRevision =
-    command.kind === "send" && command.delivery !== undefined
-      ? (command.delivery.observedRevision ??
-        (!command.delivery.channelKind.startsWith("channel:")
-          ? resolveServingCodeRevision()
-          : undefined))
-      : undefined;
-  if (
-    command.kind === "send" &&
-    command.delivery !== undefined &&
-    command.delivery.observedRevision === undefined &&
-    observedRevision !== undefined
-  ) {
-    dispatchedCommand = {
-      ...command,
-      delivery: { ...command.delivery, observedRevision },
-    };
+  let observedRevision: string | undefined;
+  if (command.kind === "send" && command.delivery !== undefined) {
+    observedRevision =
+      command.delivery.observedRevision ??
+      (!command.delivery.channelKind.startsWith("channel:") &&
+      command.delivery.channelKind !== "subagent"
+        ? resolveServingCodeRevision()
+        : undefined);
+    if (command.delivery.observedRevision === undefined && observedRevision !== undefined) {
+      dispatchedCommand = {
+        ...command,
+        delivery: { ...command.delivery, observedRevision },
+      };
+    }
   }
   let hook: SessionInboxOwnerRecord;
   let inbox: string | undefined;

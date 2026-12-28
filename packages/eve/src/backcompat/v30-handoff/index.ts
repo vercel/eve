@@ -1,6 +1,7 @@
 import type { DeliverHookPayload, SessionCapabilities } from "#channel/types.js";
 import { DURABLE_SESSION_VERSION } from "#execution/durable-session-read.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
+import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
@@ -28,12 +29,23 @@ export interface ParsedLegacyV30Handoff {
   readonly delivery?: DeliverHookPayload;
   readonly history: HarnessModelMessage[];
   readonly hookTokens: readonly string[];
-  readonly remainingTimeoutMs?: number | false;
   readonly retention?: AgentWorkflowRetentionDefinition;
   readonly serializedContext: Record<string, unknown>;
   readonly sessionId: string;
   readonly sessionState: DurableSessionState;
   readonly sessionWritable: WritableStream<Uint8Array>;
+  readonly timeoutDeadline?: Date;
+  readonly timeoutMs?: number | false;
+}
+
+function isDurableSessionState(value: unknown): value is DurableSessionState {
+  return (
+    isObject(value) &&
+    value.version === DURABLE_SESSION_VERSION &&
+    typeof value.sessionId === "string" &&
+    isObject(value.snapshot) &&
+    isObject(value.snapshot.session)
+  );
 }
 
 export function isLegacyV30HandoffEntry(input: unknown): input is LegacyV30HandoffInput {
@@ -46,7 +58,7 @@ export function isLegacyV30HandoffEntry(input: unknown): input is LegacyV30Hando
 }
 
 export function isLegacyPre31Metadata(metadata: unknown): boolean {
-  return !isObject(metadata) || metadata[SESSION_INBOX_CODE_UPGRADE_METADATA_KEY] !== "1";
+  return isObject(metadata) && metadata[SESSION_INBOX_CODE_UPGRADE_METADATA_KEY] !== "1";
 }
 
 export function createLegacyPrewarmPayload(
@@ -64,16 +76,21 @@ export function createLegacyPrewarmPayload(
   };
 }
 
+export function legacyHandoverPayloads(value: unknown): readonly SessionInboxPayload[] | undefined {
+  if (isObject(value) && value.kind === "handover" && Array.isArray(value.payloads)) {
+    return value.payloads as readonly SessionInboxPayload[];
+  }
+  return undefined;
+}
+
 export function parseLegacyV30Handoff(
   input: LegacyV30HandoffInput,
-  now: number,
 ): ParsedLegacyV30Handoff | undefined {
   const checkpoint = input.checkpoint;
   if (!isObject(checkpoint)) return undefined;
   const sessionState = checkpoint.sessionState;
   if (
-    !isObject(sessionState) ||
-    sessionState.version !== DURABLE_SESSION_VERSION ||
+    !isDurableSessionState(sessionState) ||
     !Array.isArray(checkpoint.history) ||
     !isObject(checkpoint.serializedContext)
   ) {
@@ -91,16 +108,16 @@ export function parseLegacyV30Handoff(
         stableToken,
       ]
     : [stableToken];
-  let remainingTimeoutMs: number | false | undefined;
-  if (input.sessionTimeoutDeadline !== undefined) {
-    const deadlineMs = new Date(input.sessionTimeoutDeadline).getTime();
-    remainingTimeoutMs = Number.isFinite(deadlineMs) ? Math.max(0, deadlineMs - now) : undefined;
-  } else if (
-    checkpoint.sessionTimeoutMs === false ||
-    typeof checkpoint.sessionTimeoutMs === "number"
-  ) {
-    remainingTimeoutMs = checkpoint.sessionTimeoutMs;
-  }
+  const timeoutMs =
+    checkpoint.sessionTimeoutMs === false || typeof checkpoint.sessionTimeoutMs === "number"
+      ? checkpoint.sessionTimeoutMs
+      : undefined;
+  const parsedDeadline =
+    input.sessionTimeoutDeadline !== undefined ? new Date(input.sessionTimeoutDeadline) : undefined;
+  const timeoutDeadline =
+    parsedDeadline !== undefined && Number.isFinite(parsedDeadline.getTime())
+      ? parsedDeadline
+      : undefined;
   return {
     admittedDeliveryKeys,
     anchorToken: `${input.sessionId}:anchor`,
@@ -110,13 +127,14 @@ export function parseLegacyV30Handoff(
     ...(input.delivery !== undefined && { delivery: input.delivery }),
     history: checkpoint.history as HarnessModelMessage[],
     hookTokens,
-    ...(remainingTimeoutMs !== undefined && { remainingTimeoutMs }),
     ...(checkpoint.retention !== undefined && {
       retention: checkpoint.retention as AgentWorkflowRetentionDefinition,
     }),
     serializedContext: checkpoint.serializedContext as Record<string, unknown>,
     sessionId: input.sessionId,
-    sessionState: sessionState as unknown as DurableSessionState,
+    sessionState,
     sessionWritable: input.sessionWritable,
+    ...(timeoutDeadline !== undefined && { timeoutDeadline }),
+    ...(timeoutMs !== undefined && { timeoutMs }),
   };
 }

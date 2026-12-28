@@ -18,6 +18,7 @@ import {
   runPreparedSession,
   type SessionBoot,
   type SessionHost,
+  type SessionStart,
 } from "#execution/session/program.js";
 import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
 import { writeAgentReference } from "#execution/session/session-agent-key.js";
@@ -32,41 +33,36 @@ import { resetTestRealm } from "#testing/reset-test-realm.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
-afterEach(() => resetTestRealm());
+const cleanups: (() => void)[] = [];
+
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()?.();
+  resetTestRealm();
+});
 
 interface ManualHook extends InboxHook {
   push(payload: SessionInboxPayload): void;
-  fail(error: unknown): void;
   close(): void;
 }
 
-function createManualTransport(ownerRunId = "run-1") {
+function createManualTransport(ownerRunId: string) {
   const hooks = new Map<string, ManualHook>();
-  const disposedTokens: string[] = [];
-
   const transport: SessionInboxTransport<ManualHook> = {
     open(token) {
       const queue: (
         | { readonly kind: "value"; readonly value: SessionInboxPayload }
-        | { readonly kind: "error"; readonly error: unknown }
         | { readonly kind: "done" }
       )[] = [];
       let waiter: (() => void) | undefined;
-
       const wake = () => {
         const resolve = waiter;
         waiter = undefined;
         resolve?.();
       };
-
       const hook: ManualHook = {
         token,
         push(payload) {
           queue.push({ kind: "value", value: payload });
-          wake();
-        },
-        fail(error) {
-          queue.push({ kind: "error", error });
           wake();
         },
         close() {
@@ -82,7 +78,6 @@ function createManualTransport(ownerRunId = "run-1") {
             }
             const next = queue.shift()!;
             if (next.kind === "done") return;
-            if (next.kind === "error") throw next.error;
             yield next.value;
           }
         },
@@ -92,32 +87,28 @@ function createManualTransport(ownerRunId = "run-1") {
     },
     async confirm() {},
     async dispose(hook) {
-      for (const [token, candidate] of hooks) {
-        if (candidate === hook) {
-          disposedTokens.push(token);
-          candidate.close();
-        }
-      }
+      hook.close();
     },
     ownerRunId: () => ownerRunId,
   };
-
-  return { disposedTokens, hooks, transport };
+  return { hooks, transport };
 }
 
 function createControllableTimers() {
   const scheduled: { readonly at: number; resolve: () => void }[] = [];
-  const until = (at: number) =>
-    new Promise<void>((resolve) => {
-      scheduled.push({ at, resolve });
-    });
-  const fireNext = () => {
-    const next = scheduled.shift();
-    if (next === undefined) throw new Error("No timer scheduled.");
-    next.resolve();
-    return next.at;
+  return {
+    scheduled,
+    until: (at: number) =>
+      new Promise<void>((resolve) => {
+        scheduled.push({ at, resolve });
+      }),
+    fireNext() {
+      const next = scheduled.shift();
+      if (next === undefined) throw new Error("No timer scheduled.");
+      next.resolve();
+      return next.at;
+    },
   };
-  return { fireNext, scheduled, until };
 }
 
 async function waitUntil(predicate: () => boolean): Promise<void> {
@@ -126,22 +117,6 @@ async function waitUntil(predicate: () => boolean): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   throw new Error("Timed out waiting for condition.");
-}
-
-function makeSerializedContext(
-  sessionId: string,
-  agent: SessionAgent,
-  extra: Record<string, unknown> = {},
-): Record<string, unknown> {
-  const [refKey, refValue] = writeAgentReference(agent.reference);
-  return {
-    "eve.auth": null,
-    "eve.channel": { kind: "http", state: {} },
-    "eve.sessionId": sessionId,
-    "eve.stateLayout": 1,
-    [refKey]: refValue,
-    ...extra,
-  };
 }
 
 function makeSendPayload(message: string, observedRevision?: string): SessionInboxPayload {
@@ -156,88 +131,142 @@ function makeSendPayload(message: string, observedRevision?: string): SessionInb
   };
 }
 
-function openSessionStream(sessionId: string) {
+async function createUpgradeSessionFixture(options: {
+  readonly afterIdleMs: number;
+  readonly cancelWork?: SessionHost["cancelWork"];
+  readonly extraContext?: Record<string, unknown>;
+  readonly initialState?: Record<string, unknown>;
+  readonly minIntervalMs: number;
+  readonly modelCallsPerStep?: number;
+  readonly onUpgrade: (
+    target: string,
+    snapshot: ReturnType<Parameters<NonNullable<SessionHost["codeUpgrade"]>>[0]>,
+  ) => Promise<"retained" | "upgraded">;
+  readonly respond: (callIndex: number) => ReturnType<typeof textStreamResult>;
+  readonly sessionId: string;
+  readonly start?: SessionStart;
+  readonly tools?: Parameters<typeof createAgent>[0]["tools"];
+}) {
+  let modelCalls = 0;
+  const baseAgent = await createAgent({
+    experimental: {
+      harness: createCodeUpgradeHarness({
+        afterIdleMs: options.afterIdleMs,
+        minIntervalMs: options.minIntervalMs,
+      }),
+    },
+    model: markMockModel(
+      new MockLanguageModelV4({
+        doStream: async () => {
+          modelCalls += 1;
+          return options.respond(modelCalls);
+        },
+        modelId: `scripted-${options.sessionId}`,
+        provider: "eve-test",
+      }),
+    ),
+    modelContextWindowTokens: 200_000,
+    name: `agent-${options.sessionId}`,
+    sandbox: JustBashSandbox.environment(),
+    ...(options.tools !== undefined && { tools: options.tools }),
+  });
+  const agent: SessionAgent =
+    options.modelCallsPerStep === undefined
+      ? baseAgent
+      : {
+          ...baseAgent,
+          settings: { ...baseAgent.settings, modelCallsPerStep: options.modelCallsPerStep },
+        };
+  cleanups.push(holdSessionAgent(agent));
+
   const lines = createStoredLineStore(createMemoryStorage());
-  const writable = lines.open(sessionId);
-  const unregister = registerSessionLineStore(sessionId, lines);
-  return { unregister, writable };
-}
+  const writable = lines.open(options.sessionId);
+  cleanups.push(registerSessionLineStore(options.sessionId, lines));
 
-describe("runPreparedSession + turnStep code upgrade regressions", () => {
-  it("preserves observedRevision across multi-step tool-call turns despite stale Turn 1 ChannelDeliveryKey", async () => {
-    let modelCalls = 0;
-    const agent = await createAgent({
-      experimental: {
-        harness: createCodeUpgradeHarness({ afterIdleMs: 5_000, minIntervalMs: 0 }),
-      },
-      model: markMockModel(
-        new MockLanguageModelV4({
-          doStream: async () => {
-            modelCalls += 1;
-            if (modelCalls === 1 || modelCalls === 3) {
-              return toolCallStreamResult({
-                input: "{}",
-                toolCallId: `call-${modelCalls}`,
-                toolName: "whoami",
-              });
-            }
-            return textStreamResult(`reply-${modelCalls}`);
-          },
-          modelId: "multi-step-upgrade",
-          provider: "eve-test",
-        }),
-      ),
-      modelContextWindowTokens: 200_000,
-      name: "multi-step-upgrade-agent",
-      sandbox: JustBashSandbox.environment(),
-      tools: {
-        whoami: defineTool({
-          description: "Returns version.",
-          execute: async () => ({ rev: "rev-1" }),
-          inputSchema: z.object({}),
-        }),
-      },
-    });
-    const steppedAgent: SessionAgent = {
-      ...agent,
-      settings: { ...agent.settings, modelCallsPerStep: 1 },
-    };
-    const release = holdSessionAgent(steppedAgent);
-    const stream = openSessionStream("sess-multistep");
-    const { hooks, transport } = createManualTransport("run-1");
-    const inbox = createSessionInbox(transport);
-    const token = sessionCommandHookToken("sess-multistep");
-    await inbox.claimSessionHook(token);
-    const timers = createControllableTimers();
+  const { hooks, transport } = createManualTransport(`run-${options.sessionId}`);
+  const inbox = createSessionInbox(transport);
+  const token = sessionCommandHookToken(options.sessionId);
+  await inbox.claimSessionHook(token);
+  const timers = createControllableTimers();
 
-    const upgradedTargets: string[] = [];
-    const runTurnStep = turnStepOn({
+  const [refKey, refValue] = writeAgentReference(agent.reference);
+  const boot: SessionBoot = {
+    admittedDeliveryKeys: [],
+    caller: undefined,
+    history: [],
+    serializedContext: {
+      "eve.auth": null,
+      "eve.channel": { kind: "http", state: {} },
+      "eve.sessionId": options.sessionId,
+      "eve.stateLayout": 1,
+      [refKey]: refValue,
+      ...options.extraContext,
+    },
+    sessionId: options.sessionId,
+    sessionState: createDurableSessionState({
+      session: {
+        compaction: {},
+        continuationToken: "",
+        sessionId: options.sessionId,
+        state: options.initialState ?? {},
+      },
+    }),
+    sessionWritable: writable,
+    start: options.start ?? { kind: "parked" },
+  };
+  const host: SessionHost = {
+    applyRunMessages: async () => {
+      throw new Error("Unused");
+    },
+    ...(options.cancelWork !== undefined && { cancelWork: options.cancelWork }),
+    codeUpgrade: (snapshot) => ({
+      currentRevision: "rev-1",
+      transferCost: "transfer",
+      upgrade: (target) => options.onUpgrade(target, snapshot()),
+    }),
+    refreshChannelStatus: async () => ({ active: false, stateDelta: {} }),
+    runTurnStep: turnStepOn({
       createRuntime: () => {
         throw new Error("Unexpected runtime call");
       },
       setAttributes: async () => {},
-    });
-    const boot: SessionBoot = {
-      admittedDeliveryKeys: [],
-      caller: undefined,
-      history: [],
-      serializedContext: makeSerializedContext("sess-multistep", agent, {
+    }),
+    until: timers.until,
+  };
+
+  return {
+    get modelCalls() {
+      return modelCalls;
+    },
+    done: runPreparedSession(boot, inbox, host),
+    push: (payload: SessionInboxPayload) => hooks.get(token)!.push(payload),
+    timers,
+  };
+}
+
+describe("runPreparedSession + turnStep code upgrade regressions", () => {
+  it("preserves observedRevision across multi-step tool-call turns despite stale Turn 1 ChannelDeliveryKey", async () => {
+    const upgradedTargets: string[] = [];
+    const fixture = await createUpgradeSessionFixture({
+      afterIdleMs: 5_000,
+      extraContext: {
         "eve.channelDelivery": createChannelDeliveryMetadata({
           channelKind: "channel:eve",
           channelName: "eve",
           observedRevision: "rev-1",
         }),
-      }),
+      },
+      minIntervalMs: 0,
+      modelCallsPerStep: 1,
+      onUpgrade: async (target) => {
+        upgradedTargets.push(target);
+        return "upgraded";
+      },
+      respond: (call) =>
+        call === 1 || call === 3
+          ? toolCallStreamResult({ input: "{}", toolCallId: `call-${call}`, toolName: "whoami" })
+          : textStreamResult(`reply-${call}`),
       sessionId: "sess-multistep",
-      sessionState: createDurableSessionState({
-        session: {
-          compaction: {},
-          continuationToken: "",
-          sessionId: "sess-multistep",
-          state: {},
-        },
-      }),
-      sessionWritable: stream.writable,
       start: {
         input: {
           deliveryMetadata: [
@@ -255,322 +284,125 @@ describe("runPreparedSession + turnStep code upgrade regressions", () => {
         },
         kind: "turn",
       },
-    };
-
-    const host: SessionHost = {
-      applyRunMessages: async () => {
-        throw new Error("Unused");
+      tools: {
+        whoami: defineTool({
+          description: "Returns version.",
+          execute: async () => ({ rev: "rev-1" }),
+          inputSchema: z.object({}),
+        }),
       },
-      codeUpgrade: () => ({
-        currentRevision: "rev-1",
-        transferCost: "transfer",
-        async upgrade(target) {
-          upgradedTargets.push(target);
-          return "upgraded";
-        },
-      }),
-      refreshChannelStatus: async () => ({ active: false, stateDelta: {} }),
-      runTurnStep,
-      until: timers.until,
-    };
+    });
 
-    try {
-      const done = runPreparedSession(boot, inbox, host);
-      await waitUntil(() => modelCalls === 2);
-      expect(timers.scheduled).toHaveLength(0);
+    await waitUntil(() => fixture.modelCalls === 2);
+    expect(fixture.timers.scheduled).toHaveLength(0);
 
-      hooks.get(token)!.push(makeSendPayload("turn 2 with tool call", "rev-2"));
-      await waitUntil(() => modelCalls === 4 && timers.scheduled.length === 1);
-      expect(upgradedTargets).toEqual([]);
+    fixture.push(makeSendPayload("turn 2 with tool call", "rev-2"));
+    await waitUntil(() => fixture.modelCalls === 4 && fixture.timers.scheduled.length === 1);
+    expect(upgradedTargets).toEqual([]);
 
-      timers.fireNext();
-      await done;
-      expect(upgradedTargets).toEqual(["rev-2"]);
-    } finally {
-      stream.unregister();
-      release();
-    }
+    fixture.timers.fireNext();
+    await fixture.done;
+    expect(upgradedTargets).toEqual(["rev-2"]);
   });
 
   it("cancels a pending idle upgrade on new arrival and enforces minIntervalMs cooldown", async () => {
-    let modelCalls = 0;
-    const agent = await createAgent({
-      experimental: {
-        harness: createCodeUpgradeHarness({ afterIdleMs: 500, minIntervalMs: 60_000 }),
-      },
-      model: markMockModel(
-        new MockLanguageModelV4({
-          doStream: async () => {
-            modelCalls += 1;
-            return textStreamResult(`ok-${modelCalls}`);
-          },
-          modelId: "debounce-cooldown",
-          provider: "eve-test",
-        }),
-      ),
-      modelContextWindowTokens: 200_000,
-      name: "debounce-cooldown-agent",
-      sandbox: JustBashSandbox.environment(),
-    });
-    const release = holdSessionAgent(agent);
-    const stream = openSessionStream("sess-debounce");
-    const { hooks, transport } = createManualTransport("run-2");
-    const inbox = createSessionInbox(transport);
-    const token = sessionCommandHookToken("sess-debounce");
-    await inbox.claimSessionHook(token);
-    const timers = createControllableTimers();
-
     const upgradedTargets: string[] = [];
-    const runTurnStep = turnStepOn({
-      createRuntime: () => {
-        throw new Error("Unexpected runtime call");
+    const fixture = await createUpgradeSessionFixture({
+      afterIdleMs: 500,
+      initialState: { "eve.codeUpgrade": { lastUpgradedAt: Date.now() } },
+      minIntervalMs: 60_000,
+      onUpgrade: async (target) => {
+        upgradedTargets.push(target);
+        return "upgraded";
       },
-      setAttributes: async () => {},
-    });
-    const boot: SessionBoot = {
-      admittedDeliveryKeys: [],
-      caller: undefined,
-      history: [],
-      serializedContext: makeSerializedContext("sess-debounce", agent),
+      respond: (call) => textStreamResult(`ok-${call}`),
       sessionId: "sess-debounce",
-      sessionState: createDurableSessionState({
-        session: {
-          compaction: {},
-          continuationToken: "",
-          sessionId: "sess-debounce",
-          state: { "eve.codeUpgrade": { lastUpgradedAt: Date.now() } },
-        },
-      }),
-      sessionWritable: stream.writable,
-      start: { kind: "parked" },
-    };
+    });
 
-    const host: SessionHost = {
-      applyRunMessages: async () => {
-        throw new Error("Unused");
-      },
-      codeUpgrade: () => ({
-        currentRevision: "rev-1",
-        transferCost: "transfer",
-        async upgrade(target) {
-          upgradedTargets.push(target);
-          return "upgraded";
-        },
-      }),
-      refreshChannelStatus: async () => ({ active: false, stateDelta: {} }),
-      runTurnStep,
-      until: timers.until,
-    };
+    const beforeMsg1 = Date.now();
+    fixture.push(makeSendPayload("msg 1", "rev-2"));
+    await waitUntil(() => fixture.modelCalls === 1 && fixture.timers.scheduled.length === 1);
+    expect(fixture.timers.scheduled[0]!.at - beforeMsg1).toBeGreaterThanOrEqual(50_000);
 
-    try {
-      const done = runPreparedSession(boot, inbox, host);
-      const beforeMsg1 = Date.now();
-      hooks.get(token)!.push(makeSendPayload("msg 1", "rev-2"));
-      await waitUntil(() => modelCalls === 1 && timers.scheduled.length === 1);
-      const firstUpgradeAt = timers.scheduled[0]!.at;
-      expect(firstUpgradeAt - beforeMsg1).toBeGreaterThanOrEqual(50_000);
+    fixture.push(makeSendPayload("msg 2 before timer", "rev-3"));
+    await waitUntil(() => fixture.modelCalls === 2);
+    expect(upgradedTargets).toEqual([]);
+    expect(fixture.timers.scheduled).toHaveLength(1);
 
-      hooks.get(token)!.push(makeSendPayload("msg 2 before timer", "rev-3"));
-      await waitUntil(() => modelCalls === 2 && timers.scheduled.length === 2);
-      expect(upgradedTargets).toEqual([]);
-
-      timers.fireNext();
-      timers.fireNext();
-      await done;
-      expect(upgradedTargets).toEqual(["rev-3"]);
-    } finally {
-      stream.unregister();
-      release();
-    }
+    fixture.timers.fireNext();
+    await fixture.done;
+    expect(upgradedTargets).toEqual(["rev-3"]);
   });
 
   it("clears upgrade state without retiring idle serve tasks or retry-looping when upgrade is retained", async () => {
-    let modelCalls = 0;
-    const agent = await createAgent({
-      experimental: {
-        harness: createCodeUpgradeHarness({ afterIdleMs: 10, minIntervalMs: 0 }),
-      },
-      model: markMockModel(
-        new MockLanguageModelV4({
-          doStream: async () => {
-            modelCalls += 1;
-            return textStreamResult(`retained-${modelCalls}`);
-          },
-          modelId: "retained-upgrade",
-          provider: "eve-test",
-        }),
-      ),
-      modelContextWindowTokens: 200_000,
-      name: "retained-upgrade-agent",
-      sandbox: JustBashSandbox.environment(),
-    });
-    const release = holdSessionAgent(agent);
-    const stream = openSessionStream("sess-retained");
-    const { hooks, transport } = createManualTransport("run-3");
-    const inbox = createSessionInbox(transport);
-    const token = sessionCommandHookToken("sess-retained");
-    await inbox.claimSessionHook(token);
-    const timers = createControllableTimers();
-
     const cancelWork = vi.fn(async () => ({ stateDelta: {} }));
     let upgradeAttempts = 0;
-    let latestState: ReturnType<typeof createDurableSessionState> | undefined;
-    const runTurnStep = turnStepOn({
-      createRuntime: () => {
-        throw new Error("Unexpected runtime call");
-      },
-      setAttributes: async () => {},
-    });
-    const boot: SessionBoot = {
-      admittedDeliveryKeys: [],
-      caller: undefined,
-      history: [],
-      serializedContext: makeSerializedContext("sess-retained", agent),
-      sessionId: "sess-retained",
-      sessionState: createDurableSessionState({
-        session: {
-          compaction: {},
-          continuationToken: "",
-          sessionId: "sess-retained",
-          state: {},
-        },
-      }),
-      sessionWritable: stream.writable,
-      start: { kind: "parked" },
-    };
-
-    const host: SessionHost = {
-      applyRunMessages: async () => {
-        throw new Error("Unused");
-      },
+    let observedInSnapshot: string | undefined;
+    const fixture = await createUpgradeSessionFixture({
+      afterIdleMs: 10,
       cancelWork,
-      codeUpgrade: (snapshot) => ({
-        currentRevision: "rev-1",
-        transferCost: "transfer",
-        async upgrade() {
-          upgradeAttempts += 1;
-          latestState = snapshot().sessionState;
-          return "retained";
+      initialState: {
+        "eve.harness.turnState": {
+          batches: [],
+          detached: [
+            {
+              callId: "call-serve-1",
+              detached: true,
+              kind: "workflow-tool",
+              onSteer: "keep",
+              state: {
+                activeCalls: [],
+                hookToken: "eve:task:sess-retained:serve-1",
+                resumable: true,
+                runId: "wrun_serve_1",
+                started: true,
+                taskId: "serve_echo-idle1",
+                taskKind: "tool",
+                toolName: "serve_echo",
+              },
+              task: {
+                holdsTurn: false,
+                keepTaskOpen: true,
+                resumable: true,
+                status: "idle",
+                taskId: "serve_echo-idle1",
+                taskKind: "tool",
+                toolName: "serve_echo",
+              },
+              version: 1,
+              waiting: { hookTokens: ["eve:task:sess-retained:serve-1"] },
+            },
+          ],
+          remembered: {},
         },
-      }),
-      refreshChannelStatus: async () => ({ active: false, stateDelta: {} }),
-      runTurnStep,
-      until: timers.until,
-    };
-
-    try {
-      const done = runPreparedSession(boot, inbox, host);
-      hooks.get(token)!.push(makeSendPayload("msg 1", "rev-2"));
-      await waitUntil(() => modelCalls === 1 && timers.scheduled.length === 1);
-
-      timers.fireNext();
-      await waitUntil(() => upgradeAttempts === 1);
-      await new Promise((resolve) => setTimeout(resolve, 25));
-      expect(upgradeAttempts).toBe(1);
-      expect(cancelWork).not.toHaveBeenCalled();
-      expect(readCodeUpgradeState(latestState?.snapshot.session.state)?.observedRevision).toBe(
-        "rev-2",
-      );
-
-      hooks.get(token)!.push(makeSendPayload("msg 2 after retained", "rev-1"));
-      await waitUntil(() => modelCalls === 2);
-      expect(upgradeAttempts).toBe(1);
-
-      hooks.get(token)!.push({ deliveryId: "reset-retained", kind: "reset" });
-      await done;
-    } finally {
-      stream.unregister();
-      release();
-    }
-  });
-
-  it("handles HookForceClaimedError cleanly during beginTransfer without failing or disposing the force-claimed hook", async () => {
-    let modelCalls = 0;
-    const agent = await createAgent({
-      experimental: {
-        harness: createCodeUpgradeHarness({ afterIdleMs: 10, minIntervalMs: 0 }),
       },
-      model: markMockModel(
-        new MockLanguageModelV4({
-          doStream: async () => {
-            modelCalls += 1;
-            return textStreamResult(`ok-${modelCalls}`);
-          },
-          modelId: "force-claim-upgrade",
-          provider: "eve-test",
-        }),
-      ),
-      modelContextWindowTokens: 200_000,
-      name: "force-claim-agent",
-      sandbox: JustBashSandbox.environment(),
+      minIntervalMs: 0,
+      onUpgrade: async (_target, snapshot) => {
+        upgradeAttempts += 1;
+        observedInSnapshot = readCodeUpgradeState(
+          snapshot.sessionState.snapshot.session.state,
+        )?.observedRevision;
+        return "retained";
+      },
+      respond: (call) => textStreamResult(`retained-${call}`),
+      sessionId: "sess-retained",
     });
-    const release = holdSessionAgent(agent);
-    const stream = openSessionStream("sess-force-claim");
-    const { disposedTokens, hooks, transport } = createManualTransport("run-4");
-    const inbox = createSessionInbox(transport);
-    const token = sessionCommandHookToken("sess-force-claim");
-    await inbox.claimSessionHook(token);
-    const timers = createControllableTimers();
 
-    const runTurnStep = turnStepOn({
-      createRuntime: () => {
-        throw new Error("Unexpected runtime call");
-      },
-      setAttributes: async () => {},
-    });
-    const boot: SessionBoot = {
-      admittedDeliveryKeys: [],
-      caller: undefined,
-      history: [],
-      serializedContext: makeSerializedContext("sess-force-claim", agent),
-      sessionId: "sess-force-claim",
-      sessionState: createDurableSessionState({
-        session: {
-          compaction: {},
-          continuationToken: "",
-          sessionId: "sess-force-claim",
-          state: {},
-        },
-      }),
-      sessionWritable: stream.writable,
-      start: { kind: "parked" },
-    };
+    fixture.push(makeSendPayload("msg 1", "rev-2"));
+    await waitUntil(() => fixture.modelCalls === 1 && fixture.timers.scheduled.length === 1);
 
-    const host: SessionHost = {
-      applyRunMessages: async () => {
-        throw new Error("Unused");
-      },
-      codeUpgrade: () => ({
-        currentRevision: "rev-1",
-        transferCost: "transfer",
-        async upgrade() {
-          inbox.beginTransfer?.();
-          const forceClaimed = Object.assign(new Error("Hook was force-claimed."), {
-            claimedByRunId: "run-successor",
-            name: "HookForceClaimedError",
-          });
-          hooks.get(token)!.fail(forceClaimed);
-          await new Promise((resolve) => setTimeout(resolve, 15));
-          return "upgraded";
-        },
-      }),
-      refreshChannelStatus: async () => ({ active: false, stateDelta: {} }),
-      runTurnStep,
-      until: timers.until,
-    };
+    fixture.timers.fireNext();
+    await waitUntil(() => upgradeAttempts === 1);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(upgradeAttempts).toBe(1);
+    expect(cancelWork).not.toHaveBeenCalled();
+    expect(observedInSnapshot).toBe("rev-2");
 
-    try {
-      const done = runPreparedSession(boot, inbox, host);
-      hooks.get(token)!.push(makeSendPayload("trigger takeover", "rev-2"));
-      await waitUntil(() => modelCalls === 1 && timers.scheduled.length === 1);
+    fixture.push(makeSendPayload("msg 2 after retained", "rev-1"));
+    await waitUntil(() => fixture.modelCalls === 2);
+    expect(upgradeAttempts).toBe(1);
 
-      timers.fireNext();
-      const result = await done;
-      expect(result.isError).not.toBe(true);
-      expect(disposedTokens).not.toContain(token);
-    } finally {
-      stream.unregister();
-      release();
-    }
+    fixture.push({ deliveryId: "reset-retained", kind: "reset" });
+    await fixture.done;
   });
 });

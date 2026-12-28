@@ -33,7 +33,6 @@ export interface TurnStepInput {
   readonly abortSignal?: AbortSignal;
   readonly caller?: TurnCaller;
   readonly codeUpgrade?: Pick<CodeUpgradePort, "currentRevision" | "transferCost">;
-  readonly observedRevision?: string;
   readonly steeringSignal?: AbortSignal;
   readonly input: TurnStepPayload | undefined;
   readonly sessionWritable: WritableStream<Uint8Array>;

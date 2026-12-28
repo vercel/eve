@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { legacyHandoverPayloads } from "#backcompat/v30-handoff/index.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { DURABLE_SESSION_VERSION } from "#execution/durable-session-read.js";
 import { createDurableSessionState } from "#execution/durable-session-store.js";
@@ -17,23 +18,19 @@ import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-
 const mocks = vi.hoisted(() => {
   const claimed: { readonly force?: boolean; readonly token: string }[] = [];
   const leases: string[] = [];
-  const activations: { readonly activationToken: string; readonly verdict: unknown }[] = [];
-  const anchors: { readonly anchorToken: string; readonly result: unknown }[] = [];
+  const resumedHooks: { readonly payload: unknown; readonly token: string }[] = [];
   const runPreparedCalls: {
     readonly boot: SessionBoot;
     readonly inbox: ReturnType<typeof createSessionInbox>;
     readonly host: SessionHost;
   }[] = [];
-  return { activations, anchors, claimed, leases, runPreparedCalls };
+  return { claimed, leases, resumedHooks, runPreparedCalls };
 });
 
 vi.mock("@workflow/core", () => ({
   createHook: (opts: { readonly token: string }) => {
     mocks.leases.push(opts.token);
-    return {
-      dispose: async () => {},
-      token: opts.token,
-    };
+    return { dispose: async () => {}, token: opts.token };
   },
   getWorkflowMetadata: () => ({
     workflowRunId: "wrun_successor_131",
@@ -51,7 +48,7 @@ vi.mock("#hosts/workflow/session-inbox/workflow-transport.js", () => ({
   workflowInboxTransport: (sessionId: string): SessionInboxTransport<InboxHook> => ({
     open(token, options) {
       mocks.claimed.push({ force: options.force, token });
-      const payloads: SessionInboxPayload[] =
+      const rawPayloads: unknown[] =
         token === sessionCommandHookToken(sessionId)
           ? [
               {
@@ -60,13 +57,13 @@ vi.mock("#hosts/workflow/session-inbox/workflow-transport.js", () => ({
                 index: 0,
                 kind: "handover",
                 payloads: [{ deliveryId: "forwarded-1", kind: "cancel" }],
-              } as unknown as SessionInboxPayload,
+              },
             ]
           : [];
       return {
         token,
         async *[Symbol.asyncIterator]() {
-          for (const item of payloads) yield item;
+          for (const item of rawPayloads) yield item as SessionInboxPayload;
           await new Promise<void>(() => {});
         },
       };
@@ -74,23 +71,14 @@ vi.mock("#hosts/workflow/session-inbox/workflow-transport.js", () => ({
     async confirm() {},
     async dispose() {},
     ownerRunId: () => "wrun_successor_131",
+    unwrapPayload: legacyHandoverPayloads,
   }),
 }));
 
 vi.mock("#hosts/workflow/session/code-upgrade-steps.js", () => ({
-  completeCodeUpgradeAnchorStep: async (input: {
-    readonly anchorToken: string;
-    readonly result?: unknown;
-  }) => {
-    mocks.anchors.push({ anchorToken: input.anchorToken, result: input.result });
-  },
-  confirmCodeUpgradeStep: async () => {},
   forwardCodeUpgradePayloadsStep: async () => {},
-  reportLegacyActivationStep: async (input: {
-    readonly activationToken: string;
-    readonly verdict: unknown;
-  }) => {
-    mocks.activations.push(input);
+  resumeCodeUpgradeHookStep: async (token: string, payload: unknown) => {
+    mocks.resumedHooks.push({ payload, token });
   },
   startCodeUpgradeSuccessorStep: async () => ({ kind: "retained" as const }),
 }));
@@ -115,69 +103,50 @@ const runtimeMocks = vi.hoisted(() => ({
 
 vi.mock("#hosts/workflow/session-inbox/resume.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#hosts/workflow/session-inbox/resume.js")>();
-  return {
-    ...actual,
-    resumeSessionInbox: runtimeMocks.resumeSessionInbox,
-  };
+  return { ...actual, resumeSessionInbox: runtimeMocks.resumeSessionInbox };
 });
 
 vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#hosts/workflow/runtime/runtime.js")>();
-  return {
-    ...actual,
-    resumeHook: runtimeMocks.resumeHook,
-  };
+  return { ...actual, resumeHook: runtimeMocks.resumeHook };
 });
 
 beforeEach(() => {
-  mocks.activations.length = 0;
-  mocks.anchors.length = 0;
   mocks.claimed.length = 0;
   mocks.leases.length = 0;
+  mocks.resumedHooks.length = 0;
   mocks.runPreparedCalls.length = 0;
   runtimeMocks.resumeHook.mockClear();
   runtimeMocks.resumeSessionInbox.mockReset();
 });
 
 describe("Workflow <1.31 -> 1.31+ code upgrade bridge", () => {
-  it("adopts a valid 1.30 handoff, claims aliases before stable token, unwraps handover payloads, and signals the 1.30 anchor", async () => {
+  it("adopts a valid 1.30 handoff, claims aliases before stable token, preserves full timeoutMs, unwraps handover payloads, and signals the 1.30 anchor", async () => {
     const sessionId = "wrun_legacy_130";
     const stableToken = sessionCommandHookToken(sessionId);
     const aliasToken = "slack:T1:C1:ts1";
-    const recordedAnchors: string[] = [];
+    const deadline = new Date(Date.now() + 120_000);
 
-    const result = await runLegacyV30HandoffSuccessor(
-      {
-        activationToken: `${sessionId}:handoff:0`,
-        attemptKey: `${sessionId}:0`,
-        checkpoint: {
-          admittedDeliveryKeys: ["k-1"],
-          history: [],
-          serializedContext: { "eve.bundle": { source: {} } },
-          sessionState: createDurableSessionState({
-            session: { compaction: {}, continuationToken: "", sessionId, state: {} },
-          }),
-          sessionTimeoutMs: 60_000,
-          version: 21,
-        },
-        hookTokens: [stableToken, aliasToken],
-        kind: "handoff",
-        reason: "prewarm",
-        sessionId,
-        sessionWritable: new WritableStream<Uint8Array>(),
+    const result = await runLegacyV30HandoffSuccessor({
+      activationToken: `${sessionId}:handoff:0`,
+      attemptKey: `${sessionId}:0`,
+      checkpoint: {
+        admittedDeliveryKeys: ["k-1"],
+        history: [],
+        serializedContext: { "eve.bundle": { source: {} } },
+        sessionState: createDurableSessionState({
+          session: { compaction: {}, continuationToken: "", sessionId, state: {} },
+        }),
+        sessionTimeoutMs: 3_600_000,
+        version: 21,
       },
-      (_boot, _inbox, _onUpgraded, anchorToken) => {
-        recordedAnchors.push(anchorToken);
-        return {
-          applyRunMessages: async () => ({ cancelled: false, stateDelta: {} }),
-          refreshChannelStatus: async () => ({ active: false, stateDelta: {} }),
-          runTurnStep: async () => {
-            throw new Error("Unused");
-          },
-          until: async () => {},
-        };
-      },
-    );
+      hookTokens: [stableToken, aliasToken],
+      kind: "handoff",
+      reason: "prewarm",
+      sessionId,
+      sessionTimeoutDeadline: deadline,
+      sessionWritable: new WritableStream<Uint8Array>(),
+    });
 
     expect(result).toEqual({ output: "final-131-output" });
     expect(mocks.leases).toContain(`eve:handoff:lease:${sessionId}:0`);
@@ -185,48 +154,43 @@ describe("Workflow <1.31 -> 1.31+ code upgrade bridge", () => {
       { force: true, token: aliasToken },
       { force: true, token: stableToken },
     ]);
-    expect(recordedAnchors).toEqual([`${sessionId}:anchor`]);
-    expect(mocks.anchors).toEqual([
-      { anchorToken: `${sessionId}:anchor`, result: { output: "final-131-output" } },
+    expect(mocks.resumedHooks).toEqual([
+      { payload: { output: "final-131-output" }, token: `${sessionId}:anchor` },
     ]);
 
     const call = mocks.runPreparedCalls[0]!;
     expect(call.boot.start).toEqual({ kind: "parked" });
+    expect(call.boot.retireIdleTasks).toBe(true);
+    expect(call.boot.sessionTimeoutControl?.getState?.().timeoutMs).toBe(3_600_000);
     expect(
       readCodeUpgradeState(call.boot.sessionState.snapshot.session.state)?.lastUpgradedAt,
     ).toBeTypeOf("number");
     await new Promise((resolve) => setImmediate(resolve));
     expect(call.inbox.drain()).toEqual([{ deliveryId: "forwarded-1", kind: "cancel" }]);
-    expect(mocks.activations).toEqual([]);
   });
 
   it("rejects an incompatible legacy checkpoint without claiming any hooks", async () => {
-    const result = await runLegacyV30HandoffSuccessor(
-      {
-        activationToken: "wrun_ancient:handoff:0",
-        checkpoint: {
-          admittedDeliveryKeys: [],
-          history: [],
-          serializedContext: {},
-          sessionState: { version: DURABLE_SESSION_VERSION + 99 },
-          sessionTimeoutMs: false,
-        },
-        kind: "handoff",
-        sessionId: "wrun_ancient",
-        sessionWritable: new WritableStream<Uint8Array>(),
+    const result = await runLegacyV30HandoffSuccessor({
+      activationToken: "wrun_ancient:handoff:0",
+      checkpoint: {
+        admittedDeliveryKeys: [],
+        history: [],
+        serializedContext: {},
+        sessionState: { version: DURABLE_SESSION_VERSION + 99 },
+        sessionTimeoutMs: false,
       },
-      () => {
-        throw new Error("Should not construct host for incompatible checkpoint");
-      },
-    );
+      kind: "handoff",
+      sessionId: "wrun_ancient",
+      sessionWritable: new WritableStream<Uint8Array>(),
+    });
 
     expect(result).toEqual({ output: "" });
     expect(mocks.claimed).toEqual([]);
     expect(mocks.runPreparedCalls).toEqual([]);
-    expect(mocks.activations).toEqual([
+    expect(mocks.resumedHooks).toEqual([
       {
-        activationToken: "wrun_ancient:handoff:0",
-        verdict: { kind: "incompatible", payloads: [], reason: "checkpoint-version" },
+        payload: { kind: "incompatible", payloads: [], reason: "checkpoint-version" },
+        token: "wrun_ancient:handoff:0",
       },
     ]);
   });
@@ -254,6 +218,7 @@ describe("Workflow <1.31 -> 1.31+ code upgrade bridge", () => {
       },
       sessionId: "wrun_legacy_owner",
     });
+    await new Promise((resolve) => setImmediate(resolve));
 
     const delivered = runtimeMocks.resumeSessionInbox.mock.calls[0]![1] as Record<string, unknown>;
     expect("acceptedDeploymentId" in delivered).toBe(false);
@@ -274,7 +239,6 @@ describe("Workflow <1.31 -> 1.31+ code upgrade bridge", () => {
       readMetadata: async () => ({ codeUpgrade: "1", sessionId: "wrun_native_131" }),
       sessionId: Promise.resolve("wrun_native_131"),
     });
-
     await runtime.dispatchSession({
       command: {
         delivery: createChannelDeliveryMetadata({
@@ -287,6 +251,26 @@ describe("Workflow <1.31 -> 1.31+ code upgrade bridge", () => {
       },
       sessionId: "wrun_native_131",
     });
+
+    runtimeMocks.resumeSessionInbox.mockResolvedValueOnce({
+      ownerDeploymentId: "dpl_131_prev",
+      ownerRunId: "wrun_cached_handle",
+      readMetadata: async () => undefined,
+      sessionId: Promise.resolve("wrun_cached_handle"),
+    });
+    await runtime.dispatchSession({
+      command: {
+        delivery: createChannelDeliveryMetadata({
+          channelKind: "channel:eve",
+          channelName: "eve",
+          observedRevision: "dpl_131_next",
+        }),
+        kind: "send",
+        payload: { message: "hello cached" },
+      },
+      sessionId: "wrun_cached_handle",
+    });
+    await new Promise((resolve) => setImmediate(resolve));
 
     expect(runtimeMocks.resumeHook).not.toHaveBeenCalled();
   });

@@ -54,6 +54,9 @@ export async function admitSessionInboxPayload(
   if (value.kind === "subagent-interaction") {
     return { kind: "consumed" };
   }
+  if ((value as { readonly kind?: string }).kind === "session-prewarm") {
+    return { kind: "consumed" };
+  }
 
   let command;
   try {

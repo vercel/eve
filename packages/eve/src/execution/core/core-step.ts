@@ -11,7 +11,6 @@ import {
   AnswerRespondersKey,
   AuthKey,
   CapabilitiesKey,
-  ChannelDeliveryKey,
   InitiatorAuthKey,
   LiveCacheScopeKey,
   ParentSessionKey,
@@ -838,9 +837,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           const stepNow = now?.() ?? Date.now();
           const evaluated = await evaluateSessionCodeUpgrade({
             ctx,
+            isIdleWake: slice.stepsRun === 0 && input.input === undefined,
             now: stepNow,
-            observedRevision:
-              input.observedRevision ?? ctx.get(ChannelDeliveryKey)?.observedRevision,
+            observedRevision: input.observedRevision,
             port: codeUpgradePort,
             session: slice.session,
             stack: input.harness,
