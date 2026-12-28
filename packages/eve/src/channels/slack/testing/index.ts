@@ -1,18 +1,14 @@
 export { createSlackSimulator } from "#channels/slack/testing/simulator.js";
-export {
-  createLocalSlackChannelOptions,
-  startSlackSimulatorServer,
-} from "#channels/slack/testing/server.js";
-export { signSlackWebhookBody } from "#channels/slack/testing/signing.js";
+export { startSlackSimulatorServer } from "#channels/slack/testing/server.js";
+export { signSlackWebhookBody } from "#channels/slack/testing/wire.js";
 
 export type {
-  LocalSlackChannelOptionsInput,
-  SlackActionFilter,
   SlackActionRequestOptions,
-  SlackJsonObject,
+  SlackCustomEventRequestOptions,
+  SlackFindActionsOptions,
   SlackMessageRequestOptions,
   SlackRecordedApiCall,
-  SlackRequestHeaders,
+  SlackShortcutRequestOptions,
   SlackSignRequestOptions,
   SlackSimulatedAction,
   SlackSimulatedChannel,
@@ -38,4 +34,5 @@ export type {
   SlackStopRequestOptions,
   SlackViewClosedRequestOptions,
   SlackViewSubmissionRequestOptions,
+  SlackWaitForCallOptions,
 } from "#channels/slack/testing/types.js";

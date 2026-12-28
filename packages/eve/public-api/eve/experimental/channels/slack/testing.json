@@ -1,11 +1,10 @@
 [
-  "LocalSlackChannelOptionsInput",
-  "SlackActionFilter",
   "SlackActionRequestOptions",
-  "SlackJsonObject",
+  "SlackCustomEventRequestOptions",
+  "SlackFindActionsOptions",
   "SlackMessageRequestOptions",
   "SlackRecordedApiCall",
-  "SlackRequestHeaders",
+  "SlackShortcutRequestOptions",
   "SlackSignRequestOptions",
   "SlackSimulatedAction",
   "SlackSimulatedChannel",
@@ -31,7 +30,7 @@
   "SlackStopRequestOptions",
   "SlackViewClosedRequestOptions",
   "SlackViewSubmissionRequestOptions",
-  "createLocalSlackChannelOptions",
+  "SlackWaitForCallOptions",
   "createSlackSimulator",
   "signSlackWebhookBody",
   "startSlackSimulatorServer"

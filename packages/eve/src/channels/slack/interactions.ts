@@ -299,7 +299,7 @@ export async function handleInteractionPost(
     return ack;
   }
 
-  if (dispatchSignInCancel(payload.raw, ctx)) return ack;
+  if (dispatchSignInCancel(payload.raw, ctx, deps.api?.fetch)) return ack;
 
   const interaction = parseBlockActionsPayload(payload);
   if (!interaction) return ack;

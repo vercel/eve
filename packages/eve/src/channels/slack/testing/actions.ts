@@ -1,6 +1,6 @@
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import type {
-  SlackActionFilter,
+  SlackFindActionsOptions,
   SlackSimulatedAction,
   SlackSimulatedMessage,
 } from "#channels/slack/testing/types.js";
@@ -42,13 +42,14 @@ function extractElementActions(
   element: unknown,
   blockId: string | undefined,
   message: SlackSimulatedMessage,
-  blocks: readonly BlockKitBlock[],
+  rootBlocks: readonly BlockKitBlock[],
   output: SlackSimulatedAction[],
 ): void {
   if (!isObject(element)) return;
   const type = readNonEmptyString(element.type);
   const actionId = readNonEmptyString(element.action_id);
   if (type === undefined || actionId === undefined) return;
+  const isEphemeral = message.ephemeralUserId !== undefined;
 
   if (type === "button") {
     const textNode = readTextNode(element.text);
@@ -58,8 +59,10 @@ function extractElementActions(
       actionId,
       ...(blockId !== undefined && { blockId }),
       channelId: message.channelId,
+      ...(message.ephemeralUserId !== undefined && { ephemeralUserId: message.ephemeralUserId }),
+      isEphemeral,
       label: textNode.text,
-      messageBlocks: blocks,
+      messageBlocks: rootBlocks,
       messageTs: message.ts,
       payload: {
         action_id: actionId,
@@ -81,8 +84,10 @@ function extractElementActions(
         actionId,
         ...(blockId !== undefined && { blockId }),
         channelId: message.channelId,
+        ...(message.ephemeralUserId !== undefined && { ephemeralUserId: message.ephemeralUserId }),
+        isEphemeral,
         label: option.text.text,
-        messageBlocks: blocks,
+        messageBlocks: rootBlocks,
         messageTs: message.ts,
         payload: {
           action_id: actionId,
@@ -112,11 +117,19 @@ function walkBlocks(
         extractElementActions(element, blockId, message, rootBlocks, output);
       }
     }
+    if (Array.isArray(block.actions)) {
+      for (const element of block.actions) {
+        extractElementActions(element, blockId, message, rootBlocks, output);
+      }
+    }
     if (block.accessory !== undefined) {
       extractElementActions(block.accessory, blockId, message, rootBlocks, output);
     }
     if (Array.isArray(block.child_blocks)) {
       walkBlocks(block.child_blocks, message, rootBlocks, output);
+    }
+    if (Array.isArray(block.blocks)) {
+      walkBlocks(block.blocks, message, rootBlocks, output);
     }
   }
 }
@@ -129,17 +142,16 @@ export function extractMessageActions(message: SlackSimulatedMessage): SlackSimu
   return actions;
 }
 
-export function matchesActionFilter(
+export function matchesActionQuery(
   action: SlackSimulatedAction,
-  filter: SlackActionFilter | undefined,
+  query: SlackFindActionsOptions,
 ): boolean {
-  if (filter === undefined) return true;
-  if (filter.actionId !== undefined && action.actionId !== filter.actionId) return false;
-  if (filter.value !== undefined && action.value !== filter.value) return false;
-  if (filter.label !== undefined) {
-    if (typeof filter.label === "string") {
-      if (action.label !== filter.label) return false;
-    } else if (!filter.label.test(action.label)) {
+  if (query.actionId !== undefined && action.actionId !== query.actionId) return false;
+  if (query.value !== undefined && action.value !== query.value) return false;
+  if (query.label !== undefined) {
+    if (typeof query.label === "string") {
+      if (action.label !== query.label) return false;
+    } else if (!query.label.test(action.label)) {
       return false;
     }
   }

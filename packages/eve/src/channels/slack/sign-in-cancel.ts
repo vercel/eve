@@ -2,6 +2,7 @@ import type { ChannelFrom } from "#channel/channel-operations.js";
 import { sendSlackResponseUrl } from "@chat-adapter/slack/api";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { createLogger } from "#context/logging.js";
+import type { SlackFetch } from "#channels/slack/transport.js";
 import type { SlackChannelState, SlackSessionTarget } from "#channels/slack/types.js";
 import { slackSessionToken } from "#channels/slack/api.js";
 
@@ -41,15 +42,16 @@ export function dispatchSignInCancel(
     readonly from: ChannelFrom<SlackChannelState>;
     readonly waitUntil: (task: Promise<unknown>) => void;
   },
+  fetchImpl?: SlackFetch,
 ): boolean {
   const responseUrl = typeof raw.response_url === "string" ? raw.response_url : undefined;
   if (findAction(raw, SIGN_IN_CONNECT_ACTION_ID) !== undefined) {
-    if (responseUrl !== undefined) ctx.waitUntil(removePrompt(responseUrl));
+    if (responseUrl !== undefined) ctx.waitUntil(removePrompt(responseUrl, fetchImpl));
     return true;
   }
   const target = parseSignInCancelTarget(findAction(raw, SIGN_IN_CANCEL_ACTION_ID)?.value);
   if (target === undefined) return false;
-  ctx.waitUntil(cancelHeldSignIn({ responseUrl, target }, ctx));
+  ctx.waitUntil(cancelHeldSignIn({ responseUrl, target }, ctx, fetchImpl));
   return true;
 }
 
@@ -72,6 +74,7 @@ function findAction(
 async function cancelHeldSignIn(
   cancel: SignInCancel,
   ctx: { readonly from: ChannelFrom<SlackChannelState> },
+  fetchImpl?: SlackFetch,
 ): Promise<void> {
   const { turnId } = cancel.target;
   try {
@@ -83,12 +86,16 @@ async function cancelHeldSignIn(
     }
   }
   if (cancel.responseUrl === undefined) return;
-  await removePrompt(cancel.responseUrl);
+  await removePrompt(cancel.responseUrl, fetchImpl);
 }
 
-async function removePrompt(responseUrl: string): Promise<void> {
+async function removePrompt(responseUrl: string, fetchImpl?: SlackFetch): Promise<void> {
   try {
-    await sendSlackResponseUrl(responseUrl, { deleteOriginal: true });
+    await sendSlackResponseUrl(
+      responseUrl,
+      { deleteOriginal: true },
+      fetchImpl !== undefined ? { fetch: fetchImpl } : undefined,
+    );
   } catch (error) {
     log.warn("failed to remove the sign-in prompt", { error });
   }

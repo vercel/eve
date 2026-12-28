@@ -207,12 +207,16 @@ async function updateSettledCard(input: {
   readonly threadTs?: string | undefined;
 }): Promise<void> {
   if (input.responseUrl !== undefined) {
-    await sendSlackResponseUrl(input.responseUrl, {
-      blocks: input.blocks,
-      replaceOriginal: true,
-      text: input.card.text,
-      ...(input.threadTs && input.threadTs !== input.messageTs && { threadTs: input.threadTs }),
-    });
+    await sendSlackResponseUrl(
+      input.responseUrl,
+      {
+        blocks: input.blocks,
+        replaceOriginal: true,
+        text: input.card.text,
+        ...(input.threadTs && input.threadTs !== input.messageTs && { threadTs: input.threadTs }),
+      },
+      input.deps.api?.fetch !== undefined ? { fetch: input.deps.api.fetch } : undefined,
+    );
     return;
   }
   await callSlackApi({

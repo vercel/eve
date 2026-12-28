@@ -608,6 +608,18 @@
       "import": "./dist/src/public/experimental/channels/discord/gateway.js",
       "default": "./dist/src/public/experimental/channels/discord/gateway.js"
     },
+    "./experimental/channels/slack/local": {
+      "eve-source": "./src/public/experimental/channels/slack/local.ts",
+      "types": "./dist/src/public/experimental/channels/slack/local.d.ts",
+      "import": "./dist/src/public/experimental/channels/slack/local.js",
+      "default": "./dist/src/public/experimental/channels/slack/local.js"
+    },
+    "./experimental/channels/slack/testing": {
+      "eve-source": "./src/public/experimental/channels/slack/testing.ts",
+      "types": "./dist/src/public/experimental/channels/slack/testing.d.ts",
+      "import": "./dist/src/public/experimental/channels/slack/testing.js",
+      "default": "./dist/src/public/experimental/channels/slack/testing.js"
+    },
     "./experimental/harness": {
       "eve-source": "./src/public/experimental/harness/index.ts",
       "types": "./dist/src/public/experimental/harness/index.d.ts",
@@ -661,11 +673,6 @@
       "types": "./dist/src/public/channels/slack/index.d.ts",
       "import": "./dist/src/public/channels/slack/index.js",
       "default": "./dist/src/public/channels/slack/index.js"
-    },
-    "./channels/slack/testing": {
-      "types": "./dist/src/public/channels/slack/testing.d.ts",
-      "import": "./dist/src/public/channels/slack/testing.js",
-      "default": "./dist/src/public/channels/slack/testing.js"
     },
     "./channels/chat-sdk": {
       "types": "./dist/src/public/channels/chat-sdk/index.d.ts",
