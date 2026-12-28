@@ -84,8 +84,18 @@ export function createLibsqlGoalStore(
         await client.execute(`CREATE TABLE IF NOT EXISTS goal_usage_keys (
           goal_slug TEXT NOT NULL,
           idempotency_key TEXT NOT NULL,
+          cost_usd_micros INTEGER NOT NULL DEFAULT 0,
+          recorded_at TEXT NOT NULL DEFAULT '',
           PRIMARY KEY (goal_slug, idempotency_key)
         )`);
+        await client.execute(`CREATE TRIGGER IF NOT EXISTS goal_usage_keys_after_insert
+          AFTER INSERT ON goal_usage_keys
+          BEGIN
+            UPDATE goals
+            SET spent_usd_micros = spent_usd_micros + NEW.cost_usd_micros,
+                updated_at = NEW.recorded_at
+            WHERE slug = NEW.goal_slug;
+          END`);
         await client.execute(`CREATE TABLE IF NOT EXISTS goal_sessions (
           session_id TEXT PRIMARY KEY,
           goal_slug TEXT NOT NULL,
@@ -256,50 +266,34 @@ export function createLibsqlGoalStore(
     },
 
     async recordUsage(input: GoalUsage): Promise<GoalUsageResult> {
-      return runTx(async (tx) => {
-        const row = await getRowFrom(tx, input.goalSlug);
-        if (!row) {
-          return {
-            applied: false,
-            previousSpentUsdMicros: 0,
-            spentUsdMicros: 0,
-            budgetUsdMicros: 0,
-            state: "failed",
-          };
-        }
-        const dup = await tx.execute({
-          sql: "SELECT 1 FROM goal_usage_keys WHERE goal_slug = ? AND idempotency_key = ?",
-          args: [input.goalSlug, input.idempotencyKey],
-        });
-        if (dup.rows.length > 0) {
-          return {
-            applied: false,
-            previousSpentUsdMicros: row.spentUsdMicros,
-            spentUsdMicros: row.spentUsdMicros,
-            budgetUsdMicros: row.budgetUsdMicros,
-            state: row.state,
-          };
-        }
-        const delta = Math.max(0, Math.trunc(input.costUsdMicros));
-        const previousSpentUsdMicros = row.spentUsdMicros;
-        const spentUsdMicros = previousSpentUsdMicros + delta;
-        const updatedAt = now().toISOString();
-        await tx.execute({
-          sql: "INSERT INTO goal_usage_keys (goal_slug, idempotency_key) VALUES (?, ?)",
-          args: [input.goalSlug, input.idempotencyKey],
-        });
-        await tx.execute({
-          sql: "UPDATE goals SET spent_usd_micros = spent_usd_micros + ?, updated_at = ? WHERE slug = ?",
-          args: [delta, updatedAt, input.goalSlug],
-        });
+      await ensureSchema();
+      const before = await getRowFrom(client, input.goalSlug);
+      if (!before) {
         return {
-          applied: true,
-          previousSpentUsdMicros,
-          spentUsdMicros,
-          budgetUsdMicros: row.budgetUsdMicros,
-          state: row.state,
+          applied: false,
+          previousSpentUsdMicros: 0,
+          spentUsdMicros: 0,
+          budgetUsdMicros: 0,
+          state: "failed",
         };
+      }
+      const delta = Math.max(0, Math.trunc(input.costUsdMicros));
+      const updatedAt = now().toISOString();
+      const inserted = await client.execute({
+        sql: "INSERT OR IGNORE INTO goal_usage_keys (goal_slug, idempotency_key, cost_usd_micros, recorded_at) VALUES (?, ?, ?, ?) RETURNING idempotency_key",
+        args: [input.goalSlug, input.idempotencyKey, delta, updatedAt],
       });
+      const applied = inserted.rows.length > 0;
+      const after = (await getRowFrom(client, input.goalSlug)) ?? before;
+      return {
+        applied,
+        previousSpentUsdMicros: applied
+          ? Math.max(0, after.spentUsdMicros - delta)
+          : after.spentUsdMicros,
+        spentUsdMicros: after.spentUsdMicros,
+        budgetUsdMicros: after.budgetUsdMicros,
+        state: after.state,
+      };
     },
 
     async registerSession(sessionId: string, goalSlug: string): Promise<void> {

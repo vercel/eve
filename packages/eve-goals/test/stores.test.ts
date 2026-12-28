@@ -645,13 +645,13 @@ describe("createGoalHook", () => {
             db.exec(stmt);
             return { rows: [] };
           }
-          if (failNextUpdate?.fail && stmt.sql.includes("UPDATE goals SET spent_usd_micros")) {
+          if (failNextUpdate?.fail && stmt.sql.includes("INSERT OR IGNORE INTO goal_usage_keys")) {
             failNextUpdate.fail = false;
             throw new Error("Simulated interrupted write");
           }
           const prepared = db.prepare(stmt.sql);
           const args = stmt.args ?? [];
-          if (/^\s*SELECT\b/iu.test(stmt.sql)) {
+          if (/^\s*SELECT\b|\bRETURNING\b/iu.test(stmt.sql)) {
             return { rows: prepared.all(...args) as Array<Record<string, unknown>> };
           }
           prepared.run(...args);
