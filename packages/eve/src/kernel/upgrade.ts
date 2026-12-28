@@ -12,8 +12,8 @@ export interface CodeUpgradeState {
 
 export const codeUpgradeState = sessionStateSlot<CodeUpgradeState>(SESSION_STATE_KEYS.codeUpgrade);
 
-export function canUpgradeSession(wait: SessionWait, hasWorkflowTasks: boolean): boolean {
-  return wait.kind === "idle" && !hasWorkflowTasks;
+export function canUpgradeSession(wait: SessionWait, hasWorkingTasks: boolean): boolean {
+  return wait.kind === "idle" && !hasWorkingTasks;
 }
 
 export function readCodeUpgradeState(state: StateMap | undefined): CodeUpgradeState | undefined {

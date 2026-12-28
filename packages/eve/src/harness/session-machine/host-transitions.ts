@@ -60,6 +60,7 @@ export function forwardedFrom(deliveryId: string): string {
 }
 
 export type TaskCancelReason =
+  | "code-upgrade"
   | "superseded-by-message"
   | "task-cancel"
   | "turn-cancelled"

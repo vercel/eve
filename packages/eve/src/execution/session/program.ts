@@ -38,6 +38,7 @@ import {
 } from "#execution/session/workflow-tool-run.js";
 import {
   hasWorkingDetachedTasks,
+  idleResumableWorkflowTaskIds,
   isContinuationWakeMessage,
   toContinuationWake,
 } from "#execution/tools/workflow/continuation-state.js";
@@ -332,6 +333,21 @@ async function runSessionLoop(
       return;
     }
   };
+  const retireIdleServeTasks = async (): Promise<void> => {
+    if (host.cancelWork === undefined) return;
+    const taskIds = idleResumableWorkflowTaskIds(cursor.sessionState.snapshot.session.state);
+    if (taskIds.length === 0) return;
+    await cursor
+      .advance((state) =>
+        host.cancelWork!({
+          ...state,
+          endResumable: true,
+          reason: "code-upgrade",
+          taskIds,
+        }),
+      )
+      .catch(() => undefined);
+  };
   const upgradeOnceIdle = async (): Promise<void> => {
     if (codeUpgrade === undefined) return;
     while (!inbox.hasPending() && !upgraded) {
@@ -377,6 +393,7 @@ async function runSessionLoop(
           },
         },
       }));
+      if (outcome === "upgraded") await retireIdleServeTasks();
       return;
     }
   };
@@ -530,6 +547,7 @@ async function runSessionLoop(
           });
         return await awaitPrewarmedAction();
       case "parked":
+        await retireIdleServeTasks();
         return await awaitPrewarmedAction();
       case "turn": {
         const { input } = boot.start;

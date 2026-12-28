@@ -22,17 +22,15 @@ import {
 import { sessionWait } from "#kernel/wait.js";
 import { isObject } from "#shared/guards.js";
 
-export function hasWorkflowToolTasks(state: SessionStateMap | undefined): boolean {
+export function hasWorkingWorkflowTasks(state: SessionStateMap | undefined): boolean {
   for (const entry of foregroundContinuations(state)) {
     if (entry.kind === "workflow-tool") return true;
   }
   for (const entry of detachedContinuations(state)) {
-    if (
-      entry.kind === "workflow-tool" &&
-      (!isObject(entry.state) || entry.state.cancelled !== true)
-    ) {
-      return true;
-    }
+    if (entry.kind !== "workflow-tool") continue;
+    if (!isObject(entry.state)) return true;
+    if (entry.state.cancelled === true) continue;
+    if (!Array.isArray(entry.state.activeCalls) || entry.state.activeCalls.length > 0) return true;
   }
   return false;
 }
@@ -44,7 +42,7 @@ export function isSessionStateEligibleForUpgrade(
   const view = sessionView(storedProjection(state), state);
   const continuations = [...foregroundContinuations(state), ...detachedContinuations(state)];
   const wait = sessionWait(waitFactsOf(view, state), now, continuations);
-  return canUpgradeSession(wait, hasWorkflowToolTasks(state));
+  return canUpgradeSession(wait, hasWorkingWorkflowTasks(state));
 }
 
 export async function evaluateSessionCodeUpgrade(input: {
@@ -71,7 +69,7 @@ export async function evaluateSessionCodeUpgrade(input: {
     ...detachedContinuations(session.state),
   ];
   const wait = sessionWait(waitFactsOf(view, session.state), now, continuations);
-  const eligible = canUpgradeSession(wait, hasWorkflowToolTasks(session.state));
+  const eligible = canUpgradeSession(wait, hasWorkingWorkflowTasks(session.state));
 
   if (!eligible) {
     if (state?.upgradeAt !== undefined) {
