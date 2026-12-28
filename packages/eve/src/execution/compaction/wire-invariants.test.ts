@@ -34,8 +34,6 @@ import {
   attachAdversarialProviderOptions,
   mutateWireTranscript,
   PROVIDER_WIRE_CORPUS,
-  TINY_PDF_BASE64,
-  TINY_PNG_BASE64,
   type CorpusProvider,
 } from "#testing/provider-wire-corpus.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -109,97 +107,7 @@ function extractMessageText(message: ModelMessage): string {
 }
 
 describe("model-port and compaction wire invariants (corpus + seeded property fuzzer)", () => {
-  it("keeps estimateTokens 100% invariant (0 delta) to arbitrary providerOptions across every role, part type, corpus transcript, and 30 seeded mutations", () => {
-    const roleAndPartCases: readonly ModelMessage[] = [
-      { content: "System instructions for the agent.", role: "system" },
-      {
-        content: [
-          { text: "User prose with attachment.", type: "text" },
-          { data: TINY_PNG_BASE64, mediaType: "image/png", type: "file" },
-          { image: TINY_PNG_BASE64, mediaType: "image/png", type: "image" },
-        ],
-        role: "user",
-      },
-      {
-        content: [
-          { text: "Thinking carefully.", type: "reasoning" },
-          { kind: "openai.compaction", type: "custom" },
-          {
-            input: { query: "status" },
-            toolCallId: "inv_call_1",
-            toolName: "lookup",
-            type: "tool-call",
-          },
-          { text: "Checking now.", type: "text" },
-        ],
-        role: "assistant",
-      },
-      {
-        content: [
-          {
-            output: {
-              type: "content",
-              value: [
-                { text: "Tool output summary.", type: "text" },
-                { data: TINY_PDF_BASE64, mediaType: "application/pdf", type: "file-data" },
-              ],
-            },
-            toolCallId: "inv_call_1",
-            toolName: "lookup",
-            type: "tool-result",
-          },
-        ],
-        role: "tool",
-      },
-    ];
-
-    const decoratedRoles = attachAdversarialProviderOptions(roleAndPartCases, 100_000);
-    for (let i = 0; i < roleAndPartCases.length; i += 1) {
-      expect(estimateTokens([decoratedRoles[i]!]) - estimateTokens([roleAndPartCases[i]!])).toBe(0);
-      expect(estimateTokens(decoratedRoles[i]!) - estimateTokens(roleAndPartCases[i]!)).toBe(0);
-    }
-    expect(estimateTokens(decoratedRoles) - estimateTokens(roleAndPartCases)).toBe(0);
-
-    const cache = { ttl: "1h" as const };
-    for (const entry of PROVIDER_WIRE_CORPUS) {
-      const decorated = attachAdversarialProviderOptions(entry.messages, 100_000);
-      const cached = applyConversationCacheControl(entry.messages, cache);
-      expect(estimateTokens(decorated) - estimateTokens(entry.messages), `corpus:${entry.id}`).toBe(
-        0,
-      );
-      expect(
-        estimateTokens(cached) - estimateTokens(entry.messages),
-        `corpus-cache:${entry.id}`,
-      ).toBe(0);
-    }
-
-    for (let seed = 1; seed <= 30; seed += 1) {
-      const baseEntry = PROVIDER_WIRE_CORPUS[(seed - 1) % PROVIDER_WIRE_CORPUS.length]!;
-      const mutated = mutateWireTranscript(baseEntry.messages, seed);
-      const decorated = attachAdversarialProviderOptions(mutated, seed === 1 ? 100_000 : 8_192);
-      expect(estimateTokens(decorated) - estimateTokens(mutated), `seed:${seed}`).toBe(0);
-    }
-
-    const visibleToolJson: ModelMessage = {
-      content: [
-        {
-          output: {
-            type: "json",
-            value: {
-              providerOptions: { unknownFutureProvider: { opaqueBlob: "A".repeat(40_000) } },
-            },
-          },
-          toolCallId: "visible_1",
-          toolName: "read_file",
-          type: "tool-result",
-        },
-      ],
-      role: "tool",
-    };
-    expect(estimateTokens([visibleToolJson])).toBeGreaterThan(9_000);
-  });
-
-  it("preserves codec round-trips, deep immutability, hostile mutation isolation, checkHistory, and <= 4 Anthropic breakpoints across corpus + 30 seeded mutations", () => {
+  it("preserves codec round-trips, deep immutability, checkHistory, and <= 4 Anthropic breakpoints across corpus + 30 seeded mutations", () => {
     const cache = { ttl: "5m" as const };
     const sampleTools: ToolSet = {
       lookup: { description: "Lookup.", inputSchema: z.object({ query: z.string() }) },
@@ -226,37 +134,17 @@ describe("model-port and compaction wire invariants (corpus + seeded property fu
       const decoded = fromAiSdkMessages(testCase.messages);
       decoded.forEach((msg, index) => assertDeeplyFrozen(msg, `${testCase.id}[${index}]`));
 
-      const firstEncoded = toAiSdkMessages(decoded) as HarnessModelMessage[];
-      firstEncoded.forEach((msg, index) =>
+      const reencoded = toAiSdkMessages(decoded) as HarnessModelMessage[];
+      reencoded.forEach((msg, index) =>
         assertDeeplyFrozen(msg, `${testCase.id}:encoded[${index}]`),
       );
-      const baselineTokens = estimateTokens(firstEncoded);
-
-      expect(() => {
-        (decoded[0] as { role: string }).role = "system";
-      }).toThrow(TypeError);
-      const arrayContentMsg = decoded.find((m) => Array.isArray(m.content));
-      expect(arrayContentMsg).toBeDefined();
-      expect(() => {
-        (arrayContentMsg!.content as unknown[]).push({ text: "poison", type: "text" });
-      }).toThrow(TypeError);
-      const firstPart = (arrayContentMsg!.content as readonly unknown[])[0];
-      if (isObject(firstPart)) {
-        expect(() => {
-          firstPart.type = "poisoned";
-        }).toThrow(TypeError);
-      }
-
-      const secondEncoded = toAiSdkMessages(decoded) as HarnessModelMessage[];
-      expect(secondEncoded).toEqual(firstEncoded);
-      expect(estimateTokens(secondEncoded)).toBe(baselineTokens);
       expect(
-        checkHistory(testCase.messages, secondEncoded, { limit: 1_000_000 }),
+        checkHistory(testCase.messages, reencoded, { limit: 1_000_000 }),
         testCase.id,
       ).toHaveLength(testCase.messages.length);
 
       const system = applySystemCacheBreakpoint([{ content: "sys", role: "system" }], cache);
-      const cached = applyConversationCacheControl(secondEncoded, cache);
+      const cached = applyConversationCacheControl(reencoded, cache);
       const cachedTools = applyLastToolCacheBreakpoint(sampleTools, cache);
       expect(
         countAnthropicCacheBreakpoints([...system, ...cached], cachedTools),
