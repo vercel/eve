@@ -278,46 +278,56 @@ jobs:
         run: bash .github/scripts/run-e2e-vercel-shard.sh
 
       - name: Report Workflow stress performance
-        if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress && matrix.label == 'agent-workflow-stress'
+        id: stress_report
+        if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress
+        env:
+          STRESS_FIXTURE: ${{ matrix.label }}
         run: |
-          node ./scripts/workflow-stress-report.mjs \
-            --artifacts e2e/fixtures/agent-workflow-stress/.eve/evals \
-            --json .artifacts/workflow-stress-report.json \
-            --markdown .artifacts/workflow-stress-report.md
-          cat .artifacts/workflow-stress-report.md >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          case "$STRESS_FIXTURE" in
+            agent-workflow-stress)
+              artifact_name="workflow-stress-performance"
+              report_json=".artifacts/workflow-stress-report.json"
+              report_md=".artifacts/workflow-stress-report.md"
+              evals_dir="e2e/fixtures/agent-workflow-stress/.eve/evals"
+              node ./scripts/workflow-stress-report.mjs \
+                --artifacts "$evals_dir" \
+                --json "$report_json" \
+                --markdown "$report_md"
+              ;;
+            agent-production-stress)
+              artifact_name="production-stress-performance"
+              report_json=".artifacts/production-stress-report.json"
+              report_md=".artifacts/production-stress-report.md"
+              evals_dir="e2e/fixtures/agent-production-stress/.eve/evals"
+              node ./scripts/workflow-stress-report.mjs \
+                --fixture agent-production-stress \
+                --artifacts "$evals_dir" \
+                --json "$report_json" \
+                --markdown "$report_md"
+              ;;
+            *)
+              echo "Unknown stress fixture: $STRESS_FIXTURE" >&2
+              exit 1
+              ;;
+          esac
+          cat "$report_md" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "artifact_name=$artifact_name"
+            echo "report_json=$report_json"
+            echo "report_md=$report_md"
+            echo "evals_dir=$evals_dir"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload Workflow stress performance
-        if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress && matrix.label == 'agent-workflow-stress'
+        if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress
         uses: actions/upload-artifact@v7
         with:
-          name: workflow-stress-performance
+          name: ${{ steps.stress_report.outputs.artifact_name }}
           path: |
-            .artifacts/workflow-stress-report.json
-            .artifacts/workflow-stress-report.md
-            e2e/fixtures/agent-workflow-stress/.eve/evals
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Report Production stress performance
-        if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress && matrix.label == 'agent-production-stress'
-        run: |
-          node ./scripts/workflow-stress-report.mjs \
-            --fixture agent-production-stress \
-            --artifacts e2e/fixtures/agent-production-stress/.eve/evals \
-            --json .artifacts/production-stress-report.json \
-            --markdown .artifacts/production-stress-report.md
-          cat .artifacts/production-stress-report.md >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload Production stress performance
-        if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress && matrix.label == 'agent-production-stress'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: production-stress-performance
-          path: |
-            .artifacts/production-stress-report.json
-            .artifacts/production-stress-report.md
-            e2e/fixtures/agent-production-stress/.eve/evals
+            ${{ steps.stress_report.outputs.report_json }}
+            ${{ steps.stress_report.outputs.report_md }}
+            ${{ steps.stress_report.outputs.evals_dir }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
@@ -411,46 +421,56 @@ jobs:
         run: bash .github/scripts/run-e2e-vercel-shard.sh
 
       - name: Report Workflow stress performance
-        if: success() && matrix.label == 'agent-workflow-stress'
+        id: stress_report
+        if: success()
+        env:
+          STRESS_FIXTURE: ${{ matrix.label }}
         run: |
-          node ./scripts/workflow-stress-report.mjs \
-            --artifacts e2e/fixtures/agent-workflow-stress/.eve/evals \
-            --json .artifacts/workflow-stress-report.json \
-            --markdown .artifacts/workflow-stress-report.md
-          cat .artifacts/workflow-stress-report.md >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          case "$STRESS_FIXTURE" in
+            agent-workflow-stress)
+              artifact_name="workflow-stress-performance"
+              report_json=".artifacts/workflow-stress-report.json"
+              report_md=".artifacts/workflow-stress-report.md"
+              evals_dir="e2e/fixtures/agent-workflow-stress/.eve/evals"
+              node ./scripts/workflow-stress-report.mjs \
+                --artifacts "$evals_dir" \
+                --json "$report_json" \
+                --markdown "$report_md"
+              ;;
+            agent-production-stress)
+              artifact_name="production-stress-performance"
+              report_json=".artifacts/production-stress-report.json"
+              report_md=".artifacts/production-stress-report.md"
+              evals_dir="e2e/fixtures/agent-production-stress/.eve/evals"
+              node ./scripts/workflow-stress-report.mjs \
+                --fixture agent-production-stress \
+                --artifacts "$evals_dir" \
+                --json "$report_json" \
+                --markdown "$report_md"
+              ;;
+            *)
+              echo "Unknown stress fixture: $STRESS_FIXTURE" >&2
+              exit 1
+              ;;
+          esac
+          cat "$report_md" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "artifact_name=$artifact_name"
+            echo "report_json=$report_json"
+            echo "report_md=$report_md"
+            echo "evals_dir=$evals_dir"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload Workflow stress performance
-        if: success() && matrix.label == 'agent-workflow-stress'
+        if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: workflow-stress-performance
+          name: ${{ steps.stress_report.outputs.artifact_name }}
           path: |
-            .artifacts/workflow-stress-report.json
-            .artifacts/workflow-stress-report.md
-            e2e/fixtures/agent-workflow-stress/.eve/evals
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Report Production stress performance
-        if: success() && matrix.label == 'agent-production-stress'
-        run: |
-          node ./scripts/workflow-stress-report.mjs \
-            --fixture agent-production-stress \
-            --artifacts e2e/fixtures/agent-production-stress/.eve/evals \
-            --json .artifacts/production-stress-report.json \
-            --markdown .artifacts/production-stress-report.md
-          cat .artifacts/production-stress-report.md >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload Production stress performance
-        if: success() && matrix.label == 'agent-production-stress'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: production-stress-performance
-          path: |
-            .artifacts/production-stress-report.json
-            .artifacts/production-stress-report.md
-            e2e/fixtures/agent-production-stress/.eve/evals
+            ${{ steps.stress_report.outputs.report_json }}
+            ${{ steps.stress_report.outputs.report_md }}
+            ${{ steps.stress_report.outputs.evals_dir }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
