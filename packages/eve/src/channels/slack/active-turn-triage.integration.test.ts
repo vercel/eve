@@ -1,35 +1,15 @@
-import { createHmac } from "node:crypto";
-
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { defaultSlackAuth } from "#channels/slack/defaults.js";
 import { slackChannel } from "#channels/slack/slackChannel.js";
+import { createSlackSimulator } from "#channels/slack/testing/index.js";
 import { createChannelHandler } from "#hosts/runtime/channel-route.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
 import type { ActiveTurnSnapshot } from "#shared/active-turn.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
-
-const SIGNING_SECRET = "slack-triage-test-secret";
-
-function signedSlackRequest(body: Record<string, unknown>): Request {
-  const serialized = JSON.stringify(body);
-  const timestamp = Math.floor(Date.now() / 1000);
-  const signature = `v0=${createHmac("sha256", SIGNING_SECRET)
-    .update(`v0:${timestamp}:${serialized}`)
-    .digest("hex")}`;
-  return new Request("https://example.test/eve/v1/slack", {
-    body: serialized,
-    headers: {
-      "content-type": "application/json",
-      "x-slack-request-timestamp": String(timestamp),
-      "x-slack-signature": signature,
-    },
-    method: "POST",
-  });
-}
 
 async function waitFor<T>(
   check: () => Promise<T | undefined> | T | undefined,
@@ -45,33 +25,16 @@ async function waitFor<T>(
 }
 
 describe("Slack onMessage Option A triage via ctx.activeTurn()", () => {
-  beforeEach(() => {
-    vi.stubEnv("SLACK_SIGNING_SECRET", SIGNING_SECRET);
-    vi.stubEnv("SLACK_BOT_TOKEN", "xoxb-test-token");
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string | URL | Request) => {
-        const url = String(input);
-        if (url.includes("conversations.info")) {
-          return Response.json({ channel: { is_private: false }, ok: true });
-        }
-        if (url.includes("conversations.replies")) {
-          return Response.json({ messages: [], ok: true });
-        }
-        if (url.includes("users.info")) {
-          return Response.json({ ok: true, user: { id: "U_ALICE", real_name: "Alice" } });
-        }
-        return Response.json({ ok: true, ts: "1700000001.000001" });
-      }),
-    );
-  });
-
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
-  });
-
   it("fast-paths active turn caller without calling classifier and drops another user's side-chat without tainting steeredBy", async () => {
+    const sim = createSlackSimulator({
+      botUserId: "U_BOT",
+      channels: [{ id: "C01", kind: "public", name: "deploy" }],
+      teamId: "T01",
+      users: [
+        { id: "U_ALICE", name: "alice", realName: "Alice" },
+        { id: "U_BOB", name: "bob", realName: "Bob" },
+      ],
+    });
     const seenPrompts: string[] = [];
     const model = createScriptedModel(
       (opts) => {
@@ -107,7 +70,7 @@ describe("Slack onMessage Option A triage via ctx.activeTurn()", () => {
     }[] = [];
 
     const channel = slackChannel({
-      credentials: { botToken: "xoxb-test-token", signingSecret: SIGNING_SECRET },
+      ...sim.channelOptions(),
       onAppMention: async (ctx, message) => ({
         auth: defaultSlackAuth(message, ctx),
         text: message.text,
@@ -146,47 +109,39 @@ describe("Slack onMessage Option A triage via ctx.activeTurn()", () => {
     const handler = createChannelHandler(agent, "slack");
 
     const threadTs = "1700000100.000100";
-    const postSlack = async (event: Record<string, unknown>, eventId: string) => {
+    const postSlack = async (request: Request) => {
       const pending: Promise<unknown>[] = [];
-      const response = await handler(
-        signedSlackRequest({
-          event,
-          event_id: eventId,
-          team_id: "T01",
-          type: "event_callback",
-        }),
-        { waitUntil: (promise) => void pending.push(promise) },
-      );
+      const response = await handler(request, {
+        waitUntil: (promise) => void pending.push(promise),
+      });
       expect(response.status).toBe(200);
       await Promise.allSettled(pending);
     };
 
     try {
       await postSlack(
-        {
-          channel: "C01",
-          event_ts: threadTs,
-          text: "<@U_BOT> deploy to us-east",
+        sim.messageRequest({
+          channelId: "C01",
+          eventId: "Ev_alice_start",
+          mention: true,
+          text: "deploy to us-east",
           ts: threadTs,
-          type: "app_mention",
-          user: "U_ALICE",
-        },
-        "Ev_alice_start",
+          userId: "U_ALICE",
+        }),
       );
 
       await waitFor(() => (seenPrompts.length >= 1 ? true : undefined));
 
       await postSlack(
-        {
-          channel: "C01",
-          event_ts: "1700000100.000200",
+        sim.messageRequest({
+          channelId: "C01",
+          eventId: "Ev_bob_sidechat",
+          mention: false,
           text: "anyone want lunch?",
-          thread_ts: threadTs,
+          threadTs,
           ts: "1700000100.000200",
-          type: "message",
-          user: "U_BOB",
-        },
-        "Ev_bob_sidechat",
+          userId: "U_BOB",
+        }),
       );
 
       expect(classifySideChat).toHaveBeenCalledTimes(1);
@@ -200,16 +155,15 @@ describe("Slack onMessage Option A triage via ctx.activeTurn()", () => {
       expect(observedSnapshots[0]?.active?.steeredBy).toBeUndefined();
 
       await postSlack(
-        {
-          channel: "C01",
-          event_ts: "1700000100.000300",
+        sim.messageRequest({
+          channelId: "C01",
+          eventId: "Ev_alice_followup",
+          mention: false,
           text: "actually use eu-west",
-          thread_ts: threadTs,
+          threadTs,
           ts: "1700000100.000300",
-          type: "message",
-          user: "U_ALICE",
-        },
-        "Ev_alice_followup",
+          userId: "U_ALICE",
+        }),
       );
 
       expect(classifySideChat).toHaveBeenCalledTimes(1);

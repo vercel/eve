@@ -1,8 +1,7 @@
-import { createHmac } from "node:crypto";
-
 import type { ActiveTurnSnapshot } from "eve/sessions";
 import { defineEval } from "eve/evals";
 import { equals, includes } from "eve/evals/expect";
+import { createSlackSimulator } from "eve/experimental/channels/slack/testing";
 
 import { postChannel } from "./custom-channels/shared";
 
@@ -44,24 +43,16 @@ export default defineEval({
     const threadTs = `${Math.floor(Date.now() / 1000)}.100001`;
     const gateKey = crypto.randomUUID();
 
-    const postSlackEvent = async (event: Record<string, unknown>, eventId: string) => {
-      const body = JSON.stringify({
-        event,
-        event_id: eventId,
-        team_id: "T_TRIAGE",
-        type: "event_callback",
-      });
-      const timestamp = String(Math.floor(Date.now() / 1000));
-      const signature = `v0=${createHmac("sha256", SIGNING_SECRET)
-        .update(`v0:${timestamp}:${body}`)
-        .digest("hex")}`;
+    const sim = createSlackSimulator({
+      botUserId: "U_BOT",
+      signingSecret: SIGNING_SECRET,
+      teamId: "T_TRIAGE",
+    });
+
+    const postSlackRequest = async (request: Request) => {
       const response = await t.target.fetch("/eve/v1/slack", {
-        body,
-        headers: {
-          "content-type": "application/json",
-          "x-slack-request-timestamp": timestamp,
-          "x-slack-signature": signature,
-        },
+        body: await request.text(),
+        headers: request.headers,
         method: "POST",
       });
       await t.require(response.status, equals(200));
@@ -79,16 +70,15 @@ export default defineEval({
     const initial = await readTriageState();
     await t.require(initial, equals({ sessionId: null, snapshot: null, triageLog: [] }));
 
-    await postSlackEvent(
-      {
-        channel: channelId,
-        event_ts: threadTs,
-        text: `<@U_BOT> Alice is starting the release checklist for ROLLOUT_BRIEF:${gateKey}.`,
+    await postSlackRequest(
+      sim.messageRequest({
+        channelId,
+        eventId: `Ev_alice_start_${gateKey}`,
+        mention: true,
+        text: `Alice is starting the release checklist for ROLLOUT_BRIEF:${gateKey}.`,
         ts: threadTs,
-        type: "app_mention",
-        user: "U_ALICE",
-      },
-      `Ev_alice_start_${gateKey}`,
+        userId: "U_ALICE",
+      }),
     );
 
     const activeState = await pollUntil(async () => {
@@ -110,17 +100,16 @@ export default defineEval({
     );
     await t.require(activeState.snapshot?.steeredBy, equals(undefined));
 
-    await postSlackEvent(
-      {
-        channel: channelId,
-        event_ts: `${Math.floor(Date.now() / 1000)}.100002`,
+    await postSlackRequest(
+      sim.messageRequest({
+        channelId,
+        eventId: `Ev_bob_sidechat_${gateKey}`,
+        mention: false,
         text: "Anyone up for coffee after lunch?",
-        thread_ts: threadTs,
+        threadTs,
         ts: `${Math.floor(Date.now() / 1000)}.100002`,
-        type: "message",
-        user: "U_BOB",
-      },
-      `Ev_bob_sidechat_${gateKey}`,
+        userId: "U_BOB",
+      }),
     );
 
     const afterSideChat = await pollUntil(async () => {
@@ -134,17 +123,16 @@ export default defineEval({
     await t.require(afterSideChat.triageLog[0]?.decision, equals("drop_sidechat"));
     await t.require(afterSideChat.snapshot?.steeredBy, equals(undefined));
 
-    await postSlackEvent(
-      {
-        channel: channelId,
-        event_ts: `${Math.floor(Date.now() / 1000)}.100003`,
+    await postSlackRequest(
+      sim.messageRequest({
+        channelId,
+        eventId: `Ev_alice_followup_${gateKey}`,
+        mention: false,
         text: "Please switch the target region to eu-west.",
-        thread_ts: threadTs,
+        threadTs,
         ts: `${Math.floor(Date.now() / 1000)}.100003`,
-        type: "message",
-        user: "U_ALICE",
-      },
-      `Ev_alice_followup_${gateKey}`,
+        userId: "U_ALICE",
+      }),
     );
 
     const afterAliceFollowUp = await pollUntil(async () => {
@@ -162,17 +150,16 @@ export default defineEval({
     await t.require(afterAliceFollowUp.triageLog[1]?.decision, equals("steer_caller"));
     await t.require(afterAliceFollowUp.snapshot?.steeredBy, equals(undefined));
 
-    await postSlackEvent(
-      {
-        channel: channelId,
-        event_ts: `${Math.floor(Date.now() / 1000)}.100004`,
+    await postSlackRequest(
+      sim.messageRequest({
+        channelId,
+        eventId: `Ev_bob_rollout_${gateKey}`,
+        mention: false,
         text: "Rollout update: include the EU status link.",
-        thread_ts: threadTs,
+        threadTs,
         ts: `${Math.floor(Date.now() / 1000)}.100004`,
-        type: "message",
-        user: "U_BOB",
-      },
-      `Ev_bob_rollout_${gateKey}`,
+        userId: "U_BOB",
+      }),
     );
 
     const afterBobSteer = await pollUntil(async () => {

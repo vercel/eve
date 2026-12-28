@@ -5,15 +5,36 @@ import {
   slackContinuationToken,
   type SlackChannel,
 } from "eve/channels/slack";
+import { createSlackSimulator } from "eve/experimental/channels/slack/testing";
 
-import { readTriageDecisions, recordTriageDecision, slackApiStub } from "../lib/turn-state";
+import { readTriageDecisions, recordTriageDecision } from "../lib/turn-state";
+
+const simulator = createSlackSimulator({
+  botId: "B_E2E_BOT",
+  botToken: "xoxb-e2e-agent-channels",
+  botUserId: "U_BOT",
+  signingSecret: "e2e-slack-signing-secret",
+  teamId: "T_TRIAGE",
+  users: [
+    {
+      displayName: "alice",
+      email: "alice@example.com",
+      id: "U_ALICE",
+      name: "alice",
+      realName: "Alice",
+    },
+    {
+      displayName: "bob",
+      email: "bob@example.com",
+      id: "U_BOB",
+      name: "bob",
+      realName: "Bob",
+    },
+  ],
+});
 
 const slack = slackChannel({
-  api: { fetch: slackApiStub },
-  credentials: {
-    botToken: "xoxb-e2e-agent-channels",
-    signingSecret: "e2e-slack-signing-secret",
-  },
+  ...simulator.channelOptions(),
   onAppMention(ctx, message) {
     return { auth: defaultSlackAuth(message, ctx) };
   },
