@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { defineTool, type ChildSessionEvent } from "#embed/core-entry.js";
+import { createCoreActorRuntime } from "#embed/core-actor.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { storedProjection } from "#harness/session-machine/view.js";
@@ -779,5 +780,39 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
       'Cannot downgrade live child session "guarded" from human approval relay.',
       expect.stringContaining('Child session "guarded" is already open for target'),
     ]);
+  });
+
+  it("releases dynamically bound child runtimes when parent sessions stop and bounds the cache", async () => {
+    const runtime = createCoreActorRuntime(
+      {
+        defaultTools: false,
+        model: createScriptedModel(["ok"]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      { storage: memory() },
+    );
+    const dynamicOverride = (tag: string) => ({
+      model: {
+        dynamicBinding: { at: "2026-01-01T00:00:00.000Z", memos: { tag }, position: 0 },
+        id: "openai/gpt-5.4",
+      },
+    });
+
+    const p0ChildId = "parent-0::sub::task-0";
+    const first = runtime.subagent?.("agent", dynamicOverride("p0"), p0ChildId);
+    expect(first).toBeDefined();
+    expect(runtime.subagent?.("agent", dynamicOverride("p0"), p0ChildId)).toBe(first);
+
+    await runtime.stopTasks("parent-0");
+    const rebuiltAfterStop = runtime.subagent?.("agent", dynamicOverride("p0"), p0ChildId);
+    expect(rebuiltAfterStop).toBeDefined();
+    expect(rebuiltAfterStop).not.toBe(first);
+
+    for (let i = 1; i <= 40; i++) {
+      const cid = `parent-${i}::sub::task-${i}`;
+      runtime.subagent?.("agent", dynamicOverride(`p${i}`), cid);
+    }
+    const rebuiltAfterEviction = runtime.subagent?.("agent", dynamicOverride("p0"), p0ChildId);
+    expect(rebuiltAfterEviction).not.toBe(rebuiltAfterStop);
   });
 });

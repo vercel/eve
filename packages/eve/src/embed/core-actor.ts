@@ -338,6 +338,7 @@ export function createCoreActorRuntime(
     ...withSubagentTasks(fenced, {
       flushErrors: sessionsHost.flushErrors,
       now: options.now,
+      onTasksStopped: sessionsHost.releaseChildren,
       rootOf,
       subagent: (t, overrides, childSessionId) =>
         sessionsHost.subagent(t, overrides, childSessionId) ?? sessionsHost.dynamicTarget(t),

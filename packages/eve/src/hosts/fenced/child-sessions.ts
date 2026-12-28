@@ -495,6 +495,7 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
   options: {
     readonly flushErrors?: (sessionId: string) => Promise<void>;
     readonly now?: () => number;
+    readonly onTasksStopped?: (sessionId: string) => void;
     readonly rootOf: (sessionId: string) => Promise<string | undefined>;
     readonly subagent?: (
       target: string,
@@ -632,8 +633,12 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
     },
     async stopTasks(sid) {
       let ok = true;
-      for (const { child, childSessionId } of await options.tasksOf(sid))
-        if (!(await stopChild(child, childSessionId))) ok = false;
+      try {
+        for (const { child, childSessionId } of await options.tasksOf(sid))
+          if (!(await stopChild(child, childSessionId))) ok = false;
+      } finally {
+        options.onTasksStopped?.(sid);
+      }
       return ok;
     },
     async wake(sid, opts) {
@@ -686,6 +691,7 @@ export function createChildSessionsHost<
   readonly dynamicTarget: (target: string) => CoreActorRuntime | undefined;
   readonly flushErrors: (parentSessionId: string) => Promise<void>;
   readonly hasTargets: () => boolean;
+  readonly releaseChildren: (parentSessionId: string) => void;
   readonly subagent: (
     target: string,
     overrides?: ChildSessionRuntimeOverrides,
@@ -696,6 +702,20 @@ export function createChildSessionsHost<
   const overrideRuntimes = new Map<string, CoreActorRuntime>();
   const liveChildRuntimes = new Map<string, CoreActorRuntime>();
   const MAX_OVERRIDE_RUNTIMES = 32;
+  const cacheBounded = (
+    cache: Map<string, CoreActorRuntime>,
+    key: string,
+    runtime: CoreActorRuntime,
+  ): CoreActorRuntime => {
+    cache.delete(key);
+    cache.set(key, runtime);
+    while (cache.size > MAX_OVERRIDE_RUNTIMES) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+    return runtime;
+  };
   const stableOverrideKey = (target: string, overrides: ChildSessionRuntimeOverrides): string => {
     const model = overrides.model;
     const stableModel =
@@ -752,28 +772,23 @@ export function createChildSessionsHost<
     ) {
       if (childSessionId !== undefined) {
         const live = liveChildRuntimes.get(childSessionId);
-        if (live !== undefined) return live;
-        const created = adapter.child(target, def, [...baseRoute, target], overrides);
-        liveChildRuntimes.set(childSessionId, created);
-        return created;
+        if (live !== undefined) return cacheBounded(liveChildRuntimes, childSessionId, live);
+        return cacheBounded(
+          liveChildRuntimes,
+          childSessionId,
+          adapter.child(target, def, [...baseRoute, target], overrides),
+        );
       }
       return adapter.child(target, def, [...baseRoute, target], overrides);
     }
     const key = stableOverrideKey(target, overrides);
     const cached = overrideRuntimes.get(key);
-    if (cached !== undefined) {
-      overrideRuntimes.delete(key);
-      overrideRuntimes.set(key, cached);
-      return cached;
-    }
-    const created = adapter.child(target, def, [...baseRoute, target], overrides);
-    overrideRuntimes.set(key, created);
-    while (overrideRuntimes.size > MAX_OVERRIDE_RUNTIMES) {
-      const oldest = overrideRuntimes.keys().next().value;
-      if (oldest === undefined) break;
-      overrideRuntimes.delete(oldest);
-    }
-    return created;
+    if (cached !== undefined) return cacheBounded(overrideRuntimes, key, cached);
+    return cacheBounded(
+      overrideRuntimes,
+      key,
+      adapter.child(target, def, [...baseRoute, target], overrides),
+    );
   };
   const readMap = async (pid: string, store?: SessionStore) =>
     readChildSessionsState(
@@ -1150,7 +1165,7 @@ export function createChildSessionsHost<
           openOverrides.model.dynamicBinding !== undefined &&
           !liveChildRuntimes.has(rec.childSessionId)
         ) {
-          liveChildRuntimes.set(rec.childSessionId, child);
+          cacheBounded(liveChildRuntimes, rec.childSessionId, child);
         }
         const turnId = env.store?.position().turnId;
         if (env.store && turnId) {
@@ -1347,6 +1362,12 @@ export function createChildSessionsHost<
     dynamicTarget: (t) => runtimes.get(t),
     hasTargets: () =>
       Object.keys(predefined).length > 0 || dynamicDefs.size > 0 || runtimes.size > 0,
+    releaseChildren(parentSessionId) {
+      const prefix = `${parentSessionId}${SP.SUBAGENT_SESSION_MARKER}`;
+      for (const childSessionId of liveChildRuntimes.keys()) {
+        if (childSessionId.startsWith(prefix)) liveChildRuntimes.delete(childSessionId);
+      }
+    },
     inspectChildWaits(runtime, store, summaries) {
       const cbs = runtime.ctx.get(RelayedAuthorizationCallbacksKey);
       const { interactions } = store.view().projection.view;
