@@ -68,6 +68,11 @@ import {
 import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import type { CodeUpgradePort } from "#context/core-host.js";
+import { harnessObserverContext } from "#definitions/harness/context.js";
+import { evaluateCodeUpgrade } from "#definitions/harness/stack.js";
+import { deserializeContext } from "#execution/session/serialize-context.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import { readCodeUpgradeState } from "#kernel/upgrade.js";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
 import { writeAgentReference } from "#execution/session/session-agent-key.js";
 import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
@@ -388,12 +393,35 @@ export function createLocalRuntime(
         ? sessionHost
         : {
             ...sessionHost,
-            codeUpgrade: (): CodeUpgradePort => ({
+            codeUpgrade: (snapshot): CodeUpgradePort => ({
               get currentRevision() {
                 return pinned!.revision;
               },
               transferCost: "zero",
-              async upgrade() {
+              async upgrade(targetRevision) {
+                const latest = options.agentSource!();
+                if (latest.revision === pinned!.revision) return "retained";
+                if (targetRevision === "") {
+                  const live = snapshot();
+                  const state = live.sessionState.snapshot.session.state;
+                  const upgradeState = readCodeUpgradeState(state);
+                  const stack = await pinned!.agent.harness();
+                  const ctx = await deserializeContext(live.serializedContext);
+                  const decision = await evaluateCodeUpgrade(stack, {
+                    ...harnessObserverContext(ctx, {
+                      history: live.history,
+                      sessionId,
+                      view: storedProjection(state).view,
+                    }),
+                    currentRevision: pinned!.revision,
+                    ...(upgradeState?.lastUpgradedAt !== undefined && {
+                      lastUpgradedAt: upgradeState.lastUpgradedAt,
+                    }),
+                    targetRevision: latest.revision,
+                    transferCost: "zero",
+                  });
+                  if (decision === "skip" || decision.afterIdleMs > 0) return "retained";
+                }
                 return swapPinnedAgent();
               },
             }),

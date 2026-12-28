@@ -11,7 +11,10 @@ import {
   type SessionInboxTransport,
 } from "#execution/session-inbox/inbox.js";
 import type { SessionBoot, SessionHost } from "#execution/session/program.js";
-import { runLegacyV30HandoffSuccessor } from "#hosts/workflow/session/code-upgrade.js";
+import {
+  runLegacyV30HandoffSuccessor,
+  runWorkflowUpgradeSuccessor,
+} from "#hosts/workflow/session/code-upgrade.js";
 import { readCodeUpgradeState } from "#kernel/upgrade.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 
@@ -297,5 +300,26 @@ describe("Workflow <1.31 -> 1.31+ code upgrade bridge", () => {
     await new Promise((resolve) => setImmediate(resolve));
 
     expect(runtimeMocks.resumeHook).not.toHaveBeenCalled();
+  });
+
+  it("preserves capabilities across native Workflow code upgrades", async () => {
+    const sessionId = "wrun_native_caps";
+    const result = await runWorkflowUpgradeSuccessor({
+      admittedDeliveryKeys: [],
+      anchorToken: `eve:session:${sessionId}:anchor`,
+      capabilities: { requestInput: true },
+      claimedTokens: [sessionCommandHookToken(sessionId)],
+      confirmToken: `eve:session:${sessionId}:upgrade:r1:1`,
+      history: [],
+      serializedContext: {},
+      sessionId,
+      sessionState: createDurableSessionState({
+        session: { compaction: {}, continuationToken: "", sessionId, state: {} },
+      }),
+      sessionWritable: new WritableStream<Uint8Array>(),
+    });
+
+    expect(result).toEqual({ output: "final-131-output" });
+    expect(mocks.runPreparedCalls[0]!.boot.capabilities).toEqual({ requestInput: true });
   });
 });

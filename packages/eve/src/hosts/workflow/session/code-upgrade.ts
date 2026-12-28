@@ -39,6 +39,7 @@ const UPGRADE_CONFIRM_TIMEOUT_MS = 30_000;
 export interface WorkflowUpgradeInput {
   readonly admittedDeliveryKeys: readonly string[];
   readonly anchorToken: string;
+  readonly capabilities?: SessionCapabilities;
   readonly claimedTokens: readonly string[];
   readonly confirmToken: string;
   readonly history: HarnessModelMessage[];
@@ -72,7 +73,10 @@ async function claimAliasesThenStable(
 }
 
 export function workflowCodeUpgradeHost(
-  boot: Pick<SessionBoot, "retention" | "sessionId" | "sessionTimeoutControl" | "sessionWritable">,
+  boot: Pick<
+    SessionBoot,
+    "capabilities" | "retention" | "sessionId" | "sessionTimeoutControl" | "sessionWritable"
+  >,
   inbox: SessionInboxHandle,
   options: {
     readonly anchorToken: string;
@@ -99,6 +103,7 @@ export function workflowCodeUpgradeHost(
           upgrade: {
             admittedDeliveryKeys: live.admittedDeliveryKeys,
             anchorToken: options.anchorToken,
+            ...(boot.capabilities !== undefined && { capabilities: boot.capabilities }),
             claimedTokens: live.claimedTokens,
             confirmToken,
             history: live.history,
@@ -231,6 +236,7 @@ export async function runWorkflowUpgradeSuccessor(
   return await runUpgradedSuccessor({
     admittedDeliveryKeys: upgrade.admittedDeliveryKeys,
     anchorToken: upgrade.anchorToken,
+    ...(upgrade.capabilities !== undefined && { capabilities: upgrade.capabilities }),
     history: upgrade.history,
     inbox,
     retention: upgrade.retention,

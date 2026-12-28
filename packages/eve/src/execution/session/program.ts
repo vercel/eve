@@ -480,21 +480,26 @@ async function runSessionLoop(
       !sessionBusy() &&
       isSessionStateEligibleForUpgrade(cursor.sessionState.snapshot.session.state, Date.now())
     ) {
-      const outcome = await codeUpgrade.upgrade("").catch(() => "retained" as const);
-      if (outcome === "upgraded") {
-        cursor.updateSessionState((current) =>
-          replaceDurableSessionSnapshot({
-            session: {
-              ...current.snapshot.session,
-              state: writeCodeUpgradeState(
-                current.snapshot.session.state,
-                recordCodeUpgradeCompleted(Date.now()),
-              ),
-            },
-            state: current,
-          }),
-        );
-        await retireIdleServeTasks(false);
+      const pendingUpgradeAt = readCodeUpgradeState(
+        cursor.sessionState.snapshot.session.state,
+      )?.upgradeAt;
+      if (pendingUpgradeAt === undefined || pendingUpgradeAt <= Date.now()) {
+        const outcome = await codeUpgrade.upgrade("").catch(() => "retained" as const);
+        if (outcome === "upgraded") {
+          cursor.updateSessionState((current) =>
+            replaceDurableSessionSnapshot({
+              session: {
+                ...current.snapshot.session,
+                state: writeCodeUpgradeState(
+                  current.snapshot.session.state,
+                  recordCodeUpgradeCompleted(Date.now()),
+                ),
+              },
+              state: current,
+            }),
+          );
+          await retireIdleServeTasks(false);
+        }
       }
     }
     idleWindow = undefined;

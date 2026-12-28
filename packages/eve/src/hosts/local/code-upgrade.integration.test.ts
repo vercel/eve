@@ -195,4 +195,43 @@ describe("LocalRuntime session-scoped pinning and idle code upgrade", () => {
       await runtime.dispose();
     }
   });
+
+  it("honors harness: false and does not swap agentSource before turns", async () => {
+    const v1Agent = await createAgent({
+      experimental: { harness: false },
+      model: markMockModel(
+        new MockLanguageModelV4({
+          doStream: async () => textStreamResult("from-v1"),
+          modelId: "scripted-no-upgrade-v1",
+          provider: "eve-test",
+        }),
+      ),
+      modelContextWindowTokens: 200_000,
+      name: "local-no-upgrade",
+      sandbox: JustBashSandbox.environment(),
+    });
+    const v2Agent = await createAgent({
+      experimental: { harness: false },
+      model: markMockModel(
+        new MockLanguageModelV4({
+          doStream: async () => textStreamResult("from-v2"),
+          modelId: "scripted-no-upgrade-v2",
+          provider: "eve-test",
+        }),
+      ),
+      modelContextWindowTokens: 200_000,
+      name: "local-no-upgrade",
+      sandbox: JustBashSandbox.environment(),
+    });
+    let current = { agent: v1Agent, revision: "rev-1" };
+    const runtime = createLocalRuntime({ agent: v1Agent }, { agentSource: () => current });
+    try {
+      const session = await createSession(v1Agent, { runtime });
+      expect((await (await session.send("t1")).result()).reply).toBe("from-v1");
+      current = { agent: v2Agent, revision: "rev-2" };
+      expect((await (await session.send("t2")).result()).reply).toBe("from-v1");
+    } finally {
+      await runtime.dispose();
+    }
+  });
 });
