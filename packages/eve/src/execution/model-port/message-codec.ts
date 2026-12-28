@@ -16,6 +16,7 @@ import { isObject } from "#shared/guards.js";
 import type { HistoryMessageKind } from "#shared/history-message.js";
 import { createModelCallError } from "#shared/model-error.js";
 import { definedFields } from "#shared/objects.js";
+import { isDeeplyFrozenData } from "#shared/value-delta.js";
 
 const MESSAGE_OPTIONS_MARKER = "__eveMessageProviderOptions";
 const ENCODED_URL_MARKER = "__eveUrl";
@@ -131,7 +132,43 @@ function copySafeRecord(
   return out;
 }
 
+const fromAiSdkCache = new WeakMap<ModelMessage, EveModelMessage>();
+const toAiSdkCache = new WeakMap<EveModelMessage, ModelMessage>();
+
+function deepFreeze<T>(root: T): T {
+  if (root === null || typeof root !== "object" || ArrayBuffer.isView(root)) return root;
+  const stack: object[] = [root as object];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (ArrayBuffer.isView(current) || Object.isFrozen(current)) continue;
+    Object.freeze(current);
+    if (Array.isArray(current)) {
+      for (let i = 0; i < current.length; i += 1) {
+        const entry: unknown = current[i];
+        if (entry !== null && typeof entry === "object" && !ArrayBuffer.isView(entry)) {
+          stack.push(entry);
+        }
+      }
+      continue;
+    }
+    for (const value of Object.values(current)) {
+      if (value !== null && typeof value === "object" && !ArrayBuffer.isView(value)) {
+        stack.push(value);
+      }
+    }
+  }
+  return root;
+}
+
 export function fromAiSdkMessage(message: ModelMessage): EveModelMessage {
+  const cached = fromAiSdkCache.get(message);
+  if (cached !== undefined) return cached;
+  const decoded = deepFreeze(decodeFromAiSdkMessage(message));
+  fromAiSdkCache.set(message, decoded);
+  return decoded;
+}
+
+function decodeFromAiSdkMessage(message: ModelMessage): EveModelMessage {
   const raw = message as RawMessageEnvelope;
   const rawMeta = isObject(raw.metadata) ? raw.metadata : undefined;
   const origin: EveMessageOrigin | undefined =
@@ -170,6 +207,15 @@ export function fromAiSdkMessage(message: ModelMessage): EveModelMessage {
 }
 
 export function toAiSdkMessage(message: EveModelMessage): ModelMessage {
+  if (!isDeeplyFrozenData(message)) return encodeToAiSdkMessage(message);
+  const cached = toAiSdkCache.get(message);
+  if (cached !== undefined) return cached;
+  const encoded = deepFreeze(encodeToAiSdkMessage(message));
+  toAiSdkCache.set(message, encoded);
+  return encoded;
+}
+
+function encodeToAiSdkMessage(message: EveModelMessage): ModelMessage {
   const isUser = message.role === "user";
   const builtinKind =
     isUser && message.kind !== undefined && isUserMessageKind(message.kind)

@@ -2,7 +2,7 @@ import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 
 import { contextStorage } from "#context/container.js";
 import { harnessObserverContext } from "#definitions/harness/context.js";
-import { hasStage, once, runOnion, stepCatalog } from "#definitions/harness/stack.js";
+import { hasStage, once, runOnion, stepCatalogFromTable } from "#definitions/harness/stack.js";
 import { enforceBudget } from "#execution/core/budget.js";
 import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { parkOrDispatchBatch, resolveHitlHandlers } from "#execution/core/hitl-handlers.js";
@@ -13,7 +13,6 @@ import { callsEndTurn } from "#execution/step/after-model.js";
 import {
   failTurn,
   prepareModelCall,
-  stepSourceOf,
   workingTaskIdsOf,
   type SessionStore,
   type StepRuntime,
@@ -360,17 +359,20 @@ async function executeHarnessCalls(
   const { failHarness } = options;
   if (!requested.length)
     return failHarness('Harness "next" returned `{ call: [] }` with no tool calls.');
-  const blocked =
-    (await enforceBudget(runtime, store, store.session().history)) ??
-    (await prepareModelCall(runtime, store, {
-      clientContext: undefined,
-      messages: [...store.session().history],
-    }));
-  if (blocked !== undefined) return blocked;
+  const overBudget = await enforceBudget(runtime, store, store.session().history);
+  if (overBudget !== undefined) return overBudget;
+  const preparedCall = await prepareModelCall(runtime, store, {
+    clientContext: undefined,
+    messages: [...store.session().history],
+  });
+  if ("failed" in preparedCall) return preparedCall.failed;
 
   const event = store.position();
   const { turnId } = event;
-  const catalog = await stepCatalog(stepSourceOf(runtime, store));
+  const catalog = stepCatalogFromTable(
+    await preparedCall.draft.tools(),
+    store.session().rootSessionId !== undefined,
+  );
   const nextTags: Record<string, string> = { ...options.tags };
   const toolCalls: TypedToolCall<ToolSet>[] = [];
   for (const [index, entry] of requested.entries()) {
