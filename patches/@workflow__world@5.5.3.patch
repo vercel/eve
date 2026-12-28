@@ -1,0 +1,127 @@
+diff --git a/dist/capabilities.d.ts b/dist/capabilities.d.ts
+index be8e27c..73ea702 100644
+--- a/dist/capabilities.d.ts
++++ b/dist/capabilities.d.ts
+@@ -37,6 +37,7 @@ export declare const WorldCapabilitiesSchema: z.ZodCatch<z.ZodOptional<z.ZodObje
+     resolvedHookResume: z.ZodCatch<z.ZodOptional<z.ZodBoolean>>;
+     hookForceClaim: z.ZodCatch<z.ZodOptional<z.ZodBoolean>>;
+     deploymentAffinity: z.ZodCatch<z.ZodOptional<z.ZodBoolean>>;
++    queueFollowRouting: z.ZodCatch<z.ZodOptional<z.ZodBoolean>>;
+     dynamicWorkflowCode: z.ZodCatch<z.ZodOptional<z.ZodBoolean>>;
+ }, z.core.$strip>>>;
+ /** Parses a peer's capabilities; see {@link WorldCapabilitiesSchema}. */
+diff --git a/dist/capabilities.js b/dist/capabilities.js
+index d44acf0..73d8a20 100644
+--- a/dist/capabilities.js
++++ b/dist/capabilities.js
+@@ -38,6 +38,7 @@ export const WorldCapabilitiesSchema = z
+     resolvedHookResume: flag,
+     hookForceClaim: flag,
+     deploymentAffinity: flag,
++    queueFollowRouting: flag,
+     dynamicWorkflowCode: flag,
+ })
+     .optional()
+diff --git a/dist/env-config.js b/dist/env-config.js
+index e9c22a6..6b38b06 100644
+--- a/dist/env-config.js
++++ b/dist/env-config.js
+@@ -104,6 +104,8 @@ export function isEventLimitExemptRun(run) {
+     const context = run?.executionContext;
+     if (context === null || typeof context !== 'object')
+         return false;
++    if (context.eventLimitExempt === true)
++        return true;
+     const { workflowVm, snapshotThreshold } = context;
+     return (workflowVm === 'quickjs' &&
+         typeof snapshotThreshold === 'number' &&
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 6aba8c2..e239263 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -16,7 +16,7 @@ export { isNodeHttpEnabled, NODE_HTTP_DEFAULT, NODE_HTTP_ENV_VAR, } from './node
+ export type * from './queue.js';
+ export { getLockTickQueueName, getQueueTopicPrefix, getRunQueueNamespace, HealthCheckPayloadSchema, isIntermediateWaitHop, isLockTickPayload, isLockTickQueueName, isSingleOrchestratorMessage, LOCK_TICK_QUEUE_ID, LockTickPayloadSchema, MessageId, messageRunSpecVersion, orchestratorRunIdOf, parseQueueName, parseQueueRoute, QUEUE_MIN_STEP_KEY_DEDUPE_WINDOW_MS, QUEUE_MIN_STEP_REDELIVERY_SPAN_MS, QueuePayloadSchema, QueuePrefix, RunInputSchema, resolveQueueNamespace, SINGLE_ORCHESTRATOR_CONTINUATION_FIELDS, singleOrchestratorContinuationPayload, singleOrchestratorRunIdOf, ValidQueueName, WORKFLOW_FLOW_ROUTE, WorkflowInvokePayloadSchema, } from './queue.js';
+ export { assertRateLimitKeyAllowed, decideRateLimit, decideRateWake, MAX_RATE_KEY_BYTES, MAX_RATE_PERIOD_MS, MAX_RATE_WAIT_MS, RATE_GRACE_FLOOR_MS, RATE_GRACE_MAX_DOUBLING, RATE_GRACE_MAX_MS, RATE_GRACE_PERIOD_SHARE, RATE_MAX_LATE_WAKES, type RateLimitDecision, type RateWakeDecision, RESERVED_RATE_LIMIT_KEY_PREFIX, rateGraceMs, rateLateAdmitMaxMs, rateLimitIntervalUs, rateLimitToleranceUs, validateRateLimitCall, } from './rate-limits.js';
+-export { reenqueueActiveRuns } from './recovery.js';
++export { reenqueueActiveRuns, shouldSkipStartupRecovery } from './recovery.js';
+ export { describeRefusedValue } from './refused-value.js';
+ export type * from './runs.js';
+ export { BULK_CANCEL_MAX_RUN_IDS, BulkCancelWorkflowRunResultSchema, BulkCancelWorkflowRunsRequestSchema, BulkCancelWorkflowRunsResultSchema, DELETE_RUNS_DATA_MAX_RUN_IDS, DeleteRunDataResultSchema, DeleteRunsDataRequestSchema, DeleteRunsDataResultSchema, isTerminalWorkflowRunStatus, TERMINAL_WORKFLOW_RUN_STATUSES, TerminalWorkflowRunStatusSchema, WorkflowRunBaseSchema, WorkflowRunSchema, WorkflowRunStatusSchema, } from './runs.js';
+diff --git a/dist/index.js b/dist/index.js
+index 71338a2..e5cd7d2 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -12,7 +12,7 @@ export { DEFAULT_LOCK_LEASE_MS, decideLockAcquire, decideLockClose, decideLockRe
+ export { isNodeHttpEnabled, NODE_HTTP_DEFAULT, NODE_HTTP_ENV_VAR, } from './node-http-flag.js';
+ export { getLockTickQueueName, getQueueTopicPrefix, getRunQueueNamespace, HealthCheckPayloadSchema, isIntermediateWaitHop, isLockTickPayload, isLockTickQueueName, isSingleOrchestratorMessage, LOCK_TICK_QUEUE_ID, LockTickPayloadSchema, MessageId, messageRunSpecVersion, orchestratorRunIdOf, parseQueueName, parseQueueRoute, QUEUE_MIN_STEP_KEY_DEDUPE_WINDOW_MS, QUEUE_MIN_STEP_REDELIVERY_SPAN_MS, QueuePayloadSchema, QueuePrefix, RunInputSchema, resolveQueueNamespace, SINGLE_ORCHESTRATOR_CONTINUATION_FIELDS, singleOrchestratorContinuationPayload, singleOrchestratorRunIdOf, ValidQueueName, WORKFLOW_FLOW_ROUTE, WorkflowInvokePayloadSchema, } from './queue.js';
+ export { assertRateLimitKeyAllowed, decideRateLimit, decideRateWake, MAX_RATE_KEY_BYTES, MAX_RATE_PERIOD_MS, MAX_RATE_WAIT_MS, RATE_GRACE_FLOOR_MS, RATE_GRACE_MAX_DOUBLING, RATE_GRACE_MAX_MS, RATE_GRACE_PERIOD_SHARE, RATE_MAX_LATE_WAKES, RESERVED_RATE_LIMIT_KEY_PREFIX, rateGraceMs, rateLateAdmitMaxMs, rateLimitIntervalUs, rateLimitToleranceUs, validateRateLimitCall, } from './rate-limits.js';
+-export { reenqueueActiveRuns } from './recovery.js';
++export { reenqueueActiveRuns, shouldSkipStartupRecovery } from './recovery.js';
+ export { describeRefusedValue } from './refused-value.js';
+ export { BULK_CANCEL_MAX_RUN_IDS, BulkCancelWorkflowRunResultSchema, BulkCancelWorkflowRunsRequestSchema, BulkCancelWorkflowRunsResultSchema, DELETE_RUNS_DATA_MAX_RUN_IDS, DeleteRunDataResultSchema, DeleteRunsDataRequestSchema, DeleteRunsDataResultSchema, isTerminalWorkflowRunStatus, TERMINAL_WORKFLOW_RUN_STATUSES, TerminalWorkflowRunStatusSchema, WorkflowRunBaseSchema, WorkflowRunSchema, WorkflowRunStatusSchema, } from './runs.js';
+ export { LegacySerializedDataSchemaV1, SerializedDataSchema, } from './serialization.js';
+diff --git a/dist/interfaces.d.ts b/dist/interfaces.d.ts
+index 3c2c94f..6a69549 100644
+--- a/dist/interfaces.d.ts
++++ b/dist/interfaces.d.ts
+@@ -635,6 +635,7 @@ export interface WorldCapabilities {
+      * @experimental
+      */
+     experimental_queueHold?: boolean;
++    queueFollowRouting?: boolean;
+     /**
+      * The World implements the in-band writer fence on single-orchestrator runs
+      * (spec >= 9). **Required for spec 9 runs**: `@workflow/core` refuses to
+diff --git a/dist/queue.d.ts b/dist/queue.d.ts
+index 798a7b3..212deb3 100644
+--- a/dist/queue.d.ts
++++ b/dist/queue.d.ts
+@@ -604,8 +604,10 @@ export declare const QUEUE_MIN_STEP_KEY_DEDUPE_WINDOW_MS: number;
+  * world-postgres keeps retrying a job without a time limit.
+  */
+ export declare const QUEUE_MIN_STEP_REDELIVERY_SPAN_MS: number;
++export type QueueRouting = 'pin' | 'follow';
+ export interface QueueOptions {
+     deploymentId?: string;
++    routing?: QueueRouting;
+     /**
+      * Deduplicates sends that carry the same key while the first message with
+      * that key exists (on Vercel Queues: for `min(retention, 24h)`).
+diff --git a/dist/recovery.d.ts b/dist/recovery.d.ts
+index 057e2ef..e04968f 100644
+--- a/dist/recovery.d.ts
++++ b/dist/recovery.d.ts
+@@ -30,6 +30,7 @@ import { type Queue } from './queue.js';
+  * @param namespace - Optional queue namespace. Defaults to WORKFLOW_QUEUE_NAMESPACE.
+  * @param options.queueLost - Whether the World's queue lost its messages.
+  */
++export declare function shouldSkipStartupRecovery(executionContext: unknown): boolean;
+ export declare function reenqueueActiveRuns(runs: Storage['runs'], enqueue: Queue['queue'], label: string, namespace?: string, options?: {
+     queueLost?: boolean;
+ }): Promise<void>;
+diff --git a/dist/recovery.js b/dist/recovery.js
+index ae1bfdf..07f1ca3 100644
+--- a/dist/recovery.js
++++ b/dist/recovery.js
+@@ -29,6 +29,11 @@ import { getQueueTopicPrefix, getRunQueueNamespace, resolveQueueNamespace, } fro
+  * @param namespace - Optional queue namespace. Defaults to WORKFLOW_QUEUE_NAMESPACE.
+  * @param options.queueLost - Whether the World's queue lost its messages.
+  */
++export function shouldSkipStartupRecovery(executionContext) {
++    if (typeof executionContext !== 'object' || executionContext === null || executionContext instanceof Uint8Array)
++        return false;
++    return executionContext.skipStartupRecovery === true;
++}
+ export async function reenqueueActiveRuns(runs, enqueue, label, namespace, options = {}) {
+     const defaultNamespace = resolveQueueNamespace(namespace);
+     // Validates the default up front, as before: a bad WORKFLOW_QUEUE_NAMESPACE
+@@ -47,6 +52,8 @@ export async function reenqueueActiveRuns(runs, enqueue, label, namespace, optio
+             pagination: { cursor },
+         });
+         for (const run of page.data) {
++            if (shouldSkipStartupRecovery(run.executionContext))
++                continue;
+             try {
+                 const prefix = getQueueTopicPrefix('workflow', getRunQueueNamespace(run.executionContext) ?? defaultNamespace);
+                 const queueName = `${prefix}${run.workflowName}`;
