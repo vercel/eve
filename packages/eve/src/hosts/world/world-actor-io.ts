@@ -72,6 +72,12 @@ interface ConfirmedLine {
   readonly seq: number;
 }
 
+interface EphemeralProgress {
+  readonly afterSeq: number;
+  readonly epoch: number;
+  readonly json: string;
+}
+
 interface LocalLineFeed {
   epoch: number;
   firstSeq: number;
@@ -79,6 +85,7 @@ interface LocalLineFeed {
   active: boolean;
   closed: boolean;
   readonly lines: Map<number, ConfirmedLine>;
+  readonly progressSubscribers: Set<(entry: EphemeralProgress) => void>;
   readonly waiters: Set<() => void>;
 }
 
@@ -135,7 +142,8 @@ export type Plan<T> =
 export type StreamEntry =
   | { readonly kind: "line"; readonly seq: number; readonly epoch: number; readonly json: string }
   | { readonly kind: "skip"; readonly seq: number; readonly epoch: number }
-  | { readonly kind: "mark"; readonly epoch: number; readonly nonce: string };
+  | { readonly kind: "mark"; readonly epoch: number; readonly nonce: string }
+  | { readonly kind: "progress"; readonly epoch: number; readonly json: string };
 
 export interface WakeInput {
   readonly eve: 1;
@@ -150,7 +158,10 @@ export interface WorldIoConfig {
   readonly world: WorldPort;
   readonly blobStore?: BlobStore;
   readonly encryption?: WorldEncryption;
-  readonly getEncryptionKeyForRun?: (runId: string) => Promise<Uint8Array | undefined>;
+  readonly getEncryptionKeyForRun?: (
+    runId: string,
+    context?: { readonly deploymentId?: string },
+  ) => Promise<Uint8Array | undefined>;
   readonly requireEncryption?: boolean;
   readonly bindRunId?: boolean;
   readonly deploymentId?: string;
@@ -160,7 +171,7 @@ export interface WorldIoConfig {
 }
 
 export interface LineWriter {
-  put(seq: number, json: string | undefined, committed?: boolean): void;
+  put(seq: number, json: string | undefined, durable?: boolean): void;
   flush(): Promise<void>;
   confirmed(): number;
   confirmedSeek(): StreamSeek | undefined;
@@ -240,6 +251,7 @@ export function createLineFilter(
       if (entry.epoch < epoch) return false;
       epoch = entry.epoch;
       if (entry.kind === "mark") return false;
+      if (entry.kind === "progress") return true;
       if (entry.seq < next) return false;
       if (entry.seq > next) {
         throw new Error(`Session "${sessionId}" stream skipped from line ${next} to ${entry.seq}.`);
@@ -393,12 +405,23 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return parent?.cipher.encrypted === true;
   };
 
+  const resolveDeploymentId = async (): Promise<string> =>
+    config.deploymentId ??
+    (await world.getDeploymentId?.().catch(() => undefined)) ??
+    globalThis.process?.env?.VERCEL_DEPLOYMENT_ID ??
+    "eve";
+
   const handleFor = async (
     sessionId: string,
     runId: string,
-    run: Pick<WorldRun, "encryptionPublicKey" | "executionContext"> | undefined,
+    run: Pick<WorldRun, "deploymentId" | "encryptionPublicKey" | "executionContext"> | undefined,
+    creationDeploymentId?: string,
   ): Promise<RunHandle> => {
-    const key = await encryption.keyOf?.(runId);
+    const deploymentId = run?.deploymentId ?? creationDeploymentId;
+    const key = await encryption.keyOf?.(
+      runId,
+      deploymentId === undefined ? undefined : { deploymentId },
+    );
     const cipher = await resolveWorldCipher({
       bindRunId: config.bindRunId,
       key,
@@ -437,13 +460,17 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           : minted.startsWith("wrun_")
             ? minted
             : `wrun_${minted}`;
-      const handle = await handleFor(sessionId, runId, undefined);
+      const deploymentId = await resolveDeploymentId();
+      const handle = await handleFor(sessionId, runId, undefined, deploymentId);
       try {
         const created = await world.events.create(runId, {
           eventData: {
-            deploymentId:
-              config.deploymentId ?? globalThis.process?.env?.VERCEL_DEPLOYMENT_ID ?? "eve",
-            executionContext: { eveEncryption: handle.cipher.encrypted ? "aes-256-gcm" : "none" },
+            deploymentId,
+            executionContext: {
+              eveEncryption: handle.cipher.encrypted ? "aes-256-gcm" : "none",
+              eventLimitExempt: true,
+              skipStartupRecovery: true,
+            },
             input: await handle.cipher.seal(utf8.encode(JSON.stringify({ v: 1 }))),
             startHook: { token },
             workflowName: WORKFLOW_NAME,
@@ -745,6 +772,42 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     );
   };
 
+  const completeRun = async (
+    handle: RunHandle,
+    status: "completed" | "failed",
+    error?: unknown,
+  ): Promise<void> => {
+    if (status === "failed") {
+      const payload =
+        error instanceof Error
+          ? { message: error.message, name: error.name }
+          : typeof error === "object" && error !== null
+            ? error
+            : { message: typeof error === "string" ? error : "Session failed" };
+      await world.events.create(
+        handle.runId,
+        {
+          eventData: {
+            error: await handle.cipher.seal(utf8.encode(JSON.stringify(payload)), "run_failed"),
+          },
+          eventType: "run_failed",
+          specVersion,
+        },
+        { inBand: false },
+      );
+      return;
+    }
+    await world.events.create(
+      handle.runId,
+      {
+        eventData: {},
+        eventType: "run_completed",
+        specVersion,
+      },
+      { inBand: false },
+    );
+  };
+
   const cas = async <T>(
     handle: RunHandle,
     plan: (current: WorldSessionRecord | undefined, view: View) => Plan<T> | Promise<Plan<T>>,
@@ -781,7 +844,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       ? `M ${entry.epoch} ${entry.nonce}`
       : entry.kind === "skip"
         ? `S ${entry.seq} ${entry.epoch}`
-        : `${entry.seq} ${entry.epoch} ${entry.json}`;
+        : entry.kind === "progress"
+          ? `P ${entry.epoch} ${entry.json}`
+          : `${entry.seq} ${entry.epoch} ${entry.json}`;
 
   const decodeEntry = async (handle: RunHandle, chunk: Uint8Array): Promise<StreamEntry> => {
     const raw = text.decode(await handle.cipher.open(chunk, handle.streamName));
@@ -800,6 +865,13 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         epoch: Number(raw.slice(second + 1)),
         kind: "skip",
         seq: Number(raw.slice(first + 1, second)),
+      };
+    }
+    if (head === "P") {
+      return {
+        epoch: Number(raw.slice(first + 1, second)),
+        json: raw.slice(second + 1),
+        kind: "progress",
       };
     }
     return {
@@ -887,6 +959,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       firstSeq: expectedSeq,
       lines: new Map(),
       nextSeq: expectedSeq,
+      progressSubscribers: new Set(),
       waiters: new Set(),
     });
   };
@@ -915,10 +988,12 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     options: {
       readonly flushMs?: number;
       readonly initialSeek?: StreamSeek;
+      readonly isLeaseExpired?: () => boolean;
     } = {},
   ): LineWriter => {
     const flushMs = options.flushMs ?? 0;
     const queued = new Map<number, string | undefined>();
+    const progressAt = new Map<number, string[]>();
     let next = start;
     let chunkIndex = startChunkIndex;
     let lastSeek: StreamSeek | undefined = options.initialSeek;
@@ -928,14 +1003,38 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     let stopped = false;
     const pump = async () => {
       scheduled = false;
-      while (!stopped && failure === undefined && queued.has(next)) {
-        const batch: StreamEntry[] = [];
-        while (queued.has(next + batch.length)) {
-          const seq = next + batch.length;
-          const json = queued.get(seq);
+      while (!stopped && failure === undefined && (queued.has(next) || progressAt.has(next))) {
+        const batch: (
+          | {
+              readonly kind: "line";
+              readonly seq: number;
+              readonly epoch: number;
+              readonly json: string;
+            }
+          | { readonly kind: "skip"; readonly seq: number; readonly epoch: number }
+          | {
+              readonly kind: "progress";
+              readonly afterSeq: number;
+              readonly epoch: number;
+              readonly json: string;
+            }
+        )[] = [];
+        let cursor = next;
+        while (queued.has(cursor) || progressAt.has(cursor)) {
+          const progressList = progressAt.get(cursor);
+          if (progressList !== undefined) {
+            for (const json of progressList) {
+              batch.push({ afterSeq: cursor, epoch, json, kind: "progress" });
+            }
+          }
+          if (!queued.has(cursor)) break;
+          const json = queued.get(cursor);
           batch.push(
-            json === undefined ? { epoch, kind: "skip", seq } : { epoch, json, kind: "line", seq },
+            json === undefined
+              ? { epoch, kind: "skip", seq: cursor }
+              : { epoch, json, kind: "line", seq: cursor },
           );
+          cursor += 1;
         }
         const chunks = await Promise.all(batch.map((entry) => sealEntry(handle, entry)));
         for (let attempt = 1; ; attempt += 1) {
@@ -951,18 +1050,45 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           }
         }
         if (stopped) return;
-        for (let index = 0; index < batch.length; index += 1) queued.delete(next + index);
-        next += batch.length;
+        let durableCount = 0;
+        const sentProgressCounts = new Map<number, number>();
+        for (const entry of batch) {
+          if (entry.kind === "progress") {
+            sentProgressCounts.set(
+              entry.afterSeq,
+              (sentProgressCounts.get(entry.afterSeq) ?? 0) + 1,
+            );
+          } else {
+            queued.delete(entry.seq);
+            durableCount += 1;
+          }
+        }
+        for (const [seq, count] of sentProgressCounts) {
+          const current = progressAt.get(seq);
+          if (current !== undefined) {
+            if (count >= current.length) progressAt.delete(seq);
+            else current.splice(0, count);
+          }
+        }
+        next += durableCount;
         chunkIndex += batch.length;
         lastSeek = { chunkIndex, epoch, seq: next };
         if ((confirmed.get(handle.runId)?.epoch ?? -1) <= epoch) {
           remember(confirmed, handle.runId, lastSeek);
+        }
+        if (sentProgressCounts.size > 0 && options.isLeaseExpired?.() === true) {
+          invalidateLocalFeed(handle);
+          continue;
         }
         const feed = feeds.get(handle.runId);
         if (feed !== undefined && feed.epoch === epoch) {
           for (const entry of batch) {
             if (entry.kind === "line" && entry.seq >= feed.firstSeq) {
               feed.lines.set(entry.seq, { epoch, json: entry.json, seq: entry.seq });
+            } else if (entry.kind === "progress") {
+              for (const notify of feed.progressSubscribers) {
+                notify({ afterSeq: entry.afterSeq, epoch, json: entry.json });
+              }
             }
           }
           if (next > feed.nextSeq) feed.nextSeq = next;
@@ -989,9 +1115,16 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           );
         }
       },
-      put(seq, json, committed = true) {
-        if (seq < next || stopped) return;
-        if (!committed) invalidateLocalFeed(handle);
+      put(seq, json, durable = true) {
+        if (stopped || seq < next) return;
+        if (!durable) {
+          if (json === undefined) return;
+          const list = progressAt.get(seq);
+          if (list === undefined) progressAt.set(seq, [json]);
+          else list.push(json);
+          if (seq === next) kick();
+          return;
+        }
         queued.set(seq, json);
         if (queued.has(next)) kick();
       },
@@ -1081,19 +1214,49 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         (feed.active ||
           (feed.nextSeq > cursor && views.get(handle.runId)?.record?.fence === feed.epoch));
       if (canUseFeed) {
-        feedLoop: while (!signal?.aborted) {
-          while (cursor < feed.nextSeq) {
-            if (cursor < feed.firstSeq) break feedLoop;
-            const entry = feed.lines.get(cursor);
-            cursor += 1;
-            if (entry === undefined) continue;
-            yield entry;
-            if (signal?.aborted) return;
+        const pendingProgress: EphemeralProgress[] = [];
+        const onProgress = (entry: EphemeralProgress) => {
+          pendingProgress.push(entry);
+          if (pendingProgress.length > MAX_FEED_LINES) pendingProgress.shift();
+        };
+        feed.progressSubscribers.add(onProgress);
+        try {
+          feedLoop: while (!signal?.aborted) {
+            while (cursor < feed.nextSeq) {
+              if (cursor < feed.firstSeq) break feedLoop;
+              while (pendingProgress.length > 0 && pendingProgress[0]!.afterSeq <= cursor) {
+                const nextProgress = pendingProgress.shift()!;
+                if (nextProgress.afterSeq <= options.startIndex) continue;
+                yield {
+                  epoch: nextProgress.epoch,
+                  json: nextProgress.json,
+                  seq: nextProgress.afterSeq - 1,
+                };
+                if (signal?.aborted) return;
+              }
+              const entry = feed.lines.get(cursor);
+              cursor += 1;
+              if (entry === undefined) continue;
+              yield entry;
+              if (signal?.aborted) return;
+            }
+            while (pendingProgress.length > 0 && pendingProgress[0]!.afterSeq <= cursor) {
+              const nextProgress = pendingProgress.shift()!;
+              if (nextProgress.afterSeq <= options.startIndex) continue;
+              yield {
+                epoch: nextProgress.epoch,
+                json: nextProgress.json,
+                seq: nextProgress.afterSeq - 1,
+              };
+              if (signal?.aborted) return;
+            }
+            if (cursor < feed.firstSeq) break;
+            if (feed.closed) return;
+            if (!feed.active) break;
+            await waitForLocalFeed(feed, signal);
           }
-          if (cursor < feed.firstSeq) break;
-          if (feed.closed) return;
-          if (!feed.active) break;
-          await waitForLocalFeed(feed, signal);
+        } finally {
+          feed.progressSubscribers.delete(onProgress);
         }
         if (signal?.aborted) return;
       }
@@ -1110,7 +1273,14 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       canSeek ? seek.chunkIndex : 0,
       signal,
     )) {
-      if (!filter.accept(entry) || entry.kind !== "line" || entry.seq < cursor) continue;
+      if (!filter.accept(entry)) continue;
+      if (entry.kind === "progress") {
+        if (filter.next > cursor) {
+          yield { epoch: entry.epoch, json: entry.json, seq: filter.next - 1 };
+        }
+        continue;
+      }
+      if (entry.kind !== "line" || entry.seq < cursor) continue;
       yield { epoch: entry.epoch, json: entry.json, seq: entry.seq };
     }
     if (options.requireThrough !== undefined && filter.next < options.requireThrough)
@@ -1125,7 +1295,11 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     world.queue(
       topic,
       { input, runId: handle.runId, runSpecVersion: specVersion },
-      { specVersion, ...options },
+      {
+        ...(world.capabilities?.queueFollowRouting === true && { routing: "follow" as const }),
+        specVersion,
+        ...options,
+      },
     );
 
   const publishedThrough = async (
@@ -1158,6 +1332,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     adopt,
     beginLocalFeed,
     cas,
+    completeRun,
     confirmedSeek,
     createLineWriter,
     endLocalFeed,

@@ -562,6 +562,59 @@ export interface SessionRecord extends SessionContextSlice {
   readonly updatedAt: number;
 }
 
+const KNOWN_SESSION_RECORD_KEY_MAP: Record<keyof SessionRecord, true> = {
+  activeUploadPolicy: true,
+  actorName: true,
+  auth: true,
+  cancelRequested: true,
+  channel: true,
+  compaction: true,
+  continuationToken: true,
+  deliveredIds: true,
+  fence: true,
+  harnessState: true,
+  hasRunnableWork: true,
+  historyChunkIds: true,
+  leaseExpiresAt: true,
+  linesClosed: true,
+  nextLineSeq: true,
+  outputSchema: true,
+  ownerId: true,
+  pendingInputs: true,
+  pendingLines: true,
+  reactions: true,
+  retiredChunkIds: true,
+  rootSessionId: true,
+  schemaVersion: true,
+  sessionId: true,
+  state: true,
+  turnSteps: true,
+  updatedAt: true,
+  userState: true,
+  wakeAt: true,
+};
+
+const KNOWN_HOST_RECORD_KEYS = new Set<string>([
+  ...Object.keys(KNOWN_SESSION_RECORD_KEY_MAP),
+  "agentKey",
+  "consecutiveCutoffs",
+  "historyTail",
+  "linesDirty",
+  "serializedContext",
+  "stagedLines",
+  "streamSeek",
+]);
+
+export function unknownSessionRecordFields(record: SessionRecord): Record<string, unknown> {
+  const extra: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (value !== undefined && key !== "__proto__" && !KNOWN_HOST_RECORD_KEYS.has(key)) {
+      extra[key] = value;
+    }
+  }
+  return extra;
+}
+
 export function hasUndispatchedChannelLines(
   record: Pick<SessionRecord, "channel" | "nextLineSeq">,
 ): boolean {

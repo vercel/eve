@@ -29,6 +29,7 @@ import {
   type SessionAuthRecord,
   splitSessionContext,
   type SessionRecord,
+  unknownSessionRecordFields,
 } from "./session-record.js";
 
 export const DEFAULT_LEASE_MS = 30_000;
@@ -540,6 +541,7 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
       { forceRelease, hasControls },
     );
   return {
+    ...unknownSessionRecordFields(latest),
     ...context,
     ...(channel !== undefined && { channel }),
     cancelRequested,

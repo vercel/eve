@@ -7,9 +7,9 @@ import { createLogger } from "#context/logging.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import {
+  classifyRecord,
   encodeLineBytes,
   fitLineBytes,
-  isStoredLine,
   type StoredLine,
 } from "#protocol/session-events/envelope.js";
 import { createEventReader, linesOf } from "#protocol/session-lines.js";
@@ -582,7 +582,10 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     now,
     acquireForControl,
     (id, turnId) => acquireOrEnqueue(id, undefined, turnId ?? true),
-    (id, claim, local) => driveInRequest(id, claim, local, driveOptions(undefined, now())),
+    (id, claim, local) =>
+      runtimeDeadline().then((runtime) =>
+        driveInRequest(id, claim, local, driveOptions(undefined, now(), runtime)),
+      ),
   );
 
   const wakeInput = (
@@ -629,7 +632,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     }
   };
 
-  async function openWriter(handle: RunHandle, claim: Claim) {
+  async function openWriter(handle: RunHandle, claim: Claim, isLeaseExpired: () => boolean) {
     const { record } = claim;
     const pending = record.stagedLines ?? [];
     const target = record.nextLineSeq ?? 0;
@@ -651,6 +654,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     const writer = io.createLineWriter(handle, record.fence, start, startChunkIndex, {
       flushMs: config.streamFlushMs,
       initialSeek,
+      isLeaseExpired,
     });
     const covered = new Set(pending.map(({ seq }) => seq));
     for (let seq = start; seq < allocated; seq += 1) {
@@ -733,7 +737,9 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           log.warn("a lease heartbeat failed", { error, fence, sessionId });
         });
       },
-      Math.max(1, Math.floor(leaseMs / 3)),
+      leaseMs >= 30_000
+        ? Math.max(15_000, Math.floor(leaseMs * 0.5))
+        : Math.max(5, Math.floor(leaseMs / 3)),
     );
     heartbeat.unref?.();
 
@@ -969,6 +975,15 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         await flush;
         await world.streams.close(handle.runId, handle.streamName);
         io.endLocalFeed(handle, fence, true);
+        const sessionView = storedProjection(run.record.state).view.session;
+        const status = sessionView.outcome === "failed" ? "failed" : "completed";
+        await io
+          .completeRun(
+            handle,
+            status,
+            status === "failed" ? (sessionView.error ?? "Session failed") : undefined,
+          )
+          .catch(() => undefined);
       }
       return { flushing };
     }
@@ -983,9 +998,9 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
               kind: liveProgress ? "stored" : "ephemeral",
               emit(progress) {
                 if (liveProgress) {
-                  const fitted = fitLineBytes({ progress });
+                  const fitted = fitLineBytes({ $eve: "progress", progress });
                   if (fitted !== undefined)
-                    run.writer!.put(run.nextSeq++, text.decode(fitted.bytes), false);
+                    run.writer!.put(run.nextSeq, text.decode(fitted.bytes), false);
                 }
                 return dispatchChannelProgress(config.channelHost, log, {
                   drive: run,
@@ -1224,7 +1239,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
 
     try {
       if (local.flushing) await local.flushing;
-      const opened = await openWriter(handle, claim);
+      const opened = await openWriter(
+        handle,
+        claim,
+        () => run.record.leaseExpiresAt !== undefined && now() >= run.record.leaseExpiresAt,
+      );
       run.writer = opened.writer;
       run.nextSeq = opened.allocated;
       if (claim.repair) {
@@ -1260,9 +1279,12 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             follow: false,
             startIndex: 0,
           })) {
-            const parsed: unknown = JSON.parse(entry.json);
-            if (!isStoredLine(parsed)) throw new Error("Invalid channel line");
-            yield { line: parsed, seq: entry.seq };
+            const classified = classifyRecord(JSON.parse(entry.json));
+            if (classified.kind === "transport" && classified.record.$eve === "progress") continue;
+            if (classified.kind !== "commit" && classified.kind !== "progress") {
+              throw new Error("Invalid channel line");
+            }
+            yield { line: classified.line, seq: entry.seq };
           }
         };
         const updatedChannel = await requireChannelHost(config.channelHost, sessionId).recover({
@@ -1367,10 +1389,14 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     }
   }
 
-  function driveOptions(options: WorldDriveOptions | undefined, startedAt: number): Drive {
+  function driveOptions(
+    options: WorldDriveOptions | undefined,
+    startedAt: number,
+    runtime?: WorldDriveLimits,
+  ): Drive {
     const own = deadlinesFrom(startedAt);
-    const deadlineAt = earliest(own.deadlineAt, options?.deadlineAt);
-    const cutoffAt = earliest(own.cutoffAt, options?.cutoffAt);
+    const deadlineAt = earliest(own.deadlineAt, options?.deadlineAt, runtime?.deadlineAt);
+    const cutoffAt = earliest(own.cutoffAt, options?.cutoffAt, runtime?.cutoffAt);
     return {
       claimSignal: options?.abortSignal,
       ...(deadlineAt !== undefined && { deadlineAt }),
@@ -1526,8 +1552,12 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       signal,
       startIndex,
     })) {
-      const line: unknown = JSON.parse(entry.json);
-      if (isStoredLine(line)) yield { epoch: entry.epoch, line, seq: entry.seq };
+      const classified = classifyRecord(JSON.parse(entry.json));
+      if (classified.kind === "commit" || classified.kind === "progress") {
+        yield { epoch: entry.epoch, line: classified.line, seq: entry.seq };
+      } else if (classified.kind === "transport" && classified.record.$eve === "progress") {
+        yield { epoch: entry.epoch, line: classified.record, seq: entry.seq };
+      }
     }
   }
 
@@ -1551,12 +1581,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       });
       return undefined;
     }
-    const deadline = options?.deadlineAt === undefined ? await runtimeDeadline() : undefined;
-    const limits: WorldDriveOptions = {
-      ...options,
-      cutoffAt: options?.cutoffAt ?? deadline?.cutoffAt,
-      deadlineAt: options?.deadlineAt ?? deadline?.deadlineAt,
-    };
+    const runtime = await runtimeDeadline();
     return claimed(sessionId, async (local) => {
       if (local.driving > 0) return { timeoutSeconds: delayUntil(now() + leaseMs, now()) };
       const claim = await acquireOrEnqueue(sessionId, undefined, undefined, false, true).catch(
@@ -1582,7 +1607,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         return undefined;
       }
       const result = await driveClaimed(sessionId, claim, local, {
-        ...driveOptions(limits, meta?.invocationStartedAt ?? ts),
+        ...driveOptions(options, meta?.invocationStartedAt ?? ts, runtime),
         inDelivery: true,
         priority: "background",
       });
@@ -1602,6 +1627,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       nextLineSeq,
     ) => options?.onAccepted?.({ nextLineSeq }),
   ): Promise<WorldDeliverResult> {
+    const runtimePromise = runtimeDeadline();
     return claimed(sessionId, async (local) => {
       const startedAt = now();
       const { addressed, deliveryId } = addressDeliveryInput(
@@ -1749,16 +1775,21 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         if (claim.acquired && claim.takeover !== true) {
           io.beginLocalFeed(handle, claim.record.fence, claim.record.nextLineSeq ?? 0);
         }
+        const runtime = claim.acquired ? await runtimePromise : undefined;
         accept(report(claim.record, !claim.acquired, { deliveryId }), claim.record.nextLineSeq);
         if (claim.acquired) {
           waiter.fence = claim.record.fence;
-          driveInRequest(sessionId, claim, local, driveOptions(options, startedAt), sent).catch(
-            (error: unknown) => {
-              io.endLocalFeed(handle, claim.record.fence);
-              leave();
-              waiter.reject(error);
-            },
-          );
+          driveInRequest(
+            sessionId,
+            claim,
+            local,
+            driveOptions(options, startedAt, runtime),
+            sent,
+          ).catch((error: unknown) => {
+            io.endLocalFeed(handle, claim.record.fence);
+            leave();
+            waiter.reject(error);
+          });
         } else if (claim.ended === true) {
           leave();
           return report(claim.record, false, {
@@ -1876,16 +1907,18 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
 
     stream,
 
-    wake: (sessionId, options) =>
-      claimed(sessionId, async (local) => {
+    wake: (sessionId, options) => {
+      const runtimePromise = runtimeDeadline();
+      return claimed(sessionId, async (local) => {
         const startedAt = now();
         const claim = await acquireOrEnqueue(sessionId);
         if (claim?.acquired !== true) return undefined;
         return await driveInRequest(sessionId, claim, local, {
-          ...driveOptions(options, startedAt),
+          ...driveOptions(options, startedAt, await runtimePromise),
           priority: "background",
         });
-      }),
+      });
+    },
   };
   return self;
 }

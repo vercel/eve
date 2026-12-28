@@ -124,7 +124,6 @@ patchedDependencies:
   "@ai-sdk/mcp@2.0.122": patches/@ai-sdk__mcp@2.0.122.patch
   "@workflow/core@5.13.2": patches/@workflow__core@5.13.2.patch
   "@workflow/world@5.5.3": patches/@workflow__world@5.5.3.patch
-  "@workflow/world-postgres@5.9.0": patches/@workflow__world-postgres@5.9.0.patch
   "@workflow/world-vercel@5.13.2": patches/@workflow__world-vercel@5.13.2.patch
 
 minimumReleaseAge: 2880 # 2 days

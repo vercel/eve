@@ -1,6 +1,6 @@
 import type { LanguageModelV3StreamPart } from "@ai-sdk/provider";
 import { MockLanguageModelV3 } from "ai/test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { createCoreAgent } from "#embed/core-agent.js";
@@ -1615,5 +1615,510 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     releaseFirstTurn.resolve();
     const firstSettled = await first;
     expect(firstSettled.settledTurn?.output).toBe("First reply.");
+  });
+
+  it("passes run deploymentId to getEncryptionKeyForRun on create and cross-deployment reopen, while supporting 1-arg user getKey", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    const baseWorld: WorldPort = world;
+    const storedDeployments = new Map<string, string>();
+    const keyCalls: Array<{ readonly runId: string; readonly deploymentId?: string }> = [];
+
+    const deriveDeploymentKey = (runId: string, deploymentId: string): Uint8Array => {
+      const seed = `${deploymentId}:${runId}`;
+      const bytes = new Uint8Array(32);
+      for (let i = 0; i < 32; i += 1) bytes[i] = seed.charCodeAt(i % seed.length) ^ (i * 17);
+      return bytes;
+    };
+
+    const makeDeploymentWorld = (currentDeploymentId: string): WorldPort => ({
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        async create(runId, data, params) {
+          if (data.eventType === "run_created") {
+            storedDeployments.set(runId, data.eventData.deploymentId);
+          }
+          return baseWorld.events.create(runId, data, params);
+        },
+      },
+      getDeploymentId: async () => currentDeploymentId,
+      getEncryptionKeyForRun: async (runId, context) => {
+        const effective = context?.deploymentId ?? currentDeploymentId;
+        keyCalls.push({ deploymentId: context?.deploymentId, runId });
+        return deriveDeploymentKey(runId, effective);
+      },
+      runs: {
+        ...baseWorld.runs,
+        async get(runId, params) {
+          const run = await baseWorld.runs.get(runId, params);
+          return { ...run, deploymentId: storedDeployments.get(runId) ?? run.deploymentId };
+        },
+      },
+    });
+
+    const oldWorker = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Created on old deployment."]).model,
+        modelContextWindowTokens: 128_000,
+        name: "cross-deploy-agent",
+      },
+      { world: makeDeploymentWorld("dpl_old") },
+    );
+    const turn1 = await oldWorker.deliver("sess-cross-deploy", { message: "hello" });
+    expect(turn1.settledTurn?.output).toBe("Created on old deployment.");
+    const runId = (await oldWorker.runIdOf("sess-cross-deploy"))!;
+    expect(storedDeployments.get(runId)).toBe("dpl_old");
+    expect(keyCalls.at(-1)).toEqual({ deploymentId: "dpl_old", runId });
+
+    const newWorker = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Continued on new deployment."]).model,
+        modelContextWindowTokens: 128_000,
+        name: "cross-deploy-agent",
+      },
+      { world: makeDeploymentWorld("dpl_new") },
+    );
+    const turn2 = await newWorker.deliver("sess-cross-deploy", { message: "again" });
+    expect(turn2.settledTurn?.output).toBe("Continued on new deployment.");
+    expect(keyCalls.at(-1)).toEqual({ deploymentId: "dpl_old", runId });
+
+    const customSeen: string[] = [];
+    const legacyKey = async (id: string) => {
+      customSeen.push(id);
+      return new Uint8Array(32).fill(9);
+    };
+    const customWorker = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Legacy key works."]).model,
+        modelContextWindowTokens: 128_000,
+        name: "legacy-key-agent",
+      },
+      { getEncryptionKeyForRun: legacyKey, world: baseWorld },
+    );
+    const legacyTurn = await customWorker.deliver("sess-legacy-key", { message: "hi" });
+    expect(legacyTurn.settledTurn?.output).toBe("Legacy key works.");
+    expect(customSeen).toHaveLength(1);
+  });
+
+  it("sets run_created flags and deploymentId, sends follow routing when supported, and emits best-effort run_completed and run_failed", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    const baseWorld: WorldPort = world;
+    const createdRuns: Array<{
+      readonly deploymentId: string;
+      readonly executionContext: Record<string, unknown>;
+    }> = [];
+    const terminalEvents: Array<{
+      readonly eventType: string;
+      readonly error?: Uint8Array;
+    }> = [];
+    const queueOpts: Array<{ readonly routing?: "pin" | "follow" }> = [];
+    let failNextRunCompleted = false;
+
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      capabilities: {
+        ...baseWorld.capabilities,
+        queueFollowRouting: true,
+      },
+      events: {
+        ...baseWorld.events,
+        async create(runId, data, params) {
+          if (data.eventType === "run_created") {
+            createdRuns.push({
+              deploymentId: data.eventData.deploymentId,
+              executionContext: data.eventData.executionContext,
+            });
+          } else if (data.eventType === "run_completed") {
+            if (failNextRunCompleted) {
+              failNextRunCompleted = false;
+              throw new Error("simulated terminal write error");
+            }
+            terminalEvents.push({ eventType: data.eventType });
+          } else if (data.eventType === "run_failed") {
+            terminalEvents.push({ error: data.eventData.error, eventType: data.eventType });
+          }
+          return baseWorld.events.create(runId, data, params);
+        },
+      },
+      getDeploymentId: async () => "dpl_from_world",
+      async queue(topic, message, options) {
+        queueOpts.push({ routing: options?.routing });
+        return baseWorld.queue(topic, message, options);
+      },
+    };
+
+    const rt = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Done."]).model,
+        modelContextWindowTokens: 128_000,
+        name: "phase0-flags",
+      },
+      { world: spiedWorld },
+    );
+    await rt.deliver("sess-complete", { message: "hi" });
+    expect(createdRuns[0]).toEqual({
+      deploymentId: "dpl_from_world",
+      executionContext: {
+        eveEncryption: "none",
+        eventLimitExempt: true,
+        skipStartupRecovery: true,
+      },
+    });
+    expect(queueOpts.length).toBeGreaterThan(0);
+    expect(queueOpts.every((opt) => opt.routing === "follow")).toBe(true);
+
+    await rt.end("sess-complete");
+    expect(terminalEvents.map((e) => e.eventType)).toEqual(["run_completed"]);
+
+    failNextRunCompleted = true;
+    await rt.deliver("sess-best-effort", { message: "hi" });
+    await expect(rt.end("sess-best-effort")).resolves.toBeDefined();
+
+    const key = new Uint8Array(32).fill(5);
+    const budgetRt = createWorldAgentRuntime(
+      {
+        limits: {
+          sessionUsage: ({ window }) => window.inputTokens >= 10,
+        },
+        model: createScriptedModel(["Never."]).model,
+        modelContextWindowTokens: 128_000,
+        name: "phase0-failed",
+      },
+      {
+        encryption: { key },
+        externalUsage: async () => ({
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          inputTokens: 50,
+          outputTokens: 0,
+        }),
+        world: spiedWorld,
+      },
+    );
+    await budgetRt.deliver("sess-failed-run", { message: "over budget" });
+    const failedEvent = terminalEvents.find((e) => e.eventType === "run_failed");
+    expect(failedEvent).toBeDefined();
+    expect(failedEvent!.error).toBeInstanceOf(Uint8Array);
+    expect(new TextDecoder().decode(failedEvent!.error!.subarray(0, 4))).toBe("encr");
+
+    const noFollowOpts: Array<{ readonly routing?: "pin" | "follow" }> = [];
+    const legacyWorld: WorldPort = {
+      ...baseWorld,
+      getDeploymentId: async () => {
+        throw new Error("unavailable");
+      },
+      async queue(topic, message, options) {
+        noFollowOpts.push({ routing: options?.routing });
+        return baseWorld.queue(topic, message, options);
+      },
+    };
+    const legacyRt = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Ok."]).model,
+        modelContextWindowTokens: 128_000,
+        name: "no-follow",
+      },
+      { world: legacyWorld },
+    );
+    await legacyRt.deliver("sess-no-follow", { message: "hi" });
+    expect(noFollowOpts.every((opt) => opt.routing === undefined)).toBe(true);
+  });
+
+  it("consults world.getRuntimeDeadline in deliver, detached deliver, and wake, taking the tighter limit", async () => {
+    const nowMs = 1_000_000;
+    const { world } = createSimulatedWorld({ now: () => nowMs });
+    const baseWorld: WorldPort = world;
+    let runtimeEndMs = nowMs + 120_000;
+    const deadlineWorld: WorldPort = {
+      ...baseWorld,
+      getRuntimeDeadline: async () => new Date(runtimeEndMs),
+    };
+
+    const observedLimits: Array<ReturnType<typeof rt.driveLimits>> = [];
+    let toolStarted = Promise.withResolvers<void>();
+    let releaseTool = Promise.withResolvers<void>();
+    let rt!: ReturnType<typeof createWorldAgentRuntime>;
+
+    const makeRuntime = (maxDurationMs?: number) =>
+      createWorldAgentRuntime(
+        {
+          model: createScriptedModel(async (_opts, call) =>
+            call % 2 === 1 ? { toolCall: { id: `c-${call}`, input: {}, name: "wait" } } : "Done.",
+          ).model,
+          modelContextWindowTokens: 128_000,
+          name: "deadline-agent",
+          tools: {
+            wait: defineTool({
+              description: "Capture active driveLimits.",
+              execute: async () => {
+                toolStarted.resolve();
+                await releaseTool.promise;
+                return { ok: true };
+              },
+              inputSchema: z.object({}),
+            }),
+          },
+        },
+        {
+          handoverReserveMs: 10_000,
+          ...(maxDurationMs !== undefined && { maxDurationMs }),
+          now: () => nowMs,
+          world: deadlineWorld,
+        },
+      );
+
+    rt = makeRuntime(200_000);
+    const attached = rt.deliver("sess-deadline-attached", { message: "go" });
+    await toolStarted.promise;
+    observedLimits.push(rt.driveLimits("sess-deadline-attached"));
+    releaseTool.resolve();
+    await attached;
+    expect(observedLimits[0]).toEqual({
+      cutoffAt: runtimeEndMs - Math.ceil(10_000 / 3),
+      deadlineAt: runtimeEndMs - 10_000,
+    });
+
+    toolStarted = Promise.withResolvers<void>();
+    releaseTool = Promise.withResolvers<void>();
+    rt = makeRuntime(60_000);
+    const detachedPending: Promise<unknown>[] = [];
+    const detachedRt = createWorldAgentRuntime(
+      {
+        model: createScriptedModel([{ toolCall: { id: "d-1", input: {}, name: "wait" } }, "Done."])
+          .model,
+        modelContextWindowTokens: 128_000,
+        name: "deadline-detached",
+        tools: {
+          wait: defineTool({
+            description: "Capture detached limits.",
+            execute: async () => {
+              toolStarted.resolve();
+              await releaseTool.promise;
+              return { ok: true };
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      {
+        handoverReserveMs: 10_000,
+        maxDurationMs: 200_000,
+        now: () => nowMs,
+        waitUntil: (promise) => detachedPending.push(promise),
+        world: deadlineWorld,
+      },
+    );
+    runtimeEndMs = nowMs + 90_000;
+    await detachedRt.deliver("sess-deadline-detached", { message: "go" }, { detached: true });
+    await toolStarted.promise;
+    expect(detachedRt.driveLimits("sess-deadline-detached")).toEqual({
+      cutoffAt: runtimeEndMs - Math.ceil(10_000 / 3),
+      deadlineAt: runtimeEndMs - 10_000,
+    });
+    releaseTool.resolve();
+    await Promise.all(detachedPending);
+
+    toolStarted = Promise.withResolvers<void>();
+    releaseTool = Promise.withResolvers<void>();
+    const wakeRt = createWorldAgentRuntime(
+      {
+        model: createScriptedModel([{ toolCall: { id: "w-1", input: {}, name: "wait" } }, "Woke."])
+          .model,
+        modelContextWindowTokens: 128_000,
+        name: "deadline-wake",
+        tools: {
+          wait: defineTool({
+            description: "Capture wake limits.",
+            execute: async () => {
+              toolStarted.resolve();
+              await releaseTool.promise;
+              return { ok: true };
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      {
+        handoverReserveMs: 10_000,
+        maxDurationMs: 50_000,
+        now: () => nowMs,
+        runInRequest: false,
+        world: deadlineWorld,
+      },
+    );
+    await wakeRt.deliver("sess-deadline-wake", { message: "queued" });
+    runtimeEndMs = nowMs + 80_000;
+    const waking = wakeRt.wake("sess-deadline-wake");
+    await toolStarted.promise;
+    expect(wakeRt.driveLimits("sess-deadline-wake")).toEqual({
+      cutoffAt: nowMs + 50_000 - Math.ceil(10_000 / 3),
+      deadlineAt: nowMs + 50_000 - 10_000,
+    });
+    releaseTool.resolve();
+    await waking;
+  });
+
+  it("paces default 30s lease heartbeats at 50% of leaseMs instead of 33%", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let clock = 1_000_000;
+      const { world } = createSimulatedWorld({ now: () => clock });
+      const baseWorld: WorldPort = world;
+      let stepWrites = 0;
+      const spiedWorld: WorldPort = {
+        ...baseWorld,
+        events: {
+          ...baseWorld.events,
+          async create(runId, data, params) {
+            if (data.eventType === "step_started") stepWrites += 1;
+            return baseWorld.events.create(runId, data, params);
+          },
+        },
+      };
+      const toolStarted = Promise.withResolvers<void>();
+      const releaseTool = Promise.withResolvers<void>();
+      const rt = createWorldAgentRuntime(
+        {
+          model: createScriptedModel(
+            [{ toolCall: { id: "hb-1", input: {}, name: "hold" } }, "Done."],
+            { chunkDelayInMs: null },
+          ).model,
+          modelContextWindowTokens: 128_000,
+          name: "hb-cadence",
+          tools: {
+            hold: defineTool({
+              description: "Wait.",
+              execute: async () => {
+                toolStarted.resolve();
+                await releaseTool.promise;
+                return { ok: true };
+              },
+              inputSchema: z.object({}),
+            }),
+          },
+        },
+        { leaseMs: 30_000, now: () => clock, world: spiedWorld },
+      );
+
+      const delivering = rt.deliver("sess-hb-cadence", { message: "hold" });
+      await toolStarted.promise;
+      const writesAtStart = stepWrites;
+      clock += 12_000;
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(stepWrites).toBe(writesAtStart);
+      clock += 4_000;
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(stepWrites).toBe(writesAtStart + 1);
+      releaseTool.resolve();
+      await delivering;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps liveProgress deltas out of record.nextLineSeq and serves them via LocalLineFeed without world.streams.get", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    const baseWorld: WorldPort = world;
+    let streamGets = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      streams: {
+        ...baseWorld.streams,
+        async get(runId, name, startIndex) {
+          streamGets += 1;
+          return baseWorld.streams.get(runId, name, startIndex);
+        },
+      },
+    };
+
+    const makeMultiDeltaModel = (deltas: readonly string[]) =>
+      new MockLanguageModelV3({
+        doStream: async () => ({
+          stream: new ReadableStream<LanguageModelV3StreamPart>({
+            async start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              controller.enqueue({ id: "t1", type: "text-start" });
+              for (const delta of deltas) {
+                controller.enqueue({ delta, id: "t1", type: "text-delta" });
+                await new Promise((resolve) => setTimeout(resolve, 10));
+              }
+              controller.enqueue({ id: "t1", type: "text-end" });
+              controller.enqueue({
+                finishReason: { raw: "stop", unified: "stop" },
+                type: "finish",
+                usage: {
+                  inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1, total: 1 },
+                  outputTokens: { reasoning: 0, text: deltas.length, total: deltas.length },
+                },
+              });
+              controller.close();
+            },
+          }),
+        }),
+      });
+
+    const singleRt = createWorldAgentRuntime(
+      {
+        model: makeMultiDeltaModel(["only"]),
+        modelContextWindowTokens: 128_000,
+        name: "live-perf-single",
+      },
+      { liveProgress: true, world: spiedWorld },
+    );
+    await singleRt.deliver("sess-lp-single", { message: "go" });
+    const singleNextLineSeq = (await singleRt.getRecord("sess-lp-single"))!.nextLineSeq!;
+
+    const multiRt = createWorldAgentRuntime(
+      {
+        model: makeMultiDeltaModel(["tok-1 ", "tok-2 ", "tok-3 ", "tok-4 ", "tok-5"]),
+        modelContextWindowTokens: 128_000,
+        name: "live-perf-multi",
+      },
+      { liveProgress: true, world: spiedWorld },
+    );
+
+    const accepted = Promise.withResolvers<void>();
+    const delivering = multiRt.deliver(
+      "sess-lp-multi",
+      { message: "stream five tokens" },
+      { onAccepted: () => accepted.resolve() },
+    );
+    await accepted.promise;
+
+    const liveAbort = new AbortController();
+    const seenDeltas: string[] = [];
+    const reading = (async () => {
+      for await (const event of multiRt.stream("sess-lp-multi", {
+        follow: true,
+        signal: liveAbort.signal,
+        startIndex: 0,
+      })) {
+        if (event.type === "content.delta") seenDeltas.push(event.data.delta);
+        if (event.type === "delivery.settled") liveAbort.abort();
+      }
+    })();
+
+    const settled = await delivering;
+    await reading;
+    expect(settled.settledTurn?.output).toBe("tok-1 tok-2 tok-3 tok-4 tok-5");
+    expect(seenDeltas).toEqual(["tok-1 ", "tok-2 ", "tok-3 ", "tok-4 ", "tok-5"]);
+    expect(streamGets).toBe(0);
+
+    const multiNextLineSeq = (await multiRt.getRecord("sess-lp-multi"))!.nextLineSeq!;
+    expect(multiNextLineSeq).toBe(singleNextLineSeq);
+
+    const crossWorker = createWorldAgentRuntime(
+      {
+        model: createScriptedModel([]).model,
+        modelContextWindowTokens: 128_000,
+        name: "live-perf-multi",
+      },
+      { liveProgress: true, world: baseWorld },
+    );
+    const crossDeltas: string[] = [];
+    for await (const event of crossWorker.stream("sess-lp-multi", { follow: false })) {
+      if (event.type === "content.delta") crossDeltas.push(event.data.delta);
+    }
+    expect(crossDeltas).toEqual(["tok-1 ", "tok-2 ", "tok-3 ", "tok-4 ", "tok-5"]);
   });
 });

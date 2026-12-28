@@ -18,6 +18,15 @@ export type WorldEventCreate =
       readonly specVersion: number;
     }
   | {
+      readonly correlationId: string;
+      readonly eventData: {
+        readonly result: Uint8Array;
+        readonly stepName?: string;
+      };
+      readonly eventType: "step_completed";
+      readonly specVersion: number;
+    }
+  | {
       readonly eventData: {
         readonly deploymentId: string;
         readonly executionContext: Record<string, unknown>;
@@ -33,6 +42,21 @@ export type WorldEventCreate =
       readonly specVersion: number;
     }
   | {
+      readonly eventData: {
+        readonly output?: Uint8Array;
+      };
+      readonly eventType: "run_completed";
+      readonly specVersion: number;
+    }
+  | {
+      readonly eventData: {
+        readonly error: Uint8Array;
+        readonly errorCode?: string;
+      };
+      readonly eventType: "run_failed";
+      readonly specVersion: number;
+    }
+  | {
       readonly correlationId: string;
       readonly eventData: { readonly payload: Uint8Array; readonly token: string };
       readonly eventType: "hook_received";
@@ -41,6 +65,7 @@ export type WorldEventCreate =
 
 export interface WorldRun {
   readonly runId: string;
+  readonly deploymentId?: string;
   readonly status?: string;
   readonly encryptionPublicKey?: unknown;
   readonly executionContext?: Record<string, unknown>;
@@ -62,6 +87,7 @@ export interface WorldQueueOptions {
   readonly delaySeconds?: number;
   readonly experimental_hold?: true | { readonly consumerGroup?: string };
   readonly idempotencyKey?: string;
+  readonly routing?: "pin" | "follow";
   readonly specVersion?: number;
 }
 
@@ -81,6 +107,7 @@ export interface WorldPort {
   readonly capabilities?: {
     readonly experimental_queueHold?: boolean;
     readonly inBandFence?: boolean;
+    readonly queueFollowRouting?: boolean;
   };
   readonly events: {
     create(
@@ -145,7 +172,11 @@ export interface WorldPort {
   ): (request: Request) => Promise<Response>;
   registerHandler?(prefix: string, handler: (request: Request) => Promise<Response>): void;
   registerRoute?(prefix: string, path: string): void;
-  getEncryptionKeyForRun?(runId: string): Promise<Uint8Array | undefined>;
+  getDeploymentId?(): Promise<string | undefined>;
+  getEncryptionKeyForRun?(
+    runId: string,
+    context?: { readonly deploymentId?: string },
+  ): Promise<Uint8Array | undefined>;
   getRuntimeDeadline?(): Promise<Date | undefined>;
   createRunId?(options?: { readonly region?: string }): string;
   close?(): Promise<void> | void;

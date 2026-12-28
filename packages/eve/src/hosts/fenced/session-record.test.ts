@@ -8,6 +8,7 @@ import { contextStorage } from "#context/container.js";
 import { UploadPolicyKey } from "#context/keys.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import { projectActorCheckpoint } from "#hosts/fenced/actor-shared.js";
 import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
@@ -574,5 +575,48 @@ describe("SessionRecord v1 schema & context split", () => {
         alice,
       ),
     ).toBe(false);
+  });
+
+  it("preserves unknown top-level fields on SessionRecord across N+1 -> N-1 -> N+1 projectActorCheckpoint round trips without retaining cleared known fields", () => {
+    const nPlusOneRaw = JSON.stringify({
+      ...createInitialSessionRecord("sess-rolling", 1_000),
+      fence: 3,
+      futureQuota: 42,
+      futureRetention: { flags: ["v2"], ttlMs: 86_400_000 },
+      linesDirty: true,
+      reactions: { sessionEnd: { hook: "old-hook" } },
+      userState: { count: 1 },
+    });
+
+    const parsedByNMinusOne = parseSessionRecord(nPlusOneRaw);
+    const session = { ...parsedByNMinusOne, history: [] };
+    const projected = projectActorCheckpoint(parsedByNMinusOne, {
+      hasControls: false,
+      historyChunkIds: ["chunk-1"],
+      leaseMs: 30_000,
+      now: 2_000,
+      ownerId: "worker-n-minus-1",
+      runnable: false,
+      snapshot: {
+        serializedContext: { count: 2 },
+        session,
+      },
+    });
+
+    const reparsedByNPlusOne = parseSessionRecord(JSON.stringify(projected)) as SessionRecord & {
+      readonly futureQuota?: number;
+      readonly futureRetention?: { readonly flags: readonly string[]; readonly ttlMs: number };
+      readonly linesDirty?: boolean;
+    };
+
+    expect(reparsedByNPlusOne.futureQuota).toBe(42);
+    expect(reparsedByNPlusOne.futureRetention).toEqual({ flags: ["v2"], ttlMs: 86_400_000 });
+    expect(reparsedByNPlusOne.updatedAt).toBe(2_000);
+    expect(reparsedByNPlusOne.fence).toBe(3);
+    expect(reparsedByNPlusOne.historyChunkIds).toEqual(["chunk-1"]);
+    expect(reparsedByNPlusOne.userState).toEqual({ count: 2 });
+    expect(reparsedByNPlusOne.reactions).toBeUndefined();
+    expect(reparsedByNPlusOne.linesDirty).toBeUndefined();
+    expect(reparsedByNPlusOne.ownerId).toBeUndefined();
   });
 });
