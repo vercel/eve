@@ -2287,5 +2287,40 @@ describe("dynamic slot scaling and copy-on-write state batching", () => {
     } finally {
       parseSpy.mockRestore();
     }
+
+    const nowCtx = new ContextContainer();
+    nowCtx.set(SessionIdKey, "isolated-now-date");
+    enterSessionProjection(nowCtx, undefined);
+    writeDefinitionsState(nowCtx, { at: "2026-06-15T14:30:00.000Z", latest: {} });
+    const seenHours: number[] = [];
+    const mutatingLayer = dynamicInstructionsLayer({
+      evaluate: (ctx: DynamicContext) => {
+        seenHours.push(ctx.now.getUTCHours());
+        ctx.now.setUTCHours(0, 0, 0, 0);
+        return defineInstructions({ content: "Mutated local now copy." });
+      },
+      kind: "instructions",
+      logicalPath: "instructions/mut-now.ts",
+      slug: "mut-now",
+      sourceId: "instructions/mut-now.ts",
+      sourceKind: "module",
+    });
+    const readingLayer = dynamicInstructionsLayer({
+      evaluate: (ctx: DynamicContext) => {
+        seenHours.push(ctx.now.getUTCHours());
+        return defineInstructions({ content: "Read sibling now copy." });
+      },
+      kind: "instructions",
+      logicalPath: "instructions/read-now.ts",
+      slug: "read-now",
+      sourceId: "instructions/read-now.ts",
+      sourceKind: "module",
+    });
+    await runEvalStep(nowCtx, {
+      activeStages: 0,
+      layers: [mutatingLayer, readingLayer],
+      naked: false,
+    });
+    expect(seenHours).toEqual([14, 14]);
   });
 });

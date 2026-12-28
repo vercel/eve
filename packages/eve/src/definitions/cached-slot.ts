@@ -341,7 +341,7 @@ function stepFrameOf(run: InternalLayerRun, ctx: ContextContainer): SessionFrame
     frame = sessionFrameOf(ctx);
     stepFrameMemo.set(run.where, frame);
   }
-  return frame;
+  return { ...frame, now: new Date(frame.now.getTime()) };
 }
 
 function mergeMemos(
