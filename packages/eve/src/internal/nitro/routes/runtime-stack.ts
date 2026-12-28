@@ -1,6 +1,10 @@
 import type { RemoteAgentStreamHeadersResolver } from "#channel/route-context.js";
 import type { Runtime } from "#channel/types.js";
 import type { ResolvedChannelDefinition } from "#compiler/types.js";
+import {
+  cachedHostedWorldActorRuntime,
+  resolveCompiledRuntimeMode,
+} from "#execution/default-session-runtime.js";
 import { bindRequestToAgent, servedAgentId } from "#execution/request-agent.js";
 import {
   readBundledCompiledArtifacts,
@@ -15,68 +19,16 @@ import {
   type NitroArtifactsConfig,
   resolveNitroCompiledArtifactsSource,
 } from "#internal/nitro/routes/runtime-artifacts.js";
-import { resolveAgentRuntimeMode, type AgentRuntimeMode } from "#shared/agent-definition.js";
-import { eveGlobal } from "#shared/eve-global.js";
 
 export { installWorkflowHost };
-
-const MAX_HOSTED_WORLD_ACTOR_RUNTIMES = 64;
-
-const hostedWorldActorRuntimes = () =>
-  eveGlobal("eve.nitro-world-actor-runtimes", () => new Map<string, DualHostedRuntime>());
-
-function compiledArtifactsCacheKey(source: RuntimeCompiledArtifactsSource): string {
-  const scope = source.agentId ?? "";
-  if (source.kind === "bundled") return `bundled:${scope}:${source.sandboxScope ?? ""}`;
-  if (source.kind === "disk") return `disk:${scope}:${source.appRoot}`;
-  return `memory:${scope}:${source.id}`;
-}
 
 export function resolveHostedWorldActorRuntimeForSource(
   compiledArtifactsSource: RuntimeCompiledArtifactsSource,
 ): DualHostedRuntime {
   installWorkflowHost();
-  const cache = hostedWorldActorRuntimes();
-  const key = compiledArtifactsCacheKey(compiledArtifactsSource);
-  const existing = cache.get(key);
-  if (existing !== undefined) {
-    cache.delete(key);
-    cache.set(key, existing);
-    return existing;
-  }
-  const created = createDualHostedRuntime({ compiledArtifactsSource });
-  if (cache.size >= MAX_HOSTED_WORLD_ACTOR_RUNTIMES) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
-  cache.set(key, created);
-  return created;
-}
-
-function resolveCompiledRuntimeMode(
-  compiledArtifactsSource: RuntimeCompiledArtifactsSource,
-  loadedAgent?: SessionAgent,
-): AgentRuntimeMode {
-  if (loadedAgent?.config !== undefined) {
-    return resolveAgentRuntimeMode(loadedAgent.config.experimental);
-  }
-  if (compiledArtifactsSource.kind === "bundled") {
-    const bundled = readBundledCompiledArtifacts();
-    return resolveAgentRuntimeMode(
-      bundled?.hostMetadata?.runtime !== undefined
-        ? { runtime: bundled.hostMetadata.runtime }
-        : undefined,
-    );
-  }
-  if (compiledArtifactsSource.kind === "memory") {
-    return resolveAgentRuntimeMode(
-      compiledArtifactsSource.agentConfig.experimental ??
-        (compiledArtifactsSource.hostMetadata?.runtime !== undefined
-          ? { runtime: compiledArtifactsSource.hostMetadata.runtime }
-          : undefined),
-    );
-  }
-  return resolveAgentRuntimeMode();
+  return cachedHostedWorldActorRuntime(compiledArtifactsSource, () =>
+    createDualHostedRuntime({ compiledArtifactsSource }),
+  );
 }
 
 export function resolveHostedNitroRuntime(

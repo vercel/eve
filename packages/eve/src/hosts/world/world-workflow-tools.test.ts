@@ -29,23 +29,130 @@ import { createSimulatedWorld } from "#testing/simulated-world.js";
 import { agentRouter } from "#tools/provided/agent-router.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 
+function createWorkflowToolHarness(input: {
+  readonly followRouting?: boolean;
+  readonly hookPrefix: string;
+  readonly instructions: string;
+  readonly model: ReturnType<typeof createScriptedModel>["model"];
+  readonly name: string;
+  readonly queueNamespace?: string;
+  readonly runId: string;
+  readonly startTime: number;
+  readonly tools: NonNullable<Parameters<typeof toServerCoreAgentInput>[0]["tools"]>;
+}) {
+  let clock = input.startTime;
+  const sim = createSimulatedWorld({ now: () => clock });
+  const queueOptionsSeen: WorldQueueOptions[] = [];
+  const baseWorld = sim.world as WorldPort;
+  const world: WorldPort =
+    input.followRouting === true
+      ? {
+          ...baseWorld,
+          capabilities: { ...baseWorld.capabilities, queueFollowRouting: true },
+          async queue(topic, message, options) {
+            if (options !== undefined) queueOptionsSeen.push(options);
+            return await baseWorld.queue(topic, message, options);
+          },
+        }
+      : baseWorld;
+  const io = createRunIo(
+    {
+      ...(input.queueNamespace !== undefined && { queueNamespace: input.queueNamespace }),
+      world,
+    },
+    9,
+  );
+  const startedRuns: WorkflowToolRunInput[] = [];
+  const lifecycle = createRuntimeStepLifecycle();
+  const coreInput = toServerCoreAgentInput(
+    {
+      instructions: input.instructions,
+      model: input.model,
+      modelContextWindowTokens: 128_000,
+      name: input.name,
+      tools: input.tools,
+    },
+    input.name,
+    lifecycle,
+    undefined,
+    { workflowTools: true },
+  );
+  const driver = createWorldWorkflowToolContinuationDriver({
+    queueNamespace: input.queueNamespace,
+    startRun: async (req) => {
+      const hookToken = req.hookToken ?? `${input.hookPrefix}:${req.callId}`;
+      startedRuns.push({ ...req, hookToken });
+      return { hookToken, runId: input.runId };
+    },
+  });
+  const runtime = createWorldAgentRuntime(coreInput, {
+    extraContinuationDrivers: [driver],
+    now: () => clock,
+    ...(input.queueNamespace !== undefined && { queueNamespace: input.queueNamespace }),
+    world,
+  });
+  const unregister = registerHost(
+    createWorldActorInboxRoute({ io, queueNamespace: input.queueNamespace }),
+  );
+  return {
+    advance(ms: number) {
+      clock += ms;
+    },
+    async assistantTexts(sessionId: string) {
+      const history = await runtime.history(sessionId);
+      return history
+        .filter((m) => m.role === "assistant")
+        .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)));
+    },
+    async close() {
+      unregister();
+      await lifecycle.close();
+    },
+    io,
+    queueOptionsSeen,
+    runtime,
+    sim,
+    startedRuns,
+  };
+}
+
 describe("world-workflow-tools bridge", () => {
-  it("formats and parses eve:actor:inbox: tokens", () => {
+  it("formats and parses eve:actor:inbox: tokens unambiguously", () => {
     expect(WORLD_ACTOR_INBOX_PREFIX).toBe("eve:actor:inbox:");
     const token = worldActorInboxToken("sess-42");
     expect(token).toBe("eve:actor:inbox:sess-42");
     expect(parseWorldActorInboxToken(token)).toBe("sess-42");
     expect(parseWorldActorInboxAddress(token)).toEqual({ sessionId: "sess-42" });
+
+    const withColons = worldActorInboxToken("tenant:thread:42");
+    expect(withColons).toBe("eve:actor:inbox:tenant:thread:42");
+    expect(parseWorldActorInboxAddress(withColons)).toEqual({ sessionId: "tenant:thread:42" });
+
     const namespaced = worldActorInboxToken("wrun_123", "eveactor61");
-    expect(namespaced).toBe("eve:actor:inbox:eveactor61:wrun_123");
+    expect(namespaced).toBe("eve:actor:inbox:ns=eveactor61:wrun_123");
     expect(parseWorldActorInboxToken(namespaced)).toBe("wrun_123");
     expect(parseWorldActorInboxAddress(namespaced)).toEqual({
       queueNamespace: "eveactor61",
       sessionId: "wrun_123",
     });
+
+    const namespacedWithColons = worldActorInboxToken("tenant:sub:1", "custom-ns");
+    expect(parseWorldActorInboxAddress(namespacedWithColons)).toEqual({
+      queueNamespace: "custom-ns",
+      sessionId: "tenant:sub:1",
+    });
+
+    expect(parseWorldActorInboxAddress("eve:actor:inbox:eveactor61:wrun_123")).toEqual({
+      queueNamespace: "eveactor61",
+      sessionId: "wrun_123",
+    });
+
     expect(parseWorldActorInboxToken("eve:actor:inbox:")).toBeUndefined();
     expect(parseWorldActorInboxToken("eve:actor:inbox::wrun_123")).toBeUndefined();
-    expect(parseWorldActorInboxToken("eve:actor:inbox:ns:")).toBeUndefined();
+    expect(parseWorldActorInboxToken("eve:actor:inbox:ns=:")).toBeUndefined();
+    expect(parseWorldActorInboxToken("eve:actor:inbox:ns=foo:")).toBeUndefined();
+    expect(parseWorldActorInboxToken("eve:actor:inbox:ns=foo")).toBeUndefined();
+    expect(parseWorldActorInboxToken("eve:actor:inbox:eveactor61:")).toBeUndefined();
     expect(parseWorldActorInboxToken("eve:session:sess-42")).toBeUndefined();
   });
 
@@ -87,24 +194,6 @@ describe("world-workflow-tools bridge", () => {
   });
 
   it("bridges foreground defineWorkflowTool runs through createWorldActorInboxRoute", async () => {
-    let clock = 1_000_000;
-    const sim = createSimulatedWorld({ now: () => clock });
-    const queueOptionsSeen: WorldQueueOptions[] = [];
-    const baseWorld = sim.world as WorldPort;
-    const world: WorldPort = {
-      ...baseWorld,
-      capabilities: {
-        ...baseWorld.capabilities,
-        queueFollowRouting: true,
-      },
-      async queue(topic, message, options) {
-        if (options !== undefined) queueOptionsSeen.push(options);
-        return await baseWorld.queue(topic, message, options);
-      },
-    };
-    const io = createRunIo({ world }, 9);
-    const startedRuns: WorkflowToolRunInput[] = [];
-
     const wfTool = defineWorkflowTool({
       description: "Compute a durable sum.",
       execute: async (input: { readonly a: number; readonly b: number }) => ({
@@ -113,48 +202,29 @@ describe("world-workflow-tools bridge", () => {
       inputSchema: z.object({ a: z.number(), b: z.number() }),
     });
 
-    const lifecycle = createRuntimeStepLifecycle();
-    const coreInput = toServerCoreAgentInput(
-      {
-        instructions: "Use add_wf to add numbers.",
-        model: createScriptedModel([
-          { toolCall: { id: "call-add-1", input: { a: 7, b: 5 }, name: "add_wf" } },
-          "The durable sum is 12.",
-        ]).model,
-        modelContextWindowTokens: 128_000,
-        name: "wf-world-agent",
-        tools: { add_wf: wfTool },
-      },
-      "wf-world-agent",
-      lifecycle,
-      undefined,
-      { workflowTools: true },
-    );
-
-    const driver = createWorldWorkflowToolContinuationDriver({
-      startRun: async (req) => {
-        const hookToken = req.hookToken ?? `eve:wf:${req.callId}`;
-        startedRuns.push({ ...req, hookToken });
-        return { hookToken, runId: "wrun_wf_add_1" };
-      },
+    const harness = createWorkflowToolHarness({
+      followRouting: true,
+      hookPrefix: "eve:wf",
+      instructions: "Use add_wf to add numbers.",
+      model: createScriptedModel([
+        { toolCall: { id: "call-add-1", input: { a: 7, b: 5 }, name: "add_wf" } },
+        "The durable sum is 12.",
+      ]).model,
+      name: "wf-world-agent",
+      runId: "wrun_wf_add_1",
+      startTime: 1_000_000,
+      tools: { add_wf: wfTool },
     });
 
-    const runtime = createWorldAgentRuntime(coreInput, {
-      extraContinuationDrivers: [driver],
-      now: () => clock,
-      world,
-    });
-
-    const unregister = registerHost(createWorldActorInboxRoute({ io }));
     try {
-      const parked = await runtime.deliver("s-wf-fg", { message: "Add 7 and 5" });
+      const parked = await harness.runtime.deliver("s-wf-fg", { message: "Add 7 and 5" });
       expect(parked.exit?.kind).toBe("waiting");
-      expect(startedRuns).toHaveLength(1);
-      expect(startedRuns[0]?.owner.inbox).toBe("eve:actor:inbox:s-wf-fg");
-      expect(startedRuns[0]?.toolName).toBe("add_wf");
+      expect(harness.startedRuns).toHaveLength(1);
+      expect(harness.startedRuns[0]?.owner.inbox).toBe("eve:actor:inbox:s-wf-fg");
+      expect(harness.startedRuns[0]?.toolName).toBe("add_wf");
 
-      const started = startedRuns[0]!;
-      const beforeQueueCount = sim.queued.length;
+      const started = harness.startedRuns[0]!;
+      const beforeQueueCount = harness.sim.queued.length;
       await resumeRoutedHook(started.owner.inbox, {
         from: {
           callId: started.callId,
@@ -169,75 +239,46 @@ describe("world-workflow-tools bridge", () => {
         result: { output: { sum: 12 }, status: "completed" },
       });
 
-      expect(sim.queued.length).toBeGreaterThan(beforeQueueCount);
-      expect(queueOptionsSeen.at(-1)?.routing).toBe("follow");
+      expect(harness.sim.queued.length).toBeGreaterThan(beforeQueueCount);
+      expect(harness.queueOptionsSeen.at(-1)?.routing).toBe("follow");
 
-      const wakeMessage = sim.queued.at(-1)!.message;
-      clock += 100;
-      await runtime.handleQueueMessage(wakeMessage);
+      const wakeMessage = harness.sim.queued.at(-1)!.message;
+      harness.advance(100);
+      await harness.runtime.handleQueueMessage(wakeMessage);
 
-      const history = await runtime.history("s-wf-fg");
-      const assistantTexts = history
-        .filter((m) => m.role === "assistant")
-        .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)));
-      expect(assistantTexts.some((t) => t.includes("The durable sum is 12."))).toBe(true);
+      expect(
+        (await harness.assistantTexts("s-wf-fg")).some((t) => t.includes("The durable sum is 12.")),
+      ).toBe(true);
     } finally {
-      unregister();
-      await lifecycle.close();
+      await harness.close();
     }
   });
 
   it("bridges detached serve workflow-batch replies through eve:actor:inbox:", async () => {
-    let clock = 2_000_000;
-    const sim = createSimulatedWorld({ now: () => clock });
-    const world = sim.world as WorldPort;
-    const io = createRunIo({ world }, 9);
-    const startedRuns: WorkflowToolRunInput[] = [];
-
     const serveTool = defineWorkflowTool({
       description: "Long-lived worker service.",
       inputSchema: z.object({ prompt: z.string() }),
       serve: async () => undefined,
     });
 
-    const lifecycle = createRuntimeStepLifecycle();
-    const coreInput = toServerCoreAgentInput(
-      {
-        instructions: "Start the worker service.",
-        model: createScriptedModel([
-          { toolCall: { id: "call-serve-1", input: { prompt: "boot" }, name: "worker" } },
-          "Worker started.",
-          "Worker replied: ready.",
-        ]).model,
-        modelContextWindowTokens: 128_000,
-        name: "serve-world-agent",
-        tools: { worker: serveTool },
-      },
-      "serve-world-agent",
-      lifecycle,
-      undefined,
-      { workflowTools: true },
-    );
-
-    const driver = createWorldWorkflowToolContinuationDriver({
-      startRun: async (req) => {
-        const hookToken = req.hookToken ?? `eve:task:${req.callId}`;
-        startedRuns.push({ ...req, hookToken });
-        return { hookToken, runId: "wrun_wf_serve_1" };
-      },
+    const harness = createWorkflowToolHarness({
+      hookPrefix: "eve:task",
+      instructions: "Start the worker service.",
+      model: createScriptedModel([
+        { toolCall: { id: "call-serve-1", input: { prompt: "boot" }, name: "worker" } },
+        "Worker started.",
+        "Worker replied: ready.",
+      ]).model,
+      name: "serve-world-agent",
+      runId: "wrun_wf_serve_1",
+      startTime: 2_000_000,
+      tools: { worker: serveTool },
     });
 
-    const runtime = createWorldAgentRuntime(coreInput, {
-      extraContinuationDrivers: [driver],
-      now: () => clock,
-      world,
-    });
-
-    const unregister = registerHost(createWorldActorInboxRoute({ io }));
     try {
-      const first = await runtime.deliver("s-wf-serve", { message: "Boot worker" });
-      expect(startedRuns).toHaveLength(1);
-      const started = startedRuns[0]!;
+      const first = await harness.runtime.deliver("s-wf-serve", { message: "Boot worker" });
+      expect(harness.startedRuns).toHaveLength(1);
+      const started = harness.startedRuns[0]!;
       expect(started.owner.inbox).toBe("eve:actor:inbox:s-wf-serve");
       expect(started.entry.entryPoint).toBe("serve");
       const taskId = started.entry.entryPoint === "serve" ? started.entry.taskId : undefined;
@@ -262,19 +303,32 @@ describe("world-workflow-tools bridge", () => {
         ],
       });
 
-      const wakeMessage = sim.queued.at(-1)!.message;
-      clock += 100;
-      await runtime.handleQueueMessage(wakeMessage);
+      const wakeMessage = harness.sim.queued.at(-1)!.message;
+      harness.advance(100);
+      await harness.runtime.handleQueueMessage(wakeMessage);
 
-      const history = await runtime.history("s-wf-serve");
-      const assistantTexts = history
-        .filter((m) => m.role === "assistant")
-        .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)));
-      expect(assistantTexts.some((t) => t.includes("Worker replied: ready."))).toBe(true);
+      expect(
+        (await harness.assistantTexts("s-wf-serve")).some((t) =>
+          t.includes("Worker replied: ready."),
+        ),
+      ).toBe(true);
     } finally {
-      unregister();
-      await lifecycle.close();
+      await harness.close();
     }
+  });
+
+  it("ignores inbox tokens addressed to a different agent queueNamespace", async () => {
+    const { world } = createSimulatedWorld({ now: () => 20_000 });
+    const ioA = createRunIo({ queueNamespace: "eveactor61", world: world as WorldPort }, 9);
+    const ioB = createRunIo({ queueNamespace: "eveactor62", world: world as WorldPort }, 9);
+    await ioB.open("sess-b", true);
+
+    const routeA = createWorldActorInboxRoute({ io: ioA, queueNamespace: "eveactor61" });
+    const routeB = createWorldActorInboxRoute({ io: ioB, queueNamespace: "eveactor62" });
+
+    const tokenForB = worldActorInboxToken("sess-b", "eveactor62");
+    expect(await routeA.deliver(tokenForB, { callId: "c1" })).toBeUndefined();
+    expect(await routeB.deliver(tokenForB, { callId: "c1" })).toBe("delivered");
   });
 
   it("returns gone for unknown sessions and ignores non-actor tokens", async () => {

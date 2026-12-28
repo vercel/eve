@@ -1,11 +1,8 @@
 import { CONNECTION_EVENT_CHANNEL_KIND } from "#channel/delivery-metadata.js";
 import { createAttachSessionFn } from "#channel/session.js";
 import type { AlsContext } from "#context/container.js";
-import {
-  activeSessionRuntime,
-  installedInProcessRuntime,
-  installedSubscriptionOwners,
-} from "#execution/hosts.js";
+import { activeServerSessionRuntime } from "#execution/default-session-runtime.js";
+import { installedInProcessRuntime, installedSubscriptionOwners } from "#execution/hosts.js";
 import { workflowRuns } from "#hosts/runtime/workflow-host.js";
 import {
   principalKey,
@@ -156,10 +153,10 @@ export const connectionSource: SubscriptionSourceRuntime = {
             `Connection subscription "${source.name}" requires an active in-process runtime for memory-backed agents.`,
           );
         }
-        const createRuntime =
-          installedInProcessRuntime() === undefined
-            ? await workflowRuns.loadCreateRuntime()
-            : undefined;
+        const runtime = await activeServerSessionRuntime({
+          compiledArtifactsSource: target.compiledArtifactsSource,
+          loadedAgent: target.sessionAgent,
+        });
         const common = {
           auth: binding.auth,
           deliveryId: delivery.deliveryId,
@@ -168,19 +165,13 @@ export const connectionSource: SubscriptionSourceRuntime = {
             connectionName: source.name,
             subscriptionId: delivery.subscriptionId,
           },
-          attachSession: createAttachSessionFn(
-            activeSessionRuntime({
-              compiledArtifactsSource: target.compiledArtifactsSource,
-              createRuntime,
-            }),
-            {
-              turnPolicy: "queue",
-              channelKind: CONNECTION_EVENT_CHANNEL_KIND,
-              channelName: source.name,
-              requestId: delivery.deliveryId,
-              requestTraceContext: reference,
-            },
-          ),
+          attachSession: createAttachSessionFn(runtime, {
+            turnPolicy: "queue",
+            channelKind: CONNECTION_EVENT_CHANNEL_KIND,
+            channelName: source.name,
+            requestId: delivery.deliveryId,
+            requestTraceContext: reference,
+          }),
         };
         if ("event" in delivery) await callbacks.onEvent({ ...common, event: delivery.event });
         else if (delivery.control.type === "gap")

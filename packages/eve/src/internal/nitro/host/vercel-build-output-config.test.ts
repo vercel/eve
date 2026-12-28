@@ -17,7 +17,6 @@ import { isForwardedVercelServiceRoute } from "#internal/nitro/host/vercel-outpu
 import {
   handleWorldActorQueueRequest,
   registerWorldActorQueueRoute,
-  setHostedWorldActorQueueDispatcher,
 } from "#internal/nitro/routes/world-actor-queue.js";
 import { WORKFLOW_FLOW_ASSETS_DIR } from "#internal/workflow-build/builder-support.js";
 import { deriveEveWorkflowQueueTopic } from "#hosts/workflow/runtime/queue-namespace.js";
@@ -271,7 +270,6 @@ describe("createEveVercelOptions", () => {
 describe("world-actor runtime config and Nitro queue wiring", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
-    setHostedWorldActorQueueDispatcher(undefined);
   });
 
   it("derives isolated WorldActor queue namespace, prefix, topic, and trigger", () => {
@@ -366,7 +364,7 @@ describe("world-actor runtime config and Nitro queue wiring", () => {
     expect(viaEnv.some((route) => route.kind === "world-actor-queue")).toBe(true);
   });
 
-  it("handles HTTP requests and route registration through the pluggable WorldActor queue dispatcher", async () => {
+  it("rejects non-POST requests with 405 and returns 503/false when bundled artifacts are unavailable", async () => {
     const config = { kind: "production" as const, sandboxScope: "scope" };
 
     const getRes = await handleWorldActorQueueRequest(
@@ -382,18 +380,5 @@ describe("world-actor runtime config and Nitro queue wiring", () => {
     expect(unready.status).toBe(503);
     expect(unready.headers.get("Retry-After")).toBe("5");
     expect(await registerWorldActorQueueRoute(config)).toBe(false);
-
-    const handleRequest = vi.fn(async () => new Response("accepted", { status: 202 }));
-    const registerRoute = vi.fn(async () => true);
-    setHostedWorldActorQueueDispatcher({ handleRequest, registerRoute });
-
-    const req = new Request("https://agent.example/eve/v1/world-actor/queue", { method: "POST" });
-    const res = await handleWorldActorQueueRequest(config, req);
-    expect(res.status).toBe(202);
-    expect(await res.text()).toBe("accepted");
-    expect(handleRequest).toHaveBeenCalledWith(config, req);
-
-    expect(await registerWorldActorQueueRoute(config)).toBe(true);
-    expect(registerRoute).toHaveBeenCalledWith(config);
   });
 });

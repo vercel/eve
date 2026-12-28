@@ -8,6 +8,7 @@ import {
   EVE_TYPE_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
 } from "#execution/eve-workflow-attributes.js";
+import { deliverToHostedHook } from "#execution/hosts.js";
 import {
   readSessionMembers,
   SESSION_ADDRESS_ATTRIBUTE,
@@ -30,6 +31,7 @@ import { handleWorldActorQueueRequest } from "#internal/nitro/routes/world-actor
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import {
   openLocalWorldBackend,
@@ -406,6 +408,11 @@ describe("Hosted WorldActor runtime on @workflow/world-local", () => {
     });
 
     const fallbackCreateSession = vi.fn();
+    const fallbackDispatchContinuation = vi.fn(async () => ({
+      deliveryId: "legacy-cont-1",
+      sessionId: legacyRunId,
+      status: "accepted" as const,
+    }));
     const fallbackDispatchSession = vi.fn(async () => ({
       deliveryId: "legacy-delivery-1",
       sessionId: legacyRunId,
@@ -421,11 +428,7 @@ describe("Hosted WorldActor runtime on @workflow/world-local", () => {
 
     const fallbackRuntime: Runtime = {
       createSession: fallbackCreateSession,
-      dispatchContinuation: vi.fn(async () => ({
-        deliveryId: "legacy-cont-1",
-        sessionId: legacyRunId,
-        status: "accepted" as const,
-      })) as Runtime["dispatchContinuation"],
+      dispatchContinuation: fallbackDispatchContinuation as Runtime["dispatchContinuation"],
       dispatchSession: fallbackDispatchSession as Runtime["dispatchSession"],
       getEventStream: vi.fn(async () => new ReadableStream()),
       getLineStream: vi.fn(async () => new ReadableStream()),
@@ -451,6 +454,10 @@ describe("Hosted WorldActor runtime on @workflow/world-local", () => {
     await waitForDeliverySettled(dual, created.sessionId, created.deliveryId!);
 
     expect(fallbackCreateSession).not.toHaveBeenCalled();
+    expect(fallbackResolveContinuation).toHaveBeenCalledTimes(1);
+    expect(fallbackResolveContinuation).toHaveBeenCalledWith("actor:thread-1");
+    fallbackResolveContinuation.mockClear();
+
     expect(await dual.resolveContinuation("actor:thread-1")).toEqual({
       sessionId: created.sessionId,
     });
@@ -460,6 +467,24 @@ describe("Hosted WorldActor runtime on @workflow/world-local", () => {
       sessionId: legacyRunId,
     });
     expect(fallbackResolveContinuation).toHaveBeenCalledWith("legacy:thread-1", undefined);
+
+    const joinedLegacy = await dual.createSession({
+      adapter: { kind: "http" },
+      auth: aliceAuth,
+      continuationConflictCommand: {
+        auth: aliceAuth,
+        kind: "send",
+        payload: { message: "Join legacy thread" },
+      },
+      continuationToken: "legacy:thread-1",
+      input: { message: "Join legacy thread" },
+    });
+    expect(joinedLegacy.sessionId).toBe(legacyRunId);
+    expect(joinedLegacy.claimedContinuation).toBe(false);
+    expect(fallbackDispatchContinuation).toHaveBeenCalledTimes(1);
+    expect(await dual.resolveContinuation("legacy:thread-1")).toEqual({
+      sessionId: legacyRunId,
+    });
 
     const legacyDispatch = await dual.dispatchSession({
       command: {
@@ -476,11 +501,68 @@ describe("Hosted WorldActor runtime on @workflow/world-local", () => {
     });
     expect(fallbackDispatchSession).toHaveBeenCalledTimes(1);
 
+    const authDelivered = await dual.deliverAuthorizationCallback(legacyRunId, {
+      attemptId: "att-legacy-1",
+      callback: { method: "GET", params: { code: "oauth-code" } },
+      connectionName: "linear",
+    });
+    expect(authDelivered).toBe(true);
+    expect(fallbackDispatchSession).toHaveBeenCalledTimes(2);
+
     expect(await dual.getStreamTailInfo!(legacyRunId)).toEqual({
       streamVersion: "27",
       tailIndex: 42,
     });
     expect(fallbackGetStreamTailInfo).toHaveBeenCalledWith(legacyRunId);
+  });
+
+  it("registers HostedRoute synchronously so cold-start OAuth callbacks deliver before any other call", async () => {
+    const { world } = openInstalledLocalWorld();
+    const { source } = await createMemorySource({
+      id: "hosted-cold-oauth-test",
+      model: createScriptedModel(["Initial turn."]).model,
+      name: "hosted-cold-oauth-agent",
+    });
+
+    const producer = createHostedWorldActorRuntime({
+      compiledArtifactsSource: source,
+      world,
+    });
+    const created = await producer.createSession({
+      adapter: { kind: "http" },
+      auth: aliceAuth,
+      input: { message: "Start session" },
+    });
+    await waitForDeliverySettled(producer, created.sessionId, created.deliveryId!);
+    await producer.close();
+
+    const coldRuntime = createHostedWorldActorRuntime({
+      compiledArtifactsSource: source,
+      world,
+    });
+    cleanups.push(() => coldRuntime.close());
+
+    const signInToken = sessionInboxHookToken(sessionCommandHookToken(created.sessionId));
+    const delivered = await deliverToHostedHook(signInToken, {
+      kind: "authorization-callback",
+      payloads: [
+        {
+          authorizationCallback: {
+            attemptId: "att-cold-1",
+            callback: { method: "GET", params: { code: "cold-code" } },
+            connectionName: "linear",
+          },
+        },
+      ],
+    });
+    expect(delivered).toBe(true);
+
+    await coldRuntime.close();
+    const afterClose = await deliverToHostedHook(signInToken, {
+      kind: "authorization-callback",
+      payloads: [],
+    });
+    expect(afterClose).toBe(false);
   });
 
   it("processes a queued WorldActor HTTP wake through handleWorldActorQueueRequest", async () => {

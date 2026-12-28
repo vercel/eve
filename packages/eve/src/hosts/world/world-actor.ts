@@ -1,6 +1,6 @@
 import { context as otelContext, propagation as otelPropagation } from "@opentelemetry/api";
-import { mergeCoreHost, type WorkflowRunsPort } from "#context/core-host.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
+import type { CoreControl } from "#execution/core/core-step.js";
 import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
 import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
@@ -36,6 +36,7 @@ import {
   assertContinuationDrivers,
   attachDeliveryIdOnError,
   buildActorReport,
+  CANCEL_ANY,
   projectActorCheckpoint,
   shouldRetainActorLease,
   createActorControls,
@@ -97,6 +98,7 @@ import {
   type Cursor,
   type LineWriter,
   type MailboxEntry,
+  type PendingControl,
   type Plan,
   type RunHandle,
   type RunIo,
@@ -133,7 +135,6 @@ export interface WorldActorConfig
   readonly waitUntil?: (promise: Promise<unknown>) => void;
   readonly onDetachedSettled?: (result: WorldDeliverResult) => Promise<void> | void;
   readonly sessionTimeoutMs?: number;
-  readonly workflowRunsPort?: WorkflowRunsPort;
   readonly extraContinuationDrivers?: readonly ContinuationDriver[];
 }
 
@@ -213,6 +214,7 @@ interface Claim {
   readonly appended?: true;
   readonly duplicate?: true;
   readonly ended?: true;
+  readonly queued?: true;
   readonly takeover?: true;
   readonly repair?: true;
   readonly record: WorldSessionRecord;
@@ -236,6 +238,7 @@ interface DriveRun extends ActorDriveState<WorldSessionRecord, WorldDeliverResul
   readonly leaseLost: AbortController;
   cursor: Cursor;
   committing: Promise<void>;
+  takenControl?: PendingControl;
   writer?: LineWriter;
   nextSeq: number;
   cut: boolean;
@@ -325,9 +328,32 @@ function withTraceCarrier<T>(
   return otelContext.with(restored, fn);
 }
 
+const hasPendingControls = (record: WorldSessionRecord): boolean =>
+  !isSessionEnded(record) && (record.pendingControls?.length ?? 0) > 0;
+
+const isWorldSessionDue = (record: WorldSessionRecord, at: number): boolean =>
+  isSessionDue(record, at) || (!isSessionLeaseActive(record, at) && hasPendingControls(record));
+
+function withoutTakenControl(
+  pending: readonly PendingControl[] | undefined,
+  taken: PendingControl | undefined,
+): readonly PendingControl[] | undefined {
+  if (pending === undefined || pending.length === 0 || taken === undefined) return pending;
+  const index = taken.id === undefined ? 0 : pending.findIndex((entry) => entry.id === taken.id);
+  if (index < 0) return pending;
+  const next = [...pending.slice(0, index), ...pending.slice(index + 1)];
+  return next.length > 0 ? next : undefined;
+}
+
 function isSessionIdleForTimeout(record: WorldSessionRecord): boolean {
   if (isSessionEnded(record)) return false;
-  if (record.hasRunnableWork === true || record.pendingInputs.length > 0) return false;
+  if (
+    record.hasRunnableWork === true ||
+    record.pendingInputs.length > 0 ||
+    (record.pendingControls?.length ?? 0) > 0
+  ) {
+    return false;
+  }
   if (hasActiveCancel(record) || record.reactions?.sessionEnd !== undefined) return false;
   const projection = storedProjection(record.state);
   if (projection.view.session.status === "new") return false;
@@ -395,7 +421,7 @@ export async function scanWorldAlarmEntries(
         if (
           record !== undefined &&
           (!isSessionEnded(record) || hasUndispatchedChannelLines(record)) &&
-          isSessionDue(record, at)
+          isWorldSessionDue(record, at)
         ) {
           due.push({
             ...(record.agentKey !== undefined && { agentKey: record.agentKey }),
@@ -453,23 +479,14 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             (driver) => !baseContinuations.some((existing) => existing.kind === driver.kind),
           ),
         ];
-  const effectiveHostPorts =
-    config.workflowRunsPort === undefined
-      ? config.hostPorts
-      : mergeCoreHost(config.hostPorts ?? {}, {
-          host: { workflowRuns: config.workflowRunsPort },
-        });
   const codeRevision = config.codeRevision ?? config.deploymentId;
   const effectiveConfig =
-    continuations === config.continuations &&
-    codeRevision === config.codeRevision &&
-    effectiveHostPorts === config.hostPorts
+    continuations === config.continuations && codeRevision === config.codeRevision
       ? config
       : {
           ...config,
           ...(codeRevision !== undefined && { codeRevision }),
           continuations,
-          ...(effectiveHostPorts !== undefined && { hostPorts: effectiveHostPorts }),
         };
   const ownerId = config.ownerId ?? `owner:${crypto.randomUUID()}`;
   const route = config.route ?? [];
@@ -639,7 +656,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           });
         }
 
-        const repair = onlyIfDue && !isSessionDue(current, ts);
+        const repair = onlyIfDue && !isWorldSessionDue(current, ts);
         if (
           repair &&
           (!hasUnpublishedLines(handle, current) ||
@@ -675,20 +692,77 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     throw new Error(`Failed to enqueue into WorldActor session "${sessionId}".`);
   }
 
-  async function acquireForControl(sessionId: string): Promise<Claim> {
+  async function acquireForControl(sessionId: string, control?: CoreControl): Promise<Claim> {
     const handle = (await io.open(sessionId, true))!;
-    const outcome = await io.cas<Claim>(handle, (existing) => {
-      assertAgentKey(existing);
-      if (existing !== undefined && isSessionEnded(existing)) {
-        return done({ acquired: false, ended: true, record: existing });
+    let posted = false;
+    let controlId: string | undefined;
+    for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
+      const outcome = await io.cas<Claim | "post">(handle, (existing) => {
+        assertAgentKey(existing);
+        if (existing !== undefined && isSessionEnded(existing)) {
+          return done({ acquired: false, ended: true, record: existing });
+        }
+        const ts = now();
+        const current = existing ?? initialRecord(sessionId, ts);
+        if (isSessionLeaseActive(current, ts)) {
+          if (control !== undefined && !posted) return done("post");
+          return done({
+            acquired: false,
+            ...(posted && { queued: true as const }),
+            record: current,
+          });
+        }
+        if (posted) {
+          const stillPending =
+            controlId !== undefined &&
+            current.pendingControls?.some((entry) => entry.id === controlId) === true;
+          if (!stillPending) {
+            return done({ acquired: false, record: current });
+          }
+          const remaining = withoutTakenControl(current.pendingControls, {
+            control: control!,
+            id: controlId,
+          });
+          const { pendingControls: _dropped, ...rest } = current;
+          const cleaned: WorldSessionRecord = {
+            ...rest,
+            ...(remaining !== undefined && { pendingControls: remaining }),
+          };
+          const record = leaseFor(handle, cleaned, ts);
+          return {
+            kind: "write",
+            record,
+            result: { acquired: true, record, ...takeoverOf(current) },
+          };
+        }
+        const record = leaseFor(handle, current, ts);
+        return {
+          kind: "write",
+          record,
+          result: { acquired: true, record, ...takeoverOf(current) },
+        };
+      });
+      if (outcome.result !== "post") {
+        const claim = claimOf(handle, { result: outcome.result, written: outcome.written })!;
+        if (claim.queued === true) {
+          await enqueueQuietly(handle, wakeInput(sessionId, "drive"), {});
+        }
+        return claim;
       }
-      const ts = now();
-      const current = existing ?? initialRecord(sessionId, ts);
-      if (isSessionLeaseActive(current, ts)) return done({ acquired: false, record: current });
-      const record = leaseFor(handle, current, ts);
-      return { kind: "write", record, result: { acquired: true, record, ...takeoverOf(current) } };
-    });
-    return claimOf(handle, outcome)!;
+      controlId ??= `ctrl_${crypto.randomUUID()}`;
+      const entry: MailboxEntry = { control: control!, controlId, kind: "control" };
+      await io.post(handle, entry, controlId);
+      const local = getLocal(sessionId);
+      if (local !== undefined && local.driving > 0) {
+        local.inbox.push(entry);
+        if (control !== "compact") {
+          local.cancelling = CANCEL_ANY;
+          local.slice?.abort();
+        }
+      }
+      posted = true;
+    }
+    throw new Error(`Failed to enqueue control into WorldActor session "${sessionId}".`);
   }
 
   const report = (record: WorldSessionRecord, queuedOnly: boolean, outcome?: ActorOutcome) =>
@@ -805,7 +879,17 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       return next;
     };
 
-    const observeMailbox = (latest: WorldSessionRecord) => observeMailboxForSlice(run, latest);
+    const observeMailbox = (latest: WorldSessionRecord) => {
+      observeMailboxForSlice(run, latest);
+      if (
+        local.fence === fence &&
+        local.slice !== undefined &&
+        latest.pendingControls?.some((entry) => entry.control !== "compact") === true
+      ) {
+        local.cancelling = CANCEL_ANY;
+        local.slice.abort();
+      }
+    };
 
     const writeOwned = async (next: WorldSessionRecord): Promise<WorldSessionRecord> => {
       try {
@@ -826,7 +910,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       if (
         next.ownerId !== undefined ||
         isSessionEnded(next) ||
-        (!hasAdmittablePendingInput(late) && !hasActiveCancel(late))
+        (!hasAdmittablePendingInput(late) && !hasActiveCancel(late) && !hasPendingControls(late))
       ) {
         return late;
       }
@@ -1029,6 +1113,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         (abnormal ||
           (record.ownerId === undefined &&
             (record.pendingInputs.length > 0 ||
+              hasPendingControls(record) ||
               record.hasRunnableWork === true ||
               hasActiveCancel(record) ||
               hasUnpublishedLines(handle, record) ||
@@ -1067,7 +1152,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           entry?.sliceEnd === false ||
           shouldRetainActorLease(latest, {
             forceRelease: entry?.forceRelease,
-            hasControls: local.controls.length > 0,
+            hasControls: local.controls.length > 0 || hasPendingControls(latest),
           });
         const updatedAt = now();
         run.record = await lease.release(
@@ -1193,11 +1278,15 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             ((channelItems?.length ?? 0) > 0 ||
               sliceEnd ||
               (latest.channel !== undefined && latest.channel.dispatchedSeq < throughSeq));
+          const nextPendingControls =
+            storedProjection(snapshot.session.state).view.session.status === "ended"
+              ? undefined
+              : withoutTakenControl(latest.pendingControls, run.takenControl);
           const checkpoint = projectActorCheckpoint(latest, {
             ...entry,
             facts,
             firstSeq: first,
-            hasControls: local.controls.length > 0,
+            hasControls: local.controls.length > 0 || (nextPendingControls?.length ?? 0) > 0,
             historyChunkIds,
             holdLeaseForChannel: dispatch,
             leaseMs,
@@ -1221,7 +1310,10 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             ...staged.filter(({ seq }) => seq >= confirmed),
           ];
           const idleTimeoutAt =
-            sliceEnd && sessionTimeoutMs !== undefined && isSessionIdleForTimeout(checkpoint)
+            sliceEnd &&
+            sessionTimeoutMs !== undefined &&
+            nextPendingControls === undefined &&
+            isSessionIdleForTimeout(checkpoint)
               ? run.taken !== undefined || facts.length > 0 || latest.idleTimeoutAt === undefined
                 ? ts + sessionTimeoutMs
                 : latest.idleTimeoutAt
@@ -1234,6 +1326,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             historyTail: sealed < history.length ? history.slice(sealed) : undefined,
             idleTimeoutAt,
             nextLineSeq: throughSeq + 1,
+            ...(nextPendingControls !== undefined && { pendingControls: nextPendingControls }),
             stagedLines: stagedLines.length > 0 ? stagedLines : undefined,
             streamSeek,
             wakeAt: nextWakeAt,
@@ -1247,6 +1340,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           local.nextLineSeq = run.record.nextLineSeq ?? local.nextLineSeq;
           lease.observeMailbox(run.record);
           run.taken = undefined;
+          run.takenControl = undefined;
           for (const { line, seq } of staged) run.writer!.put(seq, lineJson(line));
           return { ended: sessionEnded, needChannelDispatch: dispatch };
         });
@@ -1285,6 +1379,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
 
   function planSlice(run: DriveRun, session: HarnessSession): ActorSlicePlan {
     run.record = absorb(run.record, run.local.inbox.splice(0));
+    run.takenControl = undefined;
+    if (run.local.controls.length === 0 && hasPendingControls(run.record)) {
+      run.takenControl = run.record.pendingControls![0]!;
+      return planActorSlice(run, session, maxStepsPerTurn, undefined, run.takenControl.control);
+    }
     if (
       sessionTimeoutMs !== undefined &&
       run.record.idleTimeoutAt !== undefined &&
@@ -1473,6 +1572,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         if (
           shuttingDown &&
           (run.record.pendingInputs.length > 0 ||
+            hasPendingControls(run.record) ||
             run.record.hasRunnableWork === true ||
             hasActiveCancel(run.record))
         ) {

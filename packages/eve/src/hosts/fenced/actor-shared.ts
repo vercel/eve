@@ -213,12 +213,12 @@ export function buildActorReport(
 }
 
 export const reportUnacquiredClaim = (
-  claim: { readonly record: SessionRecord; readonly ended?: true },
+  claim: { readonly record: SessionRecord; readonly ended?: true; readonly queued?: true },
   nowMs: number,
 ): ActorDeliverResult =>
   buildActorReport(
     claim.record,
-    false,
+    claim.queued === true,
     nowMs,
     claim.ended === true ? { exit: { kind: "ended", output: undefined } } : undefined,
   );
@@ -334,15 +334,17 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
   session: HarnessSession,
   maxStepsPerTurn: number,
   overrideStop?: CoreStop,
+  overrideControl?: CoreControl,
 ): ActorSlicePlan {
   const { local, record } = state;
   state.activeControl = local.controls.shift();
   const hookEnd =
-    state.activeControl === undefined && !isSessionEnded(record)
+    state.activeControl === undefined && overrideControl === undefined && !isSessionEnded(record)
       ? record.reactions?.sessionEnd
       : undefined;
   const control: CoreControl | undefined =
     state.activeControl?.control ??
+    overrideControl ??
     (hookEnd !== undefined ? { kind: "end", reason: `hook:${hookEnd.hook}` } : undefined);
   const turnId = activeTurnOf(session.state);
   local.activeTurnId = turnId;
@@ -697,13 +699,14 @@ export function createActorControls<
   TClaim extends {
     readonly acquired: boolean;
     readonly ended?: true;
+    readonly queued?: true;
     readonly record: SessionRecord;
   },
 >(
   claimed: <T>(sessionId: string, run: (local: TLocal) => Promise<T>) => Promise<T>,
   forget: (sessionId: string, local: TLocal) => void,
   now: () => number,
-  acquireForControl: (sessionId: string) => Promise<TClaim>,
+  acquireForControl: (sessionId: string, control?: CoreControl) => Promise<TClaim>,
   acquireForCancel: (sessionId: string, turnId?: string) => Promise<TClaim | undefined>,
   drive: (sessionId: string, claim: TClaim, local: TLocal) => Promise<ActorDeliverResult>,
 ) {
@@ -743,7 +746,7 @@ export function createActorControls<
         local.driving -= 1;
         forget(sessionId, local);
       };
-      void acquireForControl(sessionId).then(
+      void acquireForControl(sessionId, local.controls[0]?.control).then(
         (next) => {
           if (next.acquired) {
             local.driving -= 1;
@@ -773,7 +776,7 @@ export function createActorControls<
           }
           return await pending;
         }
-        const claim = await acquireForControl(sessionId);
+        const claim = await acquireForControl(sessionId, control);
         if (!claim.acquired) return reportUnacquiredClaim(claim, now());
         const pending = enqueue();
         drive(sessionId, claim, local).catch(() => undefined);

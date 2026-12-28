@@ -65,6 +65,44 @@ describe("parseSessionEventLines", () => {
     ]);
   });
 
+  it("decodes WorldActor out-of-band O frames without advancing maxEpoch", () => {
+    const at1 = "2026-06-01T12:00:01.000Z";
+    const at2 = "2026-06-01T12:00:02.000Z";
+    const at3 = "2026-06-01T12:00:03.000Z";
+    const at4 = "2026-06-01T12:00:04.000Z";
+    const text = [
+      `0 2 ${JSON.stringify({ at: at1, facts: [{ data: { id: "a" }, type: "turn.started" }] })}`,
+      `O 99 ${JSON.stringify({ at: at2, facts: [{ data: { note: "high-epoch" }, type: "data.emitted" }], outOfBand: true })}`,
+      `O 1 ${JSON.stringify({ at: at3, facts: [{ data: { note: "low-epoch" }, type: "data.emitted" }], outOfBand: true })}`,
+      `1 2 ${JSON.stringify({ at: at4, facts: [{ data: { outcome: "completed" }, type: "turn.settled" }] })}`,
+    ].join("\n");
+
+    expect(parseSessionEventLines(text, RUN, WINDOW)).toEqual([
+      { at: at1, data: { id: "a" }, runId: RUN.runId, source: "event", type: "turn.started" },
+      {
+        at: at2,
+        data: { note: "high-epoch" },
+        runId: RUN.runId,
+        source: "event",
+        type: "data.emitted",
+      },
+      {
+        at: at3,
+        data: { note: "low-epoch" },
+        runId: RUN.runId,
+        source: "event",
+        type: "data.emitted",
+      },
+      {
+        at: at4,
+        data: { outcome: "completed" },
+        runId: RUN.runId,
+        source: "event",
+        type: "turn.settled",
+      },
+    ]);
+  });
+
   it("keeps decoding plain NDJSON lines and rejects pre-v27 runs", () => {
     const at = "2026-06-01T12:00:05.000Z";
     const ndjson = encodeLine({ at, facts: [{ data: { id: "x" }, type: "turn.started" }] });

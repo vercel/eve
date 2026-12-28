@@ -1,3 +1,4 @@
+import type { CoreControl } from "#execution/core/core-step.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { eveGlobal } from "#shared/eve-global.js";
@@ -58,9 +59,15 @@ const STREAM_WRITE_ATTEMPTS = 3;
 const utf8 = new TextEncoder();
 const text = new TextDecoder();
 
+export interface PendingControl {
+  readonly control: CoreControl;
+  readonly id?: string;
+}
+
 export type MailboxEntry =
   | { readonly kind: "input"; readonly input: PendingDelivery }
-  | { readonly kind: "cancel"; readonly turnId?: string };
+  | { readonly kind: "cancel"; readonly turnId?: string }
+  | { readonly kind: "control"; readonly control: CoreControl; readonly controlId?: string };
 
 export interface StreamSeek {
   readonly seq: number;
@@ -101,6 +108,7 @@ export interface WorldSessionRecord extends Omit<
   readonly idleTimeoutAt?: number;
   readonly linesDirty?: true;
   readonly historyTail?: readonly HarnessModelMessage[];
+  readonly pendingControls?: readonly PendingControl[];
   readonly stagedLines?: readonly { readonly seq: number; readonly line: StoredLine }[];
   readonly streamSeek?: StreamSeek;
 }
@@ -232,7 +240,7 @@ export function absorb(
   record: WorldSessionRecord,
   entries: readonly MailboxEntry[],
 ): WorldSessionRecord {
-  let { pendingInputs, cancelRequested } = record;
+  let { pendingInputs, cancelRequested, pendingControls } = record;
   for (const entry of entries) {
     if (entry.kind === "cancel") {
       cancelRequested = mergeCancelRequested(
@@ -240,6 +248,19 @@ export function absorb(
         entry.turnId ?? true,
         activeTurnOf(record.state),
       );
+      continue;
+    }
+    if (entry.kind === "control") {
+      if (
+        entry.controlId !== undefined &&
+        pendingControls?.some((pending) => pending.id === entry.controlId) === true
+      ) {
+        continue;
+      }
+      pendingControls = [
+        ...(pendingControls ?? []),
+        { control: entry.control, ...(entry.controlId !== undefined && { id: entry.controlId }) },
+      ];
       continue;
     }
     const id = deliveryIdOf(entry.input);
@@ -252,9 +273,16 @@ export function absorb(
     }
     pendingInputs = [...pendingInputs, entry.input];
   }
-  return pendingInputs === record.pendingInputs && cancelRequested === record.cancelRequested
+  return pendingInputs === record.pendingInputs &&
+    cancelRequested === record.cancelRequested &&
+    pendingControls === record.pendingControls
     ? record
-    : { ...record, cancelRequested, pendingInputs };
+    : {
+        ...record,
+        cancelRequested,
+        pendingInputs,
+        ...(pendingControls !== undefined && { pendingControls }),
+      };
 }
 
 const WORLD_UPGRADE =
@@ -362,30 +390,105 @@ function mergeSessionAttributes(
   return { ...base.attributes, ...override.attributes };
 }
 
+const parseNonNegativeInt = (value: string): number | undefined => {
+  if (value.length === 0) return undefined;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 48 || code > 57) return undefined;
+  }
+  const num = Number(value);
+  return Number.isSafeInteger(num) ? num : undefined;
+};
+
+export function unwrapSingleFrame(chunk: Uint8Array): Uint8Array {
+  if (chunk.byteLength >= 4) {
+    const len = new DataView(chunk.buffer, chunk.byteOffset, 4).getUint32(0, false);
+    if (len === chunk.byteLength - 4) return chunk.subarray(4);
+  }
+  return chunk;
+}
+
+export function parseStreamEntry(raw: string): StreamEntry | undefined {
+  const line = raw.trimEnd();
+  if (line.length === 0 || line.startsWith("{")) return undefined;
+  const first = line.indexOf(" ");
+  if (first <= 0) return undefined;
+  const second = line.indexOf(" ", first + 1);
+  if (second <= first + 1) return undefined;
+  const head = line.slice(0, first);
+  if (head === "L") {
+    const third = line.indexOf(" ", second + 1);
+    if (third <= second + 1) return undefined;
+    const seq = parseNonNegativeInt(line.slice(first + 1, second));
+    const epoch = parseNonNegativeInt(line.slice(second + 1, third));
+    const json = line.slice(third + 1);
+    if (seq === undefined || epoch === undefined || json.length === 0) return undefined;
+    return { epoch, json, kind: "line", seq };
+  }
+  if (head === "M") {
+    const epoch = parseNonNegativeInt(line.slice(first + 1, second));
+    if (epoch === undefined) return undefined;
+    return { epoch, kind: "mark", nonce: line.slice(second + 1) };
+  }
+  if (head === "S") {
+    const seq = parseNonNegativeInt(line.slice(first + 1, second));
+    const epoch = parseNonNegativeInt(line.slice(second + 1));
+    if (seq === undefined || epoch === undefined) return undefined;
+    return { epoch, kind: "skip", seq };
+  }
+  if (head === "P" || head === "O") {
+    const epoch = parseNonNegativeInt(line.slice(first + 1, second));
+    const json = line.slice(second + 1);
+    if (epoch === undefined || json.length === 0) return undefined;
+    return { epoch, json, kind: head === "P" ? "progress" : "oob" };
+  }
+  const seq = parseNonNegativeInt(head);
+  const epoch = parseNonNegativeInt(line.slice(first + 1, second));
+  const json = line.slice(second + 1);
+  if (seq === undefined || epoch === undefined || json.length === 0) return undefined;
+  return { epoch, json, kind: "line", seq };
+}
+
+function* drainEphemeral(
+  pendingOob: EphemeralProgress[],
+  pendingProgress: EphemeralProgress[],
+  cursor: number,
+  minProgressSeq: number,
+  signal?: AbortSignal,
+): Generator<ConfirmedLine> {
+  while (pendingOob.length > 0 && pendingOob[0]!.afterSeq <= cursor) {
+    const nextOob = pendingOob.shift()!;
+    yield {
+      epoch: nextOob.epoch,
+      json: nextOob.json,
+      seq: Math.max(0, nextOob.afterSeq - 1),
+    };
+    if (signal?.aborted) return;
+  }
+  while (pendingProgress.length > 0 && pendingProgress[0]!.afterSeq <= cursor) {
+    const nextProgress = pendingProgress.shift()!;
+    if (nextProgress.afterSeq < minProgressSeq) continue;
+    yield {
+      epoch: nextProgress.epoch,
+      json: nextProgress.json,
+      seq: Math.max(0, nextProgress.afterSeq - 1),
+    };
+    if (signal?.aborted) return;
+  }
+}
+
 function extractAliasSessionId(metadata: unknown): string | undefined {
   if (metadata === undefined || metadata === null) return undefined;
-  if (metadata instanceof Uint8Array) {
+  let value: unknown = metadata;
+  if (value instanceof Uint8Array || typeof value === "string") {
     try {
-      const parsed = JSON.parse(text.decode(metadata)) as { readonly sessionId?: unknown };
-      return typeof parsed?.sessionId === "string" && parsed.sessionId.length > 0
-        ? parsed.sessionId
-        : undefined;
+      value = JSON.parse(value instanceof Uint8Array ? text.decode(value) : value);
     } catch {
       return undefined;
     }
   }
-  if (typeof metadata === "string") {
-    try {
-      const parsed = JSON.parse(metadata) as { readonly sessionId?: unknown };
-      return typeof parsed?.sessionId === "string" && parsed.sessionId.length > 0
-        ? parsed.sessionId
-        : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-  if (typeof metadata === "object") {
-    const candidate = (metadata as { readonly sessionId?: unknown }).sessionId;
+  if (typeof value === "object" && value !== null) {
+    const candidate = (value as { readonly sessionId?: unknown }).sessionId;
     return typeof candidate === "string" && candidate.length > 0 ? candidate : undefined;
   }
   return undefined;
@@ -573,7 +676,8 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       )?.workflowName;
       if (
         candidate !== undefined &&
-        (candidateWorkflow === WORKFLOW_NAME || candidate.startHook?.token === token)
+        candidateWorkflow === WORKFLOW_NAME &&
+        (candidate.startHook?.token === undefined || candidate.startHook.token === token)
       ) {
         runId = candidate.runId;
         existingRun = candidate;
@@ -1055,43 +1159,11 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
 
   const decodeEntry = async (handle: RunHandle, chunk: Uint8Array): Promise<StreamEntry> => {
     const raw = text.decode(await handle.cipher.open(chunk, handle.streamName));
-    const first = raw.indexOf(" ");
-    const second = raw.indexOf(" ", first + 1);
-    const head = raw.slice(0, first);
-    if (head === "M") {
-      return {
-        epoch: Number(raw.slice(first + 1, second)),
-        kind: "mark",
-        nonce: raw.slice(second + 1),
-      };
+    const parsed = parseStreamEntry(raw);
+    if (parsed === undefined) {
+      throw new Error(`Invalid WorldActor stream entry for session "${handle.sessionId}".`);
     }
-    if (head === "S") {
-      return {
-        epoch: Number(raw.slice(second + 1)),
-        kind: "skip",
-        seq: Number(raw.slice(first + 1, second)),
-      };
-    }
-    if (head === "P") {
-      return {
-        epoch: Number(raw.slice(first + 1, second)),
-        json: raw.slice(second + 1),
-        kind: "progress",
-      };
-    }
-    if (head === "O") {
-      return {
-        epoch: Number(raw.slice(first + 1, second)),
-        json: raw.slice(second + 1),
-        kind: "oob",
-      };
-    }
-    return {
-      epoch: Number(raw.slice(first + 1, second)),
-      json: raw.slice(second + 1),
-      kind: "line",
-      seq: Number(head),
-    };
+    return parsed;
   };
 
   const frameChunk = (bytes: Uint8Array): Uint8Array => {
@@ -1099,14 +1171,6 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     new DataView(out.buffer, out.byteOffset, 4).setUint32(0, bytes.byteLength, false);
     out.set(bytes, 4);
     return out;
-  };
-
-  const unwrapSingleFrame = (chunk: Uint8Array): Uint8Array => {
-    if (chunk.byteLength >= 4) {
-      const len = new DataView(chunk.buffer, chunk.byteOffset, 4).getUint32(0, false);
-      if (len === chunk.byteLength - 4) return chunk.subarray(4);
-    }
-    return chunk;
   };
 
   const sealEntry = async (handle: RunHandle, entry: StreamEntry) =>
@@ -1367,12 +1431,16 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       remember(confirmed, handle.runId, { chunkIndex: info.tailIndex + 1, epoch, seq: seq + 1 });
     }
     const feed = feeds.get(handle.runId);
-    if (feed !== undefined && !feed.closed && seq >= feed.firstSeq) {
-      feed.epoch = Math.max(feed.epoch, epoch);
-      feed.lines.set(seq, { epoch, json, seq });
-      if (seq + 1 > feed.nextSeq) feed.nextSeq = seq + 1;
-      trimFeed(feed);
-      wakeFeed(feed);
+    if (feed !== undefined) {
+      if (!feed.closed && feed.epoch <= epoch && feed.nextSeq === seq && seq >= feed.firstSeq) {
+        feed.epoch = epoch;
+        feed.lines.set(seq, { epoch, json, seq });
+        feed.nextSeq = seq + 1;
+        trimFeed(feed);
+        wakeFeed(feed);
+      } else {
+        invalidateLocalFeed(handle);
+      }
     }
   };
 
@@ -1487,50 +1555,22 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           feedLoop: while (!signal?.aborted) {
             while (cursor < feed.nextSeq) {
               if (cursor < feed.firstSeq) break feedLoop;
-              while (pendingOob.length > 0 && pendingOob[0]!.afterSeq <= cursor) {
-                const nextOob = pendingOob.shift()!;
-                yield {
-                  epoch: nextOob.epoch,
-                  json: nextOob.json,
-                  seq: Math.max(0, nextOob.afterSeq - 1),
-                };
-                if (signal?.aborted) return;
-              }
-              while (pendingProgress.length > 0 && pendingProgress[0]!.afterSeq <= cursor) {
-                const nextProgress = pendingProgress.shift()!;
-                if (nextProgress.afterSeq <= options.startIndex) continue;
-                yield {
-                  epoch: nextProgress.epoch,
-                  json: nextProgress.json,
-                  seq: nextProgress.afterSeq - 1,
-                };
-                if (signal?.aborted) return;
-              }
+              yield* drainEphemeral(
+                pendingOob,
+                pendingProgress,
+                cursor,
+                options.startIndex,
+                signal,
+              );
+              if (signal?.aborted) return;
               const entry = feed.lines.get(cursor);
               cursor += 1;
               if (entry === undefined) continue;
               yield entry;
               if (signal?.aborted) return;
             }
-            while (pendingOob.length > 0 && pendingOob[0]!.afterSeq <= cursor) {
-              const nextOob = pendingOob.shift()!;
-              yield {
-                epoch: nextOob.epoch,
-                json: nextOob.json,
-                seq: Math.max(0, nextOob.afterSeq - 1),
-              };
-              if (signal?.aborted) return;
-            }
-            while (pendingProgress.length > 0 && pendingProgress[0]!.afterSeq <= cursor) {
-              const nextProgress = pendingProgress.shift()!;
-              if (nextProgress.afterSeq <= options.startIndex) continue;
-              yield {
-                epoch: nextProgress.epoch,
-                json: nextProgress.json,
-                seq: nextProgress.afterSeq - 1,
-              };
-              if (signal?.aborted) return;
-            }
+            yield* drainEphemeral(pendingOob, pendingProgress, cursor, options.startIndex, signal);
+            if (signal?.aborted) return;
             if (cursor < feed.firstSeq) break;
             if (feed.closed) return;
             if (!feed.active) break;
@@ -1556,13 +1596,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       signal,
     )) {
       if (!filter.accept(entry)) continue;
-      if (entry.kind === "progress") {
-        if (filter.next > cursor) {
-          yield { epoch: entry.epoch, json: entry.json, seq: filter.next - 1 };
-        }
-        continue;
-      }
-      if (entry.kind === "oob") {
+      if (entry.kind === "progress" || entry.kind === "oob") {
         if (filter.next >= cursor) {
           yield { epoch: entry.epoch, json: entry.json, seq: Math.max(0, filter.next - 1) };
         }

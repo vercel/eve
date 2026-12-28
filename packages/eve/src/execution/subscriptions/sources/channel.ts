@@ -1,12 +1,9 @@
 import { deliveryIdempotencyKey } from "#execution/subscriptions/keys.js";
 import { SUBSCRIPTION_CHANNEL_KIND } from "#channel/delivery-metadata.js";
 import { createAttachSessionFn } from "#channel/session.js";
+import { activeServerSessionRuntime } from "#execution/default-session-runtime.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
-import {
-  activeSessionRuntime,
-  installedInProcessRuntime,
-  installedSubscriptionOwners,
-} from "#execution/hosts.js";
+import { installedInProcessRuntime, installedSubscriptionOwners } from "#execution/hosts.js";
 import { workflowRuns } from "#hosts/runtime/workflow-host.js";
 import {
   resolveSubscriptionTarget,
@@ -92,22 +89,16 @@ export const channelSource: SubscriptionSourceRuntime = {
         `Channel subscription "${source.name}" requires an active in-process runtime for memory-backed agents.`,
       );
     }
-    const createRuntime =
-      installedInProcessRuntime() === undefined
-        ? await workflowRuns.loadCreateRuntime()
-        : undefined;
-    const attach = createAttachSessionFn(
-      activeSessionRuntime({
-        compiledArtifactsSource: target.compiledArtifactsSource,
-        createRuntime,
-      }),
-      {
-        turnPolicy: "queue",
-        channelKind: SUBSCRIPTION_CHANNEL_KIND,
-        channelName: source.name,
-        requestId: event.id,
-      },
-    );
+    const runtime = await activeServerSessionRuntime({
+      compiledArtifactsSource: target.compiledArtifactsSource,
+      loadedAgent: target.sessionAgent,
+    });
+    const attach = createAttachSessionFn(runtime, {
+      turnPolicy: "queue",
+      channelKind: SUBSCRIPTION_CHANNEL_KIND,
+      channelName: source.name,
+      requestId: event.id,
+    });
     try {
       await attach(binding.sessionId).send(decision, {
         auth: binding.auth,

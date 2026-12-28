@@ -1,5 +1,6 @@
 import { createLogger } from "#context/logging.js";
 import { resolveLocalWorkflowWorldDataDirectory } from "#hosts/workflow/world-dir.js";
+import { parseStreamEntry, unwrapSingleFrame } from "#hosts/world/world-actor-io.js";
 import { classifyRecord } from "#protocol/session-events/envelope.js";
 
 const RUNS_PAGE_LIMIT = 100;
@@ -133,13 +134,7 @@ async function drainWorkflowUserStream(runtime: WorkflowRuntime, runId: string):
   return text;
 }
 
-export function unwrapWorldActorFrame(chunk: Uint8Array): Uint8Array {
-  if (chunk.byteLength >= 4) {
-    const len = new DataView(chunk.buffer, chunk.byteOffset, 4).getUint32(0, false);
-    if (len === chunk.byteLength - 4) return chunk.subarray(4);
-  }
-  return chunk;
-}
+export { unwrapSingleFrame as unwrapWorldActorFrame };
 
 async function drainWorldActorStream(
   world: LocalWorld,
@@ -155,69 +150,13 @@ async function drainWorldActorStream(
       limit: STREAM_PAGE_LIMIT,
     });
     for (const chunk of page.data) {
-      const decoded = decoder.decode(unwrapWorldActorFrame(chunk.data)).trimEnd();
+      const decoded = decoder.decode(unwrapSingleFrame(chunk.data)).trimEnd();
       if (decoded.length > 0) lines.push(decoded);
     }
     if (!page.hasMore || page.cursor === null) break;
     cursor = page.cursor;
   }
   return lines.join("\n");
-}
-
-type WorldActorStreamFrame =
-  | { readonly kind: "line"; readonly seq: number; readonly epoch: number; readonly json: string }
-  | { readonly kind: "progress"; readonly epoch: number; readonly json: string }
-  | { readonly kind: "skip"; readonly seq: number; readonly epoch: number }
-  | { readonly kind: "mark"; readonly epoch: number };
-
-const WORLD_ACTOR_PREFIXED_LINE = /^L (\d+) (\d+) ([\s\S]+)$/;
-const WORLD_ACTOR_LINE = /^(\d+) (\d+) ([\s\S]+)$/;
-const WORLD_ACTOR_PROGRESS = /^P (\d+) ([\s\S]+)$/;
-const WORLD_ACTOR_MARK = /^M (\d+) /;
-const WORLD_ACTOR_SKIP = /^S (\d+) (\d+)$/;
-
-function parseWorldActorStreamLine(raw: string): WorldActorStreamFrame | undefined {
-  const line = raw.trimEnd();
-  if (line.length === 0 || line.startsWith("{")) return undefined;
-  const prefixedLine = WORLD_ACTOR_PREFIXED_LINE.exec(line);
-  if (prefixedLine !== null) {
-    return {
-      epoch: Number(prefixedLine[2]),
-      json: prefixedLine[3]!,
-      kind: "line",
-      seq: Number(prefixedLine[1]),
-    };
-  }
-  const plainLine = WORLD_ACTOR_LINE.exec(line);
-  if (plainLine !== null) {
-    return {
-      epoch: Number(plainLine[2]),
-      json: plainLine[3]!,
-      kind: "line",
-      seq: Number(plainLine[1]),
-    };
-  }
-  const progress = WORLD_ACTOR_PROGRESS.exec(line);
-  if (progress !== null) {
-    return {
-      epoch: Number(progress[1]),
-      json: progress[2]!,
-      kind: "progress",
-    };
-  }
-  const mark = WORLD_ACTOR_MARK.exec(line);
-  if (mark !== null) {
-    return { epoch: Number(mark[1]), kind: "mark" };
-  }
-  const skip = WORLD_ACTOR_SKIP.exec(line);
-  if (skip !== null) {
-    return {
-      epoch: Number(skip[2]),
-      kind: "skip",
-      seq: Number(skip[1]),
-    };
-  }
-  return undefined;
 }
 
 export function parseSessionEventLines(
@@ -230,21 +169,25 @@ export function parseSessionEventLines(
   let maxEpoch = -1;
   let nextSeq = 0;
   for (const raw of text.split("\n")) {
-    const frame = parseWorldActorStreamLine(raw);
+    const frame = parseStreamEntry(raw);
     let jsonRaw = raw;
     if (frame !== undefined) {
-      if (frame.epoch < maxEpoch) continue;
-      maxEpoch = frame.epoch;
-      if (frame.kind === "mark") continue;
-      if (frame.kind === "skip") {
-        if (frame.seq >= nextSeq) nextSeq = frame.seq + 1;
-        continue;
+      if (frame.kind === "oob") {
+        jsonRaw = frame.json;
+      } else {
+        if (frame.epoch < maxEpoch) continue;
+        maxEpoch = frame.epoch;
+        if (frame.kind === "mark") continue;
+        if (frame.kind === "skip") {
+          if (frame.seq >= nextSeq) nextSeq = frame.seq + 1;
+          continue;
+        }
+        if (frame.kind === "line") {
+          if (frame.seq < nextSeq) continue;
+          nextSeq = frame.seq + 1;
+        }
+        jsonRaw = frame.json;
       }
-      if (frame.kind === "line") {
-        if (frame.seq < nextSeq) continue;
-        nextSeq = frame.seq + 1;
-      }
-      jsonRaw = frame.json;
     }
     const parsed = parseJsonLine(jsonRaw);
     if (isPreV27Line(parsed)) return undefined;

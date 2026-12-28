@@ -1,4 +1,4 @@
-import type { ContextContainer } from "#context/container.js";
+import { ContextContainer, type AlsContext } from "#context/container.js";
 import type {
   WorkflowRunAddress,
   WorkflowRunsPort,
@@ -43,16 +43,41 @@ function isGoneTarget(error: unknown): boolean {
   return status === 404 || status === 409 || status === 410;
 }
 
+export type CaptureWorkflowAgentSessionContext = (input: {
+  readonly callId: string;
+  readonly ctx: AlsContext;
+  readonly sequence: number;
+  readonly session: HarnessSessionBase;
+  readonly turnId: string;
+}) => AgentSessionContext;
+
 export function createSessionWorkflowRunsPort(input: {
-  readonly ctx: ContextContainer;
+  readonly captureContext?: CaptureWorkflowAgentSessionContext;
+  readonly ctx: AlsContext;
   readonly onRunActivity?: () => void;
+  readonly ownerOf?: (sessionId: string) => WorkflowToolRunOwner;
   readonly session: () => HarnessSessionBase;
   readonly startRun: StartWorkflowToolRun;
 }): WorkflowRunsPort {
   const { ctx, onRunActivity, startRun } = input;
-  const ownerOf = (sessionId: string): WorkflowToolRunOwner => ({
-    inbox: sessionInboxHookToken(sessionCommandHookToken(sessionId)),
-  });
+  const ownerOf =
+    input.ownerOf ??
+    ((sessionId: string): WorkflowToolRunOwner => ({
+      inbox: sessionInboxHookToken(sessionCommandHookToken(sessionId)),
+    }));
+  const captureContext: CaptureWorkflowAgentSessionContext =
+    input.captureContext ??
+    ((args) => {
+      if (!(args.ctx instanceof ContextContainer)) {
+        throw new Error(
+          `Workflow start request "${args.callId}" requires a ContextContainer or custom captureContext.`,
+        );
+      }
+      return captureAgentSessionContextFromContainer({
+        ...args,
+        ctx: args.ctx,
+      });
+    });
 
   return {
     async start(request: WorkflowRunStartRequest): Promise<WorkflowRunAddress> {
@@ -63,7 +88,7 @@ export function createSessionWorkflowRunsPort(input: {
           `Workflow start request "${request.callId}" is missing its captured authorization snapshot.`,
         );
       }
-      const agentContext = captureAgentSessionContextFromContainer({
+      const agentContext = captureContext({
         callId: request.callId,
         ctx,
         sequence: request.sequence,

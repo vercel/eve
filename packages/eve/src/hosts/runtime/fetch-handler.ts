@@ -524,6 +524,7 @@ export function createFetchHandler(
           signal: request.signal,
           startIndex: scanStart,
         })) {
+          if (isLiveProgress(line)) continue;
           tailCount = Math.max(tailCount, seq + 1);
           if (bufferedTail === undefined || seq < scanStart) continue;
           if (knownNextLineSeq === undefined && seq < startIndex) continue;

@@ -18,6 +18,7 @@ import {
   type QueueMessageHandler,
 } from "#hosts/world/world-actor-io.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
+import { resolveOpenEventsChannel, type OpenEventsChannel } from "#hosts/world/world-resolve.js";
 import {
   createWorldAgentRuntime,
   type WorldAgentOptions,
@@ -158,8 +159,6 @@ async function buildWorldRuntime(
   });
 }
 
-type OpenEventsChannel = (runId: string) => (() => void) | undefined;
-
 const CONSUMER_GROUP_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 function vercelTriggerConsumerGroup(functionPattern: string): string {
@@ -182,50 +181,6 @@ function validateQueueConsumerGroup(group: string | undefined): string | undefin
     );
   }
   return group;
-}
-
-function isVercelWorld(world: WorldPort): boolean {
-  const candidate = world as Partial<{
-    readonly regionForRunId: unknown;
-    readonly resolveLatestDeploymentId: unknown;
-  }>;
-  return (
-    typeof candidate.regionForRunId === "function" &&
-    typeof candidate.resolveLatestDeploymentId === "function"
-  );
-}
-
-async function loadVercelEventsChannel(): Promise<OpenEventsChannel | undefined> {
-  const candidates = [
-    new URL("../../../vendor/workflow-world-vercel.js", import.meta.url).href,
-    ["@workflow", "world-vercel"].join("/"),
-  ];
-  for (const specifier of candidates) {
-    try {
-      const mod = (await import(specifier)) as { readonly openEventsChannel?: unknown };
-      if (typeof mod.openEventsChannel === "function") {
-        const opener = mod.openEventsChannel as OpenEventsChannel;
-        return (runId: string) => opener(runId);
-      }
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
-}
-
-async function resolveOpenEventsChannel(
-  world: WorldPort,
-  explicit: OpenEventsChannel | undefined,
-): Promise<OpenEventsChannel | undefined> {
-  if (explicit !== undefined) return explicit;
-  const attached = (world as { readonly openEventsChannel?: unknown }).openEventsChannel;
-  if (typeof attached === "function") {
-    const opener = attached as OpenEventsChannel;
-    return (runId: string) => opener(runId);
-  }
-  if (!isVercelWorld(world)) return undefined;
-  return await loadVercelEventsChannel();
 }
 
 function validateQueueRoute(queueRoute: string | undefined): string | undefined {

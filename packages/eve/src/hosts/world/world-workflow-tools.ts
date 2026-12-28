@@ -1,9 +1,5 @@
 import { ContextContainer, type AlsContext } from "#context/container.js";
-import type {
-  WorkflowRunAddress,
-  WorkflowRunsPort,
-  WorkflowRunStartRequest,
-} from "#context/core-host.js";
+import type { WorkflowRunsPort } from "#context/core-host.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
 import {
   AgentIdentityKey,
@@ -16,7 +12,6 @@ import {
   TraceRootKey,
 } from "#context/keys.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
-import type { SessionAuth } from "#context/session-context.js";
 import { resolveTraceRootSessionId } from "#context/trace-root.js";
 import {
   captureAgentSessionContextFromContainer,
@@ -25,37 +20,30 @@ import {
 import { agentSessionOwner } from "#execution/agent-sessions/owner.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
-import { resumeRoutedHook, type HostedRoute } from "#execution/hosts.js";
+import type { HostedRoute } from "#execution/hosts.js";
 import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { serializeContext } from "#execution/session/serialize-context.js";
-import { deliverWorkflowRunInterrupt, stopRuns } from "#execution/stop-runs.js";
 import { readDynamicSubagentSelections } from "#execution/subagents/layer.js";
-import { resolveToolCallAgentTrace } from "#instrumentation/tracing/eve/agent-invocation-coordinator.js";
 import { workflowToolContinuationDriver } from "#execution/tools/workflow/continuation-driver.js";
 import {
   isContinuationWakeMessage,
-  isValidAuthSnapshot,
   toContinuationWake,
   type WorkflowToolWakeMessage,
 } from "#execution/tools/workflow/continuation-state.js";
-import type {
-  WorkflowToolRunControlMessage,
-  WorkflowToolRunMessage,
-  WorkflowToolRunOwner,
-} from "#execution/tools/workflow/messages.js";
+import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
+import { createSessionWorkflowRunsPort } from "#execution/tools/workflow/runs-port.js";
 import type { StartWorkflowToolRun } from "#execution/tools/workflow/start.js";
 import type { HarnessSessionBase } from "#harness/types.js";
+import { resolveToolCallAgentTrace } from "#instrumentation/tracing/eve/agent-invocation-coordinator.js";
 import type { ContinuationWakePayload } from "#kernel/continuation.js";
 import { isObject } from "#shared/guards.js";
-import type { JsonObject } from "#shared/json.js";
-import { isRunTargetGone } from "#shared/run-errors.js";
 import { createUlid as ulid } from "#shared/ulid.js";
-import { ensureWorkflowWorldInstalled } from "#hosts/workflow-world-lifecycle.js";
-import { workflowRuns } from "#hosts/runtime/workflow-host.js";
 import { createRunIo, requireFencedWorld, type RunIo, type WakeInput } from "./world-actor-io.js";
-import type { WorldPort } from "./world-port.js";
+import { resolveInstalledOrDefaultWorld } from "./world-resolve.js";
 
 export const WORLD_ACTOR_INBOX_PREFIX = "eve:actor:inbox:";
+const INBOX_NAMESPACE_PREFIX = "ns=";
+const LEGACY_QUEUE_NAMESPACE_PATTERN = /^eveactor[0-9a-f]+$/i;
 
 export interface WorldActorInboxAddress {
   readonly queueNamespace?: string;
@@ -64,43 +52,36 @@ export interface WorldActorInboxAddress {
 
 export function worldActorInboxToken(sessionId: string, queueNamespace?: string): string {
   return queueNamespace !== undefined && queueNamespace.length > 0
-    ? `${WORLD_ACTOR_INBOX_PREFIX}${queueNamespace}:${sessionId}`
+    ? `${WORLD_ACTOR_INBOX_PREFIX}${INBOX_NAMESPACE_PREFIX}${queueNamespace}:${sessionId}`
     : `${WORLD_ACTOR_INBOX_PREFIX}${sessionId}`;
 }
 
 export function parseWorldActorInboxAddress(token: string): WorldActorInboxAddress | undefined {
   if (!token.startsWith(WORLD_ACTOR_INBOX_PREFIX)) return undefined;
   const rest = token.slice(WORLD_ACTOR_INBOX_PREFIX.length);
-  if (rest.length === 0) return undefined;
+  if (rest.length === 0 || rest.startsWith(":")) return undefined;
+  if (rest.startsWith(INBOX_NAMESPACE_PREFIX)) {
+    const colon = rest.indexOf(":");
+    if (colon === -1) return undefined;
+    const queueNamespace = rest.slice(INBOX_NAMESPACE_PREFIX.length, colon);
+    const sessionId = rest.slice(colon + 1);
+    if (queueNamespace.length === 0 || sessionId.length === 0) return undefined;
+    return { queueNamespace, sessionId };
+  }
   const colon = rest.indexOf(":");
-  if (colon === -1) return { sessionId: rest };
-  const queueNamespace = rest.slice(0, colon);
-  const sessionId = rest.slice(colon + 1);
-  if (queueNamespace.length === 0 || sessionId.length === 0) return undefined;
-  return { queueNamespace, sessionId };
+  if (colon !== -1) {
+    const candidate = rest.slice(0, colon);
+    if (LEGACY_QUEUE_NAMESPACE_PATTERN.test(candidate)) {
+      const sessionId = rest.slice(colon + 1);
+      if (sessionId.length === 0) return undefined;
+      return { queueNamespace: candidate, sessionId };
+    }
+  }
+  return { sessionId: rest };
 }
 
 export function parseWorldActorInboxToken(token: string): string | undefined {
   return parseWorldActorInboxAddress(token)?.sessionId;
-}
-
-function readSavedSessionAuth(value: unknown): SessionAuth | undefined {
-  if (!isValidAuthSnapshot(value)) return undefined;
-  const raw: object = value;
-  return raw as SessionAuth;
-}
-
-function readSavedAgentContext(value: unknown): AgentSessionContext | undefined {
-  if (!isObject(value)) return undefined;
-  const raw: object = value;
-  return raw as AgentSessionContext;
-}
-
-function isGoneTarget(error: unknown): boolean {
-  if (isRunTargetGone(error)) return true;
-  const status =
-    typeof error === "object" && error !== null ? Reflect.get(error, "status") : undefined;
-  return status === 404 || status === 409 || status === 410;
 }
 
 function captureWorldAgentSessionContext(input: {
@@ -137,16 +118,15 @@ function captureWorldAgentSessionContext(input: {
       ? { kind: "inherited" as const, sessionId: resolveTraceRootSessionId(ctx, session.sessionId) }
       : undefined;
   const owner = ctx.get(SessionAgentKey);
+  const identity = ctx.get(AgentIdentityKey);
   const ownerFields =
     owner !== undefined
       ? agentSessionOwner(owner.reference)
       : {
           agent: {
-            id: ctx.get(AgentIdentityKey)?.id ?? "agent",
+            id: identity?.id ?? "agent",
             kind: "runtime" as const,
-            ...(ctx.get(AgentIdentityKey)?.nodeId !== undefined && {
-              nodeId: ctx.get(AgentIdentityKey)!.nodeId,
-            }),
+            ...(identity?.nodeId !== undefined && { nodeId: identity.nodeId }),
           },
         };
   const serializedContext = ctx instanceof ContextContainer ? serializeContext(ctx) : {};
@@ -190,139 +170,36 @@ export interface WorldWorkflowRunsPortInput {
 }
 
 export function createWorldWorkflowRunsPort(input: WorldWorkflowRunsPortInput): WorkflowRunsPort {
-  const { ctx, onRunActivity, queueNamespace, startRun } = input;
-  const ownerOf = (sessionId: string): WorkflowToolRunOwner => ({
-    inbox: worldActorInboxToken(sessionId, queueNamespace),
+  const { queueNamespace, ...rest } = input;
+  return createSessionWorkflowRunsPort({
+    ...rest,
+    captureContext: captureWorldAgentSessionContext,
+    ownerOf: (sessionId) => ({
+      inbox: worldActorInboxToken(sessionId, queueNamespace),
+    }),
   });
-
-  return {
-    async start(request: WorkflowRunStartRequest): Promise<WorkflowRunAddress> {
-      const session = input.session();
-      const auth = readSavedSessionAuth(request.auth);
-      if (auth === undefined) {
-        throw new Error(
-          `Workflow start request "${request.callId}" is missing its captured authorization snapshot.`,
-        );
-      }
-      const agentContext = captureWorldAgentSessionContext({
-        callId: request.callId,
-        ctx,
-        sequence: request.sequence,
-        session,
-        turnId: request.turnId,
-      });
-      const address = await startRun({
-        agentContext,
-        callId: request.callId,
-        entry: request.entry,
-        ...(request.executeInput !== undefined && { executeInput: request.executeInput }),
-        hookToken: request.hookToken,
-        input: request.input,
-        owner: ownerOf(session.sessionId),
-        session: {
-          auth,
-          id: session.sessionId,
-          parent: ctx.get(ParentSessionKey),
-          turn: { id: request.turnId, sequence: request.sequence },
-        },
-        stepIndex: request.stepIndex,
-        toolName: request.toolName,
-        workflowId: request.workflowId,
-      });
-      onRunActivity?.();
-      return address;
-    },
-
-    async send(address: WorkflowRunAddress, command: JsonObject): Promise<boolean> {
-      let wire: WorkflowToolRunControlMessage;
-      if (command.kind === "call" && typeof command.callId === "string") {
-        const auth = readSavedSessionAuth(command.auth);
-        if (auth === undefined) {
-          throw new Error(
-            `Workflow call command "${command.callId}" is missing its captured authorization snapshot.`,
-          );
-        }
-        const agentContext = readSavedAgentContext(command.agentContext);
-        if (agentContext === undefined) {
-          throw new Error(
-            `Workflow call command "${command.callId}" is missing its captured agent session context.`,
-          );
-        }
-        const sequence = typeof command.sequence === "number" ? command.sequence : 0;
-        const stepIndex = typeof command.stepIndex === "number" ? command.stepIndex : 0;
-        const turnId = typeof command.turnId === "string" ? command.turnId : "";
-        wire = {
-          call: {
-            agentContext,
-            auth,
-            callId: command.callId,
-            ...(command.executeInput !== undefined && { executeInput: command.executeInput }),
-            input: (command.input ?? {}) as JsonObject,
-            sequence,
-            stepIndex,
-            turnId,
-          },
-          kind: "call",
-        };
-      } else if (command.kind === "cancel" && typeof command.reason === "string") {
-        wire = { kind: "cancel", reason: command.reason };
-      } else if (command.kind === "end" && typeof command.reason === "string") {
-        wire = { kind: "end", reason: command.reason };
-      } else if (command.kind === "interrupt") {
-        wire = { kind: "interrupt" };
-      } else {
-        throw new Error(`Unsupported workflow run command "${String(command.kind)}".`);
-      }
-      try {
-        await resumeRoutedHook(address.hookToken, wire);
-        if (wire.kind === "call") onRunActivity?.();
-        return true;
-      } catch (error) {
-        if (isGoneTarget(error)) return false;
-        throw error;
-      }
-    },
-
-    async interrupt(address: WorkflowRunAddress): Promise<void> {
-      await deliverWorkflowRunInterrupt(address);
-    },
-
-    async stop(targets, stop, options) {
-      return await stopRuns(
-        targets.map((target) => ({ ends: target.ends, run: target.address })),
-        stop,
-        options,
-      );
-    },
-  };
 }
 
 export interface WorldWorkflowToolContinuationDriverOptions {
   readonly onRunActivity?: () => void;
   readonly queueNamespace?: string;
   readonly startRun?: StartWorkflowToolRun;
-  readonly workflowRunsPort?: WorkflowRunsPort;
 }
 
 export function createWorldWorkflowToolContinuationDriver(
   options: WorldWorkflowToolContinuationDriverOptions = {},
 ): ContinuationDriver {
   const bindRuntime = (runtime: StepRuntime, store: SessionStore): StepRuntime => {
-    if (
-      options.workflowRunsPort === undefined &&
-      (runtime.hostPorts.host.workflowRuns !== undefined || options.startRun === undefined)
-    ) {
+    if (runtime.hostPorts.host.workflowRuns !== undefined || options.startRun === undefined) {
       return runtime;
     }
-    const workflowRuns =
-      options.workflowRunsPort ??
-      createWorldWorkflowRunsPort({
-        ctx: runtime.ctx,
-        onRunActivity: options.onRunActivity,
-        queueNamespace: options.queueNamespace,
-        session: () => store.session(),
-        startRun: options.startRun!,
-      });
+    const workflowRuns = createWorldWorkflowRunsPort({
+      ctx: runtime.ctx,
+      onRunActivity: options.onRunActivity,
+      queueNamespace: options.queueNamespace,
+      session: () => store.session(),
+      startRun: options.startRun,
+    });
     return {
       ...runtime,
       hostPorts: {
@@ -438,18 +315,29 @@ export function createWorldActorWakeDeliverer(
 
 export type WorldActorInboxRouteTarget =
   | DeliverWorldContinuationWake
-  | ({ readonly io: RunIo } & WorldActorWakeDelivererOptions);
+  | ({
+      readonly io: RunIo;
+      readonly queueNamespace?: string;
+    } & WorldActorWakeDelivererOptions);
 
 export function createWorldActorInboxRoute(target: WorldActorInboxRouteTarget): HostedRoute {
   const deliverWake: DeliverWorldContinuationWake =
     typeof target === "function" ? target : createWorldActorWakeDeliverer(target.io, target);
+  const routeNamespace = typeof target === "function" ? undefined : target.queueNamespace;
 
   return {
     async deliver(token, payload) {
-      const sessionId = parseWorldActorInboxToken(token);
-      if (sessionId === undefined) return undefined;
+      const address = parseWorldActorInboxAddress(token);
+      if (address === undefined) return undefined;
+      if (
+        address.queueNamespace !== undefined &&
+        routeNamespace !== undefined &&
+        address.queueNamespace !== routeNamespace
+      ) {
+        return undefined;
+      }
       const wakes = extractInboxContinuationWakes(payload);
-      const outcome = await deliverWake(sessionId, wakes, payload);
+      const outcome = await deliverWake(address.sessionId, wakes, payload);
       return outcome === "gone" || outcome === false ? "gone" : "delivered";
     },
     runEnded: () => undefined,
@@ -463,19 +351,7 @@ export async function deliverWorldActorInboxToken(
 ): Promise<"delivered" | "gone" | "miss"> {
   const address = parseWorldActorInboxAddress(token);
   if (address === undefined) return "miss";
-  await ensureWorkflowWorldInstalled().catch(() => undefined);
-  let world: WorldPort | undefined;
-  let release: (() => Promise<void>) | undefined;
-  try {
-    world = (await workflowRuns.getInstalledWorld()) as WorldPort | undefined;
-  } catch {
-    world = undefined;
-  }
-  if (world === undefined) {
-    const acquired = await workflowRuns.acquireDefaultWorld();
-    world = acquired.world as WorldPort;
-    release = acquired.release;
-  }
+  const { release, world } = await resolveInstalledOrDefaultWorld();
   try {
     const io = createRunIo(
       {

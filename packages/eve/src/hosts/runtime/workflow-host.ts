@@ -78,9 +78,6 @@ export const workflowRuns = {
   async loadCreateRuntime(): Promise<CreateRuntime> {
     return (await import("#hosts/workflow/runtime.js")).createWorkflowRuntime;
   },
-  async loadCreateWorkflowRuntime() {
-    return (await import("#hosts/workflow/runtime.js")).createWorkflowRuntime;
-  },
   async readOwnedInvocationRun(
     sessionId: string,
     auth: SessionAuthContext | null,

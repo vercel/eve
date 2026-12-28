@@ -2651,4 +2651,249 @@ describe("WorldActor Milestone 2A hosted capabilities", () => {
       else process.env.EVE_CODE_REVISION = prevCodeRev;
     }
   });
+
+  it("durably posts and executes cross-instance end and clear controls while another replica holds the lease", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+
+    const runBlockedScenario = async (sessionId: string) => {
+      let notifyStarted!: () => void;
+      const toolStarted = new Promise<void>((resolve) => {
+        notifyStarted = resolve;
+      });
+      let releaseTool!: () => void;
+      const toolGate = new Promise<void>((resolve) => {
+        releaseTool = resolve;
+      });
+
+      const makeRuntime = () =>
+        createWorldAgentRuntime(
+          {
+            instructions: "Call hold once.",
+            model: createScriptedModel([
+              { toolCall: { id: "hold-1", input: {}, name: "hold" } },
+              "Finished turn.",
+            ]).model,
+            modelContextWindowTokens: 128_000,
+            name: "cross-control-agent",
+            tools: {
+              hold: defineTool({
+                description: "Wait until released.",
+                execute: async () => {
+                  notifyStarted();
+                  await toolGate;
+                  return { ok: true };
+                },
+                inputSchema: z.object({}),
+              }),
+            },
+          },
+          { maxStepsPerSlice: 1, world },
+        );
+
+      const replicaA = makeRuntime();
+      const replicaB = makeRuntime();
+      const turnPromise = replicaA.deliver(sessionId, { message: "Run hold" });
+      await toolStarted;
+      return { releaseTool, replicaA, replicaB, turnPromise };
+    };
+
+    const endCase = await runBlockedScenario("s-cross-end");
+    const endResult = await endCase.replicaB.end("s-cross-end", "remote_stop");
+    expect(endResult.queuedOnly).toBe(true);
+    endCase.releaseTool();
+    await endCase.turnPromise;
+
+    const endedRecord = await endCase.replicaA.getRecord("s-cross-end");
+    expect(endedRecord?.ownerId).toBeUndefined();
+    expect(endedRecord?.pendingControls).toBeUndefined();
+    const endedEvents: Array<{ readonly outcome?: string; readonly type: string }> = [];
+    for await (const event of endCase.replicaA.stream("s-cross-end", { follow: false })) {
+      endedEvents.push({
+        ...(event.type === "session.ended" && { outcome: event.data.outcome }),
+        type: event.type,
+      });
+    }
+    expect(endedEvents).toContainEqual({ outcome: "completed", type: "session.ended" });
+
+    const clearCase = await runBlockedScenario("s-cross-clear");
+    const clearResult = await clearCase.replicaB.clear("s-cross-clear");
+    expect(clearResult.queuedOnly).toBe(true);
+    clearCase.releaseTool();
+    await clearCase.turnPromise;
+
+    const clearedRecord = await clearCase.replicaA.getRecord("s-cross-clear");
+    expect(clearedRecord?.ownerId).toBeUndefined();
+    expect(clearedRecord?.pendingControls).toBeUndefined();
+    expect(await clearCase.replicaA.history("s-cross-clear")).toEqual([]);
+  });
+
+  it("delivers liveProgress deltas to readers connecting at startIndex = nextLineSeq on both local feed and raw stream", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    let turnNumber = 0;
+    let releaseModel!: () => void;
+    const finishModelGate = new Promise<void>((resolve) => {
+      releaseModel = resolve;
+    });
+
+    const streamingModel = new MockLanguageModelV3({
+      doStream: async () => {
+        turnNumber += 1;
+        if (turnNumber === 1) {
+          const parts: LanguageModelV3StreamPart[] = [
+            { id: "t1", type: "text-start" },
+            { delta: "First turn.", id: "t1", type: "text-delta" },
+            { id: "t1", type: "text-end" },
+            {
+              finishReason: { raw: "stop", unified: "stop" },
+              type: "finish",
+              usage: {
+                inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 10, total: 10 },
+                outputTokens: { reasoning: 0, text: 5, total: 5 },
+              },
+            },
+          ];
+          return {
+            stream: new ReadableStream<LanguageModelV3StreamPart>({
+              start(controller) {
+                for (const part of parts) controller.enqueue(part);
+                controller.close();
+              },
+            }),
+          };
+        }
+        return {
+          stream: new ReadableStream<LanguageModelV3StreamPart>({
+            async start(controller) {
+              controller.enqueue({ id: "t2", type: "text-start" });
+              controller.enqueue({ delta: "hello ", id: "t2", type: "text-delta" });
+              await finishModelGate;
+              controller.enqueue({ delta: "world", id: "t2", type: "text-delta" });
+              controller.enqueue({ id: "t2", type: "text-end" });
+              controller.enqueue({
+                finishReason: { raw: "stop", unified: "stop" },
+                type: "finish",
+                usage: {
+                  inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 10, total: 10 },
+                  outputTokens: { reasoning: 0, text: 5, total: 5 },
+                },
+              });
+              controller.close();
+            },
+          }),
+        };
+      },
+    });
+
+    const makeRuntime = () =>
+      createWorldAgentRuntime(
+        {
+          model: streamingModel,
+          modelContextWindowTokens: 128_000,
+          name: "live-progress-agent",
+        },
+        { liveProgress: true, world },
+      );
+
+    const writer = makeRuntime();
+    const remoteReader = makeRuntime();
+
+    const first = await writer.deliver("s-live-startindex", { message: "One" });
+    expect(first.settledTurn?.output).toBe("First turn.");
+    const tail = await writer.getStreamTailInfo("s-live-startindex");
+    const nextLineSeq = tail.tailIndex + 1;
+    expect(nextLineSeq).toBeGreaterThan(0);
+
+    const waitForDelta = async (runtime: ReturnType<typeof makeRuntime>) => {
+      const abort = new AbortController();
+      const deltas: string[] = [];
+      for await (const event of runtime.stream("s-live-startindex", {
+        follow: true,
+        signal: abort.signal,
+        startIndex: nextLineSeq,
+      })) {
+        if (event.type === "content.delta") {
+          deltas.push(event.data.delta);
+          if (event.data.delta === "hello ") {
+            abort.abort();
+            break;
+          }
+        }
+      }
+      return deltas;
+    };
+
+    const localDeltaPromise = waitForDelta(writer);
+    const rawDeltaPromise = waitForDelta(remoteReader);
+    const secondTurnPromise = writer.deliver("s-live-startindex", { message: "Two" });
+
+    const [localDeltas, rawDeltas] = await Promise.all([localDeltaPromise, rawDeltaPromise]);
+    releaseModel();
+    const second = await secondTurnPromise;
+
+    expect(localDeltas).toContain("hello ");
+    expect(rawDeltas).toContain("hello ");
+    expect(second.settledTurn?.output).toBe("hello world");
+  });
+
+  it("invalidates LocalLineFeed when writeDirectLine observes a sequence gap instead of leaving a hole", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    const makeRuntime = () =>
+      createWorldAgentRuntime(
+        {
+          model: createScriptedModel(["Reply from A.", "Reply from B."]).model,
+          modelContextWindowTokens: 128_000,
+          name: "direct-gap-agent",
+        },
+        { world },
+      );
+
+    const replicaA = makeRuntime();
+    const replicaB = makeRuntime();
+
+    await replicaA.deliver("s-direct-gap", { message: "Turn 1" });
+    const afterA = await replicaA.getRecord("s-direct-gap");
+    const startSeq = afterA?.nextLineSeq ?? 0;
+    expect(startSeq).toBeGreaterThan(0);
+
+    await replicaB.deliver("s-direct-gap", { message: "Turn 2" });
+    const afterB = await replicaB.getRecord("s-direct-gap");
+    const afterBSeq = afterB?.nextLineSeq ?? 0;
+    expect(afterBSeq).toBeGreaterThan(startSeq);
+
+    await replicaA.emitData("s-direct-gap", {
+      data: { kind: "status", value: "after-b" },
+      meta: { at: "2026-12-28T00:00:00.000Z", endOfLine: true, position: { index: 0, line: 0 } },
+      type: "data.emitted",
+    });
+
+    const abort = new AbortController();
+    const seenSeqs: number[] = [];
+    const seenTypes: string[] = [];
+    for await (const entry of replicaA.lines("s-direct-gap", {
+      follow: true,
+      signal: abort.signal,
+      startIndex: startSeq,
+    })) {
+      seenSeqs.push(entry.seq);
+      if ("facts" in entry.line) {
+        for (const fact of entry.line.facts) {
+          if (typeof fact === "object" && fact !== null && "type" in fact) {
+            seenTypes.push(String((fact as { readonly type: unknown }).type));
+          }
+        }
+      }
+      if (entry.seq >= afterBSeq) {
+        abort.abort();
+        break;
+      }
+    }
+
+    const expectedSeqs = Array.from(
+      { length: afterBSeq - startSeq + 1 },
+      (_, idx) => startSeq + idx,
+    );
+    expect(seenSeqs).toEqual(expectedSeqs);
+    expect(seenTypes).toContain("turn.settled");
+    expect(seenTypes).toContain("data.emitted");
+  });
 });
