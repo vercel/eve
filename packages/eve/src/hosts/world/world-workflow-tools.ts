@@ -38,6 +38,7 @@ import { resolveToolCallAgentTrace } from "#instrumentation/tracing/eve/agent-in
 import type { ContinuationWakePayload } from "#kernel/continuation.js";
 import { isObject } from "#shared/guards.js";
 import { createUlid as ulid } from "#shared/ulid.js";
+import { decodeEveWorldActorQueueNamespace } from "./queue-namespace.js";
 import { createRunIo, requireFencedWorld, type RunIo, type WakeInput } from "./world-actor-io.js";
 import { resolveInstalledOrDefaultWorld } from "./world-resolve.js";
 
@@ -360,7 +361,13 @@ export async function deliverWorldActorInboxToken(
       },
       requireFencedWorld(world),
     );
-    const deliverWake = createWorldActorWakeDeliverer(io);
+    const agentKey =
+      address.queueNamespace !== undefined
+        ? decodeEveWorldActorQueueNamespace(address.queueNamespace)
+        : undefined;
+    const deliverWake = createWorldActorWakeDeliverer(io, {
+      ...(agentKey !== undefined && { agentKey }),
+    });
     const wakes = extractInboxContinuationWakes(payload);
     const outcome = await deliverWake(address.sessionId, wakes, payload);
     return outcome === "gone" || outcome === false ? "gone" : "delivered";

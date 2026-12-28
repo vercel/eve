@@ -8,6 +8,17 @@ export function deriveEveWorldActorQueueNamespace(agentName: string): string {
   return `eveactor${encodedAgentName}`;
 }
 
+export function decodeEveWorldActorQueueNamespace(namespace: string): string | undefined {
+  if (!namespace.startsWith("eveactor")) return undefined;
+  const hex = namespace.slice("eveactor".length);
+  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) return undefined;
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 export function deriveEveWorldActorQueuePrefix(agentName: string): string {
   return `__${deriveEveWorldActorQueueNamespace(agentName)}_wkf_workflow_`;
 }
