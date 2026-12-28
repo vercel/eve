@@ -14,6 +14,7 @@ import type { SkillFileSource } from "#channel/skill-files.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
 import { HttpError } from "#channel/http-error.js";
 import { createLogger, logError } from "#context/logging.js";
+import { resolveServingCodeRevision } from "#shared/code-revision.js";
 import { readTrustedDevelopmentClientAddress } from "#internal/http/dev-client-address.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
@@ -290,9 +291,11 @@ async function buildRouteArgs(input: {
     );
   };
   const adapter = channel.adapter ?? { kind: "channel" };
+  const observedRevision = resolveServingCodeRevision();
   const deliverySource = {
     channelKind,
     channelName,
+    ...(observedRevision !== undefined && { observedRevision }),
     requestId,
     requestTraceContext:
       requestTraceContext === undefined

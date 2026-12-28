@@ -1,3 +1,5 @@
+import type { CodeUpgradePort } from "#context/core-host.js";
+import { isSessionStateEligibleForUpgrade } from "#execution/core/code-upgrade-eligibility.js";
 import { pendingSessionEnd } from "#definitions/continuation.js";
 import { settleControlDeliveryStep } from "#hosts/workflow/session/settle-control-delivery-step.js";
 import type { ControlSettlement } from "#harness/facts.js";
@@ -17,7 +19,10 @@ import {
   resolveInitialTurnCallerStep,
 } from "#hosts/workflow/subagents/parent-notification.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
-import type { DurableSessionState } from "#execution/durable-session-store.js";
+import {
+  replaceDurableSessionSnapshot,
+  type DurableSessionState,
+} from "#execution/durable-session-store.js";
 import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
 import { turnCoordinates } from "#protocol/session-projection.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
@@ -36,6 +41,7 @@ import {
 } from "#execution/session/workflow-tool-run.js";
 import {
   hasWorkingDetachedTasks,
+  idleResumableWorkflowTaskIds,
   isContinuationWakeMessage,
   toContinuationWake,
 } from "#execution/tools/workflow/continuation-state.js";
@@ -44,10 +50,16 @@ import type { TurnOutcome, TurnStepPayload } from "#execution/session/turn-step-
 import { settleCancelledTurnStep } from "#hosts/workflow/runtime/settle-cancelled-turn-step.js";
 import { finalizeSession, type SessionTerminalOutcome } from "#execution/session/finalization.js";
 import { type SessionInboxHandle } from "#execution/session-inbox/inbox.js";
-import type { SessionTimeoutControl } from "#execution/session/timeout.js";
+import type { SessionTimeoutControl, SessionTimeoutSnapshot } from "#execution/session/timeout.js";
 import { prewarmSessionStep } from "#hosts/workflow/session/prewarm-step.js";
 import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
 import type { SandboxRunning } from "#sandbox/state.js";
+import {
+  readCodeUpgradeState,
+  recordCodeUpgradeCompleted,
+  recordCodeUpgradeRetained,
+  writeCodeUpgradeState,
+} from "#kernel/upgrade.js";
 import type { WorkflowEntryResult } from "#execution/session/entry-input.js";
 
 function createSafeOuterWorkflowError(): Error {
@@ -58,7 +70,17 @@ function createSafeOuterWorkflowError(): Error {
 
 export type SessionStart =
   | { readonly kind: "turn"; readonly input: DeliverHookPayload | undefined }
-  | { readonly kind: "first-message" };
+  | { readonly kind: "first-message" }
+  | { readonly kind: "parked" };
+
+export interface SessionUpgradeSnapshot {
+  readonly admittedDeliveryKeys: readonly string[];
+  readonly claimedTokens: readonly string[];
+  readonly history: HarnessModelMessage[];
+  readonly serializedContext: Record<string, unknown>;
+  readonly sessionState: DurableSessionState;
+  readonly timeout?: SessionTimeoutSnapshot;
+}
 
 export interface SessionBoot {
   readonly admittedDeliveryKeys: readonly string[];
@@ -67,6 +89,7 @@ export interface SessionBoot {
   readonly history: HarnessModelMessage[];
   readonly initialTurnControl?: TurnControl;
   readonly onComplete?: (result: WorkflowEntryResult) => Promise<void>;
+  readonly retireIdleTasks?: boolean;
   readonly start: SessionStart;
   readonly retention?: AgentWorkflowRetentionDefinition;
   readonly serializedContext: Record<string, unknown>;
@@ -76,9 +99,11 @@ export interface SessionBoot {
   readonly sessionWritable: WritableStream<Uint8Array>;
 }
 
+type SessionLoopOutcome = SessionTerminalOutcome | { readonly kind: "upgraded" };
+
 type SessionActionResult =
   | { readonly action: TurnOutcome; readonly kind: "action" }
-  | { readonly kind: "terminal"; readonly outcome: SessionTerminalOutcome };
+  | { readonly kind: "terminal"; readonly outcome: SessionLoopOutcome };
 
 interface SessionProgress {
   caller: TurnCaller | undefined;
@@ -86,6 +111,7 @@ interface SessionProgress {
 }
 
 export interface SessionHost extends SessionTurnHost {
+  readonly codeUpgrade?: (snapshot: () => SessionUpgradeSnapshot) => CodeUpgradePort | undefined;
   readonly toolStubs?: ToolStubHost;
 }
 
@@ -108,13 +134,19 @@ export async function runPreparedSession(
   const progress: SessionProgress = { caller: boot.caller };
   let result: WorkflowEntryResult = { output: "", isError: true };
   let finalizing = false;
+  let upgraded = false;
   try {
     result = await runServingToolStubs(host.toolStubs, scope, boot.sessionId, async () => {
-      let outcome: SessionTerminalOutcome;
+      let outcome: SessionLoopOutcome;
       try {
         outcome = await runSessionLoop(boot, { cursor, host, inbox, progress });
       } finally {
         await inbox.dispose();
+      }
+      if (outcome.kind === "upgraded") {
+        upgraded = true;
+        result = { output: "" };
+        return result;
       }
       finalizing = true;
       result = await finalizeSession(outcome, {
@@ -135,7 +167,7 @@ export async function runPreparedSession(
     throw createSafeOuterWorkflowError();
   } finally {
     await inbox.dispose();
-    await boot.onComplete?.(result);
+    if (!upgraded) await boot.onComplete?.(result);
   }
 }
 
@@ -175,9 +207,32 @@ async function runSessionLoop(
     readonly inbox: SessionInboxHandle;
     readonly progress: SessionProgress;
   },
-): Promise<SessionTerminalOutcome> {
+): Promise<SessionLoopOutcome> {
   const { cursor, host, inbox, progress } = deps;
   const queue = new SessionInputQueue(boot.admittedDeliveryKeys);
+  const sessionTimeout = boot.sessionTimeoutControl;
+  const codeUpgrade = host.codeUpgrade?.(() => ({
+    admittedDeliveryKeys: queue.admittedDeliveryKeys,
+    claimedTokens: inbox.claimedTokens?.() ?? [],
+    history: cursor.history,
+    serializedContext: cursor.serializedContext,
+    sessionState: cursor.sessionState,
+    ...(sessionTimeout?.getState !== undefined && { timeout: sessionTimeout.getState() }),
+  }));
+  const turnHost: SessionTurnHost =
+    codeUpgrade === undefined
+      ? host
+      : {
+          ...host,
+          runTurnStep: (stepInput) =>
+            host.runTurnStep({
+              ...stepInput,
+              codeUpgrade: {
+                currentRevision: codeUpgrade.currentRevision,
+                transferCost: codeUpgrade.transferCost,
+              },
+            }),
+        };
   const unstarted: ControlSettlement[] = [];
   const unstartedData: DataEmittedData[] = [];
   const started = () =>
@@ -193,12 +248,11 @@ async function runSessionLoop(
     capabilities: boot.capabilities,
     cursor,
     emitData,
-    host,
+    host: turnHost,
     inbox,
     queue,
     sessionId: boot.sessionId,
   });
-  const sessionTimeout = boot.sessionTimeoutControl;
   let timerFailure: Promise<never> | undefined;
   let timerError: { readonly error: unknown } | undefined;
   let prewarming: Promise<void> = Promise.resolve();
@@ -239,6 +293,11 @@ async function runSessionLoop(
 
   let prewarmedSandbox: SandboxRunning | undefined;
   let idleWindow: Promise<void> | "attempted" | undefined;
+  let upgraded = false;
+  let resolveUpgraded: (() => void) | undefined;
+  const upgradedSignal = new Promise<{ readonly kind: "upgraded" }>((resolve) => {
+    resolveUpgraded = () => resolve({ kind: "upgraded" });
+  });
   const sandboxMayBeRunning = (): SandboxRunning | undefined =>
     readDurableSession(cursor.sessionState).sandboxState?.running ?? prewarmedSandbox;
   const sessionBusy = (): boolean =>
@@ -246,9 +305,13 @@ async function runSessionLoop(
     hasWorkingDetachedTasks(cursor.sessionState.snapshot.session.state) ||
     !isBetweenTurns(storedProjection(cursor.sessionState.snapshot.session.state));
   const beforeInbox = async (other: Promise<unknown>): Promise<boolean> =>
-    await Promise.race([inbox.whenPending().then(() => false), other.then(() => true)]);
+    await Promise.race([
+      inbox.whenPending().then(() => false),
+      upgradedSignal.then(() => false),
+      other.then(() => true),
+    ]);
   const stopSandboxOnceIdle = async (): Promise<void> => {
-    while (!inbox.hasPending()) {
+    while (!inbox.hasPending() && !upgraded) {
       if (!prewarmSettled) {
         if (!(await beforeInbox(prewarming))) return;
         continue;
@@ -258,7 +321,7 @@ async function runSessionLoop(
       if (running === undefined || idleWindow === "attempted" || sessionBusy()) return;
       if (running.idleTimeoutMs > 0) {
         idleWindow ??= host.until(Date.now() + running.idleTimeoutMs);
-        if (!(await beforeInbox(idleWindow)) || inbox.hasPending()) return;
+        if (!(await beforeInbox(idleWindow)) || inbox.hasPending() || upgraded) return;
       }
       idleWindow = "attempted";
       prewarmedSandbox = undefined;
@@ -270,6 +333,82 @@ async function runSessionLoop(
       return;
     }
   };
+  const retireIdleServeTasks = async (includeAgents: boolean): Promise<void> => {
+    if (host.cancelWork === undefined) return;
+    const taskIds = idleResumableWorkflowTaskIds(cursor.sessionState.snapshot.session.state, {
+      includeAgents,
+    });
+    if (taskIds.length === 0) return;
+    await cursor
+      .advance((state) =>
+        host.cancelWork!({
+          ...state,
+          endResumable: true,
+          reason: "code-upgrade",
+          taskIds,
+        }),
+      )
+      .catch(() => undefined);
+  };
+  let upgradeWindow: { readonly at: number; readonly promise: Promise<void> } | undefined;
+  const upgradeOnceIdle = async (): Promise<void> => {
+    if (codeUpgrade === undefined) return;
+    while (!inbox.hasPending() && !upgraded) {
+      if (!prewarmSettled) {
+        if (!(await beforeInbox(prewarming))) return;
+        continue;
+      }
+      const state = cursor.sessionState.snapshot.session.state;
+      const upgradeState = readCodeUpgradeState(state);
+      const target = upgradeState?.observedRevision;
+      const upgradeAt = upgradeState?.upgradeAt;
+      if (
+        target === undefined ||
+        (codeUpgrade.currentRevision !== "" && target === codeUpgrade.currentRevision) ||
+        upgradeAt === undefined ||
+        sessionBusy() ||
+        !isSessionStateEligibleForUpgrade(state, Date.now())
+      ) {
+        upgradeWindow = undefined;
+        return;
+      }
+      if (upgradeAt > Date.now()) {
+        if (upgradeWindow?.at !== upgradeAt) {
+          upgradeWindow = { at: upgradeAt, promise: host.until(upgradeAt) };
+        }
+        if (!(await beforeInbox(upgradeWindow.promise)) || inbox.hasPending() || upgraded) return;
+        const currentState = cursor.sessionState.snapshot.session.state;
+        if (sessionBusy() || !isSessionStateEligibleForUpgrade(currentState, Date.now())) return;
+      }
+      upgradeWindow = undefined;
+      const outcome = await codeUpgrade.upgrade(target).catch(() => "retained" as const);
+      if (outcome === "upgraded" && codeUpgrade.transferCost === "transfer") {
+        upgraded = true;
+        resolveUpgraded?.();
+        return;
+      }
+      const nextUpgrade =
+        outcome === "upgraded"
+          ? recordCodeUpgradeCompleted(Date.now())
+          : recordCodeUpgradeRetained(
+              readCodeUpgradeState(cursor.sessionState.snapshot.session.state),
+            );
+      cursor.updateSessionState((current) =>
+        replaceDurableSessionSnapshot({
+          session: {
+            ...current.snapshot.session,
+            state: writeCodeUpgradeState(current.snapshot.session.state, nextUpgrade),
+          },
+          state: current,
+        }),
+      );
+      if (outcome === "upgraded") await retireIdleServeTasks(false);
+      return;
+    }
+  };
+  const whileWaiting = async (): Promise<void> => {
+    await Promise.all([stopSandboxOnceIdle(), upgradeOnceIdle()]);
+  };
 
   const nextParkedActivity = async (): Promise<
     | Exclude<NextTurnInstruction, { kind: "workflow" | "cancel-working-tasks" }>
@@ -277,8 +416,10 @@ async function runSessionLoop(
         readonly kind: "continuation-wakes";
         readonly wakes: NonNullable<TurnStepPayload["continuationWakes"]>;
       }
+    | { readonly kind: "upgraded" }
   > => {
     while (true) {
+      if (upgraded) return { kind: "upgraded" };
       if (timerError !== undefined) throw timerError.error;
       const delivery = nextTurnDelivery({
         cursor,
@@ -287,10 +428,13 @@ async function runSessionLoop(
         ignore,
         inbox,
         queue,
-        whileWaiting: stopSandboxOnceIdle,
+        whileWaiting,
       });
       const next =
-        timerFailure === undefined ? await delivery : await Promise.race([timerFailure, delivery]);
+        timerFailure === undefined
+          ? await Promise.race([upgradedSignal, delivery])
+          : await Promise.race([upgradedSignal, timerFailure, delivery]);
+      if (next.kind === "upgraded") return next;
       if (next.kind === "workflow") {
         if (isContinuationWakeMessage(next.message)) {
           const admits = runMessageBatchBudget();
@@ -328,6 +472,36 @@ async function runSessionLoop(
     const caller = progress.caller;
     const control = turnControl;
     turnControl = undefined;
+    if (
+      started() &&
+      payload?.delivery !== undefined &&
+      codeUpgrade !== undefined &&
+      codeUpgrade.transferCost === "zero" &&
+      !sessionBusy() &&
+      isSessionStateEligibleForUpgrade(cursor.sessionState.snapshot.session.state, Date.now())
+    ) {
+      const pendingUpgradeAt = readCodeUpgradeState(
+        cursor.sessionState.snapshot.session.state,
+      )?.upgradeAt;
+      if (pendingUpgradeAt === undefined || pendingUpgradeAt <= Date.now()) {
+        const outcome = await codeUpgrade.upgrade("").catch(() => "retained" as const);
+        if (outcome === "upgraded") {
+          cursor.updateSessionState((current) =>
+            replaceDurableSessionSnapshot({
+              session: {
+                ...current.snapshot.session,
+                state: writeCodeUpgradeState(
+                  current.snapshot.session.state,
+                  recordCodeUpgradeCompleted(Date.now()),
+                ),
+              },
+              state: current,
+            }),
+          );
+          await retireIdleServeTasks(false);
+        }
+      }
+    }
     idleWindow = undefined;
     progress.turnId =
       payload?.control === undefined
@@ -369,6 +543,8 @@ async function runSessionLoop(
         case "closed":
         case "expired":
           return { kind: "terminal", outcome: expired() };
+        case "upgraded":
+          return { kind: "terminal", outcome: { kind: "upgraded" } };
         case "clear":
         case "compact":
           if (next.origin !== undefined)
@@ -388,6 +564,7 @@ async function runSessionLoop(
     }
   };
   const runInitialAction = async (): Promise<SessionActionResult> => {
+    if (boot.retireIdleTasks === true) await retireIdleServeTasks(true);
     switch (boot.start.kind) {
       case "first-message":
         awaitingFirstInput = true;
@@ -408,6 +585,8 @@ async function runSessionLoop(
           .finally(() => {
             prewarmSettled = true;
           });
+        return await awaitPrewarmedAction();
+      case "parked":
         return await awaitPrewarmedAction();
       case "turn": {
         const { input } = boot.start;
@@ -492,6 +671,8 @@ async function runSessionLoop(
         case "closed":
         case "expired":
           return { kind: "expired" };
+        case "upgraded":
+          return { kind: "upgraded" };
         case "clear":
         case "compact":
           if (next.kind === "clear")

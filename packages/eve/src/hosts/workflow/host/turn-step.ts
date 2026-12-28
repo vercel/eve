@@ -8,6 +8,7 @@ import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.
 import { workflowToolStubs } from "#hosts/workflow/host/tool-stubs.js";
 import { setEveAttributes } from "#hosts/workflow/runtime/emit-attributes.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
+import { resolveServingCodeRevision } from "#shared/code-revision.js";
 
 function workflowStepHost(retention?: AgentWorkflowRetentionDefinition): SessionStepHost {
   let callbackBaseUrl: string | undefined;
@@ -31,5 +32,13 @@ function workflowStepHost(retention?: AgentWorkflowRetentionDefinition): Session
 
 export async function turnStep(input: TurnStepInput): Promise<TurnStepResult> {
   "use step";
-  return await turnStepOn(workflowStepHost(input.retention))(input);
+  let effectiveInput = input;
+  if (input.codeUpgrade !== undefined && input.codeUpgrade.currentRevision === "") {
+    const currentRevision = resolveServingCodeRevision();
+    effectiveInput =
+      currentRevision === undefined
+        ? { ...input, codeUpgrade: undefined }
+        : { ...input, codeUpgrade: { ...input.codeUpgrade, currentRevision } };
+  }
+  return await turnStepOn(workflowStepHost(effectiveInput.retention))(effectiveInput);
 }

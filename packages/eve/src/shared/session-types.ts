@@ -63,6 +63,7 @@ export interface ChannelDeliveryMetadata {
   readonly channelName: string;
   readonly deliveryId: string;
   readonly hook?: string;
+  readonly observedRevision?: string;
   readonly requestId?: string;
   readonly requestTraceContext?: SessionTraceSeed;
 }

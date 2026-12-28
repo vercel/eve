@@ -7,6 +7,12 @@ import {
   workflowHost,
 } from "#hosts/workflow/host/host.js";
 import { readRemoteChildBinding } from "#execution/child-binding.js";
+import {
+  createLegacyPrewarmPayload,
+  isLegacyPre31Metadata,
+  SESSION_INBOX_CODE_UPGRADE_METADATA_KEY,
+} from "#backcompat/v30-handoff/index.js";
+import { resolveServingCodeRevision } from "#shared/code-revision.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { context, trace } from "@opentelemetry/api";
 import {
@@ -44,6 +50,7 @@ import { formatCapabilityError } from "#internal/capability-error.js";
 import {
   getRun,
   getWorld,
+  resumeHook,
   start,
   type Run,
   type StartOptionsWithoutDeploymentId,
@@ -225,7 +232,10 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
           token: sessionInboxHookToken(
             hasContinuation ? continuationToken : sessionCommandHookToken(runId),
           ),
-          metadata: { [SESSION_INBOX_SESSION_ID_METADATA_KEY]: runId },
+          metadata: {
+            [SESSION_INBOX_CODE_UPGRADE_METADATA_KEY]: "1",
+            [SESSION_INBOX_SESSION_ID_METADATA_KEY]: runId,
+          },
         }),
       );
     } catch (error) {
@@ -373,6 +383,37 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
   return servedAgent === undefined ? runtime : scopeRuntimeContinuations(runtime, servedAgent);
 }
 
+const nativeUpgradeOwners = new Set<string>();
+const LEGACY_OWNER_CACHE_LIMIT = 4_096;
+
+async function maybePrewarmLegacyWorkflowOwner(
+  resumed: Awaited<ReturnType<typeof resumeSessionInbox>>,
+  sessionId: string,
+  targetDeploymentId: string,
+): Promise<void> {
+  if (
+    resumed.ownerDeploymentId === undefined ||
+    resumed.ownerDeploymentId === targetDeploymentId ||
+    nativeUpgradeOwners.has(resumed.ownerRunId) ||
+    resumed.readMetadata === undefined
+  ) {
+    return;
+  }
+  try {
+    const metadata = await resumed.readMetadata();
+    if (metadata === undefined || metadata === null) return;
+    if (!isLegacyPre31Metadata(metadata)) {
+      if (nativeUpgradeOwners.size >= LEGACY_OWNER_CACHE_LIMIT) nativeUpgradeOwners.clear();
+      nativeUpgradeOwners.add(resumed.ownerRunId);
+      return;
+    }
+    await resumeHook(
+      sessionInboxHookToken(sessionCommandHookToken(sessionId)),
+      createLegacyPrewarmPayload(resumed.ownerRunId, targetDeploymentId),
+    );
+  } catch {}
+}
+
 async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
   token: string | SessionInboxAddress,
   command: TCommand,
@@ -381,14 +422,31 @@ async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
     const direct = await emitWorkflowDataDirect(token, command);
     if (direct !== undefined) return direct as SessionCommandResult<TCommand>;
   }
+  let dispatchedCommand: SessionCommand = command;
+  let observedRevision: string | undefined;
+  if (command.kind === "send" && command.delivery !== undefined) {
+    observedRevision =
+      command.delivery.observedRevision ??
+      (!command.delivery.channelKind.startsWith("channel:") &&
+      command.delivery.channelKind !== "subagent"
+        ? resolveServingCodeRevision()
+        : undefined);
+    if (command.delivery.observedRevision === undefined && observedRevision !== undefined) {
+      dispatchedCommand = {
+        ...command,
+        delivery: { ...command.delivery, observedRevision },
+      };
+    }
+  }
   let hook: SessionInboxOwnerRecord;
   let inbox: string | undefined;
   let startAddress: string | undefined;
+  let resumedHook: Awaited<ReturnType<typeof resumeSessionInbox>>;
   try {
-    const resumed = await resumeSessionInbox(token, command);
-    inbox = resumed.inbox;
-    startAddress = resumed.startAddress;
-    hook = { runId: resumed.ownerRunId, sessionId: await resumed.sessionId };
+    resumedHook = await resumeSessionInbox(token, dispatchedCommand);
+    inbox = resumedHook.inbox;
+    startAddress = resumedHook.startAddress;
+    hook = { runId: resumedHook.ownerRunId, sessionId: await resumedHook.sessionId };
   } catch (error) {
     if (error instanceof StrandedSessionOwnerError) throw error;
     if (isInactiveCommandTarget(error)) return inactiveCommandResult(command);
@@ -398,6 +456,10 @@ async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
       error: formatCapabilityError(error, [logicalToken, sessionInboxHookToken(logicalToken)]),
     });
     throw error;
+  }
+
+  if (command.kind === "send" && observedRevision !== undefined) {
+    await maybePrewarmLegacyWorkflowOwner(resumedHook, hook.sessionId, observedRevision);
   }
 
   if (command.kind === "reset") {

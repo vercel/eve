@@ -28,15 +28,20 @@ export interface InboxHook extends AsyncIterable<
 }
 
 export interface SessionInboxTransport<Hook extends InboxHook = InboxHook> {
-  open(token: string, options: { readonly claimedAtStart: boolean }): Hook;
+  open(
+    token: string,
+    options: { readonly claimedAtStart: boolean; readonly force?: boolean },
+  ): Hook;
   confirm(hook: Hook): Promise<void>;
   dispose(hook: Hook): Promise<void>;
   ownerRunId(): string;
+  unwrapPayload?(payload: unknown): readonly SessionInboxPayload[] | undefined;
 }
 
 interface Source<Hook extends InboxHook> {
   readonly token: string;
   readonly hook: Hook;
+  forceClaimed?: boolean;
   registered?: Promise<void>;
   stopping: boolean;
   closed: boolean;
@@ -57,6 +62,7 @@ export interface SessionInboxReader {
 
 export interface SessionHookClaimOptions {
   readonly claimedAtStart?: boolean;
+  readonly force?: boolean;
 }
 
 export interface SessionInboxOwnership {
@@ -65,7 +71,20 @@ export interface SessionInboxOwnership {
 }
 export interface SessionInbox extends SessionInboxReader, SessionInboxOwnership {}
 export interface SessionInboxHandle extends SessionInbox {
+  beginTransfer?(): () => void;
+  claimedTokens?(): readonly string[];
   dispose(): Promise<void>;
+  hasForceClaimed?(token?: string): boolean;
+  reclaimForceClaimed?(): Promise<void>;
+}
+
+function isHookForceClaimedError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === "HookForceClaimedError"
+  );
 }
 
 export function isInterrupt(value: SessionInboxPayload): boolean {
@@ -91,13 +110,15 @@ export function createSessionInbox<Hook extends InboxHook>(
   const interruptHandlers = new Set<(payload: SessionInboxPayload) => void>();
   const deliveryHandlers = new Set<(payload: SessionInboxPayload) => void>();
   let failure: { error: unknown } | undefined;
+  let transferring = false;
 
   const notify = (): void => {
     for (const resolve of waiters) resolve();
     waiters.clear();
   };
   const wait = (): Promise<void> => new Promise((resolve) => waiters.add(resolve));
-  const closed = (): boolean => sources.every((source) => source.closed || source.stopping);
+  const closed = (): boolean =>
+    !transferring && sources.every((source) => source.closed || source.stopping);
   const throwIfFailed = (): void => {
     if (failure !== undefined) throw failure.error;
   };
@@ -121,13 +142,21 @@ export function createSessionInbox<Hook extends InboxHook>(
           notify();
           continue;
         }
-        queue.push(payload);
-        observe(deliveryHandlers, payload, isDelivery);
-        observe(interruptHandlers, payload, isInterrupt);
+        const items = transport.unwrapPayload?.(payload) ?? [payload];
+        if (items.length === 0) continue;
+        queue.push(...items);
+        for (const item of items) {
+          observe(deliveryHandlers, item, isDelivery);
+          observe(interruptHandlers, item, isInterrupt);
+        }
         notify();
       }
     } catch (error) {
       if (source.stopping) return;
+      if (transferring && isHookForceClaimedError(error)) {
+        source.forceClaimed = true;
+        return;
+      }
       failure = { error };
     } finally {
       source.closed = true;
@@ -139,7 +168,11 @@ export function createSessionInbox<Hook extends InboxHook>(
     const released = sources.splice(0);
     for (const source of released) source.stopping = true;
     notify();
-    await Promise.all(released.map(({ hook }) => transport.dispose(hook)));
+    await Promise.all(
+      released.map(({ forceClaimed, hook }) =>
+        forceClaimed ? Promise.resolve() : transport.dispose(hook),
+      ),
+    );
     queue.splice(0);
     notify();
   };
@@ -154,7 +187,10 @@ export function createSessionInbox<Hook extends InboxHook>(
     if (sources.length >= 256) throw new Error("A session may claim at most 256 addresses.");
     const source: Source<Hook> = {
       token,
-      hook: transport.open(token, { claimedAtStart: options.claimedAtStart === true }),
+      hook: transport.open(token, {
+        claimedAtStart: options.claimedAtStart === true,
+        ...(options.force === true && { force: true }),
+      }),
       stopping: false,
       closed: false,
     };
@@ -171,7 +207,31 @@ export function createSessionInbox<Hook extends InboxHook>(
 
   return {
     ownerRunId: () => transport.ownerRunId(),
+    beginTransfer: () => {
+      transferring = true;
+      return () => {
+        if (!transferring) return;
+        transferring = false;
+        notify();
+      };
+    },
+    claimedTokens: () => sources.map(({ token }) => token),
     claimSessionHook,
+    hasForceClaimed: (token?: string) =>
+      sources.some(
+        (source) => source.forceClaimed === true && (token === undefined || source.token === token),
+      ),
+    reclaimForceClaimed: async () => {
+      const lost: string[] = [];
+      for (let i = sources.length - 1; i >= 0; i -= 1) {
+        if (sources[i]!.forceClaimed === true) {
+          lost.unshift(sources[i]!.token);
+          sources.splice(i, 1);
+        }
+      }
+      if (lost.length === 0) return;
+      await Promise.allSettled(lost.map((token) => claimSessionHook(token, { force: true })));
+    },
     async claimSessionHooks(tokens, options = {}) {
       const outcomes = await Promise.allSettled(
         [...new Set(tokens)].map((token) => claimSessionHook(token, options)),

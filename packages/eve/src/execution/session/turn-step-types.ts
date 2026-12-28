@@ -1,3 +1,4 @@
+import type { CodeUpgradePort } from "#context/core-host.js";
 import type { ControlDelivery } from "#harness/types.js";
 import type { DeliverHookPayload, TurnCaller } from "#channel/types.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
@@ -31,6 +32,7 @@ export interface TurnStepPayload {
 export interface TurnStepInput {
   readonly abortSignal?: AbortSignal;
   readonly caller?: TurnCaller;
+  readonly codeUpgrade?: Pick<CodeUpgradePort, "currentRevision" | "transferCost">;
   readonly steeringSignal?: AbortSignal;
   readonly input: TurnStepPayload | undefined;
   readonly sessionWritable: WritableStream<Uint8Array>;

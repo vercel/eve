@@ -21,6 +21,11 @@ export {
   defaultPromptCacheHarness,
   type PromptCacheHarnessOptions,
 } from "#execution/core/cache-aware-waits.js";
+export {
+  createCodeUpgradeHarness,
+  defaultCodeUpgradeHarness,
+  type CodeUpgradeHarnessOptions,
+} from "#execution/core/code-upgrade-harness.js";
 export { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 export { defaultCoreHarness } from "#execution/core/default-harness.js";
@@ -51,6 +56,8 @@ export {
   type AttachmentRenderDecision,
   type AttachmentView,
   type Below,
+  type CodeUpgradeDecision,
+  type CodeUpgradeTransferCost,
   type Harness,
   type HarnessAction,
   type HarnessAnnouncement,
@@ -58,6 +65,7 @@ export {
   type HarnessCallContext,
   type HarnessCallOverrides,
   type HarnessCallTimeout,
+  type HarnessCodeUpgradeContext,
   type HarnessCompactContext,
   type HarnessCompactionCallContext,
   type HarnessCompactionCallRequest,

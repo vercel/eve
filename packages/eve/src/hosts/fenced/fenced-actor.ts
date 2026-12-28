@@ -32,6 +32,7 @@ import {
 } from "./actor-channel.js";
 import {
   addressDeliveryInput,
+  resolveProcessCodeRevision,
   assertContinuationDrivers,
   attachDeliveryIdOnError,
   buildActorReport,
@@ -101,6 +102,7 @@ export interface FencedActorConfig {
   readonly actorName?: string;
   readonly agentIdentity?: AgentIdentity;
   readonly cacheScope?: string;
+  readonly codeRevision?: string;
   readonly defaultSettings?: KernelConfig["defaultSettings"];
   readonly eagerToolExecution?: boolean;
   readonly resolveModel: KernelConfig["resolveModel"];
@@ -912,7 +914,11 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         if (detached && options?.abortSignal?.aborted === true) {
           throw options.abortSignal.reason;
         }
-        const { addressed, deliveryId } = addressDeliveryInput(input, options?.channelMeta);
+        const { addressed, deliveryId } = addressDeliveryInput(
+          input,
+          options?.channelMeta,
+          config.codeRevision ?? resolveProcessCodeRevision(),
+        );
         const pending =
           !detached || options?.abortSignal !== undefined
             ? registerDeliveryWaiter(local, deliveryId, options?.abortSignal)

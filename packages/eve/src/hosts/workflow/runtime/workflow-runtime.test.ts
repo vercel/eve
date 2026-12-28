@@ -658,7 +658,7 @@ describe("createWorkflowRuntime#createSession", () => {
         deploymentId: "dpl_current",
         experimental_retention: 0,
         hook: {
-          metadata: { sessionId: OWNER_RUN_ID },
+          metadata: { codeUpgrade: "1", sessionId: OWNER_RUN_ID },
           token: sessionInboxHookToken(sessionCommandHookToken(OWNER_RUN_ID)),
         },
         world: expect.any(Object),
@@ -1026,7 +1026,7 @@ describe("createWorkflowRuntime#createSession", () => {
         deploymentId: "dpl_current",
         experimental_retention: 0,
         hook: {
-          metadata: { sessionId: OWNER_RUN_ID },
+          metadata: { codeUpgrade: "1", sessionId: OWNER_RUN_ID },
           token: sessionInboxHookToken(sessionCommandHookToken(OWNER_RUN_ID)),
         },
         world: expect.any(Object),
@@ -1089,7 +1089,7 @@ describe("createWorkflowRuntime#createSession", () => {
       deploymentId: "dpl_current",
       experimental_retention: 0,
       hook: {
-        metadata: { sessionId: OWNER_RUN_ID },
+        metadata: { codeUpgrade: "1", sessionId: OWNER_RUN_ID },
         token: sessionInboxHookToken("subagent:parent-session:call-1"),
       },
       world: expect.any(Object),
@@ -1125,7 +1125,7 @@ describe("createWorkflowRuntime#createSession", () => {
       deploymentId: "dpl_current",
       experimental_retention: 0,
       hook: {
-        metadata: { sessionId: OWNER_RUN_ID },
+        metadata: { codeUpgrade: "1", sessionId: OWNER_RUN_ID },
         token: sessionInboxHookToken(sessionCommandHookToken(OWNER_RUN_ID)),
       },
       world: expect.any(Object),

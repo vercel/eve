@@ -286,6 +286,23 @@ export function workingDetachedWorkflowTasks(
     .filter((s) => s.cancelled !== true && s.activeCalls.length > 0);
 }
 
+export function idleResumableWorkflowTaskIds(
+  state: SessionStateMap | undefined,
+  options: { readonly includeAgents?: boolean } = {},
+): readonly string[] {
+  const includeAgents = options.includeAgents ?? true;
+  return readWorkflowToolContinuations(state)
+    .detached.map(({ state: s }) => s)
+    .filter(
+      (s) =>
+        s.resumable &&
+        s.cancelled !== true &&
+        s.activeCalls.length === 0 &&
+        (includeAgents || s.taskKind !== "agent"),
+    )
+    .map((s) => s.taskId);
+}
+
 export function tasksAwaitingPerson(
   view: SessionView,
   state: SessionStateMap | undefined,

@@ -512,7 +512,7 @@ export const takeBlockingFailure = (ctx: object): unknown => {
   return failure;
 };
 
-function stageEntries<K extends "request" | "steerWork" | "toolResult">(
+function stageEntries<K extends "codeUpgrade" | "request" | "steerWork" | "toolResult">(
   stack: HarnessStack,
   stage: K,
 ): { readonly fn: NonNullable<HD.HarnessDefinition[K]>; readonly label: string }[] {
@@ -539,6 +539,29 @@ export function evaluateSteerWork(
     ({ fn }, _, below) => runInReadOnlyState(() => fn(ctx, below), "steerWork"),
     (): HD.SteerWorkDecision => defaultAction,
   );
+}
+
+export async function evaluateCodeUpgrade(
+  stack: HarnessStack,
+  ctx: HD.HarnessCodeUpgradeContext,
+): Promise<HD.CodeUpgradeDecision> {
+  const layers = stageEntries(stack, "codeUpgrade");
+  if (layers.length === 0) return "skip";
+  try {
+    return await runOnion(
+      layers,
+      undefined,
+      ({ fn }, _, below) => runInReadOnlyState(() => fn(ctx, below), "codeUpgrade"),
+      (): HD.CodeUpgradeDecision => "skip",
+    );
+  } catch (error) {
+    log.error("harness codeUpgrade stage failed", {
+      currentRevision: ctx.currentRevision,
+      error: toErrorMessage(error),
+      targetRevision: ctx.targetRevision,
+    });
+    return "skip";
+  }
 }
 
 export function runRequestStage(

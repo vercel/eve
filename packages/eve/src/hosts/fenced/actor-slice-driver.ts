@@ -1,3 +1,4 @@
+import type { HostPorts } from "#context/core-host.js";
 import { runCoreStep, type CoreSnapshot, type CoreStepResult } from "#execution/core/core-step.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { createActorPublisher } from "./actor-publisher.js";
@@ -7,6 +8,7 @@ import {
   finishSliceOutcome,
   NO_CANCEL,
   resolveCompletedSliceMeta,
+  resolveProcessCodeRevision,
   type ActorDriveState,
   type ActorSlicePlan,
 } from "./actor-shared.js";
@@ -36,9 +38,29 @@ export function createActorSliceDriver(
 ) {
   const { local } = drive;
   const now = config.now ?? Date.now;
+  let upgradeRelease = false;
+  const currentRevision = config.codeRevision ?? resolveProcessCodeRevision();
+  const hostPorts: HostPorts | undefined =
+    config.hostPorts?.host?.codeUpgrade !== undefined || currentRevision === undefined
+      ? config.hostPorts
+      : {
+          ...config.hostPorts,
+          host: {
+            ...config.hostPorts?.host,
+            codeUpgrade: {
+              currentRevision,
+              transferCost: "zero",
+              async upgrade() {
+                upgradeRelease = true;
+                return "upgraded";
+              },
+            },
+          },
+        };
   return {
     async execute(plan: ActorSlicePlan, session: HarnessSession) {
       let open = true;
+      upgradeRelease = false;
       const slice = new AbortController();
       local.slice = slice;
       local.steering = new AbortController();
@@ -68,10 +90,13 @@ export function createActorSliceDriver(
           externalUsage: config.externalUsage,
           harness: config.harness,
           ...(config.hitl !== undefined && { hitl: config.hitl }),
-          hostPorts: config.hostPorts,
+          hostPorts,
           input: fromPendingDelivery(drive.taken),
           maxSteps: config.maxStepsPerSlice ?? DEFAULT_MAX_STEPS_PER_SLICE,
           now,
+          ...(drive.taken?.observedRevision !== undefined && {
+            observedRevision: drive.taken.observedRevision,
+          }),
           onEvent: (publication, messages) => {
             if (open && local.slice === slice) {
               if (Array.isArray(publication)) {
@@ -124,7 +149,7 @@ export function createActorSliceDriver(
         turnSteps,
         wakeAt,
         cancelled: slice.cancelled,
-        forceRelease: handover,
+        forceRelease: handover || upgradeRelease,
       });
       if (
         plan.stop === "cancel" ||
@@ -143,7 +168,12 @@ export function createActorSliceDriver(
         slice.cancelled,
         now(),
       );
-      return { ended, handover, turn, wakeAt };
+      return {
+        ended,
+        handover: handover || (upgradeRelease && drive.record.pendingInputs.length > 0),
+        turn,
+        wakeAt,
+      };
     },
   };
 }

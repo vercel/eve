@@ -65,6 +65,10 @@ export class SessionInputQueue {
     this.admittedKeys = new Set(admittedDeliveryKeys);
   }
 
+  get admittedDeliveryKeys(): readonly string[] {
+    return [...this.admittedKeys];
+  }
+
   isDuplicate(delivery: DeliverHookPayload): boolean {
     return delivery.idempotencyKey !== undefined && this.admittedKeys.has(delivery.idempotencyKey);
   }

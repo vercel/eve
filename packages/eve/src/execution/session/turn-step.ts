@@ -140,6 +140,7 @@ import {
   readDurableSession,
 } from "#execution/durable-session-store.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
+import { evaluateSessionCodeUpgrade } from "#execution/core/code-upgrade.js";
 import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { defaultHitlHandlers } from "#execution/hitl/intake.js";
 import { compactHistory } from "#execution/compaction/control.js";
@@ -241,6 +242,7 @@ export interface SessionStepHost {
   readonly callbackBaseUrl?: string;
   setAttributes(attributes: Record<string, EveAttributeValue>): Promise<void>;
   readonly createRuntime: CreateRuntime;
+  readonly observedRevision?: () => string | undefined;
   readonly startWorkflowRun?: StartWorkflowToolRun;
   readonly toolStubs?: ToolStubHost;
   readonly deliver?: DurableHost["deliver"];
@@ -908,10 +910,24 @@ async function runSessionStepBody(
       ),
       ctx,
     );
-    agentTraceState.pruneAgentTraceState(ctx, aliased.sessionId, aliased.state);
+    let finalSession = aliased;
+    if (input.codeUpgrade !== undefined) {
+      const evaluated = await evaluateSessionCodeUpgrade({
+        ctx,
+        now: Date.now(),
+        observedRevision:
+          host.observedRevision?.() ??
+          input.input?.delivery?.deliveryMetadata?.at(-1)?.observedRevision,
+        port: input.codeUpgrade,
+        session: aliased,
+        stack: harness,
+      });
+      finalSession = evaluated.session;
+    }
+    agentTraceState.pruneAgentTraceState(ctx, finalSession.sessionId, finalSession.state);
     dropClosedSignInResults(ctx);
     const nextSerializedContext = serializeContext(ctx);
-    stepResult = { ...stepResult, session: aliased };
+    stepResult = { ...stepResult, session: finalSession };
 
     const resolvedResult = resolveSessionStepResult(stepResult, nextSerializedContext);
     const statusKeepalive = suspendedStatusKeepaliveFor(ctx, resolvedResult);

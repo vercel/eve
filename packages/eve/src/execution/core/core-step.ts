@@ -67,6 +67,7 @@ import {
 } from "#context/serialize.js";
 import { hasStage, runHarnessObservers, type HarnessStack } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
+import { evaluateSessionCodeUpgrade } from "#execution/core/code-upgrade.js";
 import { type ContinuationDriver } from "#execution/core/continuation-driver.js";
 import {
   CoreHostKey,
@@ -140,6 +141,11 @@ import {
   turnInterruptions,
   withTurnInterruptions,
 } from "#kernel/session-state.js";
+import {
+  recordCodeUpgradeCompleted,
+  recordCodeUpgradeRetained,
+  writeCodeUpgradeState,
+} from "#kernel/upgrade.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { copyView } from "#protocol/session-projection/fold.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
@@ -223,6 +229,7 @@ export interface CoreStepInput {
   readonly stop?: CoreStop;
   readonly uploadPolicy?: UploadPolicy;
   readonly now?: () => number;
+  readonly observedRevision?: string;
   readonly maxSteps?: number;
   readonly priority?: "foreground" | "background";
 }
@@ -824,6 +831,47 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
           }
           computedIdleWakeAt = lifecycleScope.idleWakeAt?.();
+        }
+        const codeUpgradePort = resolvedHostPorts.host.codeUpgrade;
+        if (codeUpgradePort !== undefined && !isEnded()) {
+          const stepNow = now?.() ?? Date.now();
+          const evaluated = await evaluateSessionCodeUpgrade({
+            ctx,
+            isIdleWake: slice.stepsRun === 0 && input.input === undefined,
+            now: stepNow,
+            observedRevision: input.observedRevision,
+            port: codeUpgradePort,
+            session: slice.session,
+            stack: input.harness,
+          });
+          slice = { ...slice, session: evaluated.session };
+          const upgradeState = evaluated.state;
+          if (
+            upgradeState?.upgradeAt !== undefined &&
+            upgradeState.observedRevision !== undefined
+          ) {
+            if (upgradeState.upgradeAt <= stepNow) {
+              const outcome = await codeUpgradePort
+                .upgrade(upgradeState.observedRevision)
+                .catch(() => "retained" as const);
+              const nextUpgradeState =
+                outcome === "upgraded"
+                  ? recordCodeUpgradeCompleted(stepNow)
+                  : recordCodeUpgradeRetained(upgradeState);
+              slice = {
+                ...slice,
+                session: {
+                  ...slice.session,
+                  state: writeCodeUpgradeState(slice.session.state, nextUpgradeState),
+                },
+              };
+            } else {
+              computedIdleWakeAt =
+                computedIdleWakeAt === undefined
+                  ? upgradeState.upgradeAt
+                  : Math.min(computedIdleWakeAt, upgradeState.upgradeAt);
+            }
+          }
         }
         const detachedWakeAt = earliestWakeAt(
           detachedTreeContinuations(sessionView(currentProjection(ctx), slice.session.state).turn),

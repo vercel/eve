@@ -1,3 +1,4 @@
+import { defaultCodeUpgradeHarness } from "#execution/core/code-upgrade-harness.js";
 import { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 import { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 import { defaultPromptCacheHarness } from "#execution/core/cache-aware-waits.js";
@@ -22,6 +23,11 @@ export {
   defaultToolOutputBudgetHarness,
   type ToolOutputBudgetHarnessOptions,
 } from "#execution/core/tool-output-budget-harness.js";
+export {
+  createCodeUpgradeHarness,
+  defaultCodeUpgradeHarness,
+  type CodeUpgradeHarnessOptions,
+} from "#execution/core/code-upgrade-harness.js";
 export { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 export { defaultSteeringHarness } from "#execution/core/steering-harness.js";
@@ -35,6 +41,7 @@ export const defaultCoreHarness: Harness = /*#__PURE__*/ defineHarness({
     defaultStructuredOutputHarness,
     defaultContinuationHarness,
     defaultCompactionHarness,
+    defaultCodeUpgradeHarness,
     defaultPromptCacheHarness,
     defaultSteeringHarness,
     defaultToolOutputBudgetHarness,

@@ -72,6 +72,7 @@ export function createActorTimers(now: () => number = Date.now) {
           );
       };
       return {
+        getState: () => ({ deadline: new Date(lastActivity + timeoutMs), timeoutMs }),
         recordActivity: () => void (lastActivity = now()),
         start: async () => arm(),
         handleTimerElapsed: async (): Promise<"expired" | "extended"> =>

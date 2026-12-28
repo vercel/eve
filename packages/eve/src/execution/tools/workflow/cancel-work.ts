@@ -34,6 +34,7 @@ import { storedProjection, type SessionView } from "#harness/session-machine/vie
 import type { ToolContinuation } from "#kernel/continuation.js";
 
 export interface WorkflowWorkCancellationInput {
+  readonly endResumable?: boolean;
   readonly reason: TaskCancelReason;
   readonly taskIds: readonly string[];
   readonly turnCalls?: boolean;
@@ -119,7 +120,8 @@ export async function cancelWorkflowWork(
     const found = byTaskId.get(taskId);
     if (found === undefined || found.state.cancelled === true) continue;
     const { continuation, state } = found;
-    const isToolServe = state.resumable && state.taskKind !== "agent";
+    const isToolServe =
+      input.endResumable !== true && state.resumable && state.taskKind !== "agent";
     const address = { hookToken: state.hookToken, runId: state.runId };
 
     if (isToolServe) {

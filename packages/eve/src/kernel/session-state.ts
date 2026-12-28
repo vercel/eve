@@ -1,5 +1,6 @@
 export const SESSION_STATE_KEYS = {
   childSessions: "eve.childSessions",
+  codeUpgrade: "eve.codeUpgrade",
   nextTaskHold: "eve.harness.nextTaskHold",
   hitlRequests: "eve.runtime.hitl.requests",
   reportedSessionUsage: "eve.harness.reportedSessionUsage",

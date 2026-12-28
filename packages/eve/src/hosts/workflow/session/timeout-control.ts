@@ -11,9 +11,12 @@ import type { SessionTimeoutControl, SessionTimeoutInput } from "#execution/sess
 export function createSessionTimeoutControl(
   input: SessionTimeoutInput,
 ): SessionTimeoutControl | undefined {
-  const { retention, sessionId, timeoutMs } = input;
+  const { deadline, retention, sessionId, timeoutMs } = input;
   if (timeoutMs === false) return undefined;
-  let lastActivityAt = Date.now();
+  let lastActivityAt =
+    deadline !== undefined && Number.isFinite(deadline.getTime())
+      ? deadline.getTime() - timeoutMs
+      : Date.now();
   let active: { readonly runId: string } | undefined;
   let startup: Promise<void> | undefined;
 
@@ -38,6 +41,13 @@ export function createSessionTimeoutControl(
       const current = active;
       active = undefined;
       await cancelSessionTimeoutStep({ runId: current.runId });
+    },
+
+    getState() {
+      return {
+        deadline: new Date(lastActivityAt + timeoutMs),
+        timeoutMs,
+      };
     },
 
     async handleTimerElapsed(): Promise<"expired" | "extended"> {

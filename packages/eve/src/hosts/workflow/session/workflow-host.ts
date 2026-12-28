@@ -6,10 +6,14 @@ import { turnStep } from "#hosts/workflow/host/turn-step.js";
 import { refreshChannelStatusStep } from "#hosts/workflow/session/status-keepalive-step.js";
 import { workflowToolStubs } from "#hosts/workflow/host/tool-stubs.js";
 
-export function workflowSessionHost(boot: Pick<SessionBoot, "retention">): SessionHost {
+export function workflowSessionHost(
+  boot: Pick<SessionBoot, "retention">,
+  options?: { readonly codeUpgrade?: SessionHost["codeUpgrade"] },
+): SessionHost {
   return {
     applyRunMessages: (input) => applyRunMessagesStep(input),
     cancelWork: (input) => cancelWorkflowWorkStep(input),
+    ...(options?.codeUpgrade !== undefined && { codeUpgrade: options.codeUpgrade }),
     refreshChannelStatus: (input) => refreshChannelStatusStep(input),
     runTurnStep: (input) =>
       turnStep(boot.retention === undefined ? input : { ...input, retention: boot.retention }),
