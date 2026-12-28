@@ -69,7 +69,7 @@ jobs:
             echo "stress_required=true" >> "$GITHUB_OUTPUT"
           else
             changed="$(git diff --name-only HEAD^1 HEAD)"
-            if grep -qE '^(e2e/fixtures/agent-workflow-stress/|scripts/workflow-stress-report)' <<< "$changed"; then
+            if grep -qE '^(e2e/fixtures/agent-workflow-stress/|e2e/fixtures/agent-production-stress/|scripts/workflow-stress-report)' <<< "$changed"; then
               echo "stress_required=true" >> "$GITHUB_OUTPUT"
             else
               echo "stress_required=false" >> "$GITHUB_OUTPUT"
@@ -278,7 +278,7 @@ jobs:
         run: bash .github/scripts/run-e2e-vercel-shard.sh
 
       - name: Report Workflow stress performance
-        if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress
+        if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress && matrix.label == 'agent-workflow-stress'
         run: |
           node ./scripts/workflow-stress-report.mjs \
             --artifacts e2e/fixtures/agent-workflow-stress/.eve/evals \
@@ -287,7 +287,7 @@ jobs:
           cat .artifacts/workflow-stress-report.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Workflow stress performance
-        if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress
+        if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress && matrix.label == 'agent-workflow-stress'
         uses: actions/upload-artifact@v7
         with:
           name: workflow-stress-performance
@@ -295,6 +295,29 @@ jobs:
             .artifacts/workflow-stress-report.json
             .artifacts/workflow-stress-report.md
             e2e/fixtures/agent-workflow-stress/.eve/evals
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Report Production stress performance
+        if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress && matrix.label == 'agent-production-stress'
+        run: |
+          node ./scripts/workflow-stress-report.mjs \
+            --fixture agent-production-stress \
+            --artifacts e2e/fixtures/agent-production-stress/.eve/evals \
+            --json .artifacts/production-stress-report.json \
+            --markdown .artifacts/production-stress-report.md
+          cat .artifacts/production-stress-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Production stress performance
+        if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress && matrix.label == 'agent-production-stress'
+        uses: actions/upload-artifact@v7
+        with:
+          name: production-stress-performance
+          path: |
+            .artifacts/production-stress-report.json
+            .artifacts/production-stress-report.md
+            e2e/fixtures/agent-production-stress/.eve/evals
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
@@ -316,7 +339,7 @@ jobs:
   # outside `e2e-required` with `continue-on-error: true` so PRs still publish
   # the step-summary table and artifact without delaying or blocking `e2e-vercel`.
   e2e-stress:
-    name: e2e-vercel (agent-workflow-stress, non-blocking)
+    name: e2e-vercel (${{ matrix.label }}, non-blocking)
     runs-on: ubuntu-latest
     needs: [changes]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.stress_required != 'true' && needs.changes.outputs.stress_shards != '[]' }}
@@ -324,6 +347,10 @@ jobs:
       name: eve-ci
       deployment: false
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.stress_shards) }}
 
     env:
       EVE_E2E_EVAL_CONCURRENCY: "8"
@@ -376,15 +403,15 @@ jobs:
 
       - name: Deploy fixtures and run evals
         env:
-          SHARD_FIXTURES_JSON: ${{ toJSON(fromJSON(needs.changes.outputs.stress_shards)[0].fixtures) }}
-          SHARD_JOB_INDEX: "stress"
+          SHARD_FIXTURES_JSON: ${{ toJSON(matrix.fixtures) }}
+          SHARD_JOB_INDEX: stress-${{ strategy.job-index }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: bash .github/scripts/run-e2e-vercel-shard.sh
 
       - name: Report Workflow stress performance
-        if: success()
+        if: success() && matrix.label == 'agent-workflow-stress'
         run: |
           node ./scripts/workflow-stress-report.mjs \
             --artifacts e2e/fixtures/agent-workflow-stress/.eve/evals \
@@ -393,7 +420,7 @@ jobs:
           cat .artifacts/workflow-stress-report.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Workflow stress performance
-        if: success()
+        if: success() && matrix.label == 'agent-workflow-stress'
         uses: actions/upload-artifact@v7
         with:
           name: workflow-stress-performance
@@ -405,11 +432,34 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Report Production stress performance
+        if: success() && matrix.label == 'agent-production-stress'
+        run: |
+          node ./scripts/workflow-stress-report.mjs \
+            --fixture agent-production-stress \
+            --artifacts e2e/fixtures/agent-production-stress/.eve/evals \
+            --json .artifacts/production-stress-report.json \
+            --markdown .artifacts/production-stress-report.md
+          cat .artifacts/production-stress-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Production stress performance
+        if: success() && matrix.label == 'agent-production-stress'
+        uses: actions/upload-artifact@v7
+        with:
+          name: production-stress-performance
+          path: |
+            .artifacts/production-stress-report.json
+            .artifacts/production-stress-report.md
+            e2e/fixtures/agent-production-stress/.eve/evals
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload eval artifacts
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: eval-artifacts-vercel-fixture-agent-workflow-stress
+          name: eval-artifacts-vercel-${{ matrix.shard_id }}
           path: |
             .junit
             e2e/fixtures/*/.eve/evals
