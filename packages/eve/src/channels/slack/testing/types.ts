@@ -325,9 +325,11 @@ export interface SlackSimulatorOptions {
   readonly signingSecret?: string;
   /** Bare origin (`scheme://host[:port]`) for in-process URLs; defaults to `http://slack.sim.invalid`. */
   readonly origin?: string;
+  /** Default destination URL used by request builders when `url` is omitted; defaults to `https://agent.example.com/eve/v1/slack`. */
+  readonly webhookUrl?: string;
   /** When `true`, unseeded channels and users fail with `channel_not_found`/`user_not_found`. Defaults to `false`. */
   readonly strict?: boolean;
-  /** Clock used to mint message `ts` values (webhook signature timestamps always use the real clock unless explicitly overridden). */
+  /** Clock used for minted message `ts`, `event_time`, and `receivedAt` (webhook HMAC timestamps always use the real wall clock unless explicitly passed). */
   readonly now?: () => number;
   /** Initial users to seed. */
   readonly users?: readonly SlackSimulatedUserInput[];
@@ -343,8 +345,8 @@ export interface SlackSimulatorOptions {
 
 /** Options for signing an arbitrary Slack webhook request. */
 export interface SlackSignRequestOptions {
-  /** Destination webhook URL. */
-  readonly url: string;
+  /** Destination webhook URL; defaults to the simulator's `webhookUrl`. */
+  readonly url?: string;
   /** Exact raw body string to sign. */
   readonly body: string;
   /** Request `content-type`; defaults to `application/json`. */
@@ -357,8 +359,8 @@ export interface SlackSignRequestOptions {
 
 /** Options for building a signed inbound Slack message, mention, DM, edit, or code-channel webhook request. */
 export interface SlackMessageRequestOptions {
-  /** Destination Slack webhook URL. */
-  readonly url: string;
+  /** Destination Slack webhook URL; defaults to the simulator's `webhookUrl`. */
+  readonly url?: string;
   /** Inbound message text. */
   readonly text: string;
   /** Target channel ID; defaults to the simulator's default public, DM, or code channel. */
@@ -399,8 +401,8 @@ export interface SlackMessageRequestOptions {
 
 /** Options for building a signed `block_actions` interactive webhook request. */
 export interface SlackActionRequestOptions {
-  /** Destination Slack webhook URL. */
-  readonly url: string;
+  /** Destination Slack webhook URL; defaults to the simulator's `webhookUrl`. */
+  readonly url?: string;
   /** Interactive control returned by {@link SlackSimulator.findActions}. */
   readonly action: SlackSimulatedAction;
   /** Clicking user ID; defaults to `action.ephemeralUserId` for ephemeral cards or `U0SIMUSER1`. */
@@ -415,8 +417,8 @@ export interface SlackActionRequestOptions {
 
 /** Options for building a signed `view_submission` webhook request. */
 export interface SlackViewSubmissionRequestOptions {
-  /** Destination Slack webhook URL. */
-  readonly url: string;
+  /** Destination Slack webhook URL; defaults to the simulator's `webhookUrl`. */
+  readonly url?: string;
   /** Modal `callback_id`. */
   readonly callbackId: string;
   /** Submitting user ID; defaults to `U0SIMUSER1`. */
@@ -435,8 +437,8 @@ export interface SlackViewSubmissionRequestOptions {
 
 /** Options for building a signed `view_closed` webhook request. */
 export interface SlackViewClosedRequestOptions {
-  /** Destination Slack webhook URL. */
-  readonly url: string;
+  /** Destination Slack webhook URL; defaults to the simulator's `webhookUrl`. */
+  readonly url?: string;
   /** Modal `callback_id`. */
   readonly callbackId: string;
   /** User ID that closed the modal; defaults to `U0SIMUSER1`. */
@@ -453,8 +455,8 @@ export interface SlackViewClosedRequestOptions {
 
 /** Options for building a signed Slack slash command webhook request. */
 export interface SlackSlashCommandRequestOptions {
-  /** Destination Slack webhook URL. */
-  readonly url: string;
+  /** Destination Slack webhook URL; defaults to the simulator's `webhookUrl`. */
+  readonly url?: string;
   /** Slash command name (for example `/status`). */
   readonly command: string;
   /** Command argument text. */
@@ -475,8 +477,8 @@ export interface SlackSlashCommandRequestOptions {
 
 /** Options for building a signed Slack shortcut (`shortcut` or `message_action`) webhook request. */
 export interface SlackShortcutRequestOptions {
-  /** Destination Slack webhook URL. */
-  readonly url: string;
+  /** Destination Slack webhook URL; defaults to the simulator's `webhookUrl`. */
+  readonly url?: string;
   /** Shortcut `callback_id`. */
   readonly callbackId: string;
   /** Shortcut type; defaults to `"message_action"` when `messageTs` is supplied, else `"shortcut"`. */
@@ -497,8 +499,8 @@ export interface SlackShortcutRequestOptions {
 
 /** Options for building a signed `agent_session_stopped` Events API webhook request. */
 export interface SlackStopRequestOptions {
-  /** Destination Slack webhook URL. */
-  readonly url: string;
+  /** Destination Slack webhook URL; defaults to the simulator's `webhookUrl`. */
+  readonly url?: string;
   /** Target channel ID. */
   readonly channelId: string;
   /** Thread root timestamp when stopping a threaded turn. */
@@ -515,8 +517,8 @@ export interface SlackStopRequestOptions {
 
 /** Options for building any custom signed Events API webhook request (for `onEvent`). */
 export interface SlackCustomEventRequestOptions {
-  /** Destination Slack webhook URL. */
-  readonly url: string;
+  /** Destination Slack webhook URL; defaults to the simulator's `webhookUrl`. */
+  readonly url?: string;
   /** Inner Slack Events API `event` object (must include `type`). */
   readonly event: Record<string, unknown> & { readonly type: string };
   /** Explicit Slack `event_id`. */
@@ -549,7 +551,7 @@ export interface SlackSimulatorServerOptions {
   readonly port?: number;
   /** Enable Bearer-authenticated `/_control/*` routes for cross-process CLIs and evals. Defaults to `false`. */
   readonly control?: boolean;
-  /** Explicit control Bearer token (at least 16 characters); generated randomly when `control: true` and omitted. */
+  /** Explicit control Bearer token (at least 16 characters; requires `control: true`); generated randomly when omitted. */
   readonly controlToken?: string;
   /** Maximum bytes accepted on `/api/*`, `/actions/*`, and `/_control/*` requests; defaults to 1 MiB. */
   readonly maxApiBodyBytes?: number;
@@ -577,20 +579,14 @@ export interface SlackSimulatorServer {
   readonly controlToken?: string;
   /** Returns `slackChannel()` options pointing at this live loopback server. */
   channelOptions(): SlackSimulatorChannelOptions;
+  /** Builds a signed inbound message request whose file URLs point at this live loopback server. */
+  messageRequest(options: SlackMessageRequestOptions): Request;
+  /** Builds a signed `block_actions` request whose `response_url` points at this live loopback server. */
+  actionRequest(options: SlackActionRequestOptions): Request;
+  /** Builds a signed slash command request whose `response_url` points at this live loopback server. */
+  slashCommandRequest(options: SlackSlashCommandRequestOptions): Request;
   /** Closes all active connections and shuts down the HTTP server immediately. */
   close(): Promise<void>;
-}
-
-/** Input for {@link createLocalSlackChannelOptions}. */
-export interface LocalSlackChannelOptionsInput {
-  /** Loopback `http:` API base URL (for example `http://127.0.0.1:41234/api/`). */
-  readonly apiBaseUrl: string;
-  /** Optional loopback `http:` file download base URL; defaults to `<apiBaseUrl origin>/files/`. */
-  readonly fileBaseUrl?: string;
-  /** Simulator bot token. */
-  readonly botToken: string;
-  /** Simulator webhook signing secret. */
-  readonly signingSecret: string;
 }
 
 /** In-memory Slack workspace simulator for tests, evals, and local CLI verification. */
@@ -609,6 +605,8 @@ export interface SlackSimulator {
   readonly signingSecret: string;
   /** Bare origin used for in-process URLs. */
   readonly origin: string;
+  /** Default destination webhook URL used by request builders when `url` is omitted. */
+  readonly webhookUrl: string;
   /** In-process `slackChannel()` transport and credentials ready to spread into `slackChannel(...)`. */
   channelOptions(): SlackSimulatorChannelOptions;
   /** Snapshot of all recorded calls in order. */
@@ -672,6 +670,6 @@ export interface SlackSimulator {
   stopRequest(options: SlackStopRequestOptions): Request;
   /** Builds a signed custom Events API request for `onEvent` handlers. */
   eventRequest(options: SlackCustomEventRequestOptions): Request;
-  /** Resets workspace state back to the initial seed while preserving monotonic call indices. */
+  /** Resets workspace state back to the initial seed while preserving monotonic call indices, timestamps, and IDs. */
   reset(): void;
 }

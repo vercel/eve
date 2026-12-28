@@ -4,35 +4,38 @@ Use `createSlackSimulator()` from `eve/experimental/channels/slack/testing` to t
 
 #### In-process testing
 
-Spread `simulator.channelOptions()` into `slackChannel()`, build signed requests with `messageRequest()`, `actionRequest()`, `viewSubmissionRequest()`, `slashCommandRequest()`, `shortcutRequest()`, `stopRequest()`, or `eventRequest()`, and deliver them to your channel route:
+Spread `simulator.channelOptions()` into `slackChannel()`, mount it on an embedded agent with `createFetchHandler()`, and deliver signed requests built with `messageRequest()`, `actionRequest()`, `viewSubmissionRequest()`, `slashCommandRequest()`, `shortcutRequest()`, `stopRequest()`, or `eventRequest()`:
 
 ```ts
+import { createAgent, createFetchHandler } from "eve/experimental/agent";
 import { slackChannel } from "eve/channels/slack";
 import { createSlackSimulator } from "eve/experimental/channels/slack/testing";
 
 const simulator = createSlackSimulator();
-const channel = slackChannel({
-  ...simulator.channelOptions(),
-  codeChannels: true,
+const agent = createAgent({
+  channels: {
+    slack: slackChannel({
+      ...simulator.channelOptions(),
+      codeChannels: true,
+    }),
+  },
 });
+const handle = createFetchHandler(agent);
 
-const mention = simulator.messageRequest({
-  channelId: "C0SIMCHAN1",
-  text: "Deploy to staging",
-  url: "https://agent.example.com/eve/v1/slack",
-});
+await handle(
+  simulator.messageRequest({
+    channelId: "C0SIMCHAN1",
+    text: "Deploy to staging",
+  }),
+);
+await simulator.waitForCall((call) => call.method === "chat.postMessage");
 
-// Deliver `mention` to your channel's POST route, then inspect replies or click rendered buttons:
 const [approve] = simulator.findActions({
   channelId: "C0SIMCHAN1",
   label: /Approve/iu,
 });
 if (approve) {
-  const click = simulator.actionRequest({
-    action: approve,
-    url: "https://agent.example.com/eve/v1/slack",
-  });
-  // Deliver `click` to the same POST route to resume the turn.
+  await handle(simulator.actionRequest({ action: approve }));
 }
 ```
 
@@ -40,26 +43,26 @@ Pass `strict: true` to reject unseeded channels and users with `channel_not_foun
 
 #### Loopback HTTP server for local CLIs and evals
 
-Call `await startSlackSimulatorServer(simulator, { control: true })` to bind a loopback HTTP server (`127.0.0.1:0`) with `Host` and `Origin` checks, `Bearer` authentication on `/api/*` and `/files/*`, capability-bound tokens on `/uploads/*` (single-use) and `/actions/*` (up to 5 uses within 30 minutes), streaming body limits, and opt-in `Bearer`-authenticated `/_control/*` routes (`seed`, `deliver`, `calls`, `actions`, `wait`, `state`, `reset`).
-
-Import `createLocalSlackChannelOptions()` from `eve/experimental/channels/slack/local` inside `agent/channels/slack.ts` so production bundles never pull in the simulator or `node:http`:
+Call `await startSlackSimulatorServer(simulator, { control: true })` to bind a loopback HTTP server (`127.0.0.1:0`) with `Host` and `Origin` checks, `Bearer` authentication on `/api/*` and `/files/*`, capability-bound tokens on `/uploads/*` (single-use) and `/actions/*` (up to 5 uses within 30 minutes), streaming body limits, and opt-in `Bearer`-authenticated `/_control/*` routes (`seed`, `deliver`, `calls`, `actions`, `wait`, `state`, `reset`). Always call `await server.close()` in a `finally` block:
 
 ```ts
 import { slackChannel } from "eve/channels/slack";
-import { createLocalSlackChannelOptions } from "eve/experimental/channels/slack/local";
 
-const local =
-  process.env.LOCAL_SLACK_API_URL !== undefined
-    ? createLocalSlackChannelOptions({
-        apiBaseUrl: process.env.LOCAL_SLACK_API_URL,
-        botToken: process.env.LOCAL_SLACK_BOT_TOKEN ?? "",
-        signingSecret: process.env.SLACK_SIGNING_SECRET ?? "",
-      })
-    : undefined;
+const localApiBaseUrl =
+  process.env.NODE_ENV !== "production" ? process.env.LOCAL_SLACK_API_URL : undefined;
 
 export default slackChannel({
-  ...(local ?? {}),
+  ...(localApiBaseUrl
+    ? {
+        api: {
+          apiBaseUrl: localApiBaseUrl,
+          fileBaseUrl: `${new URL(localApiBaseUrl).origin}/files/`,
+        },
+        credentials: {
+          botToken: process.env.LOCAL_SLACK_BOT_TOKEN ?? "",
+          signingSecret: process.env.LOCAL_SLACK_SIGNING_SECRET ?? "",
+        },
+      }
+    : {}),
 });
 ```
-
-`createLocalSlackChannelOptions()` returns `undefined` on hosted Vercel deployments (`VERCEL_ENV` of `production` or `preview`, or `VERCEL_REGION` set) and throws a `TypeError` locally when given a non-loopback URL, embedded credentials, query/fragment, or empty token/secret so a typo never falls back to a live Slack workspace.

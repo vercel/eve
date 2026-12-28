@@ -1,15 +1,22 @@
-// @linux-only: runs local runtime with slackChannel and ask_question/approval tools
+// @linux-only: runs local runtime with slackChannel, ask_question, approvals, attachSlackFiles, and DMs
 import { MockLanguageModelV4 } from "ai/test";
+import { InMemoryFs } from "just-bash";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { createChannelOperations } from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
-import { slackChannel, type SlackChannelConfig } from "#channels/slack/slackChannel.js";
+import { slackAttachFilesTool } from "#channels/slack/attach-files.js";
+import {
+  slackChannel,
+  type SlackChannel,
+  type SlackChannelConfig,
+} from "#channels/slack/slackChannel.js";
 import { createSlackSimulator } from "#channels/slack/testing/index.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic } from "#dynamic/definition.js";
+import { createAgent } from "#embed/create-agent.js";
 import {
   createBundledRuntimeCompiledArtifactsSource,
   resolveSessionAgentFromSource,
@@ -17,18 +24,24 @@ import {
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { askQuestion } from "#public/tools/ask-question.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { defineTool } from "#tools/definition.js";
 
-const WEBHOOK_URL = "https://agent.example.com/eve/v1/slack";
+const createAppRoot = useTemporaryDirectories();
 
 async function runWithSimulatedSlack(
   input: {
+    readonly buildTools?: (
+      channel: SlackChannel,
+    ) => NonNullable<Parameters<typeof createTestRuntime>[0]>["tools"];
     readonly channelConfig?: Partial<SlackChannelConfig>;
     readonly doStream: MockLanguageModelV4["doStream"];
     readonly name: string;
+    readonly sandbox?: NonNullable<Parameters<typeof createTestRuntime>[0]>["sandbox"];
     readonly setup?: (sim: ReturnType<typeof createSlackSimulator>) => void;
     readonly tools?: NonNullable<Parameters<typeof createTestRuntime>[0]>["tools"];
   },
@@ -50,6 +63,7 @@ async function runWithSimulatedSlack(
     ...sim.channelOptions(),
     ...input.channelConfig,
   });
+  const tools = input.buildTools ? input.buildTools(channel) : input.tools;
 
   const app = await createTestRuntime({
     agent: {
@@ -60,7 +74,8 @@ async function runWithSimulatedSlack(
       name: input.name,
     },
     channels: { slack: channel },
-    ...(input.tools !== undefined && { tools: input.tools }),
+    ...(input.sandbox !== undefined && { sandbox: input.sandbox }),
+    ...(tools !== undefined && { tools }),
   });
 
   await app.run(async () => {
@@ -100,24 +115,26 @@ async function runWithSimulatedSlack(
 }
 
 describe("createSlackSimulator with slackChannel", () => {
-  it("drives a mention turn and posts the reply into the simulated thread", async () => {
+  it("drives mention and DM turns cleanly", async () => {
     await runWithSimulatedSlack(
       {
         doStream: async () => textStreamResult("Deploy checks are green."),
-        name: "slack-sim-mention",
+        name: "slack-sim-mention-dm",
       },
       async ({ deliver, sim }) => {
-        const response = await deliver(
+        const mention = await deliver(
           sim.messageRequest({
             channelId: "C0SIMCHAN1",
             text: "How is the deploy?",
             ts: "1798000000.000001",
-            url: WEBHOOK_URL,
           }),
         );
-        expect(response.status).toBe(200);
+        expect(mention.status).toBe(200);
         expect(sim.latestReply("C0SIMCHAN1", "1798000000.000001")).toBe("Deploy checks are green.");
-        expect(sim.threadStatus("C0SIMCHAN1", "1798000000.000001")).toBeUndefined();
+
+        const dm = await deliver(sim.messageRequest({ dm: true, text: "Ping in DM" }));
+        expect(dm.status).toBe(200);
+        expect(sim.latestReply("D0SIMDM001")).toBe("Deploy checks are green.");
       },
     );
   });
@@ -152,7 +169,6 @@ describe("createSlackSimulator with slackChannel", () => {
             channelId: "C0SIMCHAN1",
             text: "Deploy the app",
             ts: "1798000000.000005",
-            url: WEBHOOK_URL,
           }),
         );
 
@@ -163,20 +179,14 @@ describe("createSlackSimulator with slackChannel", () => {
         });
         expect(staging).toBeDefined();
 
-        const click = await deliver(
-          sim.actionRequest({
-            action: staging!,
-            url: WEBHOOK_URL,
-            userId: "U0SIMUSER1",
-          }),
-        );
+        const click = await deliver(sim.actionRequest({ action: staging! }));
         expect(click.status).toBe(200);
         expect(sim.latestReply("C0SIMCHAN1", "1798000000.000005")).toBe("Deploying to Staging.");
       },
     );
   });
 
-  it("drives an interactive tool approval turn using findActions and actionRequest", async () => {
+  it("settles an ephemeral approval card through response_url via api.fetch", async () => {
     let step = 0;
     const executed: string[] = [];
     const deployTool = defineTool({
@@ -191,6 +201,9 @@ describe("createSlackSimulator with slackChannel", () => {
 
     await runWithSimulatedSlack(
       {
+        channelConfig: {
+          approvalChannel: () => "ephemeral",
+        },
         doStream: async () => {
           step += 1;
           if (step === 1) {
@@ -202,7 +215,7 @@ describe("createSlackSimulator with slackChannel", () => {
           }
           return textStreamResult("Deployed staging.");
         },
-        name: "slack-sim-approval",
+        name: "slack-sim-ephemeral-approval",
         tools: { deploy: deployTool },
       },
       async ({ deliver, sim }) => {
@@ -211,7 +224,6 @@ describe("createSlackSimulator with slackChannel", () => {
             channelId: "C0SIMCHAN1",
             text: "Deploy to staging",
             ts: "1798000000.000010",
-            url: WEBHOOK_URL,
           }),
         );
 
@@ -221,64 +233,128 @@ describe("createSlackSimulator with slackChannel", () => {
           threadTs: "1798000000.000010",
         });
         expect(approve).toBeDefined();
+        expect(approve?.isEphemeral).toBe(true);
         expect(executed).toEqual([]);
 
-        const clickRes = await deliver(
-          sim.actionRequest({
-            action: approve!,
-            url: WEBHOOK_URL,
-            userId: "U0SIMUSER1",
-          }),
-        );
+        const clickRes = await deliver(sim.actionRequest({ action: approve! }));
         expect(clickRes.status).toBe(200);
         expect(executed).toEqual(["staging"]);
+        expect(sim.calls.some((call) => call.method === "response_url")).toBe(true);
         expect(sim.latestReply("C0SIMCHAN1", "1798000000.000010")).toBe("Deployed staging.");
       },
     );
   });
 
-  it("exercises conversations.info privacy lookup for private-channel mentions", async () => {
+  it("uploads and confirms sandbox files through slackAttachFilesTool", async () => {
+    let step = 0;
+    const sim = createSlackSimulator();
+    const channel = slackChannel({ ...sim.channelOptions() });
+    const sandbox = JustBashSandbox.environment({
+      experimental: {
+        async filesystem() {
+          const fs = new InMemoryFs();
+          await fs.mkdir("/workspace", { recursive: true });
+          await fs.writeFile("/workspace/report.csv", "col\n42\n");
+          return fs;
+        },
+      },
+    });
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async () => {
+          step += 1;
+          if (step === 1) {
+            return toolCallStreamResult({
+              input: JSON.stringify({ files: [{ path: "/workspace/report.csv" }] }),
+              toolCallId: "call_attach",
+              toolName: "attach_files",
+            });
+          }
+          return textStreamResult("Attached report.csv.");
+        },
+        modelId: "slack-sim-attach-files",
+        provider: "eve-test",
+      }),
+    );
+
+    const appRoot = await createAppRoot("eve-slack-sim-attach-");
+    const agent = await createAgent({
+      appRoot,
+      channels: { slack: channel },
+      limits: { sessionTimeoutMs: false },
+      model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+      name: "slack-sim-attach-files",
+      sandbox,
+      tools: { attach_files: slackAttachFilesTool(channel) },
+    });
+    const runtime = createLocalRuntime({ agent });
+    try {
+      const adapter =
+        agent.adapters.adaptersByKind.get("channel:slack") ??
+        agent.adapters.adaptersByKind.get("slack");
+      if (adapter === undefined || !isCompiledChannel(channel)) {
+        throw new Error("Expected compiled Slack channel");
+      }
+      const route = channel.routes.find((candidate) => candidate.method === "POST");
+      if (!route || !isHttpRouteDefinition(route)) throw new Error("Expected POST route");
+      const operations = createChannelOperations({ adapter, channelName: "slack", runtime });
+      const pending: Promise<unknown>[] = [];
+      const res = await route.handler(
+        sim.messageRequest({
+          channelId: "C0SIMCHAN1",
+          text: "Send the CSV",
+        }),
+        {
+          ...mockAgentRouteArgs(),
+          ...operations,
+          attachSession: vi.fn() as never,
+          params: {},
+          requestIp: null,
+          to: vi.fn() as never,
+          waitUntil: (task) => void pending.push(task),
+        },
+      );
+      await Promise.all(pending);
+      await runtime.idle();
+
+      expect(res.status).toBe(200);
+      const uploaded = sim.files("C0SIMCHAN1");
+      expect(uploaded).toHaveLength(1);
+      expect(uploaded[0]?.name).toBe("report.csv");
+      expect(Buffer.from(sim.readFile(uploaded[0]!.id)!).toString("utf8")).toBe("col\n42\n");
+      expect(sim.latestReply("C0SIMCHAN1")).toBe("Attached report.csv.");
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("exercises conversations.info privacy lookup for private-channel mentions and serves code channels", async () => {
     await runWithSimulatedSlack(
       {
-        doStream: async () => textStreamResult("Private reply."),
-        name: "slack-sim-private-channel",
+        channelConfig: { codeChannels: true },
+        doStream: async () => textStreamResult("Handled cleanly."),
+        name: "slack-sim-private-and-code",
         setup: (sim) => {
           sim.upsertChannel({ id: "G0PRIV0001", kind: "private", name: "sec-ops" });
         },
       },
       async ({ deliver, sim }) => {
-        const res = await deliver(
+        const privRes = await deliver(
           sim.messageRequest({
             channelId: "G0PRIV0001",
             text: "Check private alert",
             ts: "1798000000.000020",
-            url: WEBHOOK_URL,
           }),
         );
-        expect(res.status).toBe(200);
+        expect(privRes.status).toBe(200);
         expect(sim.calls.some((call) => call.method === "conversations.info")).toBe(true);
-        expect(sim.latestReply("G0PRIV0001", "1798000000.000020")).toBe("Private reply.");
-      },
-    );
-  });
+        expect(sim.latestReply("G0PRIV0001", "1798000000.000020")).toBe("Handled cleanly.");
 
-  it("serves top-level messages in a simulated Slack code channel", async () => {
-    await runWithSimulatedSlack(
-      {
-        channelConfig: { codeChannels: true },
-        doStream: async () => textStreamResult("Working in the code channel."),
-        name: "slack-sim-code-channel",
-      },
-      async ({ deliver, sim }) => {
-        const response = await deliver(
-          sim.messageRequest({
-            codeChannel: true,
-            text: "Run the migration",
-            url: WEBHOOK_URL,
-          }),
+        const codeRes = await deliver(
+          sim.messageRequest({ codeChannel: true, text: "Run migration" }),
         );
-        expect(response.status).toBe(200);
-        expect(sim.latestReply("C0SIMCODE1")).toBe("Working in the code channel.");
+        expect(codeRes.status).toBe(200);
+        expect(sim.latestReply("C0SIMCODE1")).toBe("Handled cleanly.");
         expect(sim.sessionStatus("C0SIMCODE1")).toBe("active");
       },
     );

@@ -9,7 +9,6 @@ import {
   type Surface,
   type PlatformCall,
   type RenderedOption,
-  patchGlobalFetch,
   recordingFetch,
   linkTargets,
   type SentFile,
@@ -76,7 +75,6 @@ export function slackDriver(
   let sequence = 0;
   const threadTs = "1700000000.000001";
   let threadStarted = false;
-  let restoreFetch: (() => void) | undefined;
 
   function nextTs(): string {
     sequence += 1;
@@ -113,6 +111,16 @@ export function slackDriver(
 
   async function decode(request: Request): Promise<PlatformCall> {
     const url = new URL(request.url);
+    if (url.hostname === RESPONSE_URL_HOST) {
+      return {
+        body: {
+          ...((await request.json()) as Record<string, unknown>),
+          message_ts: url.pathname.split("/").at(-2),
+        },
+        method: "response_url",
+        response: { ok: true },
+      };
+    }
     if (url.hostname === "files.slack.com") {
       return {
         body: {},
@@ -174,20 +182,6 @@ export function slackDriver(
       : ["attachments", "another-person", "buttons", "sign-in-cancel", "text-replies"],
     surface,
     createChannel(record) {
-      restoreFetch = patchGlobalFetch((forward) => async (input, init) => {
-        const request = new Request(input, init);
-        const url = new URL(request.url);
-        if (url.hostname !== RESPONSE_URL_HOST) return await forward(input, init);
-        record({
-          body: {
-            ...((await request.json()) as Record<string, unknown>),
-            message_ts: url.pathname.split("/").at(-2),
-          },
-          method: "response_url",
-          response: { ok: true },
-        });
-        return new Response("ok");
-      });
       return slackChannel({
         ...config,
         api: { fetch: recordingFetch(record, decode) },
@@ -195,10 +189,7 @@ export function slackDriver(
         ...(codeChannel && { codeChannels: true }),
       });
     },
-    dispose() {
-      restoreFetch?.();
-      restoreFetch = undefined;
-    },
+    dispose() {},
     message: (text, person, files = []) => {
       const ts = threadStarted ? nextTs() : threadTs;
       const thread = threadStarted && !codeChannel ? { thread_ts: threadTs } : {};

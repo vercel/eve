@@ -1,23 +1,22 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { z } from "zod";
 
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import type {
   SlackActionRequestOptions,
   SlackCustomEventRequestOptions,
+  SlackMessageRequestOptions,
   SlackShortcutRequestOptions,
   SlackSignRequestOptions,
-  SlackSimulatedChannelInput,
   SlackSimulatedChannelKind,
   SlackSimulatedFileInput,
-  SlackSimulatedMessageInput,
-  SlackSimulatedUserInput,
   SlackSimulatorSeed,
   SlackSlashCommandRequestOptions,
   SlackStopRequestOptions,
   SlackViewClosedRequestOptions,
   SlackViewSubmissionRequestOptions,
 } from "#channels/slack/testing/types.js";
-import { isObject, readNonEmptyString } from "#shared/guards.js";
+import { isObject } from "#shared/guards.js";
 
 const STRUCTURED_FORM_FIELDS: ReadonlySet<string> = new Set([
   "attachments",
@@ -27,8 +26,236 @@ const STRUCTURED_FORM_FIELDS: ReadonlySet<string> = new Set([
   "view",
 ]);
 
-const VALID_CHANNEL_KINDS: ReadonlySet<string> = new Set(["public", "private", "im", "mpim"]);
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/u;
+
+const RecordSchema = z.record(z.string(), z.unknown());
+const HeadersSchema = z.record(z.string(), z.string());
+const BlockSchema = z.record(z.string(), z.unknown());
+
+const ControlFileSchema = z
+  .object({
+    altText: z.string().optional(),
+    bytes: z.string().optional(),
+    bytesBase64: z.string().optional(),
+    channelId: z.string().min(1).optional(),
+    id: z.string().min(1).optional(),
+    mediaType: z.string().min(1).optional(),
+    name: z.string().min(1),
+    threadTs: z.string().min(1).optional(),
+    title: z.string().min(1).optional(),
+  })
+  .refine((value) => value.bytes !== undefined || value.bytesBase64 !== undefined, {
+    message: "File must provide bytes (UTF-8 string) or bytesBase64.",
+  })
+  .refine(
+    (value) => {
+      if (value.bytesBase64 === undefined) return true;
+      const cleaned = value.bytesBase64.replace(/\s+/gu, "");
+      return cleaned.length % 4 === 0 && BASE64_PATTERN.test(cleaned);
+    },
+    { message: "Invalid base64 payload." },
+  );
+
+const ControlSeedSchema = z.object({
+  channels: z
+    .array(
+      z.object({
+        codeChannel: z.boolean().optional(),
+        dmUserId: z.string().min(1).optional(),
+        id: z.string().min(1),
+        isArchived: z.boolean().optional(),
+        isExtShared: z.boolean().optional(),
+        isPendingExtShared: z.boolean().optional(),
+        isShared: z.boolean().optional(),
+        kind: z.enum(["public", "private", "im", "mpim"]).optional(),
+        name: z.string().min(1).optional(),
+        teamId: z.string().min(1).optional(),
+      }),
+    )
+    .optional(),
+  files: z.array(ControlFileSchema).optional(),
+  messages: z
+    .array(
+      z.object({
+        blocks: z.array(BlockSchema).optional(),
+        botId: z.string().min(1).optional(),
+        channelId: z.string().min(1),
+        ephemeralUserId: z.string().min(1).optional(),
+        files: z.array(ControlFileSchema).optional(),
+        markdownText: z.string().optional(),
+        text: z.string().optional(),
+        threadTs: z.string().min(1).optional(),
+        ts: z.string().min(1).optional(),
+        userId: z.string().min(1).optional(),
+        username: z.string().min(1).optional(),
+      }),
+    )
+    .optional(),
+  users: z
+    .array(
+      z.object({
+        deleted: z.boolean().optional(),
+        displayName: z.string().optional(),
+        email: z.string().optional(),
+        id: z.string().min(1),
+        isBot: z.boolean().optional(),
+        isRestricted: z.boolean().optional(),
+        isUltraRestricted: z.boolean().optional(),
+        name: z.string().optional(),
+        realName: z.string().optional(),
+        teamId: z.string().min(1).optional(),
+      }),
+    )
+    .optional(),
+});
+
+const ControlActionObjectSchema = z.object({
+  actionId: z.string().min(1),
+  blockId: z.string().min(1).optional(),
+  channelId: z.string().min(1),
+  ephemeralUserId: z.string().min(1).optional(),
+  isEphemeral: z.boolean(),
+  label: z.string().min(1),
+  messageBlocks: z.array(BlockSchema),
+  messageTs: z.string().min(1),
+  payload: RecordSchema,
+  threadTs: z.string().min(1).optional(),
+  type: z.enum(["button", "static_select", "radio_buttons"]),
+  value: z.string().optional(),
+});
+
+const DeliverBaseFields = {
+  forward: z.boolean().optional(),
+  headers: HeadersSchema.optional(),
+  url: z.string().url().optional(),
+};
+
+const ControlDeliverSchema = z.discriminatedUnion("kind", [
+  z.object({
+    ...DeliverBaseFields,
+    attachments: z.array(RecordSchema).optional(),
+    blocks: z.array(BlockSchema).optional(),
+    botId: z.string().min(1).optional(),
+    channelId: z.string().min(1).optional(),
+    codeChannel: z.boolean().optional(),
+    dm: z.boolean().optional(),
+    editedTs: z.string().min(1).optional(),
+    eventId: z.string().min(1).optional(),
+    files: z.array(ControlFileSchema).optional(),
+    kind: z.literal("message"),
+    mention: z.boolean().optional(),
+    previousText: z.string().optional(),
+    seed: z.boolean().optional(),
+    subtype: z.string().min(1).optional(),
+    text: z.string(),
+    threadTs: z.string().min(1).optional(),
+    ts: z.string().min(1).optional(),
+    userId: z.string().min(1).optional(),
+  }),
+  z.object({
+    ...DeliverBaseFields,
+    action: ControlActionObjectSchema,
+    kind: z.literal("action"),
+    responseUrl: z.string().url().optional(),
+    triggerId: z.string().min(1).optional(),
+    userId: z.string().min(1).optional(),
+  }),
+  z.object({
+    ...DeliverBaseFields,
+    callbackId: z.string().min(1),
+    kind: z.literal("view_submission"),
+    privateMetadata: z.string().optional(),
+    stateValues: z.record(z.string(), z.record(z.string(), RecordSchema)).optional(),
+    userId: z.string().min(1).optional(),
+    viewId: z.string().min(1).optional(),
+  }),
+  z.object({
+    ...DeliverBaseFields,
+    callbackId: z.string().min(1),
+    isCleared: z.boolean().optional(),
+    kind: z.literal("view_closed"),
+    privateMetadata: z.string().optional(),
+    userId: z.string().min(1).optional(),
+    viewId: z.string().min(1).optional(),
+  }),
+  z.object({
+    ...DeliverBaseFields,
+    channelId: z.string().min(1).optional(),
+    channelName: z.string().min(1).optional(),
+    command: z.string().min(1),
+    kind: z.literal("slash_command"),
+    responseUrl: z.string().url().optional(),
+    text: z.string().optional(),
+    triggerId: z.string().min(1).optional(),
+    userId: z.string().min(1).optional(),
+  }),
+  z.object({
+    ...DeliverBaseFields,
+    callbackId: z.string().min(1),
+    channelId: z.string().min(1).optional(),
+    kind: z.literal("shortcut"),
+    messageText: z.string().optional(),
+    messageTs: z.string().min(1).optional(),
+    triggerId: z.string().min(1).optional(),
+    type: z.enum(["shortcut", "message_action"]).optional(),
+    userId: z.string().min(1).optional(),
+  }),
+  z.object({
+    ...DeliverBaseFields,
+    channelId: z.string().min(1),
+    eventId: z.string().min(1).optional(),
+    kind: z.literal("stop"),
+    streamingMessageTs: z.array(z.string()).optional(),
+    threadTs: z.string().min(1).optional(),
+    userId: z.string().min(1).optional(),
+  }),
+  z.object({
+    ...DeliverBaseFields,
+    event: z.intersection(RecordSchema, z.object({ type: z.string().min(1) })),
+    eventId: z.string().min(1).optional(),
+    kind: z.literal("event"),
+  }),
+]);
+
+export type ParsedControlDeliver =
+  | ({ readonly forward?: boolean; readonly kind: "message" } & SlackMessageRequestOptions)
+  | ({ readonly forward?: boolean; readonly kind: "action" } & SlackActionRequestOptions)
+  | ({
+      readonly forward?: boolean;
+      readonly kind: "view_submission";
+    } & SlackViewSubmissionRequestOptions)
+  | ({ readonly forward?: boolean; readonly kind: "view_closed" } & SlackViewClosedRequestOptions)
+  | ({
+      readonly forward?: boolean;
+      readonly kind: "slash_command";
+    } & SlackSlashCommandRequestOptions)
+  | ({ readonly forward?: boolean; readonly kind: "shortcut" } & SlackShortcutRequestOptions)
+  | ({ readonly forward?: boolean; readonly kind: "stop" } & SlackStopRequestOptions)
+  | ({ readonly forward?: boolean; readonly kind: "event" } & SlackCustomEventRequestOptions);
+
+export function parseControlDeliver(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly value: ParsedControlDeliver }
+  | { readonly ok: false; readonly error: string } {
+  const parsed = ControlDeliverSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? "invalid_deliver_payload" };
+  }
+  return { ok: true, value: parsed.data as ParsedControlDeliver };
+}
+
+export function parseControlSeed(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly value: SlackSimulatorSeed }
+  | { readonly ok: false; readonly error: string } {
+  const parsed = ControlSeedSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? "invalid_seed" };
+  }
+  return { ok: true, value: parsed.data as SlackSimulatorSeed };
+}
 
 /** Computes Slack's `v0=<hmac-sha256>` signature header for a raw request body and epoch timestamp. */
 export function signSlackWebhookBody(
@@ -118,6 +345,7 @@ export function decodeSlackRequestPayload(
 export function buildSignedSlackRequest(
   signingSecret: string,
   options: SlackSignRequestOptions,
+  defaultWebhookUrl: string,
 ): Request {
   const timestamp = String(options.timestampSeconds ?? Math.floor(Date.now() / 1_000));
   const signature = signSlackWebhookBody(signingSecret, timestamp, options.body);
@@ -127,7 +355,7 @@ export function buildSignedSlackRequest(
   }
   headers.set("x-slack-request-timestamp", timestamp);
   headers.set("x-slack-signature", signature);
-  return new Request(options.url, {
+  return new Request(options.url ?? defaultWebhookUrl, {
     body: options.body,
     headers,
     method: "POST",
@@ -138,6 +366,30 @@ export interface SlackEnvelopeIdentity {
   readonly appId: string;
   readonly botUserId: string;
   readonly teamId: string;
+}
+
+function buildEventEnvelope(
+  identity: SlackEnvelopeIdentity,
+  event: Record<string, unknown>,
+  eventTime: number,
+  eventId?: string,
+): Record<string, unknown> {
+  return {
+    api_app_id: identity.appId,
+    authorizations: [
+      {
+        is_bot: true,
+        is_enterprise_install: false,
+        team_id: identity.teamId,
+        user_id: identity.botUserId,
+      },
+    ],
+    event,
+    event_id: eventId ?? `Ev${randomBytes(6).toString("hex").toUpperCase()}`,
+    event_time: eventTime,
+    team_id: identity.teamId,
+    type: "event_callback",
+  };
 }
 
 export function slackEventChannelType(
@@ -176,22 +428,12 @@ export function buildMessageEventEnvelope(
     readonly userId: string;
   },
 ): Record<string, unknown> {
-  const eventId = input.eventId ?? `Ev${randomBytes(6).toString("hex").toUpperCase()}`;
-  const authorizations = [
-    {
-      is_bot: true,
-      is_enterprise_install: false,
-      team_id: identity.teamId,
-      user_id: identity.botUserId,
-    },
-  ];
   const channelType = slackEventChannelType(input.channelKind);
 
   if (input.editedTs !== undefined) {
-    return {
-      api_app_id: identity.appId,
-      authorizations,
-      event: {
+    return buildEventEnvelope(
+      identity,
+      {
         channel: input.channelId,
         channel_type: channelType,
         event_ts: input.ts,
@@ -216,11 +458,9 @@ export function buildMessageEventEnvelope(
         ts: input.ts,
         type: "message",
       },
-      event_id: eventId,
-      event_time: input.eventTime,
-      team_id: identity.teamId,
-      type: "event_callback",
-    };
+      input.eventTime,
+      input.eventId,
+    );
   }
 
   const event: Record<string, unknown> = {
@@ -232,21 +472,11 @@ export function buildMessageEventEnvelope(
     type: input.mention ? "app_mention" : "message",
     user: input.userId,
   };
-  if (!input.mention) {
-    event.channel_type = channelType;
-  }
-  if (input.botId !== undefined) {
-    event.bot_id = input.botId;
-  }
-  if (input.subtype !== undefined) {
-    event.subtype = input.subtype;
-  }
-  if (input.blocks !== undefined) {
-    event.blocks = input.blocks;
-  }
-  if (input.attachments !== undefined) {
-    event.attachments = input.attachments;
-  }
+  if (!input.mention) event.channel_type = channelType;
+  if (input.botId !== undefined) event.bot_id = input.botId;
+  if (input.subtype !== undefined) event.subtype = input.subtype;
+  if (input.blocks !== undefined) event.blocks = input.blocks;
+  if (input.attachments !== undefined) event.attachments = input.attachments;
   if (input.threadTs !== undefined && input.threadTs !== input.ts) {
     event.thread_ts = input.threadTs;
   }
@@ -257,15 +487,7 @@ export function buildMessageEventEnvelope(
     }
   }
 
-  return {
-    api_app_id: identity.appId,
-    authorizations,
-    event,
-    event_id: eventId,
-    event_time: input.eventTime,
-    team_id: identity.teamId,
-    type: "event_callback",
-  };
+  return buildEventEnvelope(identity, event, input.eventTime, input.eventId);
 }
 
 export function buildBlockActionsBody(
@@ -411,28 +633,11 @@ export function buildStopEventEnvelope(
     type: "agent_session_stopped",
     user: userId,
   };
-  if (options.threadTs !== undefined) {
-    event.thread_ts = options.threadTs;
-  }
+  if (options.threadTs !== undefined) event.thread_ts = options.threadTs;
   if (options.streamingMessageTs !== undefined) {
     event.streaming_message_ts = [...options.streamingMessageTs];
   }
-  return {
-    api_app_id: identity.appId,
-    authorizations: [
-      {
-        is_bot: true,
-        is_enterprise_install: false,
-        team_id: identity.teamId,
-        user_id: identity.botUserId,
-      },
-    ],
-    event,
-    event_id: options.eventId ?? `Ev${randomBytes(6).toString("hex").toUpperCase()}`,
-    event_time: eventTime,
-    team_id: identity.teamId,
-    type: "event_callback",
-  };
+  return buildEventEnvelope(identity, event, eventTime, options.eventId);
 }
 
 export function buildCustomEventEnvelope(
@@ -440,22 +645,7 @@ export function buildCustomEventEnvelope(
   options: SlackCustomEventRequestOptions,
   eventTime: number,
 ): Record<string, unknown> {
-  return {
-    api_app_id: identity.appId,
-    authorizations: [
-      {
-        is_bot: true,
-        is_enterprise_install: false,
-        team_id: identity.teamId,
-        user_id: identity.botUserId,
-      },
-    ],
-    event: options.event,
-    event_id: options.eventId ?? `Ev${randomBytes(6).toString("hex").toUpperCase()}`,
-    event_time: eventTime,
-    team_id: identity.teamId,
-    type: "event_callback",
-  };
+  return buildEventEnvelope(identity, options.event, eventTime, options.eventId);
 }
 
 export function decodeFileBytes(input: SlackSimulatedFileInput): Uint8Array {
@@ -466,215 +656,7 @@ export function decodeFileBytes(input: SlackSimulatedFileInput): Uint8Array {
     }
     return new Uint8Array(Buffer.from(cleaned, "base64"));
   }
-  if (input.bytes instanceof Uint8Array) {
-    return new Uint8Array(input.bytes);
-  }
-  if (typeof input.bytes === "string") {
-    return new Uint8Array(Buffer.from(input.bytes, "utf8"));
-  }
+  if (input.bytes instanceof Uint8Array) return new Uint8Array(input.bytes);
+  if (typeof input.bytes === "string") return new Uint8Array(Buffer.from(input.bytes, "utf8"));
   throw new TypeError(`File ${input.name} must provide bytes or bytesBase64.`);
-}
-
-function readOptionalString(value: unknown, field: string): string | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "string") throw new TypeError(`${field} must be a string.`);
-  return value;
-}
-
-function readOptionalBoolean(value: unknown, field: string): boolean | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "boolean") throw new TypeError(`${field} must be a boolean.`);
-  return value;
-}
-
-function parseSeedFile(raw: unknown, path: string): SlackSimulatedFileInput {
-  if (!isObject(raw)) throw new TypeError(`${path} must be an object.`);
-  const name = readNonEmptyString(raw.name);
-  if (name === undefined) throw new TypeError(`${path}.name must be a non-empty string.`);
-  const bytesBase64 = readOptionalString(raw.bytesBase64, `${path}.bytesBase64`);
-  const bytes =
-    raw.bytes === undefined ? undefined : readOptionalString(raw.bytes, `${path}.bytes`);
-  if (bytesBase64 === undefined && bytes === undefined) {
-    throw new TypeError(`${path} must supply either bytes (UTF-8 string) or bytesBase64.`);
-  }
-  const input: SlackSimulatedFileInput = {
-    ...(readOptionalString(raw.altText, `${path}.altText`) !== undefined && {
-      altText: raw.altText as string,
-    }),
-    ...(bytes !== undefined && { bytes }),
-    ...(bytesBase64 !== undefined && { bytesBase64 }),
-    ...(readOptionalString(raw.channelId, `${path}.channelId`) !== undefined && {
-      channelId: raw.channelId as string,
-    }),
-    ...(readOptionalString(raw.id, `${path}.id`) !== undefined && { id: raw.id as string }),
-    ...(readOptionalString(raw.mediaType, `${path}.mediaType`) !== undefined && {
-      mediaType: raw.mediaType as string,
-    }),
-    name,
-    ...(readOptionalString(raw.threadTs, `${path}.threadTs`) !== undefined && {
-      threadTs: raw.threadTs as string,
-    }),
-    ...(readOptionalString(raw.title, `${path}.title`) !== undefined && {
-      title: raw.title as string,
-    }),
-  };
-  decodeFileBytes(input);
-  return input;
-}
-
-export function parseControlSeed(
-  raw: unknown,
-):
-  | { readonly ok: true; readonly value: SlackSimulatorSeed }
-  | { readonly ok: false; readonly error: string } {
-  try {
-    if (!isObject(raw)) throw new TypeError("Seed payload must be a JSON object.");
-    const users: SlackSimulatedUserInput[] = [];
-    if (raw.users !== undefined) {
-      if (!Array.isArray(raw.users)) throw new TypeError("users must be an array.");
-      for (let i = 0; i < raw.users.length; i += 1) {
-        const entry = raw.users[i];
-        if (!isObject(entry)) throw new TypeError(`users[${i}] must be an object.`);
-        const id = readNonEmptyString(entry.id);
-        if (id === undefined) throw new TypeError(`users[${i}].id must be a non-empty string.`);
-        users.push({
-          ...(readOptionalBoolean(entry.deleted, `users[${i}].deleted`) !== undefined && {
-            deleted: entry.deleted as boolean,
-          }),
-          ...(readOptionalString(entry.displayName, `users[${i}].displayName`) !== undefined && {
-            displayName: entry.displayName as string,
-          }),
-          ...(readOptionalString(entry.email, `users[${i}].email`) !== undefined && {
-            email: entry.email as string,
-          }),
-          id,
-          ...(readOptionalBoolean(entry.isBot, `users[${i}].isBot`) !== undefined && {
-            isBot: entry.isBot as boolean,
-          }),
-          ...(readOptionalBoolean(entry.isRestricted, `users[${i}].isRestricted`) !== undefined && {
-            isRestricted: entry.isRestricted as boolean,
-          }),
-          ...(readOptionalBoolean(entry.isUltraRestricted, `users[${i}].isUltraRestricted`) !==
-            undefined && { isUltraRestricted: entry.isUltraRestricted as boolean }),
-          ...(readOptionalString(entry.name, `users[${i}].name`) !== undefined && {
-            name: entry.name as string,
-          }),
-          ...(readOptionalString(entry.realName, `users[${i}].realName`) !== undefined && {
-            realName: entry.realName as string,
-          }),
-          ...(readOptionalString(entry.teamId, `users[${i}].teamId`) !== undefined && {
-            teamId: entry.teamId as string,
-          }),
-        });
-      }
-    }
-
-    const channels: SlackSimulatedChannelInput[] = [];
-    if (raw.channels !== undefined) {
-      if (!Array.isArray(raw.channels)) throw new TypeError("channels must be an array.");
-      for (let i = 0; i < raw.channels.length; i += 1) {
-        const entry = raw.channels[i];
-        if (!isObject(entry)) throw new TypeError(`channels[${i}] must be an object.`);
-        const id = readNonEmptyString(entry.id);
-        if (id === undefined) throw new TypeError(`channels[${i}].id must be a non-empty string.`);
-        const kindRaw = readOptionalString(entry.kind, `channels[${i}].kind`);
-        if (kindRaw !== undefined && !VALID_CHANNEL_KINDS.has(kindRaw)) {
-          throw new TypeError(`channels[${i}].kind must be public, private, im, or mpim.`);
-        }
-        channels.push({
-          ...(readOptionalBoolean(entry.codeChannel, `channels[${i}].codeChannel`) !==
-            undefined && { codeChannel: entry.codeChannel as boolean }),
-          ...(readOptionalString(entry.dmUserId, `channels[${i}].dmUserId`) !== undefined && {
-            dmUserId: entry.dmUserId as string,
-          }),
-          id,
-          ...(readOptionalBoolean(entry.isArchived, `channels[${i}].isArchived`) !== undefined && {
-            isArchived: entry.isArchived as boolean,
-          }),
-          ...(readOptionalBoolean(entry.isExtShared, `channels[${i}].isExtShared`) !==
-            undefined && { isExtShared: entry.isExtShared as boolean }),
-          ...(readOptionalBoolean(entry.isPendingExtShared, `channels[${i}].isPendingExtShared`) !==
-            undefined && { isPendingExtShared: entry.isPendingExtShared as boolean }),
-          ...(readOptionalBoolean(entry.isShared, `channels[${i}].isShared`) !== undefined && {
-            isShared: entry.isShared as boolean,
-          }),
-          ...(kindRaw !== undefined && { kind: kindRaw as SlackSimulatedChannelKind }),
-          ...(readOptionalString(entry.name, `channels[${i}].name`) !== undefined && {
-            name: entry.name as string,
-          }),
-          ...(readOptionalString(entry.teamId, `channels[${i}].teamId`) !== undefined && {
-            teamId: entry.teamId as string,
-          }),
-        });
-      }
-    }
-
-    const files: SlackSimulatedFileInput[] = [];
-    if (raw.files !== undefined) {
-      if (!Array.isArray(raw.files)) throw new TypeError("files must be an array.");
-      for (let i = 0; i < raw.files.length; i += 1) {
-        files.push(parseSeedFile(raw.files[i], `files[${i}]`));
-      }
-    }
-
-    const messages: SlackSimulatedMessageInput[] = [];
-    if (raw.messages !== undefined) {
-      if (!Array.isArray(raw.messages)) throw new TypeError("messages must be an array.");
-      for (let i = 0; i < raw.messages.length; i += 1) {
-        const entry = raw.messages[i];
-        if (!isObject(entry)) throw new TypeError(`messages[${i}] must be an object.`);
-        const channelId = readNonEmptyString(entry.channelId);
-        if (channelId === undefined) {
-          throw new TypeError(`messages[${i}].channelId must be a non-empty string.`);
-        }
-        let messageFiles: SlackSimulatedFileInput[] | undefined;
-        if (entry.files !== undefined) {
-          if (!Array.isArray(entry.files)) {
-            throw new TypeError(`messages[${i}].files must be an array.`);
-          }
-          messageFiles = entry.files.map((item, j) =>
-            parseSeedFile(item, `messages[${i}].files[${j}]`),
-          );
-        }
-        let blocks: BlockKitBlock[] | undefined;
-        if (entry.blocks !== undefined) {
-          if (!Array.isArray(entry.blocks) || !entry.blocks.every(isObject)) {
-            throw new TypeError(`messages[${i}].blocks must be an array of objects.`);
-          }
-          blocks = entry.blocks as BlockKitBlock[];
-        }
-        messages.push({
-          ...(blocks !== undefined && { blocks }),
-          ...(readOptionalString(entry.botId, `messages[${i}].botId`) !== undefined && {
-            botId: entry.botId as string,
-          }),
-          channelId,
-          ...(readOptionalString(entry.ephemeralUserId, `messages[${i}].ephemeralUserId`) !==
-            undefined && { ephemeralUserId: entry.ephemeralUserId as string }),
-          ...(messageFiles !== undefined && { files: messageFiles }),
-          ...(readOptionalString(entry.markdownText, `messages[${i}].markdownText`) !==
-            undefined && { markdownText: entry.markdownText as string }),
-          ...(readOptionalString(entry.text, `messages[${i}].text`) !== undefined && {
-            text: entry.text as string,
-          }),
-          ...(readOptionalString(entry.threadTs, `messages[${i}].threadTs`) !== undefined && {
-            threadTs: entry.threadTs as string,
-          }),
-          ...(readOptionalString(entry.ts, `messages[${i}].ts`) !== undefined && {
-            ts: entry.ts as string,
-          }),
-          ...(readOptionalString(entry.userId, `messages[${i}].userId`) !== undefined && {
-            userId: entry.userId as string,
-          }),
-          ...(readOptionalString(entry.username, `messages[${i}].username`) !== undefined && {
-            username: entry.username as string,
-          }),
-        });
-      }
-    }
-
-    return { ok: true, value: { channels, files, messages, users } };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
-  }
 }

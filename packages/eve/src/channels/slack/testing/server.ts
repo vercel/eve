@@ -10,30 +10,21 @@ import {
 import { getSlackSimulatorRuntime } from "#channels/slack/testing/simulator.js";
 import {
   bearerTokenMatches,
-  decodeSlackRequestPayload,
+  parseControlDeliver,
   parseControlSeed,
 } from "#channels/slack/testing/wire.js";
 import type {
-  SlackActionRequestOptions,
-  SlackCustomEventRequestOptions,
-  SlackMessageRequestOptions,
-  SlackShortcutRequestOptions,
-  SlackSimulatedAction,
   SlackSimulator,
   SlackSimulatorChannelOptions,
   SlackSimulatorServer,
   SlackSimulatorServerOptions,
-  SlackSlashCommandRequestOptions,
-  SlackStopRequestOptions,
-  SlackViewClosedRequestOptions,
-  SlackViewSubmissionRequestOptions,
 } from "#channels/slack/testing/types.js";
-import { isObject, readNonEmptyString } from "#shared/guards.js";
 
 const DEFAULT_MAX_API_BODY_BYTES = 1_024 * 1_024;
 const DEFAULT_MAX_UPLOAD_BYTES = 25 * 1_024 * 1_024;
 const MAX_CONTROL_CALLS_LIMIT = 500;
 const MAX_WAIT_TIMEOUT_MS = 60_000;
+const FORWARD_TIMEOUT_MS = 15_000;
 const SERVER_HEADERS_TIMEOUT_MS = 10_000;
 const SERVER_REQUEST_TIMEOUT_MS = 30_000;
 const ALLOWED_BIND_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost"]);
@@ -100,6 +91,28 @@ async function readBoundedBuffer(request: IncomingMessage, maxBytes: number): Pr
   return Buffer.concat(chunks);
 }
 
+async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
+  if (response.body === null) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        break;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 function writeJson(
   response: ServerResponse,
   statusCode: number,
@@ -127,239 +140,17 @@ async function writeFetchResponse(response: ServerResponse, result: Response): P
   response.end(bytes);
 }
 
-function readOptionalStringField(record: Record<string, unknown>, key: string): string | undefined {
-  const value = record[key];
-  return typeof value === "string" ? value : undefined;
-}
-
-function readOptionalBooleanField(
-  record: Record<string, unknown>,
-  key: string,
-): boolean | undefined {
-  const value = record[key];
-  return typeof value === "boolean" ? value : undefined;
-}
-
-function parseDeliverMessageOptions(
-  raw: Record<string, unknown>,
-  url: string,
-): SlackMessageRequestOptions {
-  const text = readOptionalStringField(raw, "text");
-  if (text === undefined) throw new TypeError("message delivery requires string field text.");
-  const channelId = readOptionalStringField(raw, "channelId");
-  const userId = readOptionalStringField(raw, "userId");
-  const botId = readOptionalStringField(raw, "botId");
-  const subtype = readOptionalStringField(raw, "subtype");
-  const ts = readOptionalStringField(raw, "ts");
-  const threadTs = readOptionalStringField(raw, "threadTs");
-  const editedTs = readOptionalStringField(raw, "editedTs");
-  const previousText = readOptionalStringField(raw, "previousText");
-  const eventId = readOptionalStringField(raw, "eventId");
-  const dm = readOptionalBooleanField(raw, "dm");
-  const codeChannel = readOptionalBooleanField(raw, "codeChannel");
-  const mention = readOptionalBooleanField(raw, "mention");
-  const seed = readOptionalBooleanField(raw, "seed");
-  return {
-    ...(botId !== undefined && { botId }),
-    ...(channelId !== undefined && { channelId }),
-    ...(codeChannel !== undefined && { codeChannel }),
-    ...(dm !== undefined && { dm }),
-    ...(editedTs !== undefined && { editedTs }),
-    ...(eventId !== undefined && { eventId }),
-    ...(mention !== undefined && { mention }),
-    ...(previousText !== undefined && { previousText }),
-    ...(seed !== undefined && { seed }),
-    ...(subtype !== undefined && { subtype }),
-    text,
-    ...(threadTs !== undefined && { threadTs }),
-    ...(ts !== undefined && { ts }),
-    url,
-    ...(userId !== undefined && { userId }),
-  };
-}
-
-function parseDeliverActionOptions(
-  raw: Record<string, unknown>,
-  url: string,
-): SlackActionRequestOptions {
-  if (!isObject(raw.action)) throw new TypeError("action delivery requires an action object.");
-  const actionRecord = raw.action;
-  const channelId = readNonEmptyString(actionRecord.channelId);
-  const messageTs = readNonEmptyString(actionRecord.messageTs);
-  const actionId = readNonEmptyString(actionRecord.actionId);
-  const label = readNonEmptyString(actionRecord.label);
-  const type = readNonEmptyString(actionRecord.type);
-  if (
-    channelId === undefined ||
-    messageTs === undefined ||
-    actionId === undefined ||
-    label === undefined ||
-    (type !== "button" && type !== "static_select" && type !== "radio_buttons") ||
-    !isObject(actionRecord.payload) ||
-    !Array.isArray(actionRecord.messageBlocks)
-  ) {
-    throw new TypeError("Invalid action object in action delivery.");
+function toFetchHeaders(headers: IncomingHttpHeaders): Headers {
+  const result = new Headers();
+  for (const [key, value] of Object.entries(headers)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      for (const entry of value) result.append(key, entry);
+    } else {
+      result.set(key, value);
+    }
   }
-  const action: SlackSimulatedAction = {
-    actionId,
-    ...(readOptionalStringField(actionRecord, "blockId") !== undefined && {
-      blockId: readOptionalStringField(actionRecord, "blockId"),
-    }),
-    channelId,
-    ...(readOptionalStringField(actionRecord, "ephemeralUserId") !== undefined && {
-      ephemeralUserId: readOptionalStringField(actionRecord, "ephemeralUserId"),
-    }),
-    isEphemeral: actionRecord.isEphemeral === true,
-    label,
-    messageBlocks: actionRecord.messageBlocks.filter(isObject),
-    messageTs,
-    payload: actionRecord.payload,
-    ...(readOptionalStringField(actionRecord, "threadTs") !== undefined && {
-      threadTs: readOptionalStringField(actionRecord, "threadTs"),
-    }),
-    type,
-    ...(readOptionalStringField(actionRecord, "value") !== undefined && {
-      value: readOptionalStringField(actionRecord, "value"),
-    }),
-  };
-  const userId = readOptionalStringField(raw, "userId");
-  const triggerId = readOptionalStringField(raw, "triggerId");
-  const responseUrl = readOptionalStringField(raw, "responseUrl");
-  return {
-    action,
-    ...(responseUrl !== undefined && { responseUrl }),
-    ...(triggerId !== undefined && { triggerId }),
-    url,
-    ...(userId !== undefined && { userId }),
-  };
-}
-
-function parseDeliverViewSubmissionOptions(
-  raw: Record<string, unknown>,
-  url: string,
-): SlackViewSubmissionRequestOptions {
-  const callbackId = readNonEmptyString(raw.callbackId);
-  if (callbackId === undefined) throw new TypeError("view_submission requires callbackId.");
-  const userId = readOptionalStringField(raw, "userId");
-  const viewId = readOptionalStringField(raw, "viewId");
-  const privateMetadata = readOptionalStringField(raw, "privateMetadata");
-  const stateValues = isObject(raw.stateValues)
-    ? (raw.stateValues as Record<string, Record<string, Record<string, unknown>>>)
-    : undefined;
-  return {
-    callbackId,
-    ...(privateMetadata !== undefined && { privateMetadata }),
-    ...(stateValues !== undefined && { stateValues }),
-    url,
-    ...(userId !== undefined && { userId }),
-    ...(viewId !== undefined && { viewId }),
-  };
-}
-
-function parseDeliverViewClosedOptions(
-  raw: Record<string, unknown>,
-  url: string,
-): SlackViewClosedRequestOptions {
-  const callbackId = readNonEmptyString(raw.callbackId);
-  if (callbackId === undefined) throw new TypeError("view_closed requires callbackId.");
-  const userId = readOptionalStringField(raw, "userId");
-  const viewId = readOptionalStringField(raw, "viewId");
-  const privateMetadata = readOptionalStringField(raw, "privateMetadata");
-  const isCleared = readOptionalBooleanField(raw, "isCleared");
-  return {
-    callbackId,
-    ...(isCleared !== undefined && { isCleared }),
-    ...(privateMetadata !== undefined && { privateMetadata }),
-    url,
-    ...(userId !== undefined && { userId }),
-    ...(viewId !== undefined && { viewId }),
-  };
-}
-
-function parseDeliverSlashCommandOptions(
-  raw: Record<string, unknown>,
-  url: string,
-): SlackSlashCommandRequestOptions {
-  const command = readNonEmptyString(raw.command);
-  if (command === undefined) throw new TypeError("slash_command requires command.");
-  const text = readOptionalStringField(raw, "text");
-  const channelId = readOptionalStringField(raw, "channelId");
-  const channelName = readOptionalStringField(raw, "channelName");
-  const userId = readOptionalStringField(raw, "userId");
-  const triggerId = readOptionalStringField(raw, "triggerId");
-  const responseUrl = readOptionalStringField(raw, "responseUrl");
-  return {
-    ...(channelId !== undefined && { channelId }),
-    ...(channelName !== undefined && { channelName }),
-    command,
-    ...(responseUrl !== undefined && { responseUrl }),
-    ...(text !== undefined && { text }),
-    ...(triggerId !== undefined && { triggerId }),
-    url,
-    ...(userId !== undefined && { userId }),
-  };
-}
-
-function parseDeliverShortcutOptions(
-  raw: Record<string, unknown>,
-  url: string,
-): SlackShortcutRequestOptions {
-  const callbackId = readNonEmptyString(raw.callbackId);
-  if (callbackId === undefined) throw new TypeError("shortcut requires callbackId.");
-  const rawType = readOptionalStringField(raw, "type");
-  const type = rawType === "shortcut" || rawType === "message_action" ? rawType : undefined;
-  const userId = readOptionalStringField(raw, "userId");
-  const channelId = readOptionalStringField(raw, "channelId");
-  const messageTs = readOptionalStringField(raw, "messageTs");
-  const messageText = readOptionalStringField(raw, "messageText");
-  const triggerId = readOptionalStringField(raw, "triggerId");
-  return {
-    callbackId,
-    ...(channelId !== undefined && { channelId }),
-    ...(messageText !== undefined && { messageText }),
-    ...(messageTs !== undefined && { messageTs }),
-    ...(triggerId !== undefined && { triggerId }),
-    ...(type !== undefined && { type }),
-    url,
-    ...(userId !== undefined && { userId }),
-  };
-}
-
-function parseDeliverStopOptions(
-  raw: Record<string, unknown>,
-  url: string,
-): SlackStopRequestOptions {
-  const channelId = readNonEmptyString(raw.channelId);
-  if (channelId === undefined) throw new TypeError("stop delivery requires channelId.");
-  const threadTs = readOptionalStringField(raw, "threadTs");
-  const userId = readOptionalStringField(raw, "userId");
-  const eventId = readOptionalStringField(raw, "eventId");
-  const streamingMessageTs = Array.isArray(raw.streamingMessageTs)
-    ? raw.streamingMessageTs.filter((entry): entry is string => typeof entry === "string")
-    : undefined;
-  return {
-    channelId,
-    ...(eventId !== undefined && { eventId }),
-    ...(streamingMessageTs !== undefined && { streamingMessageTs }),
-    ...(threadTs !== undefined && { threadTs }),
-    url,
-    ...(userId !== undefined && { userId }),
-  };
-}
-
-function parseDeliverEventOptions(
-  raw: Record<string, unknown>,
-  url: string,
-): SlackCustomEventRequestOptions {
-  if (!isObject(raw.event) || readNonEmptyString(raw.event.type) === undefined) {
-    throw new TypeError("event delivery requires an event object with string type.");
-  }
-  const eventId = readOptionalStringField(raw, "eventId");
-  return {
-    event: raw.event as Record<string, unknown> & { readonly type: string },
-    ...(eventId !== undefined && { eventId }),
-    url,
-  };
+  return result;
 }
 
 async function serializeRequest(request: Request): Promise<{
@@ -378,13 +169,24 @@ async function serializeRequest(request: Request): Promise<{
   };
 }
 
+function isLoopbackForwardTarget(urlString: string): boolean {
+  const parsed = URL.parse(urlString);
+  return (
+    parsed !== null &&
+    parsed.protocol === "http:" &&
+    ALLOWED_BIND_HOSTS.has(parsed.hostname) &&
+    parsed.username === "" &&
+    parsed.password === ""
+  );
+}
+
 /**
  * Starts a hardened loopback HTTP server (`127.0.0.1` or `localhost`) backed by a
  * {@link SlackSimulator}.
  *
  * Enforces runtime loopback binding, `Host`/`Origin` validation against DNS rebinding, `Bearer`
  * authentication on `/api/*` and `/files/*`, pre-read capability checks on `/uploads/*` and
- * `/actions/*`, streaming byte caps, immediate socket cleanup on `close()`, and optional
+ * `/actions/*`, streaming byte caps, immediate socket cleanup on `close()`, and opt-in
  * `Bearer`-authenticated `/_control/*` routes (`seed`, `deliver`, `calls`, `actions`, `wait`,
  * `state`, `reset`) for cross-process CLIs and evals.
  */
@@ -392,10 +194,6 @@ export async function startSlackSimulatorServer(
   simulator: SlackSimulator,
   options: SlackSimulatorServerOptions = {},
 ): Promise<SlackSimulatorServer> {
-  if (activeServersBySimulator.has(simulator)) {
-    throw new Error("This SlackSimulator already has a running server. Close it first.");
-  }
-
   const host = options.host ?? "127.0.0.1";
   if (!ALLOWED_BIND_HOSTS.has(host)) {
     throw new TypeError(
@@ -413,19 +211,26 @@ export async function startSlackSimulatorServer(
     "maxUploadBytes",
   );
   const enableControl = options.control === true;
-  if (
-    enableControl &&
-    options.controlToken !== undefined &&
-    options.controlToken.trim().length < 16
-  ) {
-    throw new TypeError("controlToken must be at least 16 characters long.");
+  if (options.controlToken !== undefined) {
+    if (!enableControl) {
+      throw new TypeError("controlToken requires control: true.");
+    }
+    if (options.controlToken.trim().length < 16) {
+      throw new TypeError("controlToken must be at least 16 characters long.");
+    }
   }
+  if (activeServersBySimulator.has(simulator)) {
+    throw new Error("This SlackSimulator already has a running server. Close it first.");
+  }
+  activeServersBySimulator.add(simulator);
+
   const controlToken = enableControl
     ? (options.controlToken?.trim() ?? randomBytes(24).toString("hex"))
     : undefined;
   const runtime = getSlackSimulatorRuntime(simulator);
 
   let origin = "";
+  let expectedHostLabel = "";
   let allowedHosts: ReadonlySet<string> = new Set();
   let allowedOrigins: ReadonlySet<string> = new Set();
 
@@ -433,26 +238,27 @@ export async function startSlackSimulatorServer(
     rawPayload: unknown,
     response: ServerResponse,
   ): Promise<void> {
-    if (!isObject(rawPayload)) {
-      writeJson(response, 400, { error: "invalid_deliver_payload", ok: false });
+    const parsed = parseControlDeliver(rawPayload);
+    if (!parsed.ok) {
+      writeJson(response, 400, { error: parsed.error, ok: false });
       return;
     }
-    const kind = readNonEmptyString(rawPayload.kind);
-    const targetUrl = readNonEmptyString(rawPayload.url);
-    if (kind === undefined || targetUrl === undefined) {
-      writeJson(response, 400, { error: "kind and url are required", ok: false });
+    const data = parsed.value;
+    const effectiveUrl = data.url ?? simulator.webhookUrl;
+    if (data.forward === true && !isLoopbackForwardTarget(effectiveUrl)) {
+      writeJson(response, 400, {
+        error: "forward only permits credential-free loopback http:// URLs",
+        ok: false,
+      });
       return;
     }
 
     let signedRequest: Request;
     let metadata: Record<string, unknown> = {};
     try {
-      switch (kind) {
+      switch (data.kind) {
         case "message": {
-          const built = runtime.buildMessageRequestWithOrigin(
-            parseDeliverMessageOptions(rawPayload, targetUrl),
-            origin,
-          );
+          const built = runtime.buildMessageRequestWithOrigin(data, origin);
           signedRequest = built.request;
           metadata = {
             channelId: built.channelId,
@@ -462,41 +268,26 @@ export async function startSlackSimulatorServer(
           break;
         }
         case "action":
-          signedRequest = runtime.buildActionRequestWithOrigin(
-            parseDeliverActionOptions(rawPayload, targetUrl),
-            origin,
-          );
+          signedRequest = runtime.buildActionRequestWithOrigin(data, origin);
           break;
         case "view_submission":
-          signedRequest = simulator.viewSubmissionRequest(
-            parseDeliverViewSubmissionOptions(rawPayload, targetUrl),
-          );
+          signedRequest = simulator.viewSubmissionRequest(data);
           break;
         case "view_closed":
-          signedRequest = simulator.viewClosedRequest(
-            parseDeliverViewClosedOptions(rawPayload, targetUrl),
-          );
+          signedRequest = simulator.viewClosedRequest(data);
           break;
         case "slash_command":
-          signedRequest = runtime.buildSlashCommandRequestWithOrigin(
-            parseDeliverSlashCommandOptions(rawPayload, targetUrl),
-            origin,
-          );
+          signedRequest = runtime.buildSlashCommandRequestWithOrigin(data, origin);
           break;
         case "shortcut":
-          signedRequest = simulator.shortcutRequest(
-            parseDeliverShortcutOptions(rawPayload, targetUrl),
-          );
+          signedRequest = simulator.shortcutRequest(data);
           break;
         case "stop":
-          signedRequest = simulator.stopRequest(parseDeliverStopOptions(rawPayload, targetUrl));
+          signedRequest = simulator.stopRequest(data);
           break;
         case "event":
-          signedRequest = simulator.eventRequest(parseDeliverEventOptions(rawPayload, targetUrl));
+          signedRequest = simulator.eventRequest(data);
           break;
-        default:
-          writeJson(response, 400, { error: `unsupported_deliver_kind: ${kind}`, ok: false });
-          return;
       }
     } catch (error) {
       writeJson(response, 400, {
@@ -507,27 +298,28 @@ export async function startSlackSimulatorServer(
     }
 
     const serialized = await serializeRequest(signedRequest);
-    if (rawPayload.forward === true) {
-      const parsedTarget = URL.parse(targetUrl);
-      if (
-        parsedTarget === null ||
-        parsedTarget.protocol !== "http:" ||
-        !ALLOWED_BIND_HOSTS.has(parsedTarget.hostname)
-      ) {
-        writeJson(response, 400, {
-          error: "forward only permits loopback http:// URLs",
-          ok: false,
+    if (data.forward === true) {
+      try {
+        const forwarded = await fetch(signedRequest, {
+          redirect: "error",
+          signal: AbortSignal.timeout(FORWARD_TIMEOUT_MS),
         });
-        return;
+        const responseBody = await readBoundedResponseText(forwarded, maxApiBodyBytes);
+        writeJson(response, 200, {
+          ...metadata,
+          body: responseBody,
+          ok: forwarded.ok,
+          request: serialized,
+          status: forwarded.status,
+        });
+      } catch (error) {
+        writeJson(response, 502, {
+          ...metadata,
+          error: `forward_failed: ${error instanceof Error ? error.message : String(error)}`,
+          ok: false,
+          request: serialized,
+        });
       }
-      const forwarded = await fetch(signedRequest);
-      writeJson(response, 200, {
-        ...metadata,
-        body: await forwarded.text().catch(() => ""),
-        ok: forwarded.ok,
-        request: serialized,
-        status: forwarded.status,
-      });
       return;
     }
     writeJson(response, 200, { ...metadata, ok: true, request: serialized });
@@ -646,22 +438,6 @@ export async function startSlackSimulatorServer(
       await handleControl(url, request, response);
       return;
     }
-    if (url.pathname.startsWith("/api/")) {
-      if (request.method !== "POST") {
-        writeJson(response, 405, { error: "method_not_allowed", ok: false });
-        return;
-      }
-      if (!runtime.authorizeBotToken(request.headers.authorization)) {
-        writeJson(response, 200, { error: "invalid_auth", ok: false });
-        return;
-      }
-      const method = url.pathname.slice("/api/".length);
-      const rawBody = (await readBoundedBuffer(request, maxApiBodyBytes)).toString("utf8");
-      const body = decodeSlackRequestPayload(request.headers["content-type"] ?? null, rawBody);
-      const result = await runtime.invokeForOrigin(method, body, origin);
-      await writeFetchResponse(response, result);
-      return;
-    }
     if (url.pathname.startsWith("/uploads/")) {
       if (request.method !== "POST") {
         writeJson(response, 405, { error: "method_not_allowed", ok: false });
@@ -687,27 +463,6 @@ export async function startSlackSimulatorServer(
       }
       return;
     }
-    if (url.pathname.startsWith("/files/")) {
-      if (request.method !== "GET") {
-        writeJson(response, 405, { error: "method_not_allowed", ok: false });
-        return;
-      }
-      if (!runtime.authorizeBotToken(request.headers.authorization)) {
-        writeJson(response, 401, { error: "invalid_auth", ok: false });
-        return;
-      }
-      const fileId = url.pathname.slice("/files/".length).split("/")[0];
-      const entry = fileId !== undefined ? runtime.getFileEntry(fileId) : undefined;
-      if (entry === undefined) {
-        response.statusCode = 404;
-        response.end("not found");
-        return;
-      }
-      response.statusCode = 200;
-      response.setHeader("content-type", entry.mediaType);
-      response.end(Buffer.from(entry.bytes));
-      return;
-    }
     if (url.pathname.startsWith("/actions/")) {
       if (request.method !== "POST") {
         writeJson(response, 405, { error: "method_not_allowed", ok: false });
@@ -715,28 +470,43 @@ export async function startSlackSimulatorServer(
       }
       const token = url.pathname.slice("/actions/".length);
       if (!runtime.hasActionToken(token)) {
-        writeJson(response, 401, { error: "expired_token", ok: false });
+        writeJson(response, 401, { error: "expired_url", ok: false });
         return;
       }
-      const rawBody = (await readBoundedBuffer(request, maxApiBodyBytes)).toString("utf8");
-      const body = decodeSlackRequestPayload(request.headers["content-type"] ?? null, rawBody);
-      const result = runtime.handleActionCallback(token, body, origin);
-      if (!result.ok) {
-        writeJson(response, result.status, { error: result.error, ok: false });
-        return;
-      }
-      response.statusCode = 200;
-      response.end("ok");
+    }
+    if (
+      url.pathname.startsWith("/api/") &&
+      !runtime.authorizeBotToken(request.headers.authorization)
+    ) {
+      writeJson(response, 200, { error: "invalid_auth", ok: false });
       return;
     }
-    response.statusCode = 404;
-    response.end("not found");
+    if (
+      url.pathname.startsWith("/files/") &&
+      !runtime.authorizeBotToken(request.headers.authorization)
+    ) {
+      writeJson(response, 401, { error: "invalid_auth", ok: false });
+      return;
+    }
+
+    const method = request.method ?? "GET";
+    const body =
+      method === "GET" || method === "HEAD"
+        ? undefined
+        : new Uint8Array(await readBoundedBuffer(request, maxApiBodyBytes));
+    const webRequest = new Request(url, {
+      ...(body !== undefined && { body }),
+      headers: toFetchHeaders(request.headers),
+      method,
+    });
+    const result = await runtime.handleRequest(webRequest);
+    await writeFetchResponse(response, result);
   }
 
   const server = createServer((request, response) => {
     if (!isAllowedLoopbackHeaders(request.headers, allowedHosts, allowedOrigins)) {
       writeJson(response, 403, {
-        error: `forbidden_origin (expected Host 127.0.0.1:${port} or localhost:${port})`,
+        error: `forbidden_origin (expected Host ${expectedHostLabel})`,
         ok: false,
       });
       return;
@@ -758,27 +528,35 @@ export async function startSlackSimulatorServer(
   server.headersTimeout = SERVER_HEADERS_TIMEOUT_MS;
   server.requestTimeout = SERVER_REQUEST_TIMEOUT_MS;
 
-  server.listen(options.port ?? 0, host);
-  await once(server, "listening");
+  try {
+    server.listen(options.port ?? 0, host);
+    await once(server, "listening");
+  } catch (error) {
+    activeServersBySimulator.delete(simulator);
+    throw error;
+  }
+
   const address = server.address();
   if (
     address === null ||
     typeof address === "string" ||
     !LOOPBACK_BOUND_ADDRESSES.has(address.address)
   ) {
+    activeServersBySimulator.delete(simulator);
     server.close();
     throw new Error("Slack simulator server must bind a loopback TCP address.");
   }
   const port = address.port;
   origin = `http://${host}:${port}`;
+  expectedHostLabel = `127.0.0.1:${port} or localhost:${port}`;
   allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   allowedOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
-  activeServersBySimulator.add(simulator);
 
   const apiBaseUrl = `${origin}/api/`;
   const fileBaseUrl = `${origin}/files/`;
 
   return {
+    actionRequest: (requestOptions) => runtime.buildActionRequestWithOrigin(requestOptions, origin),
     apiBaseUrl,
     botToken: simulator.botToken,
     channelOptions(): SlackSimulatorChannelOptions {
@@ -799,8 +577,12 @@ export async function startSlackSimulatorServer(
     ...(controlToken !== undefined && { controlToken }),
     fileBaseUrl,
     host,
+    messageRequest: (requestOptions) =>
+      runtime.buildMessageRequestWithOrigin(requestOptions, origin).request,
     origin,
     port,
     signingSecret: simulator.signingSecret,
+    slashCommandRequest: (requestOptions) =>
+      runtime.buildSlashCommandRequestWithOrigin(requestOptions, origin),
   };
 }

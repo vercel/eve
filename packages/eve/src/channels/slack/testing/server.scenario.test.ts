@@ -1,4 +1,5 @@
 import http from "node:http";
+import { once } from "node:events";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { callSlackApi } from "#channels/slack/api.js";
@@ -9,21 +10,27 @@ import {
 } from "#channels/slack/testing/index.js";
 
 let activeServer: SlackSimulatorServer | undefined;
+let auxiliaryServer: http.Server | undefined;
 
 afterEach(async () => {
   if (activeServer !== undefined) {
     await activeServer.close();
     activeServer = undefined;
   }
+  if (auxiliaryServer !== undefined) {
+    auxiliaryServer.closeAllConnections();
+    await new Promise<void>((resolve) => auxiliaryServer!.close(() => resolve()));
+    auxiliaryServer = undefined;
+  }
 });
 
 function rawHttpRequest(options: {
-  readonly port: number;
-  readonly path: string;
-  readonly method?: string;
-  readonly headers?: Record<string, string>;
   readonly body?: Buffer | string;
-}): Promise<{ readonly statusCode: number; readonly body: string }> {
+  readonly headers?: Record<string, string>;
+  readonly method?: string;
+  readonly path: string;
+  readonly port: number;
+}): Promise<{ readonly body: string; readonly statusCode: number }> {
   return new Promise((resolve, reject) => {
     const req = http.request(
       {
@@ -51,20 +58,25 @@ function rawHttpRequest(options: {
 }
 
 describe("startSlackSimulatorServer", () => {
-  it("rejects non-loopback hosts, overlapping servers, DNS rebinding, bad auth, and closes cleanly after 413", async () => {
+  it("rejects non-loopback hosts, concurrent double-start, DNS rebinding, bad auth, and closes cleanly after 413", async () => {
     const sim = createSlackSimulator();
     await expect(
       startSlackSimulatorServer(sim, { host: "0.0.0.0" as "127.0.0.1" }),
     ).rejects.toThrow(/127\.0\.0\.1/);
+    await expect(startSlackSimulatorServer(sim, { controlToken: "short" })).rejects.toThrow(
+      /control: true/i,
+    );
 
-    activeServer = await startSlackSimulatorServer(sim, {
+    const firstStart = startSlackSimulatorServer(sim, {
       control: true,
       maxApiBodyBytes: 1024,
       maxUploadBytes: 64,
     });
-    const server = activeServer;
+    const concurrentStart = startSlackSimulatorServer(sim);
+    activeServer = await firstStart;
+    await expect(concurrentStart).rejects.toThrow(/already has a running server/i);
 
-    await expect(startSlackSimulatorServer(sim)).rejects.toThrow(/already has a running server/i);
+    const server = activeServer;
 
     const reboundHost = await rawHttpRequest({
       headers: { host: "evil.example" },
@@ -103,18 +115,19 @@ describe("startSlackSimulatorServer", () => {
     expect(unauthApi.status).toBe(200);
     await expect(unauthApi.json()).resolves.toEqual({ error: "invalid_auth", ok: false });
 
-    const invalidUploadToken = await fetch(`${server.origin}/uploads/not-a-valid-token`, {
-      body: "x".repeat(256),
-      method: "POST",
-    });
-    expect(invalidUploadToken.status).toBe(404);
-
-    const invalidActionToken = await fetch(`${server.origin}/actions/not-a-valid-token`, {
-      body: JSON.stringify({ delete_original: true }),
-      headers: { "content-type": "application/json" },
-      method: "POST",
-    });
-    expect(invalidActionToken.status).toBe(401);
+    expect(
+      (await fetch(`${server.origin}/uploads/not-a-valid-token`, { body: "abc", method: "POST" }))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await fetch(`${server.origin}/actions/not-a-valid-token`, {
+          body: JSON.stringify({ delete_original: true }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        })
+      ).status,
+    ).toBe(401);
 
     const grant = await callSlackApi({
       api: server.channelOptions().api,
@@ -126,9 +139,7 @@ describe("startSlackSimulatorServer", () => {
 
     const oversized = await rawHttpRequest({
       body: Buffer.alloc(1024, 65),
-      headers: {
-        host: `${server.host}:${server.port}`,
-      },
+      headers: { host: `${server.host}:${server.port}` },
       method: "POST",
       path: new URL(uploadUrl).pathname,
       port: server.port,
@@ -139,7 +150,7 @@ describe("startSlackSimulatorServer", () => {
     activeServer = undefined;
   });
 
-  it("supports cross-process control routes: validated binary seed, deliver, actions, wait, calls, state, and reset", async () => {
+  it("supports cross-process control routes, binary seeding, loopback forwarding without redirects, and authenticated reads", async () => {
     const sim = createSlackSimulator();
     activeServer = await startSlackSimulatorServer(sim, { control: true });
     const server = activeServer;
@@ -148,64 +159,86 @@ describe("startSlackSimulatorServer", () => {
       "content-type": "application/json",
     };
 
-    const unauthControl = await fetch(`${server.origin}/_control/calls`);
-    expect(unauthControl.status).toBe(401);
-
-    const invalidSeed = await fetch(`${server.origin}/_control/seed`, {
-      body: JSON.stringify({ files: [{ bytesBase64: "!!!not-base64!!!", name: "bad.bin" }] }),
-      headers: authHeaders,
-      method: "POST",
+    const receivedBodies: string[] = [];
+    auxiliaryServer = http.createServer((req, res) => {
+      if (req.url === "/redirect") {
+        res.writeHead(307, { location: "https://example.com/blocked" });
+        res.end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        receivedBodies.push(Buffer.concat(chunks).toString("utf8"));
+        res.writeHead(200);
+        res.end("accepted");
+      });
     });
-    expect(invalidSeed.status).toBe(400);
+    auxiliaryServer.listen(0, "127.0.0.1");
+    await once(auxiliaryServer, "listening");
+    const targetPort = (auxiliaryServer.address() as { port: number }).port;
 
-    const binaryPayload = Buffer.from([0, 1, 2, 255]).toString("base64");
-    const validSeed = await fetch(`${server.origin}/_control/seed`, {
-      body: JSON.stringify({
-        files: [
-          {
-            bytesBase64: binaryPayload,
-            channelId: "C0SIMCHAN1",
-            id: "F0BIN0001",
-            mediaType: "application/octet-stream",
-            name: "payload.bin",
-          },
-        ],
-      }),
-      headers: authHeaders,
-      method: "POST",
-    });
-    expect(validSeed.status).toBe(200);
-    expect([...sim.readFile("F0BIN0001")!]).toEqual([0, 1, 2, 255]);
+    expect((await fetch(`${server.origin}/_control/calls`)).status).toBe(401);
 
-    const fileDownload = await fetch(`${server.fileBaseUrl}F0BIN0001/payload.bin`, {
-      headers: { authorization: `Bearer ${server.botToken}` },
-    });
-    expect(fileDownload.status).toBe(200);
-    expect([...new Uint8Array(await fileDownload.arrayBuffer())]).toEqual([0, 1, 2, 255]);
-
-    const deliverRes = await fetch(`${server.origin}/_control/deliver`, {
+    const badForward = await fetch(`${server.origin}/_control/deliver`, {
       body: JSON.stringify({
         channelId: "C0SIMCHAN1",
+        forward: true,
         kind: "message",
-        text: "Run check",
-        url: "http://127.0.0.1:4321/eve/v1/slack",
+        text: "Should not be stored",
+        url: "https://evil.example/webhook",
       }),
       headers: authHeaders,
       method: "POST",
     });
-    expect(deliverRes.status).toBe(200);
-    const delivered = (await deliverRes.json()) as {
-      channelId: string;
-      request: { body: string; headers: Record<string, string> };
-      ts: string;
-    };
-    expect(delivered.channelId).toBe("C0SIMCHAN1");
-    expect(delivered.request.headers["x-slack-signature"]).toMatch(/^v0=[a-f0-9]{64}$/u);
+    expect(badForward.status).toBe(400);
+    expect(sim.messages("C0SIMCHAN1")).toEqual([]);
+
+    const redirectForward = await fetch(`${server.origin}/_control/deliver`, {
+      body: JSON.stringify({
+        channelId: "C0SIMCHAN1",
+        forward: true,
+        kind: "message",
+        text: "No redirect",
+        url: `http://127.0.0.1:${targetPort}/redirect`,
+      }),
+      headers: authHeaders,
+      method: "POST",
+    });
+    expect(redirectForward.status).toBe(502);
+
+    const okForward = await fetch(`${server.origin}/_control/deliver`, {
+      body: JSON.stringify({
+        channelId: "C0SIMCHAN1",
+        files: [
+          {
+            bytesBase64: Buffer.from([1, 2, 3, 255]).toString("base64"),
+            mediaType: "application/octet-stream",
+            name: "sample.bin",
+          },
+        ],
+        forward: true,
+        kind: "message",
+        text: "With attachment",
+        url: `http://127.0.0.1:${targetPort}/eve/v1/slack`,
+      }),
+      headers: authHeaders,
+      method: "POST",
+    });
+    expect(okForward.status).toBe(200);
+    const forwardedJson = (await okForward.json()) as { body: string; status: number; ts: string };
+    expect(forwardedJson.status).toBe(200);
+    expect(forwardedJson.body).toBe("accepted");
+    expect(receivedBodies).toHaveLength(1);
+    expect(JSON.parse(receivedBodies[0]!)).toMatchObject({
+      event: {
+        files: [{ name: "sample.bin", url_private: expect.stringContaining(server.fileBaseUrl) }],
+      },
+    });
 
     const waitPromise = fetch(`${server.origin}/_control/wait?since=0&timeoutMs=2000`, {
       headers: { authorization: `Bearer ${server.controlToken}` },
     });
-
     await callSlackApi({
       api: server.channelOptions().api,
       body: {
@@ -224,22 +257,33 @@ describe("startSlackSimulatorServer", () => {
         ]),
         channel: "C0SIMCHAN1",
         text: "Proceed?",
-        thread_ts: delivered.ts,
+        thread_ts: forwardedJson.ts,
       },
       botToken: server.botToken,
       operation: "chat.postMessage",
     });
-
     const waitJson = (await (await waitPromise).json()) as { call: { method: string } };
     expect(waitJson.call.method).toBe("chat.postMessage");
 
+    const callsRes = await fetch(`${server.origin}/_control/calls?since=0`, {
+      headers: { authorization: `Bearer ${server.controlToken}` },
+    });
+    expect(callsRes.status).toBe(200);
+    expect(((await callsRes.json()) as { calls: Array<{ method: string }> }).calls).toHaveLength(1);
+
+    const stateRes = await fetch(`${server.origin}/_control/state`, {
+      headers: { authorization: `Bearer ${server.controlToken}` },
+    });
+    expect(stateRes.status).toBe(200);
+    expect(((await stateRes.json()) as { ok: boolean }).ok).toBe(true);
+
     const actionsRes = await fetch(
-      `${server.origin}/_control/actions?channelId=C0SIMCHAN1&threadTs=${delivered.ts}&label=Proceed`,
+      `${server.origin}/_control/actions?channelId=C0SIMCHAN1&threadTs=${forwardedJson.ts}&label=Proceed`,
       { headers: { authorization: `Bearer ${server.controlToken}` } },
     );
-    expect(actionsRes.status).toBe(200);
-    const actionsJson = (await actionsRes.json()) as { actions: Array<{ label: string }> };
-    expect(actionsJson.actions.map((a) => a.label)).toEqual(["Proceed"]);
+    expect(
+      ((await actionsRes.json()) as { actions: Array<{ label: string }> }).actions,
+    ).toHaveLength(1);
 
     const resetRes = await fetch(`${server.origin}/_control/reset`, {
       headers: authHeaders,

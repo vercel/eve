@@ -12,15 +12,12 @@ Agents that serve `slackChannel()` need to test Slack hooks (`onAppMention`, `on
 
 ## Authoring API
 
-Two experimental subpaths separate runtime-safe channel wiring from test/CLI simulation:
-
-- `eve/experimental/channels/slack/local` exports `createLocalSlackChannelOptions(input)` — a zero-dependency helper safe to import inside `agent/channels/slack.ts`. It returns `undefined` on hosted Vercel deployments (`VERCEL_ENV` of `production`/`preview` or `VERCEL_REGION` set) and throws a `TypeError` locally on invalid loopback URLs or missing credentials so misconfiguration never silently falls back to live Slack.
-- `eve/experimental/channels/slack/testing` exports `createSlackSimulator(options?)`, `startSlackSimulatorServer(simulator, options?)`, and `signSlackWebhookBody(...)`.
+`eve/experimental/channels/slack/testing` exports `createSlackSimulator(options?)`, `startSlackSimulatorServer(simulator, options?)`, and `signSlackWebhookBody(...)`.
 
 ```
   In-process tests / conformance               Cross-process CLI / evals
   ──────────────────────────────               ─────────────────────────
-  slackChannel({ ...sim.channelOptions() })    agent/channels/slack.ts (createLocalSlackChannelOptions)
+  slackChannel({ ...sim.channelOptions() })    slackChannel({ api: { apiBaseUrl, fileBaseUrl }, credentials })
         │  ▲                                         │  ▲
         ▼  │ sim.messageRequest / actionRequest      ▼  │ POST /_control/deliver, /seed, /actions, /wait
   createSlackSimulator() ◄──────────────────── startSlackSimulatorServer(sim, { control: true })
@@ -28,7 +25,7 @@ Two experimental subpaths separate runtime-safe channel wiring from test/CLI sim
 
 ## Boundaries & invariants
 
-- **Slack protocol fidelity**: `app_mention` omits `channel_type` (exercising `conversations.info` privacy lookups); `message` maps `public`/`private`/`im`/`mpim` to `channel`/`group`/`im`/`mpim`; form decoding parses only known structured fields (`blocks`, `attachments`, `files`, `view`, `metadata`); `chat.update`/`chat.delete` reject ephemeral messages; `chat.getPermalink` rejects missing/deleted messages; `response_url` callbacks use capability-bound tokens (5 uses / 30 min) and default `response_type` to `ephemeral`; `findActions()` traverses `card.actions`, `elements`, `accessory`, and `child_blocks`.
-- **Single-origin & transport parity**: Both in-process `fetch` and the HTTP server enforce `Bearer <botToken>` auth on `/api/*` (HTTP 200 `{ ok: false, error: "invalid_auth" }`) and `/files/*` (HTTP 401), pre-read capability checks on `/uploads/*` and `/actions/*`, and request-origin URL generation with no shared mutable origin.
-- **Test isolation**: Each simulator mints unique default `teamId`/`appId` values so `eve`'s code-channel lookup cache cannot leak between tests. `now` affects minted `ts` values while webhook signatures use the real clock unless overridden.
-- **Non-goals**: Multi-tenant database-backed web simulators (such as `ink`'s Droop UI) are out of scope; they can reuse the wire/signing helpers and Block Kit action extractor without moving DB state into `eve`. Full first-class `t.session({ channel })` eval integration (#7203) builds on this foundation in a follow-up.
+- **Slack protocol fidelity**: `app_mention` omits `channel_type` (exercising `conversations.info` privacy lookups); `message` maps `public`/`private`/`im`/`mpim` to `channel`/`group`/`im`/`mpim`; form decoding parses only known structured fields (`blocks`, `attachments`, `files`, `view`, `metadata`); `chat.update`/`chat.delete` reject ephemeral and non-bot messages; `chat.getPermalink` rejects missing/deleted messages; `response_url` callbacks require JSON, use capability-bound tokens (5 uses / 30 min), and default `response_type` to `ephemeral`; `findActions()` traverses `card.actions`, `elements`, `accessory`, and `child_blocks`.
+- **Single router & transport parity**: Both in-process `fetch` and the loopback HTTP server route `/api/*`, `/files/*`, `/uploads/*`, and `/actions/*` through one shared request handler with identical `Bearer <botToken>` and capability checks, deriving returned URLs from each request's origin.
+- **Test isolation**: Each simulator mints unique default `teamId`/`appId` values so `eve`'s code-channel lookup cache cannot leak between tests. `reset()` preserves monotonic call indices, timestamps, and IDs so `slackChannel()` mention deduplication never collides across resets. `now` drives minted `ts`, `event_time`, and `receivedAt`, while webhook HMAC timestamps default to the real wall clock (note that `attachSlackFiles` delivery checks compare against the real wall clock).
+- **Non-goals**: Database-backed multi-tenant web simulators are out of scope. First-class `t.session({ channel })` eval integration (#7203) builds on this experimental foundation in a follow-up.

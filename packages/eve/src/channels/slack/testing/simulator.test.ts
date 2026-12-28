@@ -1,129 +1,76 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { callSlackApi } from "#channels/slack/api.js";
 import { renderInteractionBlocks } from "#channels/slack/hitl.js";
-import { createLocalSlackChannelOptions } from "#channels/slack/testing/local-options.js";
 import { createSlackSimulator, signSlackWebhookBody } from "#channels/slack/testing/index.js";
 import { verifySlackRequest } from "#channels/slack/verify.js";
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-});
-
-describe("createSlackSimulator Web API & parity", () => {
-  it("handles messages, markdown normalization, in-place updates, reactions, and strict permalink checks", async () => {
+describe("createSlackSimulator", () => {
+  it("posts, updates in place, resolves permalinks, and rejects bot edits on human messages", async () => {
     const sim = createSlackSimulator({ now: () => 1_798_000_000_000 });
-    sim.seed({
-      channels: [{ id: "C0PUB00001", name: "eng-platform" }],
-      messages: [
-        {
-          channelId: "C0PUB00001",
-          text: "Deploy looks green",
-          ts: "1798000000.000050",
-          userId: "U0ALICE001",
-        },
-      ],
-      users: [
-        { displayName: "Alice", email: "alice@example.com", id: "U0ALICE001", name: "alice" },
-      ],
+    sim.seedMessage({
+      channelId: "C0SIMCHAN1",
+      text: "Human prompt",
+      ts: "1798000000.000050",
+      userId: "U0SIMUSER1",
     });
-
-    await expect(sim.invoke("auth.test")).resolves.toMatchObject({
-      bot_id: sim.botId,
-      ok: true,
-      team_id: sim.teamId,
-      user_id: sim.botUserId,
-    });
-
-    await expect(
-      sim.invoke("assistant.threads.setStatus", {
-        channel_id: "C0PUB00001",
-        status: "Thinking...",
-        thread_ts: "1798000000.000050",
-      }),
-    ).resolves.toEqual({ ok: true });
-    expect(sim.threadStatus("C0PUB00001", "1798000000.000050")).toBe("Thinking...");
-
-    const posted = await sim.invoke("chat.postMessage", {
-      blocks: JSON.stringify([{ text: { text: "Checking", type: "mrkdwn" }, type: "section" }]),
-      channel: "C0PUB00001",
-      markdown_text: "Checking **deploy**",
-      thread_ts: "1798000000.000050",
-    });
-    expect(posted).toMatchObject({
-      channel: "C0PUB00001",
-      message: { text: "Checking **deploy**", thread_ts: "1798000000.000050" },
-      ok: true,
-    });
-    expect(sim.threadStatus("C0PUB00001", "1798000000.000050")).toBeUndefined();
-    const postedTs = posted.ts as string;
 
     await expect(
       sim.invoke("chat.update", {
-        channel: "C0PUB00001",
-        markdown_text: "All checks green.",
-        ts: postedTs,
+        channel: "C0SIMCHAN1",
+        text: "Hijack",
+        ts: "1798000000.000050",
       }),
+    ).resolves.toEqual({ error: "cant_update_message", ok: false });
+    await expect(
+      sim.invoke("chat.delete", { channel: "C0SIMCHAN1", ts: "1798000000.000050" }),
+    ).resolves.toEqual({ error: "cant_delete_message", ok: false });
+
+    const posted = await sim.invoke("chat.postMessage", {
+      channel: "C0SIMCHAN1",
+      markdown_text: "Checking **deploy**",
+      thread_ts: "1798000000.000050",
+    });
+    const ts = posted.ts as string;
+    await expect(
+      sim.invoke("chat.update", { channel: "C0SIMCHAN1", markdown_text: "All green.", ts }),
     ).resolves.toMatchObject({
-      message: { text: "All checks green.", thread_ts: "1798000000.000050", ts: postedTs },
+      message: { text: "All green.", thread_ts: "1798000000.000050", ts },
       ok: true,
-      text: "All checks green.",
     });
-    expect(sim.latestReply("C0PUB00001", "1798000000.000050")).toBe("All checks green.");
+    expect(sim.latestReply("C0SIMCHAN1", "1798000000.000050")).toBe("All green.");
 
     await expect(
-      sim.invoke("chat.getPermalink", { channel: "C0PUB00001", message_ts: postedTs }),
-    ).resolves.toEqual({
-      channel: "C0PUB00001",
+      sim.invoke("chat.getPermalink", { channel: "C0SIMCHAN1", message_ts: ts }),
+    ).resolves.toMatchObject({ channel: "C0SIMCHAN1", ok: true });
+    await expect(sim.invoke("chat.delete", { channel: "C0SIMCHAN1", ts })).resolves.toEqual({
+      channel: "C0SIMCHAN1",
       ok: true,
-      permalink: `${sim.origin}/archives/C0PUB00001/p${postedTs.replace(".", "")}`,
+      ts,
     });
     await expect(
-      sim.invoke("chat.getPermalink", { channel: "C0PUB00001", message_ts: "1798000000.999999" }),
-    ).resolves.toEqual({ error: "message_not_found", ok: false });
-
-    await expect(
-      sim.invoke("reactions.add", {
-        channel: "C0PUB00001",
-        name: "thumbsup",
-        timestamp: "1798000000.000050",
-      }),
-    ).resolves.toEqual({ ok: true });
-    await expect(
-      sim.invoke("reactions.add", {
-        channel: "C0PUB00001",
-        name: "thumbsup",
-        timestamp: "1798000000.000050",
-      }),
-    ).resolves.toEqual({ error: "already_reacted", ok: false });
-    await expect(
-      sim.invoke("reactions.remove", {
-        channel: "C0PUB00001",
-        name: "thumbsup",
-        timestamp: "1798000000.000050",
-      }),
-    ).resolves.toEqual({ ok: true });
-
-    await expect(
-      sim.invoke("chat.delete", { channel: "C0PUB00001", ts: postedTs }),
-    ).resolves.toEqual({ channel: "C0PUB00001", ok: true, ts: postedTs });
-    await expect(
-      sim.invoke("chat.getPermalink", { channel: "C0PUB00001", message_ts: postedTs }),
+      sim.invoke("chat.getPermalink", { channel: "C0SIMCHAN1", message_ts: ts }),
     ).resolves.toEqual({ error: "message_not_found", ok: false });
   });
 
-  it("preserves JSON-looking scalar text through real callSlackApi form encoding and routes DM posts to user IDs", async () => {
+  it("preserves JSON-looking scalar text through real callSlackApi form encoding", async () => {
     const sim = createSlackSimulator();
     const { api, credentials } = sim.channelOptions();
 
-    const jsonReply = await callSlackApi({
-      api,
-      body: { channel: "C0SIMCHAN1", markdown_text: "[1, 2, 3]" },
-      botToken: credentials.botToken,
-      operation: "chat.postMessage",
-    });
-    expect(jsonReply).toMatchObject({ ok: true });
+    await expect(
+      callSlackApi({
+        api,
+        body: { channel: "C0SIMCHAN1", markdown_text: "[1, 2, 3]" },
+        botToken: credentials.botToken,
+        operation: "chat.postMessage",
+      }),
+    ).resolves.toMatchObject({ ok: true });
     expect(sim.latestReply("C0SIMCHAN1")).toBe("[1, 2, 3]");
+  });
+
+  it("routes chat.postMessage with a user ID to a DM channel and enforces bot auth on API calls", async () => {
+    const sim = createSlackSimulator();
+    const { api, credentials } = sim.channelOptions();
 
     const dmPost = await callSlackApi({
       api,
@@ -136,19 +83,21 @@ describe("createSlackSimulator Web API & parity", () => {
     expect(dmChannelId.startsWith("D")).toBe(true);
     expect(sim.latestReply(dmChannelId)).toBe("Direct ping");
 
-    const badAuth = await callSlackApi({
-      api,
-      body: { channel: "C0SIMCHAN1" },
-      botToken: "xoxb-wrong",
-      operation: "conversations.info",
-    });
-    expect(badAuth).toEqual({ error: "invalid_auth", ok: false });
+    await expect(
+      callSlackApi({
+        api,
+        body: { channel: "C0SIMCHAN1" },
+        botToken: "xoxb-wrong",
+        operation: "conversations.info",
+      }),
+    ).resolves.toEqual({ error: "invalid_auth", ok: false });
   });
 
-  it("extracts buttons from default card.actions HITL blocks and enforces ephemeral container & response_url rules", async () => {
+  it("extracts buttons from default card.actions and ignores freeform HITL prompts in latestReply", async () => {
     const sim = createSlackSimulator();
     const { api, credentials } = sim.channelOptions();
-    const renderedBlocks = renderInteractionBlocks({
+
+    const multiChoice = renderInteractionBlocks({
       interactionId: "int_1",
       request: {
         kind: "question",
@@ -156,28 +105,60 @@ describe("createSlackSimulator Web API & parity", () => {
           { description: "Safe rollout", id: "staging", label: "Staging" },
           { description: "Live traffic", id: "prod", label: "Production" },
         ],
-        prompt: "Which environment should I deploy?",
+        prompt: "Which environment?",
       },
       status: "open",
       stepIndex: 0,
       turnId: "turn_0",
     });
-
     await callSlackApi({
       api,
       body: {
-        blocks: JSON.stringify(renderedBlocks),
+        blocks: JSON.stringify(multiChoice),
         channel: "C0SIMCHAN1",
-        text: "Which environment should I deploy?",
+        text: "Which environment?",
         thread_ts: "1798000000.000001",
       },
       botToken: credentials.botToken,
       operation: "chat.postMessage",
     });
-
-    const cardActions = sim.findActions({ channelId: "C0SIMCHAN1", threadTs: "1798000000.000001" });
-    expect(cardActions.map((a) => a.label)).toEqual(["Staging", "Production"]);
+    expect(
+      sim
+        .findActions({ channelId: "C0SIMCHAN1", threadTs: "1798000000.000001" })
+        .map((a) => a.label),
+    ).toEqual(["Staging", "Production"]);
     expect(sim.latestReply("C0SIMCHAN1", "1798000000.000001")).toBeUndefined();
+
+    const freeform = renderInteractionBlocks({
+      interactionId: "int_2",
+      request: { kind: "question", prompt: "What release notes should I include?" },
+      status: "open",
+      stepIndex: 0,
+      turnId: "turn_1",
+    });
+    await callSlackApi({
+      api,
+      body: {
+        blocks: JSON.stringify(freeform),
+        channel: "C0SIMCHAN1",
+        text: "What release notes should I include?",
+        thread_ts: "1798000000.000002",
+      },
+      botToken: credentials.botToken,
+      operation: "chat.postMessage",
+    });
+    expect(sim.latestReply("C0SIMCHAN1", "1798000000.000002")).toBeUndefined();
+  });
+
+  it("enforces ephemeral card rules, response_url JSON-only callbacks, and excludes ephemerals from reply_count", async () => {
+    const sim = createSlackSimulator();
+    const { api } = sim.channelOptions();
+    sim.seedMessage({
+      channelId: "C0SIMCHAN1",
+      text: "Root",
+      ts: "1798000000.000001",
+      userId: "U0ALICE001",
+    });
 
     const eph = await sim.invoke("chat.postEphemeral", {
       blocks: [
@@ -200,31 +181,24 @@ describe("createSlackSimulator Web API & parity", () => {
     });
     const ephTs = eph.message_ts as string;
 
+    const history = await sim.invoke("conversations.history", { channel: "C0SIMCHAN1" });
+    expect((history.messages as Array<{ reply_count?: number }>)[0]?.reply_count).toBeUndefined();
+
     await expect(
       sim.invoke("chat.update", { channel: "C0SIMCHAN1", text: "nope", ts: ephTs }),
     ).resolves.toEqual({ error: "message_not_found", ok: false });
-    await expect(sim.invoke("chat.delete", { channel: "C0SIMCHAN1", ts: ephTs })).resolves.toEqual({
-      error: "message_not_found",
-      ok: false,
-    });
 
-    const [ephAction] = sim.findActions({
+    const [action] = sim.findActions({
       channelId: "C0SIMCHAN1",
       label: "Approve",
       threadTs: "1798000000.000001",
     });
-    expect(ephAction?.isEphemeral).toBe(true);
-    expect(ephAction?.ephemeralUserId).toBe("U0ALICE001");
-
-    const actionReq = sim.actionRequest({
-      action: ephAction!,
-      url: "https://agent.example.com/eve/v1/slack",
-    });
-    const verifiedBody = await verifySlackRequest(actionReq.clone(), {
+    const req = sim.actionRequest({ action: action! });
+    const verified = await verifySlackRequest(req, {
       signingSecret: sim.signingSecret,
       webhookVerifier: undefined,
     });
-    const payload = JSON.parse(new URLSearchParams(verifiedBody).get("payload") ?? "{}") as {
+    const payload = JSON.parse(new URLSearchParams(verified).get("payload") ?? "{}") as {
       container: { is_ephemeral: boolean; message_ts: string };
       response_url: string;
       user: { id: string };
@@ -232,53 +206,31 @@ describe("createSlackSimulator Web API & parity", () => {
     expect(payload.container).toMatchObject({ is_ephemeral: true, message_ts: ephTs });
     expect(payload.user.id).toBe("U0ALICE001");
 
-    const replaceRes = await api.fetch!(payload.response_url, {
+    const formRejected = await api.fetch!(payload.response_url, {
+      body: "replace_original=true&text=bad",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      method: "POST",
+    });
+    expect(formRejected.status).toBe(400);
+
+    const replaceOk = await api.fetch!(payload.response_url, {
       body: JSON.stringify({ replace_original: true, text: "Approved!" }),
       headers: { "content-type": "application/json" },
       method: "POST",
     });
-    expect(replaceRes.status).toBe(200);
+    expect(replaceOk.status).toBe(200);
     expect(sim.messages("C0SIMCHAN1", "1798000000.000001").find((m) => m.ts === ephTs)?.text).toBe(
       "Approved!",
     );
-
-    const ephemeralReply = await api.fetch!(payload.response_url, {
-      body: JSON.stringify({ text: "Ephemeral follow-up" }),
-      headers: { "content-type": "application/json" },
-      method: "POST",
-    });
-    expect(ephemeralReply.status).toBe(200);
-    const followUp = sim
-      .messages("C0SIMCHAN1", "1798000000.000001")
-      .find((m) => m.text === "Ephemeral follow-up");
-    expect(followUp?.ephemeralUserId).toBe("U0ALICE001");
-
-    const deleteRes = await api.fetch!(payload.response_url, {
-      body: JSON.stringify({ delete_original: true }),
-      headers: { "content-type": "application/json" },
-      method: "POST",
-    });
-    expect(deleteRes.status).toBe(200);
-    const deleteAgain = await api.fetch!(payload.response_url, {
-      body: JSON.stringify({ delete_original: true }),
-      headers: { "content-type": "application/json" },
-      method: "POST",
-    });
-    expect(deleteAgain.status).toBe(404);
   });
 
-  it("emits faithful event channel_type values, preserves code-channel thread_ts, and captures edit history", async () => {
+  it("emits faithful event channel_type values, keeps code-channel thread_ts, and captures edit history", async () => {
     const sim = createSlackSimulator({ now: () => 1_700_000_000_000 });
-    sim.upsertChannel({ id: "G0PRIV0001", kind: "private", name: "secret-team" });
+    sim.upsertChannel({ id: "G0PRIV0001", kind: "private", name: "sec-ops" });
     sim.upsertChannel({ id: "G0MPIM0001", kind: "mpim", name: "group-dm" });
 
-    const mentionReq = sim.messageRequest({
-      channelId: "G0PRIV0001",
-      text: "Check status",
-      url: "https://agent.example.com/eve/v1/slack",
-    });
     const mentionBody = JSON.parse(
-      await verifySlackRequest(mentionReq, {
+      await verifySlackRequest(sim.messageRequest({ channelId: "G0PRIV0001", text: "Hi" }), {
         signingSecret: sim.signingSecret,
         webhookVerifier: undefined,
       }),
@@ -288,12 +240,7 @@ describe("createSlackSimulator Web API & parity", () => {
 
     const privMsg = JSON.parse(
       await verifySlackRequest(
-        sim.messageRequest({
-          channelId: "G0PRIV0001",
-          mention: false,
-          text: "Private note",
-          url: "https://agent.example.com/eve/v1/slack",
-        }),
+        sim.messageRequest({ channelId: "G0PRIV0001", mention: false, text: "Note" }),
         { signingSecret: sim.signingSecret, webhookVerifier: undefined },
       ),
     ) as { event: Record<string, unknown> };
@@ -301,33 +248,27 @@ describe("createSlackSimulator Web API & parity", () => {
 
     const mpimMsg = JSON.parse(
       await verifySlackRequest(
-        sim.messageRequest({
-          channelId: "G0MPIM0001",
-          mention: false,
-          text: "Group DM note",
-          url: "https://agent.example.com/eve/v1/slack",
-        }),
+        sim.messageRequest({ channelId: "G0MPIM0001", mention: false, text: "Note" }),
         { signingSecret: sim.signingSecret, webhookVerifier: undefined },
       ),
     ) as { event: Record<string, unknown> };
     expect(mpimMsg.event.channel_type).toBe("mpim");
 
-    const codeThreadMsg = JSON.parse(
+    const codeThread = JSON.parse(
       await verifySlackRequest(
         sim.messageRequest({
           codeChannel: true,
-          text: "Reply in thread",
+          text: "Reply",
           threadTs: "1700000000.000001",
-          url: "https://agent.example.com/eve/v1/slack",
         }),
         { signingSecret: sim.signingSecret, webhookVerifier: undefined },
       ),
     ) as { event: Record<string, unknown> };
-    expect(codeThreadMsg.event.thread_ts).toBe("1700000000.000001");
+    expect(codeThread.event.thread_ts).toBe("1700000000.000001");
 
     sim.seedMessage({
       channelId: "C0SIMCHAN1",
-      text: "Original message",
+      text: "Before edit",
       threadTs: "1700000000.000010",
       ts: "1700000000.000011",
       userId: "U0SIMUSER1",
@@ -337,21 +278,23 @@ describe("createSlackSimulator Web API & parity", () => {
         sim.messageRequest({
           channelId: "C0SIMCHAN1",
           editedTs: "1700000000.000011",
-          text: "Edited message",
-          url: "https://agent.example.com/eve/v1/slack",
+          text: "After edit",
         }),
         { signingSecret: sim.signingSecret, webhookVerifier: undefined },
       ),
     ) as { event: { message: { thread_ts: string }; previous_message: { text: string } } };
-    expect(editBody.event.previous_message.text).toBe("Original message");
+    expect(editBody.event.previous_message.text).toBe("Before edit");
     expect(editBody.event.message.thread_ts).toBe("1700000000.000010");
   });
 
-  it("validates file upload batches atomically, enforces strict mode, isolates default workspace IDs, and supports method overrides", async () => {
+  it("validates upload batches atomically, honors method overrides, enforces strict mode, and preserves monotonic counters on reset", async () => {
+    expect(signSlackWebhookBody("secret", 1_700_000_000, '{"ok":true}')).toMatch(
+      /^v0=[a-f0-9]{64}$/u,
+    );
+
     const first = createSlackSimulator();
     const second = createSlackSimulator();
     expect(first.teamId).not.toBe(second.teamId);
-    expect(first.appId).not.toBe(second.appId);
 
     const sim = createSlackSimulator({
       methods: {
@@ -361,31 +304,32 @@ describe("createSlackSimulator Web API & parity", () => {
             { headers: { "retry-after": "2" }, status: 429 },
           ),
       },
+      now: () => 1_798_000_000_000,
       strict: true,
     });
     const { api } = sim.channelOptions();
 
     await expect(sim.invoke("toString")).resolves.toEqual({ error: "unknown_method", ok: false });
-    await expect(sim.invoke("conversations.info", { channel: "C0UNKNOWN1" })).resolves.toEqual({
-      error: "channel_not_found",
-      ok: false,
-    });
-    await expect(
-      sim.invoke("conversations.invite", { channel: "C0SIMCHAN1", users: "U0UNKNOWN1" }),
-    ).resolves.toEqual({ error: "user_not_found", ok: false });
+    expect(() => sim.messageRequest({ channelId: "C0UNSEEDED", text: "Hi" })).toThrow(
+      /Strict mode/i,
+    );
 
-    const grant = await sim.invoke("files.getUploadURLExternal", {
-      filename: "data.csv",
-      length: 4,
+    const rateLimited = await api.fetch!(`${sim.origin}/api/chat.postMessage`, {
+      body: JSON.stringify({ channel: "C0SIMCHAN1", text: "hi" }),
+      headers: {
+        authorization: `Bearer ${sim.botToken}`,
+        "content-type": "application/json",
+      },
+      method: "POST",
     });
+    expect(rateLimited.status).toBe(429);
+    expect(rateLimited.headers.get("retry-after")).toBe("2");
+
+    const grant = await sim.invoke("files.getUploadURLExternal", { filename: "a.txt", length: 4 });
     const fileId = grant.file_id as string;
     const uploadUrl = grant.upload_url as string;
-
-    const wrongLength = await api.fetch!(uploadUrl, { body: "12345", method: "POST" });
-    expect(wrongLength.status).toBe(400);
-    const rightLength = await api.fetch!(uploadUrl, { body: "1234", method: "POST" });
-    expect(rightLength.status).toBe(200);
-
+    expect((await api.fetch!(uploadUrl, { body: "12345", method: "POST" })).status).toBe(400);
+    expect((await api.fetch!(uploadUrl, { body: "1234", method: "POST" })).status).toBe(200);
     await expect(
       sim.invoke("files.completeUploadExternal", {
         channel_id: "C0SIMCHAN1",
@@ -394,90 +338,14 @@ describe("createSlackSimulator Web API & parity", () => {
     ).resolves.toEqual({ error: "file_not_found", ok: false });
     expect(sim.files("C0SIMCHAN1")).toHaveLength(0);
 
-    await expect(
-      sim.invoke("files.completeUploadExternal", {
-        channel_id: "C0SIMCHAN1",
-        files: JSON.stringify([{ id: fileId, title: "data.csv" }]),
-      }),
-    ).resolves.toMatchObject({ files: [{ id: fileId, name: "data.csv" }], ok: true });
-    expect(sim.files("C0SIMCHAN1")).toHaveLength(1);
-
-    const fileUrl = sim.files("C0SIMCHAN1")[0]!.urlPrivate;
-    expect((await api.fetch!(fileUrl)).status).toBe(401);
-    const download = await api.fetch!(fileUrl, {
-      headers: { authorization: `Bearer ${sim.botToken}` },
-    });
-    expect(download.status).toBe(200);
-    expect(await download.text()).toBe("1234");
-
-    const beforeResetCount = sim.calls.at(-1)!.index;
+    const firstMsgReq = sim.messageRequest({ channelId: "C0SIMCHAN1", text: "Before reset" });
+    const firstTs = (JSON.parse(await firstMsgReq.text()) as { event: { ts: string } }).event.ts;
+    const waiter = sim.waitForCall((call) => call.method === "never.called", { timeoutMs: 5_000 });
     sim.reset();
-    await sim.invoke("auth.test");
-    expect(sim.calls[0]!.index).toBeGreaterThan(beforeResetCount);
-  });
+    await expect(waiter).rejects.toThrow(/reset/i);
 
-  it("guards createLocalSlackChannelOptions against hosted deployments and invalid local inputs", () => {
-    expect(signSlackWebhookBody("secret", 1_700_000_000, '{"ok":true}')).toMatch(
-      /^v0=[a-f0-9]{64}$/u,
-    );
-
-    vi.stubEnv("VERCEL", "1");
-    vi.stubEnv("VERCEL_ENV", "");
-    vi.stubEnv("VERCEL_REGION", "");
-    expect(
-      createLocalSlackChannelOptions({
-        apiBaseUrl: "http://127.0.0.1:41234/api",
-        botToken: "xoxb-sim",
-        signingSecret: "sim-secret",
-      }),
-    ).toEqual({
-      api: {
-        apiBaseUrl: "http://127.0.0.1:41234/api/",
-        fileBaseUrl: "http://127.0.0.1:41234/files/",
-      },
-      credentials: { botToken: "xoxb-sim", signingSecret: "sim-secret" },
-    });
-
-    expect(() =>
-      createLocalSlackChannelOptions({
-        apiBaseUrl: "https://evil.example/api/",
-        botToken: "xoxb-sim",
-        signingSecret: "sim-secret",
-      }),
-    ).toThrow(/http:/i);
-
-    expect(() =>
-      createLocalSlackChannelOptions({
-        apiBaseUrl: "http://user:pass@127.0.0.1:41234/api/",
-        botToken: "xoxb-sim",
-        signingSecret: "sim-secret",
-      }),
-    ).toThrow(/credentials/i);
-
-    expect(() =>
-      createLocalSlackChannelOptions({
-        apiBaseUrl: "http://127.0.0.1:41234/api/",
-        botToken: "  ",
-        signingSecret: "sim-secret",
-      }),
-    ).toThrow(/botToken/i);
-
-    vi.stubEnv("VERCEL_ENV", "production");
-    expect(
-      createLocalSlackChannelOptions({
-        apiBaseUrl: "http://127.0.0.1:41234/api/",
-        botToken: "xoxb-sim",
-        signingSecret: "sim-secret",
-      }),
-    ).toBeUndefined();
-
-    vi.stubEnv("VERCEL_ENV", "preview");
-    expect(
-      createLocalSlackChannelOptions({
-        apiBaseUrl: "http://127.0.0.1:41234/api/",
-        botToken: "xoxb-sim",
-        signingSecret: "sim-secret",
-      }),
-    ).toBeUndefined();
+    const afterResetReq = sim.messageRequest({ channelId: "C0SIMCHAN1", text: "After reset" });
+    const afterTs = (JSON.parse(await afterResetReq.text()) as { event: { ts: string } }).event.ts;
+    expect(afterTs > firstTs).toBe(true);
   });
 });

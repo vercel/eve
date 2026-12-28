@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
-import { ANSWER_ACTION_PREFIX } from "#channels/slack/hitl.js";
+import { ANSWER_ACTION_PREFIX, HITL_FREEFORM_ACTION_PREFIX } from "#channels/slack/hitl.js";
 import type { SlackSessionStatus } from "#channels/slack/session-status.js";
 import {
   SIGN_IN_CANCEL_ACTION_ID,
@@ -67,6 +67,7 @@ const DEFAULT_CHANNEL_ID = "C0SIMCHAN1";
 const DEFAULT_DM_CHANNEL_ID = "D0SIMDM001";
 const DEFAULT_CODE_CHANNEL_ID = "C0SIMCODE1";
 const DEFAULT_ORIGIN = "http://slack.sim.invalid";
+const DEFAULT_WEBHOOK_URL = "https://agent.example.com/eve/v1/slack";
 const ACTION_TOKEN_TTL_MS = 30 * 60_000;
 const ACTION_TOKEN_MAX_USES = 5;
 const MAX_PENDING_UPLOADS = 128;
@@ -119,8 +120,17 @@ interface MutableMessageEntry {
   readonly username?: string;
 }
 
+interface CallWaiter {
+  readonly onCall: (call: SlackRecordedApiCall) => void;
+  readonly onReset: () => void;
+}
+
 export interface SlackSimulatorRuntime {
   readonly authorizeBotToken: (authorization: string | undefined) => boolean;
+  readonly buildActionRequestWithOrigin: (
+    options: SlackActionRequestOptions,
+    origin: string,
+  ) => Request;
   readonly buildMessageRequestWithOrigin: (
     options: SlackMessageRequestOptions,
     origin: string,
@@ -130,10 +140,6 @@ export interface SlackSimulatorRuntime {
     readonly threadTs?: string;
     readonly ts: string;
   };
-  readonly buildActionRequestWithOrigin: (
-    options: SlackActionRequestOptions,
-    origin: string,
-  ) => Request;
   readonly buildSlashCommandRequestWithOrigin: (
     options: SlackSlashCommandRequestOptions,
     origin: string,
@@ -141,19 +147,9 @@ export interface SlackSimulatorRuntime {
   readonly completeUploadBytes: (
     token: string,
     bytes: Uint8Array,
-  ) => { readonly ok: boolean; readonly status: number; readonly error?: string };
-  readonly getFileEntry: (fileId: string) => StoredFileEntry | undefined;
-  readonly handleActionCallback: (
-    token: string,
-    body: Record<string, unknown>,
-    origin: string,
   ) => { readonly error?: string; readonly ok: boolean; readonly status: number };
+  readonly handleRequest: (request: Request) => Promise<Response>;
   readonly hasActionToken: (token: string) => boolean;
-  readonly invokeForOrigin: (
-    method: string,
-    body: Record<string, unknown>,
-    origin: string,
-  ) => Promise<Response>;
   readonly releaseUploadReservation: (token: string) => void;
   readonly reserveUploadToken: (token: string) => boolean;
   readonly snapshotState: (origin: string) => Record<string, unknown>;
@@ -193,23 +189,6 @@ function assertBareOrigin(raw: string): string {
   return parsed.origin;
 }
 
-function readBlocks(value: unknown): readonly BlockKitBlock[] | undefined {
-  if (Array.isArray(value)) {
-    return value.filter((entry): entry is BlockKitBlock => isObject(entry));
-  }
-  if (typeof value === "string" && value.trim().startsWith("[")) {
-    try {
-      const parsed: unknown = JSON.parse(value);
-      if (Array.isArray(parsed)) {
-        return parsed.filter((entry): entry is BlockKitBlock => isObject(entry));
-      }
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
-}
-
 function readJsonArray(value: unknown): unknown[] | undefined {
   if (Array.isArray(value)) return value;
   if (typeof value === "string" && value.trim().startsWith("[")) {
@@ -221,6 +200,11 @@ function readJsonArray(value: unknown): unknown[] | undefined {
     }
   }
   return undefined;
+}
+
+function readBlocks(value: unknown): readonly BlockKitBlock[] | undefined {
+  const array = readJsonArray(value);
+  return array?.filter((entry): entry is BlockKitBlock => isObject(entry));
 }
 
 function readJsonObject(value: unknown): Record<string, unknown> | undefined {
@@ -289,6 +273,7 @@ function isInteractivePromptOrPlan(message: SlackSimulatedMessage): boolean {
   return actions.some(
     (action) =>
       action.actionId.startsWith(ANSWER_ACTION_PREFIX) ||
+      action.actionId.startsWith(HITL_FREEFORM_ACTION_PREFIX) ||
       action.actionId === SIGN_IN_CANCEL_ACTION_ID ||
       action.actionId === SIGN_IN_CONNECT_ACTION_ID,
   );
@@ -327,6 +312,10 @@ function paginate<T>(
   };
 }
 
+function buildFileUrl(origin: string, id: string, name: string): string {
+  return `${origin}/files/${id}/${encodeURIComponent(name)}`;
+}
+
 /**
  * Creates a stateful in-memory Slack workspace simulator compatible with `slackChannel()`.
  *
@@ -345,13 +334,14 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
   const botToken = options.botToken ?? `xoxb-eve-sim-${randomBytes(12).toString("hex")}`;
   const signingSecret = options.signingSecret ?? randomBytes(24).toString("hex");
   const defaultOrigin = assertBareOrigin(options.origin ?? DEFAULT_ORIGIN);
+  const webhookUrl = options.webhookUrl ?? DEFAULT_WEBHOOK_URL;
   const strict = options.strict ?? false;
   const getNow = options.now ?? Date.now;
   const methodOverrides: Readonly<Record<string, SlackSimulatorMethodHandler>> =
     options.methods ?? {};
 
   const calls: SlackRecordedApiCall[] = [];
-  const callListeners = new Set<(call: SlackRecordedApiCall) => void>();
+  const callWaiters = new Set<CallWaiter>();
   const users = new Map<string, SlackSimulatedUser>();
   const channels = new Map<string, SlackSimulatedChannel>();
   const messagesByChannel = new Map<string, MutableMessageEntry[]>();
@@ -412,12 +402,12 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
       size: entry.bytes.byteLength,
       ...(entry.threadTs !== undefined && { threadTs: entry.threadTs }),
       title: entry.title,
-      urlPrivate: `${origin}/files/${entry.id}/${encodeURIComponent(entry.name)}`,
+      urlPrivate: buildFileUrl(origin, entry.id, entry.name),
     };
   }
 
   function toWireFile(entry: StoredFileEntry, origin: string): Record<string, unknown> {
-    const urlPrivate = `${origin}/files/${entry.id}/${encodeURIComponent(entry.name)}`;
+    const urlPrivate = buildFileUrl(origin, entry.id, entry.name);
     return {
       ...(entry.altText !== undefined && { alt_txt: entry.altText }),
       id: entry.id,
@@ -528,17 +518,24 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     return upsertChannel({ id });
   }
 
-  function openOrCreateDm(dmUserId: string): SlackSimulatedChannel | undefined {
-    if (resolveUser(dmUserId) === undefined) return undefined;
-    const existingDm = [...channels.values()].find(
+  function findDmByUser(dmUserId: string): SlackSimulatedChannel | undefined {
+    return [...channels.values()].find(
       (channel) => channel.kind === "im" && channel.dmUserId === dmUserId,
     );
-    if (existingDm !== undefined) return existingDm;
-    return upsertChannel({
+  }
+
+  function openOrCreateDm(
+    dmUserId: string,
+  ): { readonly alreadyOpen: boolean; readonly channel: SlackSimulatedChannel } | undefined {
+    if (resolveUser(dmUserId) === undefined) return undefined;
+    const existing = findDmByUser(dmUserId);
+    if (existing !== undefined) return { alreadyOpen: true, channel: existing };
+    const created = upsertChannel({
       dmUserId,
       id: `D0SIMDM${String(dmChannelSeq++).padStart(3, "0")}`,
       kind: "im",
     });
+    return { alreadyOpen: false, channel: created };
   }
 
   function toWireUser(user: SlackSimulatedUser): Record<string, unknown> {
@@ -758,6 +755,10 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     return (messagesByChannel.get(channelId) ?? []).find((entry) => entry.ts === ts);
   }
 
+  function isBotAuthored(entry: MutableMessageEntry): boolean {
+    return entry.userId === botUserId || entry.botId === botId;
+  }
+
   function handleConversationsOpen(body: Record<string, unknown>): SlackApiResponse {
     const channelId = readNonEmptyString(body.channel);
     if (channelId !== undefined) {
@@ -770,15 +771,13 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     if (targetUsers.length > 1) return { error: "not_supported_mpim_open", ok: false };
     const [dmUserId] = targetUsers;
     if (dmUserId === undefined) return { error: "user_not_found", ok: false };
-    const existingDm = [...channels.values()].find(
-      (channel) => channel.kind === "im" && channel.dmUserId === dmUserId,
-    );
-    if (existingDm !== undefined) {
-      return { already_open: true, channel: toWireChannel(existingDm), ok: true };
-    }
-    const created = openOrCreateDm(dmUserId);
-    if (created === undefined) return { error: "user_not_found", ok: false };
-    return { channel: toWireChannel(created), ok: true };
+    const opened = openOrCreateDm(dmUserId);
+    if (opened === undefined) return { error: "user_not_found", ok: false };
+    return {
+      ...(opened.alreadyOpen && { already_open: true }),
+      channel: toWireChannel(opened.channel),
+      ok: true,
+    };
   }
 
   function handleConversationsInvite(body: Record<string, unknown>): SlackApiResponse {
@@ -810,7 +809,11 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     const all = messagesByChannel.get(channelId) ?? [];
     const replyCounts = new Map<string, number>();
     for (const entry of all) {
-      if (entry.threadTs !== undefined && entry.threadTs !== entry.ts) {
+      if (
+        entry.ephemeralUserId === undefined &&
+        entry.threadTs !== undefined &&
+        entry.threadTs !== entry.ts
+      ) {
         replyCounts.set(entry.threadTs, (replyCounts.get(entry.threadTs) ?? 0) + 1);
       }
     }
@@ -873,7 +876,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     if (target === undefined) return { error: "channel_not_found", ok: false };
     let resolvedChannel: SlackSimulatedChannel | undefined;
     if (target.startsWith("U")) {
-      resolvedChannel = openOrCreateDm(target);
+      resolvedChannel = openOrCreateDm(target)?.channel;
       if (resolvedChannel === undefined) return { error: "user_not_found", ok: false };
     } else {
       resolvedChannel = resolveChannel(target);
@@ -913,6 +916,9 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     if (!allowEphemeral && existing.ephemeralUserId !== undefined) {
       return { error: "message_not_found", ok: false };
     }
+    if (!allowEphemeral && !isBotAuthored(existing)) {
+      return { error: "cant_update_message", ok: false };
+    }
     const hasText = body.text !== undefined || body.markdown_text !== undefined;
     const hasBlocks = body.blocks !== undefined;
     if (hasText || hasBlocks) {
@@ -949,6 +955,9 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     }
     if (!allowEphemeral && existing.ephemeralUserId !== undefined) {
       return { error: "message_not_found", ok: false };
+    }
+    if (!allowEphemeral && !isBotAuthored(existing)) {
+      return { error: "cant_delete_message", ok: false };
     }
     list.splice(index, 1);
     return { channel: channelId, ok: true, ts };
@@ -1354,7 +1363,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
       response,
     };
     calls.push(entry);
-    for (const listener of callListeners) listener(entry);
+    for (const waiter of [...callWaiters]) waiter.onCall(entry);
     return response;
   }
 
@@ -1456,7 +1465,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
       capability.remainingUses <= 0
     ) {
       actionCapabilities.delete(token);
-      return { error: "expired_token", ok: false, status: 401 };
+      return { error: "expired_url", ok: false, status: 401 };
     }
     capability.remainingUses -= 1;
     if (capability.remainingUses <= 0) {
@@ -1504,13 +1513,14 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     return { ok: true, status: 200 };
   }
 
-  const simulatorFetch: SlackFetch = async (input, init) => {
-    const request =
-      input instanceof Request && init === undefined ? input : new Request(input, init);
+  async function handleRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const authHeader = request.headers.get("authorization") ?? undefined;
 
     if (url.pathname.startsWith("/api/")) {
+      if (request.method !== "POST") {
+        return Response.json({ error: "method_not_allowed", ok: false }, { status: 405 });
+      }
       if (!bearerTokenMatches(authHeader, botToken)) {
         return Response.json({ error: "invalid_auth", ok: false }, { status: 200 });
       }
@@ -1520,17 +1530,28 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
       return invokeForOrigin(method, body, url.origin);
     }
     if (url.pathname.startsWith("/uploads/")) {
+      if (request.method !== "POST") {
+        return Response.json({ error: "method_not_allowed", ok: false }, { status: 405 });
+      }
       const token = url.pathname.slice("/uploads/".length);
       if (!reserveUploadToken(token)) {
         return Response.json({ error: "file_not_found", ok: false }, { status: 404 });
       }
-      const bytes = new Uint8Array(await request.arrayBuffer());
-      const outcome = completeUploadBytes(token, bytes);
-      return outcome.ok
-        ? new Response("ok", { status: 200 })
-        : Response.json({ error: outcome.error, ok: false }, { status: outcome.status });
+      try {
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        const outcome = completeUploadBytes(token, bytes);
+        return outcome.ok
+          ? new Response("ok", { status: 200 })
+          : Response.json({ error: outcome.error, ok: false }, { status: outcome.status });
+      } catch (error) {
+        releaseUploadReservation(token);
+        throw error;
+      }
     }
     if (url.pathname.startsWith("/files/")) {
+      if (request.method !== "GET") {
+        return Response.json({ error: "method_not_allowed", ok: false }, { status: 405 });
+      }
       if (!bearerTokenMatches(authHeader, botToken)) {
         return new Response("unauthorized", { status: 401 });
       }
@@ -1545,18 +1566,38 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
       });
     }
     if (url.pathname.startsWith("/actions/")) {
+      if (request.method !== "POST") {
+        return Response.json({ error: "method_not_allowed", ok: false }, { status: 405 });
+      }
       const token = url.pathname.slice("/actions/".length);
       if (!hasActionToken(token)) {
-        return Response.json({ error: "expired_token", ok: false }, { status: 401 });
+        return Response.json({ error: "expired_url", ok: false }, { status: 401 });
       }
-      const rawBody = await request.text();
-      const body = decodeSlackRequestPayload(request.headers.get("content-type"), rawBody);
-      const result = handleActionCallback(token, body, url.origin);
+      const contentType = request.headers.get("content-type")?.toLowerCase() ?? "";
+      if (!contentType.includes("application/json")) {
+        return Response.json({ error: "invalid_content_type", ok: false }, { status: 400 });
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(await request.text());
+      } catch {
+        return Response.json({ error: "invalid_json", ok: false }, { status: 400 });
+      }
+      if (!isObject(parsed)) {
+        return Response.json({ error: "invalid_json", ok: false }, { status: 400 });
+      }
+      const result = handleActionCallback(token, parsed, url.origin);
       return result.ok
         ? new Response("ok", { status: 200 })
         : Response.json({ error: result.error, ok: false }, { status: result.status });
     }
     return new Response("not found", { status: 404 });
+  }
+
+  const simulatorFetch: SlackFetch = (input, init) => {
+    const request =
+      input instanceof Request && init === undefined ? input : new Request(input, init);
+    return handleRequest(request);
   };
 
   function mintResponseUrl(
@@ -1585,16 +1626,16 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
   }
 
   function signRequest(requestOptions: SlackSignRequestOptions): Request {
-    return buildSignedSlackRequest(signingSecret, requestOptions);
+    return buildSignedSlackRequest(signingSecret, requestOptions, webhookUrl);
   }
 
-  function resolveOrSeedUser(userId: string, allowSeed: boolean): SlackSimulatedUser {
+  function requireOrSeedUser(userId: string, allowSeed: boolean): SlackSimulatedUser {
     const existing = users.get(userId);
     if (existing !== undefined) return existing;
-    if (strict || !allowSeed) {
-      return buildDefaultUser(userId);
+    if (strict) {
+      throw new Error(`Strict mode: Slack user "${userId}" is not seeded in the simulator.`);
     }
-    return upsertUser({ id: userId });
+    return allowSeed ? upsertUser({ id: userId }) : buildDefaultUser(userId);
   }
 
   function buildMessageRequestWithOrigin(
@@ -1619,6 +1660,11 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     const shouldSeed = requestOptions.seed !== false;
 
     const existingChannel = channels.get(channelId);
+    if (strict && existingChannel === undefined) {
+      throw new Error(`Strict mode: Slack channel "${channelId}" is not seeded in the simulator.`);
+    }
+    requireOrSeedUser(userId, shouldSeed);
+
     const channelKind: SlackSimulatedChannelKind =
       existingChannel?.kind ?? (explicitDm ? "im" : inferChannelKind({ id: channelId }));
     const isCodeChannel = explicitCodeChannel || existingChannel?.codeChannel === true;
@@ -1632,7 +1678,6 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     const ts = requestOptions.ts ?? nextTs();
 
     if (shouldSeed && !strict) {
-      upsertUser({ id: userId });
       upsertChannel({
         ...(isCodeChannel && { codeChannel: true }),
         ...(channelKind === "im" && { dmUserId: userId }),
@@ -1711,7 +1756,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
         body: JSON.stringify(envelope),
         contentType: "application/json",
         ...(requestOptions.headers !== undefined && { headers: requestOptions.headers }),
-        url: requestOptions.url,
+        ...(requestOptions.url !== undefined && { url: requestOptions.url }),
       }),
       ...(effectiveThreadTs !== undefined && { threadTs: effectiveThreadTs }),
       ts,
@@ -1724,7 +1769,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
   ): Request {
     const userId =
       requestOptions.userId ?? requestOptions.action.ephemeralUserId ?? DEFAULT_USER_ID;
-    const user = resolveOrSeedUser(userId, true);
+    const user = requireOrSeedUser(userId, true);
     const responseUrl =
       requestOptions.responseUrl ??
       mintResponseUrl(
@@ -1743,7 +1788,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
       body,
       contentType: "application/x-www-form-urlencoded",
       ...(requestOptions.headers !== undefined && { headers: requestOptions.headers }),
-      url: requestOptions.url,
+      ...(requestOptions.url !== undefined && { url: requestOptions.url }),
     });
   }
 
@@ -1751,11 +1796,12 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     requestOptions: SlackSlashCommandRequestOptions,
     origin: string,
   ): Request {
-    const user = resolveOrSeedUser(requestOptions.userId ?? DEFAULT_USER_ID, true);
+    const user = requireOrSeedUser(requestOptions.userId ?? DEFAULT_USER_ID, true);
     const channelId = requestOptions.channelId ?? DEFAULT_CHANNEL_ID;
-    const channel =
-      channels.get(channelId) ??
-      (strict ? buildDefaultChannel(channelId) : upsertChannel({ id: channelId }));
+    const channel = resolveChannel(channelId);
+    if (channel === undefined) {
+      throw new Error(`Strict mode: Slack channel "${channelId}" is not seeded in the simulator.`);
+    }
     const responseUrl =
       requestOptions.responseUrl ??
       mintResponseUrl({ channelId: channel.id, messageTs: nextTs(), userId: user.id }, origin);
@@ -1763,44 +1809,44 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
       body: buildSlashCommandBody(identity(), requestOptions, user, channel, responseUrl),
       contentType: "application/x-www-form-urlencoded",
       ...(requestOptions.headers !== undefined && { headers: requestOptions.headers }),
-      url: requestOptions.url,
+      ...(requestOptions.url !== undefined && { url: requestOptions.url }),
     });
   }
 
   function viewSubmissionRequest(requestOptions: SlackViewSubmissionRequestOptions): Request {
-    const user = resolveOrSeedUser(requestOptions.userId ?? DEFAULT_USER_ID, true);
+    const user = requireOrSeedUser(requestOptions.userId ?? DEFAULT_USER_ID, true);
     return signRequest({
       body: buildViewSubmissionBody(identity(), requestOptions, user),
       contentType: "application/x-www-form-urlencoded",
       ...(requestOptions.headers !== undefined && { headers: requestOptions.headers }),
-      url: requestOptions.url,
+      ...(requestOptions.url !== undefined && { url: requestOptions.url }),
     });
   }
 
   function viewClosedRequest(requestOptions: SlackViewClosedRequestOptions): Request {
-    const user = resolveOrSeedUser(requestOptions.userId ?? DEFAULT_USER_ID, true);
+    const user = requireOrSeedUser(requestOptions.userId ?? DEFAULT_USER_ID, true);
     return signRequest({
       body: buildViewClosedBody(identity(), requestOptions, user),
       contentType: "application/x-www-form-urlencoded",
       ...(requestOptions.headers !== undefined && { headers: requestOptions.headers }),
-      url: requestOptions.url,
+      ...(requestOptions.url !== undefined && { url: requestOptions.url }),
     });
   }
 
   function shortcutRequest(requestOptions: SlackShortcutRequestOptions): Request {
-    const user = resolveOrSeedUser(requestOptions.userId ?? DEFAULT_USER_ID, true);
+    const user = requireOrSeedUser(requestOptions.userId ?? DEFAULT_USER_ID, true);
     const channel =
-      requestOptions.channelId === undefined
-        ? undefined
-        : (channels.get(requestOptions.channelId) ??
-          (strict
-            ? buildDefaultChannel(requestOptions.channelId)
-            : upsertChannel({ id: requestOptions.channelId })));
+      requestOptions.channelId === undefined ? undefined : resolveChannel(requestOptions.channelId);
+    if (requestOptions.channelId !== undefined && channel === undefined) {
+      throw new Error(
+        `Strict mode: Slack channel "${requestOptions.channelId}" is not seeded in the simulator.`,
+      );
+    }
     return signRequest({
       body: buildShortcutBody(identity(), requestOptions, user, channel),
       contentType: "application/x-www-form-urlencoded",
       ...(requestOptions.headers !== undefined && { headers: requestOptions.headers }),
-      url: requestOptions.url,
+      ...(requestOptions.url !== undefined && { url: requestOptions.url }),
     });
   }
 
@@ -1817,7 +1863,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
       body: JSON.stringify(envelope),
       contentType: "application/json",
       ...(requestOptions.headers !== undefined && { headers: requestOptions.headers }),
-      url: requestOptions.url,
+      ...(requestOptions.url !== undefined && { url: requestOptions.url }),
     });
   }
 
@@ -1831,7 +1877,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
       body: JSON.stringify(envelope),
       contentType: "application/json",
       ...(requestOptions.headers !== undefined && { headers: requestOptions.headers }),
-      url: requestOptions.url,
+      ...(requestOptions.url !== undefined && { url: requestOptions.url }),
     });
   }
 
@@ -1897,21 +1943,29 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
 
     return new Promise<SlackRecordedApiCall>((resolve, reject) => {
       const timer = setTimeout(() => {
-        callListeners.delete(onCall);
+        callWaiters.delete(waiter);
         reject(new Error(`Timed out after ${timeoutMs}ms waiting for a matching Slack call.`));
       }, timeoutMs);
-      timer.unref?.();
-      const onCall = (entry: SlackRecordedApiCall) => {
-        if (entry.index < since || !predicate(entry)) return;
-        clearTimeout(timer);
-        callListeners.delete(onCall);
-        resolve(entry);
+      const waiter: CallWaiter = {
+        onCall(entry) {
+          if (entry.index < since || !predicate(entry)) return;
+          clearTimeout(timer);
+          callWaiters.delete(waiter);
+          resolve(entry);
+        },
+        onReset() {
+          clearTimeout(timer);
+          callWaiters.delete(waiter);
+          reject(new Error("Slack simulator was reset while waiting for a call."));
+        },
       };
-      callListeners.add(onCall);
+      callWaiters.add(waiter);
     });
   }
 
   function reset(): void {
+    for (const waiter of [...callWaiters]) waiter.onReset();
+    callWaiters.clear();
     calls.length = 0;
     users.clear();
     channels.clear();
@@ -1923,12 +1977,6 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     sessionStatuses.clear();
     viewsById.clear();
     actionCapabilities.clear();
-    lastTsSeconds = 0;
-    lastTsMicros = 0;
-    codeChannelSeq = 2;
-    dmChannelSeq = 2;
-    fileSeq = 1;
-    viewSeq = 1;
     seedInitialState();
   }
 
@@ -2007,6 +2055,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
       return [...viewsById.values()];
     },
     waitForCall,
+    webhookUrl,
   };
 
   runtimeBySimulator.set(simulator, {
@@ -2015,10 +2064,8 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     buildMessageRequestWithOrigin,
     buildSlashCommandRequestWithOrigin,
     completeUploadBytes,
-    getFileEntry: (fileId) => filesById.get(fileId),
-    handleActionCallback,
+    handleRequest,
     hasActionToken,
-    invokeForOrigin,
     releaseUploadReservation,
     reserveUploadToken,
     snapshotState: (origin) => ({
