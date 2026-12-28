@@ -5,14 +5,22 @@ import {
   withContextScopeValue,
 } from "#context/container.js";
 import type { ContextKey } from "#context/key.js";
+import { snapshotValue } from "#shared/value-delta.js";
 
 const READ_ONLY_STATE = Symbol.for("eve.readOnlyState");
 const STAGED_STATE_WRITES = Symbol.for("eve.stagedStateWrites");
 
-export type StagedStateWrites = Map<
-  string,
-  { readonly key: ContextKey<unknown>; readonly value: unknown }
->;
+export const STAGED_STATE_UNSET = Symbol("eve.stagedStateUnset");
+
+export interface StagedStateEntry {
+  readonly base: unknown;
+  initialized?: { readonly value: unknown };
+  readonly key: ContextKey<unknown>;
+  readonly updates: ((current: unknown) => unknown)[];
+  view: unknown;
+}
+
+export type StagedStateWrites = Map<string, StagedStateEntry>;
 
 function readScope<T>(key: symbol): T | undefined {
   return contextScopeValue(key) as T | undefined;
@@ -54,7 +62,27 @@ export function activeStagedStateWrites(): StagedStateWrites | undefined {
 }
 
 export function commitStagedState(ctx: AlsContext, writes: StagedStateWrites): void {
-  for (const { key, value } of writes.values()) {
-    ctx.set(key, value);
+  for (const entry of writes.values()) {
+    if (entry.updates.length === 0) {
+      if (!ctx.has(entry.key) && entry.initialized !== undefined) {
+        ctx.set(entry.key, entry.initialized.value);
+      }
+      continue;
+    }
+    const baseUnchanged =
+      entry.base === STAGED_STATE_UNSET
+        ? !ctx.has(entry.key)
+        : ctx.has(entry.key) && ctx.require(entry.key) === entry.base;
+    if (baseUnchanged) {
+      ctx.set(entry.key, entry.view);
+      continue;
+    }
+    let current = ctx.has(entry.key)
+      ? snapshotValue(ctx.require(entry.key))
+      : entry.initialized!.value;
+    for (const fn of entry.updates) {
+      current = fn(current);
+    }
+    ctx.set(entry.key, current);
   }
 }

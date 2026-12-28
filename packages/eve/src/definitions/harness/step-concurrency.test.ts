@@ -1460,10 +1460,61 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
       "updated-by-tool",
     );
 
+    let seq = 0;
+    const initOnceState = defineState("test/turn-context-init-once", () => ++seq);
+    const seenInit: number[] = [];
+    const initStep = await openStepContext(
+      makePlan({
+        harness: defineHarness({
+          turnContext: async (_ctx, below) => {
+            seenInit.push(initOnceState.get(), initOnceState.get());
+            return await below();
+          },
+        }),
+      }),
+    );
+    await runStep(initStep.ctx, initStep.stack);
+    expect(seenInit).toEqual([1, 1]);
+    expect(contextStorage.run(initStep.ctx, () => initOnceState.get())).toBe(1);
+    expect(seq).toBe(1);
+
+    const mergeCounters = defineState("test/concurrent-state-merge", () => ({ tool: 0, turn: 0 }));
+    const turnUpdated = Promise.withResolvers<void>();
+    const toolUpdated = Promise.withResolvers<void>();
+    const mergeStep = await openStepContext(
+      makePlan({
+        harness: defineHarness({
+          turnContext: async (_ctx, below) => {
+            mergeCounters.update((c) => ({ ...c, turn: c.turn + 1 }));
+            turnUpdated.resolve();
+            await toolUpdated.promise;
+            return await below();
+          },
+        }),
+        tools: {
+          dynamic: [
+            makeTool("counter", "counter_tool", async () => {
+              await turnUpdated.promise;
+              mergeCounters.update((c) => ({ ...c, tool: c.tool + 1 }));
+              toolUpdated.resolve();
+            }),
+          ],
+        },
+      }),
+    );
+    await runStep(mergeStep.ctx, mergeStep.stack);
+    expect(contextStorage.run(mergeStep.ctx, () => mergeCounters.get())).toEqual({
+      tool: 1,
+      turn: 1,
+    });
+
     let recallRuns = 0;
     let suppressTurnContext = false;
+    let activeScope: string | null = "tenant-a";
     const seenPrompts: string[] = [];
-    const memoryModel = createScriptedModel(["turn-1-ok", "turn-2-ok"], { chunkDelayInMs: null });
+    const memoryModel = createScriptedModel(["turn-1-ok", "turn-2-ok", "turn-3-ok", "turn-4-ok"], {
+      chunkDelayInMs: null,
+    });
     const wrappedMemModel = Object.create(memoryModel.model, {
       doStream: {
         enumerable: true,
@@ -1479,9 +1530,26 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
       }),
       id: "memory-retain-agent",
       memory: [
-        makeMemory("notes", async () => {
-          recallRuns += 1;
-          return { messages: [{ content: `RECALLED_FACT_${recallRuns}`, id: `f-${recallRuns}` }] };
+        memoryLayer({
+          ...defineMemory({
+            namespace: "test-notes",
+            provider: {
+              recall: {
+                "turn.started": async () => {
+                  recallRuns += 1;
+                  return {
+                    messages: [{ content: `RECALLED_FACT_${recallRuns}`, id: `f-${recallRuns}` }],
+                  };
+                },
+              },
+            },
+            scope: () => activeScope,
+          }),
+          exportName: "default",
+          logicalPath: "memory/notes.ts",
+          slot: "notes",
+          sourceId: "memory/notes.ts",
+          sourceKind: "module" as const,
         }),
       ],
     });
@@ -1504,6 +1572,16 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
     expect((await memSession.send("second turn")).settledTurn?.output).toBe("turn-2-ok");
     expect(recallRuns).toBe(1);
     expect(seenPrompts[1]).toContain("RECALLED_FACT_1");
+
+    activeScope = "tenant-b";
+    expect((await memSession.send("third turn")).settledTurn?.output).toBe("turn-3-ok");
+    expect(recallRuns).toBe(1);
+    expect(seenPrompts[2]).not.toContain("RECALLED_FACT_1");
+
+    activeScope = null;
+    expect((await memSession.send("fourth turn")).settledTurn?.output).toBe("turn-4-ok");
+    expect(recallRuns).toBe(1);
+    expect(seenPrompts[3]).not.toContain("RECALLED_FACT_1");
 
     const estimates: (number | undefined)[] = [];
     const rewriteSession = createCoreSession({

@@ -300,14 +300,28 @@ export function createMemoryHarness(
       let req: Awaited<ReturnType<typeof below>>;
       let current: MemoryRecallState;
       if (turnContextSuppressed) {
-        req = await below();
+        const [nextReq, resolved] = await Promise.all([
+          below(),
+          previous.batches.length > 0
+            ? resolveTrackedMemoryScope(memory, scopeCtx, options)
+            : Promise.resolve(null),
+        ]);
+        req = nextReq;
         const cleared = latest["context.settled:clear"] ?? null;
-        if (previous.cleared !== cleared) return req;
+        if (
+          resolved === null ||
+          resolved.scope.key !== previous.scope ||
+          previous.cleared !== cleared
+        ) {
+          return req;
+        }
         const compacted = append ? (latest["context.settled:compaction"] ?? null) : null;
-        current =
-          append && compacted !== null && previous.compacted !== compacted
+        current = {
+          ...(append && compacted !== null && previous.compacted !== compacted
             ? { ...previous, batches: latestBatches(previous.batches), compacted }
-            : previous;
+            : previous),
+          ...(resolved.callerScoped && { callerScoped: true as const }),
+        };
       } else {
         [req, current] = await Promise.all([
           below(),
