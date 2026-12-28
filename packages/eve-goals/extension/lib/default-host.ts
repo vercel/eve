@@ -3,7 +3,6 @@ import extension from "../extension.ts";
 import { resolveGoalDeadlineAt } from "./goal-tools-core.ts";
 import type { GoalOperationId, GoalsHost, GoalStore, GoalTransport, GoalTurn } from "./host.ts";
 import { GoalInputError } from "./input-error.ts";
-import { createBoardGoalStore, type GoalBoardClient } from "./stores/board.ts";
 import { createFileGoalStore } from "./stores/file.ts";
 import { createLibsqlGoalStore, type LibsqlClient } from "./stores/libsql.ts";
 import { createMemoryGoalStore } from "./stores/memory.ts";
@@ -18,11 +17,10 @@ export const NOOP_GOAL_TRANSPORT: GoalTransport = {
   },
 };
 
-/** Options for creating a goals host (Board default, with libSQL, file, or memory opt-in). */
+/** Options for creating a goals host (Board for threads/status, libSQL/SQLite for atomic ledger). */
 export interface LocalGoalsHostOptions {
   readonly store?: GoalStore;
-  readonly board?: GoalBoardClient;
-  readonly boardChannel?: string;
+  readonly board?: GoalTransport;
   readonly libsql?: LibsqlClient;
   readonly dir?: string;
   readonly ownerHandle?: string;
@@ -98,21 +96,19 @@ function readDefaultUsage(data: unknown, ctx: { readonly session: unknown }, eve
   };
 }
 
-/** Create a GoalsHost defaulting to Board when configured, with explicit libSQL/file/memory opt-in. */
+/** Create a GoalsHost using Board for coordination/visibility and libSQL/SQLite for atomic spend and stop accounting. */
 export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): GoalsHost {
   const now = options.now ?? (() => new Date());
   const store =
     options.store ??
-    (options.board
-      ? createBoardGoalStore(options.board, { channel: options.boardChannel, now })
-      : options.libsql
-        ? createLibsqlGoalStore(options.libsql, now)
-        : options.dir
-          ? createFileGoalStore(options.dir, now)
-          : createMemoryGoalStore(now));
+    (options.libsql
+      ? createLibsqlGoalStore(options.libsql, now)
+      : options.dir
+        ? createFileGoalStore(options.dir, now)
+        : createMemoryGoalStore(now));
   const ownerHandle = options.ownerHandle ?? "local";
   const ownerUserId = options.ownerUserId ?? "local";
-  const transport = options.transport ?? NOOP_GOAL_TRANSPORT;
+  const transport = options.board ?? options.transport ?? NOOP_GOAL_TRANSPORT;
 
   return {
     async turnOf(ctx): Promise<GoalTurn> {
@@ -199,7 +195,6 @@ export function resolveGoalsHost(): GoalsHost {
     cachedDefaultHost = createLocalGoalsHost({
       store: extension.config?.store,
       board: extension.config?.board,
-      boardChannel: extension.config?.boardChannel,
       libsql: extension.config?.libsql,
       dir: extension.config?.dir,
     });

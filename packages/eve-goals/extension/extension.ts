@@ -1,7 +1,6 @@
 import { defineExtension } from "eve/extension";
 import { z } from "zod";
-import type { GoalsHost, GoalStore } from "./lib/host.ts";
-import type { GoalBoardClient } from "./lib/stores/board.ts";
+import type { GoalsHost, GoalStore, GoalTransport } from "./lib/host.ts";
 import type { LibsqlClient } from "./lib/stores/libsql.ts";
 
 /** Autonomous outcome goals extension for eve agents. */
@@ -20,12 +19,11 @@ export default defineExtension({
       )
       .optional(),
     board: z
-      .custom<GoalBoardClient>(
+      .custom<GoalTransport>(
         (value) => typeof value === "object" && value !== null,
-        "Pass a GoalBoardClient as `board`.",
+        "Pass a Board GoalTransport as `board`.",
       )
       .optional(),
-    boardChannel: z.string().min(1).optional(),
     libsql: z
       .custom<LibsqlClient>(
         (value) => typeof value === "object" && value !== null,

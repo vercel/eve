@@ -7,7 +7,6 @@ import { createLocalGoalsHost } from "../extension/lib/default-host.ts";
 import { createGoalHook } from "../extension/lib/goal-hook.ts";
 import type { GoalEnforcement, GoalStore } from "../extension/lib/host.ts";
 import { DatabaseSync } from "node:sqlite";
-import { createBoardGoalStore, type GoalBoardClient } from "../extension/lib/stores/board.ts";
 import { createFileGoalStore } from "../extension/lib/stores/file.ts";
 import { createLibsqlGoalStore, type LibsqlClient } from "../extension/lib/stores/libsql.ts";
 import { createMemoryGoalStore } from "../extension/lib/stores/memory.ts";
@@ -491,39 +490,21 @@ describe("createGoalHook", () => {
     }
   });
 
-  it("persists goals via createBoardGoalStore as default and createLibsqlGoalStore as opt-in", async () => {
-    const boardThreads: Array<{ id: string; text: string; labels: Record<string, string> }> = [];
-    const boardClient: GoalBoardClient = {
-      async post({ text, labels }) {
-        const id = `msg-${boardThreads.length + 1}`;
-        boardThreads.push({ id, text, labels: { ...(labels ?? {}) } });
-        return { id };
-      },
-      async reply() {
-        return { id: `reply-${Date.now()}` };
-      },
-      async label({ thread, set }) {
-        const found = boardThreads.find((t) => t.id === thread);
-        if (found) Object.assign(found.labels, set);
-      },
-      async listThreads() {
-        return boardThreads.map((t) => ({ id: t.id, text: t.text, labels: { ...t.labels } }));
-      },
-    };
-
+  it("uses Board transport for coordination and libSQL for atomic spend/stop accounting", async () => {
+    const boardPosts: Array<{ channel: string; text: string }> = [];
     const boardHost = createLocalGoalsHost({
-      board: boardClient,
+      board: {
+        async post(channel, { text }) {
+          boardPosts.push({ channel, text });
+          return { id: `msg-${boardPosts.length}` };
+        },
+      },
       now: () => new Date("2026-01-01T00:00:00.000Z"),
     });
-    const turn = {} as never;
-    await boardHost.runOperation(
-      "goal.create",
-      { goal: "Board goal", budgetUsd: 3, startKey: "goal-board" },
-      turn,
-    );
-    assert.equal(boardThreads.length, 1);
-    const rehydrated = createBoardGoalStore(boardClient);
-    assert.equal((await rehydrated.get("goal-board"))?.goal, "Board goal");
+    await boardHost.transportFor?.("goal-board")?.post("goals/goal-board", {
+      text: "Started goal-board",
+    });
+    assert.equal(boardPosts.length, 1);
 
     const libsqlDir = await mkdtemp(join(tmpdir(), "eve-goals-libsql-"));
     try {
