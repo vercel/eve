@@ -75,6 +75,7 @@ export function createWorkflowCodeUpgradePort(input: {
       const confirmToken = `eve:session:${input.sessionId}:upgrade:${runId}:${attempt}`;
       const live = snapshot();
       input.onBeforeTransfer?.();
+      const endTransfer = input.inbox.beginTransfer?.();
       using confirm = createHook<{ readonly ok: boolean }>({ token: confirmToken });
       const started = await startCodeUpgradeSuccessorStep({
         retention: input.retention,
@@ -93,12 +94,18 @@ export function createWorkflowCodeUpgradePort(input: {
           sessionWritable: input.sessionWritable,
         },
       });
-      if (started.kind !== "started") return "retained";
+      if (started.kind !== "started") {
+        endTransfer?.();
+        return "retained";
+      }
       const confirmation = await Promise.race([
         confirm.then((value) => value),
         sleep(UPGRADE_CONFIRM_TIMEOUT_MS).then(() => undefined),
       ]);
-      if (confirmation?.ok !== true) return "retained";
+      if (confirmation?.ok !== true) {
+        endTransfer?.();
+        return "retained";
+      }
       const buffered = input.inbox.drain();
       if (buffered.length > 0) {
         await forwardCodeUpgradePayloadsStep({ payloads: buffered, sessionId: input.sessionId });

@@ -40,6 +40,7 @@ export interface SessionInboxTransport<Hook extends InboxHook = InboxHook> {
 interface Source<Hook extends InboxHook> {
   readonly token: string;
   readonly hook: Hook;
+  forceClaimed?: boolean;
   registered?: Promise<void>;
   stopping: boolean;
   closed: boolean;
@@ -69,8 +70,18 @@ export interface SessionInboxOwnership {
 }
 export interface SessionInbox extends SessionInboxReader, SessionInboxOwnership {}
 export interface SessionInboxHandle extends SessionInbox {
+  beginTransfer?(): () => void;
   claimedTokens?(): readonly string[];
   dispose(): Promise<void>;
+}
+
+function isHookForceClaimedError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === "HookForceClaimedError"
+  );
 }
 
 export function isInterrupt(value: SessionInboxPayload): boolean {
@@ -96,13 +107,15 @@ export function createSessionInbox<Hook extends InboxHook>(
   const interruptHandlers = new Set<(payload: SessionInboxPayload) => void>();
   const deliveryHandlers = new Set<(payload: SessionInboxPayload) => void>();
   let failure: { error: unknown } | undefined;
+  let transferring = false;
 
   const notify = (): void => {
     for (const resolve of waiters) resolve();
     waiters.clear();
   };
   const wait = (): Promise<void> => new Promise((resolve) => waiters.add(resolve));
-  const closed = (): boolean => sources.every((source) => source.closed || source.stopping);
+  const closed = (): boolean =>
+    !transferring && sources.every((source) => source.closed || source.stopping);
   const throwIfFailed = (): void => {
     if (failure !== undefined) throw failure.error;
   };
@@ -133,6 +146,10 @@ export function createSessionInbox<Hook extends InboxHook>(
       }
     } catch (error) {
       if (source.stopping) return;
+      if (transferring && isHookForceClaimedError(error)) {
+        source.forceClaimed = true;
+        return;
+      }
       failure = { error };
     } finally {
       source.closed = true;
@@ -144,7 +161,11 @@ export function createSessionInbox<Hook extends InboxHook>(
     const released = sources.splice(0);
     for (const source of released) source.stopping = true;
     notify();
-    await Promise.all(released.map(({ hook }) => transport.dispose(hook)));
+    await Promise.all(
+      released.map(({ forceClaimed, hook }) =>
+        forceClaimed ? Promise.resolve() : transport.dispose(hook),
+      ),
+    );
     queue.splice(0);
     notify();
   };
@@ -179,6 +200,14 @@ export function createSessionInbox<Hook extends InboxHook>(
 
   return {
     ownerRunId: () => transport.ownerRunId(),
+    beginTransfer: () => {
+      transferring = true;
+      return () => {
+        if (!transferring) return;
+        transferring = false;
+        notify();
+      };
+    },
     claimedTokens: () => sources.map(({ token }) => token),
     claimSessionHook,
     async claimSessionHooks(tokens, options = {}) {
