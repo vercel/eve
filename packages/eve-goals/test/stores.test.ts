@@ -491,20 +491,55 @@ describe("createGoalHook", () => {
   });
 
   it("uses Board transport for coordination and libSQL for atomic spend/stop accounting", async () => {
-    const boardPosts: Array<{ channel: string; text: string }> = [];
-    const boardHost = createLocalGoalsHost({
-      board: {
-        async post(channel, { text }) {
-          boardPosts.push({ channel, text });
-          return { id: `msg-${boardPosts.length}` };
+    const boardEvents: Array<{
+      kind: "post" | "reply";
+      target: string;
+      text: string;
+      state?: string;
+    }> = [];
+    const boardDir = await mkdtemp(join(tmpdir(), "eve-goals-board-host-"));
+    try {
+      const boardHost = createLocalGoalsHost({
+        dir: boardDir,
+        board: {
+          async post(channel, { text, labels }) {
+            boardEvents.push({
+              kind: "post",
+              target: channel,
+              text,
+              state: labels?.["goal.state"],
+            });
+            return { id: `msg-${boardEvents.length}` };
+          },
+          async reply(id, { text, labels }) {
+            boardEvents.push({ kind: "reply", target: id, text, state: labels?.["goal.state"] });
+            return { id: `reply-${boardEvents.length}` };
+          },
         },
-      },
-      now: () => new Date("2026-01-01T00:00:00.000Z"),
-    });
-    await boardHost.transportFor?.("goal-board")?.post("goals/goal-board", {
-      text: "Started goal-board",
-    });
-    assert.equal(boardPosts.length, 1);
+        now: () => new Date("2026-01-01T00:00:00.000Z"),
+      });
+      const turn = {} as never;
+      await boardHost.runOperation(
+        "goal.create",
+        { goal: "Board goal", budgetUsd: 3, startKey: "goal-board" },
+        turn,
+      );
+      await boardHost.runOperation(
+        "goal.budget.update",
+        { slug: "goal-board", budgetUsd: 5 },
+        turn,
+      );
+      await boardHost.runOperation("goal.stop", { slug: "goal-board" }, turn);
+      assert.equal(boardEvents.length, 3);
+      assert.equal(boardEvents[0]?.kind, "post");
+      assert.equal(boardEvents[0]?.state, "running");
+      assert.equal(boardEvents[1]?.kind, "reply");
+      assert.equal(boardEvents[1]?.target, "msg-1");
+      assert.equal(boardEvents[2]?.kind, "reply");
+      assert.equal(boardEvents[2]?.state, "canceled");
+    } finally {
+      await rm(boardDir, { recursive: true, force: true });
+    }
 
     const libsqlDir = await mkdtemp(join(tmpdir(), "eve-goals-libsql-"));
     try {

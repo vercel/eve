@@ -123,52 +123,53 @@ export function createLibsqlGoalStore(
 
   return {
     async create(input: CreateGoalStoreRecord): Promise<GoalRecord> {
-      await ensureSchema();
-      const existing = await getRow(input.slug);
-      if (existing) return existing;
-      const iso = now().toISOString();
-      const record: GoalRecord = {
-        slug: input.slug,
-        goal: input.goal,
-        state: input.state ?? "running",
-        ownerUserId: input.ownerUserId,
-        teamId: input.teamId ?? "libsql",
-        scopeId: input.scopeId ?? "libsql",
-        kickoffThread: input.kickoffThread ?? "",
-        budgetUsdMicros: input.budgetUsdMicros,
-        spentUsdMicros: 0,
-        deadlineAt: input.deadlineAt ?? null,
-        reason: null,
-        repo: input.repo ?? null,
-        metricCmd: input.metricCmd ?? null,
-        createdAt: iso,
-        updatedAt: iso,
-      };
-      await client.execute({
-        sql: `INSERT INTO goals (
-          slug, goal, state, owner_user_id, team_id, scope_id, kickoff_thread,
-          budget_usd_micros, spent_usd_micros, deadline_at, reason, repo, metric_cmd,
-          created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        args: [
-          record.slug,
-          record.goal,
-          record.state,
-          record.ownerUserId,
-          record.teamId ?? "libsql",
-          record.scopeId ?? "libsql",
-          record.kickoffThread ?? "",
-          record.budgetUsdMicros,
-          record.spentUsdMicros,
-          record.deadlineAt ?? null,
-          record.reason ?? null,
-          record.repo ?? null,
-          record.metricCmd ?? null,
-          record.createdAt,
-          record.updatedAt,
-        ],
+      return runTx(async (tx) => {
+        const existing = await getRowFrom(tx, input.slug);
+        if (existing) return existing;
+        const iso = now().toISOString();
+        const record: GoalRecord = {
+          slug: input.slug,
+          goal: input.goal,
+          state: input.state ?? "running",
+          ownerUserId: input.ownerUserId,
+          teamId: input.teamId ?? "libsql",
+          scopeId: input.scopeId ?? "libsql",
+          kickoffThread: input.kickoffThread ?? "",
+          budgetUsdMicros: input.budgetUsdMicros,
+          spentUsdMicros: 0,
+          deadlineAt: input.deadlineAt ?? null,
+          reason: null,
+          repo: input.repo ?? null,
+          metricCmd: input.metricCmd ?? null,
+          createdAt: iso,
+          updatedAt: iso,
+        };
+        await tx.execute({
+          sql: `INSERT INTO goals (
+            slug, goal, state, owner_user_id, team_id, scope_id, kickoff_thread,
+            budget_usd_micros, spent_usd_micros, deadline_at, reason, repo, metric_cmd,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            record.slug,
+            record.goal,
+            record.state,
+            record.ownerUserId,
+            record.teamId ?? "libsql",
+            record.scopeId ?? "libsql",
+            record.kickoffThread ?? "",
+            record.budgetUsdMicros,
+            record.spentUsdMicros,
+            record.deadlineAt ?? null,
+            record.reason ?? null,
+            record.repo ?? null,
+            record.metricCmd ?? null,
+            record.createdAt,
+            record.updatedAt,
+          ],
+        });
+        return record;
       });
-      return record;
     },
 
     async get(slug: string): Promise<GoalRecord | null> {
@@ -313,18 +314,19 @@ export function createLibsqlGoalStore(
     },
 
     async appendEvent(slug: string, event: GoalEvent): Promise<GoalStoredEvent> {
-      await ensureSchema();
-      const last = await client.execute({
-        sql: "SELECT MAX(seq) AS max_seq FROM goal_events WHERE goal_slug = ?",
-        args: [slug],
+      return runTx(async (tx) => {
+        const last = await tx.execute({
+          sql: "SELECT MAX(seq) AS max_seq FROM goal_events WHERE goal_slug = ?",
+          args: [slug],
+        });
+        const seq = Number(last.rows[0]?.max_seq ?? 0) + 1;
+        const recordedAt = now().toISOString();
+        await tx.execute({
+          sql: "INSERT INTO goal_events (goal_slug, seq, event_json, recorded_at) VALUES (?, ?, ?, ?)",
+          args: [slug, seq, JSON.stringify(event), recordedAt],
+        });
+        return { seq, event, recordedAt };
       });
-      const seq = Number(last.rows[0]?.max_seq ?? 0) + 1;
-      const recordedAt = now().toISOString();
-      await client.execute({
-        sql: "INSERT INTO goal_events (goal_slug, seq, event_json, recorded_at) VALUES (?, ?, ?, ?)",
-        args: [slug, seq, JSON.stringify(event), recordedAt],
-      });
-      return { seq, event, recordedAt };
     },
 
     async listEvents(slug: string): Promise<GoalStoredEvent[]> {
