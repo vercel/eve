@@ -57,6 +57,7 @@ import {
   type ActorSlicePlan,
   type BaseLocalSession,
 } from "#hosts/fenced/actor-shared.js";
+import { HookNotFoundError } from "#shared/run-errors.js";
 import type {
   ActorAccepted,
   ActorDeliverResult,
@@ -141,6 +142,7 @@ export interface WorldActorConfig
 export interface WorldDriveOptions {
   readonly abortSignal?: AbortSignal;
   readonly channelMeta?: ChannelDeliveryMeta;
+  readonly createIfMissing?: boolean;
   readonly createSessionOptions?: CreateSessionOptions;
   readonly onAccepted?: (accepted: ActorAccepted) => void;
   readonly deadlineAt?: number;
@@ -1914,7 +1916,12 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           ) {
             throw new Error("Channel binding mismatch.");
           }
-          const handle = (await io.open(sessionId, true, options?.createSessionOptions))!;
+          const handle = await io.open(
+            sessionId,
+            options?.createIfMissing !== false,
+            options?.createSessionOptions,
+          );
+          if (handle === undefined) throw new HookNotFoundError(sessionId);
           if (local.driving === 0 && !verifiedRunIds.has(handle.runId)) {
             await io.cas(handle, (existing) => {
               assertAgentKey(existing, handle.runId);
@@ -1955,13 +1962,14 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         accept(report(snapshotRecord, false, { deliveryId }), local.nextLineSeq);
       } else {
         const handle = await io
-          .open(sessionId, true, options?.createSessionOptions)
+          .open(sessionId, options?.createIfMissing !== false, options?.createSessionOptions)
           .catch((error: unknown) => {
             leave();
             throw error;
           });
         if (handle === undefined) {
           leave();
+          if (options?.createIfMissing === false) throw new HookNotFoundError(sessionId);
           throw new Error(`WorldActor could not open session "${sessionId}".`);
         }
         const attemptKey = `${handle.runId}:${deliveryId}:${crypto.randomUUID()}`;

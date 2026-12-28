@@ -1610,12 +1610,35 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   }
 
   let followRoutingAllowed = world.capabilities?.queueFollowRouting === true;
+  let cachedLatestDeployment: { readonly id: string; readonly expiresAt: number } | undefined;
+  const LATEST_DEPLOYMENT_TTL_MS = 30_000;
 
   const isFollowRoutingRejected = (error: unknown): boolean => {
     if (error instanceof Error) {
       return error.name === "ForbiddenError" || error.message.includes("Vqs-Routing: follow");
     }
     return false;
+  };
+
+  const resolvePinnedDeploymentId = async (
+    options: WorldQueueOptions,
+  ): Promise<string | undefined> => {
+    if (options.deploymentId !== undefined) return options.deploymentId;
+    const currentDeploymentId = globalThis.process?.env?.VERCEL_DEPLOYMENT_ID;
+    const needsLatest =
+      currentDeploymentId === undefined ||
+      (options.delaySeconds !== undefined && options.delaySeconds > 0);
+    if (!needsLatest) return currentDeploymentId;
+    const ts = Date.now();
+    if (cachedLatestDeployment !== undefined && cachedLatestDeployment.expiresAt > ts) {
+      return cachedLatestDeployment.id;
+    }
+    const resolved = await world.resolveLatestDeploymentId?.().catch(() => undefined);
+    if (resolved !== undefined) {
+      cachedLatestDeployment = { expiresAt: ts + LATEST_DEPLOYMENT_TTL_MS, id: resolved };
+      return resolved;
+    }
+    return currentDeploymentId;
   };
 
   const enqueue = async (
@@ -1639,9 +1662,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       }
     }
     const { routing: _ignoredRouting, ...pinnedOptions } = options;
-    const deploymentId =
-      pinnedOptions.deploymentId ??
-      (await world.resolveLatestDeploymentId?.().catch(() => undefined));
+    const deploymentId = await resolvePinnedDeploymentId(pinnedOptions);
     return await world.queue(topic, payload, {
       ...pinnedOptions,
       ...(deploymentId !== undefined && { deploymentId }),

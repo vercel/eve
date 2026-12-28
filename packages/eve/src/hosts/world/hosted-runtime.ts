@@ -677,7 +677,7 @@ export function createHostedWorldActorRuntime(
     const { sessionId } = input;
     const command = identifyCommand(input.command);
     const { actor, lifecycle } = await ensureReady();
-    if (!(await readLiveSession(actor, sessionId)).live) {
+    if (command.kind !== "send" && !(await readLiveSession(actor, sessionId)).live) {
       return inactiveCommandResult(command);
     }
 
@@ -733,7 +733,10 @@ export function createHostedWorldActorRuntime(
       command.idempotencyKey ?? command.delivery?.deliveryId ?? `d_${crypto.randomUUID()}`;
     const stepInput = buildSendStepInput(command, deliveryId);
     try {
-      const delivered = await actor.deliver(sessionId, stepInput, { detached: true });
+      const delivered = await actor.deliver(sessionId, stepInput, {
+        createIfMissing: false,
+        detached: true,
+      });
       if (delivered.exit?.kind === "ended") {
         return inactiveCommandResult(command);
       }
