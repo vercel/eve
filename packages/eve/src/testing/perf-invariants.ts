@@ -92,6 +92,17 @@ export async function extractCausalDag(
   return transitiveReduction(nodes, reach);
 }
 
+function errorHasCause(error: unknown, target: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current !== undefined && current !== null && !seen.has(current)) {
+    if (current === target) return true;
+    seen.add(current);
+    current = typeof current === "object" && "cause" in current ? current.cause : undefined;
+  }
+  return false;
+}
+
 export async function assertFailFastCancellation<T extends string>(
   nodes: readonly T[],
   runOnce: (
@@ -164,6 +175,9 @@ export async function assertFailFastCancellation<T extends string>(
         throw new Error(
           `assertFailFastCancellation: outer run hung when "${failingNode}" failed (entered: ${started}).`,
         );
+      }
+      if (outcome?.rejected === true && !errorHasCause(outcome.error, fault)) {
+        throw outcome.error;
       }
       if (!entered.has(failingNode)) {
         throw new Error(

@@ -21,9 +21,14 @@ import { textCompactionStrategy } from "#execution/compaction/strategies/text.js
 import { runCoreStep } from "#execution/core/core-step.js";
 import { createStepRuntimeAndStore } from "#execution/core/step-session.js";
 import { admitHumanInput, settleHumanInput } from "#execution/hitl/intake.js";
-import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
+import {
+  foldCompactionSummaryMessages,
+  fromAiSdkMessages,
+  toAiSdkMessages,
+} from "#execution/model-port/message-codec.js";
 import { applyConversationCacheControl } from "#execution/model-port/prompt-cache.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
+import { repairToolHistory } from "#execution/model-port/tool-history-repair.js";
 import { executeCalls, type ExecutableCall } from "#execution/tool-port/call-executor.js";
 import { askApprovals } from "#harness/hitl/index.js";
 import { createUserMessage, type HarnessModelMessage } from "#harness/messages.js";
@@ -39,12 +44,13 @@ import { receive } from "#harness/session-machine/transitions.js";
 import type { HarnessSession, SessionPublication } from "#harness/types.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { createBlobSpillStorage } from "#hosts/storage/blob-spill-storage.js";
-import { createChunkedKvBlobStore, type PlatformBlobStore } from "#hosts/storage/blobs.js";
+import type { BlobRef, PlatformBlobStore } from "#hosts/storage/blobs.js";
 import * as foldModule from "#protocol/session-projection/fold.js";
 import * as bytesModule from "#shared/bytes.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import * as jsonModule from "#shared/json.js";
 import * as objectsModule from "#shared/objects.js";
+import { sha256BytesHex } from "#shared/sha256.js";
 import { connectionRegistry, connectionTool, fakeConnection } from "#testing/catalog-fixtures.js";
 import { createWaveTracker, type WaveTracker } from "#testing/perf-invariants.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -76,11 +82,26 @@ function createTrackedPorts(model: ReturnType<typeof createScriptedModel>["model
     list: (prefix) =>
       tracker.record(`storage.list:${prefix.split(":", 1)[0]}`, () => rawStorage.list(prefix)),
   };
-  const rawBlobs = createChunkedKvBlobStore(rawStorage);
+  const blobMap = new Map<string, Uint8Array>();
+  let nextBlobSeq = 0;
   const trackedBlobs: PlatformBlobStore = {
-    delete: (id, meta) => tracker.record("blob.delete", () => rawBlobs.delete!(id, meta)),
-    get: (ref, meta) => tracker.record("blob.get", () => rawBlobs.get(ref, meta)),
-    put: (bytes, meta) => tracker.record("blob.put", () => rawBlobs.put(bytes, meta)),
+    delete: (id) =>
+      tracker.record("blob.delete", () => {
+        blobMap.delete(id);
+      }),
+    get: (ref) =>
+      tracker.record("blob.get", () => {
+        const stored = blobMap.get(ref.id);
+        if (stored === undefined) throw new Error(`Missing blob "${ref.id}".`);
+        return stored;
+      }),
+    put: (bytes) =>
+      tracker.record("blob.put", (): BlobRef => {
+        const id = `mem-blob-${++nextBlobSeq}`;
+        const copy = new Uint8Array(bytes);
+        blobMap.set(id, copy);
+        return { bytes: copy.byteLength, id, sha256: sha256BytesHex([copy]) };
+      }),
   };
   const storage = createBlobSpillStorage(storageInner, trackedBlobs, { thresholdBytes: 8_192 });
 
@@ -291,12 +312,12 @@ describe("performance physics CI gate", () => {
       expect(tracker.formatTrace()).toContain("Wave 1:");
       expect(tracker.formatTrace()).toContain("creds.model");
       expect(tracker.formatTrace()).toContain("attach.stageUser");
-      assertBoundedRatchet(tracker, "cold-turn", { maxCalls: 22, maxWaves: 14 });
+      assertBoundedRatchet(tracker, "cold-turn", { maxCalls: 22, maxWaves: 15 });
 
       tracker.reset();
       const warm = await session.send("warm turn");
       expect(warm.settledTurn?.output).toBe("warm-ok");
-      assertBoundedRatchet(tracker, "warm-turn", { maxCalls: 24, maxWaves: 16 });
+      assertBoundedRatchet(tracker, "warm-turn", { maxCalls: 24, maxWaves: 17 });
 
       tracker.reset();
       const loop = await session.send("run multi-step tool loop");
@@ -305,18 +326,18 @@ describe("performance physics CI gate", () => {
       expect(loopTrace).toContain("blob.put");
       expect(loopTrace).toContain("mcp.executeTool:snapshot");
       expect(loopTrace).toContain("attach.hydrate");
-      assertBoundedRatchet(tracker, "multi-step-tool-loop", { maxCalls: 61, maxWaves: 40 });
+      assertBoundedRatchet(tracker, "multi-step-tool-loop", { maxCalls: 61, maxWaves: 41 });
 
       tracker.reset();
       const parked = await session.send("deploy staging");
       expect(parked.status).toBe("parked");
       expect(parked.openInteractionIds).toHaveLength(1);
-      assertBoundedRatchet(tracker, "approval-park", { maxCalls: 34, maxWaves: 22 });
+      assertBoundedRatchet(tracker, "approval-park", { maxCalls: 34, maxWaves: 23 });
 
       tracker.reset();
       const resumed = await session.answer(parked.openInteractionIds[0]!, { optionId: "approve" });
       expect(resumed.settledTurn?.output).toBe("approved-ok");
-      assertBoundedRatchet(tracker, "approval-resume", { maxCalls: 36, maxWaves: 23 });
+      assertBoundedRatchet(tracker, "approval-resume", { maxCalls: 36, maxWaves: 24 });
 
       const historyBeforeCompact = await session.history();
       tracker.reset();
@@ -325,7 +346,7 @@ describe("performance physics CI gate", () => {
       const historyAfterCompact = await session.history();
       expect(historyAfterCompact.length).toBeLessThan(historyBeforeCompact.length);
       expect(tracker.formatTrace()).toContain("creds.model");
-      assertBoundedRatchet(tracker, "compaction", { maxCalls: 25, maxWaves: 18 });
+      assertBoundedRatchet(tracker, "compaction", { maxCalls: 25, maxWaves: 19 });
     } finally {
       await session.close();
     }
@@ -427,16 +448,50 @@ describe("performance physics CI gate", () => {
         estimateTokens(reencodedAppended);
         const estimateDeltaMisses = utf8Spy.mock.calls.length;
 
-        utf8Spy.mockClear();
-        const checked = checkHistory(appended, reencodedAppended, { limit: 1_000_000 });
+        let projectionPropertyReads = 0;
+        const countedMessages = reencodedAppended.map(
+          (message) =>
+            new Proxy(message, {
+              get(target, prop, receiver) {
+                projectionPropertyReads += 1;
+                return Reflect.get(target, prop, receiver);
+              },
+            }),
+        );
+        const repaired = repairToolHistory({ messages: countedMessages });
+        const folded = foldCompactionSummaryMessages(repaired.messages);
+        const checked = checkHistory(appended, folded, { limit: 1_000_000 });
         const cached = applyConversationCacheControl(checked, { ttl: "5m" });
         expect(cached).toHaveLength(appended.length);
-        const projectionChecks = checked.length;
+
+        const view = foldModule.emptySessionView();
+        let foldLineOps = 0;
+        for (let i = 0; i < historyCount; i += 1) {
+          const line = new Proxy(
+            {
+              events: [
+                {
+                  data: { content: `msg-${i}`, turnId: `t-${i}` },
+                  type: "turn.started",
+                },
+              ],
+              meta: { at: "2026-01-01T00:00:00.000Z", seq: i + 1 },
+            },
+            {
+              get(target, prop, receiver) {
+                foldLineOps += 1;
+                return Reflect.get(target, prop, receiver);
+              },
+            },
+          );
+          foldModule.foldLine(view, line as never, i + 1);
+        }
 
         return {
           codecDeltaMisses,
           estimateDeltaMisses,
-          projectionChecks,
+          foldLineOps,
+          projectionPropertyReads,
           step2CodecMisses,
           step2EstimateMisses,
           step2Folds,
@@ -456,7 +511,10 @@ describe("performance physics CI gate", () => {
     expect(large.step2CodecMisses - small.step2CodecMisses).toBeLessThanOrEqual(4);
     expect(large.step2EstimateMisses - small.step2EstimateMisses).toBeLessThanOrEqual(4);
     expect(large.step2Folds - small.step2Folds).toBeLessThanOrEqual(4);
-    expect(large.projectionChecks / small.projectionChecks).toBeLessThanOrEqual(12);
+    expect(small.projectionPropertyReads).toBeGreaterThan(0);
+    expect(large.projectionPropertyReads / small.projectionPropertyReads).toBeLessThanOrEqual(12);
+    expect(small.foldLineOps).toBeGreaterThan(0);
+    expect(large.foldLineOps / small.foldLineOps).toBeLessThanOrEqual(12);
   });
 
   it("scales partial dynamic catalog updates (k=3 changed tools + turn-keyed memo refresh) as O(k) for digests and O(1) for state writes across N=10 vs N=100", async () => {

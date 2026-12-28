@@ -731,7 +731,8 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
       "turnContext",
     ] as const;
 
-    await assertFailFastCancellation(failFastNodes, async (enter) => {
+    const rollbackObservations: { readonly node: string; readonly persistedWrites: number }[] = [];
+    await assertFailFastCancellation(failFastNodes, async (enter, failingNode) => {
       const { ctx, stack } = await openStepContext(
         makePlan({
           harness: defineHarness({
@@ -790,9 +791,15 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
       try {
         await runStep(ctx, stack);
       } finally {
-        expect(contextStorage.run(ctx, () => turnState.get().writes)).toBe(0);
+        rollbackObservations.push({
+          node: failingNode,
+          persistedWrites: contextStorage.run(ctx, () => turnState.get().writes),
+        });
       }
     });
+    expect(rollbackObservations).toEqual(
+      failFastNodes.map((node) => ({ node, persistedWrites: 0 })),
+    );
 
     const turnAbort = new AbortController();
     let capturedSignal: AbortSignal | undefined;
