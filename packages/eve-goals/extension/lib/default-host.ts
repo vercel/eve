@@ -109,24 +109,18 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
   const ownerHandle = options.ownerHandle ?? "local";
   const ownerUserId = options.ownerUserId ?? "local";
   const transport = options.board ?? options.transport ?? NOOP_GOAL_TRANSPORT;
-  const threads = new Map<string, string>();
 
-  async function publishToBoard(
+  async function publishUpdate(
     slug: string,
+    kickoffThread: string | null | undefined,
     text: string,
     labels: Record<string, string>,
   ): Promise<void> {
-    const threadId = threads.get(slug);
-    if (threadId && transport.reply) {
-      await transport.reply(threadId, { text, labels });
+    if (kickoffThread && transport.reply) {
+      await transport.reply(kickoffThread, { text, labels });
       return;
     }
-    const posted = (await transport.post(`${ownerHandle}/goals/${slug}`, { text, labels })) as
-      | { id?: unknown }
-      | undefined;
-    if (typeof posted?.id === "string" && posted.id.length > 0) {
-      threads.set(slug, posted.id);
-    }
+    await transport.post(`${ownerHandle}/goals/${slug}`, { text, labels });
   }
 
   return {
@@ -153,19 +147,29 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         const budgetUsdMicros = toBudgetMicros(data.budgetUsd);
         const timeoutSec = typeof data.timeoutSec === "number" ? data.timeoutSec : undefined;
         const deadlineAt = resolveGoalDeadlineAt(timeoutSec, now().getTime());
+        const existing = await store.get(slug);
+        if (existing) {
+          return { slug: existing.slug, state: existing.state, deadlineAt: existing.deadlineAt };
+        }
+        const goalText = String(data.goal ?? "");
+        const posted = (await transport.post(`${ownerHandle}/goals/${slug}`, {
+          text: `Started goal ${slug}: ${goalText}`,
+          labels: {
+            "goal.slug": slug,
+            "goal.state": "running",
+            "goal.budgetUsd": String(budgetUsdMicros / 1_000_000),
+          },
+        })) as { id?: unknown } | undefined;
+        const kickoffThread = typeof posted?.id === "string" ? posted.id : "";
         const created = await store.create({
           slug,
-          goal: String(data.goal ?? ""),
+          goal: goalText,
           ownerUserId,
           budgetUsdMicros,
+          kickoffThread,
           deadlineAt,
           repo: typeof data.repo === "string" ? data.repo : null,
           metricCmd: typeof data.metricCmd === "string" ? data.metricCmd : null,
-        });
-        await publishToBoard(created.slug, `Started goal ${created.slug}: ${created.goal}`, {
-          "goal.slug": created.slug,
-          "goal.state": created.state,
-          "goal.budgetUsd": String(created.budgetUsdMicros / 1_000_000),
         });
         return { slug: created.slug, state: created.state, deadlineAt: created.deadlineAt };
       }
@@ -175,7 +179,7 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         if (!halted) {
           throw new GoalInputError(`Goal "${slug}" was not found.`, 404, "goal_not_found");
         }
-        await publishToBoard(halted.slug, `Stopped goal ${halted.slug}.`, {
+        await publishUpdate(halted.slug, halted.kickoffThread, `Stopped goal ${halted.slug}.`, {
           "goal.slug": halted.slug,
           "goal.state": halted.state,
         });
@@ -186,7 +190,7 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         if (!halted) {
           throw new GoalInputError(`Goal "${slug}" was not found.`, 404, "goal_not_found");
         }
-        await publishToBoard(halted.slug, `Completed goal ${halted.slug}.`, {
+        await publishUpdate(halted.slug, halted.kickoffThread, `Completed goal ${halted.slug}.`, {
           "goal.slug": halted.slug,
           "goal.state": halted.state,
         });
@@ -199,11 +203,16 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
           throw new GoalInputError(`Goal "${slug}" was not found.`, 404, "goal_not_found");
         }
         const budgetUsd = updated.budgetUsdMicros / 1_000_000;
-        await publishToBoard(updated.slug, `Updated budget for ${updated.slug} to $${budgetUsd}.`, {
-          "goal.slug": updated.slug,
-          "goal.state": updated.state,
-          "goal.budgetUsd": String(budgetUsd),
-        });
+        await publishUpdate(
+          updated.slug,
+          updated.kickoffThread,
+          `Updated budget for ${updated.slug} to $${budgetUsd}.`,
+          {
+            "goal.slug": updated.slug,
+            "goal.state": updated.state,
+            "goal.budgetUsd": String(budgetUsd),
+          },
+        );
         return { slug: updated.slug, state: updated.state, budgetUsd };
       }
       throw new Error(`Unsupported goal operation: ${String(id)}`);
@@ -211,7 +220,16 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
     enforcement: {
       ledger: store,
       async halt(slug, terminal, reason) {
-        return store.halt(slug, terminal, reason);
+        const halted = await store.halt(slug, terminal, reason);
+        if (halted) {
+          await publishUpdate(
+            halted.slug,
+            halted.kickoffThread,
+            `Halted goal ${halted.slug} (${reason}).`,
+            { "goal.slug": halted.slug, "goal.state": halted.state },
+          );
+        }
+        return halted;
       },
       readUsage: readDefaultUsage,
       now,

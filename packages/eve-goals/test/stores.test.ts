@@ -499,26 +499,38 @@ describe("createGoalHook", () => {
     }> = [];
     const boardDir = await mkdtemp(join(tmpdir(), "eve-goals-board-host-"));
     try {
+      const makeBoard = () => ({
+        async post(
+          channel: string,
+          { text, labels }: { text: string; labels?: Record<string, string> },
+        ) {
+          boardEvents.push({
+            kind: "post",
+            target: channel,
+            text,
+            state: labels?.["goal.state"],
+          });
+          return { id: `msg-${boardEvents.length}` };
+        },
+        async reply(
+          id: string,
+          { text, labels }: { text: string; labels?: Record<string, string> },
+        ) {
+          boardEvents.push({ kind: "reply", target: id, text, state: labels?.["goal.state"] });
+          return { id: `reply-${boardEvents.length}` };
+        },
+      });
       const boardHost = createLocalGoalsHost({
         dir: boardDir,
-        board: {
-          async post(channel, { text, labels }) {
-            boardEvents.push({
-              kind: "post",
-              target: channel,
-              text,
-              state: labels?.["goal.state"],
-            });
-            return { id: `msg-${boardEvents.length}` };
-          },
-          async reply(id, { text, labels }) {
-            boardEvents.push({ kind: "reply", target: id, text, state: labels?.["goal.state"] });
-            return { id: `reply-${boardEvents.length}` };
-          },
-        },
+        board: makeBoard(),
         now: () => new Date("2026-01-01T00:00:00.000Z"),
       });
       const turn = {} as never;
+      await boardHost.runOperation(
+        "goal.create",
+        { goal: "Board goal", budgetUsd: 3, startKey: "goal-board" },
+        turn,
+      );
       await boardHost.runOperation(
         "goal.create",
         { goal: "Board goal", budgetUsd: 3, startKey: "goal-board" },
@@ -529,14 +541,20 @@ describe("createGoalHook", () => {
         { slug: "goal-board", budgetUsd: 5 },
         turn,
       );
-      await boardHost.runOperation("goal.stop", { slug: "goal-board" }, turn);
+      const restartedHost = createLocalGoalsHost({
+        dir: boardDir,
+        board: makeBoard(),
+        now: () => new Date("2026-01-01T00:00:00.000Z"),
+      });
+      await restartedHost.enforcement.halt("goal-board", "failed", "budget_exhausted");
       assert.equal(boardEvents.length, 3);
       assert.equal(boardEvents[0]?.kind, "post");
       assert.equal(boardEvents[0]?.state, "running");
       assert.equal(boardEvents[1]?.kind, "reply");
       assert.equal(boardEvents[1]?.target, "msg-1");
       assert.equal(boardEvents[2]?.kind, "reply");
-      assert.equal(boardEvents[2]?.state, "canceled");
+      assert.equal(boardEvents[2]?.target, "msg-1");
+      assert.equal(boardEvents[2]?.state, "failed");
     } finally {
       await rm(boardDir, { recursive: true, force: true });
     }
