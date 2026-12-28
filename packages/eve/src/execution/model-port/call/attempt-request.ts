@@ -70,6 +70,7 @@ export async function shapeAttemptRequest(
   let catalog = activeCatalog;
   let instructions = prepared.instructions;
   let messages: ModelMessage[] | undefined;
+  let preHydrationMessages: readonly ModelMessage[] | undefined;
   let tools = prepared.tools;
   let excludedTools: ReadonlySet<string> | undefined;
   let requestHeaders: Readonly<Record<string, string>> | undefined;
@@ -126,14 +127,17 @@ export async function shapeAttemptRequest(
     renderAttachment = renderer;
     if (shaped !== baseRequest || shaped.promptCache !== undefined) {
       requestShaped = true;
+      const shapedMessages =
+        shaped.messages === initialMessages
+          ? request.nonSystemMessages
+          : toAiSdkMessages(shaped.messages);
+      preHydrationMessages = shapedMessages;
       [profile, disablePromptCaching, instructions, messages, providerOptions] =
         await prepareAndMaterializeShapedAttempt(
           runtime,
           active,
           shaped.instructions,
-          shaped.messages === initialMessages
-            ? request.nonSystemMessages
-            : toAiSdkMessages(shaped.messages),
+          shapedMessages,
           shaped.promptCache,
           shaped.providerOptions,
           renderAttachment,
@@ -147,13 +151,16 @@ export async function shapeAttemptRequest(
       allowEmptyStop = shaped.allowEmptyStop;
     }
   }
-  messages ??= await materializeAttempt(
-    prepared.messages,
-    profile,
-    runtime.ctx,
-    runtime.hostPorts.host.attachments,
-    renderAttachment,
-  );
+  if (!messages) {
+    preHydrationMessages = prepared.messages;
+    messages = await materializeAttempt(
+      prepared.messages,
+      profile,
+      runtime.ctx,
+      runtime.hostPorts.host.attachments,
+      renderAttachment,
+    );
+  }
 
   const removed = new Set(
     [...catalog.advertised.keys()].filter((name) => !Object.hasOwn(tools, name)),
@@ -202,9 +209,18 @@ export async function shapeAttemptRequest(
         });
         if (before.length || after.length) {
           const out = [...messages];
-          const findTurn = (t: HarnessModelMessage) => {
+          const preHydration =
+            preHydrationMessages !== undefined &&
+            (preHydrationMessages.length === out.length ||
+              (preHydrationMessages.length + 1 === out.length &&
+                (out.at(-1) as { readonly kind?: string } | undefined)?.kind ===
+                  "execution.continuation")) &&
+            preHydrationMessages.every((m, i) => out[i]!.role === m.role)
+              ? preHydrationMessages
+              : undefined;
+          const findIn = (source: readonly ModelMessage[], t: HarnessModelMessage) => {
             const text = messageTextOf(t.content);
-            return out.findLastIndex(
+            return source.findLastIndex(
               (m) =>
                 m.role === t.role &&
                 (m.content === t.content ||
@@ -212,6 +228,13 @@ export async function shapeAttemptRequest(
                     ? messageTextOf(m.content) === text
                     : deepEqual(m.content, t.content))),
             );
+          };
+          const findTurn = (t: HarnessModelMessage) => {
+            if (preHydration !== undefined) {
+              const idx = findIn(preHydration, t);
+              if (idx !== -1) return idx;
+            }
+            return findIn(out, t);
           };
           let firstIdx = -1;
           let lastIdx = -1;
@@ -224,14 +247,27 @@ export async function shapeAttemptRequest(
           let minAt = 0;
           while (minAt < out.length && out[minAt]!.role === "system") minAt += 1;
           if (after.length) {
-            out.splice(lastIdx === -1 ? out.length : lastIdx + 1, 0, ...after);
+            let afterAt = lastIdx === -1 ? out.length : lastIdx + 1;
+            while (afterAt < out.length && out[afterAt]!.role === "tool") afterAt += 1;
+            out.splice(afterAt, 0, ...after);
           }
           if (before.length) {
-            let at = !turnMessages.length
-              ? out.length - after.length
-              : firstIdx === -1
-                ? Math.max(minAt, out.length - turnMessages.length - after.length)
-                : Math.max(minAt, firstIdx);
+            let at = out.length - after.length;
+            if (turnMessages.length) {
+              if (firstIdx !== -1) {
+                at = Math.max(minAt, firstIdx);
+              } else {
+                let stepped = 0;
+                while (
+                  at > minAt &&
+                  stepped < turnMessages.length &&
+                  out[at - 1]!.role === "user"
+                ) {
+                  at -= 1;
+                  stepped += 1;
+                }
+              }
+            }
             const persistedInstructions = new Set<string>();
             for (const h of request.history) {
               if (
@@ -260,6 +296,7 @@ export async function shapeAttemptRequest(
               }
               at -= 1;
             }
+            while (at < out.length && out[at]!.role === "tool") at += 1;
             out.splice(at, 0, ...before);
           }
           messages = prepareNativeRequest(nativeCompaction, profile, out, providerOptions).messages;
