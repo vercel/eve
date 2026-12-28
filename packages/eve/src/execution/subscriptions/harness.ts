@@ -316,7 +316,13 @@ export function createSubscriptionsSearchSource(
           allowedConnections: allowedConnectionsOf(scope.directory?.namespaces, scope.tools),
         })
       : resolveAccess();
-  const candidates: SearchCandidateCollector = async ({ ctx, directory, inScope, namespace }) => {
+  const candidates: SearchCandidateCollector = async ({
+    completeSignIn,
+    ctx,
+    directory,
+    inScope,
+    namespace,
+  }) => {
     const access = accessFor({ directory });
     const sources = subscriptionSources(access);
     const matchesNs = (name: string) =>
@@ -330,7 +336,7 @@ export function createSubscriptionsSearchSource(
         : Promise.all(
             sources.connections
               .filter((c) => matchesNs(c.connectionName))
-              .map((c) => searchConnectionEvents(access.registry!, c, ctx)),
+              .map((c) => searchConnectionEvents(access.registry!, c, ctx, completeSignIn)),
           ),
     ]);
     const list: SearchCandidate[] = [];
