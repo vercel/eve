@@ -114,7 +114,7 @@ export function textCompactionStrategy(
     summaryWindowTokens: number,
   ): Promise<readonly EveModelMessage[] | undefined> => {
     if (belowThreshold(ctx, budget.threshold, COMPACTION_PROMPT_OVERHEAD_TOKENS)) return undefined;
-    const history = toAiSdkMessages(ctx.history);
+    const history = toAiSdkMessages(await ctx.getHistory());
     const ratio = ctx.tuning?.estimateRatio ?? 1;
     const summaryRatio = ctx.tuning?.summaryRatio ?? ratio;
     const own = (messages: readonly ModelMessage[]) =>

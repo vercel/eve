@@ -151,7 +151,7 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
     async call(ctx, below) {
       const explicit = ctx.request.maxOutputTokens;
       if (explicit === null) return await below();
-      let cap = initialMaxOutputTokens(ctx, explicit);
+      let cap = await initialMaxOutputTokens(ctx, explicit);
       for (;;) {
         try {
           return await below(cap !== explicit ? { maxOutputTokens: cap } : undefined);
@@ -198,10 +198,10 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
   },
 ]);
 
-function initialMaxOutputTokens(
+async function initialMaxOutputTokens(
   ctx: HarnessCallContext,
   explicit: number | undefined,
-): number | null | undefined {
+): Promise<number | null | undefined> {
   if (explicit !== undefined) return explicit;
   const cached = ctx.model.id ? maxOutputTokensState.get()?.[ctx.model.id] : undefined;
   if (cached === null) return null;
@@ -212,10 +212,12 @@ function initialMaxOutputTokens(
       ? Math.min(purposeDefault, ctx.model.maxOutputTokens)
       : purposeDefault;
   const inputTokens =
-    ctx.estimatedInputTokens ??
-    estimateTokens(ctx.request.instructions) +
-      estimateTokens(toAiSdkMessages(ctx.request.messages)) +
-      estimateTokens(ctx.request.tools);
+    ctx.model.contextWindowTokens === undefined || !(ctx.model.contextWindowTokens > 0)
+      ? 0
+      : ((await ctx.getEstimatedInputTokens()) ??
+        estimateTokens(ctx.request.instructions) +
+          estimateTokens(toAiSdkMessages(ctx.request.messages)) +
+          estimateTokens(ctx.request.tools));
   return resolveMaxOutputTokens(ctx.model.contextWindowTokens, inputTokens, cached, target);
 }
 

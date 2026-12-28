@@ -322,7 +322,8 @@ function prepareDynamic<TRaw>(
     const effectiveMode = modelMismatch ? "evaluate" : run.mode;
     const abortSignal = run.where.signal ?? neverAborted;
     const choosesModel = options?.choosesModel === true;
-    const activeModelId = run.model?.id ?? effectiveModelId(ctx);
+    const resolvedModel = choosesModel ? undefined : (run.model ?? (await run.getModel()));
+    const activeModelId = resolvedModel?.id ?? effectiveModelId(ctx);
     const discarded = readDefinitionsState(ctx).discarded ?? [];
     const memos = openMemos({
       abortSignal,

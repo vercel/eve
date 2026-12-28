@@ -42,7 +42,7 @@ import {
 } from "#execution/catalog/directory-harness.js";
 import { defineRouteTool } from "#execution/catalog/route-tool.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import { harnessContext } from "#definitions/harness/context.js";
+import { harnessObserverContext } from "#definitions/harness/context.js";
 import {
   connectionRegistry,
   connectionTool,
@@ -132,16 +132,15 @@ describe("defineHarness and stack composition", () => {
       announce: () => {},
       attempt: 1,
       channel: { kind: "unknown", metadata: {} },
-      history: [],
+      getHistory: async () => [],
+      getTasks: async () => undefined,
+      getToolDirectory: async () => EMPTY_TOOL_DIRECTORY,
       input: "",
-      instructions: [{ text: "base" }],
       model: { id: "openai/gpt-5.4" },
       now: new Date(0),
       purpose: "turn",
       session: { id: "s-req" } as never,
       step: 1,
-      toolDirectory: EMPTY_TOOL_DIRECTORY,
-      tools: {},
       turn: null,
       view: {} as never,
     }));
@@ -301,6 +300,8 @@ describe("defineHarness and stack composition", () => {
         customStack,
         {
           compact: async () => false,
+          getEstimatedInputTokens: async () => undefined,
+          getTasks: async () => undefined,
           hasEmittedOutput: false,
           model: { id: "openai/gpt-5.4" },
           purpose: "turn",
@@ -341,31 +342,31 @@ describe("defineHarness and stack composition", () => {
     expect(nakedStack.layers.map((l) => l.id)).toContain("eve.tools");
   });
 
-  it("evaluates fixed-DAG snapshots strictly in order: model -> tools -> instructions -> turnContext", async () => {
+  it("launches model, tools, instructions, and turnContext concurrently while resolving demand-driven getters", async () => {
     const order: string[] = [];
     const observed: {
       instructionsModel?: string;
       instructionsTools?: readonly string[];
-      contextModel?: string;
-      contextTools?: readonly string[];
-      contextInstructions?: readonly InstructionBlock[];
+      toolsModel?: string;
     } = {};
 
     const stack = stackOf([
       {
         harness: defineHarness({
-          turnContext: async (ctx, below) => {
+          turnContext: async (_ctx, below) => {
             order.push("turnContext");
-            observed.contextModel = ctx.model?.id;
-            observed.contextTools = Object.keys(ctx.tools);
-            observed.contextInstructions = ctx.instructions;
             return [...(await below()), { content: "Anchored.", role: "user" }];
           },
           instructions: async (ctx, below) => {
+            const [lower, model, tools] = await Promise.all([
+              below(),
+              ctx.getModel(),
+              ctx.getTools(),
+            ]);
             order.push("instructions");
-            observed.instructionsModel = ctx.model?.id;
-            observed.instructionsTools = Object.keys(ctx.tools);
-            return [...(await below()), "Rule one."];
+            observed.instructionsModel = model?.id;
+            observed.instructionsTools = Object.keys(tools);
+            return [...lower, "Rule one."];
           },
           model: () => {
             order.push("model");
@@ -379,8 +380,10 @@ describe("defineHarness and stack composition", () => {
             }),
           },
           selectTools: async (ctx, below) => {
-            order.push(`tools:${ctx.model?.id ?? "none"}`);
-            return await below();
+            const [lower, model] = await Promise.all([below(), ctx.getModel()]);
+            observed.toolsModel = model?.id;
+            order.push(`tools:${model?.id ?? "none"}`);
+            return lower;
           },
         }),
         label: "agent.ts",
@@ -412,15 +415,19 @@ describe("defineHarness and stack composition", () => {
       session: { rootSessionId: "s-dag" },
     };
 
-    await resolveStep(step, { evaluate: { conversation: [] } });
+    const { turnContext } = await resolveStep(step, { evaluate: { conversation: [] } });
 
-    expect(order).toEqual(["model", "tools:openai/gpt-5.4-mini", "instructions", "turnContext"]);
+    expect(order).toContain("model");
+    expect(order).toContain("tools:openai/gpt-5.4-mini");
+    expect(order).toContain("instructions");
+    expect(order).toContain("turnContext");
+    expect(order.indexOf("model")).toBeLessThan(order.indexOf("tools:openai/gpt-5.4-mini"));
+    expect(order.indexOf("tools:openai/gpt-5.4-mini")).toBeLessThan(order.indexOf("instructions"));
+    expect(turnContext).toEqual([{ content: "Anchored.", role: "user" }]);
     expect(observed).toEqual({
-      contextInstructions: [{ text: "Rule one." }],
-      contextModel: "openai/gpt-5.4-mini",
-      contextTools: ["alpha"],
       instructionsModel: "openai/gpt-5.4-mini",
       instructionsTools: ["alpha"],
+      toolsModel: "openai/gpt-5.4-mini",
     });
   });
 
@@ -660,16 +667,15 @@ describe("runRequestStage", () => {
     announce: () => {},
     attempt: 1,
     channel: { kind: "unknown", metadata: {} },
-    history: [],
+    getHistory: async () => [],
+    getTasks: async () => undefined,
+    getToolDirectory: async () => EMPTY_TOOL_DIRECTORY,
     input: "",
-    instructions: [{ text: "Base." }],
     model: { id: "openai/gpt-5.4" },
     now: new Date(0),
     purpose: "turn",
     session: { id: "s-req" } as never,
     step: 1,
-    toolDirectory: EMPTY_TOOL_DIRECTORY,
-    tools: {},
     turn: null,
     view: {} as never,
   });
@@ -1290,8 +1296,8 @@ describe("fromPublicTools and mergeProvidedTools", () => {
     expect(catalog.get("mcp__run")?.approval).toBe(policy);
   });
 
-  it("populates ctx.namespaces once below() resolves floor lazy sources without eagerly evaluating them", async () => {
-    let namespacesAfterBelow: readonly { readonly name: string }[] = [];
+  it("resolves ctx.getNamespaces() from floor lazy sources even before below() without eagerly evaluating them", async () => {
+    let namespacesBeforeBelow: readonly { readonly name: string }[] = [];
     const lazySource: LazyToolSource = {
       describe: async () => undefined,
       list: async () => [],
@@ -1302,9 +1308,8 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       {
         harness: defineHarness({
           selectTools: async (ctx, below) => {
-            const lower = await below();
-            namespacesAfterBelow = ctx.namespaces;
-            return lower;
+            namespacesBeforeBelow = await ctx.getNamespaces();
+            return await below();
           },
         }),
         label: "user",
@@ -1332,7 +1337,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       where: { history: [] },
     });
     await contextStorage.run(container, () => draft.tools());
-    expect(namespacesAfterBelow.map((n) => n.name)).toEqual(["linear"]);
+    expect(namespacesBeforeBelow.map((n) => n.name)).toEqual(["linear"]);
   });
 
   it("includes route tools in buildToolDirectory entries, list(), and describe()", async () => {
@@ -1464,13 +1469,13 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       runRequestStage(
         stack,
         () => ({
-          ...harnessContext(container, { history: [], instructions: [], tools: baseTools }),
+          ...harnessObserverContext(container, { history: [] }),
           announce: () => {},
           attempt: 1,
+          getToolDirectory: async () => catalog.directory,
           model: { id: "test-model" },
           purpose: "turn",
           step: 0,
-          toolDirectory: catalog.directory,
         }),
         async () => ({ instructions: [], messages: [], tools: baseTools }),
       ),

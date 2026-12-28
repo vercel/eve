@@ -11,7 +11,6 @@ import {
 } from "#context/keys.js";
 import {
   DefinitionFailedError,
-  evaluateStepModel,
   isDynamicModelSelectionError,
   resolveStep,
   type CallInput,
@@ -299,13 +298,11 @@ export async function prepareModelCall(
     conversation,
   };
   try {
-    const choice = await evaluateStepModel(step, evaluate);
-    options?.onModelChosen?.(choice);
     const { draft, turnContext } = await resolveStep(step, {
       ...(options?.call !== undefined && { call: options.call }),
       evaluate,
       evaluateTurnContext: onTurnContext !== undefined,
-      keepModel: true,
+      ...(options?.onModelChosen !== undefined && { onModelChosen: options.onModelChosen }),
     });
     onTurnContext?.(turnContext);
     return { draft };
