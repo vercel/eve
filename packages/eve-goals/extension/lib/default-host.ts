@@ -152,15 +152,7 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
           return { slug: existing.slug, state: existing.state, deadlineAt: existing.deadlineAt };
         }
         const goalText = String(data.goal ?? "");
-        const posted = (await transport.post(`${ownerHandle}/goals/${slug}`, {
-          text: `Started goal ${slug}: ${goalText}`,
-          labels: {
-            "goal.slug": slug,
-            "goal.state": "running",
-            "goal.budgetUsd": String(budgetUsdMicros / 1_000_000),
-          },
-        })) as { id?: unknown } | undefined;
-        const kickoffThread = typeof posted?.id === "string" ? posted.id : "";
+        const kickoffThread = `goal-thread:${slug}`;
         const created = await store.create({
           slug,
           goal: goalText,
@@ -171,6 +163,17 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
           repo: typeof data.repo === "string" ? data.repo : null,
           metricCmd: typeof data.metricCmd === "string" ? data.metricCmd : null,
         });
+        if (created.kickoffThread === kickoffThread && created.state === "running") {
+          await transport.post(`${ownerHandle}/goals/${slug}`, {
+            id: kickoffThread,
+            text: `Started goal ${slug}: ${goalText}`,
+            labels: {
+              "goal.slug": slug,
+              "goal.state": created.state,
+              "goal.budgetUsd": String(created.budgetUsdMicros / 1_000_000),
+            },
+          });
+        }
         return { slug: created.slug, state: created.state, deadlineAt: created.deadlineAt };
       }
       const slug = String(data.slug ?? "");

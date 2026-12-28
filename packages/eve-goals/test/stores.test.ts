@@ -499,18 +499,23 @@ describe("createGoalHook", () => {
     }> = [];
     const boardDir = await mkdtemp(join(tmpdir(), "eve-goals-board-host-"));
     try {
+      const seenPostIds = new Set<string>();
       const makeBoard = () => ({
         async post(
           channel: string,
-          { text, labels }: { text: string; labels?: Record<string, string> },
+          { id, text, labels }: { id?: string; text: string; labels?: Record<string, string> },
         ) {
-          boardEvents.push({
-            kind: "post",
-            target: channel,
-            text,
-            state: labels?.["goal.state"],
-          });
-          return { id: `msg-${boardEvents.length}` };
+          const msgId = id ?? `msg-${boardEvents.length + 1}`;
+          if (!seenPostIds.has(msgId)) {
+            seenPostIds.add(msgId);
+            boardEvents.push({
+              kind: "post",
+              target: channel,
+              text,
+              state: labels?.["goal.state"],
+            });
+          }
+          return { id: msgId };
         },
         async reply(
           id: string,
@@ -526,16 +531,18 @@ describe("createGoalHook", () => {
         now: () => new Date("2026-01-01T00:00:00.000Z"),
       });
       const turn = {} as never;
-      await boardHost.runOperation(
-        "goal.create",
-        { goal: "Board goal", budgetUsd: 3, startKey: "goal-board" },
-        turn,
-      );
-      await boardHost.runOperation(
-        "goal.create",
-        { goal: "Board goal", budgetUsd: 3, startKey: "goal-board" },
-        turn,
-      );
+      await Promise.all([
+        boardHost.runOperation(
+          "goal.create",
+          { goal: "Board goal", budgetUsd: 3, startKey: "goal-board" },
+          turn,
+        ),
+        boardHost.runOperation(
+          "goal.create",
+          { goal: "Board goal", budgetUsd: 3, startKey: "goal-board" },
+          turn,
+        ),
+      ]);
       await boardHost.runOperation(
         "goal.budget.update",
         { slug: "goal-board", budgetUsd: 5 },
@@ -551,9 +558,9 @@ describe("createGoalHook", () => {
       assert.equal(boardEvents[0]?.kind, "post");
       assert.equal(boardEvents[0]?.state, "running");
       assert.equal(boardEvents[1]?.kind, "reply");
-      assert.equal(boardEvents[1]?.target, "msg-1");
+      assert.equal(boardEvents[1]?.target, "goal-thread:goal-board");
       assert.equal(boardEvents[2]?.kind, "reply");
-      assert.equal(boardEvents[2]?.target, "msg-1");
+      assert.equal(boardEvents[2]?.target, "goal-thread:goal-board");
       assert.equal(boardEvents[2]?.state, "failed");
     } finally {
       await rm(boardDir, { recursive: true, force: true });
