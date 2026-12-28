@@ -37,18 +37,27 @@ export async function extractCausalDag(
     const stall = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let markTargetEntered!: () => void;
+    const targetEntered = new Promise<void>((resolve) => {
+      markTargetEntered = resolve;
+    });
     let failure: { readonly error: unknown } | undefined;
     const running = Promise.resolve()
       .then(() =>
         runOnce((node) => {
           entered.add(node);
-          return node === target ? stall : Promise.resolve();
+          if (node === target) {
+            markTargetEntered();
+            return stall;
+          }
+          return Promise.resolve();
         }),
       )
       .catch((error: unknown) => {
         failure = { error };
       });
     try {
+      await Promise.race([targetEntered, running]);
       await flushQuiescence();
       reach.set(target, new Set(nodes.filter((n) => n !== target && !entered.has(n))));
     } finally {

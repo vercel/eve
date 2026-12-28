@@ -136,6 +136,11 @@ export interface SearchCandidateBatch {
 }
 
 export interface SearchCandidateContext {
+  readonly completeSignIn?: (
+    registry: ConnectionRegistry,
+    connection: ResolvedConnectionDefinition,
+    ctx?: ContextReader,
+  ) => Promise<ConnectionSession>;
   readonly ctx?: ContextReader;
   readonly directory: ToolDirectory;
   readonly inScope: (name: string) => boolean;
@@ -195,6 +200,19 @@ export async function searchDirectoryCatalog(input: {
           .getConnections()
           .filter(({ connectionName }) => allowedConnections.has(connectionName));
 
+  const signInSessions = new Map<string, Promise<ConnectionSession>>();
+  const completeSignIn = (
+    targetRegistry: ConnectionRegistry,
+    connection: ResolvedConnectionDefinition,
+    targetCtx?: ContextReader,
+  ): Promise<ConnectionSession> => {
+    const existing = signInSessions.get(connection.connectionName);
+    if (existing !== undefined) return existing;
+    const pending = completeConnectionSignIn(targetRegistry, connection, targetCtx);
+    signInSessions.set(connection.connectionName, pending);
+    return pending;
+  };
+
   const describePromise = Promise.all(
     hidden.map(async (entry) => (await directory.describe(entry.name)) ?? entry),
   );
@@ -202,7 +220,8 @@ export async function searchDirectoryCatalog(input: {
     extraCollectors !== undefined && extraCollectors.length > 0
       ? Promise.all(
           extraCollectors.map(
-            async (collect) => await collect({ ctx, directory, inScope, namespace, query }),
+            async (collect) =>
+              await collect({ completeSignIn, ctx, directory, inScope, namespace, query }),
           ),
         )
       : Promise.resolve<SearchCandidateBatch[]>([]);
@@ -215,7 +234,13 @@ export async function searchDirectoryCatalog(input: {
                 namespace === undefined || mayOwnNamespace(connectionName, namespace),
             )
             .map((connection) =>
-              searchConnection(registry, connection, directory.has(SKILL_TOOL_NAME), ctx),
+              searchConnection(
+                registry,
+                connection,
+                directory.has(SKILL_TOOL_NAME),
+                ctx,
+                completeSignIn,
+              ),
             ),
         ).then((found) => ({ found, kind: "registry" as const }))
       : connectionNamespaces.length > 0
@@ -368,11 +393,12 @@ async function searchConnection(
   connection: ResolvedConnectionDefinition,
   includeSkills: boolean,
   ctx?: ContextReader,
+  completeSignIn: typeof completeConnectionSignIn = completeConnectionSignIn,
 ): Promise<{ candidates: SearchCandidate[]; unavailable?: UnavailableConnection }> {
   const name = connection.connectionName;
   const candidates: SearchCandidate[] = [];
   try {
-    const session = await completeConnectionSignIn(registry, connection, ctx);
+    const session = await completeSignIn(registry, connection, ctx);
     const [listing, remote] = await Promise.all([
       listConnectionTools(connection, session),
       includeSkills ? listConnectionSkills(connection, session) : { skills: [] },
@@ -437,6 +463,7 @@ export async function searchConnectionEvents(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
   ctx?: ContextReader,
+  completeSignIn: typeof completeConnectionSignIn = completeConnectionSignIn,
 ): Promise<
   | { readonly candidates: readonly SearchCandidate[]; readonly signIn?: SearchCandidate }
   | { readonly unavailable: UnavailableConnection }
@@ -444,7 +471,7 @@ export async function searchConnectionEvents(
   const name = connection.connectionName;
   let session: ConnectionSession | undefined;
   try {
-    session = await completeConnectionSignIn(registry, connection, ctx);
+    session = await completeSignIn(registry, connection, ctx);
     const eventActions = registry.getClient(name).eventActions;
     const events =
       eventActions === undefined

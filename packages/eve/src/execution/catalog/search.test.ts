@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { ConnectionRegistryKey } from "#context/keys.js";
+import { searchConnectionEvents, searchDirectoryCatalog } from "#execution/catalog/search.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 
 import type { StandardSchemaV1 } from "#shared/standard-schema.js";
@@ -768,5 +770,39 @@ describe("search", () => {
         for (const getToolMetadata of outside) expect(getToolMetadata).not.toHaveBeenCalled();
       }
     });
+  });
+
+  it("deduplicates completeConnectionSignIn per connection across concurrent searchConnection and extraCollectors", async () => {
+    const linear = fakeConnection({
+      name: "linear",
+      tools: [connectionTool("list_issues")],
+    });
+    const { catalog, ctx } = await catalogContext({ connections: [linear], tools: [] });
+    const registry = ctx.get(ConnectionRegistryKey)!;
+    const getClientSpy = vi.spyOn(registry, "getClient");
+    let collectorSessionCalls = 0;
+
+    await searchDirectoryCatalog({
+      ctx,
+      directory: catalog.directory,
+      extraCollectors: [
+        async ({ completeSignIn, ctx: innerCtx }) => {
+          collectorSessionCalls += 1;
+          const res = await searchConnectionEvents(
+            registry,
+            registry.getConnections()[0]!,
+            innerCtx,
+            completeSignIn,
+          );
+          return "unavailable" in res
+            ? { candidates: [], unavailable: [res.unavailable] }
+            : { candidates: res.candidates };
+        },
+      ],
+      input: { query: "issues" },
+    });
+
+    expect(collectorSessionCalls).toBe(1);
+    expect(getClientSpy).toHaveBeenCalledTimes(2);
   });
 });
