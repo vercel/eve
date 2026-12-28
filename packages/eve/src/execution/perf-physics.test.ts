@@ -45,6 +45,8 @@ import type { HarnessSession, SessionPublication } from "#harness/types.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { createBlobSpillStorage } from "#hosts/storage/blob-spill-storage.js";
 import type { BlobRef, PlatformBlobStore } from "#hosts/storage/blobs.js";
+import type { CommitLine } from "#protocol/session-events/envelope.js";
+import type { Fact } from "#protocol/session-events/facts.js";
 import * as foldModule from "#protocol/session-projection/fold.js";
 import * as bytesModule from "#shared/bytes.js";
 import { defineHarness } from "#shared/harness-definition.js";
@@ -464,19 +466,55 @@ describe("performance physics CI gate", () => {
         const cached = applyConversationCacheControl(checked, { ttl: "5m" });
         expect(cached).toHaveLength(appended.length);
 
-        const view = foldModule.emptySessionView();
+        const rawView = foldModule.emptySessionView();
         let foldLineOps = 0;
-        for (let i = 0; i < historyCount; i += 1) {
-          const line = new Proxy(
-            {
-              events: [
-                {
-                  data: { content: `msg-${i}`, turnId: `t-${i}` },
-                  type: "turn.started",
-                },
-              ],
-              meta: { at: "2026-01-01T00:00:00.000Z", seq: i + 1 },
+        const view = {
+          ...rawView,
+          turns: new Proxy(rawView.turns, {
+            get(target, prop, receiver) {
+              foldLineOps += 1;
+              return Reflect.get(target, prop, receiver);
             },
+            ownKeys(target) {
+              foldLineOps += Object.keys(target).length + 1;
+              return Reflect.ownKeys(target);
+            },
+            set(target, prop, value, receiver) {
+              foldLineOps += 1;
+              return Reflect.set(target, prop, value, receiver);
+            },
+          }),
+        };
+        let position = 0;
+        for (let i = 0; i < historyCount; i += 1) {
+          const turnId = `t-${i}`;
+          const rawFacts: readonly Fact[] = [
+            {
+              data: {
+                cause: { deliveryId: `d-${i}` },
+                follows: i === 0 ? null : `t-${i - 1}`,
+                turnId,
+              },
+              scope: { turnId },
+              type: "turn.started",
+            },
+            {
+              data: { outcome: "completed", turnId },
+              scope: { turnId },
+              type: "turn.settled",
+            },
+          ];
+          const facts: Fact[] = rawFacts.map(
+            (fact) =>
+              new Proxy(fact, {
+                get(target, prop, receiver) {
+                  foldLineOps += 1;
+                  return Reflect.get(target, prop, receiver);
+                },
+              }),
+          );
+          const line: CommitLine<Fact> = new Proxy(
+            { at: "2026-01-01T00:00:00.000Z", facts },
             {
               get(target, prop, receiver) {
                 foldLineOps += 1;
@@ -484,8 +522,14 @@ describe("performance physics CI gate", () => {
               },
             },
           );
-          foldModule.foldLine(view, line as never, i + 1);
+          foldModule.foldLine(view, line, position);
+          position += 1;
         }
+        expect(view.session.turnCount).toBe(historyCount);
+        expect(view.session.latestTurnId).toBe(`t-${historyCount - 1}`);
+        expect(Object.keys(rawView.turns)).toHaveLength(historyCount);
+        expect(rawView.turns[`t-${historyCount - 1}`]?.status).toBe("settled");
+        expect(rawView.turns[`t-${historyCount - 1}`]?.outcome).toBe("completed");
 
         return {
           codecDeltaMisses,
