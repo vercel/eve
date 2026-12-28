@@ -525,57 +525,94 @@ describe("createGoalHook", () => {
     const rehydrated = createBoardGoalStore(boardClient);
     assert.equal((await rehydrated.get("goal-board"))?.goal, "Board goal");
 
-    const memDb = new DatabaseSync(":memory:");
-    const execSql = async (
-      stmt: string | { sql: string; args?: Array<string | number | null> },
-    ) => {
-      if (typeof stmt === "string") {
-        memDb.exec(stmt);
-        return { rows: [] };
-      }
-      const prepared = memDb.prepare(stmt.sql);
-      const args = stmt.args ?? [];
-      if (/^\s*SELECT\b/iu.test(stmt.sql)) {
-        return { rows: prepared.all(...args) as Array<Record<string, unknown>> };
-      }
-      prepared.run(...args);
-      return { rows: [] };
-    };
-    const libsqlClient: LibsqlClient = {
-      execute: execSql,
-      async transaction() {
-        memDb.exec("BEGIN IMMEDIATE");
+    const libsqlDir = await mkdtemp(join(tmpdir(), "eve-goals-libsql-"));
+    try {
+      const dbPath = join(libsqlDir, "libsql.sqlite");
+      const openClient = (failNextUpdate?: { fail: boolean }): LibsqlClient => {
+        const db = new DatabaseSync(dbPath);
+        db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+        const execSql = async (
+          stmt: string | { sql: string; args?: Array<string | number | null> },
+        ) => {
+          if (typeof stmt === "string") {
+            db.exec(stmt);
+            return { rows: [] };
+          }
+          if (failNextUpdate?.fail && stmt.sql.includes("UPDATE goals SET spent_usd_micros")) {
+            failNextUpdate.fail = false;
+            throw new Error("Simulated interrupted write");
+          }
+          const prepared = db.prepare(stmt.sql);
+          const args = stmt.args ?? [];
+          if (/^\s*SELECT\b/iu.test(stmt.sql)) {
+            return { rows: prepared.all(...args) as Array<Record<string, unknown>> };
+          }
+          prepared.run(...args);
+          return { rows: [] };
+        };
         return {
           execute: execSql,
-          async commit() {
-            memDb.exec("COMMIT");
-          },
-          async rollback() {
-            memDb.exec("ROLLBACK");
+          async transaction() {
+            db.exec("BEGIN IMMEDIATE");
+            return {
+              execute: execSql,
+              async commit() {
+                db.exec("COMMIT");
+              },
+              async rollback() {
+                db.exec("ROLLBACK");
+              },
+            };
           },
         };
-      },
-    };
-    const libsqlStore = createLibsqlGoalStore(libsqlClient);
-    await libsqlStore.create({
-      slug: "goal-libsql",
-      goal: "Libsql goal",
-      ownerUserId: "u1",
-      budgetUsdMicros: 4_000_000,
-    });
-    assert.equal((await libsqlStore.get("goal-libsql"))?.budgetUsdMicros, 4_000_000);
-    await libsqlStore.recordUsage({
-      idempotencyKey: "ls-1",
-      goalSlug: "goal-libsql",
-      sessionId: "s1",
-      costUsdMicros: 750_000,
-    });
-    await libsqlStore.recordUsage({
-      idempotencyKey: "ls-2",
-      goalSlug: "goal-libsql",
-      sessionId: "s1",
-      costUsdMicros: 750_000,
-    });
-    assert.equal((await libsqlStore.get("goal-libsql"))?.spentUsdMicros, 1_500_000);
+      };
+
+      const failFlag = { fail: true };
+      const clientA = createLibsqlGoalStore(openClient(failFlag));
+      const clientB = createLibsqlGoalStore(openClient());
+      await clientA.create({
+        slug: "goal-libsql",
+        goal: "Libsql goal",
+        ownerUserId: "u1",
+        budgetUsdMicros: 4_000_000,
+      });
+      await assert.rejects(
+        () =>
+          clientA.recordUsage({
+            idempotencyKey: "ls-1",
+            goalSlug: "goal-libsql",
+            sessionId: "s1",
+            costUsdMicros: 750_000,
+          }),
+        /Simulated interrupted write/u,
+      );
+      assert.equal((await clientA.get("goal-libsql"))?.spentUsdMicros, 0);
+
+      await clientA.recordUsage({
+        idempotencyKey: "ls-1",
+        goalSlug: "goal-libsql",
+        sessionId: "s1",
+        costUsdMicros: 750_000,
+      });
+      await clientB.recordUsage({
+        idempotencyKey: "ls-2",
+        goalSlug: "goal-libsql",
+        sessionId: "s2",
+        costUsdMicros: 750_000,
+      });
+      assert.equal((await clientA.get("goal-libsql"))?.spentUsdMicros, 1_500_000);
+
+      const reopened = createLibsqlGoalStore(openClient());
+      const replay = await reopened.recordUsage({
+        idempotencyKey: "ls-1",
+        goalSlug: "goal-libsql",
+        sessionId: "s1",
+        costUsdMicros: 750_000,
+      });
+      assert.equal(replay.applied, false);
+      assert.equal((await reopened.get("goal-libsql"))?.spentUsdMicros, 1_500_000);
+    } finally {
+      await rm(libsqlDir, { recursive: true, force: true });
+    }
   });
 });
