@@ -24,6 +24,11 @@ import {
   type ResolveHarnessModel,
 } from "#definitions/harness/model-stage.js";
 import { announce } from "#definitions/messages.js";
+import {
+  markOwned,
+  unmarkOwned,
+  withDefinitionsStateBatch,
+} from "#definitions/harness/state-store.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -702,12 +707,13 @@ export function harnessStepDraft(
         };
   const emptyPublicTools = once(() => HC.toPublicTools(baseTools, isSubagent));
   const runTools = runStage<ToolTable>(
-    () => baseTools,
+    () => ({ ...baseTools, entries: markOwned(new Map(baseTools.entries)) }),
     "Tools",
     () => baseRun(baseTools, [], emptyPublicTools),
   );
   const loadTools = once(async () => {
     let resolved = await runTools();
+    unmarkOwned(resolved.entries);
     if (outputSchema !== undefined) {
       const missing = !resolved.entries.has(REPLY_TOOL_NAME);
       const excluded = resolved.excludedTools?.has(REPLY_TOOL_NAME) === true;
@@ -730,11 +736,16 @@ export function harnessStepDraft(
     return withCtx(() => finalizeToolTable(resolved, isSubagent));
   });
   const loadPublicTools = once(async () => HC.toPublicTools(await loadTools(), isSubagent));
-  const loadSystem = runStage<readonly Section[]>(
-    () => [],
+  const runSystem = runStage<readonly Section[]>(
+    () => markOwned<Section[]>([]),
     "System",
     () => baseRun(EMPTY_TOOLS, [], loadPublicTools),
   );
+  const loadSystem = once(async () => {
+    const sections = await runSystem();
+    unmarkOwned(sections);
+    return sections;
+  });
   let turnContextReachedBottom = true;
   const runTurnContext = runStage<readonly EveModelMessage[]>(
     () => {
@@ -821,34 +832,36 @@ export async function resolveStep(
     }),
   );
   const withTurnContext = options?.evaluateTurnContext !== false;
-  try {
-    const stages: readonly (() => Promise<unknown>)[] = [
-      ...(options?.keepModel === true ? [] : [loadModelChoice]),
-      draft.tools,
-      draft.system,
-      draft.announcements,
-      ...(withTurnContext ? [draft.turnContext] : []),
-    ];
-    if (!hasNativeAsyncContext) {
-      for (const s of stages) await s();
-    } else {
-      await Promise.all(stages.map((s) => s()));
-    }
-    commitStagedState(container, stagedTurnContextState);
-    if (withTurnContext) {
-      if (draft.turnContextShortCircuited?.() === true) {
-        const projection = step.view?.().projection ?? currentProjection(container);
-        const turnId = projection !== undefined ? activeTurnIdOf(projection) : undefined;
-        if (turnId !== undefined) container.set(TurnContextEvaluatedKey, turnId);
-      } else if (container.has(TurnContextEvaluatedKey)) {
-        container.delete(TurnContextEvaluatedKey);
+  return await withDefinitionsStateBatch(container, async () => {
+    try {
+      const stages: readonly (() => Promise<unknown>)[] = [
+        ...(options?.keepModel === true ? [] : [loadModelChoice]),
+        draft.tools,
+        draft.system,
+        draft.announcements,
+        ...(withTurnContext ? [draft.turnContext] : []),
+      ];
+      if (!hasNativeAsyncContext) {
+        for (const s of stages) await s();
+      } else {
+        await Promise.all(stages.map((s) => s()));
       }
+      commitStagedState(container, stagedTurnContextState);
+      if (withTurnContext) {
+        if (draft.turnContextShortCircuited?.() === true) {
+          const projection = step.view?.().projection ?? currentProjection(container);
+          const turnId = projection !== undefined ? activeTurnIdOf(projection) : undefined;
+          if (turnId !== undefined) container.set(TurnContextEvaluatedKey, turnId);
+        } else if (container.has(TurnContextEvaluatedKey)) {
+          container.delete(TurnContextEvaluatedKey);
+        }
+      }
+      return { draft, turnContext: withTurnContext ? await draft.turnContext() : [] };
+    } catch (error) {
+      failController.abort(error);
+      throw error;
     }
-    return { draft, turnContext: withTurnContext ? await draft.turnContext() : [] };
-  } catch (error) {
-    failController.abort(error);
-    throw error;
-  }
+  });
 }
 
 const runStepModel = (step: StepSource, mode: "evaluate" | "read", run?: ValueRun) =>

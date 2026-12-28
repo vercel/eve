@@ -1,4 +1,5 @@
 import type { AlsContext } from "#context/container.js";
+import { HistoryStateKey } from "#context/keys.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { InstructionsDefinition } from "#definitions/authoring/instructions.js";
 import {
@@ -19,11 +20,13 @@ import {
   dynamicLayer,
   mergeAnnouncements,
 } from "#definitions/cached-slot.js";
+import { isOwned } from "#definitions/harness/state-store.js";
 import {
   section,
   SECTION_ORDER,
   type HarnessLayer,
   type HarnessStack,
+  type Section,
 } from "#definitions/harness/stack.js";
 
 export type { StaticInstructionEntry } from "#compiler/stack/compose-prompt.js";
@@ -143,28 +146,32 @@ export function dynamicInstructionsLayer(
     { id, label: resolver.logicalPath },
     async (evaluation) => ({ value: instructionOf(resolver, await evaluate(evaluation)) }),
     {
-      announcements: (lower, kept) => {
+      announcements: (lower, kept, run) => {
         const value = kept?.value;
         if (value === undefined) return lower;
         const instruction = value as Instruction | null;
+        if (instruction?.role !== "user") {
+          const previous = (run.where.call?.historyState ?? run.container.get(HistoryStateKey))
+            ?.announcements?.[id];
+          if (previous === undefined || previous === "") return lower;
+          return mergeAnnouncements(lower, { [id]: userInstruction(undefined, "") });
+        }
         return mergeAnnouncements(lower, {
-          [id]: userInstruction(
-            instruction?.role === "user" ? instruction.content : undefined,
-            digestOf(value),
-          ),
+          [id]: userInstruction(instruction.content, kept?.digest ?? digestOf(value)),
         });
       },
       system: (lower, kept) => {
         const instruction = kept?.value as Instruction | null | undefined;
-        return instruction?.role === "system" && instruction.content !== ""
-          ? [
-              ...lower,
-              section(id, instruction.content, {
-                order: SECTION_ORDER.dynamicInstructions,
-                part: "own",
-              }),
-            ]
-          : lower;
+        if (instruction?.role !== "system" || instruction.content === "") return lower;
+        const next = section(id, instruction.content, {
+          order: SECTION_ORDER.dynamicInstructions,
+          part: "own",
+        });
+        if (isOwned(lower)) {
+          (lower as Section[]).push(next);
+          return lower;
+        }
+        return [...lower, next];
       },
     },
   );

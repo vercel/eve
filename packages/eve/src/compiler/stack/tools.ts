@@ -60,7 +60,6 @@ import {
 } from "#tools/workflow-program-input.js";
 import {
   authoredEvaluate,
-  digestOf,
   dynamicLayer,
   entryVersions,
   mergeToolEntries,
@@ -68,6 +67,7 @@ import {
   slotsOf,
   type InternalContext,
 } from "#definitions/cached-slot.js";
+import { canonicalJson, digestCanonicalList } from "#definitions/memo-version.js";
 import { webSearchHarnessToolDefinition } from "#definitions/harness/context.js";
 import type { HarnessLayer, HarnessStack, ToolEntry } from "#definitions/harness/stack.js";
 import type { HarnessToolMap } from "#harness/types.js";
@@ -293,6 +293,7 @@ export interface ToolSource {
 const MAX_CACHED_KEYS_PER_DEFINITION = 16;
 
 interface CachedBuiltTool {
+  readonly canonicalDecl: string;
   readonly declaration: JsonObject;
   readonly slotDigest: string;
   readonly slotValue: readonly JsonObject[];
@@ -313,10 +314,12 @@ function cachedBuiltTool(
   if (hit !== undefined) return hit;
   const tool = liveTool(source, name, entry, nodeId);
   const decl = parseJsonValue(declaration(tool)) as JsonObject;
+  const canonicalDecl = canonicalJson(decl);
   const slotValue = [decl] as const;
   const built: CachedBuiltTool = {
+    canonicalDecl,
     declaration: decl,
-    slotDigest: digestOf(slotValue),
+    slotDigest: digestCanonicalList([canonicalDecl]),
     slotValue,
     tool,
   };
@@ -364,6 +367,7 @@ export function contributeTools(
     };
   }
   return {
+    digest: digestCanonicalList(built.map(({ canonicalDecl }) => canonicalDecl)),
     live: built.map(({ tool }) => tool),
     value: built.map(({ declaration: value }) => value),
   };

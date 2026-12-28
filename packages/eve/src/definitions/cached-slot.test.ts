@@ -11,10 +11,15 @@ import {
 import { createCoreAgent } from "#embed/core-agent.js";
 import { defineMemory } from "#public/memory/index.js";
 import { defineHarness } from "#shared/harness-definition.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { ChannelInstrumentationKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import {
+  ChannelInstrumentationKey,
+  HistoryStateKey,
+  SessionIdKey,
+  SessionKey,
+} from "#context/keys.js";
 import { resolveApprovalPolicy, type ApprovalContext } from "#approval/definition.js";
 import { evaluateApproval, type ApprovalMemory } from "#approval/evaluation.js";
 import type { ApprovalDecision } from "#approval/status.js";
@@ -49,9 +54,12 @@ import {
   dynamicTools as dynamicToolsWithHarness,
 } from "#compiler/stack/stack.fixtures.js";
 import {
+  DefinitionsStateKey,
   MEMOS_CAP,
+  digestOf,
   dynamicConnectionVersions,
   dynamicLayer,
+  evaluateDynamic,
   forgetSessionLive,
   installStack,
   memoBytes,
@@ -61,6 +69,10 @@ import {
   slotsOf,
   writeDefinitionsState,
 } from "#definitions/cached-slot.js";
+import * as frameModule from "#definitions/frame.js";
+import { dynamicInstructionsLayer } from "#execution/instructions/layer.js";
+import { toolLayerFor } from "#compiler/stack/tools.js";
+import * as jsonModule from "#shared/json.js";
 
 const user = (content: string): ModelMessage => ({ content, role: "user" });
 
@@ -1919,5 +1931,361 @@ describe("live caching and metadataOnly", () => {
     slowDone.resolve();
     await expect(pendingInstall).rejects.toThrow("first-install-boom");
     expect(slowFinished).toBe(true);
+  });
+});
+
+describe("dynamic slot scaling and copy-on-write state batching", () => {
+  const countDefinitionsWrites = (ctx: ContextContainer) => {
+    let writes = 0;
+    const orig = ctx.set.bind(ctx);
+    const spy = vi.spyOn(ctx, "set").mockImplementation((key, value) => {
+      if (key.name === DefinitionsStateKey.name) writes += 1;
+      return orig(key, value);
+    });
+    return {
+      count: () => writes,
+      reset: () => {
+        writes = 0;
+      },
+      restore: () => spy.mockRestore(),
+    };
+  };
+
+  const makeScaledStack = (count: number, memoTag: () => string): HarnessStack => {
+    const schema = z.object({ query: z.string() });
+    const toolLayers = Array.from({ length: count }, (_, i) => {
+      const def = defineTool({
+        description: `Scaled tool ${i}.`,
+        execute: async () => `ok:${i}`,
+        inputSchema: schema,
+      });
+      return toolLayerFor({
+        evaluate: async (ctx: DynamicContext) => {
+          await ctx.memo([memoTag(), `tool:${i}`], async () => ({ index: i, tag: memoTag() }));
+          return { [`scaled_tool_${i}`]: def };
+        },
+        kind: "tool",
+        logicalPath: `tools/scaled-${i}.ts`,
+        slug: `scaled-${i}`,
+        sourceId: `tools/scaled-${i}.ts`,
+        sourceKind: "module",
+      });
+    });
+    const instructionLayers = Array.from({ length: count }, (_, i) => {
+      const block = defineInstructions({ content: `Scaled instruction ${i}.` });
+      return dynamicInstructionsLayer({
+        evaluate: async (ctx: DynamicContext) => {
+          await ctx.memo([memoTag(), `instr:${i}`], async () => ({ section: i, tag: memoTag() }));
+          return block;
+        },
+        kind: "instructions",
+        logicalPath: `instructions/scaled-${i}.ts`,
+        slug: `scaled-${i}`,
+        sourceId: `instructions/scaled-${i}.ts`,
+        sourceKind: "module",
+      });
+    });
+    return {
+      activeStages: 0,
+      layers: [...toolLayers, ...instructionLayers],
+      naked: false,
+    };
+  };
+
+  const runEvalStep = (ctx: ContextContainer, stack: HarnessStack) =>
+    contextStorage.run(ctx, () =>
+      resolveStep(
+        { config: { harness: stack }, ctx, finalReplyOnly: false, session: {} },
+        { evaluate: { conversation: [user("go")] }, evaluateTurnContext: false },
+      ),
+    );
+
+  it("batches cold, warm, and turn-keyed memo updates in O(1) DefinitionsState writes for N=10 and N=100", async () => {
+    for (const count of [10, 100]) {
+      let tag = "turn-1";
+      const stack = makeScaledStack(count, () => tag);
+      const ctx = new ContextContainer();
+      ctx.set(SessionIdKey, `scale-${count}`);
+      enterSessionProjection(ctx, undefined);
+      const tracker = countDefinitionsWrites(ctx);
+      const frameSpy = vi.spyOn(frameModule, "sessionFrameOf");
+      const parseSpy = vi.spyOn(jsonModule, "parseJsonValue");
+
+      try {
+        const cold = await runEvalStep(ctx, stack);
+        expect(tracker.count()).toBe(1);
+        expect(frameSpy).toHaveBeenCalledTimes(1);
+        expect((await cold.draft.tools()).entries.size).toBe(count);
+        expect(await cold.draft.system()).toHaveLength(count);
+        expect(await cold.draft.announcements()).toEqual({});
+
+        tracker.reset();
+        frameSpy.mockClear();
+        parseSpy.mockClear();
+        await runEvalStep(ctx, stack);
+        expect(tracker.count()).toBe(0);
+        expect(frameSpy).toHaveBeenCalledTimes(1);
+        expect(parseSpy).toHaveBeenCalledTimes(count);
+
+        const beforeMemoUpdate = readDefinitionsState(ctx);
+        const beforeSlotsRef = beforeMemoUpdate.slots;
+        tracker.reset();
+        frameSpy.mockClear();
+        tag = "turn-2";
+        await runEvalStep(ctx, stack);
+        const afterMemoUpdate = readDefinitionsState(ctx);
+        expect(tracker.count()).toBe(1);
+        expect(frameSpy).toHaveBeenCalledTimes(1);
+        expect(afterMemoUpdate.slots).toBe(beforeSlotsRef);
+        expect(Object.keys(afterMemoUpdate.memos ?? {})).toHaveLength(count * 2);
+      } finally {
+        tracker.restore();
+        frameSpy.mockRestore();
+        parseSpy.mockRestore();
+      }
+    }
+  });
+
+  it("preserves copy-on-write snapshot immutability and mid-step read visibility", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "cow-visibility");
+    enterSessionProjection(ctx, undefined);
+    writeDefinitionsState(ctx, {
+      latest: { "*": 1 },
+      memos: { "tool::seed": { existing: "keep" } },
+      slots: {
+        "tool::seed": { digest: "seed-d", since: 1, value: [{ name: "seed" }] },
+      },
+    });
+    const before = readDefinitionsState(ctx);
+    const beforeSlotsSnapshot = structuredClone(before.slots);
+    const beforeMemosSnapshot = structuredClone(before.memos);
+
+    let seenSlotCountDuringInstall = 0;
+    let seenOwnMemoDuringInstall = false;
+    const layer = dynamicLayer(
+      {
+        id: "tool::visible",
+        install: (installCtx) => {
+          seenSlotCountDuringInstall = slotsOf(installCtx, "tool").length;
+          seenOwnMemoDuringInstall =
+            readDefinitionsState(installCtx).memos?.["tool::visible"] !== undefined;
+        },
+        label: "tools/visible.ts",
+      },
+      async (evalCtx) => {
+        await evalCtx.memo("k1", async () => ({ ok: true }));
+        return { value: [{ name: "visible" }] };
+      },
+      { tools: (lower) => lower },
+    );
+
+    await runEvalStep(ctx, { activeStages: 0, layers: [layer], naked: false });
+
+    expect(before.slots).toEqual(beforeSlotsSnapshot);
+    expect(before.memos).toEqual(beforeMemosSnapshot);
+    expect(seenSlotCountDuringInstall).toBe(2);
+    expect(seenOwnMemoDuringInstall).toBe(true);
+    expect(slotsOf(ctx, "tool")).toHaveLength(2);
+  });
+
+  it("omits emptied discarded arrays and emptied memos maps after batched cleanup", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "cleanup-empty");
+    enterSessionProjection(ctx, undefined);
+    writeDefinitionsState(ctx, {
+      discarded: ["tool::a", "tool::b"],
+      latest: { "*": 1 },
+      memos: {
+        "tool::a": { old: 1 },
+        "tool::b": { old: 2 },
+      },
+      slots: {
+        "tool::a": { digest: "da", since: 1, value: "a" },
+        "tool::b": { digest: "db", since: 1, value: "b" },
+      },
+    });
+
+    const stack: HarnessStack = {
+      activeStages: 0,
+      layers: ["a", "b"].map((name) =>
+        dynamicLayer(
+          { id: `tool::${name}`, label: `tools/${name}.ts` },
+          async () => ({ digest: `d${name}`, value: name }),
+          { tools: (lower) => lower },
+        ),
+      ),
+      naked: false,
+    };
+
+    const tracker = countDefinitionsWrites(ctx);
+    try {
+      await runEvalStep(ctx, stack);
+      expect(tracker.count()).toBe(1);
+    } finally {
+      tracker.restore();
+    }
+    const after = readDefinitionsState(ctx);
+    expect(after.discarded).toBeUndefined();
+    expect(after.memos).toBeUndefined();
+  });
+
+  it("persists failing-slot memos on flush while fencing late aborted sibling writes", async () => {
+    const failingCtx = new ContextContainer();
+    failingCtx.set(SessionIdKey, "failing-batch-memos");
+    enterSessionProjection(failingCtx, undefined);
+    const failingLayer = dynamicLayer(
+      { id: "tool::boom", label: "tools/boom.ts" },
+      async (evalCtx) => {
+        await evalCtx.memo("saved-before-throw", async () => ({ survived: true }));
+        throw new Error("slot-boom");
+      },
+      { tools: (lower) => lower },
+    );
+    await expect(
+      runEvalStep(failingCtx, { activeStages: 0, layers: [failingLayer], naked: false }),
+    ).rejects.toThrow(DefinitionFailedError);
+    expect(Object.values(readDefinitionsState(failingCtx).memos?.["tool::boom"] ?? {})).toEqual([
+      { survived: true },
+    ]);
+
+    const lateCtx = new ContextContainer();
+    lateCtx.set(SessionIdKey, "aborted-sibling-batch");
+    enterSessionProjection(lateCtx, undefined);
+    const gate = Promise.withResolvers<void>();
+    const lateInstr = dynamicInstructionsLayer({
+      evaluate: async () => {
+        await gate.promise;
+        return defineInstructions({ content: "Delayed instruction." });
+      },
+      kind: "instructions",
+      logicalPath: "instructions/delayed.ts",
+      slug: "delayed",
+      sourceId: "instructions/delayed.ts",
+      sourceKind: "module",
+    });
+    const blockingHarness = defineHarness({
+      instructions: () => [],
+      turnContext: async () => {
+        await Promise.resolve();
+        throw new Error("turn-context-abort");
+      },
+    });
+    const stack: HarnessStack = {
+      activeStages: 0,
+      layers: [{ definition: blockingHarness.layers[0], id: "outer", label: "outer" }, lateInstr],
+      naked: false,
+    };
+    await expect(
+      contextStorage.run(lateCtx, () =>
+        resolveStep(
+          { config: { harness: stack }, ctx: lateCtx, finalReplyOnly: false, session: {} },
+          { evaluate: { conversation: [user("hi")] }, evaluateTurnContext: true },
+        ),
+      ),
+    ).rejects.toThrow(DefinitionFailedError);
+    gate.resolve();
+    for (let i = 0; i < 6; i += 1) await new Promise<void>((r) => setImmediate(r));
+    expect(slotsOf(lateCtx, "instructions")).toEqual([]);
+  });
+
+  it("supports unbatched direct evaluateDynamic calls, batched restoreStack, and user-to-system announcement clearing", async () => {
+    const directCtx = new ContextContainer();
+    directCtx.set(SessionIdKey, "direct-eval");
+    enterSessionProjection(directCtx, undefined);
+    const directKept = await evaluateDynamic(
+      {
+        container: directCtx,
+        getModel: async () => undefined,
+        getTools: async () => ({}),
+        mode: "evaluate",
+        model: undefined,
+        system: [],
+        tools: { connections: [], entries: new Map(), skills: new Map() },
+        where: { history: [user("hi")] },
+      },
+      { id: "tool::direct", label: "tools/direct.ts" },
+      async (evalCtx) => {
+        await evalCtx.memo("direct-key", async () => "direct-val");
+        return { value: "direct-slot" };
+      },
+    );
+    expect(directKept?.value).toBe("direct-slot");
+    expect(readDefinitionsState(directCtx).slots?.["tool::direct"]?.value).toBe("direct-slot");
+    expect(Object.values(readDefinitionsState(directCtx).memos?.["tool::direct"] ?? {})).toEqual([
+      "direct-val",
+    ]);
+
+    let role: "user" | "system" = "user";
+    const switching = dynamicInstructionsLayer({
+      evaluate: () => defineInstructions({ content: "Dynamic guidance.", role }),
+      kind: "instructions",
+      logicalPath: "instructions/switch.ts",
+      slug: "switch",
+      sourceId: "instructions/switch.ts",
+      sourceKind: "module",
+    });
+    const switchCtx = new ContextContainer();
+    switchCtx.set(SessionIdKey, "switch-role");
+    enterSessionProjection(switchCtx, undefined);
+    const switchStack: HarnessStack = { activeStages: 0, layers: [switching], naked: false };
+
+    const asUser = await runEvalStep(switchCtx, switchStack);
+    const userAnn = await asUser.draft.announcements();
+    expect(userAnn["instructions:switch"]?.value).toBeTruthy();
+    switchCtx.set(HistoryStateKey, {
+      announcements: { "instructions:switch": userAnn["instructions:switch"]!.value },
+    });
+
+    role = "system";
+    const asSystem = await runEvalStep(switchCtx, switchStack);
+    const clearedAnn = await asSystem.draft.announcements();
+    expect(clearedAnn["instructions:switch"]?.value).toBe("");
+    expect(clearedAnn["instructions:switch"]?.render("prev")).toBeUndefined();
+
+    const restoreCtx = freshProcess(switchCtx);
+    const restoreTracker = countDefinitionsWrites(restoreCtx);
+    try {
+      await contextStorage.run(restoreCtx, () =>
+        restoreDefinitions(restoreCtx, { harness: switchStack }),
+      );
+      expect(restoreTracker.count()).toBeLessThanOrEqual(1);
+    } finally {
+      restoreTracker.restore();
+    }
+
+    const schema = z.object({ id: z.string() });
+    const toolA = defineTool({
+      description: "Tool A.",
+      execute: async () => "a",
+      inputSchema: schema,
+    });
+    const toolB = defineTool({
+      description: "Tool B.",
+      execute: async () => "b",
+      inputSchema: schema,
+    });
+    const multiToolLayer = toolLayerFor({
+      evaluate: () => ({ multi_a: toolA, multi_b: toolB }),
+      kind: "tool",
+      logicalPath: "tools/multi.ts",
+      slug: "multi",
+      sourceId: "tools/multi.ts",
+      sourceKind: "module",
+    });
+    const multiCtx = new ContextContainer();
+    multiCtx.set(SessionIdKey, "multi-tool-digest");
+    enterSessionProjection(multiCtx, undefined);
+    const multiStack: HarnessStack = { activeStages: 0, layers: [multiToolLayer], naked: false };
+    await runEvalStep(multiCtx, multiStack);
+    const multiSlot = readDefinitionsState(multiCtx).slots?.["tool::multi"];
+    expect(multiSlot?.digest).toBe(digestOf(multiSlot!.value));
+    const parseSpy = vi.spyOn(jsonModule, "parseJsonValue");
+    try {
+      await runEvalStep(multiCtx, multiStack);
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 });
