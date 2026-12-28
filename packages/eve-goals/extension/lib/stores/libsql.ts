@@ -10,11 +10,22 @@ import type {
 } from "../host.ts";
 import { GoalInputError } from "../input-error.ts";
 
-/** Minimal libSQL client contract compatible with `@libsql/client`. */
-export interface LibsqlClient {
+/** Minimal libSQL statement executor shared by clients and transactions. */
+export interface LibsqlExecutor {
   execute(
     stmt: string | { sql: string; args?: Array<string | number | null> },
   ): Promise<{ rows: Array<Record<string, unknown>> }>;
+}
+
+/** Minimal libSQL transaction handle compatible with `@libsql/client`. */
+export interface LibsqlTransaction extends LibsqlExecutor {
+  commit(): Promise<void>;
+  rollback(): Promise<void>;
+}
+
+/** Minimal libSQL client contract compatible with `@libsql/client`. */
+export interface LibsqlClient extends LibsqlExecutor {
+  transaction(mode?: "write" | "read" | "deferred"): Promise<LibsqlTransaction>;
 }
 
 function rowToRecord(row: Record<string, unknown>): GoalRecord {
@@ -86,11 +97,28 @@ export function createLibsqlGoalStore(
     await initialized;
   }
 
-  async function getRow(slug: string): Promise<GoalRecord | null> {
+  async function runTx<T>(fn: (tx: LibsqlExecutor) => Promise<T>): Promise<T> {
     await ensureSchema();
-    const res = await client.execute({ sql: "SELECT * FROM goals WHERE slug = ?", args: [slug] });
+    const tx = await client.transaction("write");
+    try {
+      const value = await fn(tx);
+      await tx.commit();
+      return value;
+    } catch (error) {
+      await tx.rollback();
+      throw error;
+    }
+  }
+
+  async function getRowFrom(exec: LibsqlExecutor, slug: string): Promise<GoalRecord | null> {
+    const res = await exec.execute({ sql: "SELECT * FROM goals WHERE slug = ?", args: [slug] });
     const row = res.rows[0];
     return row ? rowToRecord(row) : null;
+  }
+
+  async function getRow(slug: string): Promise<GoalRecord | null> {
+    await ensureSchema();
+    return getRowFrom(client, slug);
   }
 
   return {
@@ -168,87 +196,94 @@ export function createLibsqlGoalStore(
       terminal: "completed" | "failed" | "canceled",
       reason: string,
     ): Promise<GoalRecord | null> {
-      const row = await getRow(slug);
-      if (!row) return null;
-      if (HALTED_GOAL_STATES.has(row.state)) {
-        if (row.state === terminal) return row;
-        throw new GoalInputError(
-          `Goal "${slug}" is already "${row.state}" and cannot transition to "${terminal}".`,
-          409,
-          "goal_state_conflict",
-        );
-      }
-      const updatedAt = now().toISOString();
-      await client.execute({
-        sql: "UPDATE goals SET state = ?, reason = ?, updated_at = ? WHERE slug = ?",
-        args: [terminal, reason, updatedAt, slug],
+      return runTx(async (tx) => {
+        const row = await getRowFrom(tx, slug);
+        if (!row) return null;
+        if (HALTED_GOAL_STATES.has(row.state)) {
+          if (row.state === terminal) return row;
+          throw new GoalInputError(
+            `Goal "${slug}" is already "${row.state}" and cannot transition to "${terminal}".`,
+            409,
+            "goal_state_conflict",
+          );
+        }
+        const updatedAt = now().toISOString();
+        await tx.execute({
+          sql: "UPDATE goals SET state = ?, reason = ?, updated_at = ? WHERE slug = ?",
+          args: [terminal, reason, updatedAt, slug],
+        });
+        return { ...row, state: terminal, reason, updatedAt };
       });
-      return { ...row, state: terminal, reason, updatedAt };
     },
 
     async updateBudget(slug: string, budgetUsdMicros: number): Promise<GoalRecord | null> {
       if (!Number.isFinite(budgetUsdMicros) || budgetUsdMicros <= 0) {
         throw new GoalInputError("budgetUsdMicros must be positive.", 400, "invalid_budget");
       }
-      const row = await getRow(slug);
-      if (!row) return null;
-      if (HALTED_GOAL_STATES.has(row.state)) {
-        throw new GoalInputError(
-          `Goal "${slug}" is already "${row.state}" and its budget cannot be updated.`,
-          409,
-          "goal_state_conflict",
-        );
-      }
-      const updatedAt = now().toISOString();
-      await client.execute({
-        sql: "UPDATE goals SET budget_usd_micros = ?, updated_at = ? WHERE slug = ?",
-        args: [budgetUsdMicros, updatedAt, slug],
+      return runTx(async (tx) => {
+        const row = await getRowFrom(tx, slug);
+        if (!row) return null;
+        if (HALTED_GOAL_STATES.has(row.state)) {
+          throw new GoalInputError(
+            `Goal "${slug}" is already "${row.state}" and its budget cannot be updated.`,
+            409,
+            "goal_state_conflict",
+          );
+        }
+        const updatedAt = now().toISOString();
+        await tx.execute({
+          sql: "UPDATE goals SET budget_usd_micros = ?, updated_at = ? WHERE slug = ?",
+          args: [budgetUsdMicros, updatedAt, slug],
+        });
+        return { ...row, budgetUsdMicros, updatedAt };
       });
-      return { ...row, budgetUsdMicros, updatedAt };
     },
 
     async recordUsage(input: GoalUsage): Promise<GoalUsageResult> {
-      const row = await getRow(input.goalSlug);
-      if (!row) {
+      return runTx(async (tx) => {
+        const row = await getRowFrom(tx, input.goalSlug);
+        if (!row) {
+          return {
+            applied: false,
+            previousSpentUsdMicros: 0,
+            spentUsdMicros: 0,
+            budgetUsdMicros: 0,
+            state: "failed",
+          };
+        }
+        const dup = await tx.execute({
+          sql: "SELECT 1 FROM goal_usage_keys WHERE goal_slug = ? AND idempotency_key = ?",
+          args: [input.goalSlug, input.idempotencyKey],
+        });
+        if (dup.rows.length > 0) {
+          return {
+            applied: false,
+            previousSpentUsdMicros: row.spentUsdMicros,
+            spentUsdMicros: row.spentUsdMicros,
+            budgetUsdMicros: row.budgetUsdMicros,
+            state: row.state,
+          };
+        }
+        const delta = Math.max(0, Math.trunc(input.costUsdMicros));
+        const previousSpentUsdMicros = row.spentUsdMicros;
+        const spentUsdMicros = previousSpentUsdMicros + delta;
+        const updatedAt = now().toISOString();
+        await tx.execute({
+          sql: "INSERT INTO goal_usage_keys (goal_slug, idempotency_key) VALUES (?, ?)",
+          args: [input.goalSlug, input.idempotencyKey],
+        });
+        await tx.execute({
+          sql: "UPDATE goals SET spent_usd_micros = spent_usd_micros + ?, updated_at = ? WHERE slug = ?",
+          args: [delta, updatedAt, input.goalSlug],
+        });
         return {
-          applied: false,
-          previousSpentUsdMicros: 0,
-          spentUsdMicros: 0,
-          budgetUsdMicros: 0,
-          state: "failed",
-        };
-      }
-      const dup = await client.execute({
-        sql: "SELECT 1 FROM goal_usage_keys WHERE goal_slug = ? AND idempotency_key = ?",
-        args: [input.goalSlug, input.idempotencyKey],
-      });
-      if (dup.rows.length > 0) {
-        return {
-          applied: false,
-          previousSpentUsdMicros: row.spentUsdMicros,
-          spentUsdMicros: row.spentUsdMicros,
+          applied: true,
+          previousSpentUsdMicros,
+          spentUsdMicros,
           budgetUsdMicros: row.budgetUsdMicros,
           state: row.state,
         };
-      }
-      const previousSpentUsdMicros = row.spentUsdMicros;
-      const spentUsdMicros = previousSpentUsdMicros + Math.max(0, Math.trunc(input.costUsdMicros));
-      const updatedAt = now().toISOString();
-      await client.execute({
-        sql: "INSERT INTO goal_usage_keys (goal_slug, idempotency_key) VALUES (?, ?)",
-        args: [input.goalSlug, input.idempotencyKey],
       });
-      await client.execute({
-        sql: "UPDATE goals SET spent_usd_micros = ?, updated_at = ? WHERE slug = ?",
-        args: [spentUsdMicros, updatedAt, input.goalSlug],
-      });
-      return {
-        applied: true,
-        previousSpentUsdMicros,
-        spentUsdMicros,
-        budgetUsdMicros: row.budgetUsdMicros,
-        state: row.state,
-      };
     },
 
     async registerSession(sessionId: string, goalSlug: string): Promise<void> {

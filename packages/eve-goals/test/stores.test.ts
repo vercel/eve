@@ -526,19 +526,34 @@ describe("createGoalHook", () => {
     assert.equal((await rehydrated.get("goal-board"))?.goal, "Board goal");
 
     const memDb = new DatabaseSync(":memory:");
-    const libsqlClient: LibsqlClient = {
-      async execute(stmt) {
-        if (typeof stmt === "string") {
-          memDb.exec(stmt);
-          return { rows: [] };
-        }
-        const prepared = memDb.prepare(stmt.sql);
-        const args = stmt.args ?? [];
-        if (/^\s*SELECT\b/iu.test(stmt.sql)) {
-          return { rows: prepared.all(...args) as Array<Record<string, unknown>> };
-        }
-        prepared.run(...args);
+    const execSql = async (
+      stmt: string | { sql: string; args?: Array<string | number | null> },
+    ) => {
+      if (typeof stmt === "string") {
+        memDb.exec(stmt);
         return { rows: [] };
+      }
+      const prepared = memDb.prepare(stmt.sql);
+      const args = stmt.args ?? [];
+      if (/^\s*SELECT\b/iu.test(stmt.sql)) {
+        return { rows: prepared.all(...args) as Array<Record<string, unknown>> };
+      }
+      prepared.run(...args);
+      return { rows: [] };
+    };
+    const libsqlClient: LibsqlClient = {
+      execute: execSql,
+      async transaction() {
+        memDb.exec("BEGIN IMMEDIATE");
+        return {
+          execute: execSql,
+          async commit() {
+            memDb.exec("COMMIT");
+          },
+          async rollback() {
+            memDb.exec("ROLLBACK");
+          },
+        };
       },
     };
     const libsqlStore = createLibsqlGoalStore(libsqlClient);
@@ -549,5 +564,18 @@ describe("createGoalHook", () => {
       budgetUsdMicros: 4_000_000,
     });
     assert.equal((await libsqlStore.get("goal-libsql"))?.budgetUsdMicros, 4_000_000);
+    await libsqlStore.recordUsage({
+      idempotencyKey: "ls-1",
+      goalSlug: "goal-libsql",
+      sessionId: "s1",
+      costUsdMicros: 750_000,
+    });
+    await libsqlStore.recordUsage({
+      idempotencyKey: "ls-2",
+      goalSlug: "goal-libsql",
+      sessionId: "s1",
+      costUsdMicros: 750_000,
+    });
+    assert.equal((await libsqlStore.get("goal-libsql"))?.spentUsdMicros, 1_500_000);
   });
 });
