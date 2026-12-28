@@ -5,7 +5,7 @@ import {
   EVE_SESSION_ATTRIBUTE,
 } from "#execution/eve-workflow-attributes.js";
 import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
-import { getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
+import { getHookByToken, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { startWorkflowOnDeployment } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { workflowEntryReference } from "#hosts/workflow/runtime/workflow-references.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
@@ -65,6 +65,17 @@ export async function startCodeUpgradeSuccessorStep(input: {
   }
 }
 startCodeUpgradeSuccessorStep.maxRetries = 0;
+
+export async function isCodeUpgradeConfirmOpenStep(token: string): Promise<boolean> {
+  "use step";
+  try {
+    await getHookByToken(token);
+    return true;
+  } catch (error) {
+    if (HookNotFoundError.is(error)) return false;
+    throw error;
+  }
+}
 
 export async function resumeCodeUpgradeHookStep(token: string, payload: unknown): Promise<void> {
   "use step";

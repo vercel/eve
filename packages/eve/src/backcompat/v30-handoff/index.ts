@@ -9,6 +9,8 @@ import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 
 export const SESSION_INBOX_CODE_UPGRADE_METADATA_KEY = "codeUpgrade";
 
+const LEGACY_V30_CHECKPOINT_VERSION = 21;
+
 export interface LegacyV30HandoffInput {
   readonly activationToken: string;
   readonly attemptKey?: string;
@@ -87,7 +89,9 @@ export function parseLegacyV30Handoff(
   input: LegacyV30HandoffInput,
 ): ParsedLegacyV30Handoff | undefined {
   const checkpoint = input.checkpoint;
-  if (!isObject(checkpoint)) return undefined;
+  if (!isObject(checkpoint) || checkpoint.version !== LEGACY_V30_CHECKPOINT_VERSION) {
+    return undefined;
+  }
   const sessionState = checkpoint.sessionState;
   if (
     !isDurableSessionState(sessionState) ||

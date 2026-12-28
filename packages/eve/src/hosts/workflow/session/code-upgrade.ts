@@ -22,6 +22,7 @@ import type { HarnessModelMessage } from "#harness/messages.js";
 import { claimHookOwnership, isHookConflictError } from "#hosts/workflow/runtime/hook-ownership.js";
 import {
   forwardCodeUpgradePayloadsStep,
+  isCodeUpgradeConfirmOpenStep,
   resumeCodeUpgradeHookStep,
   startCodeUpgradeSuccessorStep,
 } from "#hosts/workflow/session/code-upgrade-steps.js";
@@ -202,6 +203,9 @@ export async function runWorkflowUpgradeSuccessor(
 ): Promise<WorkflowEntryResult> {
   if (upgrade.sessionState.version !== DURABLE_SESSION_VERSION) {
     await resumeCodeUpgradeHookStep(upgrade.confirmToken, { ok: false });
+    return { output: "" };
+  }
+  if (!(await isCodeUpgradeConfirmOpenStep(upgrade.confirmToken))) {
     return { output: "" };
   }
   const inbox = createSessionInbox(workflowInboxTransport(upgrade.sessionId));

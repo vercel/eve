@@ -77,6 +77,7 @@ vi.mock("#hosts/workflow/session-inbox/workflow-transport.js", () => ({
 
 vi.mock("#hosts/workflow/session/code-upgrade-steps.js", () => ({
   forwardCodeUpgradePayloadsStep: async () => {},
+  isCodeUpgradeConfirmOpenStep: async () => true,
   resumeCodeUpgradeHookStep: async (token: string, payload: unknown) => {
     mocks.resumedHooks.push({ payload, token });
   },
@@ -187,10 +188,33 @@ describe("Workflow <1.31 -> 1.31+ code upgrade bridge", () => {
     expect(result).toEqual({ output: "" });
     expect(mocks.claimed).toEqual([]);
     expect(mocks.runPreparedCalls).toEqual([]);
+    const preV21 = await runLegacyV30HandoffSuccessor({
+      activationToken: "wrun_v20:handoff:0",
+      checkpoint: {
+        admittedDeliveryKeys: [],
+        history: [],
+        serializedContext: {},
+        sessionState: createDurableSessionState({
+          session: { compaction: {}, continuationToken: "", sessionId: "wrun_v20", state: {} },
+        }),
+        sessionTimeoutMs: false,
+        version: 20,
+      },
+      kind: "handoff",
+      sessionId: "wrun_v20",
+      sessionWritable: new WritableStream<Uint8Array>(),
+    });
+    expect(preV21).toEqual({ output: "" });
+    expect(mocks.claimed).toEqual([]);
+    expect(mocks.runPreparedCalls).toEqual([]);
     expect(mocks.resumedHooks).toEqual([
       {
         payload: { kind: "incompatible", payloads: [], reason: "checkpoint-version" },
         token: "wrun_ancient:handoff:0",
+      },
+      {
+        payload: { kind: "incompatible", payloads: [], reason: "checkpoint-version" },
+        token: "wrun_v20:handoff:0",
       },
     ]);
   });
