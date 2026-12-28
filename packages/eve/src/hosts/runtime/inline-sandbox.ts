@@ -108,6 +108,34 @@ async function collectWorkspaceSeedFiles(
   return files;
 }
 
+function deterministicInlineSandboxRevision(input: {
+  readonly agentName: string;
+  readonly nodeId: string;
+  readonly prepareFn?: unknown;
+  readonly providerName: string;
+  readonly workspaceSourcePaths?: readonly string[];
+}): string {
+  const hash = createHash("sha256");
+  hash.update(`agent:${input.agentName}\0`);
+  hash.update(`node:${input.nodeId}\0`);
+  hash.update(`provider:${input.providerName}\0`);
+  const deploymentRevision =
+    process.env.VERCEL_DEPLOYMENT_ID?.trim() ||
+    process.env.EVE_CODE_REVISION?.trim() ||
+    process.env.WORKFLOW_DEPLOYMENT_ID?.trim() ||
+    "";
+  hash.update(`rev:${deploymentRevision}\0`);
+  if (typeof input.prepareFn === "function") {
+    hash.update(`prepare:${Function.prototype.toString.call(input.prepareFn)}\0`);
+  }
+  if (input.workspaceSourcePaths !== undefined && input.workspaceSourcePaths.length > 0) {
+    for (const sourcePath of [...input.workspaceSourcePaths].sort()) {
+      hash.update(`ws:${sourcePath}\0`);
+    }
+  }
+  return `inline:${input.agentName}:${hash.digest("hex").slice(0, 32)}`;
+}
+
 export function normalizeInlineSandbox(
   sandbox: InlineSandboxDefinition,
   agentName: string,
@@ -197,7 +225,13 @@ export function normalizeInlineSandbox(
         ? `inline:${agentName}:${explicitRevision}`
         : provider.prepare === undefined && !hasWorkspaceSources
           ? `inline:${agentName}:${provider.providerName}:static`
-          : `inline:${agentName}:${crypto.randomUUID()}`;
+          : deterministicInlineSandboxRevision({
+              agentName,
+              nodeId,
+              prepareFn: provider.prepare,
+              providerName: provider.providerName,
+              workspaceSourcePaths,
+            });
   const projectRoot = process.cwd();
   let preparedPromise: Promise<SandboxPreparedArtifactsManifest> | undefined;
   const prepare = () => {

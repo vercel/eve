@@ -1,6 +1,7 @@
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { eveGlobal } from "#shared/eve-global.js";
+import { truncateForTag } from "#shared/normalize-attributes.js";
 import { createUlid as ulid } from "#shared/ulid.js";
 import {
   concatBytes,
@@ -38,6 +39,7 @@ import type { SessionStorage } from "#hosts/fenced/storage.js";
 
 export const WORKFLOW_NAME = "eve/session";
 export const TOKEN_PREFIX = "eve:session:";
+export const ALIAS_TOKEN_PREFIX = "eve:actor:alias:";
 const SUBAGENT_MARKER = "::sub::";
 const DEFAULT_INLINE_PAYLOAD_LIMIT_BYTES = 256 * 1024;
 const DEFAULT_QUEUE_NAMESPACE = "eve";
@@ -85,6 +87,7 @@ interface LocalLineFeed {
   active: boolean;
   closed: boolean;
   readonly lines: Map<number, ConfirmedLine>;
+  readonly oobSubscribers: Set<(entry: EphemeralProgress) => void>;
   readonly progressSubscribers: Set<(entry: EphemeralProgress) => void>;
   readonly waiters: Set<() => void>;
 }
@@ -95,6 +98,7 @@ export interface WorldSessionRecord extends Omit<
 > {
   readonly agentKey?: string;
   readonly consecutiveCutoffs?: number;
+  readonly idleTimeoutAt?: number;
   readonly linesDirty?: true;
   readonly historyTail?: readonly HarnessModelMessage[];
   readonly stagedLines?: readonly { readonly seq: number; readonly line: StoredLine }[];
@@ -143,7 +147,8 @@ export type StreamEntry =
   | { readonly kind: "line"; readonly seq: number; readonly epoch: number; readonly json: string }
   | { readonly kind: "skip"; readonly seq: number; readonly epoch: number }
   | { readonly kind: "mark"; readonly epoch: number; readonly nonce: string }
-  | { readonly kind: "progress"; readonly epoch: number; readonly json: string };
+  | { readonly kind: "progress"; readonly epoch: number; readonly json: string }
+  | { readonly kind: "oob"; readonly epoch: number; readonly json: string };
 
 export interface WakeInput {
   readonly eve: 1;
@@ -151,12 +156,20 @@ export interface WakeInput {
   readonly reason: "alarm" | "backstop" | "handover" | "drive";
   readonly agentKey?: string;
   readonly route?: readonly string[];
+  readonly traceCarrier?: Readonly<Record<string, string>>;
   readonly wakeAt?: number;
+}
+
+export interface CreateSessionOptions {
+  readonly attributes?: Readonly<Record<string, unknown>>;
 }
 
 export interface WorldIoConfig {
   readonly world: WorldPort;
   readonly blobStore?: BlobStore;
+  readonly createSessionOptions?:
+    | CreateSessionOptions
+    | ((sessionId: string) => CreateSessionOptions | undefined);
   readonly encryption?: WorldEncryption;
   readonly getEncryptionKeyForRun?: (
     runId: string,
@@ -248,6 +261,7 @@ export function createLineFilter(
       return next;
     },
     accept(entry: StreamEntry): boolean {
+      if (entry.kind === "oob") return true;
       if (entry.epoch < epoch) return false;
       epoch = entry.epoch;
       if (entry.kind === "mark") return false;
@@ -290,6 +304,66 @@ function remember<V>(map: Map<string, V>, key: string, value: V, limit = WARM_RU
   map.set(key, value);
   if (map.size > limit) map.delete(map.keys().next().value!);
   return value;
+}
+
+function normalizeRunAttributes(
+  raw: Readonly<Record<string, unknown>> | undefined,
+): Record<string, string> | undefined {
+  if (raw === undefined) return undefined;
+  const normalized: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined || value === null) continue;
+    const stringValue =
+      typeof value === "string"
+        ? value
+        : typeof value === "number" || typeof value === "boolean"
+          ? String(value)
+          : JSON.stringify(value);
+    if (stringValue !== undefined) {
+      normalized[key] = truncateForTag(stringValue);
+    }
+  }
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
+function mergeSessionAttributes(
+  configured: WorldIoConfig["createSessionOptions"],
+  override: CreateSessionOptions | undefined,
+  sessionId: string,
+): Readonly<Record<string, unknown>> | undefined {
+  const base = typeof configured === "function" ? configured(sessionId) : configured;
+  if (base?.attributes === undefined) return override?.attributes;
+  if (override?.attributes === undefined) return base.attributes;
+  return { ...base.attributes, ...override.attributes };
+}
+
+function extractAliasSessionId(metadata: unknown): string | undefined {
+  if (metadata === undefined || metadata === null) return undefined;
+  if (metadata instanceof Uint8Array) {
+    try {
+      const parsed = JSON.parse(text.decode(metadata)) as { readonly sessionId?: unknown };
+      return typeof parsed?.sessionId === "string" && parsed.sessionId.length > 0
+        ? parsed.sessionId
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof metadata === "string") {
+    try {
+      const parsed = JSON.parse(metadata) as { readonly sessionId?: unknown };
+      return typeof parsed?.sessionId === "string" && parsed.sessionId.length > 0
+        ? parsed.sessionId
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof metadata === "object") {
+    const candidate = (metadata as { readonly sessionId?: unknown }).sessionId;
+    return typeof candidate === "string" && candidate.length > 0 ? candidate : undefined;
+  }
+  return undefined;
 }
 
 export function createRunIo(config: WorldIoConfig, specVersion: number) {
@@ -444,7 +518,11 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return handle;
   };
 
-  const resolve = async (sessionId: string, create: boolean): Promise<RunHandle | undefined> => {
+  const resolve = async (
+    sessionId: string,
+    create: boolean,
+    createOptions?: CreateSessionOptions,
+  ): Promise<RunHandle | undefined> => {
     const token = `${TOKEN_PREFIX}${sessionId}`;
     const hook = await world.hooks.getByToken(token).catch((error: unknown) => {
       if (errorNamed(error, "HookNotFoundError")) return undefined;
@@ -462,9 +540,16 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
             : `wrun_${minted}`;
       const deploymentId = await resolveDeploymentId();
       const handle = await handleFor(sessionId, runId, undefined, deploymentId);
+      const attributes = normalizeRunAttributes(
+        mergeSessionAttributes(config.createSessionOptions, createOptions, sessionId),
+      );
       try {
         const created = await world.events.create(runId, {
           eventData: {
+            ...(attributes !== undefined && {
+              allowReservedAttributes: true as const,
+              attributes,
+            }),
             deploymentId,
             executionContext: {
               eveEncryption: handle.cipher.encrypted ? "aes-256-gcm" : "none",
@@ -548,7 +633,11 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return tracked;
   };
 
-  const openHandle = async (sessionId: string, create: boolean): Promise<RunHandle | undefined> => {
+  const openHandle = async (
+    sessionId: string,
+    create: boolean,
+    createOptions?: CreateSessionOptions,
+  ): Promise<RunHandle | undefined> => {
     const existing = handles.get(sessionId);
     if (existing !== undefined) {
       handles.delete(sessionId);
@@ -557,7 +646,69 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     const cached = await existing;
     if (cached !== undefined || !create)
       return cached ?? cache(sessionId, resolve(sessionId, false));
-    return cache(sessionId, resolve(sessionId, true));
+    return cache(sessionId, resolve(sessionId, true, createOptions));
+  };
+
+  const bindContinuationAlias = async (
+    sessionId: string,
+    token: string,
+    createOptions?: CreateSessionOptions,
+  ): Promise<void> => {
+    const handle = await openHandle(sessionId, true, createOptions);
+    if (handle === undefined) {
+      throw new Error(
+        `WorldActor could not open session "${sessionId}" to bind continuation alias.`,
+      );
+    }
+    const aliasToken = `${ALIAS_TOKEN_PREFIX}${token}`;
+    const correlationId = `hook_alias_${(await sha256Hex(utf8.encode(aliasToken))).slice(0, 26)}`;
+    const metadata = utf8.encode(JSON.stringify({ sessionId }));
+    try {
+      const result = await world.events.create(
+        handle.runId,
+        {
+          correlationId,
+          eventData: { metadata, token: aliasToken },
+          eventType: "hook_created",
+          specVersion,
+        },
+        { inBand: false },
+      );
+      if (result.event?.eventType === "hook_conflict") {
+        const conflicting = result.event.eventData?.conflictingRunId;
+        if (conflicting === handle.runId) return;
+        throw new Error(`Continuation alias "${token}" is already bound to another session run.`);
+      }
+    } catch (error) {
+      if (errorNamed(error, "EntityConflictError")) return;
+      if (errorNamed(error, "HookConflictError")) {
+        const conflicting = (error as { readonly conflictingRunId?: unknown }).conflictingRunId;
+        if (conflicting === handle.runId) return;
+      }
+      throw error;
+    }
+  };
+
+  const resolveContinuationAlias = async (token: string): Promise<string | undefined> => {
+    const aliasToken = `${ALIAS_TOKEN_PREFIX}${token}`;
+    const hook = await world.hooks.getByToken(aliasToken).catch((error: unknown) => {
+      if (errorNamed(error, "HookNotFoundError")) return undefined;
+      throw error;
+    });
+    if (hook === undefined) return undefined;
+    const fromMetadata = extractAliasSessionId(hook.metadata);
+    if (fromMetadata !== undefined) return fromMetadata;
+    const run = await world.runs
+      .get(hook.runId, { resolveData: "none" })
+      .catch((error: unknown) => {
+        if (errorNamed(error, "WorkflowRunNotFoundError")) return undefined;
+        throw error;
+      });
+    const startToken = run?.startHook?.token;
+    if (startToken !== undefined && startToken.startsWith(TOKEN_PREFIX)) {
+      return startToken.slice(TOKEN_PREFIX.length);
+    }
+    return undefined;
   };
 
   const adopt = (sessionId: string, run: WorldRun) =>
@@ -846,7 +997,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         ? `S ${entry.seq} ${entry.epoch}`
         : entry.kind === "progress"
           ? `P ${entry.epoch} ${entry.json}`
-          : `${entry.seq} ${entry.epoch} ${entry.json}`;
+          : entry.kind === "oob"
+            ? `O ${entry.epoch} ${entry.json}`
+            : `${entry.seq} ${entry.epoch} ${entry.json}`;
 
   const decodeEntry = async (handle: RunHandle, chunk: Uint8Array): Promise<StreamEntry> => {
     const raw = text.decode(await handle.cipher.open(chunk, handle.streamName));
@@ -872,6 +1025,13 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         epoch: Number(raw.slice(first + 1, second)),
         json: raw.slice(second + 1),
         kind: "progress",
+      };
+    }
+    if (head === "O") {
+      return {
+        epoch: Number(raw.slice(first + 1, second)),
+        json: raw.slice(second + 1),
+        kind: "oob",
       };
     }
     return {
@@ -959,6 +1119,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       firstSeq: expectedSeq,
       lines: new Map(),
       nextSeq: expectedSeq,
+      oobSubscribers: new Set(),
       progressSubscribers: new Set(),
       waiters: new Set(),
     });
@@ -1135,6 +1296,50 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     };
   };
 
+  const writeDirectLine = async (
+    handle: RunHandle,
+    epoch: number,
+    seq: number,
+    json: string,
+  ): Promise<void> => {
+    const chunk = await sealEntry(handle, { epoch, json, kind: "line", seq });
+    await writeChunks(world, handle.runId, handle.streamName, [chunk]);
+    const info = await world.streams
+      .getInfo(handle.runId, handle.streamName)
+      .catch(() => undefined);
+    if (
+      info !== undefined &&
+      info.tailIndex >= 0 &&
+      (confirmed.get(handle.runId)?.epoch ?? -1) <= epoch
+    ) {
+      remember(confirmed, handle.runId, { chunkIndex: info.tailIndex + 1, epoch, seq: seq + 1 });
+    }
+    const feed = feeds.get(handle.runId);
+    if (feed !== undefined && !feed.closed && seq >= feed.firstSeq) {
+      feed.epoch = Math.max(feed.epoch, epoch);
+      feed.lines.set(seq, { epoch, json, seq });
+      if (seq + 1 > feed.nextSeq) feed.nextSeq = seq + 1;
+      trimFeed(feed);
+      wakeFeed(feed);
+    }
+  };
+
+  const writeOutOfBandLine = async (
+    handle: RunHandle,
+    epoch: number,
+    json: string,
+  ): Promise<void> => {
+    const chunk = await sealEntry(handle, { epoch, json, kind: "oob" });
+    await writeChunks(world, handle.runId, handle.streamName, [chunk]);
+    const feed = feeds.get(handle.runId);
+    if (feed !== undefined && !feed.closed) {
+      for (const notify of feed.oobSubscribers) {
+        notify({ afterSeq: feed.nextSeq, epoch, json });
+      }
+      wakeFeed(feed);
+    }
+  };
+
   async function* readRawStream(
     handle: RunHandle,
     follow: boolean,
@@ -1215,15 +1420,30 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           (feed.nextSeq > cursor && views.get(handle.runId)?.record?.fence === feed.epoch));
       if (canUseFeed) {
         const pendingProgress: EphemeralProgress[] = [];
+        const pendingOob: EphemeralProgress[] = [];
         const onProgress = (entry: EphemeralProgress) => {
           pendingProgress.push(entry);
           if (pendingProgress.length > MAX_FEED_LINES) pendingProgress.shift();
         };
+        const onOob = (entry: EphemeralProgress) => {
+          pendingOob.push(entry);
+          if (pendingOob.length > MAX_FEED_LINES) pendingOob.shift();
+        };
         feed.progressSubscribers.add(onProgress);
+        feed.oobSubscribers.add(onOob);
         try {
           feedLoop: while (!signal?.aborted) {
             while (cursor < feed.nextSeq) {
               if (cursor < feed.firstSeq) break feedLoop;
+              while (pendingOob.length > 0 && pendingOob[0]!.afterSeq <= cursor) {
+                const nextOob = pendingOob.shift()!;
+                yield {
+                  epoch: nextOob.epoch,
+                  json: nextOob.json,
+                  seq: Math.max(0, nextOob.afterSeq - 1),
+                };
+                if (signal?.aborted) return;
+              }
               while (pendingProgress.length > 0 && pendingProgress[0]!.afterSeq <= cursor) {
                 const nextProgress = pendingProgress.shift()!;
                 if (nextProgress.afterSeq <= options.startIndex) continue;
@@ -1238,6 +1458,15 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
               cursor += 1;
               if (entry === undefined) continue;
               yield entry;
+              if (signal?.aborted) return;
+            }
+            while (pendingOob.length > 0 && pendingOob[0]!.afterSeq <= cursor) {
+              const nextOob = pendingOob.shift()!;
+              yield {
+                epoch: nextOob.epoch,
+                json: nextOob.json,
+                seq: Math.max(0, nextOob.afterSeq - 1),
+              };
               if (signal?.aborted) return;
             }
             while (pendingProgress.length > 0 && pendingProgress[0]!.afterSeq <= cursor) {
@@ -1257,6 +1486,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           }
         } finally {
           feed.progressSubscribers.delete(onProgress);
+          feed.oobSubscribers.delete(onOob);
         }
         if (signal?.aborted) return;
       }
@@ -1277,6 +1507,12 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       if (entry.kind === "progress") {
         if (filter.next > cursor) {
           yield { epoch: entry.epoch, json: entry.json, seq: filter.next - 1 };
+        }
+        continue;
+      }
+      if (entry.kind === "oob") {
+        if (filter.next >= cursor) {
+          yield { epoch: entry.epoch, json: entry.json, seq: Math.max(0, filter.next - 1) };
         }
         continue;
       }
@@ -1331,6 +1567,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   return {
     adopt,
     beginLocalFeed,
+    bindContinuationAlias,
     cas,
     completeRun,
     confirmedSeek,
@@ -1344,8 +1581,11 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     post,
     publishedThrough,
     readStream,
+    resolveContinuationAlias,
     topic,
     write,
+    writeDirectLine,
+    writeOutOfBandLine,
   };
 }
 

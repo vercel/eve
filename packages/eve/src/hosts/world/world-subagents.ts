@@ -13,6 +13,7 @@ import {
   type CoreModelResolver,
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
+import { readRemoteChildBinding, type RemoteChildBinding } from "#execution/child-binding.js";
 import { LiveStepScopeKey } from "#execution/core/step-session.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import {
@@ -53,10 +54,58 @@ export type WorldAgentOptions = Omit<
   readonly resolveModel?: CoreModelResolver;
 };
 
-export type WorldAgentRuntime = WorldActorRuntime & CoreActorRuntime;
+export type WorldAgentRuntime = WorldActorRuntime &
+  CoreActorRuntime & {
+    readChildBinding(
+      sessionId: string,
+      childSessionId: string,
+    ): Promise<RemoteChildBinding | undefined>;
+  };
 
 const isEnded = (record: SessionRecord | undefined) =>
   record?.state !== undefined && storedProjection(record.state).view.session.status === "ended";
+
+async function lookupWorldChildBinding(
+  sessionId: string,
+  childSessionId: string,
+  records: (sessionId: string) => Promise<SessionRecord | undefined>,
+  runIdOf?: (sessionId: string) => Promise<string | undefined>,
+): Promise<RemoteChildBinding | undefined> {
+  const direct = await readRemoteChildBinding(sessionId, childSessionId);
+  if (direct !== undefined) return direct;
+  const runId = await runIdOf?.(sessionId);
+  if (runId !== undefined && runId !== sessionId) {
+    const byRun = await readRemoteChildBinding(runId, childSessionId);
+    if (byRun !== undefined) return byRun;
+  }
+  const record = await records(sessionId);
+  const children = readChildSessionsState(record?.state);
+  for (const child of Object.values(children)) {
+    if (child.childSessionId !== childSessionId) continue;
+    const meta = child.metadata;
+    if (
+      meta !== undefined &&
+      typeof meta.callId === "string" &&
+      typeof meta.name === "string" &&
+      typeof meta.streamPath === "string" &&
+      typeof meta.url === "string"
+    ) {
+      return {
+        callId: meta.callId,
+        childSessionId,
+        ...(meta.dynamicBinding !== undefined && { dynamicBinding: meta.dynamicBinding }),
+        ...(typeof meta.earlierProtocol === "number" && {
+          earlierProtocol: meta.earlierProtocol,
+        }),
+        name: meta.name,
+        ...(typeof meta.resolverId === "string" && { resolverId: meta.resolverId }),
+        streamPath: meta.streamPath,
+        url: meta.url,
+      };
+    }
+  }
+  return undefined;
+}
 
 export function createWorldChildSessionsHost(
   subagents: Readonly<Record<string, CoreSubagentDefinition>>,
@@ -64,9 +113,10 @@ export function createWorldChildSessionsHost(
   records: (sessionId: string) => Promise<SessionRecord | undefined>,
   limits: (sessionId: string) => WorldDriveLimits | undefined = () => undefined,
   parentApproval?: Approval,
+  runIdOf?: (sessionId: string) => Promise<string | undefined>,
 ) {
   const { continuations: _parentOnly, ...childOptions } = options;
-  return createChildSessionsHost(subagents, {
+  const host = createChildSessionsHost(subagents, {
     baseRoute: options.route ?? [],
     child(target, definition, route) {
       const approval = combineApproval(parentApproval, definition.approval);
@@ -90,6 +140,11 @@ export function createWorldChildSessionsHost(
     now: options.now,
     parentRecord: records,
   });
+  return {
+    ...host,
+    readChildBinding: (sessionId: string, childSessionId: string) =>
+      lookupWorldChildBinding(sessionId, childSessionId, records, runIdOf),
+  };
 }
 
 export function createWorldAgentRuntime(
@@ -106,6 +161,7 @@ export function createWorldAgentRuntime(
     (sessionId) => base.getRecord(sessionId),
     (sessionId) => base.driveLimits(sessionId),
     agent.approval,
+    (sessionId) => base.runIdOf(sessionId),
   );
   const callerExternalUsage = options.externalUsage;
   const collectUnchargedWorldUsage = async (
@@ -235,6 +291,8 @@ export function createWorldAgentRuntime(
       }
       return child.handleQueueMessage(message, meta, driveOptions);
     },
+    readChildBinding: (sessionId, childSessionId) =>
+      sessionsHost.readChildBinding(sessionId, childSessionId),
     registerQueueHandler: (handler = (message, meta) => self.handleQueueMessage(message, meta)) =>
       base.registerQueueHandler(handler),
   };

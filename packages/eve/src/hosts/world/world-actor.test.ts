@@ -1,17 +1,43 @@
+import {
+  context as otelContext,
+  propagation as otelPropagation,
+  ROOT_CONTEXT,
+  type Context,
+} from "@opentelemetry/api";
 import type { LanguageModelV3StreamPart } from "@ai-sdk/provider";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { defineChannel } from "#definitions/authoring/channel.js";
+import { ContextContainer } from "#context/container.js";
+import {
+  AuthKey,
+  OccurrenceIdKey,
+  SandboxTerminalCleanupKey,
+  ScheduleIdKey,
+  ScheduleInstanceKey,
+  SessionIdKey,
+  ToolChannelKey,
+  ToolStubsKey,
+} from "#context/keys.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { positiveUsageOf } from "#hosts/fenced/child-sessions.js";
 import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
+import { normalizeInlineSandbox } from "#hosts/runtime/inline-sandbox.js";
+import { resolveChannelsFromConfig } from "#hosts/runtime/lower-agent-config.js";
+import {
+  createRuntimeStepLifecycle,
+  readPersistedCallbackBaseUrl,
+} from "#hosts/runtime/step-lifecycle.js";
 import { createWorldActorRuntime } from "#hosts/world/world-actor.js";
-import type { WorldPort } from "#hosts/world/world-port.js";
+import type { WorldEventCreate, WorldPort } from "#hosts/world/world-port.js";
 import { createWorldAgentRuntime } from "#hosts/world/world-subagents.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
+import { defineSandboxProvider } from "#sandbox/provider.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { createSimulatedWorld } from "#testing/simulated-world.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -2120,5 +2146,509 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       if (event.type === "content.delta") crossDeltas.push(event.data.delta);
     }
     expect(crossDeltas).toEqual(["tok-1 ", "tok-2 ", "tok-3 ", "tok-4 ", "tok-5"]);
+  });
+});
+
+function withHookAndAttributeWorld(
+  base: WorldPort,
+  options: { readonly stripMetadata?: boolean } = {},
+) {
+  const aliasHooks = new Map<
+    string,
+    { readonly hookId: string; readonly metadata?: unknown; readonly runId: string }
+  >();
+  const runAttributes = new Map<string, Readonly<Record<string, string>>>();
+  const createdEvents: WorldEventCreate[] = [];
+
+  const world: WorldPort = {
+    ...base,
+    events: {
+      ...base.events,
+      async create(runId, data, params) {
+        createdEvents.push(data);
+        if (data.eventType === "run_created" && data.eventData.attributes !== undefined) {
+          runAttributes.set(runId, data.eventData.attributes);
+        }
+        if (data.eventType === "hook_created") {
+          const existing = aliasHooks.get(data.eventData.token);
+          if (existing !== undefined) {
+            if (existing.runId === runId && existing.hookId === data.correlationId) {
+              throw Object.assign(new Error(`Hook "${data.correlationId}" already created`), {
+                name: "EntityConflictError",
+              });
+            }
+            return {
+              event: {
+                correlationId: data.correlationId,
+                eventData: {
+                  conflictingRunId: existing.runId,
+                  token: data.eventData.token,
+                },
+                eventId: "evnt_conflict",
+                eventType: "hook_conflict",
+              },
+            };
+          }
+          aliasHooks.set(data.eventData.token, {
+            hookId: data.correlationId,
+            metadata: options.stripMetadata ? undefined : data.eventData.metadata,
+            runId,
+          });
+          return {
+            event: {
+              correlationId: data.correlationId,
+              eventData: data.eventData,
+              eventId: "evnt_hook_created",
+              eventType: "hook_created",
+            },
+          };
+        }
+        return await base.events.create(runId, data, params);
+      },
+    },
+    hooks: {
+      async getByToken(token) {
+        const found = aliasHooks.get(token);
+        if (found !== undefined) {
+          return {
+            hookId: found.hookId,
+            ...(found.metadata !== undefined && { metadata: found.metadata }),
+            runId: found.runId,
+            token,
+          };
+        }
+        return await base.hooks.getByToken(token);
+      },
+    },
+    runs: {
+      ...base.runs,
+      async get(runId, params) {
+        const run = await base.runs.get(runId, params);
+        const attributes = runAttributes.get(runId);
+        return attributes === undefined ? run : { ...run, attributes };
+      },
+    },
+  };
+
+  return { createdEvents, runAttributes, world };
+}
+
+describe("WorldActor Milestone 2A hosted capabilities", () => {
+  it("stamps normalized run attributes on run_created with allowReservedAttributes", async () => {
+    const sim = createSimulatedWorld({ now: () => 1_000 });
+    const { createdEvents, runAttributes, world } = withHookAndAttributeWorld(
+      sim.world as WorldPort,
+    );
+
+    const runtime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Stamped."]).model,
+        modelContextWindowTokens: 128_000,
+        name: "attr-agent",
+      },
+      {
+        createSessionOptions: {
+          attributes: {
+            "$eve.agent": "attr-agent",
+            "$eve.session_readers": "user:alice",
+          },
+        },
+        world,
+      },
+    );
+
+    await runtime.deliver(
+      "s-attrs",
+      { message: "Hello" },
+      {
+        createSessionOptions: {
+          attributes: {
+            "$eve.session_address": "slack:C123:T456",
+            "$eve.invocation_id": "inv_1",
+          },
+        },
+      },
+    );
+
+    const runId = await runtime.runIdOf("s-attrs");
+    expect(runId).toBeDefined();
+    expect(runAttributes.get(runId!)).toEqual({
+      "$eve.agent": "attr-agent",
+      "$eve.invocation_id": "inv_1",
+      "$eve.session_address": "slack:C123:T456",
+      "$eve.session_readers": "user:alice",
+    });
+    const runCreated = createdEvents.find((event) => event.eventType === "run_created");
+    expect(
+      runCreated?.eventType === "run_created" && runCreated.eventData.allowReservedAttributes,
+    ).toBe(true);
+  });
+
+  it("binds and resolves O(1) continuation aliases with metadata and startHook fallback", async () => {
+    const sim = createSimulatedWorld({ now: () => 2_000 });
+    const withMeta = withHookAndAttributeWorld(sim.world as WorldPort);
+    const runtime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Hi."]).model,
+        modelContextWindowTokens: 128_000,
+        name: "alias-agent",
+      },
+      { world: withMeta.world },
+    );
+
+    await runtime.deliver("s-alias-1", { message: "Hello" });
+    await runtime.bindContinuationAlias("s-alias-1", "slack:C1:T1");
+    await runtime.bindContinuationAlias("s-alias-1", "slack:C1:T1");
+
+    expect(await runtime.resolveContinuationAlias("slack:C1:T1")).toBe("s-alias-1");
+    expect(await runtime.resolveContinuationAlias("slack:missing")).toBeUndefined();
+
+    await runtime.deliver("s-alias-2", { message: "Other" });
+    await expect(runtime.bindContinuationAlias("s-alias-2", "slack:C1:T1")).rejects.toThrow(
+      /already bound/,
+    );
+
+    const simFallback = createSimulatedWorld({ now: () => 3_000 });
+    const withoutMeta = withHookAndAttributeWorld(simFallback.world as WorldPort, {
+      stripMetadata: true,
+    });
+    const fallbackRuntime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Hi."]).model,
+        modelContextWindowTokens: 128_000,
+        name: "alias-fallback",
+      },
+      { world: withoutMeta.world },
+    );
+    await fallbackRuntime.deliver("s-alias-fallback", { message: "Hello" });
+    await fallbackRuntime.bindContinuationAlias("s-alias-fallback", "thread:99");
+    expect(await fallbackRuntime.resolveContinuationAlias("thread:99")).toBe("s-alias-fallback");
+  });
+
+  it("enforces sessionTimeoutMs, runs SandboxTerminalCleanupKey, and emits run_completed", async () => {
+    let clock = 100_000;
+    const sim = createSimulatedWorld({ now: () => clock });
+    const { createdEvents, world } = withHookAndAttributeWorld(sim.world as WorldPort);
+    const cleanupReasons: string[] = [];
+
+    const lifecycle = createRuntimeStepLifecycle();
+    const basePort = lifecycle.port;
+    const instrumentedLifecycle = {
+      ...basePort,
+      async openStep(args: Parameters<NonNullable<typeof basePort.openStep>>[0]) {
+        args.ctx.setVirtualContext(SandboxTerminalCleanupKey, async (reason) => {
+          cleanupReasons.push(reason);
+        });
+        return await basePort.openStep!(args);
+      },
+    };
+
+    const runtime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["First reply.", "Second reply."]).model,
+        modelContextWindowTokens: 128_000,
+        name: "timeout-agent",
+      },
+      {
+        hostPorts: { host: { stepLifecycle: instrumentedLifecycle } },
+        now: () => clock,
+        sessionTimeoutMs: 60_000,
+        world,
+      },
+    );
+
+    try {
+      await runtime.deliver("s-timeout", { message: "Turn 1" });
+      const afterFirst = await runtime.getRecord("s-timeout");
+      expect(afterFirst?.idleTimeoutAt).toBe(160_000);
+      expect(afterFirst?.wakeAt).toBe(160_000);
+
+      clock = 130_000;
+      await runtime.deliver("s-timeout", { message: "Turn 2" });
+      const afterSecond = await runtime.getRecord("s-timeout");
+      expect(afterSecond?.idleTimeoutAt).toBe(190_000);
+      expect(afterSecond?.wakeAt).toBe(190_000);
+
+      clock = 189_999;
+      await runtime.handleQueueMessage(sim.queued.at(-1)!.message);
+      expect(cleanupReasons).toEqual([]);
+
+      clock = 190_000;
+      await runtime.wake("s-timeout");
+      expect(cleanupReasons).toEqual(["completed"]);
+      expect(createdEvents.some((event) => event.eventType === "run_completed")).toBe(true);
+
+      const events: string[] = [];
+      for await (const event of runtime.stream("s-timeout", { follow: false })) {
+        if (event.type === "session.ended") events.push(`${event.type}:${event.data.outcome}`);
+      }
+      expect(events).toContain("session.ended:completed");
+    } finally {
+      await lifecycle.close();
+    }
+  });
+
+  it("captures traceCarrier into WakeInput and restores it in wakeFromQueue", async () => {
+    let clock = 500_000;
+    const sim = createSimulatedWorld({ now: () => clock });
+    const traceKey = Symbol("world-actor-test-trace");
+    const observedTraces: unknown[] = [];
+    let currentOtelCtx: Context = ROOT_CONTEXT;
+
+    otelContext.setGlobalContextManager({
+      active: () => currentOtelCtx,
+      bind: (_ctx, target) => target,
+      disable() {
+        currentOtelCtx = ROOT_CONTEXT;
+        return this;
+      },
+      enable() {
+        return this;
+      },
+      with(ctx, fn, thisArg, ...args) {
+        const previous = currentOtelCtx;
+        currentOtelCtx = ctx;
+        try {
+          const result = fn.apply(thisArg, args);
+          if (result instanceof Promise) {
+            return result.finally(() => {
+              currentOtelCtx = previous;
+            }) as ReturnType<typeof fn>;
+          }
+          currentOtelCtx = previous;
+          return result;
+        } catch (error) {
+          currentOtelCtx = previous;
+          throw error;
+        }
+      },
+    });
+    otelPropagation.setGlobalPropagator({
+      extract(ctx, carrier, getter) {
+        const value = getter.get(carrier, "traceparent");
+        return value !== undefined ? ctx.setValue(traceKey, value) : ctx;
+      },
+      fields: () => ["traceparent"],
+      inject(ctx, carrier, setter) {
+        const value = ctx.getValue(traceKey);
+        if (typeof value === "string") setter.set(carrier, "traceparent", value);
+      },
+    });
+
+    try {
+      const runtime = createWorldAgentRuntime(
+        {
+          model: createScriptedModel(() => {
+            observedTraces.push(otelContext.active().getValue(traceKey));
+            return "Traced reply.";
+          }).model,
+          modelContextWindowTokens: 128_000,
+          name: "trace-agent",
+        },
+        {
+          now: () => clock,
+          runInRequest: false,
+          world: sim.world as WorldPort,
+        },
+      );
+
+      await otelContext.with(
+        otelContext
+          .active()
+          .setValue(traceKey, "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+        async () => {
+          await runtime.deliver("s-trace", { message: "Trace me" });
+        },
+      );
+
+      const wakeEnvelope = sim.queued.at(-1)?.message as {
+        readonly input?: { readonly traceCarrier?: Readonly<Record<string, string>> };
+      };
+      expect(wakeEnvelope?.input?.traceCarrier).toEqual({
+        traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+      });
+
+      clock += 100;
+      await runtime.handleQueueMessage(wakeEnvelope);
+      expect(observedTraces).toEqual(["00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"]);
+    } finally {
+      otelPropagation.disable();
+      otelContext.disable();
+    }
+  });
+
+  it("reports getStreamTailInfo and emits out-of-band data on idle and active sessions", async () => {
+    const sim = createSimulatedWorld({ now: () => 600_000 });
+    let releaseTool!: () => void;
+    const toolGate = new Promise<void>((resolve) => {
+      releaseTool = resolve;
+    });
+    let toolEntered!: () => void;
+    const toolEnteredPromise = new Promise<void>((resolve) => {
+      toolEntered = resolve;
+    });
+
+    const runtime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel([
+          "First.",
+          { toolCall: { id: "hold-1", input: {}, name: "hold" } },
+          "Second.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        name: "emit-data-agent",
+        tools: {
+          hold: defineTool({
+            description: "Hold turn open.",
+            execute: async () => {
+              toolEntered();
+              await toolGate;
+              return { ok: true };
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      { world: sim.world as WorldPort },
+    );
+
+    expect(await runtime.getStreamTailInfo("s-missing")).toEqual({ tailIndex: -1 });
+
+    await runtime.deliver("s-emit", { message: "One" });
+    const tailBefore = await runtime.getStreamTailInfo("s-emit");
+    expect(tailBefore.tailIndex).toBeGreaterThanOrEqual(0);
+    expect(tailBefore.version).toBe("27");
+
+    await runtime.emitData("s-emit", {
+      data: { kind: "title", value: "Idle Title" },
+      meta: { at: "2026-12-28T00:00:00.000Z", endOfLine: true, position: { index: 0, line: 0 } },
+      type: "data.emitted",
+    });
+
+    const tailAfter = await runtime.getStreamTailInfo("s-emit");
+    expect(tailAfter.tailIndex).toBe(tailBefore.tailIndex + 1);
+
+    const activeTurn = runtime.deliver("s-emit", { message: "Two" });
+    await toolEnteredPromise;
+
+    await runtime.emitData("s-emit", {
+      data: { kind: "status", value: "Working..." },
+      meta: { at: "2026-12-28T00:00:01.000Z", endOfLine: true, position: { index: 0, line: 0 } },
+      type: "data.emitted",
+    });
+
+    releaseTool();
+    const second = await activeTurn;
+    expect(second.settledTurn?.output).toBe("Second.");
+
+    const dataValues: unknown[] = [];
+    for await (const event of runtime.stream("s-emit", { follow: false })) {
+      if (event.type === "data.emitted") dataValues.push(event.data);
+    }
+    expect(dataValues).toEqual([
+      { kind: "title", value: "Idle Title" },
+      { kind: "status", value: "Working..." },
+    ]);
+  });
+
+  it("persists callbackBaseUrl across cold lifecycle instances and binds ToolChannelKey, ToolStubsKey, and schedule keys", async () => {
+    const channels = resolveChannelsFromConfig({
+      notify: defineChannel({
+        routes: [{ handler: async () => new Response("ok"), method: "POST", path: "/notify" }],
+      }),
+    });
+
+    const firstLifecycle = createRuntimeStepLifecycle({
+      schedule: { definition: "daily-digest", instance: "inst-1", occurrenceId: "occ-1" },
+      toolStubs: { rules: [], token: "stub-tok-1" },
+    });
+    firstLifecycle.setCallbackBaseUrl("https://app.example.com/", "s-life");
+
+    const emptyHarness = { activeStages: 0, layers: [], naked: false };
+    const ctx1 = new ContextContainer();
+    ctx1.set(SessionIdKey, "s-life");
+    ctx1.set(AuthKey, null);
+    const scope1 = await firstLifecycle.bindNode({ channels }).openStep!({
+      abortSignal: new AbortController().signal,
+      ctx: ctx1,
+      harness: emptyHarness,
+      session: {
+        compaction: {},
+        continuationToken: "actor:s-life",
+        history: [],
+        sessionId: "s-life",
+      },
+    });
+    expect(ctx1.get(CallbackBaseUrlKey)).toBe("https://app.example.com");
+    expect(ctx1.get(ScheduleIdKey)).toBe("daily-digest");
+    expect(ctx1.get(ScheduleInstanceKey)).toBe("inst-1");
+    expect(ctx1.get(OccurrenceIdKey)).toBe("occ-1");
+    expect(ctx1.get(ToolStubsKey)).toEqual({ rules: [], token: "stub-tok-1" });
+    expect(ctx1.get(ToolChannelKey)?.to).toBeTypeOf("function");
+
+    const committed = await scope1.commit!(scope1.session);
+    expect(readPersistedCallbackBaseUrl(committed.state)).toBe("https://app.example.com");
+    await firstLifecycle.close();
+
+    const coldLifecycle = createRuntimeStepLifecycle();
+    const ctx2 = new ContextContainer();
+    ctx2.set(SessionIdKey, "s-life");
+    ctx2.set(AuthKey, null);
+    await coldLifecycle.port.openStep!({
+      abortSignal: new AbortController().signal,
+      ctx: ctx2,
+      harness: emptyHarness,
+      session: committed,
+    });
+    expect(ctx2.get(CallbackBaseUrlKey)).toBe("https://app.example.com");
+    await coldLifecycle.close();
+  });
+
+  it("hashes inline sandbox sourceRevision deterministically across cold starts", () => {
+    const prevDeployId = process.env.VERCEL_DEPLOYMENT_ID;
+    const prevCodeRev = process.env.EVE_CODE_REVISION;
+    const env = defineSandboxProvider({
+      environment: () => ({
+        onSessionEnd: async () => undefined,
+        prepare: async () => ({}),
+        resume: async () => {
+          throw new Error("not used");
+        },
+        start: async () => {
+          throw new Error("not used");
+        },
+      }),
+      name: "test-sandbox",
+    }).environment({
+      prepare: async () => undefined,
+    });
+
+    try {
+      process.env.VERCEL_DEPLOYMENT_ID = "dpl_stable_1";
+      delete process.env.EVE_CODE_REVISION;
+
+      const first = normalizeInlineSandbox(env, "coder", "root", "/tmp/a", undefined, undefined, [
+        "/tmp/ws",
+      ]);
+      const second = normalizeInlineSandbox(env, "coder", "root", "/tmp/b", undefined, undefined, [
+        "/tmp/ws",
+      ]);
+      expect(first.registry.sandbox.definition.revisionHash).toBe(
+        second.registry.sandbox.definition.revisionHash,
+      );
+
+      process.env.VERCEL_DEPLOYMENT_ID = "dpl_stable_2";
+      const third = normalizeInlineSandbox(env, "coder", "root", "/tmp/c", undefined, undefined, [
+        "/tmp/ws",
+      ]);
+      expect(third.registry.sandbox.definition.revisionHash).not.toBe(
+        first.registry.sandbox.definition.revisionHash,
+      );
+    } finally {
+      if (prevDeployId === undefined) delete process.env.VERCEL_DEPLOYMENT_ID;
+      else process.env.VERCEL_DEPLOYMENT_ID = prevDeployId;
+      if (prevCodeRev === undefined) delete process.env.EVE_CODE_REVISION;
+      else process.env.EVE_CODE_REVISION = prevCodeRev;
+    }
   });
 });

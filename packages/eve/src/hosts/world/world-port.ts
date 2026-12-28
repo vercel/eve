@@ -5,6 +5,16 @@ export interface WorldEvent {
   readonly eventData?: Readonly<Record<string, unknown>>;
 }
 
+export interface WorldRunCreate {
+  readonly allowReservedAttributes?: true;
+  readonly attributes?: Readonly<Record<string, string>>;
+  readonly deploymentId: string;
+  readonly executionContext: Record<string, unknown>;
+  readonly input: Uint8Array;
+  readonly startHook: { readonly token: string };
+  readonly workflowName: string;
+}
+
 export type WorldEventCreate =
   | {
       readonly correlationId: string;
@@ -27,13 +37,7 @@ export type WorldEventCreate =
       readonly specVersion: number;
     }
   | {
-      readonly eventData: {
-        readonly deploymentId: string;
-        readonly executionContext: Record<string, unknown>;
-        readonly input: Uint8Array;
-        readonly startHook: { readonly token: string };
-        readonly workflowName: string;
-      };
+      readonly eventData: WorldRunCreate;
       readonly eventType: "run_created";
       readonly specVersion: number;
     }
@@ -58,6 +62,15 @@ export type WorldEventCreate =
     }
   | {
       readonly correlationId: string;
+      readonly eventData: {
+        readonly metadata?: Uint8Array;
+        readonly token: string;
+      };
+      readonly eventType: "hook_created";
+      readonly specVersion: number;
+    }
+  | {
+      readonly correlationId: string;
       readonly eventData: { readonly payload: Uint8Array; readonly token: string };
       readonly eventType: "hook_received";
       readonly specVersion: number;
@@ -65,6 +78,7 @@ export type WorldEventCreate =
 
 export interface WorldRun {
   readonly runId: string;
+  readonly attributes?: Readonly<Record<string, string>>;
   readonly deploymentId?: string;
   readonly status?: string;
   readonly encryptionPublicKey?: unknown;
@@ -140,7 +154,12 @@ export interface WorldPort {
     >;
   };
   readonly hooks: {
-    getByToken(token: string): Promise<{ readonly runId: string }>;
+    getByToken(token: string): Promise<{
+      readonly hookId?: string;
+      readonly metadata?: unknown;
+      readonly runId: string;
+      readonly token?: string;
+    }>;
   };
   readonly runs: {
     get(runId: string, params: { readonly resolveData: "none" }): Promise<WorldRun>;
@@ -161,7 +180,10 @@ export interface WorldPort {
       name: string,
       options: { readonly cursor?: string; readonly limit: number },
     ): Promise<WorldPage<{ readonly data: Uint8Array }>>;
-    getInfo(runId: string, name: string): Promise<{ readonly tailIndex: number }>;
+    getInfo(
+      runId: string,
+      name: string,
+    ): Promise<{ readonly done?: boolean; readonly tailIndex: number }>;
     write(runId: string, name: string, chunk: Uint8Array): Promise<void>;
     writeMulti?(runId: string, name: string, chunks: Uint8Array[]): Promise<void>;
   };

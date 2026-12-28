@@ -1,18 +1,29 @@
+import { context as otelContext, propagation as otelPropagation } from "@opentelemetry/api";
+import { mergeCoreHost, type WorkflowRunsPort } from "#context/core-host.js";
+import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
 import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { HarnessSession, HarnessStepInput, SettledTurn, StepOutcome } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
-import { storedProjection } from "#harness/session-machine/view.js";
-import type { SessionStreamEvent } from "#protocol/session-event.js";
+import {
+  aliveDetachedIds,
+  detachedContinuations,
+  foregroundContinuations,
+  storedProjection,
+} from "#harness/session-machine/view.js";
+import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import {
   classifyRecord,
   encodeLineBytes,
   fitLineBytes,
+  type CommitLine,
   type StoredLine,
 } from "#protocol/session-events/envelope.js";
+import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
 import { createEventReader, linesOf } from "#protocol/session-lines.js";
+import { openInteractions } from "#protocol/session-projection/selectors.js";
 import {
   activeChannelKeyOf,
   dispatchChannelProgress,
@@ -82,6 +93,7 @@ import {
   requireFencedWorld,
   TOKEN_PREFIX,
   WORKFLOW_NAME,
+  type CreateSessionOptions,
   type Cursor,
   type LineWriter,
   type MailboxEntry,
@@ -120,11 +132,15 @@ export interface WorldActorConfig
   readonly queueConsumerGroup?: string;
   readonly waitUntil?: (promise: Promise<unknown>) => void;
   readonly onDetachedSettled?: (result: WorldDeliverResult) => Promise<void> | void;
+  readonly sessionTimeoutMs?: number;
+  readonly workflowRunsPort?: WorkflowRunsPort;
+  readonly extraContinuationDrivers?: readonly ContinuationDriver[];
 }
 
 export interface WorldDriveOptions {
   readonly abortSignal?: AbortSignal;
   readonly channelMeta?: ChannelDeliveryMeta;
+  readonly createSessionOptions?: CreateSessionOptions;
   readonly onAccepted?: (accepted: ActorAccepted) => void;
   readonly deadlineAt?: number;
   readonly cutoffAt?: number;
@@ -168,6 +184,12 @@ export interface WorldActorRuntime extends FencedActorRuntime {
   registerQueueHandler(handler?: WorldQueueHandler): boolean;
   history(sessionId: string): Promise<readonly HarnessModelMessage[]>;
   driveLimits(sessionId: string): WorldDriveLimits | undefined;
+  bindContinuationAlias(sessionId: string, token: string): Promise<void>;
+  resolveContinuationAlias(token: string): Promise<string | undefined>;
+  getStreamTailInfo(
+    sessionId: string,
+  ): Promise<{ readonly tailIndex: number; readonly version?: string }>;
+  emitData(sessionId: string, event: SessionStreamEvent): Promise<void>;
 }
 
 interface LocalSession extends BaseLocalSession<WorldDeliverResult> {
@@ -259,6 +281,70 @@ function advanceStreamSeek(
   return current;
 }
 
+const TRACE_CARRIER_SETTER = {
+  set(carrier: Record<string, string>, key: string, value: string): void {
+    carrier[key] = value;
+  },
+};
+
+const TRACE_CARRIER_GETTER = {
+  get(carrier: Readonly<Record<string, string>>, key: string): string | undefined {
+    return carrier[key];
+  },
+  keys(carrier: Readonly<Record<string, string>>): string[] {
+    return Object.keys(carrier);
+  },
+};
+
+function captureTraceCarrier(): Readonly<Record<string, string>> | undefined {
+  const carrier: Record<string, string> = {};
+  try {
+    otelPropagation.inject(otelContext.active(), carrier, TRACE_CARRIER_SETTER);
+  } catch {
+    return undefined;
+  }
+  return Object.keys(carrier).length > 0 ? carrier : undefined;
+}
+
+function withTraceCarrier<T>(
+  carrier: Readonly<Record<string, string>> | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (carrier === undefined || Object.keys(carrier).length === 0) return fn();
+  let restored;
+  try {
+    restored = otelPropagation.extract(otelContext.active(), carrier, TRACE_CARRIER_GETTER);
+  } catch {
+    return fn();
+  }
+  return otelContext.with(restored, fn);
+}
+
+function isSessionIdleForTimeout(record: WorldSessionRecord): boolean {
+  if (isSessionEnded(record)) return false;
+  if (record.hasRunnableWork === true || record.pendingInputs.length > 0) return false;
+  if (hasActiveCancel(record) || record.reactions?.sessionEnd !== undefined) return false;
+  const projection = storedProjection(record.state);
+  if (projection.view.session.status === "new") return false;
+  if (activeTurnOf(record.state) !== undefined) return false;
+  if (openInteractions(projection.view).length > 0) return false;
+  if (foregroundContinuations(record.state).length > 0) return false;
+  if (aliveDetachedIds(detachedContinuations(record.state)).size > 0) return false;
+  return true;
+}
+
+function toOutOfBandCommitLine(
+  event: SessionStreamEvent,
+  fallbackAt: string,
+): CommitLine<SessionEvent> {
+  const { meta, ...rest } = event;
+  return {
+    at: meta?.at ?? fallbackAt,
+    facts: [rest as SessionEvent],
+    outOfBand: true,
+  };
+}
+
 const earliest = (...times: readonly (number | undefined)[]): number | undefined => {
   const known = times.filter((time): time is number => time !== undefined);
   return known.length === 0 ? undefined : Math.min(...known);
@@ -348,12 +434,38 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
   const runInRequest = config.runInRequest ?? true;
   const liveProgress = config.liveProgress ?? true;
   const now = config.now ?? (() => Date.now());
-  const continuations = config.continuations ?? [createResumableToolDriver({ now })];
+  const sessionTimeoutMs =
+    config.sessionTimeoutMs !== undefined && config.sessionTimeoutMs > 0
+      ? config.sessionTimeoutMs
+      : undefined;
+  const baseContinuations = config.continuations ?? [createResumableToolDriver({ now })];
+  const continuations =
+    config.extraContinuationDrivers === undefined || config.extraContinuationDrivers.length === 0
+      ? baseContinuations
+      : [
+          ...baseContinuations,
+          ...config.extraContinuationDrivers.filter(
+            (driver) => !baseContinuations.some((existing) => existing.kind === driver.kind),
+          ),
+        ];
+  const effectiveHostPorts =
+    config.workflowRunsPort === undefined
+      ? config.hostPorts
+      : mergeCoreHost(config.hostPorts ?? {}, {
+          host: { workflowRuns: config.workflowRunsPort },
+        });
   const codeRevision = config.codeRevision ?? config.deploymentId;
   const effectiveConfig =
-    continuations === config.continuations && codeRevision === config.codeRevision
+    continuations === config.continuations &&
+    codeRevision === config.codeRevision &&
+    effectiveHostPorts === config.hostPorts
       ? config
-      : { ...config, ...(codeRevision !== undefined && { codeRevision }), continuations };
+      : {
+          ...config,
+          ...(codeRevision !== undefined && { codeRevision }),
+          continuations,
+          ...(effectiveHostPorts !== undefined && { hostPorts: effectiveHostPorts }),
+        };
   const ownerId = config.ownerId ?? `owner:${crypto.randomUUID()}`;
   const route = config.route ?? [];
   const { agentKey } = config;
@@ -469,8 +581,9 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     alreadyPosted = false,
     onlyIfDue = false,
     existingHandle?: RunHandle,
+    createOptions?: CreateSessionOptions,
   ): Promise<Claim | undefined> {
-    const handle = existingHandle ?? (await io.open(sessionId, input !== undefined));
+    const handle = existingHandle ?? (await io.open(sessionId, input !== undefined, createOptions));
     if (handle === undefined) return undefined;
     const id = deliveryIdOf(input);
     let posted = alreadyPosted;
@@ -592,14 +705,18 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     sessionId: string,
     reason: WakeInput["reason"],
     wakeAt?: number,
-  ): WakeInput => ({
-    eve: 1,
-    reason,
-    sessionId,
-    ...(agentKey !== undefined && { agentKey }),
-    ...(route.length > 0 && { route }),
-    ...(wakeAt !== undefined && { wakeAt }),
-  });
+  ): WakeInput => {
+    const traceCarrier = captureTraceCarrier();
+    return {
+      eve: 1,
+      reason,
+      sessionId,
+      ...(agentKey !== undefined && { agentKey }),
+      ...(route.length > 0 && { route }),
+      ...(traceCarrier !== undefined && { traceCarrier }),
+      ...(wakeAt !== undefined && { wakeAt }),
+    };
+  };
 
   const enqueueStrict = async (
     handle: RunHandle,
@@ -1098,14 +1215,23 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             ...(latest.stagedLines?.filter(({ seq }) => seq >= confirmed && seq < first) ?? []),
             ...staged.filter(({ seq }) => seq >= confirmed),
           ];
+          const idleTimeoutAt =
+            sliceEnd && sessionTimeoutMs !== undefined && isSessionIdleForTimeout(checkpoint)
+              ? run.taken !== undefined || facts.length > 0 || latest.idleTimeoutAt === undefined
+                ? ts + sessionTimeoutMs
+                : latest.idleTimeoutAt
+              : undefined;
+          const nextWakeAt = sessionEnded ? undefined : earliest(checkpoint.wakeAt, idleTimeoutAt);
           const next: WorldSessionRecord = {
             ...checkpoint,
             agentKey: latest.agentKey,
             consecutiveCutoffs: sliceEnd ? undefined : latest.consecutiveCutoffs,
             historyTail: sealed < history.length ? history.slice(sealed) : undefined,
+            idleTimeoutAt,
             nextLineSeq: throughSeq + 1,
             stagedLines: stagedLines.length > 0 ? stagedLines : undefined,
             streamSeek,
+            wakeAt: nextWakeAt,
           };
           const unchanged = staged.length === 0 && sameDurableState(latest, next);
           if (!sessionEnded && next.wakeAt !== undefined) await scheduler.scheduleAlarm(next, true);
@@ -1154,6 +1280,26 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
 
   function planSlice(run: DriveRun, session: HarnessSession): ActorSlicePlan {
     run.record = absorb(run.record, run.local.inbox.splice(0));
+    if (
+      sessionTimeoutMs !== undefined &&
+      run.record.idleTimeoutAt !== undefined &&
+      now() >= run.record.idleTimeoutAt &&
+      run.local.controls.length === 0 &&
+      isSessionIdleForTimeout(run.record)
+    ) {
+      run.activeControl = undefined;
+      run.taken = undefined;
+      run.local.activeTurnId = undefined;
+      run.local.cancelling = NO_CANCEL;
+      run.knownInputs = new Set(run.record.pendingInputs.map(deliveryIdOf));
+      return {
+        control: { kind: "end", reason: "session_timeout" },
+        steps: 0,
+        stop: undefined,
+        takenId: undefined,
+        turnId: undefined,
+      };
+    }
     const cutoffs = run.record.consecutiveCutoffs ?? 0;
     return planActorSlice(
       run,
@@ -1574,47 +1720,49 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     meta?: WorldQueueMeta,
     options?: WorldDriveOptions,
   ): Promise<unknown> {
-    const { sessionId } = input;
-    if (input.agentKey !== agentKey) {
-      log.warn("dropped a WorldActor queue message addressed to a different agentKey", {
-        sessionId,
-      });
-      return undefined;
-    }
-    const runtime = await runtimeDeadline();
-    return claimed(sessionId, async (local) => {
-      if (local.driving > 0) return { timeoutSeconds: delayUntil(now() + leaseMs, now()) };
-      const claim = await acquireOrEnqueue(sessionId, undefined, undefined, false, true).catch(
-        (error: unknown) => {
-          if (!(error instanceof WorldAgentKeyMismatchError)) throw error;
-          log.warn("dropped a WorldActor queue wake for a session of another agentKey", {
-            sessionId,
-          });
-          return undefined;
-        },
-      );
-      if (claim === undefined) return undefined;
-      const { record } = claim;
-      const ts = now();
-      if (!claim.acquired) {
-        if (claim.ended === true) return undefined;
-        if (isSessionLeaseActive(record, ts)) {
-          return { timeoutSeconds: delayUntil(record.leaseExpiresAt!, ts) };
-        }
-        if (record.wakeAt !== undefined && record.wakeAt > ts) {
-          return { timeoutSeconds: delayUntil(record.wakeAt, ts) };
-        }
+    return withTraceCarrier(input.traceCarrier, async () => {
+      const { sessionId } = input;
+      if (input.agentKey !== agentKey) {
+        log.warn("dropped a WorldActor queue message addressed to a different agentKey", {
+          sessionId,
+        });
         return undefined;
       }
-      const result = await driveClaimed(sessionId, claim, local, {
-        ...driveOptions(options, meta?.invocationStartedAt ?? ts, runtime),
-        inDelivery: true,
-        priority: "background",
+      const runtime = await runtimeDeadline();
+      return claimed(sessionId, async (local) => {
+        if (local.driving > 0) return { timeoutSeconds: delayUntil(now() + leaseMs, now()) };
+        const claim = await acquireOrEnqueue(sessionId, undefined, undefined, false, true).catch(
+          (error: unknown) => {
+            if (!(error instanceof WorldAgentKeyMismatchError)) throw error;
+            log.warn("dropped a WorldActor queue wake for a session of another agentKey", {
+              sessionId,
+            });
+            return undefined;
+          },
+        );
+        if (claim === undefined) return undefined;
+        const { record } = claim;
+        const ts = now();
+        if (!claim.acquired) {
+          if (claim.ended === true) return undefined;
+          if (isSessionLeaseActive(record, ts)) {
+            return { timeoutSeconds: delayUntil(record.leaseExpiresAt!, ts) };
+          }
+          if (record.wakeAt !== undefined && record.wakeAt > ts) {
+            return { timeoutSeconds: delayUntil(record.wakeAt, ts) };
+          }
+          return undefined;
+        }
+        const result = await driveClaimed(sessionId, claim, local, {
+          ...driveOptions(options, meta?.invocationStartedAt ?? ts, runtime),
+          inDelivery: true,
+          priority: "background",
+        });
+        if (result.handover === true) return { timeoutSeconds: 0 };
+        return result.wakeAt !== undefined && result.status === "parked"
+          ? { timeoutSeconds: delayUntil(result.wakeAt, now()) }
+          : undefined;
       });
-      if (result.handover === true) return { timeoutSeconds: 0 };
-      return result.wakeAt !== undefined && result.status === "parked"
-        ? { timeoutSeconds: delayUntil(result.wakeAt, now()) }
-        : undefined;
     });
   }
 
@@ -1661,7 +1809,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           ) {
             throw new Error("Channel binding mismatch.");
           }
-          const handle = (await io.open(sessionId, true))!;
+          const handle = (await io.open(sessionId, true, options?.createSessionOptions))!;
           if (local.driving === 0 && !verifiedRunIds.has(handle.runId)) {
             await io.cas(handle, (existing) => {
               assertAgentKey(existing, handle.runId);
@@ -1701,10 +1849,12 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         };
         accept(report(snapshotRecord, false, { deliveryId }), local.nextLineSeq);
       } else {
-        const handle = await io.open(sessionId, true).catch((error: unknown) => {
-          leave();
-          throw error;
-        });
+        const handle = await io
+          .open(sessionId, true, options?.createSessionOptions)
+          .catch((error: unknown) => {
+            leave();
+            throw error;
+          });
         if (handle === undefined) {
           leave();
           throw new Error(`WorldActor could not open session "${sessionId}".`);
@@ -1716,7 +1866,15 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         let enqueueError: unknown;
         if (canSpeculateEnqueue) {
           const [claimResult, enqueueResult] = await Promise.allSettled([
-            acquireOrEnqueue(sessionId, addressed, undefined, posted, false, handle),
+            acquireOrEnqueue(
+              sessionId,
+              addressed,
+              undefined,
+              posted,
+              false,
+              handle,
+              options?.createSessionOptions,
+            ),
             enqueueStrict(handle, ...driveWake(sessionId, attemptKey)),
           ]);
           sent = enqueueResult.status === "fulfilled" ? enqueueResult.value : undefined;
@@ -1735,6 +1893,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             posted,
             false,
             handle,
+            options?.createSessionOptions,
           ).catch((error: unknown) => {
             leave();
             throw error;
@@ -1855,6 +2014,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
   }
 
   const self: WorldActorRuntime = {
+    bindContinuationAlias: (sessionId, token) => io.bindContinuationAlias(sessionId, token),
     cancel: controls.cancel,
     clear: (sessionId) => controls.runControl(sessionId, "clear"),
     compact: (sessionId, options) => controls.runControl(sessionId, "compact", options),
@@ -1863,9 +2023,71 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       options?.detached === true
         ? deliverDetached(sessionId, input, options)
         : deliverAttached(sessionId, input, options),
+    async emitData(sessionId, event) {
+      const handle = await io.open(sessionId, false);
+      if (handle === undefined) return;
+      const fitted = fitLineBytes(toOutOfBandCommitLine(event, new Date(now()).toISOString()));
+      if (fitted === undefined) return;
+      const json = lineJson(fitted.line);
+      const outcome = await io.cas<
+        | { readonly kind: "skip" }
+        | { readonly kind: "direct"; readonly epoch: number; readonly seq: number }
+        | { readonly kind: "oob"; readonly epoch: number }
+      >(handle, (existing) => {
+        if (existing === undefined) return done({ kind: "skip" });
+        assertAgentKey(existing, handle.runId);
+        if (isSessionEnded(existing)) return done({ kind: "skip" });
+        const ts = now();
+        if (isSessionLeaseActive(existing, ts)) {
+          return done({ epoch: existing.fence, kind: "oob" });
+        }
+        const seq = existing.nextLineSeq ?? 0;
+        const nextFence = existing.fence + 1;
+        const streamSeek = advanceStreamSeek(
+          existing.streamSeek,
+          io.confirmedSeek(handle, existing.fence),
+        );
+        const stagedLines = [
+          ...(existing.stagedLines?.filter(({ seq: s }) => s >= (streamSeek?.seq ?? 0)) ?? []),
+          { line: fitted.line, seq },
+        ];
+        return {
+          kind: "write",
+          record: {
+            ...existing,
+            fence: nextFence,
+            leaseExpiresAt: undefined,
+            nextLineSeq: seq + 1,
+            ownerId: undefined,
+            stagedLines,
+            ...(streamSeek !== undefined && { streamSeek }),
+            updatedAt: ts,
+          },
+          result: { epoch: nextFence, kind: "direct", seq },
+        };
+      });
+      if (outcome.result.kind === "direct") {
+        await io.writeDirectLine(handle, outcome.result.epoch, outcome.result.seq, json);
+        const local = getLocal(sessionId);
+        if (local !== undefined) local.nextLineSeq = outcome.result.seq + 1;
+      } else if (outcome.result.kind === "oob") {
+        await io.writeOutOfBandLine(handle, outcome.result.epoch, json);
+      }
+    },
     end: (sessionId, reason) => controls.runControl(sessionId, { kind: "end", reason }),
 
     getRecord: readRecord,
+    async getStreamTailInfo(sessionId) {
+      const handle = await io.open(sessionId, false);
+      if (handle === undefined) return { tailIndex: -1 };
+      const { record } = await io.load(handle);
+      assertAgentKey(record, handle.runId);
+      if (record === undefined) return { tailIndex: -1 };
+      return {
+        tailIndex: (record.nextLineSeq ?? 0) - 1,
+        version: EVE_MESSAGE_STREAM_VERSION,
+      };
+    },
     getTurnState: async (sessionId) =>
       projectActiveTurnFromRecord(await readRecord(sessionId), now()),
 
@@ -1897,6 +2119,8 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
 
     registerQueueHandler: (handler = (message, meta) => self.handleQueueMessage(message, meta)) =>
       registerWorldQueueHandler(world, queuePrefixOf(io.topic), handler),
+
+    resolveContinuationAlias: (token) => io.resolveContinuationAlias(token),
 
     runIdOf: async (sessionId) => (await io.open(sessionId, false))?.runId,
 
