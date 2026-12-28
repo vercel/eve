@@ -413,7 +413,7 @@ async function ensureMatchingSignOff(headline, body) {
 function parseSignedOffBy(headline, body) {
   const text = [headline, body].filter(Boolean).join("\n\n");
   if (!text) return [];
-  const output = execFileSync("git", ["interpret-trailers", "--parse"], {
+  const output = execFileSync("git", ["interpret-trailers", "--parse", "--no-divider"], {
     input: text + "\n",
     stdio: ["pipe", "pipe", "ignore"],
   }).toString();

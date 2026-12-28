@@ -347,6 +347,21 @@ test("ignores Signed-off-by examples in body prose with zero viewer identity cal
   assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
 });
 
+test("rejects mismatched Signed-off-by trailer after a --- separator", async () => {
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+
+  const body = "Details\n---\nMore\n\nSigned-off-by: Wrong <bad@example.test>";
+  await assert.rejects(publish(work, ["-b", body]), (error: unknown) => {
+    const { code, stderr } = error as { code: number; stderr: string };
+    assert.equal(code, 1);
+    assert.match(stderr, /Signed-off-by trailer does not match/u);
+    return true;
+  });
+
+  await assert.rejects(git(remote, "rev-parse", "--verify", "refs/heads/feature"));
+});
+
 test("fails closed before writes when viewer identity lookup errors", async () => {
   await writeFile(join(work, "file.txt"), "edited\n");
   await git(work, "add", "file.txt");
