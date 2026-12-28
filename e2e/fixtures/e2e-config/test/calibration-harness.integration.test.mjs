@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  clearCalibrationTelemetry,
+  createCalibrationHarness,
+  isStandardProviderModelSlug,
+  modelInputTokens,
+  readCalibrationTelemetry,
+} from "../src/calibration-harness.ts";
+
+test("isStandardProviderModelSlug recognizes standard gateway provider slugs and ignores mock/test ids", () => {
+  assert.equal(isStandardProviderModelSlug("openai/gpt-6.1-sol"), true);
+  assert.equal(isStandardProviderModelSlug("anthropic/claude-opus-5.5"), true);
+  assert.equal(isStandardProviderModelSlug("google/gemini-4-neon"), true);
+  assert.equal(isStandardProviderModelSlug("compaction-regression-task-model"), false);
+  assert.equal(isStandardProviderModelSlug("mock/local-model"), false);
+  assert.equal(isStandardProviderModelSlug("custom/private"), false);
+});
+
+test("createCalibrationHarness records call, request, compact, usage ratio, and compaction counts passively", async (t) => {
+  const sessionId = "cal-test-session-1";
+  clearCalibrationTelemetry(sessionId);
+  t.after(() => clearCalibrationTelemetry(sessionId));
+
+  const warnings = [];
+  t.mock.method(console, "warn", (msg) => warnings.push(String(msg)));
+
+  const harness = createCalibrationHarness({
+    minActualTokensForRatio: 1_000,
+    minEstimateRatio: 0.5,
+    maxEstimateRatio: 1.5,
+  });
+  const layer = harness.layers[0];
+  const baseRequest = {
+    instructions: [],
+    messages: [{ role: "user", content: "hello" }],
+    tools: {},
+  };
+
+  await layer.call(
+    {
+      step: 0,
+      purpose: "turn",
+      sessionId,
+      model: { id: "openai/gpt-6.1-sol", contextWindowTokens: 400_000, maxOutputTokens: 32_768 },
+      request: baseRequest,
+      getEstimatedInputTokens: async () => 2_200,
+    },
+    async () => "ok",
+  );
+
+  const shaped = await layer.request(
+    {
+      attempt: 1,
+      purpose: "turn",
+      session: { id: sessionId },
+      model: { id: "openai/gpt-6.1-sol", contextWindowTokens: 400_000, maxOutputTokens: 32_768 },
+    },
+    async () => baseRequest,
+  );
+  assert.equal(shaped, baseRequest);
+
+  await layer.compact(
+    {
+      session: { id: sessionId },
+      model: { id: "openai/gpt-6.1-sol", contextWindowTokens: 400_000, maxOutputTokens: 32_768 },
+      tokens: 2_200,
+      fixedTokens: 400,
+      requested: false,
+      overflow: false,
+    },
+    async () => undefined,
+  );
+
+  await layer.on["usage.recorded"](
+    {
+      type: "usage.recorded",
+      data: {
+        kind: "model",
+        owner: { runId: "run-1" },
+        usage: { inputTokens: 2_000 },
+      },
+    },
+    { session: { id: sessionId } },
+  );
+
+  await layer.on["context.settled"](
+    {
+      type: "context.settled",
+      data: { kind: "compaction", outcome: "completed" },
+    },
+    { session: { id: sessionId } },
+  );
+
+  const telemetry = readCalibrationTelemetry(sessionId);
+  assert.equal(telemetry.calls.length, 1);
+  assert.equal(telemetry.calls[0].actualInputTokens, 2_000);
+  assert.equal(telemetry.calls[0].messageCount, 1);
+  assert.equal(telemetry.requests.length, 1);
+  assert.equal(telemetry.compactions.length, 1);
+  assert.equal(telemetry.compactionCount, 1);
+  assert.deepEqual(telemetry.actualInputTokens, [2_000]);
+  assert.equal(telemetry.calibrations.length, 1);
+  assert.equal(telemetry.calibrations[0].ratio, 1.1);
+  assert.deepEqual(telemetry.warnings, []);
+  assert.deepEqual(warnings, []);
+});
+
+test("createCalibrationHarness warns on missing contextWindowTokens for standard slugs and out-of-band ratios", async (t) => {
+  const sessionId = "cal-test-session-warn";
+  clearCalibrationTelemetry(sessionId);
+  t.after(() => clearCalibrationTelemetry(sessionId));
+
+  const warnings = [];
+  t.mock.method(console, "warn", (msg) => warnings.push(String(msg)));
+
+  const harness = createCalibrationHarness({
+    minActualTokensForRatio: 1_000,
+    minEstimateRatio: 0.5,
+    maxEstimateRatio: 1.5,
+  });
+  const layer = harness.layers[0];
+
+  await layer.call(
+    {
+      step: 0,
+      purpose: "turn",
+      sessionId,
+      model: {
+        id: "google/gemini-4-neon",
+        contextWindowTokens: undefined,
+        maxOutputTokens: undefined,
+      },
+      request: { instructions: [], messages: [{ role: "user", content: "hi" }], tools: {} },
+      getEstimatedInputTokens: async () => 5_000,
+    },
+    async () => "ok",
+  );
+  await layer.on["usage.recorded"](
+    {
+      type: "usage.recorded",
+      data: {
+        kind: "model",
+        owner: { runId: "run-1" },
+        usage: { inputTokens: 1_500 },
+      },
+    },
+    { session: { id: sessionId } },
+  );
+
+  const telemetry = readCalibrationTelemetry(sessionId);
+  assert.equal(telemetry.warnings.length, 2);
+  assert.match(telemetry.warnings[0], /lost contextWindowTokens hydration/u);
+  assert.match(telemetry.warnings[1], /outside \[0\.5, 1\.5\]/u);
+  assert.equal(warnings.length, 2);
+
+  assert.deepEqual(
+    modelInputTokens({
+      events: [
+        {
+          type: "usage.recorded",
+          data: { kind: "model", owner: { runId: "r1" }, usage: { inputTokens: 1_234 } },
+        },
+        {
+          type: "usage.recorded",
+          data: { kind: "tool", owner: { callId: "c1" }, usage: { inputTokens: 999 } },
+        },
+      ],
+    }),
+    [1_234],
+  );
+});

@@ -1,7 +1,24 @@
 import type { AgentDefinition, AgentStaticModelDefinition } from "eve";
 import type { EveSessionAccess } from "eve/channels/eve";
 import { mockModel, type MockModelResponder } from "eve/evals";
+import { defineHarness, type Harness } from "eve/experimental/harness";
 
+import { createCalibrationHarness, type CalibrationHarnessOptions } from "./calibration-harness.js";
+
+export {
+  clearCalibrationTelemetry,
+  createCalibrationHarness,
+  createCalibrationTelemetryChannel,
+  isStandardProviderModelSlug,
+  modelInputTokens,
+  readCalibrationTelemetry,
+  type CalibrationCallEntry,
+  type CalibrationCompactEntry,
+  type CalibrationHarnessOptions,
+  type CalibrationRatioEntry,
+  type CalibrationRequestEntry,
+  type CalibrationSessionTelemetry,
+} from "./calibration-harness.js";
 export { e2eJudgeModel } from "./judge.js";
 
 /**
@@ -59,6 +76,21 @@ export interface E2EModelOptions {
   readonly mock?: MockModelResponder | string;
 }
 
+/** Options for {@link e2eAgentConfig}. */
+export interface E2EAgentConfigOptions extends E2EModelOptions {
+  /**
+   * Controls the passive live-model calibration observer mounted on live runs
+   * (`EVE_E2E_MODEL !== "mock"`). Pass `false` to opt out for fixtures that
+   * intentionally test unknown context windows or custom calibration behavior.
+   */
+  readonly calibration?: boolean | CalibrationHarnessOptions;
+  /**
+   * Optional fixture harness composed beneath the passive calibration observer
+   * when live calibration is active.
+   */
+  readonly harness?: Harness;
+}
+
 /**
  * Resolves the model a fixture agent (or subagent) should author:
  * `EVE_E2E_MODEL=mock` yields a deterministic `mockModel()`, any other value
@@ -77,16 +109,34 @@ export function e2eModel(options?: E2EModelOptions): E2EModel {
 /**
  * Returns the harness-owned configuration shared by e2e fixture root agents:
  * the matrix model from `EVE_E2E_MODEL` (or a mock when the world suite
- * requests one) and the workflow world override from `EVE_E2E_WORKFLOW_WORLD`.
+ * requests one), passive live-model calibration telemetry on real-model runs,
+ * and the workflow world override from `EVE_E2E_WORKFLOW_WORLD`.
  */
-export function e2eAgentConfig(options?: E2EModelOptions): E2EAgentConfig {
+export function e2eAgentConfig(options?: E2EAgentConfigOptions): E2EAgentConfig {
   const base = e2eSubagentConfig(options);
   const workflowWorld = process.env.EVE_E2E_WORKFLOW_WORLD;
-  if (workflowWorld === undefined) {
+  const calibrationEnabled = typeof base.model === "string" && options?.calibration !== false;
+  const calibrationHarness = calibrationEnabled
+    ? createCalibrationHarness(
+        typeof options?.calibration === "object" ? options.calibration : undefined,
+      )
+    : undefined;
+  const harness =
+    calibrationHarness !== undefined && options?.harness !== undefined
+      ? defineHarness({ use: [calibrationHarness, options.harness] })
+      : (calibrationHarness ?? options?.harness);
+
+  if (workflowWorld === undefined && harness === undefined) {
     return base;
   }
 
-  return { ...base, experimental: { workflow: { world: workflowWorld } } };
+  return {
+    ...base,
+    experimental: {
+      ...(harness !== undefined && { harness }),
+      ...(workflowWorld !== undefined && { workflow: { world: workflowWorld } }),
+    },
+  };
 }
 
 /**

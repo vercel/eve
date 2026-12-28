@@ -315,19 +315,20 @@ export async function resolveRuntimeModelSelection(input: {
   }
 
   if (isDefinedModel(selectedModel)) {
-    const contextWindowTokens =
-      selection.modelContextWindowTokens ??
-      defaultContextWindow(selectedModel.id) ??
-      (
-        await lookupModelMetadata(input.modelMetadata, selectedModel.id, (metadata) =>
-          lookupCatalogModelBySlug(metadata, selectedModel.id),
-        )
-      ).contextWindowTokens;
+    const knownContextWindow =
+      selection.modelContextWindowTokens ?? defaultContextWindow(selectedModel.id);
+    const entry =
+      knownContextWindow === undefined
+        ? await lookupModelMetadata(input.modelMetadata, selectedModel.id, (metadata) =>
+            lookupCatalogModelBySlug(metadata, selectedModel.id),
+          )
+        : undefined;
     return {
       model: selectedModel,
       reference: {
         id: selectedModel.id,
-        contextWindowTokens,
+        contextWindowTokens: knownContextWindow ?? entry!.contextWindowTokens,
+        maxOutputTokens: entry?.maxOutputTokens,
         credentialed: true,
         ...options,
       },

@@ -10,6 +10,7 @@ import {
   stackOf,
   type HarnessLayer,
   type HarnessStack,
+  type HydrateModelReference,
   type ToolEntry,
 } from "#definitions/harness/stack.js";
 import { HitlHandlersRequiredError } from "#execution/core/hitl-error.js";
@@ -106,6 +107,7 @@ export interface CoreAgentInput {
   readonly harness?: HarnessMount;
   readonly preLayers?: readonly HarnessLayer[];
   readonly postLayers?: readonly HarnessLayer[];
+  readonly hydrateModelReference?: HydrateModelReference;
   readonly resolveModel?: KernelConfig["resolveModel"];
   readonly eagerToolExecution?: boolean;
   readonly reasoning?: AgentReasoningDefinition;
@@ -150,6 +152,7 @@ export function assembleCoreAgent(
     compaction,
     eagerToolExecution,
     harness: inputHarness,
+    hydrateModelReference,
     instructions,
     limits,
     model,
@@ -271,6 +274,7 @@ export function assembleCoreAgent(
   const stack: HarnessStack = {
     activeStages,
     ...(defaults?.hitl !== undefined && { hitl: defaults.hitl }),
+    ...(hydrateModelReference !== undefined && { hydrateModelReference }),
     layers: [
       ...preLayers,
       ...(approval && defaults?.approvalLayer ? [defaults.approvalLayer(approval)] : []),
