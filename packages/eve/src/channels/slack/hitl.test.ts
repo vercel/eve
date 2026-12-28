@@ -19,6 +19,9 @@ import {
   answerFromSlackAction,
   ANSWER_ACTION_PREFIX,
   renderInteractionBlocks,
+  renderInteractionControls,
+  type SlackHitlRoute,
+  type SlackInteractionCard,
 } from "#channels/slack/index.js";
 import { SLACK_SECTION_TEXT_MAX_LENGTH } from "#channels/slack/limits.js";
 
@@ -872,5 +875,224 @@ describe("buildAnsweredBlocks", () => {
         route,
       });
     }
+  });
+});
+
+describe("renderInteractionControls", () => {
+  it.each([
+    {
+      name: "a settled interaction",
+      request: {
+        ...makeRequest({ options: [{ id: "approve", label: "Approve" }] }),
+        status: "settled" as const,
+      },
+    },
+    {
+      name: "an open interaction with an admitted answer",
+      request: {
+        ...makeRequest({ options: [{ id: "approve", label: "Approve" }] }),
+        answer: { interactionId: "call_abc123", optionId: "approve" },
+      },
+    },
+    {
+      name: "a sign-in interaction",
+      request: makeRequest({ kind: "sign-in", prompt: "Sign in to Linear." }),
+    },
+  ])("returns null for $name", ({ request }) => {
+    expect(renderInteractionControls(request)).toBeNull();
+  });
+
+  it("applies button label and style overrides without flipping >24-char labels into a select", () => {
+    const request = makeRequest({
+      kind: "approval",
+      interactionId: "approval_skill",
+      options: [
+        { id: "approve", label: "Approve", style: "primary" },
+        { id: "deny", label: "Deny", style: "danger" },
+      ],
+    });
+
+    const actions = renderInteractionControls(request, {
+      options: {
+        approve: { label: "Approve and publish skill to workspace", style: "default" },
+        deny: { label: "キャンセル", style: "danger" },
+        unknown: { label: "Ignored", style: "primary" },
+      },
+    });
+
+    expect(actions).toEqual({
+      type: "actions",
+      elements: [
+        {
+          type: "button",
+          action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_skill:button:0`,
+          text: {
+            type: "plain_text",
+            text: "Approve and publish skill to workspace",
+            emoji: false,
+          },
+          value: "approve",
+        },
+        {
+          type: "button",
+          action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_skill:button:1`,
+          text: { type: "plain_text", text: "キャンセル", emoji: false },
+          style: "danger",
+          value: "deny",
+        },
+      ],
+    });
+    const [approve, deny] = actions!.elements;
+    expect(
+      approve?.type === "button" &&
+        answerFromSlackAction({ actionId: approve.action_id, value: approve.value }),
+    ).toMatchObject({
+      kind: "tool-approval",
+      response: { interactionId: "approval_skill", optionId: "approve" },
+    });
+    expect(
+      deny?.type === "button" &&
+        answerFromSlackAction({ actionId: deny.action_id, value: deny.value }),
+    ).toMatchObject({
+      kind: "tool-approval",
+      response: { interactionId: "approval_skill", optionId: "deny" },
+    });
+  });
+
+  it("keeps the original label when an override passes an empty label", () => {
+    const actions = renderInteractionControls(
+      makeRequest({ options: [{ id: "approve", label: "Approve" }] }),
+      { options: { approve: { label: "" } } },
+    );
+
+    expect(actions?.elements[0]).toMatchObject({
+      type: "button",
+      text: { text: "Approve" },
+    });
+  });
+
+  it("applies option, description, placeholder, and initialOptionId overrides on select controls", () => {
+    const radio = renderInteractionControls(
+      makeRequest({
+        display: "select",
+        options: [
+          { id: "daily", label: "Daily", description: "Every morning" },
+          { id: "weekly", label: "Weekly", description: "Every Monday" },
+        ],
+      }),
+      {
+        options: {
+          daily: { label: "毎日", description: "" },
+          weekly: { label: "毎週", description: "月曜日に配信" },
+        },
+      },
+    );
+    expect(radio).toEqual({
+      type: "actions",
+      elements: [
+        {
+          type: "radio_buttons",
+          action_id: `${ANSWER_ACTION_PREFIX}call_abc123`,
+          options: [
+            { text: { type: "plain_text", text: "毎日" }, value: "daily" },
+            {
+              text: { type: "plain_text", text: "毎週" },
+              value: "weekly",
+              description: { type: "plain_text", text: "月曜日に配信" },
+            },
+          ],
+        },
+      ],
+    });
+
+    const select = renderInteractionControls(
+      makeRequest({
+        display: "select",
+        initialOptionId: "o1",
+        options: Array.from({ length: 7 }, (_, i) => ({ id: `o${i}`, label: `Team ${i}` })),
+      }),
+      {
+        options: { o1: { label: "Platform", style: "default" } },
+        placeholder: "チームを選択",
+      },
+    );
+    expect(select?.block_id).toBe("eve_use:call_abc123");
+    expect(select?.elements).toHaveLength(2);
+    const [widget, useButton] = select!.elements;
+    expect(widget).toMatchObject({
+      type: "static_select",
+      placeholder: { type: "plain_text", text: "チームを選択" },
+      initial_option: { text: { type: "plain_text", text: "Platform" }, value: "o1" },
+    });
+    expect(useButton).toEqual({
+      type: "button",
+      action_id: `${ANSWER_ACTION_PREFIX}call_abc123:button:0`,
+      text: { type: "plain_text", text: "Use Platform", emoji: false },
+      value: "o1",
+    });
+    expect(
+      useButton?.type === "button" &&
+        answerFromSlackAction({ actionId: useButton.action_id, value: useButton.value }),
+    ).toEqual({
+      response: { interactionId: "call_abc123", optionId: "o1" },
+    });
+  });
+
+  it("applies freeform label/style overrides and preserves route", () => {
+    const route: SlackHitlRoute = { channelId: "C7", threadTs: "7.7" };
+    const actions = renderInteractionControls(makeRequest({ interactionId: "q_free" }), {
+      freeform: { label: "回答を入力", style: "default" },
+      route,
+    });
+
+    expect(actions).toEqual({
+      type: "actions",
+      elements: [
+        {
+          type: "button",
+          action_id: `${HITL_FREEFORM_ACTION_PREFIX}route:C7:7.7:q_free`,
+          text: { type: "plain_text", text: "回答を入力" },
+          value: "q_free",
+        },
+      ],
+    });
+    expect(decodeFreeformHitlActionId(actions!.elements[0]!.action_id)).toEqual({
+      button: false,
+      requestId: "q_free",
+      route,
+    });
+  });
+
+  it.each<{ name: string; route: SlackHitlRoute }>([
+    { name: "thread return route", route: { channelId: "C1", threadTs: "1.0" } },
+    { name: "code channel route", route: { channelId: "C1", codeChannel: true } },
+    {
+      name: "continuation token route",
+      route: { channelId: "C1", continuationToken: "k:abc123", threadTs: "1.0" },
+    },
+  ])("preserves $name from SlackInteractionCard", ({ route }) => {
+    const card: SlackInteractionCard = {
+      audience: "private",
+      destination: "direct-message",
+      interaction: makeRequest({
+        kind: "approval",
+        interactionId: "a_routed",
+        options: [{ id: "approve", label: "Approve" }],
+      }),
+      route,
+      view: {} as SlackInteractionCard["view"],
+    };
+
+    const actions = renderInteractionControls(card);
+    const button = actions?.elements[0];
+    expect(button?.type).toBe("button");
+    expect(
+      button?.type === "button" &&
+        answerFromSlackAction({ actionId: button.action_id, value: button.value }),
+    ).toEqual({
+      kind: "tool-approval",
+      response: { interactionId: "a_routed", optionId: "approve" },
+      route,
+    });
   });
 });

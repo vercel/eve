@@ -85,11 +85,12 @@ export function renderRequestCard(
   card: SlackInteractionCard,
   route?: SlackHitlRoute,
 ): RenderedRequestCard {
-  const fallback = defaultInteractionCard(card, route);
-  const { interactionId } = card.interaction;
+  const routed = route === undefined || card.route === route ? card : { ...card, route };
+  const fallback = defaultInteractionCard(routed, route);
+  const { interactionId } = routed.interaction;
   try {
     const parts = JSON.parse(
-      JSON.stringify(chain(card, (next) => defaultInteractionCard(next, route))),
+      JSON.stringify(chain(routed, (next) => defaultInteractionCard(next, route))),
     ) as SlackInteractionCardParts;
     const problem = invalidCardReason(parts, fallback);
     if (problem === undefined) return { fallback, parts };
