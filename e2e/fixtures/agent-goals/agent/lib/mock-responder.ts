@@ -4,14 +4,14 @@ import { join } from "node:path";
 import type { MockModelRequest, MockModelResponse } from "eve/evals";
 
 const GOAL_E2E_DIR = join(tmpdir(), "eve-e2e-agent-goals");
-const WORKER_CALLS_LOG = join(GOAL_E2E_DIR, "worker-provider-calls.log");
 
 export function respond(request: MockModelRequest): MockModelResponse | string {
   const message = request.lastUserMessage ?? "";
 
   if (message.includes("Run worker step after stop")) {
+    const slug = /for ([0-9A-Za-z_-]+)/u.exec(message)?.[1] ?? "default";
     mkdirSync(GOAL_E2E_DIR, { recursive: true });
-    appendFileSync(WORKER_CALLS_LOG, "1\n", "utf8");
+    appendFileSync(join(GOAL_E2E_DIR, `worker-provider-calls-${slug}.log`), "1\n", "utf8");
   }
 
   if (message.includes("Start a long-running goal")) {

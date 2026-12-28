@@ -28,9 +28,12 @@ export default defineEval({
     "Goal schedule lifecycle: starting a long-running goal arms a board__schedule check-in and goal_complete / goal_stop cancel it, while unknown schedule IDs fail.",
 
   async test(t) {
+    const runId = Date.now().toString(36);
+    const completeSlug = `goal-sched-complete-${runId}`;
+    const stopSlug = `goal-sched-stop-${runId}`;
     const completeSession = await t.session();
     const startComplete = await completeSession.send(
-      "Start a long-running goal with startKey goal-sched-complete, budget $5, timeout 3600s, following the goals__goal-swarm skill.",
+      `Start a long-running goal with startKey ${completeSlug}, budget $5, timeout 3600s, following the goals__goal-swarm skill.`,
     );
     completeSession.succeeded();
     await t.require(
@@ -39,7 +42,7 @@ export default defineEval({
     );
     const createdComplete = parseOutput<GoalResult>(startComplete.toolCalls[0]?.output);
     const armedComplete = parseOutput<ScheduleArmResult>(startComplete.toolCalls[1]?.output);
-    await t.require(createdComplete.slug, equals("goal-sched-complete"));
+    await t.require(createdComplete.slug, equals(completeSlug));
     await t.require(createdComplete.state, equals("running"));
     await t.require(armedComplete.active, equals(true));
     await t.require(armedComplete.every, equals("15m"));
@@ -49,7 +52,7 @@ export default defineEval({
     );
 
     const doneComplete = await completeSession.send(
-      `Complete goal goal-sched-complete and cancel its check-in schedule ${armedComplete.id}.`,
+      `Complete goal ${completeSlug} and cancel its check-in schedule ${armedComplete.id}.`,
     );
     completeSession.succeeded();
     await t.require(
@@ -65,7 +68,7 @@ export default defineEval({
 
     const stopSession = await t.session();
     const startStop = await stopSession.send(
-      "Start a long-running goal with startKey goal-sched-stop, budget $5, timeout 3600s, following the goals__goal-swarm skill.",
+      `Start a long-running goal with startKey ${stopSlug}, budget $5, timeout 3600s, following the goals__goal-swarm skill.`,
     );
     stopSession.succeeded();
     await t.require(
@@ -74,13 +77,13 @@ export default defineEval({
     );
     const createdStop = parseOutput<GoalResult>(startStop.toolCalls[0]?.output);
     const armedStop = parseOutput<ScheduleArmResult>(startStop.toolCalls[1]?.output);
-    await t.require(createdStop.slug, equals("goal-sched-stop"));
+    await t.require(createdStop.slug, equals(stopSlug));
     await t.require(createdStop.state, equals("running"));
     await t.require(armedStop.active, equals(true));
     await t.require(armedStop.every, equals("15m"));
 
     const doneStop = await stopSession.send(
-      `Stop goal goal-sched-stop and cancel its check-in schedule ${armedStop.id}.`,
+      `Stop goal ${stopSlug} and cancel its check-in schedule ${armedStop.id}.`,
     );
     stopSession.succeeded();
     await t.require(

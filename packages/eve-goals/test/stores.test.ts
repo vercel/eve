@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { createLocalGoalsHost } from "../extension/lib/default-host.ts";
-import { createGoalHook } from "../extension/lib/goal-hook.ts";
+import { createGoalHook, crossedSpendThresholds } from "../extension/lib/goal-hook.ts";
 import type { GoalEnforcement, GoalStore } from "../extension/lib/host.ts";
 import { DatabaseSync } from "node:sqlite";
 import { createFileGoalStore } from "../extension/lib/stores/file.ts";
@@ -743,6 +743,37 @@ describe("createGoalHook", () => {
       });
       assert.equal(replay.applied, false);
       assert.equal((await reopened.get("goal-libsql"))?.spentUsdMicros, 1_500_000);
+
+      await clientA.create({
+        slug: "goal-threshold",
+        goal: "Threshold crossing",
+        ownerUserId: "u1",
+        budgetUsdMicros: 1_000_000,
+      });
+      await clientA.recordUsage({
+        idempotencyKey: "seed-400k",
+        goalSlug: "goal-threshold",
+        sessionId: "s1",
+        costUsdMicros: 400_000,
+      });
+      const [c1, c2] = await Promise.all([
+        clientA.recordUsage({
+          idempotencyKey: "step-1",
+          goalSlug: "goal-threshold",
+          sessionId: "s1",
+          costUsdMicros: 100_000,
+        }),
+        clientB.recordUsage({
+          idempotencyKey: "step-2",
+          goalSlug: "goal-threshold",
+          sessionId: "s2",
+          costUsdMicros: 100_000,
+        }),
+      ]);
+      const crossings = [c1, c2].flatMap((r) =>
+        crossedSpendThresholds(r.previousSpentUsdMicros, r.spentUsdMicros, r.budgetUsdMicros),
+      );
+      assert.deepEqual(crossings, [50]);
     } finally {
       await rm(libsqlDir, { recursive: true, force: true });
     }

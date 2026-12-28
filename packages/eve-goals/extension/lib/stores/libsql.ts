@@ -86,6 +86,7 @@ export function createLibsqlGoalStore(
           idempotency_key TEXT NOT NULL,
           cost_usd_micros INTEGER NOT NULL DEFAULT 0,
           recorded_at TEXT NOT NULL DEFAULT '',
+          balance_after_micros INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY (goal_slug, idempotency_key)
         )`);
         await client.execute(`CREATE TRIGGER IF NOT EXISTS goal_usage_keys_after_insert
@@ -95,6 +96,9 @@ export function createLibsqlGoalStore(
             SET spent_usd_micros = spent_usd_micros + NEW.cost_usd_micros,
                 updated_at = NEW.recorded_at
             WHERE slug = NEW.goal_slug;
+            UPDATE goal_usage_keys
+            SET balance_after_micros = (SELECT spent_usd_micros FROM goals WHERE slug = NEW.goal_slug)
+            WHERE goal_slug = NEW.goal_slug AND idempotency_key = NEW.idempotency_key;
           END`);
         await client.execute(`CREATE TABLE IF NOT EXISTS goal_sessions (
           session_id TEXT PRIMARY KEY,
@@ -285,12 +289,21 @@ export function createLibsqlGoalStore(
       });
       const applied = inserted.rows.length > 0;
       const after = (await getRowFrom(client, input.goalSlug)) ?? before;
+      let spentUsdMicros = after.spentUsdMicros;
+      if (applied) {
+        const keyRow = await client.execute({
+          sql: "SELECT balance_after_micros FROM goal_usage_keys WHERE goal_slug = ? AND idempotency_key = ?",
+          args: [input.goalSlug, input.idempotencyKey],
+        });
+        const captured = keyRow.rows[0]?.balance_after_micros;
+        if (typeof captured === "number") {
+          spentUsdMicros = captured;
+        }
+      }
       return {
         applied,
-        previousSpentUsdMicros: applied
-          ? Math.max(0, after.spentUsdMicros - delta)
-          : after.spentUsdMicros,
-        spentUsdMicros: after.spentUsdMicros,
+        previousSpentUsdMicros: applied ? Math.max(0, spentUsdMicros - delta) : spentUsdMicros,
+        spentUsdMicros,
         budgetUsdMicros: after.budgetUsdMicros,
         state: after.state,
       };
