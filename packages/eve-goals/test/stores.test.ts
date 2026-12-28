@@ -562,6 +562,42 @@ describe("createGoalHook", () => {
       assert.equal(boardEvents[2]?.kind, "reply");
       assert.equal(boardEvents[2]?.target, "goal-thread:goal-board");
       assert.equal(boardEvents[2]?.state, "failed");
+
+      let failOnce = true;
+      const flakyHost1 = createLocalGoalsHost({
+        dir: boardDir,
+        board: {
+          async post(channel, input) {
+            if (failOnce) {
+              failOnce = false;
+              throw new Error("Transient board outage");
+            }
+            return makeBoard().post(channel, input);
+          },
+          reply: makeBoard().reply,
+        },
+        now: () => new Date("2026-01-01T00:00:00.000Z"),
+      });
+      await assert.rejects(
+        () =>
+          flakyHost1.runOperation(
+            "goal.create",
+            { goal: "Recoverable goal", budgetUsd: 2, startKey: "goal-recover" },
+            turn,
+          ),
+        /Transient board outage/u,
+      );
+      const recoveryHost2 = createLocalGoalsHost({
+        dir: boardDir,
+        board: makeBoard(),
+        now: () => new Date("2026-01-01T00:00:00.000Z"),
+      });
+      await recoveryHost2.runOperation(
+        "goal.create",
+        { goal: "Recoverable goal", budgetUsd: 2, startKey: "goal-recover" },
+        turn,
+      );
+      assert.equal(seenPostIds.has("goal-thread:goal-recover"), true);
     } finally {
       await rm(boardDir, { recursive: true, force: true });
     }
