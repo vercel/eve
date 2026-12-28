@@ -118,6 +118,7 @@ export interface GoalEnforcement {
   readUsage(
     data: unknown,
     ctx: { readonly session: unknown },
+    eventId?: string,
   ): {
     sessionId: string;
     idempotencyKey: string;

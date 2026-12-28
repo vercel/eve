@@ -129,7 +129,11 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
 
       async "usage.recorded"(event, ctx) {
         const enforcement = getEnforcement();
-        const usage = enforcement.readUsage(event.data, ctx);
+        const eventId =
+          "id" in event && typeof (event as { id?: unknown }).id === "string"
+            ? String((event as { id?: unknown }).id)
+            : undefined;
+        const usage = enforcement.readUsage(event.data, ctx, eventId);
         if (!usage || usage.counts.costUsdMicros <= 0) return;
 
         const { sessionId, idempotencyKey, counts } = usage;

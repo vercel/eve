@@ -310,7 +310,15 @@ describe("createGoalHook", () => {
 
     const usageTurn = workerCtx("worker-1");
     await onUsageRecorded(
-      { data: { sessionId: "worker-1", idempotencyKey: "k1", costUsd: 1.5 } } as never,
+      { id: "evt-1", data: { sessionId: "worker-1", costUsd: 0.75 } } as never,
+      usageTurn.ctx as never,
+    );
+    await onUsageRecorded(
+      { id: "evt-2", data: { sessionId: "worker-1", costUsd: 0.75 } } as never,
+      usageTurn.ctx as never,
+    );
+    await onUsageRecorded(
+      { id: "evt-2", data: { sessionId: "worker-1", costUsd: 0.75 } } as never,
       usageTurn.ctx as never,
     );
     assert.deepEqual(usageTurn.cancelled, []);

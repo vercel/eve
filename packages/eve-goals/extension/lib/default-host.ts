@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import extension from "../extension.ts";
 import { resolveGoalDeadlineAt } from "./goal-tools-core.ts";
@@ -36,7 +37,7 @@ function toBudgetMicros(budgetUsd: unknown): number {
   return micros;
 }
 
-function readDefaultUsage(data: unknown, ctx: { readonly session: unknown }) {
+function readDefaultUsage(data: unknown, ctx: { readonly session: unknown }, eventId?: string) {
   if (!data || typeof data !== "object") return null;
   const record = data as Record<string, unknown>;
   const sessionObj = ctx.session as { id?: unknown } | null | undefined;
@@ -48,30 +49,39 @@ function readDefaultUsage(data: unknown, ctx: { readonly session: unknown }) {
         : undefined;
   if (!sessionId) return null;
 
+  const usageObj =
+    record.usage && typeof record.usage === "object"
+      ? (record.usage as Record<string, unknown>)
+      : record;
+
   let costUsdMicros: number | undefined;
-  if (typeof record.costUsdMicros === "number" && Number.isFinite(record.costUsdMicros)) {
-    costUsdMicros = Math.round(record.costUsdMicros);
-  } else if (typeof record.costUsd === "number" && Number.isFinite(record.costUsd)) {
-    costUsdMicros = Math.round(record.costUsd * 1_000_000);
+  if (typeof usageObj.costUsdMicros === "number" && Number.isFinite(usageObj.costUsdMicros)) {
+    costUsdMicros = Math.round(usageObj.costUsdMicros);
+  } else if (typeof usageObj.costUsd === "number" && Number.isFinite(usageObj.costUsd)) {
+    costUsdMicros = Math.round(usageObj.costUsd * 1_000_000);
   }
   if (costUsdMicros === undefined || costUsdMicros <= 0) return null;
 
   const idempotencyKey =
     typeof record.idempotencyKey === "string" && record.idempotencyKey.length > 0
       ? record.idempotencyKey
-      : `${sessionId}:${costUsdMicros}`;
+      : typeof eventId === "string" && eventId.length > 0
+        ? eventId
+        : typeof record.id === "string" && record.id.length > 0
+          ? record.id
+          : randomUUID();
 
   return {
     sessionId,
     idempotencyKey,
     counts: {
       costUsdMicros,
-      inputTokens: typeof record.inputTokens === "number" ? record.inputTokens : undefined,
-      outputTokens: typeof record.outputTokens === "number" ? record.outputTokens : undefined,
+      inputTokens: typeof usageObj.inputTokens === "number" ? usageObj.inputTokens : undefined,
+      outputTokens: typeof usageObj.outputTokens === "number" ? usageObj.outputTokens : undefined,
       cacheReadTokens:
-        typeof record.cacheReadTokens === "number" ? record.cacheReadTokens : undefined,
+        typeof usageObj.cacheReadTokens === "number" ? usageObj.cacheReadTokens : undefined,
       cacheWriteTokens:
-        typeof record.cacheWriteTokens === "number" ? record.cacheWriteTokens : undefined,
+        typeof usageObj.cacheWriteTokens === "number" ? usageObj.cacheWriteTokens : undefined,
     },
   };
 }
