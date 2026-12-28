@@ -339,3 +339,134 @@ test("createCalibrationHarness preserves calibration when an attempt is abandone
   assert.deepEqual(telemetry.warnings, []);
   assert.deepEqual(warnings, []);
 });
+
+test("createCalibrationHarness excludes in-turn compaction summary usage from turn calibration pairing", async (t) => {
+  const sessionId = "cal-test-session-in-turn-compaction";
+  clearCalibrationTelemetry(sessionId);
+  t.after(() => clearCalibrationTelemetry(sessionId));
+
+  const warnings = [];
+  t.mock.method(console, "warn", (msg) => warnings.push(String(msg)));
+
+  const harness = createCalibrationHarness({
+    minActualTokensForRatio: 1_000,
+    minEstimateRatio: 0.5,
+    maxEstimateRatio: 1.5,
+  });
+  const layer = harness.layers[0];
+  const view = {
+    runs: {
+      "run-compact": { owner: { changeId: "chg-1" } },
+      "run-turn": { owner: { turnId: "turn-1" } },
+    },
+  };
+
+  await layer.call(
+    {
+      step: 0,
+      purpose: "turn",
+      sessionId,
+      model: {
+        id: "openai/gpt-6.1-sol",
+        contextWindowTokens: 400_000,
+        maxOutputTokens: 32_768,
+      },
+      request: { instructions: [], messages: [{ role: "user", content: "big turn" }], tools: {} },
+      getEstimatedInputTokens: async () => 10_000,
+    },
+    async () => {
+      await layer.on["model.requested"](
+        {
+          type: "model.requested",
+          data: { runId: "run-compact", owner: { changeId: "chg-1" } },
+        },
+        { session: { id: sessionId }, view },
+      );
+      await layer.call(
+        {
+          step: 0,
+          purpose: "compaction",
+          sessionId,
+          model: {
+            id: "openai/gpt-6.1-sol",
+            contextWindowTokens: 400_000,
+            maxOutputTokens: 32_768,
+          },
+          request: {
+            instructions: [],
+            messages: [{ role: "user", content: "summarize" }],
+            tools: {},
+          },
+          getEstimatedInputTokens: async () => 2_000,
+        },
+        async () => "summary",
+      );
+      await layer.on["model.settled"](
+        {
+          type: "model.settled",
+          data: { runId: "run-compact", outcome: "completed" },
+        },
+        { session: { id: sessionId }, view },
+      );
+      await layer.on["usage.recorded"](
+        {
+          type: "usage.recorded",
+          data: {
+            kind: "model",
+            owner: { runId: "run-compact" },
+            usage: { inputTokens: 2_000 },
+          },
+        },
+        { session: { id: sessionId }, view },
+      );
+      await layer.on["context.settled"](
+        {
+          type: "context.settled",
+          data: { kind: "compaction", outcome: "completed" },
+        },
+        { session: { id: sessionId }, view },
+      );
+      await layer.on["model.settled"](
+        {
+          type: "model.settled",
+          data: { runId: "run-turn", outcome: "completed" },
+        },
+        { session: { id: sessionId }, view },
+      );
+      await layer.on["usage.recorded"](
+        {
+          type: "usage.recorded",
+          data: {
+            kind: "model",
+            owner: { runId: "run-turn" },
+            usage: { inputTokens: 10_000 },
+          },
+        },
+        { session: { id: sessionId }, view },
+      );
+      return "ok";
+    },
+  );
+
+  const telemetry = readCalibrationTelemetry(sessionId);
+  assert.equal(telemetry.calls.length, 2);
+  assert.equal(telemetry.calls[0].purpose, "turn");
+  assert.equal(telemetry.calls[0].actualInputTokens, 10_000);
+  assert.equal(telemetry.calls[0].runId, "run-turn");
+  assert.equal(telemetry.calls[1].purpose, "compaction");
+  assert.equal(telemetry.calls[1].actualInputTokens, 2_000);
+  assert.equal(telemetry.calls[1].runId, "run-compact");
+  assert.equal(telemetry.compactionCount, 1);
+  assert.deepEqual(telemetry.actualInputTokens, [10_000]);
+  assert.deepEqual(telemetry.calibrations, [
+    {
+      step: 0,
+      modelId: "openai/gpt-6.1-sol",
+      estimatedInputTokens: 10_000,
+      actualInputTokens: 10_000,
+      ratio: 1,
+    },
+  ]);
+  assert.deepEqual(telemetry.warnings, []);
+  assert.deepEqual(warnings, []);
+});

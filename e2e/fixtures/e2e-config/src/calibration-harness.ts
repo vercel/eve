@@ -68,7 +68,13 @@ const STANDARD_PROVIDER_MODEL_SLUG =
   /^(?:openai|anthropic|google|xai|mistral|deepseek|cohere|meta|bedrock|vertex)\/[^\s/]+$/iu;
 
 const TELEMETRY_STORE_KEY = Symbol.for("eve.e2e.calibration.telemetry");
-const ABANDONED_RUNS_STORE_KEY = Symbol.for("eve.e2e.calibration.abandoned-runs");
+const SESSION_META_STORE_KEY = Symbol.for("eve.e2e.calibration.session-meta");
+
+interface CalibrationSessionMeta {
+  readonly abandonedRunIds: Set<string>;
+  readonly compactionRunIds: Set<string>;
+  activeCompactionCalls: number;
+}
 
 function store(): Map<string, CalibrationSessionTelemetry> {
   const holder = globalThis as Record<symbol, Map<string, CalibrationSessionTelemetry> | undefined>;
@@ -80,28 +86,37 @@ function store(): Map<string, CalibrationSessionTelemetry> {
   return current;
 }
 
-function abandonedRunsStore(): Map<string, Set<string>> {
-  const holder = globalThis as Record<symbol, Map<string, Set<string>> | undefined>;
-  let current = holder[ABANDONED_RUNS_STORE_KEY];
+function sessionMetaStore(): Map<string, CalibrationSessionMeta> {
+  const holder = globalThis as Record<symbol, Map<string, CalibrationSessionMeta> | undefined>;
+  let current = holder[SESSION_META_STORE_KEY];
   if (current === undefined) {
-    current = new Map<string, Set<string>>();
-    holder[ABANDONED_RUNS_STORE_KEY] = current;
+    current = new Map<string, CalibrationSessionMeta>();
+    holder[SESSION_META_STORE_KEY] = current;
   }
   return current;
 }
 
-function abandonedRunsFor(sessionId: string): Set<string> {
-  const sessions = abandonedRunsStore();
-  let runs = sessions.get(sessionId);
-  if (runs === undefined) {
+function sessionMetaFor(sessionId: string): CalibrationSessionMeta {
+  const sessions = sessionMetaStore();
+  let meta = sessions.get(sessionId);
+  if (meta === undefined) {
     if (sessions.size >= MAX_STORED_SESSIONS) {
       const oldest = sessions.keys().next().value;
       if (oldest !== undefined) sessions.delete(oldest);
     }
-    runs = new Set<string>();
-    sessions.set(sessionId, runs);
+    meta = {
+      abandonedRunIds: new Set<string>(),
+      compactionRunIds: new Set<string>(),
+      activeCompactionCalls: 0,
+    };
+    sessions.set(sessionId, meta);
   }
-  return runs;
+  return meta;
+}
+
+function isCompactionRun(sessionId: string, runId: string): boolean {
+  const meta = sessionMetaStore().get(sessionId);
+  return meta !== undefined && (meta.compactionRunIds.has(runId) || meta.activeCompactionCalls > 0);
 }
 
 function emptyTelemetry(): CalibrationSessionTelemetry {
@@ -152,11 +167,11 @@ export function readCalibrationTelemetry(sessionId: string): CalibrationSessionT
 export function clearCalibrationTelemetry(sessionId?: string): void {
   if (sessionId === undefined) {
     store().clear();
-    abandonedRunsStore().clear();
+    sessionMetaStore().clear();
     return;
   }
   store().delete(sessionId);
-  abandonedRunsStore().delete(sessionId);
+  sessionMetaStore().delete(sessionId);
 }
 
 export function modelInputTokens(turn: EveEvalTurn): number[] {
@@ -211,11 +226,17 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
           throw new Error(message);
         }
       }
+      const meta = ctx.purpose === "compaction" ? sessionMetaFor(ctx.sessionId) : undefined;
+      if (meta !== undefined) meta.activeCompactionCalls += 1;
       try {
         return await below();
       } catch (error) {
         callEntry.failed = true;
         throw error;
+      } finally {
+        if (meta !== undefined) {
+          meta.activeCompactionCalls = Math.max(0, meta.activeCompactionCalls - 1);
+        }
       }
     },
     request: async (ctx, below) => {
@@ -243,6 +264,11 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
       return await below();
     },
     on: {
+      "model.requested"(event, ctx) {
+        if ("changeId" in event.data.owner) {
+          sessionMetaFor(ctx.session.id).compactionRunIds.add(event.data.runId);
+        }
+      },
       "usage.recorded"(event, ctx) {
         if (
           event.data.kind !== "model" ||
@@ -253,11 +279,25 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
           return;
         }
         const runId = event.data.owner.runId;
-        if (abandonedRunsStore().get(ctx.session.id)?.has(runId) === true) {
+        if (sessionMetaStore().get(ctx.session.id)?.abandonedRunIds.has(runId) === true) {
           return;
         }
         const actualInputTokens = event.data.usage.inputTokens;
         const telemetry = entryFor(ctx.session.id);
+        if (isCompactionRun(ctx.session.id, runId)) {
+          const unpairedCompaction = findLastCall(
+            telemetry.calls,
+            (entry) =>
+              entry.purpose === "compaction" &&
+              entry.actualInputTokens === undefined &&
+              entry.failed !== true,
+          );
+          if (unpairedCompaction !== undefined) {
+            unpairedCompaction.actualInputTokens = actualInputTokens;
+            unpairedCompaction.runId = runId;
+          }
+          return;
+        }
         telemetry.actualInputTokens.push(actualInputTokens);
         const unpaired = findLastCall(
           telemetry.calls,
@@ -294,10 +334,14 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
       },
       "model.settled"(event, ctx) {
         if (event.data.outcome === "completed") return;
+        const runId = event.data.runId;
+        const purpose: "compaction" | "turn" =
+          typeof runId === "string" && isCompactionRun(ctx.session.id, runId)
+            ? "compaction"
+            : "turn";
         if (event.data.outcome === "abandoned") {
-          const runId = event.data.runId;
           if (typeof runId === "string") {
-            abandonedRunsFor(ctx.session.id).add(runId);
+            sessionMetaFor(ctx.session.id).abandonedRunIds.add(runId);
             const telemetry = entryFor(ctx.session.id);
             const paired = findLastCall(telemetry.calls, (entry) => entry.runId === runId);
             if (paired !== undefined) {
@@ -309,7 +353,10 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
         }
         const latest = findLastCall(
           entryFor(ctx.session.id).calls,
-          (entry) => entry.purpose === "turn" && entry.actualInputTokens === undefined,
+          (entry) =>
+            entry.purpose === purpose &&
+            entry.actualInputTokens === undefined &&
+            entry.failed !== true,
         );
         if (latest !== undefined) latest.failed = true;
       },
