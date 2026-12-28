@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { scheduleDisplayName } from "#schedules/runtime/record.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { SCHEDULE_APP_AUTH } from "#channel/schedule-auth.js";
+import { resolveServingCodeRevision } from "#shared/code-revision.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { MessageContent } from "#shared/message-content.js";
@@ -185,7 +186,12 @@ export class ScheduleDispatcher {
     const pending: Promise<void>[] = [];
     const rejections: unknown[] = [];
     let settled = false;
-    const toChannel = createCrossChannelToFn(runtime, toCrossChannelTargets(this.channels));
+    const observedRevision = resolveServingCodeRevision();
+    const toChannel = createCrossChannelToFn(
+      runtime,
+      toCrossChannelTargets(this.channels),
+      observedRevision === undefined ? {} : { observedRevision },
+    );
     const args: ScheduleHandlerArgs = {
       appAuth: SCHEDULE_APP_AUTH,
       to(channel, target) {

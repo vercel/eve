@@ -164,7 +164,13 @@ function continuationToStepInput(
   });
 }
 
-export function addressDeliveryInput(input: HarnessStepInput, channelMeta?: ChannelDeliveryMeta) {
+export { resolveServingCodeRevision as resolveProcessCodeRevision } from "#shared/code-revision.js";
+
+export function addressDeliveryInput(
+  input: HarnessStepInput,
+  channelMeta?: ChannelDeliveryMeta,
+  observedRevision?: string,
+) {
   const deliveryId = deliveryIdOf(input) ?? `d_${crypto.randomUUID()}`;
   const base = toPendingDelivery(input);
   const addressed: PendingDelivery = {
@@ -172,6 +178,7 @@ export function addressDeliveryInput(input: HarnessStepInput, channelMeta?: Chan
       ? base
       : { ...base, deliveries: [{ deliveryId, parts: textPartsOf(input.message) }] }),
     ...(channelMeta !== undefined && { channelMeta }),
+    ...(observedRevision !== undefined && { observedRevision }),
     deliveryId,
   };
   return { addressed, deliveryId };

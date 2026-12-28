@@ -47,6 +47,10 @@ export class SessionStateCursor {
     return this.values.history;
   }
 
+  updateSessionState(update: (sessionState: DurableSessionState) => DurableSessionState): void {
+    this.values = { ...this.values, sessionState: update(this.values.sessionState) };
+  }
+
   async advance<T extends SessionStateTransition>(
     step: (state: SessionStepInput) => Promise<T>,
   ): Promise<T> {

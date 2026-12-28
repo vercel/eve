@@ -7,6 +7,7 @@ import {
   workflowHost,
 } from "#hosts/workflow/host/host.js";
 import { readRemoteChildBinding } from "#execution/child-binding.js";
+import { resolveServingCodeRevision } from "#shared/code-revision.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { context, trace } from "@opentelemetry/api";
 import {
@@ -381,11 +382,26 @@ async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
     const direct = await emitWorkflowDataDirect(token, command);
     if (direct !== undefined) return direct as SessionCommandResult<TCommand>;
   }
+  let dispatchedCommand: SessionCommand = command;
+  if (
+    command.kind === "send" &&
+    command.delivery !== undefined &&
+    command.delivery.observedRevision === undefined &&
+    !command.delivery.channelKind.startsWith("channel:")
+  ) {
+    const observedRevision = resolveServingCodeRevision();
+    if (observedRevision !== undefined) {
+      dispatchedCommand = {
+        ...command,
+        delivery: { ...command.delivery, observedRevision },
+      };
+    }
+  }
   let hook: SessionInboxOwnerRecord;
   let inbox: string | undefined;
   let startAddress: string | undefined;
   try {
-    const resumed = await resumeSessionInbox(token, command);
+    const resumed = await resumeSessionInbox(token, dispatchedCommand);
     inbox = resumed.inbox;
     startAddress = resumed.startAddress;
     hook = { runId: resumed.ownerRunId, sessionId: await resumed.sessionId };

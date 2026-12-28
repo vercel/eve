@@ -27,7 +27,7 @@ import type {
 } from "#shared/authorization-errors.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import type { RenderAttachment } from "#shared/harness-definition.js";
+import type { CodeUpgradeTransferCost, RenderAttachment } from "#shared/harness-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -294,8 +294,15 @@ export interface WorkflowRunsPort {
   ): Promise<readonly string[] | void>;
 }
 
+export interface CodeUpgradePort {
+  readonly currentRevision: string;
+  readonly transferCost: CodeUpgradeTransferCost;
+  upgrade(targetRevision: string): Promise<"upgraded" | "retained">;
+}
+
 export interface ExecutionHostPort {
   readonly attachments?: AttachmentStager;
+  readonly codeUpgrade?: CodeUpgradePort;
   readonly sandbox?: SandboxLifecyclePort;
   readonly sessions?: import("#execution/core/sessions-port.js").ChildSessionsHostPort;
   readonly stepLifecycle?: StepLifecyclePort;

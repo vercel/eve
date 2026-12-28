@@ -156,6 +156,7 @@ export async function startInProcessDev(
     const { shutdownInstrumentationProviders } = await import("#instrumentation/providers.js");
     await shutdownInstrumentationProviders().catch(() => undefined);
   };
+  let reloadGeneration = 0;
   try {
     if (options.instrumentation === true && (await hasAuthoredInstrumentationFiles(agentRoot))) {
       await ensureInstrumentation();
@@ -171,7 +172,10 @@ export async function startInProcessDev(
       developmentExtensions: options.developmentExtensions ?? defaultDevelopmentExtensions(),
       extraWatchPaths: getDevelopmentEnvironmentFilePaths(options.appRoot),
       onError: options.onError,
-      onReload: options.onReload,
+      onReload: (changedPath) => {
+        reloadGeneration += 1;
+        options.onReload?.(changedPath);
+      },
     });
     if (options.isClosed?.() === true) {
       await watched.close().catch(() => undefined);
@@ -224,7 +228,10 @@ export async function startInProcessDev(
         import("#hosts/local/dev-session.js"),
         ensureInstrumentation(),
       ]);
-      const session = await createSession(watched.agent, { identity: LOCAL_DEV_IDENTITY });
+      const session = await createSession(watched.agent, {
+        agentSource: () => ({ agent: watched.agent, revision: `dev:${reloadGeneration}` }),
+        identity: LOCAL_DEV_IDENTITY,
+      });
       sessions.add(session);
       return session;
     },
@@ -449,22 +456,6 @@ export function createInProcessDevelopmentServer(
           assertOpen();
 
           const currentRevision = async () => `${await dev.watched.agent.revision()}:${generation}`;
-          const liveAgent = new Proxy(dev.watched.agent, {
-            get(_target, prop, receiver) {
-              const current = dev.watched.agent;
-              const value = Reflect.get(current, prop, receiver);
-              return typeof value === "function" ? value.bind(current) : value;
-            },
-            getOwnPropertyDescriptor(_target, prop) {
-              return Reflect.getOwnPropertyDescriptor(dev.watched.agent, prop);
-            },
-            has(_target, prop) {
-              return Reflect.has(dev.watched.agent, prop);
-            },
-            ownKeys() {
-              return Reflect.ownKeys(dev.watched.agent);
-            },
-          });
           releaseAgent =
             dev.watched.agent.reference.kind === "runtime"
               ? holdSessionAgent(dev.watched.agent)
@@ -481,8 +472,11 @@ export function createInProcessDevelopmentServer(
               ]);
               assertOpen();
               const created = createLocalRuntime(
-                { agent: liveAgent },
-                { callbackBaseUrl: boundUrl },
+                { agent: dev.watched.agent },
+                {
+                  agentSource: () => ({ agent: dev.watched.agent, revision: `dev:${generation}` }),
+                  callbackBaseUrl: boundUrl,
+                },
               );
               sharedRuntime = created;
               return created;

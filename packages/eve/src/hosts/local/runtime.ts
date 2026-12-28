@@ -67,6 +67,9 @@ import {
 } from "#execution/session-members.js";
 import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
+import type { CodeUpgradePort } from "#context/core-host.js";
+import { forgetSessionLive } from "#definitions/cached-slot.js";
+import { writeAgentReference } from "#execution/session/session-agent-key.js";
 import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
 import { isHookNotFound } from "#shared/run-errors.js";
 import { createUlid } from "#shared/ulid.js";
@@ -92,7 +95,13 @@ export interface StepHost {
   readonly deliveries?: DeliveryScheduler;
 }
 
+export interface LocalAgentRevision {
+  readonly agent: SessionAgent;
+  readonly revision: string;
+}
+
 export interface LocalRuntimeOptions {
+  readonly agentSource?: () => LocalAgentRevision;
   readonly callbackBaseUrl?: string;
   readonly disposeGraceMs?: number;
   readonly now?: () => number;
@@ -292,6 +301,11 @@ export function createLocalRuntime(
     });
   };
 
+  const scopeSessionAgent = (sessionId: string, agent: SessionAgent): SessionAgent => ({
+    ...agent,
+    reference: { id: `local:${sessionId}`, kind: "runtime" },
+  });
+
   const bootEntry = async (
     entry: WorkflowEntryInput,
     continuationToken: string | undefined,
@@ -302,6 +316,18 @@ export function createLocalRuntime(
     const sessionWritable = lines.open(sessionId);
     holdStream(sessionId);
     let completed = false;
+    let pinned = options.agentSource?.();
+    let releasePinned: (() => void) | undefined;
+    let effectiveEntry = entry;
+    if (pinned !== undefined) {
+      const scoped = scopeSessionAgent(sessionId, pinned.agent);
+      releasePinned = holdSessionAgent(scoped);
+      const [refKey, refValue] = writeAgentReference(scoped.reference);
+      effectiveEntry = {
+        ...entry,
+        serializedContext: { ...entry.serializedContext, [refKey]: refValue },
+      };
+    }
     actor.onDispose(
       registerInProcessRun(sessionId, () => ({
         attributes,
@@ -310,7 +336,7 @@ export function createLocalRuntime(
         status: completed ? "completed" : "running",
       })),
     );
-    const boot = await bootInitialOwner(entry, sessionId, {
+    const boot = await bootInitialOwner(effectiveEntry, sessionId, {
       inboxTransport: mailbox.transportFor<SessionInboxPayload | WorkflowToolRunMessageBatch>(
         sessionId,
       ),
@@ -331,18 +357,48 @@ export function createLocalRuntime(
       },
     });
     if (boot === undefined) {
+      releasePinned?.();
       const holder = mailbox.holder(continuationToken ?? "");
       if (holder === undefined) throw new Error("The session's address is held elsewhere.");
       return { claimedContinuation: false, sessionId: holder };
     }
+    const perSessionHost: SessionHost =
+      options.agentSource === undefined || pinned === undefined
+        ? sessionHost
+        : {
+            ...sessionHost,
+            codeUpgrade: (): CodeUpgradePort => ({
+              get currentRevision() {
+                return pinned!.revision;
+              },
+              transferCost: "zero",
+              async upgrade() {
+                const latest = options.agentSource!();
+                if (latest.revision === pinned!.revision) return "retained";
+                const previousRelease = releasePinned;
+                const scoped = scopeSessionAgent(sessionId, latest.agent);
+                releasePinned = holdSessionAgent(scoped);
+                previousRelease?.();
+                pinned = latest;
+                forgetSessionLive(sessionId);
+                return "upgraded";
+              },
+            }),
+            runTurnStep: (stepInput) =>
+              sessionHost.runTurnStep({
+                ...stepInput,
+                observedRevision: options.agentSource!().revision,
+              }),
+          };
     actor.startSession(
       sessionId,
       () =>
         withoutActiveContextScope(async () => {
-          await runPreparedSession(boot.session, boot.inbox, sessionHost);
+          await runPreparedSession(boot.session, boot.inbox, perSessionHost);
         }),
       () => {
         completed = true;
+        releasePinned?.();
         if (entry.retention === 0) expireSoon(sessionId);
       },
     );
@@ -360,7 +416,11 @@ export function createLocalRuntime(
     const agentId = cfg.compiledArtifactsSource?.agentId;
     const baseRuntime: LocalRuntime = {
       async createSession(input: RunInput): Promise<RunHandle> {
-        const prepared = await prepareInitialEntry(cfg, input);
+        const entryConfig: SessionRuntimeConfig =
+          options.agentSource !== undefined && cfg.agent !== undefined
+            ? { ...cfg, agent: options.agentSource().agent }
+            : cfg;
+        const prepared = await prepareInitialEntry(entryConfig, input);
         const rawAddress =
           agentId === undefined || input.continuationToken === undefined
             ? input.continuationToken

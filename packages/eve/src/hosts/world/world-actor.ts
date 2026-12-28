@@ -21,6 +21,7 @@ import {
 } from "#hosts/fenced/actor-channel.js";
 import {
   addressDeliveryInput,
+  resolveProcessCodeRevision,
   assertContinuationDrivers,
   attachDeliveryIdOnError,
   buildActorReport,
@@ -348,8 +349,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
   const liveProgress = config.liveProgress ?? true;
   const now = config.now ?? (() => Date.now());
   const continuations = config.continuations ?? [createResumableToolDriver({ now })];
+  const codeRevision = config.codeRevision ?? config.deploymentId;
   const effectiveConfig =
-    continuations === config.continuations ? config : { ...config, continuations };
+    continuations === config.continuations && codeRevision === config.codeRevision
+      ? config
+      : { ...config, ...(codeRevision !== undefined && { codeRevision }), continuations };
   const ownerId = config.ownerId ?? `owner:${crypto.randomUUID()}`;
   const route = config.route ?? [];
   const { agentKey } = config;
@@ -1600,7 +1604,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
   ): Promise<WorldDeliverResult> {
     return claimed(sessionId, async (local) => {
       const startedAt = now();
-      const { addressed, deliveryId } = addressDeliveryInput(input, options?.channelMeta);
+      const { addressed, deliveryId } = addressDeliveryInput(
+        input,
+        options?.channelMeta,
+        config.codeRevision ?? config.deploymentId ?? resolveProcessCodeRevision(),
+      );
       const { leave, outcome, waiter } = registerDeliveryWaiter(
         local,
         deliveryId,
@@ -1780,7 +1788,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     options: WorldDriveOptions,
   ): Promise<WorldDeliverResult> {
     const { abortSignal, channelMeta, detached: _detached, onAccepted, ...limits } = options;
-    const { addressed, deliveryId } = addressDeliveryInput(input, channelMeta);
+    const { addressed, deliveryId } = addressDeliveryInput(
+      input,
+      channelMeta,
+      config.codeRevision ?? config.deploymentId ?? resolveProcessCodeRevision(),
+    );
     return new Promise<WorldDeliverResult>((resolve, reject) => {
       let answered = false;
       const answer = (settle: () => void) => {

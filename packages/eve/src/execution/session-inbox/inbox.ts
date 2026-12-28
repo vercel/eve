@@ -28,7 +28,10 @@ export interface InboxHook extends AsyncIterable<
 }
 
 export interface SessionInboxTransport<Hook extends InboxHook = InboxHook> {
-  open(token: string, options: { readonly claimedAtStart: boolean }): Hook;
+  open(
+    token: string,
+    options: { readonly claimedAtStart: boolean; readonly force?: boolean },
+  ): Hook;
   confirm(hook: Hook): Promise<void>;
   dispose(hook: Hook): Promise<void>;
   ownerRunId(): string;
@@ -57,6 +60,7 @@ export interface SessionInboxReader {
 
 export interface SessionHookClaimOptions {
   readonly claimedAtStart?: boolean;
+  readonly force?: boolean;
 }
 
 export interface SessionInboxOwnership {
@@ -65,6 +69,7 @@ export interface SessionInboxOwnership {
 }
 export interface SessionInbox extends SessionInboxReader, SessionInboxOwnership {}
 export interface SessionInboxHandle extends SessionInbox {
+  claimedTokens?(): readonly string[];
   dispose(): Promise<void>;
 }
 
@@ -154,7 +159,10 @@ export function createSessionInbox<Hook extends InboxHook>(
     if (sources.length >= 256) throw new Error("A session may claim at most 256 addresses.");
     const source: Source<Hook> = {
       token,
-      hook: transport.open(token, { claimedAtStart: options.claimedAtStart === true }),
+      hook: transport.open(token, {
+        claimedAtStart: options.claimedAtStart === true,
+        ...(options.force === true && { force: true }),
+      }),
       stopping: false,
       closed: false,
     };
@@ -171,6 +179,7 @@ export function createSessionInbox<Hook extends InboxHook>(
 
   return {
     ownerRunId: () => transport.ownerRunId(),
+    claimedTokens: () => sources.map(({ token }) => token),
     claimSessionHook,
     async claimSessionHooks(tokens, options = {}) {
       const outcomes = await Promise.allSettled(

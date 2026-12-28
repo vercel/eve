@@ -40,6 +40,7 @@ export { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js
 export const HARNESS_STAGE = {
   admitLengthCalls: 1 << 12,
   call: 1 << 0,
+  codeUpgrade: 1 << 14,
   compact: 1 << 1,
   instructions: 1 << 3,
   model: 1 << 4,
@@ -621,8 +622,26 @@ export interface HarnessDefinition {
     ctx: HarnessSteerWorkContext,
     below: Below<SteerWorkDecision>,
   ) => Maybe<SteerWorkDecision>;
+  readonly codeUpgrade?: (
+    ctx: HarnessCodeUpgradeContext,
+    below: Below<CodeUpgradeDecision>,
+  ) => Maybe<CodeUpgradeDecision>;
   readonly next?: (ctx: HarnessNextContext, below: Below<HarnessAction>) => Maybe<HarnessAction>;
   readonly on?: HarnessOn;
+}
+
+/** Whether switching a session to a new code revision is instantaneous (`"zero"`) or requires transferring a pinned run (`"transfer"`). */
+export type CodeUpgradeTransferCost = "zero" | "transfer";
+
+/** Policy decision returned by a harness `codeUpgrade` stage when a newer code revision is observed. */
+export type CodeUpgradeDecision = "skip" | { readonly afterIdleMs: number };
+
+/** Context passed to a harness `codeUpgrade` stage when a session observes a newer code revision. */
+export interface HarnessCodeUpgradeContext extends HarnessObserverContext {
+  readonly currentRevision: string;
+  readonly targetRevision: string;
+  readonly transferCost: CodeUpgradeTransferCost;
+  readonly lastUpgradedAt?: number;
 }
 
 /**

@@ -347,6 +347,7 @@ export interface PendingDelivery extends HarnessStepInput {
   readonly inputText?: string;
   readonly clientContext?: readonly string[];
   readonly channelMeta?: ChannelDeliveryMeta;
+  readonly observedRevision?: string;
 }
 
 const EPHEMERAL_CONTEXT_KEYS: ReadonlySet<string> = new Set([
@@ -385,6 +386,8 @@ export function toPendingDelivery(input: HarnessStepInput | PendingDelivery): Pe
   if (deliveryId !== undefined) out.deliveryId = deliveryId;
   if ("channelMeta" in input && input.channelMeta !== undefined)
     out.channelMeta = input.channelMeta;
+  if ("observedRevision" in input && typeof input.observedRevision === "string")
+    out.observedRevision = input.observedRevision;
   const inputText =
     readInputText(input) ??
     ("inputText" in input && typeof input.inputText === "string" ? input.inputText : undefined);
@@ -425,6 +428,7 @@ export function fromPendingDelivery(
     clientContext,
     deliveryId: _deliveryId,
     inputText,
+    observedRevision: _observedRevision,
     ...rest
   } = pending;
   return attachClientContext(attachInputText({ ...rest }, inputText), clientContext);

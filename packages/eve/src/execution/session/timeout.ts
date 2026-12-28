@@ -6,6 +6,7 @@ export interface SessionTimeoutControl {
   dispose(): Promise<void>;
   handleTimerElapsed(): Promise<"expired" | "extended">;
   recordActivity(): void;
+  remainingMs?(): number | false;
   start(): Promise<void>;
 }
 

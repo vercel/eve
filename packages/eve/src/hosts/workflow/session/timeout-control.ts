@@ -52,6 +52,10 @@ export function createSessionTimeoutControl(
       lastActivityAt = Date.now();
     },
 
+    remainingMs(): number {
+      return Math.max(0, lastActivityAt + timeoutMs - Date.now());
+    },
+
     start: arm,
   };
 }

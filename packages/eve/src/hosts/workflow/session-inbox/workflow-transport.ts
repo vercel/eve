@@ -11,14 +11,15 @@ export type SessionHook = Hook<SessionInboxPayload | WorkflowToolRunMessageBatch
 
 export function workflowInboxTransport(sessionId: string): SessionInboxTransport<SessionHook> {
   return {
-    open: (token, { claimedAtStart }) =>
+    open: (token, { claimedAtStart, force }) =>
       createHook<SessionInboxPayload | WorkflowToolRunMessageBatch>(
         claimedAtStart
           ? { token: sessionInboxHookToken(token) }
-          : {
+          : ({
               token: sessionInboxHookToken(token),
               metadata: { [SESSION_INBOX_SESSION_ID_METADATA_KEY]: sessionId },
-            },
+              ...(force === true && { experimental_force: true }),
+            } as Parameters<typeof createHook>[0]),
       ),
     confirm: (hook) => claimHookOwnership(hook),
     dispose: (hook) => disposeHook(hook),

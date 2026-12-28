@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
-import { createLocalRuntime, type LocalRuntime } from "#hosts/local/runtime.js";
+import {
+  createLocalRuntime,
+  type LocalAgentRevision,
+  type LocalRuntime,
+} from "#hosts/local/runtime.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import {
   emptySessionView,
@@ -22,6 +26,7 @@ import type {
 } from "#shared/session.js";
 
 export interface EmbeddedSessionOptions {
+  readonly agentSource?: () => LocalAgentRevision;
   readonly identity?: SessionAuthContext | null;
   readonly runtime?: LocalRuntime;
   readonly storage?: SessionStorage;
@@ -39,7 +44,15 @@ export async function createSession(
 ): Promise<EmbeddedSession> {
   const auth = options.identity ?? null;
   const ownsRuntime = options.runtime === undefined;
-  const runtime = options.runtime ?? createLocalRuntime({ agent }, { storage: options.storage });
+  const runtime =
+    options.runtime ??
+    createLocalRuntime(
+      { agent },
+      {
+        ...(options.agentSource !== undefined && { agentSource: options.agentSource }),
+        storage: options.storage,
+      },
+    );
   let disposePromise: Promise<void> | undefined;
   const disposeOwned = (): Promise<void> => {
     if (!ownsRuntime) return Promise.resolve();

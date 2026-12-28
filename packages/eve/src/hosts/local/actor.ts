@@ -73,6 +73,7 @@ export function createActorTimers(now: () => number = Date.now) {
       };
       return {
         recordActivity: () => void (lastActivity = now()),
+        remainingMs: () => Math.max(0, lastActivity + timeoutMs - now()),
         start: async () => arm(),
         handleTimerElapsed: async (): Promise<"expired" | "extended"> =>
           now() < lastActivity + timeoutMs ? (arm(), "extended") : "expired",
