@@ -1546,6 +1546,24 @@ async function runWorkloads(options) {
   };
 }
 
+export function buildProfileSubprocessArgs(scriptPath, options, overrides) {
+  return [
+    scriptPath,
+    "--iterations",
+    String(options.iterations),
+    "--warmup",
+    String(options.warmup),
+    "--sampling-interval",
+    String(options.samplingIntervalUs),
+    ...options.workloads.flatMap((w) => ["--workload", w]),
+    ...(overrides.eveRoot !== undefined ? ["--eve-root", overrides.eveRoot] : []),
+    "--label",
+    overrides.label,
+    "--json",
+    overrides.jsonPath,
+  ];
+}
+
 async function runBaseComparison(options) {
   const scratchDir = await mkdtemp(join(tmpdir(), "eve-perf-observe-"));
   const worktreeDir = join(scratchDir, "base-worktree");
@@ -1555,87 +1573,67 @@ async function runBaseComparison(options) {
   let worktreeAdded = false;
 
   try {
-    process.stderr.write(`[perf:observe] Creating detached worktree for ${options.base}...\n`);
-    execFileSync("git", ["worktree", "add", "--detach", worktreeDir, options.base], {
-      cwd: REPO_ROOT,
-      stdio: "inherit",
-    });
-    worktreeAdded = true;
+    try {
+      process.stderr.write(`[perf:observe] Creating detached worktree for ${options.base}...\n`);
+      execFileSync("git", ["worktree", "add", "--detach", worktreeDir, options.base], {
+        cwd: REPO_ROOT,
+        stdio: "inherit",
+      });
+      worktreeAdded = true;
 
-    process.stderr.write(`[perf:observe] Installing & building eve in base worktree...\n`);
-    execFileSync(
-      "pnpm",
-      ["install", "--filter", "eve...", "--prefer-offline", "--frozen-lockfile"],
-      {
+      process.stderr.write(`[perf:observe] Installing & building eve in base worktree...\n`);
+      execFileSync(
+        "pnpm",
+        ["install", "--filter", "eve...", "--prefer-offline", "--frozen-lockfile"],
+        {
+          cwd: worktreeDir,
+          stdio: "inherit",
+        },
+      );
+
+      const basePkg = JSON.parse(
+        await readFile(join(worktreeDir, "packages", "eve", "package.json"), "utf8"),
+      );
+      const buildScript = basePkg.scripts?.["build:runtime"] ? "build:runtime" : "build";
+      execFileSync("pnpm", ["--filter", "eve", "run", buildScript], {
         cwd: worktreeDir,
         stdio: "inherit",
-      },
-    );
+      });
 
-    const basePkg = JSON.parse(
-      await readFile(join(worktreeDir, "packages", "eve", "package.json"), "utf8"),
-    );
-    const buildScript = basePkg.scripts?.["build:runtime"] ? "build:runtime" : "build";
-    execFileSync("pnpm", ["--filter", "eve", "run", buildScript], {
-      cwd: worktreeDir,
-      stdio: "inherit",
-    });
-
-    const commonArgs = [
-      "--iterations",
-      String(options.iterations),
-      "--warmup",
-      String(options.warmup),
-      "--sampling-interval",
-      String(options.samplingIntervalUs),
-      ...options.workloads.flatMap((w) => ["--workload", w]),
-    ];
-
-    process.stderr.write(`[perf:observe] Profiling base (${options.base})...\n`);
-    const baseRun = spawnSync(
-      process.execPath,
-      [
-        scriptPath,
-        ...commonArgs,
-        "--eve-root",
-        join(worktreeDir, "packages", "eve", "dist", "src"),
-        "--label",
-        options.base,
-        "--json",
-        baseJson,
-      ],
-      { cwd: REPO_ROOT, stdio: ["ignore", "ignore", "inherit"] },
-    );
-    if (baseRun.status !== 0) {
-      throw new Error(`Base profile failed with exit code ${String(baseRun.status)}`);
-    }
-  } finally {
-    if (worktreeAdded) {
-      try {
-        execFileSync("git", ["worktree", "remove", "--force", worktreeDir], {
-          cwd: REPO_ROOT,
-          stdio: "ignore",
-        });
-      } catch {
-        // Best-effort cleanup; scratchDir removal follows.
+      process.stderr.write(`[perf:observe] Profiling base (${options.base})...\n`);
+      const baseRun = spawnSync(
+        process.execPath,
+        buildProfileSubprocessArgs(scriptPath, options, {
+          eveRoot: join(worktreeDir, "packages", "eve", "dist", "src"),
+          jsonPath: baseJson,
+          label: options.base,
+        }),
+        { cwd: REPO_ROOT, stdio: ["ignore", "ignore", "inherit"] },
+      );
+      if (baseRun.status !== 0) {
+        throw new Error(`Base profile failed with exit code ${String(baseRun.status)}`);
+      }
+    } finally {
+      if (worktreeAdded) {
+        try {
+          execFileSync("git", ["worktree", "remove", "--force", worktreeDir], {
+            cwd: REPO_ROOT,
+            stdio: "ignore",
+          });
+        } catch {
+          // Best-effort cleanup; outer finally removes scratchDir.
+        }
       }
     }
-  }
 
-  try {
     process.stderr.write(`[perf:observe] Profiling HEAD...\n`);
-    const commonArgs = [
-      "--iterations",
-      String(options.iterations),
-      "--warmup",
-      String(options.warmup),
-      "--sampling-interval",
-      String(options.samplingIntervalUs),
-      ...options.workloads.flatMap((w) => ["--workload", w]),
-    ];
     const headRun = spawnSync(
       process.execPath,
-      [scriptPath, ...commonArgs, "--label", currentGitSha() ?? "HEAD", "--json", headJson],
+      buildProfileSubprocessArgs(scriptPath, options, {
+        eveRoot: options.eveRoot,
+        jsonPath: headJson,
+        label: options.label ?? currentGitSha() ?? "HEAD",
+      }),
       { cwd: REPO_ROOT, stdio: ["ignore", "ignore", "inherit"] },
     );
     if (headRun.status !== 0) {

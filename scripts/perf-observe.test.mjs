@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   aggregateCpuProfile,
+  buildProfileSubprocessArgs,
   compareProfiles,
   isEveProfileLocation,
   normalizeProfileUrl,
@@ -244,4 +245,46 @@ test("summarizeDurations and parseCliArgs validate inputs", () => {
 
   assert.throws(() => parseCliArgs(["--workload", "nonexistent"]), /Unknown workload/);
   assert.throws(() => parseCliArgs(["--compare", "only-one.json"]), /--compare requires/);
+});
+
+test("buildProfileSubprocessArgs forwards explicit --eve-root when supplied", () => {
+  const options = parseCliArgs([
+    "--workload",
+    "memory-and-harness",
+    "--iterations",
+    "2",
+    "--warmup",
+    "0",
+    "--eve-root",
+    "/custom/eve/dist/src",
+  ]);
+  const withCustom = buildProfileSubprocessArgs("/repo/scripts/perf-observe.mjs", options, {
+    eveRoot: options.eveRoot,
+    jsonPath: "/tmp/head.json",
+    label: "HEAD",
+  });
+  assert.deepEqual(withCustom, [
+    "/repo/scripts/perf-observe.mjs",
+    "--iterations",
+    "2",
+    "--warmup",
+    "0",
+    "--sampling-interval",
+    "200",
+    "--workload",
+    "memory-and-harness",
+    "--eve-root",
+    "/custom/eve/dist/src",
+    "--label",
+    "HEAD",
+    "--json",
+    "/tmp/head.json",
+  ]);
+
+  const withoutCustom = buildProfileSubprocessArgs("/repo/scripts/perf-observe.mjs", options, {
+    eveRoot: undefined,
+    jsonPath: "/tmp/head.json",
+    label: "HEAD",
+  });
+  assert.equal(withoutCustom.includes("--eve-root"), false);
 });
