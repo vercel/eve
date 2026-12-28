@@ -119,11 +119,18 @@ export interface GoalEnforcement {
     data: unknown,
     ctx: { readonly session: unknown },
     eventId?: string,
-  ): {
-    sessionId: string;
-    idempotencyKey: string;
-    counts: Omit<GoalUsage, "idempotencyKey" | "goalSlug" | "sessionId">;
-  } | null;
+  ):
+    | {
+        sessionId: string;
+        idempotencyKey: string;
+        counts: Omit<GoalUsage, "idempotencyKey" | "goalSlug" | "sessionId">;
+        unmetered?: false;
+      }
+    | {
+        sessionId: string;
+        unmetered: true;
+      }
+    | null;
   now?(): Date;
 }
 export interface GoalsHost {

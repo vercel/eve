@@ -368,6 +368,15 @@ describe("createGoalHook", () => {
     await onUsageRecorded(
       {
         type: "usage.recorded",
+        scope: { turnId: "t2", runId: "run_priced" },
+        data: { kind: "model", owner: { runId: "run_priced" }, usage: fullUsage },
+      } as never,
+      unmeteredTurn.ctx as never,
+    );
+    assert.equal((await store.get("goal-unmetered"))?.spentUsdMicros, 750_000);
+    await onUsageRecorded(
+      {
+        type: "usage.recorded",
         scope: { turnId: "t2", runId: "run_unmetered" },
         data: {
           kind: "model",
@@ -377,7 +386,13 @@ describe("createGoalHook", () => {
       } as never,
       unmeteredTurn.ctx as never,
     );
-    assert.deepEqual(unmeteredTurn.cancelled, ["budget_exhausted"]);
+    assert.deepEqual(unmeteredTurn.cancelled, ["unmetered_usage"]);
+    await Promise.resolve();
+    await Promise.resolve();
+    const unmeteredRow = await store.get("goal-unmetered");
+    assert.equal(unmeteredRow?.state, "failed");
+    assert.equal(unmeteredRow?.reason, "unmetered_usage");
+    assert.equal(unmeteredRow?.spentUsdMicros, 750_000);
   });
 
   it("rejects tiny budgets rounding to zero, unknown slugs, and conflicting terminal transitions", async () => {

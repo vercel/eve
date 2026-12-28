@@ -64,7 +64,7 @@ function readDefaultUsage(data: unknown, ctx: { readonly session: unknown }, eve
       (typeof usageObj.inputTokens === "number" ? usageObj.inputTokens : 0) +
       (typeof usageObj.outputTokens === "number" ? usageObj.outputTokens : 0);
     if (tokens > 0) {
-      costUsdMicros = Number.MAX_SAFE_INTEGER;
+      return { sessionId, unmetered: true as const };
     }
   }
   if (costUsdMicros === undefined || costUsdMicros <= 0) return null;

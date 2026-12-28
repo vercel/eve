@@ -144,12 +144,31 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
                 ? rawId
                 : undefined;
         const usage = enforcement.readUsage(event.data, ctx, eventId);
-        if (!usage || usage.counts.costUsdMicros <= 0) return;
+        if (!usage) return;
 
-        const { sessionId, idempotencyKey, counts } = usage;
         const attrs = ctx.session.auth?.current?.attributes as AttrMap;
-        const goalSlug = await resolveGoalSlug(enforcement.ledger, sessionId, attrs);
+        const goalSlug = await resolveGoalSlug(enforcement.ledger, usage.sessionId, attrs);
         if (!goalSlug) return;
+
+        if (usage.unmetered) {
+          log("goal.hook.unmetered_usage", { goalSlug, sessionId: usage.sessionId });
+          ctx.cancel("unmetered_usage");
+          ctx.end?.("unmetered_usage");
+          await enforcement.ledger.settleSession(usage.sessionId, "canceled");
+          void Promise.resolve()
+            .then(() => enforcement.halt(goalSlug, "failed", "unmetered_usage", usage.sessionId))
+            .catch((error) => {
+              log("goal.hook.halt_failed", {
+                goalSlug,
+                sessionId: usage.sessionId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            });
+          return;
+        }
+
+        if (usage.counts.costUsdMicros <= 0) return;
+        const { sessionId, idempotencyKey, counts } = usage;
 
         const updated = await enforcement.ledger.recordUsage({
           idempotencyKey,
