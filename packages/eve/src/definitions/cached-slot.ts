@@ -706,11 +706,21 @@ export async function restoreStack(
       writeDefinitionsState(ctx, { ...cur, slots });
   }
   if (input.restoreLive === false) return;
-  const where: StepWhere = { history: input.conversation, signal: input.abortSignal };
+  const failController = new AbortController();
+  const restoreSignal =
+    input.abortSignal !== undefined
+      ? AbortSignal.any([input.abortSignal, failController.signal])
+      : failController.signal;
+  const where: StepWhere = { history: input.conversation, signal: restoreSignal };
   await chooseModel(stack, ctx, { container: ctx, mode: "read", where });
   const draft = harnessStepDraft(stack, { container: ctx, mode: "read", where });
   if (hasNativeAsyncContext) {
-    await Promise.all([draft.tools(), draft.system(), draft.announcements()]);
+    try {
+      await Promise.all([draft.tools(), draft.system(), draft.announcements()]);
+    } catch (error) {
+      failController.abort(error);
+      throw error;
+    }
   } else {
     await draft.tools();
     await draft.system();
@@ -727,7 +737,10 @@ export async function installStack(ctx: ContextContainer, stack?: HarnessStack):
     ),
   ];
   if (hasNativeAsyncContext && installs.length > 1) {
-    await Promise.all(installs.map(async (install) => await install(ctx)));
+    const settled = await Promise.allSettled(installs.map(async (install) => await install(ctx)));
+    for (const outcome of settled) {
+      if (outcome.status === "rejected") throw outcome.reason;
+    }
     return;
   }
   for (const install of installs) await install(ctx);

@@ -1849,4 +1849,75 @@ describe("live caching and metadataOnly", () => {
     expect(clock.now, clock.formatTimeline()).toBe(45);
     expect(calls.toSorted()).toEqual(["install:a", "install:b"]);
   });
+
+  it("aborts sibling restoreStack stages on failure and settles all installStack hooks before rethrowing in registration order", async () => {
+    const restoreCtx = new ContextContainer();
+    restoreCtx.set(SessionIdKey, `restore-abort-${Math.random()}`);
+    let siblingSignal: AbortSignal | undefined;
+    const siblingGate = Promise.withResolvers<void>();
+    const restoreHarness: HarnessStack = {
+      activeStages: 0,
+      layers: [
+        {
+          id: "failing-tools",
+          label: "failing-tools",
+          resolveTools: async () => {
+            throw new Error("restore-tools-boom");
+          },
+        },
+        {
+          id: "slow-instr",
+          label: "slow-instr",
+          resolveSystem: async (run, below) => {
+            siblingSignal = run.where.signal;
+            await siblingGate.promise;
+            return await below();
+          },
+        },
+      ],
+      naked: false,
+    };
+    await expect(
+      contextStorage.run(restoreCtx, () =>
+        restoreDefinitions(restoreCtx, { harness: restoreHarness }),
+      ),
+    ).rejects.toThrow("restore-tools-boom");
+    expect(siblingSignal?.aborted).toBe(true);
+    siblingGate.resolve();
+
+    const slowDone = Promise.withResolvers<void>();
+    let slowFinished = false;
+    const installHarness: HarnessStack = {
+      activeStages: 0,
+      layers: [
+        {
+          id: "second",
+          install: async () => {
+            await slowDone.promise;
+            slowFinished = true;
+            throw new Error("second-install-boom");
+          },
+          label: "second",
+        },
+        {
+          id: "first",
+          install: async () => {
+            throw new Error("first-install-boom");
+          },
+          label: "first",
+        },
+      ],
+      naked: false,
+    };
+    const pendingInstall = installStack(new ContextContainer(), installHarness);
+    let installRejected = false;
+    void pendingInstall.catch(() => {
+      installRejected = true;
+    });
+    await new Promise<void>((r) => setImmediate(r));
+    expect(installRejected).toBe(false);
+    slowDone.resolve();
+    await expect(pendingInstall).rejects.toThrow("first-install-boom");
+    expect(slowFinished).toBe(true);
+  });
 });
