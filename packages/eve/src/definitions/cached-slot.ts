@@ -35,9 +35,7 @@ import {
 import { canonicalJson, digestOf, MEMOS_CAP, memoBytes } from "#definitions/memo-version.js";
 import { openMemos } from "#definitions/memos.js";
 import {
-  activeDefinitionsBatch,
   DefinitionsStateKey as DefinitionsStateBaseKey,
-  isOwned,
   mutateDefinitionsState,
   readDefinitionsStateBase,
   withDefinitionsStateBatch,
@@ -131,10 +129,6 @@ const entryVersionCache = new WeakMap<
   object,
   { readonly canonical: string; readonly memos: string; readonly version: string }
 >();
-const slotConnectionNamesCache = new WeakMap<
-  Readonly<Record<string, DynamicRecord>>,
-  readonly string[]
->();
 
 const liveOf = (ctx: Reader, id: string, rec: DynamicRecord) => {
   const sid = ctx.get(K.SessionIdKey);
@@ -201,9 +195,8 @@ const connectionEntries = (slot: DynamicRecord) =>
     readonly name?: unknown;
   })[];
 
-function collectConnectionNames(
-  slots: Readonly<Record<string, DynamicRecord>> | undefined,
-): readonly string[] {
+function dynamicConnectionNames(ctx: Reader): readonly string[] {
+  const slots = readDefinitionsState(ctx).slots;
   if (slots === undefined) return [];
   const names: string[] = [];
   for (const id in slots) {
@@ -212,20 +205,6 @@ function collectConnectionNames(
       if (typeof target?.name === "string") names.push(target.name);
     }
   }
-  return names;
-}
-
-function dynamicConnectionNames(ctx: Reader): readonly string[] {
-  const batch = activeDefinitionsBatch(ctx);
-  if (batch !== undefined) {
-    return collectConnectionNames(batch.slots ?? batch.base.slots);
-  }
-  const slots = readDefinitionsState(ctx).slots;
-  if (slots === undefined) return [];
-  const cached = slotConnectionNamesCache.get(slots);
-  if (cached !== undefined) return cached;
-  const names = collectConnectionNames(slots);
-  slotConnectionNamesCache.set(slots, names);
   return names;
 }
 
@@ -242,41 +221,29 @@ export function dynamicConnectionVersions(ctx: Reader): ReadonlyMap<string, stri
 }
 
 export function sessionConnectionNames(ctx: Reader): readonly string[] {
-  const batch = activeDefinitionsBatch(ctx);
-  if (batch?.connectionNames !== undefined) return batch.connectionNames;
   const reg = ctx.get(K.ConnectionRegistryKey) as
     | {
         readonly getConnectionNames: () => readonly string[];
         readonly getStaticConnectionNames?: () => readonly string[];
       }
     | undefined;
-  const names = [
+  return [
     ...new Set([
       ...(reg?.getStaticConnectionNames?.() ?? reg?.getConnectionNames() ?? []),
       ...dynamicConnectionNames(ctx),
     ]),
   ];
-  if (batch !== undefined) batch.connectionNames = names;
-  return names;
 }
 
 export const authoredEvaluate = (evaluate: unknown) => (ctx: InternalContext) => {
   if (typeof evaluate !== "function") throw new Error("Expected a dynamic evaluator function.");
-  const publicCtx: Omit<DynamicContext, "model"> = {
-    channel: ctx.channel,
-    ...(ctx.conversation !== undefined && { conversation: ctx.conversation }),
-    getSandbox: ctx.getSandbox,
-    memo: ctx.memo,
-    messages: ctx.messages,
-    now: ctx.now,
-    ...(ctx.parentSessionId !== undefined && { parentSessionId: ctx.parentSessionId }),
-    session: ctx.session,
-    turn: ctx.turn,
-    view: ctx.view,
-  };
-  const modelDesc = Object.getOwnPropertyDescriptor(ctx, "model");
-  if (modelDesc !== undefined) Object.defineProperty(publicCtx, "model", modelDesc);
-  return (evaluate as (c: DynamicContext) => unknown)(publicCtx as DynamicContext);
+  const d: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(ctx);
+  delete d.abortSignal;
+  delete d.ctx;
+  delete d.history;
+  return (evaluate as (c: DynamicContext) => unknown)(
+    Object.defineProperties({}, d) as DynamicContext,
+  );
 };
 
 export const requireHistory = (history: readonly ModelMessage[] | undefined, label: string) => {
@@ -833,7 +800,7 @@ export async function installStack(ctx: ContextContainer, stack?: HarnessStack):
 const mergeNamed =
   <T extends { readonly source?: string }>(kind: "Tool" | "Skill", logSourceless: boolean) =>
   (lower: ReadonlyMap<string, T>, added: ReadonlyMap<string, T>): Map<string, T> => {
-    const out = isOwned(lower) ? (lower as Map<string, T>) : new Map(lower);
+    const out = new Map(lower);
     for (const [name, item] of added) {
       const taken = out.get(name);
       if (!taken) out.set(name, item);

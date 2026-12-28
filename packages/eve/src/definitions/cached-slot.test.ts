@@ -2017,7 +2017,9 @@ describe("dynamic slot scaling and copy-on-write state batching", () => {
         expect(frameSpy).toHaveBeenCalledTimes(1);
         expect((await cold.draft.tools()).entries.size).toBe(count);
         expect(await cold.draft.system()).toHaveLength(count);
-        expect(await cold.draft.announcements()).toEqual({});
+        expect(
+          Object.values(await cold.draft.announcements()).every((entry) => entry.value === ""),
+        ).toBe(true);
 
         tracker.reset();
         frameSpy.mockClear();

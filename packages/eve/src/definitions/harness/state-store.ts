@@ -46,11 +46,9 @@ export interface DefinitionsStatePatch {
 
 export interface DefinitionsBatch {
   base: DefinitionsStateBase;
-  connectionNames?: readonly string[];
   dirty: boolean;
   discarded?: Set<string>;
   memos?: Record<string, Readonly<Record<string, JsonValue>>>;
-  memosCount: number;
   slots?: Record<string, DynamicRecord>;
   view?: DefinitionsStateBase;
 }
@@ -67,17 +65,11 @@ const activeBatches = /*#__PURE__*/ eveGlobal(
   "eve.cached-slot.active-batches",
   () => new WeakMap<object, DefinitionsBatch>(),
 );
-const ownedAccumulators = new WeakSet<object>();
 
-export const markOwned = <T extends object>(value: T): T => {
-  ownedAccumulators.add(value);
-  return value;
-};
-export const unmarkOwned = (value: object): void => void ownedAccumulators.delete(value);
-export const isOwned = (value: object): boolean => ownedAccumulators.has(value);
-
-export const activeDefinitionsBatch = (ctx: Reader): DefinitionsBatch | undefined =>
-  activeBatches.get(ctx);
+function hasAnyKey(record: Readonly<Record<string, unknown>>): boolean {
+  for (const _ in record) return true;
+  return false;
+}
 
 function materializeBatch(batch: DefinitionsBatch): DefinitionsStateBase {
   if (!batch.dirty) return batch.base;
@@ -85,7 +77,11 @@ function materializeBatch(batch: DefinitionsBatch): DefinitionsStateBase {
   const { discarded: _d, memos: _m, slots: _s, ...rest } = batch.base;
   const slots = batch.slots ?? batch.base.slots;
   const memos =
-    batch.memos !== undefined ? (batch.memosCount > 0 ? batch.memos : undefined) : batch.base.memos;
+    batch.memos !== undefined
+      ? hasAnyKey(batch.memos)
+        ? batch.memos
+        : undefined
+      : batch.base.memos;
   const discarded =
     batch.discarded !== undefined
       ? batch.discarded.size > 0
@@ -114,9 +110,7 @@ export const writeDefinitionsStateBase = (ctx: AlsContext, state: DefinitionsSta
     batch.base = state;
     batch.slots = undefined;
     batch.memos = undefined;
-    batch.memosCount = 0;
     batch.discarded = undefined;
-    batch.connectionNames = undefined;
     batch.dirty = true;
     batch.view = state;
     return;
@@ -130,21 +124,11 @@ export function mutateDefinitionsState(ctx: AlsContext, patch: DefinitionsStateP
     if (patch.slot !== undefined) {
       batch.slots ??= { ...batch.base.slots };
       batch.slots[patch.slot.id] = patch.slot.record;
-      if (patch.slot.id.startsWith("connection:")) batch.connectionNames = undefined;
     }
     if (patch.memos !== undefined) {
-      if (batch.memos === undefined) {
-        batch.memos = { ...batch.base.memos };
-        batch.memosCount = Object.keys(batch.memos).length;
-      }
-      const existed = Object.hasOwn(batch.memos, patch.memos.id);
-      if (patch.memos.value !== undefined) {
-        batch.memos[patch.memos.id] = patch.memos.value;
-        if (!existed) batch.memosCount += 1;
-      } else if (existed) {
-        delete batch.memos[patch.memos.id];
-        batch.memosCount -= 1;
-      }
+      batch.memos ??= { ...batch.base.memos };
+      if (patch.memos.value !== undefined) batch.memos[patch.memos.id] = patch.memos.value;
+      else delete batch.memos[patch.memos.id];
     }
     if (patch.clearDiscardedId !== undefined) {
       batch.discarded ??= new Set(batch.base.discarded);
@@ -163,7 +147,7 @@ export function mutateDefinitionsState(ctx: AlsContext, patch: DefinitionsStateP
     const copy = { ...cur.memos };
     if (patch.memos.value !== undefined) copy[patch.memos.id] = patch.memos.value;
     else delete copy[patch.memos.id];
-    memos = Object.keys(copy).length > 0 ? copy : undefined;
+    memos = hasAnyKey(copy) ? copy : undefined;
   }
   const discarded =
     patch.clearDiscardedId !== undefined
@@ -185,7 +169,6 @@ export async function withDefinitionsStateBatch<T>(
   const batch: DefinitionsBatch = {
     base: ctx.get(DefinitionsStateKey) ?? EMPTY_STATE,
     dirty: false,
-    memosCount: 0,
   };
   activeBatches.set(ctx, batch);
   try {

@@ -24,11 +24,7 @@ import {
   type ResolveHarnessModel,
 } from "#definitions/harness/model-stage.js";
 import { announce } from "#definitions/messages.js";
-import {
-  markOwned,
-  unmarkOwned,
-  withDefinitionsStateBatch,
-} from "#definitions/harness/state-store.js";
+import { withDefinitionsStateBatch } from "#definitions/harness/state-store.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -707,13 +703,12 @@ export function harnessStepDraft(
         };
   const emptyPublicTools = once(() => HC.toPublicTools(baseTools, isSubagent));
   const runTools = runStage<ToolTable>(
-    () => ({ ...baseTools, entries: markOwned(new Map(baseTools.entries)) }),
+    () => baseTools,
     "Tools",
     () => baseRun(baseTools, [], emptyPublicTools),
   );
   const loadTools = once(async () => {
     let resolved = await runTools();
-    unmarkOwned(resolved.entries);
     if (outputSchema !== undefined) {
       const missing = !resolved.entries.has(REPLY_TOOL_NAME);
       const excluded = resolved.excludedTools?.has(REPLY_TOOL_NAME) === true;
@@ -736,16 +731,11 @@ export function harnessStepDraft(
     return withCtx(() => finalizeToolTable(resolved, isSubagent));
   });
   const loadPublicTools = once(async () => HC.toPublicTools(await loadTools(), isSubagent));
-  const runSystem = runStage<readonly Section[]>(
-    () => markOwned<Section[]>([]),
+  const loadSystem = runStage<readonly Section[]>(
+    () => [],
     "System",
     () => baseRun(EMPTY_TOOLS, [], loadPublicTools),
   );
-  const loadSystem = once(async () => {
-    const sections = await runSystem();
-    unmarkOwned(sections);
-    return sections;
-  });
   let turnContextReachedBottom = true;
   const runTurnContext = runStage<readonly EveModelMessage[]>(
     () => {
