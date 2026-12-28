@@ -31,10 +31,3 @@ export async function parkedAnchorWorkflow(input: { readonly token: string }): P
   using gate = createHook<void>({ token: input.token });
   await gate;
 }
-
-export async function parkedTaskRunWorkflow(input: { readonly token: string }): Promise<unknown> {
-  "use workflow";
-
-  using control = createHook<unknown>({ token: input.token });
-  return await control;
-}

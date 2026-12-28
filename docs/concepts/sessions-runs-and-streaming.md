@@ -137,7 +137,7 @@ A read sees only recorded events. A hook runs after its line is written, so a bo
 
 `sessions.end(sessionId, options?)` retires an active or [stranded](./execution-model-and-durability#stranded-sessions) session without creating a replacement and returns a `Delivery`. Pass `{ auth, reason }` using `SessionEndOptions` from `eve/server`. It throws `SessionNotActiveError` (from `eve/sessions`) when the session is not active.
 
-`sessions.prewarm(sessionId)` prepares an idle session to move onto the current deployment without starting a model turn. It returns a `PrewarmSessionResult` whose `status` is `"ready"`, `"accepted"`, `"unsupported"`, or `"no_active_session"`.
+`sessions.prewarm(sessionId)` warms an existing session without starting a model turn where the active runtime supports it (returning `{ status: "unsupported" }` on Workflow). It returns a `PrewarmSessionResult` whose `status` is `"ready"`, `"accepted"`, `"unsupported"`, or `"no_active_session"`.
 
 `sessions.emitData(sessionId, kind, value, options?)` appends a session-scoped `data.emitted` event to an active session's stream by ID without waiting behind an in-flight model step. Pass `{ id }` via `SessionEmitDataOptions` from `eve/server` to reconcile updates in place. It throws `SessionNotActiveError` (from `eve/sessions`) when the session is not active.
 

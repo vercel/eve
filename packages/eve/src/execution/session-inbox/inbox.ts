@@ -56,12 +56,10 @@ export interface SessionInboxReader {
 }
 
 export interface SessionHookClaimOptions {
-  readonly confirmAfter?: Promise<unknown>;
   readonly claimedAtStart?: boolean;
 }
 
 export interface SessionInboxOwnership {
-  readonly claimedTokens: readonly string[];
   claimSessionHook(token: string, options?: SessionHookClaimOptions): Promise<void>;
   claimSessionHooks(tokens: readonly string[], options?: SessionHookClaimOptions): Promise<void>;
 }
@@ -105,11 +103,10 @@ export function createSessionInbox<Hook extends InboxHook>(
   };
   const observe = (
     handlers: ReadonlySet<(payload: SessionInboxPayload) => void>,
-    payloads: readonly SessionInboxPayload[],
+    payload: SessionInboxPayload,
     accepts: (payload: SessionInboxPayload) => boolean,
   ): void => {
-    for (const payload of payloads)
-      if (accepts(payload)) for (const handler of handlers) handler(payload);
+    if (accepts(payload)) for (const handler of handlers) handler(payload);
   };
 
   const pump = async (source: Source<Hook>): Promise<void> => {
@@ -125,8 +122,8 @@ export function createSessionInbox<Hook extends InboxHook>(
           continue;
         }
         queue.push(payload);
-        observe(deliveryHandlers, [payload], isDelivery);
-        observe(interruptHandlers, [payload], isInterrupt);
+        observe(deliveryHandlers, payload, isDelivery);
+        observe(interruptHandlers, payload, isInterrupt);
         notify();
       }
     } catch (error) {
@@ -163,8 +160,7 @@ export function createSessionInbox<Hook extends InboxHook>(
     };
     sources.push(source);
     try {
-      const confirm = () => transport.confirm(source.hook);
-      source.registered = options.confirmAfter?.then(confirm, confirm) ?? confirm();
+      source.registered = transport.confirm(source.hook);
       await source.registered;
       void pump(source);
     } catch (error) {
@@ -175,9 +171,6 @@ export function createSessionInbox<Hook extends InboxHook>(
 
   return {
     ownerRunId: () => transport.ownerRunId(),
-    get claimedTokens() {
-      return sources.map(({ token }) => token);
-    },
     claimSessionHook,
     async claimSessionHooks(tokens, options = {}) {
       const outcomes = await Promise.allSettled(

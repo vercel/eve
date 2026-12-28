@@ -45,7 +45,7 @@ import {
   sessionCommandHookToken,
 } from "#shared/session-inbox-address.js";
 import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
-import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
+import type { WorkflowEntryInput } from "#execution/session/entry-input.js";
 import { bootInitialOwner } from "#execution/session/owner-boot.js";
 import { runPreparedSession, type SessionHost } from "#execution/session/program.js";
 import { refreshChannelStatus } from "#execution/session/status-keepalive-step.js";
@@ -105,7 +105,7 @@ export interface LocalRuntime extends Runtime {
   holds(token: string): boolean;
   stepsRunning(sessionId: string): number;
   idle(): Promise<void>;
-  startEntry(entry: InitialWorkflowEntryInput): Promise<{ readonly sessionId: string }>;
+  startEntry(entry: WorkflowEntryInput): Promise<{ readonly sessionId: string }>;
   registerWorkflow(workflowId: string, body: WorkflowFunction): void;
   dispose(): Promise<void>;
 }
@@ -293,7 +293,7 @@ export function createLocalRuntime(
   };
 
   const bootEntry = async (
-    entry: InitialWorkflowEntryInput,
+    entry: WorkflowEntryInput,
     continuationToken: string | undefined,
     attributes: Readonly<Record<string, string>> = {},
   ) => {
@@ -392,13 +392,9 @@ export function createLocalRuntime(
       },
       startEntry: (entry) => actor.working(() => bootEntry(entry, undefined)),
       dispatchContinuation: async ({ command, continuationToken }) =>
-        command.kind === "prewarm"
-          ? ({ status: "unsupported" } as SessionCommandResult<typeof command>)
-          : await deliverCommand(continuationToken, command),
+        await deliverCommand(continuationToken, command),
       dispatchSession: async ({ command, sessionId }) =>
-        command.kind === "prewarm"
-          ? ((await prewarmSession(sessionId)) as SessionCommandResult<typeof command>)
-          : await deliverCommand(sessionCommandHookToken(sessionId), command),
+        await deliverCommand(sessionCommandHookToken(sessionId), command),
       prewarmSession,
       resolveContinuation: async (token) => {
         const sessionId = mailbox.holder(token);

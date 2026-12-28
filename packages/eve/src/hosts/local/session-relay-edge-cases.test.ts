@@ -145,7 +145,6 @@ async function withLocalSession(
       },
     );
     const { sessionId } = await local.startEntry({
-      kind: "initial",
       input: { message: options.message },
       serializedContext: {
         ...buildSerializedContext({

@@ -239,13 +239,4 @@ describe("eve/server in a standalone Workflow deployment", () => {
     await expect(standalone.prewarm("wrun_session_1")).resolves.toEqual({ status: "unsupported" });
     expect(getWorldMock).not.toHaveBeenCalled();
   });
-
-  it("exposes prewarmSession on createWorkflowRuntime() directly", async () => {
-    const { createWorkflowRuntime } = await import("#hosts/workflow/runtime/workflow-runtime.js");
-    const runtime = createWorkflowRuntime();
-
-    await expect(runtime.prewarmSession?.("wrun_session_2")).resolves.toEqual({
-      status: "unsupported",
-    });
-  });
 });

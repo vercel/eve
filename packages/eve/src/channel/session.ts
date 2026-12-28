@@ -224,10 +224,7 @@ export function createSession(
       return commandDelivery(runtime, result, command.deliveryId, startOptions);
     },
     async prewarm() {
-      return await runtime.dispatchSession({
-        command: { kind: "prewarm" },
-        sessionId: id,
-      });
+      return (await runtime.prewarmSession?.(id)) ?? { status: "unsupported" };
     },
     async compact(options) {
       const startOptions = deliveryOptions(true);

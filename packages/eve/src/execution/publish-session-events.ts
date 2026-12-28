@@ -1,9 +1,3 @@
-import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
-import {
-  publishTerminalSessionEventWithHost,
-  type TerminalSessionEventInput,
-} from "#execution/session-events/terminal-events.js";
-
 export { commitSessionStep } from "#execution/session-events/commit-session-step.js";
 export {
   foldOrphanedLines,
@@ -34,14 +28,9 @@ export {
   type SessionStepState,
   type SessionUpdate,
 } from "#execution/session-events/session-step.js";
-export type {
-  SessionEnding,
-  TerminalSessionEventInput,
+export {
+  publishTerminalSessionEvent,
+  type SessionEnding,
+  type TerminalSessionEventInput,
 } from "#execution/session-events/terminal-events.js";
 export type { SessionEventOrigin } from "#execution/session-events/session-publisher.js";
-
-export async function publishTerminalSessionEvent(input: TerminalSessionEventInput): Promise<void> {
-  return await publishTerminalSessionEventWithHost(input, {
-    isOwnerDeploymentDeletedError,
-  });
-}

@@ -120,7 +120,6 @@ async function withSession(
   await runtime.run(async () => {
     const run = await startInProcessEntry(
       {
-        kind: "initial",
         sessionTimeoutMs: false,
         input: options.input,
         serializedContext: {

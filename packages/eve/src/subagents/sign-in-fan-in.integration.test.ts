@@ -850,7 +850,6 @@ async function createApp(
 
 async function startParent(name: string, host: TestHostKind = "in-process") {
   const entry = {
-    kind: "initial" as const,
     input: { message: "Ask three helpers for the weather in Lisbon." },
     serializedContext: {
       ...buildSerializedContext({

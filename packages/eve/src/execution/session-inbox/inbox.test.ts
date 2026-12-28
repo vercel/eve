@@ -24,8 +24,8 @@ function nextInterrupt(inbox: SessionInboxHandle): Promise<SessionInboxPayload> 
   });
 }
 
-function hookTokens(inbox: SessionInboxHandle): readonly string[] {
-  return inbox.claimedTokens;
+function claimedHookTokens(): readonly string[] {
+  return createHookMock.mock.calls.map(([arg]) => (arg as { readonly token: string }).token);
 }
 
 const createHookMock = vi.fn();
@@ -377,7 +377,10 @@ describe("createSessionInbox", () => {
     await inbox.claimSessionHook("stable");
     await inbox.claimSessionHook("stable");
     await inbox.claimSessionHook("channel");
-    expect(hookTokens(inbox)).toEqual(["stable", "channel"]);
+    expect(claimedHookTokens()).toEqual([
+      sessionInboxHookToken("stable"),
+      sessionInboxHookToken("channel"),
+    ]);
     expect(createHookMock).toHaveBeenCalledTimes(2);
     expect(createHookMock).toHaveBeenCalledWith({
       metadata: { sessionId: "session-1" },
@@ -403,27 +406,6 @@ describe("createSessionInbox", () => {
     await inbox.dispose();
   });
 
-  it("creates a hook at once and confirms it only after confirmAfter settles, even on failure", async () => {
-    const stable = createMockHook({
-      reads: [Promise.resolve(resolved(send("early")))],
-      token: "stable",
-    });
-    installHooks(stable);
-    const inbox = createSessionInbox(workflowInboxTransport("session-1"));
-    const sessionCreation = Promise.withResolvers<never>();
-
-    const claim = inbox.claimSessionHook("stable", { confirmAfter: sessionCreation.promise });
-    expect(createHookMock).toHaveBeenCalledOnce();
-    await Promise.resolve();
-    expect(stable.getConflict).not.toHaveBeenCalled();
-    sessionCreation.reject(new Error("session creation failed"));
-
-    await expect(claim).resolves.toBeUndefined();
-    expect(stable.getConflict).toHaveBeenCalledOnce();
-    await expect(readResult(inbox)).resolves.toEqual(resolved(send("early")));
-    await inbox.dispose();
-  });
-
   it("rejects empty tokens", async () => {
     installHooks(createMockHook({ token: "stable" }), createMockHook({ token: "auth" }));
     const inbox = createSessionInbox(workflowInboxTransport("session-1"));
@@ -439,7 +421,7 @@ describe("createSessionInbox", () => {
     for (const token of tokens) await inbox.claimSessionHook(token);
     await inbox.claimSessionHook(tokens[0]!);
     await expect(inbox.claimSessionHook("one-too-many")).rejects.toThrow("at most 256");
-    expect(hookTokens(inbox)).toEqual(tokens);
+    expect(claimedHookTokens()).toEqual(tokens.map((token) => sessionInboxHookToken(token)));
     await inbox.dispose();
   });
 

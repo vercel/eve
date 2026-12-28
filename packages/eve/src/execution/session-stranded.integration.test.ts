@@ -814,7 +814,6 @@ describe("stranded sessions", () => {
     await test.run(async () => {
       const anchor = await startSessionOwner(workflowEntry, [
         {
-          kind: "initial",
           sessionTimeoutMs: false,
           input: { message: "Alice asks for the quarterly checklist." },
           serializedContext: buildSerializedContext({

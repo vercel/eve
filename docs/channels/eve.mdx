@@ -49,16 +49,16 @@ The default eve channel serves these routes:
 
 Create a session, then put its returned ID in every follow-up, control, and stream path.
 
-`POST /eve/v1/session/:sessionId` with no body or `{}` prepares an existing session to answer from the serving deployment. It checks the channel's auth policy, but calls no `onMessage` and sends no message. Preparation keeps the session ID, stream, history, and expiry, and doesn't interrupt running work. It returns `{ ok: true, status }`:
+`POST /eve/v1/session/:sessionId` with no body or `{}` warms an existing session without starting a model turn where supported (returning `unsupported` on Workflow). It checks the channel's auth policy, calls no `onMessage`, and sends no message. It returns `{ ok: true, status }`:
 
-| `status`            | HTTP | Meaning                                                            |
-| ------------------- | ---- | ------------------------------------------------------------------ |
-| `ready`             | 200  | The session already runs on the serving deployment.                |
-| `accepted`          | 202  | A request to move the session is queued; the move may not be done. |
-| `unsupported`       | 200  | The World or the session can't move to the serving deployment.     |
-| `no_active_session` | 200  | No running session has this ID.                                    |
+| `status`            | HTTP | Meaning                                                |
+| ------------------- | ---- | ------------------------------------------------------ |
+| `ready`             | 200  | The session is active and warm on the serving runtime. |
+| `accepted`          | 202  | A prewarm request was accepted asynchronously.         |
+| `unsupported`       | 200  | The active runtime does not prewarm existing sessions. |
+| `no_active_session` | 200  | No running session has this ID.                        |
 
-A non-empty body is a message or answer, validated in full. eve rejects empty or invalid messages, an empty `answers` array, and payloads with neither input. See [Prewarming](../guides/frontend/use-eve-agent#prewarming) for client usage and deployment routing.
+A non-empty body is a message or answer, validated in full. eve rejects empty or invalid messages, an empty `answers` array, and payloads with neither input. See [Prewarming](../guides/frontend/use-eve-agent#prewarming) for client usage.
 
 `GET` and `HEAD /eve/v1/health` are public; `GET` returns `{ ok: true, status: "ready", workflowId: string }`. `GET /eve/v1/info` returns agent-info version 5. It checks the channel's auth policy, then serves only operator callers: `service` and `runtime` callers, and, when the channel's auth includes `localDev()`, callers it admits on a development server. Other callers, such as `user` or `anonymous` ones, get `403` with code `info_forbidden`, because the payload includes authored instructions, skill and schedule Markdown, and server paths. The TypeScript client throws `HealthResponseError` or `AgentInfoResponseError` on a malformed payload, and `ClientError` on a non-success response from either route.
 

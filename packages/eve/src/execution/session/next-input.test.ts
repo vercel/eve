@@ -36,7 +36,6 @@ function createMockInbox(reads: readonly ScriptedRead[]): MockInbox {
   const remaining = [...reads];
 
   return {
-    claimedTokens: [],
     ownerRunId: () => "owner-1",
     takeLeading: () => [],
     async claimSessionHook() {},

@@ -7,7 +7,6 @@ import {
   workflowHost,
 } from "#hosts/workflow/host/host.js";
 import { readRemoteChildBinding } from "#execution/child-binding.js";
-import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { context, trace } from "@opentelemetry/api";
 import {
@@ -65,7 +64,7 @@ import {
   readSessionStreamTailInfo,
   readSessionStreamVersion,
 } from "#execution/session-event-stream.js";
-import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
+import type { WorkflowEntryInput } from "#execution/session/entry-input.js";
 import { prepareInitialEntry, type SessionRuntimeConfig } from "#execution/initial-entry.js";
 import {
   activeCommandResult,
@@ -203,7 +202,7 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
     const { continuationToken } = input;
     assertStartClaims(await getWorld());
     const hasContinuation = continuationToken !== undefined && continuationToken !== "";
-    const workflowInput: InitialWorkflowEntryInput = {
+    const workflowInput: WorkflowEntryInput = {
       ...prepared.entry,
       startClaim: hasContinuation ? "continuation" : "inbox",
     };
@@ -369,10 +368,6 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
       }
     },
 
-    async prewarmSession(): Promise<PrewarmSessionResult> {
-      return { status: "unsupported" };
-    },
-
     resolveContinuation,
   };
   return servedAgent === undefined ? runtime : scopeRuntimeContinuations(runtime, servedAgent);
@@ -382,9 +377,6 @@ async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
   token: string | SessionInboxAddress,
   command: TCommand,
 ): Promise<SessionCommandResult<TCommand>> {
-  if (command.kind === "prewarm") {
-    return { status: "unsupported" } as SessionCommandResult<TCommand>;
-  }
   if (command.kind === "emit-data") {
     const direct = await emitWorkflowDataDirect(token, command);
     if (direct !== undefined) return direct as SessionCommandResult<TCommand>;

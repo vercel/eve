@@ -185,7 +185,7 @@ export class ScheduleDispatcher {
     const pending: Promise<void>[] = [];
     const rejections: unknown[] = [];
     let settled = false;
-    const toChannel = createCrossChannelToFn(runtime, toCrossChannelTargets(this.channels), {});
+    const toChannel = createCrossChannelToFn(runtime, toCrossChannelTargets(this.channels));
     const args: ScheduleHandlerArgs = {
       appAuth: SCHEDULE_APP_AUTH,
       to(channel, target) {

@@ -183,7 +183,6 @@ describe("SessionExecution checkpoints", () => {
 
   it("binds the delegated caller on the turn's first step only", async () => {
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -262,7 +261,6 @@ describe("SessionExecution checkpoints", () => {
       let interrupt: (payload: SessionInboxPayload) => void = () => {};
       const pending: SessionInboxPayload[] = [];
       const inbox: SessionInbox = {
-        claimedTokens: [],
         ownerRunId: () => "run_owner",
         takeLeading: () => [],
         claimSessionHook: vi.fn(),
@@ -320,7 +318,6 @@ describe("SessionExecution checkpoints", () => {
     };
     let drainingFirst = true;
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -388,7 +385,6 @@ describe("SessionExecution checkpoints", () => {
     let notify: (payload: SessionInboxPayload) => void = () => {};
     const pending: SessionInboxPayload[] = [];
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -546,7 +542,6 @@ describe("SessionExecution checkpoints", () => {
     let notify: (payload: SessionInboxPayload) => void = () => {};
     const pending: SessionInboxPayload[] = [];
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -605,7 +600,6 @@ describe("SessionExecution checkpoints", () => {
     const bob: SessionAuthContext = { ...alice, principalId: "bob" };
     let notify: (payload: SessionInboxPayload) => void = () => {};
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -667,7 +661,6 @@ describe("SessionExecution checkpoints", () => {
     async (payload) => {
       let notify: (payload: SessionInboxPayload) => void = () => {};
       const inbox: SessionInbox = {
-        claimedTokens: [],
         ownerRunId: () => "run_owner",
         takeLeading: () => [],
         claimSessionHook: vi.fn(),
@@ -701,7 +694,6 @@ describe("SessionExecution checkpoints", () => {
   it("cancels an admitted workflow action when cancellation already arrived at the step boundary", async () => {
     const sessionState = stateWithBlockingRun();
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -749,7 +741,6 @@ describe("SessionExecution checkpoints", () => {
     };
     let interrupt: ((payload: SessionInboxPayload) => void) | undefined;
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -803,7 +794,6 @@ describe("SessionExecution checkpoints", () => {
     };
     let interrupt: ((payload: SessionInboxPayload) => void) | undefined;
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -870,7 +860,6 @@ describe("SessionExecution checkpoints", () => {
       result: { output: { deployed: true }, status: "completed" },
     };
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -922,7 +911,6 @@ describe("SessionExecution checkpoints", () => {
     };
     const queue = new SessionInputQueue([]);
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -981,7 +969,6 @@ describe("SessionExecution checkpoints", () => {
     "holds on pending input only when someone can answer it: %o",
     async ({ capabilities, holds, serializedContext }) => {
       const inbox: SessionInbox = {
-        claimedTokens: [],
         ownerRunId: () => "run_owner",
         takeLeading: () => [],
         claimSessionHook: vi.fn(),
@@ -1039,7 +1026,6 @@ describe("SessionExecution checkpoints", () => {
     "fails a turn that needs a person when its caller speaks an earlier protocol: %o",
     async (pause) => {
       const inbox: SessionInbox = {
-        claimedTokens: [],
         ownerRunId: () => "run_owner",
         takeLeading: () => [],
         claimSessionHook: vi.fn(),
@@ -1089,7 +1075,6 @@ describe("SessionExecution checkpoints", () => {
     let interrupt: (payload: SessionInboxPayload) => void = () => {};
     const queue = new SessionInputQueue([]);
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -1149,7 +1134,6 @@ describe("SessionExecution checkpoints", () => {
     const runtimePayloads = [answer, { kind: "cancel" as const, deliveryId: "cancel-delivery" }];
     const queue = new SessionInputQueue([]);
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -1213,7 +1197,6 @@ describe("SessionExecution checkpoints", () => {
       { deliveryId: "cancel-delivery", kind: "cancel" },
     ];
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -1281,7 +1264,6 @@ describe("SessionExecution checkpoints", () => {
       { deliveryId: "cancel-delivery", kind: "cancel" },
     ];
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -1348,7 +1330,6 @@ describe("SessionExecution checkpoints", () => {
       { deliveryId: "cancel-delivery", kind: "cancel" },
     ];
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -1431,7 +1412,6 @@ describe("SessionExecution checkpoints", () => {
       { deliveryId: "cancel-delivery", kind: "cancel" },
     ];
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: <T extends SessionInboxPayload>(
         accepts: (payload: SessionInboxPayload) => payload is T,
@@ -1495,7 +1475,6 @@ describe("SessionExecution checkpoints", () => {
       { from, kind: "outcome", result: { output: "held", status: "completed" } },
     ];
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: <T extends SessionInboxPayload>(
         accepts: (payload: SessionInboxPayload) => payload is T,
@@ -1731,7 +1710,6 @@ describe("SessionExecution checkpoints", () => {
   it("wakes a timed continuation pause at the deadline it gives the host", async () => {
     const { sessionState } = stateWithWorkingTask();
     const inbox: SessionInbox = {
-      claimedTokens: [],
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
       claimSessionHooks: vi.fn(),
@@ -1791,7 +1769,6 @@ describe("SessionExecution checkpoints", () => {
     };
     let signalDelivery: (payload: SessionInboxPayload) => void = () => {};
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -2323,7 +2300,6 @@ describe("SessionExecution checkpoints", () => {
     });
     const pending: SessionInboxPayload[] = [makeWake("c1", "t1"), makeWake("c2", "t2")];
     const inbox: SessionInbox = {
-      claimedTokens: [],
       ownerRunId: () => "run_owner",
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
@@ -2417,7 +2393,6 @@ function boundaryRunMessages() {
     },
   });
   const inbox: SessionInbox = {
-    claimedTokens: [],
     ownerRunId: () => "run_owner",
     takeLeading: () => [],
     claimSessionHook: vi.fn(),
@@ -2458,7 +2433,6 @@ function createCursor(input: {
 
 function idleInbox(): SessionInbox {
   return {
-    claimedTokens: [],
     ownerRunId: () => "run_owner",
     takeLeading: () => [],
     claimSessionHook: vi.fn(),

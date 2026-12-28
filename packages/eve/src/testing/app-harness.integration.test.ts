@@ -34,7 +34,6 @@ describe("AppHarness", () => {
       runtimeA.run(async () => {
         const run = await startSessionOwner(workflowEntry, [
           {
-            kind: "initial",
             input: { message: "hello tenant-a" },
             serializedContext: buildSerializedContext({
               channelKind: "http",
@@ -47,7 +46,6 @@ describe("AppHarness", () => {
       runtimeB.run(async () => {
         const run = await startSessionOwner(workflowEntry, [
           {
-            kind: "initial",
             input: { message: "hello tenant-b" },
             serializedContext: buildSerializedContext({
               channelKind: "http",

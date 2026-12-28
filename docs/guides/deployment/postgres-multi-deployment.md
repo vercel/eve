@@ -3,7 +3,7 @@ title: "Run Multiple Deployments on Postgres"
 description: "Release a new build of a self-hosted eve agent while the previous build finishes its work on the same Postgres Workflow world."
 ---
 
-Use Postgres deployment routing to release a new build without replacing the code that runs in-flight turns. Each Workflow run is pinned to a deployment. New sessions start on the new deployment, and eligible idle sessions can move there on their next message.
+Use Postgres deployment routing to release a new build without replacing the code that runs in-flight turns. Each Workflow run is pinned to a deployment: new sessions start on the new deployment while existing sessions stay on the deployment that created them.
 
 On Kubernetes, [deploy with the Helm chart](#deploy-with-the-helm-chart), which runs routing for you. On other platforms, [configure deployment routing](#configure-deployment-routing) yourself.
 

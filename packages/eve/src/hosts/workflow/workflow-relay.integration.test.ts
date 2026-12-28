@@ -155,7 +155,6 @@ async function withWorkflowSession(
   await runtime.run(async () => {
     const run = await startSessionOwner(workflowEntry, [
       {
-        kind: "initial",
         input: { message: options.message },
         serializedContext: {
           ...buildSerializedContext({

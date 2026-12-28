@@ -72,7 +72,6 @@ function deferred<T>(): Deferred<T> {
 function initialInput(overrides: Record<string, unknown> = {}) {
   return {
     input: { message: "hello" },
-    kind: "initial" as const,
     serializedContext: {
       "eve.bundle": { source: { kind: "bundled" } },
       ...(overrides.serializedContext as Record<string, unknown> | undefined),
@@ -92,17 +91,8 @@ function subagentInput(overrides: Record<string, unknown> = {}) {
 }
 
 function createInbox() {
-  const claimed: string[] = [];
   return {
-    addToken(token: string) {
-      if (!claimed.includes(token)) claimed.push(token);
-    },
-    claimSessionHook: vi.fn(async (token: string) => {
-      if (!claimed.includes(token)) claimed.push(token);
-    }),
-    get claimedTokens() {
-      return [...claimed];
-    },
+    claimSessionHook: vi.fn(async () => {}),
     dispose: vi.fn(async () => {}),
     hasPending: vi.fn(() => false),
   };
@@ -203,13 +193,11 @@ describe("bootInitialOwner", () => {
     const aliasClaim = deferred<void>();
     const inbox = createInbox();
     inbox.claimSessionHook
-      .mockImplementationOnce(async (token: string) => {
+      .mockImplementationOnce(async () => {
         await stableClaim.promise;
-        inbox.addToken(token);
       })
-      .mockImplementationOnce(async (token: string) => {
+      .mockImplementationOnce(async () => {
         await aliasClaim.promise;
-        inbox.addToken(token);
       });
     vi.mocked(createSessionInbox).mockReturnValue(inbox as never);
     let booted = false;

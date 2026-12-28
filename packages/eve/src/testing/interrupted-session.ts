@@ -152,7 +152,6 @@ export async function withInterruptedSession(
     const run = await startInProcessEntry(
       {
         input: { message: "Help Alice with her account." },
-        kind: "initial",
         serializedContext: {
           ...buildSerializedContext({
             auth: { ...(options.initialAuth ?? ALICE) },

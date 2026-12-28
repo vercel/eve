@@ -111,7 +111,6 @@ async function withDynamicRun(
   await runtime.run(async () => {
     const run = await startInProcessEntry(
       {
-        kind: "initial",
         input: { message: "Use confirm_deploy for the api service." },
         serializedContext: {
           ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),

@@ -20,6 +20,7 @@ import { type Cause, type ErrorInfo } from "#protocol/session-events/envelope.js
 import { type ControlSettlement } from "#harness/facts.js";
 import { endSession } from "#harness/session-machine/deliveries.js";
 import { sessionAgent } from "#definitions/agent.js";
+import { isOwnerDeploymentDeletedError } from "./owner-deployment-deleted.js";
 
 import { reconcilePublishedSessionLines } from "./orphaned-lines.js";
 import {
@@ -38,10 +39,6 @@ export interface SessionEnding {
   readonly error?: ErrorInfo;
 }
 
-export interface TerminalSessionEventHost {
-  readonly isOwnerDeploymentDeletedError: (error: unknown) => boolean;
-}
-
 export interface TerminalSessionEventInput {
   readonly errorId?: string;
   readonly ending: SessionEnding;
@@ -53,10 +50,7 @@ export interface TerminalSessionEventInput {
   readonly projection?: SessionProjection;
 }
 
-export async function publishTerminalSessionEventWithHost(
-  input: TerminalSessionEventInput,
-  host: TerminalSessionEventHost,
-): Promise<void> {
+export async function publishTerminalSessionEvent(input: TerminalSessionEventInput): Promise<void> {
   const sessionId =
     (input.serializedContext["eve.sessionId"] as string | undefined) ??
     input.sessionState?.sessionId ??
@@ -72,7 +66,7 @@ export async function publishTerminalSessionEventWithHost(
   try {
     projection = await reconcilePublishedSessionLines(projection, sessionId);
   } catch (error) {
-    if (host.isOwnerDeploymentDeletedError(error)) {
+    if (isOwnerDeploymentDeletedError(error)) {
       log.warn(`skipping terminal ${type} event: the session deployment was deleted`, {
         ...fields,
         error,
@@ -151,8 +145,8 @@ export async function publishTerminalSessionEventWithHost(
   try {
     await contextStorage.run(ctx, () => emit(endSession(projection, input.ending)));
   } catch (error) {
-    if (host.isOwnerDeploymentDeletedError(error)) {
-      log.warn(`skipping terminal ${type} event: the session anchor deployment was deleted`, {
+    if (isOwnerDeploymentDeletedError(error)) {
+      log.warn(`skipping terminal ${type} event: the session deployment was deleted`, {
         ...fields,
         error,
       });

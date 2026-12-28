@@ -630,7 +630,6 @@ describe("createWorkflowRuntime#createSession", () => {
       workflowEntryReference,
       [
         {
-          kind: "initial",
           input: { message: "hello" },
           retention: 0,
           startClaim: "inbox",
@@ -1001,7 +1000,6 @@ describe("createWorkflowRuntime#createSession", () => {
       workflowEntryReference,
       [
         {
-          kind: "initial",
           input: { message: "hello" },
           retention: 0,
           startClaim: "inbox",

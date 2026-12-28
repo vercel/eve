@@ -49,7 +49,6 @@ describe("session prewarmers", () => {
     await runtime.run(async () => {
       const run = await startSessionOwner(workflowEntry, [
         {
-          kind: "initial",
           sessionTimeoutMs: false,
           input: {},
           serializedContext: buildSerializedContext({ channelKind: "http" }),
@@ -85,7 +84,6 @@ describe("session prewarmers", () => {
     await runtime.run(async () => {
       const run = await startSessionOwner(workflowEntry, [
         {
-          kind: "initial",
           sessionTimeoutMs: false,
           input: {},
           serializedContext: buildSerializedContext({ channelKind: "http" }),
@@ -136,7 +134,6 @@ describe("first turn abort hooks", () => {
       await runtime.run(async () => {
         const run = await startSessionOwner(workflowEntry, [
           {
-            kind: "initial",
             input: firstMessage === undefined ? {} : { message: firstMessage },
             serializedContext: buildSerializedContext({ channelKind: "http" }),
             sessionTimeoutMs: false,
@@ -206,7 +203,6 @@ describe("controls before a prewarmed session's first message", () => {
     await runtime.run(async () => {
       const run = await startSessionOwner(workflowEntry, [
         {
-          kind: "initial",
           input: {},
           serializedContext: buildSerializedContext({ channelKind: "http" }),
           sessionTimeoutMs: false,

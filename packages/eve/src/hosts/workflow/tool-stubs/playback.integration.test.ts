@@ -52,7 +52,6 @@ describe("durable tool stub playback", () => {
       ] as const;
       const run = await start(workflowEntry, [
         {
-          kind: "initial",
           input: {},
           serializedContext: {
             ...buildSerializedContext({ channelKind: "http" }),
@@ -107,7 +106,6 @@ describe("durable tool stub playback", () => {
         const token = "delayed-task-projection";
         const run = await start(workflowEntry, [
           {
-            kind: "initial",
             input: {},
             serializedContext: {
               ...buildSerializedContext({ channelKind: "http" }),

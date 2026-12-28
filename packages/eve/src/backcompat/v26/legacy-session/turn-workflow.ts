@@ -6,7 +6,6 @@ import { createSessionInbox } from "#execution/session-inbox/inbox.js";
 import { failSession, runPreparedSession, type SessionBoot } from "#execution/session/program.js";
 import { workflowSessionHost } from "#hosts/workflow/session/workflow-host.js";
 import { createSessionTimeoutControl } from "#hosts/workflow/session/timeout-control.js";
-import { recordSessionOwnerStep } from "#hosts/workflow/session/record-owner-step.js";
 import { completeLegacyDriverStep } from "./completion-step.js";
 import { interruptLegacySessionStep } from "./interrupt-step.js";
 import { prepareLegacySessionStep } from "./prepare-step.js";
@@ -15,7 +14,6 @@ export async function turnWorkflow(rawInput: unknown): Promise<void> {
   "use workflow";
   const prepared = await prepareLegacySessionStep(rawInput);
   const { sessionId } = prepared.sessionState;
-  await recordSessionOwnerStep({ sessionId });
   const inbox = createSessionInbox(workflowInboxTransport(sessionId));
   try {
     await inbox.claimSessionHook(sessionCommandHookToken(sessionId));

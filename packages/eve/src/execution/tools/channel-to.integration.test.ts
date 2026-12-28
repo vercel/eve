@@ -64,7 +64,6 @@ describe("ctx.to() in tools", () => {
     await runtime.run(async () => {
       const run = await startSessionOwner(workflowEntry, [
         {
-          kind: "initial",
           input: { message: 'Run deploy_service with service "api"' },
           serializedContext: buildWorkflowToolSerializedContext({
             continuationToken: "http:workflow-tool-channel-retry",
@@ -133,7 +132,6 @@ describe("ctx.to() in tools", () => {
     await runtime.run(async () => {
       const source = await startSessionOwner(workflowEntry, [
         {
-          kind: "initial",
           input: { message: "Run fork_to_dm" },
           serializedContext: slackSourceContext("slack-fork-source", "U_ALICE"),
         },
@@ -228,7 +226,6 @@ describe("ctx.to() in tools", () => {
     await runtime.run(async () => {
       const source = await startSessionOwner(workflowEntry, [
         {
-          kind: "initial",
           input: { message: request },
           serializedContext: {
             ...buildWorkflowToolSerializedContext({
@@ -343,7 +340,6 @@ describe("ctx.to() in tools", () => {
         ["U_ALICE", "U_BOB"].map((userId) =>
           startSessionOwner(workflowEntry, [
             {
-              kind: "initial",
               input: { message: "Run fork_thread" },
               serializedContext: slackSourceContext(`slack-thread-${userId}`, userId),
             },
@@ -399,7 +395,6 @@ describe("ctx.to() in tools", () => {
       await runtime.run(async () => {
         const run = await startSessionOwner(workflowEntry, [
           {
-            kind: "initial",
             input: { message: "Delegate to a subagent: Run send_note" },
             serializedContext: buildWorkflowToolSerializedContext({
               continuationToken: `http:delegated-${kind}-to`,

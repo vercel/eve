@@ -2,7 +2,7 @@ import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { findSessionHookHolder } from "#hosts/workflow/session-inbox/owner.js";
 import { requireSessionId } from "#hosts/workflow/session-inbox/resume.js";
 
-export const SESSION_HOOK_HANDOVER_TIMEOUT_MS = 30_000;
+const SESSION_HOOK_RELEASE_TIMEOUT_MS = 30_000;
 
 export class SessionHooksReleaseTimeoutError extends Error {
   override readonly name = "SessionHooksReleaseTimeoutError";
@@ -27,7 +27,7 @@ async function waitForHookRelease(
   token: string,
   session: { readonly ownerRunId: string; readonly sessionId: string },
 ): Promise<void> {
-  const deadline = Date.now() + SESSION_HOOK_HANDOVER_TIMEOUT_MS;
+  const deadline = Date.now() + SESSION_HOOK_RELEASE_TIMEOUT_MS;
   while (true) {
     if (!(await servesSession(token, session))) return;
 

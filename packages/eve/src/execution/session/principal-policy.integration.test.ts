@@ -92,7 +92,6 @@ async function withSession(
   await runtime.run(async () => {
     const run = await startInProcessEntry({
       input: { message: input.message },
-      kind: "initial",
       serializedContext: {
         ...buildSerializedContext({ auth: { ...ALICE }, channelKind, continuationToken }),
         "eve.capabilities": { requestInput: true },
@@ -464,7 +463,6 @@ describe("principal policy (host, channel, and Workflow cache integration)", () 
     await runtime.run(async () => {
       const run = await startInProcessEntry({
         input: { message: "Alice turn 1" },
-        kind: "initial",
         serializedContext: {
           ...buildSerializedContext({ auth: { ...ALICE }, channelKind: "http", continuationToken }),
           "eve.capabilities": { requestInput: true },

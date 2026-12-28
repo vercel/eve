@@ -113,8 +113,6 @@
  *             running work, and only its two owners read or write it:
  *             `execution/tasks/table*.ts` for tasks and
  *             `execution/core/workflow-tool-runs.ts` for the runs a turn waits on.
- *             `backcompat/checkpoints/checkpoint-migrations.ts` may also name it:
- *             its upgrades pin the shapes released builds wrote.
  *             The model-facing task markers appear only in
  *             `execution/tasks/render.ts`, which holds all of the tasks'
  *             model text.
@@ -127,11 +125,9 @@
  *   rule 49 — Provided tool definitions carry a framework tool flag,
  *             so telemetry ownership survives renamed and namespaced tools.
  *   rule 50 — The human-in-the-loop lifecycle in `harness/hitl/` is
- *             reached only through its `index.ts`, its request vocabulary
- *             (`approval-prompt`, `budget-request`, `relays`, `sign-ins`) and
- *             read surface via index.ts or the Workflow-safe view.ts.
- *             Only commit.ts and checkpoint-migrations.ts import requests.ts
- *             for saving and legacy upgrades.
+ *             reached only through its `index.ts` and its request vocabulary
+ *             (`approval-prompt`, `budget-request`, `relays`, `sign-ins`).
+ *             Only commit.ts imports requests.ts for saving.
  *   rule 51 — Only the kernel (`harness/session-machine/`, `harness/hitl/`)
  *             builds session facts and reads the machine's private state. A
  *             file builds a fact when it imports a builder from

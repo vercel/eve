@@ -2,7 +2,7 @@ import { StreamDelivery } from "#client/delivery.js";
 import { deliveryEvents } from "#client/delivery-events.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
-import type { Runtime, SessionCommand, SessionCommandResult } from "#channel/types.js";
+import type { Runtime, SessionCommandResult } from "#channel/types.js";
 import type { Delivery } from "#shared/delivery.js";
 
 const RESOLVED_DELIVERY = Symbol.for("eve.channel.resolvedDelivery");
@@ -18,7 +18,7 @@ export function getAttachedCommandDelivery(result: object): Delivery | undefined
 
 export function commandDelivery(
   runtime: Runtime,
-  result: SessionCommandResult<Exclude<SessionCommand, { readonly kind: "prewarm" }>>,
+  result: SessionCommandResult,
   deliveryId: string,
   options: {
     readonly follow?: boolean;

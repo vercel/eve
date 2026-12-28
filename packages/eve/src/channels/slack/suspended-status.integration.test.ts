@@ -80,7 +80,6 @@ it("shows a waiting label and re-runs the status hook after the turn suspends", 
     const run = await startSessionOwner(workflowEntry, [
       {
         input: { message: "Prepare the deploy." },
-        kind: "initial",
         serializedContext: buildSerializedContext({
           auth: { ...ALICE },
           channelKind: "channel:slack",

@@ -1,5 +1,11 @@
 import { hydrateWorkflowArguments } from "@workflow/core/serialization";
+import {
+  EVE_DIRECT_REPLY_ATTRIBUTE,
+  EVE_SESSION_ATTRIBUTE,
+  EVE_VERSION_ATTRIBUTE,
+} from "#execution/eve-workflow-attributes.js";
 import { getWorld, resolveRunEncryptionKey } from "#hosts/workflow/runtime/runtime.js";
+import { resolveEvePackageVersion } from "#instrumentation/setup-context.js";
 import { DEFAULT_SESSION_TIMEOUT_MS } from "#execution/session/timeout.js";
 import { readLegacyTurnInput, type LegacyTurnInput } from "./input.js";
 import { readLegacySnapshot, importConversation } from "./snapshot.js";
@@ -58,6 +64,15 @@ export async function prepareLegacySessionStep(rawInput: unknown) {
       state: { ...channel.state, parentContinuationToken: "" },
     };
   }
+  const { setAttributes } = await import("@workflow/core");
+  await setAttributes(
+    {
+      [EVE_SESSION_ATTRIBUTE]: sessionState.sessionId,
+      [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
+      [EVE_VERSION_ATTRIBUTE]: resolveEvePackageVersion(),
+    },
+    { allowReservedAttributes: true },
+  );
   return {
     input: {
       ...input,

@@ -1,6 +1,5 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { expect } from "vitest";
-import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
+import { captureTurnEvents } from "#testing/events.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
 
@@ -50,17 +49,6 @@ export function buildSerializedContext(overrides: {
     context["eve.parentSession"] = overrides.parent;
   }
   return context;
-}
-
-export function expectSingleTurn(events: readonly SessionStreamEvent[], turnId: string): void {
-  expect(filterEventsByType(events, "turn.started")).toHaveLength(1);
-  const eventTurnIds = events.flatMap((event) => {
-    if (!("data" in event) || typeof event.data !== "object" || event.data === null) return [];
-    if (!("turnId" in event.data) || typeof event.data.turnId !== "string") return [];
-    return [event.data.turnId];
-  });
-  expect(eventTurnIds.length).toBeGreaterThan(0);
-  expect(new Set(eventTurnIds)).toEqual(new Set([turnId]));
 }
 
 export interface CapturedEventStream {

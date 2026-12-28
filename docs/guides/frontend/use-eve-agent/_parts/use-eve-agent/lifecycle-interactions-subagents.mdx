@@ -59,21 +59,9 @@ Prewarming creates the session before the first message so the first reply start
 - `prewarm()` resolves when the server accepts creation, without waiting for initialization. The composer stays `"idle"`, and `prepareSend` doesn't run.
 - A concurrent `send()` waits for creation to be accepted, and your abort signal cancels the wait.
 
-### Existing sessions on Vercel
-
-For an existing idle session, `prewarm()` can move it to the deployment that accepted the request, ahead of the next `send()`. The ID, history, stream, and expiry stay the same, and no model call runs.
-
-- A session already running on that deployment isn't woken.
-- Active turns are never interrupted. A turn can finish before the move, and a queued message takes priority.
-- A session with pending tasks or input requests can skip the move.
-- Sessions from eve versions without this support, or on workflow backends without deployment routing, aren't moved.
-- A production alias targets its current deployment and a preview alias its preview. Requests pinned to an immutable deployment can't discover a newer one.
-- In local development, `prewarm()` can create a session but doesn't move one.
-- `client.sessions.attach(sessionId).prewarm({ signal })` returns `ready`, `accepted`, `unsupported`, or `no_active_session`. `accepted` means the request was saved, not that the move finished. It never replaces an expired session. `send()` keeps its own retries if the move is unavailable or unfinished.
-
 ### Prewarm failures
 
-- A failed move of an existing session rejects the explicit call without setting `error` or blocking `send()`.
+- A failed prewarm of an existing session rejects the explicit call without setting `error` or blocking `send()`.
 - A failed create sets `error` and calls `onError` when no send is waiting. A waiting send can fall back to creating the session with its message.
 - After creation, initialization failures arrive on the stream during the first turn.
 - React doesn't retry a failed prewarm on unrelated renders. Recover by calling `prewarm()`, toggling the option from `false` to `true`, calling `newSession()`, or sending a message.

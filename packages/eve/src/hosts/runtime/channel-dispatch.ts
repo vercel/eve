@@ -224,10 +224,6 @@ export function createEmbeddedChannelRuntime(
     continuationToken?: string,
   ): Promise<SessionCommandResult<TCommand>> => {
     const handle = runtime.session(sessionId);
-    if (command.kind === "prewarm") {
-      await backend.prewarm(sessionId);
-      return { status: "ready" } as SessionCommandResult<TCommand>;
-    }
     if (command.kind === "reset") {
       const delivery = await handle.end({ waitUntil });
       await delivery.result().catch(() => undefined);

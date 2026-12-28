@@ -175,7 +175,7 @@ export interface UseEveAgentOptions<
   readonly followAgents?: SessionStoreInit["followAgents"];
   /** Keep following while the committed view matches; local obligations take priority. @default () => true */
   readonly followWhile?: (view: SessionStoreSnapshot["view"]) => boolean;
-  /** Create a session or prepare its existing idle owner on mount and after `newSession()`. @default false */
+  /** Create or prewarm a session on mount and after `newSession()`. @default false */
   readonly prewarm?: boolean;
   /** Replay the attached durable session after mount. Requires `initialSession` or `session`. */
   readonly resume?: boolean;
