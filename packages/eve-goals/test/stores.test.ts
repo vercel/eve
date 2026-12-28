@@ -292,14 +292,16 @@ describe("createGoalHook", () => {
       },
       turn,
     );
-    await store.registerSession("worker-1", "goal-default-host");
 
-    const workerCtx = (sessionId: string) => {
+    const sessionCtx = (sessionId: string, goalSlug?: string) => {
       const cancelled: string[] = [];
       return {
         cancelled,
         ctx: {
-          session: { id: sessionId, auth: { current: { attributes: {} } } },
+          session: {
+            id: sessionId,
+            auth: { current: { attributes: goalSlug ? { goalSlug } : {} } },
+          },
           cancel(reason: string) {
             cancelled.push(reason);
           },
@@ -308,17 +310,41 @@ describe("createGoalHook", () => {
       };
     };
 
-    const usageTurn = workerCtx("worker-1");
+    const usageTurn = sessionCtx("worker-1", "goal-default-host");
     await onUsageRecorded(
-      { id: "evt-1", data: { sessionId: "worker-1", costUsd: 0.75 } } as never,
+      {
+        type: "usage.recorded",
+        scope: { turnId: "t1", runId: "run_1" },
+        data: {
+          kind: "model",
+          owner: { runId: "run_1" },
+          usage: { costUsd: 0.75, inputTokens: 100 },
+        },
+      } as never,
       usageTurn.ctx as never,
     );
     await onUsageRecorded(
-      { id: "evt-2", data: { sessionId: "worker-1", costUsd: 0.75 } } as never,
+      {
+        type: "usage.recorded",
+        scope: { turnId: "t1", runId: "run_2" },
+        data: {
+          kind: "model",
+          owner: { runId: "run_2" },
+          usage: { costUsd: 0.75, inputTokens: 100 },
+        },
+      } as never,
       usageTurn.ctx as never,
     );
     await onUsageRecorded(
-      { id: "evt-2", data: { sessionId: "worker-1", costUsd: 0.75 } } as never,
+      {
+        type: "usage.recorded",
+        scope: { turnId: "t1", runId: "run_2" },
+        data: {
+          kind: "model",
+          owner: { runId: "run_2" },
+          usage: { costUsd: 0.75, inputTokens: 100 },
+        },
+      } as never,
       usageTurn.ctx as never,
     );
     assert.deepEqual(usageTurn.cancelled, []);
@@ -330,11 +356,11 @@ describe("createGoalHook", () => {
       turn,
     );
 
-    const nextWorkerTurn = workerCtx("worker-1");
+    const nextWorkerTurn = sessionCtx("worker-1", "goal-default-host");
     await onModelRequested({} as never, nextWorkerTurn.ctx as never);
     assert.deepEqual(nextWorkerTurn.cancelled, ["budget_exhausted"]);
 
-    const controllerTurn = workerCtx("controller-1");
+    const controllerTurn = sessionCtx("controller-1");
     await onModelRequested({} as never, controllerTurn.ctx as never);
     assert.deepEqual(controllerTurn.cancelled, []);
   });

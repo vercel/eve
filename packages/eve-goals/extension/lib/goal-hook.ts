@@ -129,10 +129,20 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
 
       async "usage.recorded"(event, ctx) {
         const enforcement = getEnforcement();
-        const eventId =
-          "id" in event && typeof (event as { id?: unknown }).id === "string"
-            ? String((event as { id?: unknown }).id)
+        const ownerRunId =
+          event.data && typeof event.data === "object" && "owner" in event.data
+            ? (event.data.owner as { runId?: unknown } | undefined)?.runId
             : undefined;
+        const scopeRunId = event.scope?.runId ?? event.scope?.turnId;
+        const rawId = "id" in event ? (event as { id?: unknown }).id : undefined;
+        const eventId =
+          typeof ownerRunId === "string" && ownerRunId.length > 0
+            ? ownerRunId
+            : typeof scopeRunId === "string" && scopeRunId.length > 0
+              ? scopeRunId
+              : typeof rawId === "string" && rawId.length > 0
+                ? rawId
+                : undefined;
         const usage = enforcement.readUsage(event.data, ctx, eventId);
         if (!usage || usage.counts.costUsdMicros <= 0) return;
 
