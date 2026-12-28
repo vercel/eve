@@ -588,9 +588,10 @@ export async function decideHistory(
   const loadSnapshot = once(async (): Promise<CompactionStageSnapshot> => {
     if (initialSnapshot !== undefined) return initialSnapshot;
     const { draft } = await resolveStep(stepSourceOf(runtime, store));
+    const [sections, table] = await Promise.all([draft.system(), draft.tools()]);
     return {
-      instructions: partsOf(await draft.system()),
-      tools: toPublicTools(await draft.tools(), store.session().rootSessionId !== undefined),
+      instructions: partsOf(sections),
+      tools: toPublicTools(table, store.session().rootSessionId !== undefined),
     };
   });
   const getInstructions = once(async () => (await loadSnapshot()).instructions);

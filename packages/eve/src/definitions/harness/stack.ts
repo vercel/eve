@@ -622,8 +622,15 @@ export function harnessStepDraft(
   const withCtx = <T>(fn: () => T): T =>
     isCtx ? contextStorage.run(input.container as ContextContainer, fn) : fn();
   const explicitModel = input.model;
-  const loadModel =
-    input.getModel ?? once(() => explicitModel ?? modelSnapshotOf(currentModel(input.container)));
+  const loadModel = once(() =>
+    withCtx(() =>
+      runOutsideReadOnlyState(() =>
+        input.getModel !== undefined
+          ? input.getModel()
+          : (explicitModel ?? modelSnapshotOf(currentModel(input.container))),
+      ),
+    ),
+  );
   const isSubagent = input.where.step?.session.rootSessionId !== undefined;
   const runStage = <T>(
     bottom: () => T,
@@ -632,22 +639,24 @@ export function harnessStepDraft(
     wrap?: <R>(fn: () => Promise<R>) => Promise<R>,
   ): (() => Promise<T>) =>
     once(() =>
-      withCtx(() => {
-        const run = async (): Promise<T> => {
-          const resolved = await makeRun();
-          const stageLayers = stack.layers.flatMap((layer) => {
-            const fn = layerStageResolver<T>(layer, stage);
-            return fn === undefined ? [] : [fn];
-          });
-          return runOnion<Resolver<T>, undefined, T>(
-            stageLayers,
-            undefined,
-            (fn, _, below) => fn(resolved, () => below()),
-            bottom,
-          );
-        };
-        return wrap ? wrap(run) : run();
-      }),
+      withCtx(() =>
+        runOutsideReadOnlyState(() => {
+          const run = async (): Promise<T> => {
+            const resolved = await makeRun();
+            const stageLayers = stack.layers.flatMap((layer) => {
+              const fn = layerStageResolver<T>(layer, stage);
+              return fn === undefined ? [] : [fn];
+            });
+            return runOnion<Resolver<T>, undefined, T>(
+              stageLayers,
+              undefined,
+              (fn, _, below) => fn(resolved, () => below()),
+              bottom,
+            );
+          };
+          return wrap ? wrap(run) : run();
+        }),
+      ),
     );
   const baseRun = (
     tools: ToolTable,
@@ -787,7 +796,7 @@ export async function resolveStep(
   const loadModelChoice = once(async (): Promise<ModelChoice | undefined> => {
     if (options?.keepModel === true) return undefined;
     const choice = await chooseModel(stack, container, stepInput);
-    options?.onModelChosen?.(choice);
+    if (!stepSignal.aborted) options?.onModelChosen?.(choice);
     return choice;
   });
   const loadModelSnapshot = once(async (): Promise<HD.HarnessModelSnapshot | undefined> => {

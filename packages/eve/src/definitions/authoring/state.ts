@@ -82,11 +82,7 @@ function createStateHandle<T>(name: string, initial: () => T): StateHandle<T> {
       }
       const staged = activeStagedStateWrites();
       if (staged !== undefined) {
-        const value = readStaged(ctx, staged, key, initial);
-        if (!staged.has(key.name)) {
-          staged.set(key.name, { key: key as ContextKey<unknown>, value });
-        }
-        return value;
+        return readStaged(ctx, staged, key, initial);
       }
       return editableState(ctx, key, initial);
     },

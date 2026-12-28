@@ -16,6 +16,7 @@ import { defineSkill } from "#definitions/authoring/skill.js";
 import { defineState } from "#definitions/authoring/state.js";
 import {
   dynamicLayer,
+  forgetSessionLive,
   readDefinitionsState,
   runEffects,
   slotsOf,
@@ -1427,5 +1428,138 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
       const wrapped = await extractInnerBlocked(seed, true);
       expect([...wrapped].filter((edge) => !bare.has(edge))).toEqual([]);
     }
+  });
+
+  it("preserves staged state reads, prior-turn memory anchoring, rewritten token estimates, and read-mode cross-stage state writes", async () => {
+    const sharedState = defineState("test/read-no-clobber", () => ({ value: "initial" }));
+    const toolRan = Promise.withResolvers<void>();
+    const readDone = Promise.withResolvers<void>();
+    const clobberStep = await openStepContext(
+      makePlan({
+        harness: defineHarness({
+          turnContext: async (_ctx, below) => {
+            expect(sharedState.get().value).toBe("initial");
+            readDone.resolve();
+            await toolRan.promise;
+            return await below();
+          },
+        }),
+        tools: {
+          dynamic: [
+            makeTool("writer", "writer_tool", async () => {
+              await readDone.promise;
+              sharedState.update(() => ({ value: "updated-by-tool" }));
+              toolRan.resolve();
+            }),
+          ],
+        },
+      }),
+    );
+    await runStep(clobberStep.ctx, clobberStep.stack);
+    expect(contextStorage.run(clobberStep.ctx, () => sharedState.get().value)).toBe(
+      "updated-by-tool",
+    );
+
+    let recallRuns = 0;
+    let suppressTurnContext = false;
+    const seenPrompts: string[] = [];
+    const memoryModel = createScriptedModel(["turn-1-ok", "turn-2-ok"], { chunkDelayInMs: null });
+    const wrappedMemModel = Object.create(memoryModel.model, {
+      doStream: {
+        enumerable: true,
+        value: async (opts: Parameters<LanguageModelV4["doStream"]>[0]) => {
+          seenPrompts.push(JSON.stringify(opts.prompt));
+          return await memoryModel.model.doStream(opts);
+        },
+      },
+    });
+    const memPlan = makePlan({
+      harness: defineHarness({
+        turnContext: async (_ctx, below) => (suppressTurnContext ? [] : await below()),
+      }),
+      id: "memory-retain-agent",
+      memory: [
+        makeMemory("notes", async () => {
+          recallRuns += 1;
+          return { messages: [{ content: `RECALLED_FACT_${recallRuns}`, id: `f-${recallRuns}` }] };
+        }),
+      ],
+    });
+    const memSession = createCoreSession({
+      agent: {
+        ...assembleAgentPlanLayers(memPlan),
+        id: "memory-retain-agent",
+        model: wrappedMemModel,
+        modelContextWindowTokens: 128_000,
+      },
+      hostPorts: { host: { stepLifecycle: createLifecycle() } },
+      storage: memory(),
+    });
+    onTestFinished(() => memSession.close());
+    expect((await memSession.send("first turn")).settledTurn?.output).toBe("turn-1-ok");
+    expect(recallRuns).toBe(1);
+    expect(seenPrompts[0]).toContain("RECALLED_FACT_1");
+
+    suppressTurnContext = true;
+    expect((await memSession.send("second turn")).settledTurn?.output).toBe("turn-2-ok");
+    expect(recallRuns).toBe(1);
+    expect(seenPrompts[1]).toContain("RECALLED_FACT_1");
+
+    const estimates: (number | undefined)[] = [];
+    const rewriteSession = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          call: async (ctx, below) => {
+            estimates.push(await ctx.getEstimatedInputTokens());
+            ctx.rewriteHistory((messages) =>
+              messages.map((m) =>
+                m.role === "user" ? { ...m, content: "extra rewritten payload ".repeat(120) } : m,
+              ),
+            );
+            estimates.push(await ctx.getEstimatedInputTokens());
+            return await below();
+          },
+        }),
+        id: "rewrite-estimate-agent",
+        model: createScriptedModel(["rewritten-ok"], { chunkDelayInMs: null }).model,
+        modelContextWindowTokens: 128_000,
+      },
+      storage: memory(),
+    });
+    onTestFinished(() => rewriteSession.close());
+    expect((await rewriteSession.send("short")).settledTurn?.output).toBe("rewritten-ok");
+    expect(estimates[0]).toBeGreaterThan(0);
+    expect(estimates[1]!).toBeGreaterThan(estimates[0]! + 100);
+
+    const coldState = defineState("test/read-mode-tool-state", () => 0);
+    const readModeStep = await openStepContext(
+      makePlan({
+        harness: defineHarness({
+          instructions: async (ctx, below) => {
+            await ctx.getTools();
+            return await below();
+          },
+        }),
+        tools: {
+          dynamic: [
+            makeTool("stateful", "stateful_tool", async () => {
+              coldState.update((n) => n + 1);
+            }),
+          ],
+        },
+      }),
+    );
+    await runStep(readModeStep.ctx, readModeStep.stack);
+    forgetSessionLive(readModeStep.ctx.get(SessionIdKey)!);
+    const readDraft = await contextStorage.run(readModeStep.ctx, () =>
+      resolveStep({
+        config: { harness: readModeStep.stack },
+        ctx: readModeStep.ctx,
+        finalReplyOnly: false,
+        session: { rootSessionId: readModeStep.ctx.get(SessionIdKey) },
+      }),
+    );
+    await expect(readDraft.draft.system()).resolves.toBeDefined();
+    expect(contextStorage.run(readModeStep.ctx, () => coldState.get())).toBe(2);
   });
 });

@@ -44,12 +44,12 @@ const telemetryAndCompactionHarness = defineHarness({
       modelId: ctx.model.id,
       contextWindowTokens: ctx.model.contextWindowTokens,
       maxOutputTokens: ctx.model.maxOutputTokens,
-      estimatedInputTokens: ctx.estimatedInputTokens,
+      estimatedInputTokens: await ctx.getEstimatedInputTokens(),
     });
     return await below();
   },
   compact: async (ctx, below) => {
-    if (messagesIncludeMarker(ctx.history, LIVE_COMPACTION_CASE)) {
+    if (messagesIncludeMarker(await ctx.getHistory(), LIVE_COMPACTION_CASE)) {
       markLiveCompactionSession(ctx.session.id);
     }
     recordCompactTelemetry(ctx.session.id, {

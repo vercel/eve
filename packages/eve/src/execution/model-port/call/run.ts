@@ -470,20 +470,21 @@ export async function runModelStep(
       modelErrors: runtime.hostPorts.provider.modelErrors,
       renew: () => activeRenew,
     });
-    const baseRequest = definedFields<HarnessRequest>({
-      instructions: initialInstructions,
-      messages: initialMessages,
-      providerOptions: reference.providerOptions as
-        | Readonly<Record<string, JsonObject>>
-        | undefined,
-      reasoning: reasoningFor(reference),
-      tools: draftTools,
-    });
+    const currentBaseRequest = (): HarnessRequest =>
+      definedFields<HarnessRequest>({
+        instructions: initialInstructions,
+        messages: initialMessages ?? [],
+        providerOptions: reference.providerOptions as
+          | Readonly<Record<string, JsonObject>>
+          | undefined,
+        reasoning: reasoningFor(reference),
+        tools: draftTools,
+      });
     const hasCompactStage = hasStage(stack, "compact");
     const getEstimatedInputTokens = async (): Promise<number | undefined> => {
       if (entryEstimatedInputTokens === undefined) {
         entryEstimatedInputTokens = estimateEntryTokens(
-          envelopeOf((await prepare(baseRequest, baseTurnTarget())).envelopeTokens),
+          envelopeOf((await prepare(currentBaseRequest(), baseTurnTarget())).envelopeTokens),
         );
       }
       return entryEstimatedInputTokens;
@@ -507,7 +508,7 @@ export async function runModelStep(
         },
         model: baseSnapshot,
         purpose: "turn" as const,
-        request: baseRequest,
+        request: currentBaseRequest(),
         rewriteHistory: (transform) => {
           const previous = prompt.messages;
           const rewritten = rewriteTurnHistory(previous, transform);

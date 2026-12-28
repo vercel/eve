@@ -283,15 +283,9 @@ export function createMemoryHarness(
       const container = activeContainer();
       if (container === undefined) return await below();
       const evaluatedTurnId = container.get(TurnContextEvaluatedKey);
-      const currentTurn = readDefinitionsState(container).latest["turn.started"] ?? null;
+      const latest = readDefinitionsState(container).latest;
+      const currentTurn = latest["turn.started"] ?? null;
       const previous = recallState.get();
-      if (
-        evaluatedTurnId !== undefined &&
-        evaluatedTurnId === ctx.turn?.id &&
-        previous.turn !== currentTurn
-      ) {
-        return await below();
-      }
       const scopeCtx: ScopeContext = {
         abortSignal: ctx.abortSignal ?? neverAborted,
         channel: ctx.channel,
@@ -299,16 +293,33 @@ export function createMemoryHarness(
         ctx: container,
         session: ctx.session,
       };
-      const [req, current] = await Promise.all([
-        below(),
-        evaluateRecallFor(
-          container,
-          scopeCtx,
-          async () => toAiSdkMessages(await ctx.getHistory()),
-          previous,
-        ),
-      ]);
-      latestEvaluated.set(container, current);
+      const turnContextSuppressed =
+        evaluatedTurnId !== undefined &&
+        evaluatedTurnId === ctx.turn?.id &&
+        previous.turn !== currentTurn;
+      let req: Awaited<ReturnType<typeof below>>;
+      let current: MemoryRecallState;
+      if (turnContextSuppressed) {
+        req = await below();
+        const cleared = latest["context.settled:clear"] ?? null;
+        if (previous.cleared !== cleared) return req;
+        const compacted = append ? (latest["context.settled:compaction"] ?? null) : null;
+        current =
+          append && compacted !== null && previous.compacted !== compacted
+            ? { ...previous, batches: latestBatches(previous.batches), compacted }
+            : previous;
+      } else {
+        [req, current] = await Promise.all([
+          below(),
+          evaluateRecallFor(
+            container,
+            scopeCtx,
+            async () => toAiSdkMessages(await ctx.getHistory()),
+            previous,
+          ),
+        ]);
+        latestEvaluated.set(container, current);
+      }
       if (current.batches.length === 0) return req;
       if (current.callerScoped === true) {
         if ((ctx.session.auth.steeredBy ?? []).length > 0) return req;
