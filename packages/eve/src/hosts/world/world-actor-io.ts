@@ -160,8 +160,33 @@ export interface WakeInput {
   readonly wakeAt?: number;
 }
 
+export class ContinuationAliasConflictError extends Error {
+  override readonly name = "ContinuationAliasConflictError";
+  readonly conflictingRunId?: string;
+  constructor(token: string, conflictingRunId?: string) {
+    super(`Continuation alias "${token}" is already bound to another session run.`);
+    if (conflictingRunId !== undefined) this.conflictingRunId = conflictingRunId;
+  }
+}
+
+const DIRECT_WORLD_RUN_ID = /^wrun_[A-Za-z0-9_-]+$/;
+
+function isDirectWorldRunId(sessionId: string): boolean {
+  return DIRECT_WORLD_RUN_ID.test(sessionId);
+}
+
+export function mintWorldRunId(world: Pick<WorldPort, "createRunId">): string {
+  const minted = world.createRunId?.();
+  return minted === undefined
+    ? `wrun_${ulid()}`
+    : minted.startsWith("wrun_")
+      ? minted
+      : `wrun_${minted}`;
+}
+
 export interface CreateSessionOptions {
   readonly attributes?: Readonly<Record<string, unknown>>;
+  readonly runId?: string;
 }
 
 export interface WorldIoConfig {
@@ -529,15 +554,35 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       throw error;
     });
     let runId = hook?.runId;
+    let existingRun: WorldRun | undefined;
+    if (runId === undefined && isDirectWorldRunId(sessionId)) {
+      const candidate = await world.runs
+        .get(sessionId, { resolveData: "none" })
+        .catch((error: unknown) => {
+          if (
+            errorNamed(error, "WorkflowRunNotFoundError") ||
+            errorNamed(error, "RunExpiredError") ||
+            errorNamed(error, "UnsafeEntityIdError")
+          ) {
+            return undefined;
+          }
+          throw error;
+        });
+      const candidateWorkflow = (
+        candidate as (WorldRun & { readonly workflowName?: string }) | undefined
+      )?.workflowName;
+      if (
+        candidate !== undefined &&
+        (candidateWorkflow === WORKFLOW_NAME || candidate.startHook?.token === token)
+      ) {
+        runId = candidate.runId;
+        existingRun = candidate;
+      }
+    }
     if (runId === undefined) {
       if (!create) return undefined;
-      const minted = world.createRunId?.();
       runId =
-        minted === undefined
-          ? `wrun_${ulid()}`
-          : minted.startsWith("wrun_")
-            ? minted
-            : `wrun_${minted}`;
+        createOptions?.runId ?? (isDirectWorldRunId(sessionId) ? sessionId : mintWorldRunId(world));
       const deploymentId = await resolveDeploymentId();
       const handle = await handleFor(sessionId, runId, undefined, deploymentId);
       const attributes = normalizeRunAttributes(
@@ -591,7 +636,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         runId = winner;
       }
     }
-    const existingRun = await world.runs.get(runId, { resolveData: "none" });
+    existingRun ??= await world.runs.get(runId, { resolveData: "none" });
     if (create && existingRun?.status === "pending") {
       try {
         await world.events.create(
@@ -677,13 +722,20 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       if (result.event?.eventType === "hook_conflict") {
         const conflicting = result.event.eventData?.conflictingRunId;
         if (conflicting === handle.runId) return;
-        throw new Error(`Continuation alias "${token}" is already bound to another session run.`);
+        throw new ContinuationAliasConflictError(
+          token,
+          typeof conflicting === "string" ? conflicting : undefined,
+        );
       }
     } catch (error) {
       if (errorNamed(error, "EntityConflictError")) return;
       if (errorNamed(error, "HookConflictError")) {
         const conflicting = (error as { readonly conflictingRunId?: unknown }).conflictingRunId;
         if (conflicting === handle.runId) return;
+        throw new ContinuationAliasConflictError(
+          token,
+          typeof conflicting === "string" ? conflicting : undefined,
+        );
       }
       throw error;
     }

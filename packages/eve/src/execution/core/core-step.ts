@@ -732,6 +732,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                   admitDeliveries(
                     fresh.map((d) => ({
                       deliveryId: d.deliveryId,
+                      ...(d.reply === true && { reply: true as const }),
                       ...(ignoredDroppedAnswerDelivery && {
                         ignored: { reason: "unknown-or-unauthorized-response" },
                       }),

@@ -1,0 +1,559 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { createSession } from "#channel/session.js";
+import type { Runtime, SessionAuthContext } from "#channel/types.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
+import {
+  EVE_STREAM_VERSION_ATTRIBUTE,
+  EVE_TYPE_ATTRIBUTE,
+  EVE_VERSION_ATTRIBUTE,
+} from "#execution/eve-workflow-attributes.js";
+import {
+  readSessionMembers,
+  SESSION_ADDRESS_ATTRIBUTE,
+  SESSION_MEMBERS_ATTRIBUTE,
+} from "#execution/session-members.js";
+import {
+  createMemoryRuntimeCompiledArtifactsSource,
+  EMPTY_MODEL_METADATA,
+  withBundledCompiledArtifacts,
+} from "#execution/session/runtime-artifacts-source.js";
+import { setWorld } from "#hosts/workflow/runtime/runtime.js";
+import {
+  createDualHostedRuntime,
+  createHostedWorldActorRuntime,
+} from "#hosts/world/hosted-runtime.js";
+import { deriveEveWorldActorQueueTopic } from "#hosts/world/queue-namespace.js";
+import { mintWorldRunId, WORKFLOW_NAME } from "#hosts/world/world-actor-io.js";
+import type { WorldPort, WorldQueueOptions } from "#hosts/world/world-port.js";
+import { handleWorldActorQueueRequest } from "#internal/nitro/routes/world-actor-queue.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { createStreamChecker } from "#protocol/session-events/checker.js";
+import { isStoredLine } from "#protocol/session-events/envelope.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import {
+  openLocalWorldBackend,
+  until,
+  type TestWorldBackend,
+} from "#testing/world-test-backends.js";
+
+const cleanups: (() => Promise<void>)[] = [];
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    await cleanup();
+  }
+});
+
+function openInstalledLocalWorld(): TestWorldBackend {
+  const backend = openLocalWorldBackend("eve-hosted-world-actor-");
+  setWorld(backend.world);
+  cleanups.push(async () => {
+    setWorld(undefined);
+    await backend.close();
+  });
+  return backend;
+}
+
+const aliceAuth: SessionAuthContext = {
+  attributes: {},
+  authenticator: "test",
+  principalId: "alice",
+  principalType: "user",
+};
+
+const bobAuth: SessionAuthContext = {
+  attributes: {},
+  authenticator: "test",
+  principalId: "bob",
+  principalType: "user",
+};
+
+async function createMemorySource(input: {
+  readonly id: string;
+  readonly name: string;
+  readonly model: ReturnType<typeof createScriptedModel>["model"];
+  readonly runtime?: "workflow" | "world-actor";
+}) {
+  const compiled = await compileFromMemory({
+    ...(input.runtime !== undefined && { experimental: { runtime: input.runtime } }),
+    instructions: "Respond concisely.",
+    model: "openai/gpt-5.4",
+    name: input.name,
+  });
+  const agentConfig = {
+    ...compiled.agentConfig,
+    model: input.model,
+    modelContextWindowTokens: 128_000,
+  };
+  return {
+    compiled: { ...compiled, agentConfig },
+    source: createMemoryRuntimeCompiledArtifactsSource({
+      agentConfig,
+      appRoot: compiled.hostMetadata.appRoot,
+      hostMetadata: compiled.hostMetadata,
+      id: input.id,
+      metadata: null,
+      modelMetadata: EMPTY_MODEL_METADATA,
+    }),
+  };
+}
+
+async function readAllEvents(
+  runtime: Runtime,
+  sessionId: string,
+  options?: { readonly follow?: boolean; readonly startIndex?: number },
+): Promise<SessionStreamEvent[]> {
+  const readable = await runtime.getEventStream(sessionId, options);
+  const reader = readable.getReader();
+  const events: SessionStreamEvent[] = [];
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      events.push(next.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return events;
+}
+
+async function waitForDeliverySettled(
+  runtime: Runtime,
+  sessionId: string,
+  deliveryId: string,
+): Promise<SessionStreamEvent[]> {
+  const events: SessionStreamEvent[] = [];
+  await until(async () => {
+    const history = await readAllEvents(runtime, sessionId, { follow: false });
+    events.length = 0;
+    events.push(...history);
+    return history.some(
+      (event) => event.type === "delivery.settled" && event.data.deliveryId === deliveryId,
+    )
+      ? true
+      : undefined;
+  }, `delivery "${deliveryId}" on session "${sessionId}" to settle`);
+  return events;
+}
+
+function replyTexts(events: readonly SessionStreamEvent[]): string[] {
+  return events
+    .filter(
+      (event): event is Extract<SessionStreamEvent, { readonly type: "content.completed" }> =>
+        event.type === "content.completed" &&
+        event.data.phase === "reply" &&
+        typeof event.data.value === "string",
+    )
+    .map((event) => String(event.data.value));
+}
+
+describe("Hosted WorldActor runtime on @workflow/world-local", () => {
+  it("stamps sessionId === runId and $eve.session_readers so readSessionMembers admits creator and denies stranger", async () => {
+    const { world } = openInstalledLocalWorld();
+    const { source } = await createMemorySource({
+      id: "hosted-members-test",
+      model: createScriptedModel(["Hello Alice."]).model,
+      name: "hosted-members-agent",
+    });
+
+    const runtime = createHostedWorldActorRuntime({
+      compiledArtifactsSource: source,
+      world,
+    });
+    cleanups.push(() => runtime.close());
+
+    const handle = await runtime.createSession({
+      adapter: { kind: "http" },
+      auth: aliceAuth,
+      continuationToken: "thread:alice-members",
+      input: { message: "Hi there" },
+    });
+
+    expect(handle.sessionId.startsWith("wrun_")).toBe(true);
+    expect(handle.claimedContinuation).toBe(true);
+    expect(handle.deliveryId).toBeDefined();
+
+    await waitForDeliverySettled(runtime, handle.sessionId, handle.deliveryId!);
+
+    const worldRun = await world.runs.get(handle.sessionId, { resolveData: "none" });
+    expect(worldRun.runId).toBe(handle.sessionId);
+    expect((worldRun as { readonly workflowName?: string }).workflowName).toBe(WORKFLOW_NAME);
+    expect(worldRun.attributes?.[EVE_TYPE_ATTRIBUTE]).toBe("session");
+    expect(worldRun.attributes?.[EVE_STREAM_VERSION_ATTRIBUTE]).toBe("27");
+    expect(worldRun.attributes?.[EVE_VERSION_ATTRIBUTE]).toBeTruthy();
+    expect(worldRun.attributes?.[SESSION_ADDRESS_ATTRIBUTE]).toBe("thread:alice-members");
+    expect(worldRun.attributes?.[SESSION_MEMBERS_ATTRIBUTE]).toBeTruthy();
+
+    const members = await readSessionMembers(handle.sessionId);
+    expect(members.kind).toBe("members");
+    if (members.kind === "members") {
+      expect(members.includes(aliceAuth)).toBe(true);
+      expect(members.includes(bobAuth)).toBe(false);
+      expect(members.address).toBe("thread:alice-members");
+    }
+  });
+
+  it("supports multi-turn sends, reply: true, continuation resolution, streaming, emit-data, reset to run_completed, and cold history reads", async () => {
+    const { world } = openInstalledLocalWorld();
+    const scripted = createScriptedModel(["Turn one reply.", "Turn two reply."]);
+    const { source } = await createMemorySource({
+      id: "hosted-lifecycle-test",
+      model: scripted.model,
+      name: "hosted-lifecycle-agent",
+    });
+
+    const runtime = createHostedWorldActorRuntime({
+      compiledArtifactsSource: source,
+      world,
+    });
+    cleanups.push(() => runtime.close());
+
+    const created = await runtime.createSession({
+      adapter: { kind: "http" },
+      auth: aliceAuth,
+      continuationToken: "slack:C100:T200",
+      input: { message: "First message" },
+    });
+    const sessionId = created.sessionId;
+    await waitForDeliverySettled(runtime, sessionId, created.deliveryId!);
+
+    expect(await runtime.resolveContinuation("slack:C100:T200")).toEqual({ sessionId });
+
+    const second = await runtime.dispatchContinuation({
+      command: {
+        auth: aliceAuth,
+        kind: "send",
+        payload: { message: "Second message" },
+      },
+      continuationToken: "slack:C100:T200",
+    });
+    expect(second.status).toBe("accepted");
+    if (second.status !== "accepted") throw new Error("Expected accepted send");
+    expect(second.sessionId).toBe(sessionId);
+    await waitForDeliverySettled(runtime, sessionId, second.deliveryId!);
+
+    const modelCallsBeforeReply = scripted.calls.length;
+    const directReply = await (
+      await createSession(sessionId, runtime).reply("Direct human takeover reply.", {
+        auth: aliceAuth,
+      })
+    ).result();
+    expect(directReply.status).toBe("completed");
+    expect(directReply.reply).toBe("Direct human takeover reply.");
+    expect(scripted.calls.length).toBe(modelCallsBeforeReply);
+
+    const tailBeforeData = await runtime.getStreamTailInfo!(sessionId);
+    expect(tailBeforeData.tailIndex).toBeGreaterThanOrEqual(0);
+    expect(tailBeforeData.streamVersion).toBe("27");
+
+    const emitResult = await runtime.dispatchSession({
+      command: {
+        data: { kind: "status", value: { step: "done" } },
+        kind: "emit-data",
+      },
+      sessionId,
+    });
+    expect(emitResult).toEqual({ sessionId, status: "accepted" });
+
+    const tailAfterData = await runtime.getStreamTailInfo!(sessionId);
+    expect(tailAfterData.tailIndex).toBe(tailBeforeData.tailIndex + 1);
+
+    const resetResult = await runtime.dispatchSession({
+      command: {
+        deliveryId: "reset-lifecycle-1",
+        kind: "reset",
+        reason: "user_reset",
+      },
+      sessionId,
+    });
+    expect(resetResult).toEqual({ previousSessionId: sessionId, status: "reset" });
+
+    const completedRun = await world.runs.get(sessionId, { resolveData: "none" });
+    expect(completedRun.status).toBe("completed");
+    expect(await runtime.resolveContinuation("slack:C100:T200")).toBeUndefined();
+    expect(await runtime.hasRunnableOwner!(sessionId)).toBe(false);
+
+    const coldReader = createHostedWorldActorRuntime({
+      compiledArtifactsSource: source,
+      world,
+    });
+    cleanups.push(() => coldReader.close());
+
+    const coldEvents = await readAllEvents(coldReader, sessionId, { follow: false });
+    expect(replyTexts(coldEvents)).toEqual([
+      "Turn one reply.",
+      "Turn two reply.",
+      "Direct human takeover reply.",
+    ]);
+    expect(
+      coldEvents.some(
+        (event) =>
+          event.type === "data.emitted" &&
+          event.data.kind === "status" &&
+          JSON.stringify(event.data.value) === JSON.stringify({ step: "done" }),
+      ),
+    ).toBe(true);
+    expect(coldEvents.some((event) => event.type === "session.ended")).toBe(true);
+
+    const checker = createStreamChecker();
+    const violations: unknown[] = [];
+    const lineReadable = await coldReader.getLineStream(sessionId, { follow: false });
+    const lineReader = lineReadable.getReader();
+    let seq = 0;
+    try {
+      while (true) {
+        const next = await lineReader.read();
+        if (next.done) break;
+        expect(isStoredLine(next.value)).toBe(true);
+        if (isStoredLine(next.value)) {
+          violations.push(...checker.check(next.value, seq++));
+        }
+      }
+    } finally {
+      lineReader.releaseLock();
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("performs zero-cost cross-revision code upgrade (rev-1 -> rev-2) on the same sessionId with routing: follow", async () => {
+    const { world: rawWorld } = openInstalledLocalWorld();
+    const baseWorld = rawWorld as WorldPort;
+    const queueOptionsSeen: WorldQueueOptions[] = [];
+    const world: WorldPort = {
+      ...baseWorld,
+      capabilities: {
+        ...baseWorld.capabilities,
+        queueFollowRouting: true,
+      },
+      async queue(topic, message, options) {
+        if (options !== undefined) queueOptionsSeen.push(options);
+        return await baseWorld.queue(topic, message, options);
+      },
+    };
+
+    const { source: sourceV1 } = await createMemorySource({
+      id: "hosted-upgrade-v1",
+      model: createScriptedModel(["Reply from rev-1."]).model,
+      name: "hosted-upgrade-agent",
+    });
+    const { source: sourceV2 } = await createMemorySource({
+      id: "hosted-upgrade-v2",
+      model: createScriptedModel(["Reply from rev-2."]).model,
+      name: "hosted-upgrade-agent",
+    });
+
+    const runtimeV1 = createHostedWorldActorRuntime({
+      codeRevision: "rev-1",
+      compiledArtifactsSource: sourceV1,
+      world,
+    });
+    const runtimeV2 = createHostedWorldActorRuntime({
+      codeRevision: "rev-2",
+      compiledArtifactsSource: sourceV2,
+      world,
+    });
+    cleanups.push(async () => {
+      await runtimeV2.close();
+      await runtimeV1.close();
+    });
+
+    const created = await runtimeV1.createSession({
+      adapter: { kind: "http" },
+      auth: aliceAuth,
+      input: { message: "Start on v1" },
+    });
+    const sessionId = created.sessionId;
+    await waitForDeliverySettled(runtimeV1, sessionId, created.deliveryId!);
+
+    const followUp = await runtimeV2.dispatchSession({
+      command: {
+        auth: aliceAuth,
+        kind: "send",
+        payload: { message: "Continue on v2" },
+      },
+      sessionId,
+    });
+    expect(followUp.status).toBe("accepted");
+    if (followUp.status !== "accepted") throw new Error("Expected accepted send on rev-2");
+
+    const events = await waitForDeliverySettled(runtimeV2, sessionId, followUp.deliveryId!);
+    expect(replyTexts(events)).toEqual(["Reply from rev-1.", "Reply from rev-2."]);
+    expect(queueOptionsSeen.some((opts) => opts.routing === "follow")).toBe(true);
+  });
+
+  it("routes new sessions to WorldActor and delegates legacy workflowEntry runs to fallback in createDualHostedRuntime", async () => {
+    const { world } = openInstalledLocalWorld();
+    const { source } = await createMemorySource({
+      id: "hosted-dual-test",
+      model: createScriptedModel(["WorldActor turn."]).model,
+      name: "hosted-dual-agent",
+    });
+
+    const legacyRunId = mintWorldRunId(world);
+    await world.events.create(legacyRunId, {
+      eventData: {
+        deploymentId: "dpl_legacy",
+        executionContext: {},
+        input: new TextEncoder().encode("{}"),
+        startHook: { token: `eve:legacy:${legacyRunId}` },
+        workflowName:
+          "workflow//packages/eve/src/hosts/workflow/session/workflow-entry.ts//workflowEntry",
+      },
+      eventType: "run_created",
+      specVersion: 9,
+    });
+
+    const fallbackCreateSession = vi.fn();
+    const fallbackDispatchSession = vi.fn(async () => ({
+      deliveryId: "legacy-delivery-1",
+      sessionId: legacyRunId,
+      status: "accepted" as const,
+    }));
+    const fallbackGetStreamTailInfo = vi.fn(async () => ({
+      streamVersion: "27",
+      tailIndex: 42,
+    }));
+    const fallbackResolveContinuation = vi.fn(async (token: string) =>
+      token === "legacy:thread-1" ? { sessionId: legacyRunId } : undefined,
+    );
+
+    const fallbackRuntime: Runtime = {
+      createSession: fallbackCreateSession,
+      dispatchContinuation: vi.fn(async () => ({
+        deliveryId: "legacy-cont-1",
+        sessionId: legacyRunId,
+        status: "accepted" as const,
+      })) as Runtime["dispatchContinuation"],
+      dispatchSession: fallbackDispatchSession as Runtime["dispatchSession"],
+      getEventStream: vi.fn(async () => new ReadableStream()),
+      getLineStream: vi.fn(async () => new ReadableStream()),
+      getStreamTailIndex: vi.fn(async () => 42),
+      getStreamTailInfo: fallbackGetStreamTailInfo,
+      getStreamVersion: vi.fn(async () => "27"),
+      resolveContinuation: fallbackResolveContinuation,
+    };
+
+    const dual = createDualHostedRuntime({
+      compiledArtifactsSource: source,
+      fallbackRuntime,
+      world,
+    });
+    cleanups.push(() => dual.close());
+
+    const created = await dual.createSession({
+      adapter: { kind: "http" },
+      auth: aliceAuth,
+      continuationToken: "actor:thread-1",
+      input: { message: "Hello dual" },
+    });
+    await waitForDeliverySettled(dual, created.sessionId, created.deliveryId!);
+
+    expect(fallbackCreateSession).not.toHaveBeenCalled();
+    expect(await dual.resolveContinuation("actor:thread-1")).toEqual({
+      sessionId: created.sessionId,
+    });
+    expect(fallbackResolveContinuation).not.toHaveBeenCalled();
+
+    expect(await dual.resolveContinuation("legacy:thread-1")).toEqual({
+      sessionId: legacyRunId,
+    });
+    expect(fallbackResolveContinuation).toHaveBeenCalledWith("legacy:thread-1", undefined);
+
+    const legacyDispatch = await dual.dispatchSession({
+      command: {
+        auth: aliceAuth,
+        kind: "send",
+        payload: { message: "To legacy run" },
+      },
+      sessionId: legacyRunId,
+    });
+    expect(legacyDispatch).toEqual({
+      deliveryId: "legacy-delivery-1",
+      sessionId: legacyRunId,
+      status: "accepted",
+    });
+    expect(fallbackDispatchSession).toHaveBeenCalledTimes(1);
+
+    expect(await dual.getStreamTailInfo!(legacyRunId)).toEqual({
+      streamVersion: "27",
+      tailIndex: 42,
+    });
+    expect(fallbackGetStreamTailInfo).toHaveBeenCalledWith(legacyRunId);
+  });
+
+  it("processes a queued WorldActor HTTP wake through handleWorldActorQueueRequest", async () => {
+    const { world: rawWorld } = openInstalledLocalWorld();
+    const baseWorld = rawWorld as WorldPort;
+    const queuedMessages: { readonly message: unknown; readonly topic: string }[] = [];
+    const world: WorldPort = {
+      ...baseWorld,
+      async queue(topic, message, options) {
+        queuedMessages.push({ message, topic });
+        return await baseWorld.queue(topic, message, options);
+      },
+    };
+    setWorld(world);
+
+    const agentName = "hosted-queue-agent";
+    const { compiled } = await createMemorySource({
+      id: "hosted-queue-test",
+      model: createScriptedModel(["Processed via HTTP queue wake."]).model,
+      name: agentName,
+      runtime: "world-actor",
+    });
+
+    await withBundledCompiledArtifacts(
+      {
+        agentConfig: compiled.agentConfig,
+        hostMetadata: compiled.hostMetadata,
+        modelMetadata: EMPTY_MODEL_METADATA,
+        sessionId: "hosted-queue-bundled",
+      },
+      async () => {
+        const producer = createHostedWorldActorRuntime({
+          runInRequest: false,
+          world,
+        });
+        cleanups.push(() => producer.close());
+
+        const created = await producer.createSession({
+          adapter: { kind: "http" },
+          auth: aliceAuth,
+          input: { message: "Wake me via HTTP queue" },
+        });
+
+        expect(queuedMessages.length).toBeGreaterThan(0);
+        const queued = queuedMessages.find(
+          (entry) => entry.topic === deriveEveWorldActorQueueTopic(agentName),
+        );
+        expect(queued).toBeDefined();
+
+        const queueRequest = new Request("https://agent.example/eve/v1/world-actor/queue", {
+          body: JSON.stringify(queued!.message),
+          headers: {
+            "content-type": "application/json",
+            "x-vqs-message-attempt": "1",
+            "x-vqs-message-id": "msg_hosted_queue_wake_1",
+            "x-vqs-queue-name": queued!.topic,
+          },
+          method: "POST",
+        });
+
+        const response = await handleWorldActorQueueRequest(
+          { kind: "production", sandboxScope: "hosted-queue-scope" },
+          queueRequest,
+        );
+        expect(response.status).toBe(200);
+
+        const events = await waitForDeliverySettled(
+          producer,
+          created.sessionId,
+          created.deliveryId!,
+        );
+        expect(replyTexts(events)).toEqual(["Processed via HTTP queue wake."]);
+      },
+    );
+  });
+});

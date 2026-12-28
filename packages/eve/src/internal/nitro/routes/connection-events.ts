@@ -13,6 +13,7 @@ import {
   type NitroArtifactsConfig,
   resolveNitroCompiledArtifactsSource,
 } from "#internal/nitro/routes/runtime-artifacts.js";
+import { resolveAgentRuntimeMode } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonValue } from "#shared/json.js";
 
@@ -67,10 +68,17 @@ export async function handleConnectionEventRequest(
       stage = "handler";
       const requestTraceContext = connectionEventTraceContext(span?.spanContext());
       let owners = installedSubscriptionOwners?.() ?? installedDurableHost()?.subscriptions;
-      if (owners === undefined && input.artifactsConfig.kind === "production") {
-        const { installWorkflowHost } = await import("#internal/nitro/routes/runtime-stack.js");
-        installWorkflowHost();
-        owners = installedDurableHost()?.subscriptions;
+      if (input.artifactsConfig.kind === "production") {
+        const useWorldActor = resolveAgentRuntimeMode(agent.config?.experimental) === "world-actor";
+        if (owners === undefined || useWorldActor) {
+          const { installWorkflowHost, resolveHostedWorldActorRuntimeForSource } =
+            await import("#internal/nitro/routes/runtime-stack.js");
+          installWorkflowHost();
+          if (useWorldActor) {
+            resolveHostedWorldActorRuntimeForSource(source);
+          }
+          owners ??= installedDurableHost()?.subscriptions;
+        }
       }
       if (owners === undefined) throw new Error("This host keeps no subscriptions.");
       const delivered = await owners.deliver(

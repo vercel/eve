@@ -184,7 +184,12 @@ export interface WorldActorRuntime extends FencedActorRuntime {
   registerQueueHandler(handler?: WorldQueueHandler): boolean;
   history(sessionId: string): Promise<readonly HarnessModelMessage[]>;
   driveLimits(sessionId: string): WorldDriveLimits | undefined;
-  bindContinuationAlias(sessionId: string, token: string): Promise<void>;
+  bindContinuationAlias(
+    sessionId: string,
+    token: string,
+    createOptions?: CreateSessionOptions,
+  ): Promise<void>;
+  openSession(sessionId: string, createOptions?: CreateSessionOptions): Promise<string>;
   resolveContinuationAlias(token: string): Promise<string | undefined>;
   getStreamTailInfo(
     sessionId: string,
@@ -1935,7 +1940,16 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           io.beginLocalFeed(handle, claim.record.fence, claim.record.nextLineSeq ?? 0);
         }
         const runtime = claim.acquired ? await runtimePromise : undefined;
-        accept(report(claim.record, !claim.acquired, { deliveryId }), claim.record.nextLineSeq);
+        accept(
+          report(
+            claim.record,
+            !claim.acquired,
+            claim.ended === true
+              ? { deliveryId, exit: { kind: "ended", output: undefined } }
+              : { deliveryId },
+          ),
+          claim.record.nextLineSeq,
+        );
         if (claim.acquired) {
           waiter.fence = claim.record.fence;
           driveInRequest(
@@ -2014,7 +2028,8 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
   }
 
   const self: WorldActorRuntime = {
-    bindContinuationAlias: (sessionId, token) => io.bindContinuationAlias(sessionId, token),
+    bindContinuationAlias: (sessionId, token, createOptions) =>
+      io.bindContinuationAlias(sessionId, token, createOptions),
     cancel: controls.cancel,
     clear: (sessionId) => controls.runControl(sessionId, "clear"),
     compact: (sessionId, options) => controls.runControl(sessionId, "compact", options),
@@ -2116,6 +2131,14 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     },
 
     lines,
+
+    async openSession(sessionId, createOptions) {
+      const handle = await io.open(sessionId, true, createOptions);
+      if (handle === undefined) {
+        throw new Error(`WorldActor could not open session "${sessionId}".`);
+      }
+      return handle.runId;
+    },
 
     registerQueueHandler: (handler = (message, meta) => self.handleQueueMessage(message, meta)) =>
       registerWorldQueueHandler(world, queuePrefixOf(io.topic), handler),

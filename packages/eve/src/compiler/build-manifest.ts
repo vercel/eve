@@ -913,6 +913,7 @@ async function scanAgentManifest(input: {
       extensionMounts: allMounts,
       externalDependencies: [...allExternals],
       nodes,
+      runtime: agentConfig.experimental?.runtime,
       subagents,
       workflowVm: wf?.vm,
       workflowWorld: wf?.world,

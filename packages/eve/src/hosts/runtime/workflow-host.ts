@@ -9,6 +9,7 @@ import type {
 } from "#execution/invocation/agent-invocation.js";
 import { INVOCATION_TOKEN_ATTRIBUTE } from "#execution/invocation/metadata.js";
 import type { CreateRuntime } from "#execution/node-step.js";
+import type { StartWorkflowToolRun } from "#execution/tools/workflow/start.js";
 import type { Answer } from "#shared/input.js";
 import type { MessageContent } from "#shared/message-content.js";
 import { SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
@@ -19,6 +20,7 @@ export interface WorkflowRunRecord {
   readonly expiredAt?: Date;
   readonly runId: string;
   readonly status: string;
+  readonly workflowName?: string;
 }
 
 export interface OwnedWorkflowRunRecord extends WorkflowRunRecord {
@@ -57,6 +59,9 @@ const loadSubagentAdapter = async () =>
   (await import("#hosts/workflow/subagents/adapter.js")).SUBAGENT_ADAPTER;
 
 export const workflowRuns = {
+  async acquireDefaultWorld() {
+    return await (await import("#hosts/workflow/runtime.js")).acquireDefaultWorld();
+  },
   async createAgentInvocationExecution(
     input: AgentInvocationExecutionInput,
   ): Promise<AgentInvocationExecution> {
@@ -64,7 +69,16 @@ export const workflowRuns = {
       await import("#hosts/workflow/invocation/workflow-execution.js");
     return new WorkflowAgentInvocationExecution(input);
   },
+  async getInstalledWorld() {
+    return await (await import("#hosts/workflow/runtime.js")).getWorld();
+  },
+  async loadCreateDualHostedRuntime() {
+    return (await import("#hosts/workflow/runtime.js")).createDualHostedRuntime;
+  },
   async loadCreateRuntime(): Promise<CreateRuntime> {
+    return (await import("#hosts/workflow/runtime.js")).createWorkflowRuntime;
+  },
+  async loadCreateWorkflowRuntime() {
     return (await import("#hosts/workflow/runtime.js")).createWorkflowRuntime;
   },
   async readOwnedInvocationRun(
@@ -84,6 +98,10 @@ export const workflowRuns = {
     const { retireSubscriptionOwner } = await import("#hosts/workflow/subscriptions/owner.js");
     await retireSubscriptionOwner(bindingId);
   },
+  startWorkflowToolRun: (async (input) =>
+    await (
+      await import("#hosts/workflow/runtime.js")
+    ).startWorkflowToolRun(input)) satisfies StartWorkflowToolRun,
 };
 
 export const workflowCallbacks = {
