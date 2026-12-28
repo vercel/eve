@@ -155,7 +155,7 @@ jobs:
           set -euo pipefail
           need_types="$(node -e '
             const pkgs = new Set(JSON.parse(process.env.SHARD_PACKAGES_JSON));
-            const needsTypes = ["extensions", "dist-extensions", "world-canary-extensions-bundling", "agent-self-modification"].some((p) => pkgs.has(p));
+            const needsTypes = ["extensions", "dist-extensions", "world-canary-extensions-bundling", "agent-self-modification", "agent-goals"].some((p) => pkgs.has(p));
             console.log(needsTypes ? "true" : "false");
           ')"
           if [ "$need_types" = "true" ]; then
@@ -184,6 +184,9 @@ jobs:
               }
               if (pkgs.has("agent-self-modification")) {
                 deps.add("@eve/agent-browser");
+              }
+              if (pkgs.has("agent-goals")) {
+                deps.add("@eve/goals");
               }
               for (const dep of deps) console.log(`--filter=${dep}`);
             ')
@@ -315,7 +318,7 @@ jobs:
           set -euo pipefail
           need_types="$(node -e '
             const pkgs = new Set(JSON.parse(process.env.SHARD_PACKAGES_JSON));
-            const needsTypes = ["extensions", "dist-extensions", "world-canary-extensions-bundling", "agent-self-modification"].some((p) => pkgs.has(p));
+            const needsTypes = ["extensions", "dist-extensions", "world-canary-extensions-bundling", "agent-self-modification", "agent-goals"].some((p) => pkgs.has(p));
             console.log(needsTypes ? "true" : "false");
           ')"
           if [ "$need_types" = "true" ]; then
@@ -344,6 +347,9 @@ jobs:
               }
               if (pkgs.has("agent-self-modification")) {
                 deps.add("@eve/agent-browser");
+              }
+              if (pkgs.has("agent-goals")) {
+                deps.add("@eve/goals");
               }
               for (const dep of deps) console.log(`--filter=${dep}`);
             ')
