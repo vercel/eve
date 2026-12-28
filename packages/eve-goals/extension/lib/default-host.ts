@@ -148,21 +148,20 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         const timeoutSec = typeof data.timeoutSec === "number" ? data.timeoutSec : undefined;
         const deadlineAt = resolveGoalDeadlineAt(timeoutSec, now().getTime());
         const goalText = String(data.goal ?? "");
-        const kickoffThread = `goal-thread:${slug}`;
+        const idempotentPostId = `goal-thread:${slug}`;
         const created = await store.create({
           slug,
           goal: goalText,
           ownerUserId,
           budgetUsdMicros,
-          kickoffThread,
+          kickoffThread: "",
           deadlineAt,
           repo: typeof data.repo === "string" ? data.repo : null,
           metricCmd: typeof data.metricCmd === "string" ? data.metricCmd : null,
         });
-        if (created.state === "running") {
-          const threadId = created.kickoffThread || kickoffThread;
-          await transport.post(`${ownerHandle}/goals/${slug}`, {
-            id: threadId,
+        if (created.state === "running" && !created.kickoffThread) {
+          const posted = await transport.post(`${ownerHandle}/goals/${slug}`, {
+            id: idempotentPostId,
             text: `Started goal ${created.slug}: ${created.goal}`,
             labels: {
               "goal.slug": created.slug,
@@ -170,6 +169,13 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
               "goal.budgetUsd": String(created.budgetUsdMicros / 1_000_000),
             },
           });
+          const confirmedId =
+            (posted && typeof posted === "object" && "id" in posted && typeof posted.id === "string"
+              ? posted.id
+              : undefined) || idempotentPostId;
+          if (store.setKickoffThread) {
+            await store.setKickoffThread(created.slug, confirmedId);
+          }
         }
         return { slug: created.slug, state: created.state, deadlineAt: created.deadlineAt };
       }

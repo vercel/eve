@@ -26,6 +26,16 @@ export default defineEval({
     await t.require(created.state, equals("running"));
 
     const armed = parseOutput<{ id: string }>(createdTurn.toolCalls[1]?.output);
+
+    const worker = await t.session();
+    const bindTurn = await controller.send(
+      `Bind worker session ${worker.id} to goal goal-runtime-ctrl.`,
+    );
+    controller.succeeded();
+    const bound = parseOutput<{ bound: boolean; slug: string }>(bindTurn.toolCalls[0]?.output);
+    await t.require(bound.bound, equals(true));
+    await t.require(bound.slug, equals("goal-runtime-ctrl"));
+
     const stoppedTurn = await controller.send(
       `Stop goal goal-runtime-ctrl and cancel its check-in schedule ${armed.id}.`,
     );
@@ -33,9 +43,18 @@ export default defineEval({
     const stopped = parseOutput<GoalResult>(stoppedTurn.toolCalls[0]?.output);
     await t.require(stopped.state, equals("canceled"));
 
+    const blockedWorkerTurn = await worker.send("Run worker step after stop.");
+    await t.require(
+      (blockedWorkerTurn.reply ?? "").includes("Mock reply: Run worker step after stop."),
+      equals(false),
+    );
+
     const followUp = await controller.send("Confirm controller session is still responsive.");
     controller.succeeded();
-    await t.require(typeof followUp.reply, equals("string"));
+    await t.require(
+      followUp.reply,
+      equals("Mock reply: Confirm controller session is still responsive."),
+    );
 
     t.succeeded();
   },

@@ -563,19 +563,40 @@ describe("createGoalHook", () => {
       assert.equal(boardEvents[2]?.target, "goal-thread:goal-board");
       assert.equal(boardEvents[2]?.state, "failed");
 
-      let failOnce = true;
+      const serverAssignedThreads = new Map<string, string>();
+      let postCalls = 0;
+      let dropResponseOnce = true;
+      const serverBoard = {
+        async post(
+          _channel: string,
+          input: { id?: string; text: string; labels?: Record<string, string> },
+        ) {
+          postCalls += 1;
+          const key = input.id ?? `auto-${postCalls}`;
+          let rootId = serverAssignedThreads.get(key);
+          if (!rootId) {
+            rootId = `msg_board_root_${serverAssignedThreads.size + 1}`;
+            serverAssignedThreads.set(key, rootId);
+          }
+          if (dropResponseOnce) {
+            dropResponseOnce = false;
+            throw new Error("Lost response after Board accepted post");
+          }
+          return { id: rootId };
+        },
+        async reply(id: string, input: { text: string; labels?: Record<string, string> }) {
+          boardEvents.push({
+            kind: "reply",
+            target: id,
+            text: input.text,
+            state: input.labels?.["goal.state"],
+          });
+          return { id: "reply-recovered" };
+        },
+      };
       const flakyHost1 = createLocalGoalsHost({
         dir: boardDir,
-        board: {
-          async post(channel, input) {
-            if (failOnce) {
-              failOnce = false;
-              throw new Error("Transient board outage");
-            }
-            return makeBoard().post(channel, input);
-          },
-          reply: makeBoard().reply,
-        },
+        board: serverBoard,
         now: () => new Date("2026-01-01T00:00:00.000Z"),
       });
       await assert.rejects(
@@ -585,11 +606,11 @@ describe("createGoalHook", () => {
             { goal: "Recoverable goal", budgetUsd: 2, startKey: "goal-recover" },
             turn,
           ),
-        /Transient board outage/u,
+        /Lost response after Board accepted post/u,
       );
       const recoveryHost2 = createLocalGoalsHost({
         dir: boardDir,
-        board: makeBoard(),
+        board: serverBoard,
         now: () => new Date("2026-01-01T00:00:00.000Z"),
       });
       await recoveryHost2.runOperation(
@@ -597,7 +618,16 @@ describe("createGoalHook", () => {
         { goal: "Recoverable goal", budgetUsd: 2, startKey: "goal-recover" },
         turn,
       );
-      assert.equal(seenPostIds.has("goal-thread:goal-recover"), true);
+      const postCallsAfterRecovery = postCalls;
+      await recoveryHost2.runOperation(
+        "goal.create",
+        { goal: "Recoverable goal", budgetUsd: 2, startKey: "goal-recover" },
+        turn,
+      );
+      assert.equal(postCalls, postCallsAfterRecovery);
+      await recoveryHost2.runOperation("goal.stop", { slug: "goal-recover" }, turn);
+      assert.equal(boardEvents.at(-1)?.kind, "reply");
+      assert.equal(boardEvents.at(-1)?.target, "msg_board_root_1");
     } finally {
       await rm(boardDir, { recursive: true, force: true });
     }

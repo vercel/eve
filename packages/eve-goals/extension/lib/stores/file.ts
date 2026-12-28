@@ -149,6 +149,16 @@ export function createFileGoalStore(dir: string, now: () => Date = () => new Dat
       return getRow(slug);
     },
 
+    async setKickoffThread(slug: string, kickoffThread: string): Promise<void> {
+      runTx(() => {
+        db.prepare("UPDATE goals SET kickoff_thread = ?, updated_at = ? WHERE slug = ?").run(
+          kickoffThread,
+          now().toISOString(),
+          slug,
+        );
+      });
+    },
+
     async list(ownerUserId?: string): Promise<GoalRecord[]> {
       const rows = (
         ownerUserId

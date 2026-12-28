@@ -75,6 +75,7 @@ export interface CreateGoalStoreRecord {
 }
 export interface GoalStore extends GoalLedger {
   create(input: CreateGoalStoreRecord): Promise<GoalRecord>;
+  setKickoffThread?(slug: string, kickoffThread: string): Promise<void>;
   list(ownerUserId?: string): Promise<GoalRecord[]>;
   halt(
     slug: string,

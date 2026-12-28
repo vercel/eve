@@ -62,6 +62,14 @@ export function respond(request: MockModelRequest): MockModelResponse | string {
     });
   }
 
+  if (message.includes("Bind worker session")) {
+    const sessionId = /session ([0-9A-Za-z_-]+)/u.exec(message)?.[1] ?? "unknown";
+    const slug = /goal ([0-9A-Za-z_-]+)/u.exec(message)?.[1] ?? "goal-default";
+    return once(request, "bind_goal_worker", { sessionId, slug }, (out) => {
+      return `Bound worker session: ${out}`;
+    });
+  }
+
   return `Mock reply: ${message}`;
 }
 

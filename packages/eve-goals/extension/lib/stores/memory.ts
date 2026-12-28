@@ -57,6 +57,14 @@ export function createMemoryGoalStore(now: () => Date = () => new Date()): GoalS
       return entry ? { ...entry.record } : null;
     },
 
+    async setKickoffThread(slug: string, kickoffThread: string): Promise<void> {
+      const entry = goals.get(slug);
+      if (entry) {
+        entry.record.kickoffThread = kickoffThread;
+        entry.record.updatedAt = now().toISOString();
+      }
+    },
+
     async list(ownerUserId?: string): Promise<GoalRecord[]> {
       const out: GoalRecord[] = [];
       for (const entry of goals.values()) {

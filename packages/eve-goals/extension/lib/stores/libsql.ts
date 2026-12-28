@@ -58,6 +58,12 @@ export function createLibsqlGoalStore(
   async function ensureSchema(): Promise<void> {
     if (!initialized) {
       initialized = (async () => {
+        try {
+          await client.execute("PRAGMA journal_mode = WAL");
+          await client.execute("PRAGMA busy_timeout = 5000");
+        } catch {
+          void 0;
+        }
         await client.execute(`CREATE TABLE IF NOT EXISTS goals (
           slug TEXT PRIMARY KEY,
           goal TEXT NOT NULL,
@@ -97,8 +103,16 @@ export function createLibsqlGoalStore(
     await initialized;
   }
 
+  let txTail: Promise<void> = Promise.resolve();
+
   async function runTx<T>(fn: (tx: LibsqlExecutor) => Promise<T>): Promise<T> {
     await ensureSchema();
+    const prev = txTail;
+    let release!: () => void;
+    txTail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
     const tx = await client.transaction("write");
     try {
       const value = await fn(tx);
@@ -107,6 +121,8 @@ export function createLibsqlGoalStore(
     } catch (error) {
       await tx.rollback();
       throw error;
+    } finally {
+      release();
     }
   }
 
@@ -174,6 +190,15 @@ export function createLibsqlGoalStore(
 
     async get(slug: string): Promise<GoalRecord | null> {
       return getRow(slug);
+    },
+
+    async setKickoffThread(slug: string, kickoffThread: string): Promise<void> {
+      await runTx(async (tx) => {
+        await tx.execute({
+          sql: "UPDATE goals SET kickoff_thread = ?, updated_at = ? WHERE slug = ?",
+          args: [kickoffThread, now().toISOString(), slug],
+        });
+      });
     },
 
     async list(ownerUserId?: string): Promise<GoalRecord[]> {
