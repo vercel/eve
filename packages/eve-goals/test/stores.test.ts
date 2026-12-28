@@ -311,15 +311,18 @@ describe("createGoalHook", () => {
     };
 
     const usageTurn = sessionCtx("worker-1", "goal-default-host");
+    const fullUsage = {
+      costUsd: 0.75,
+      inputTokens: 100,
+      outputTokens: 50,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    };
     await onUsageRecorded(
       {
         type: "usage.recorded",
         scope: { turnId: "t1", runId: "run_1" },
-        data: {
-          kind: "model",
-          owner: { runId: "run_1" },
-          usage: { costUsd: 0.75, inputTokens: 100 },
-        },
+        data: { kind: "model", owner: { runId: "run_1" }, usage: fullUsage },
       } as never,
       usageTurn.ctx as never,
     );
@@ -327,11 +330,7 @@ describe("createGoalHook", () => {
       {
         type: "usage.recorded",
         scope: { turnId: "t1", runId: "run_2" },
-        data: {
-          kind: "model",
-          owner: { runId: "run_2" },
-          usage: { costUsd: 0.75, inputTokens: 100 },
-        },
+        data: { kind: "model", owner: { runId: "run_2" }, usage: fullUsage },
       } as never,
       usageTurn.ctx as never,
     );
@@ -339,11 +338,7 @@ describe("createGoalHook", () => {
       {
         type: "usage.recorded",
         scope: { turnId: "t1", runId: "run_2" },
-        data: {
-          kind: "model",
-          owner: { runId: "run_2" },
-          usage: { costUsd: 0.75, inputTokens: 100 },
-        },
+        data: { kind: "model", owner: { runId: "run_2" }, usage: fullUsage },
       } as never,
       usageTurn.ctx as never,
     );
@@ -363,6 +358,26 @@ describe("createGoalHook", () => {
     const controllerTurn = sessionCtx("controller-1");
     await onModelRequested({} as never, controllerTurn.ctx as never);
     assert.deepEqual(controllerTurn.cancelled, []);
+
+    await host.runOperation(
+      "goal.create",
+      { goal: "Unmetered provider", budgetUsd: 5, startKey: "goal-unmetered" },
+      turn,
+    );
+    const unmeteredTurn = sessionCtx("worker-unmetered", "goal-unmetered");
+    await onUsageRecorded(
+      {
+        type: "usage.recorded",
+        scope: { turnId: "t2", runId: "run_unmetered" },
+        data: {
+          kind: "model",
+          owner: { runId: "run_unmetered" },
+          usage: { inputTokens: 500, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        },
+      } as never,
+      unmeteredTurn.ctx as never,
+    );
+    assert.deepEqual(unmeteredTurn.cancelled, ["budget_exhausted"]);
   });
 
   it("rejects tiny budgets rounding to zero, unknown slugs, and conflicting terminal transitions", async () => {

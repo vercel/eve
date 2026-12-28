@@ -59,6 +59,13 @@ function readDefaultUsage(data: unknown, ctx: { readonly session: unknown }, eve
     costUsdMicros = Math.round(usageObj.costUsdMicros);
   } else if (typeof usageObj.costUsd === "number" && Number.isFinite(usageObj.costUsd)) {
     costUsdMicros = Math.round(usageObj.costUsd * 1_000_000);
+  } else {
+    const tokens =
+      (typeof usageObj.inputTokens === "number" ? usageObj.inputTokens : 0) +
+      (typeof usageObj.outputTokens === "number" ? usageObj.outputTokens : 0);
+    if (tokens > 0) {
+      costUsdMicros = Number.MAX_SAFE_INTEGER;
+    }
   }
   if (costUsdMicros === undefined || costUsdMicros <= 0) return null;
 
