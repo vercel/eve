@@ -296,8 +296,8 @@ export function createLibsqlGoalStore(
           args: [input.goalSlug, input.idempotencyKey],
         });
         const captured = keyRow.rows[0]?.balance_after_micros;
-        if (typeof captured === "number") {
-          spentUsdMicros = captured;
+        if (captured !== undefined && captured !== null) {
+          spentUsdMicros = Number(captured);
         }
       }
       return {

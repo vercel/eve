@@ -774,6 +774,31 @@ describe("createGoalHook", () => {
         crossedSpendThresholds(r.previousSpentUsdMicros, r.spentUsdMicros, r.budgetUsdMicros),
       );
       assert.deepEqual(crossings, [50]);
+
+      const bigintBase = openClient();
+      const bigintStore = createLibsqlGoalStore({
+        transaction: bigintBase.transaction,
+        async execute(stmt) {
+          const res = await bigintBase.execute(stmt);
+          if (typeof stmt !== "string" && stmt.sql.includes("balance_after_micros")) {
+            return {
+              rows: res.rows.map((r) => ({
+                ...r,
+                balance_after_micros: BigInt(Number(r.balance_after_micros)),
+              })),
+            };
+          }
+          return res;
+        },
+      });
+      const bigintUsage = await bigintStore.recordUsage({
+        idempotencyKey: "step-bigint",
+        goalSlug: "goal-threshold",
+        sessionId: "s1",
+        costUsdMicros: 200_000,
+      });
+      assert.equal(bigintUsage.previousSpentUsdMicros, 600_000);
+      assert.equal(bigintUsage.spentUsdMicros, 800_000);
     } finally {
       await rm(libsqlDir, { recursive: true, force: true });
     }
