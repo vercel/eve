@@ -1,50 +1,108 @@
 import { defineEval } from "eve/evals";
-import { satisfies } from "eve/evals/expect";
+import { equals, satisfies } from "eve/evals/expect";
+
+interface ScheduleArmResult {
+  id: string;
+  every: string;
+  note: string;
+  active: boolean;
+}
+
+interface ScheduleCancelResult {
+  id: string;
+  canceled: boolean;
+  active: boolean;
+}
+
+interface GoalResult {
+  slug: string;
+  state: string;
+}
+
+function parseOutput<T>(raw: unknown): T {
+  return (typeof raw === "string" ? JSON.parse(raw) : raw) as T;
+}
 
 export default defineEval({
   description:
-    "Goal schedule lifecycle: starting a long-running goal arms a board__schedule check-in and goal_complete / goal_stop cancel it.",
+    "Goal schedule lifecycle: starting a long-running goal arms a board__schedule check-in and goal_complete / goal_stop cancel it, while unknown schedule IDs fail.",
 
   async test(t) {
     const completeSession = await t.session();
     const startComplete = await completeSession.send(
-      "Start a long-running goal with startKey goal-sched-complete, budget $5, timeout 3600s, and arm a 15m board__schedule check-in.",
+      "Start a long-running goal with startKey goal-sched-complete, budget $5, timeout 3600s, following the goals__goal-swarm skill.",
     );
     completeSession.succeeded();
-    completeSession.calledTool("goals__goal_create");
-    completeSession.calledTool("board__schedule");
-
-    const scheduleId1 = /sched-\d+/u.exec(startComplete.reply ?? "")?.[0] ?? "sched-1";
-    const doneComplete = await completeSession.send(
-      `Complete goal goal-sched-complete and cancel its check-in schedule ${scheduleId1}.`,
-    );
-    completeSession.succeeded();
-    completeSession.calledTool("goals__goal_complete");
-    completeSession.calledTool("board__cancel_schedule");
     await t.require(
-      doneComplete.reply ?? "",
-      satisfies((text: string) => text.includes("goal-sched-complete"), "mentions completed goal"),
+      startComplete.toolCalls.map((call) => call.name),
+      equals(["goals__goal_create", "board__schedule"]),
     );
+    const createdComplete = parseOutput<GoalResult>(startComplete.toolCalls[0]?.output);
+    const armedComplete = parseOutput<ScheduleArmResult>(startComplete.toolCalls[1]?.output);
+    await t.require(createdComplete.slug, equals("goal-sched-complete"));
+    await t.require(createdComplete.state, equals("running"));
+    await t.require(armedComplete.active, equals(true));
+    await t.require(armedComplete.every, equals("15m"));
+    await t.require(
+      armedComplete.id,
+      satisfies((id: string) => /^sched-\d+$/u.test(id), "valid schedule id"),
+    );
+
+    const doneComplete = await completeSession.send(
+      `Complete goal goal-sched-complete and cancel its check-in schedule ${armedComplete.id}.`,
+    );
+    completeSession.succeeded();
+    await t.require(
+      doneComplete.toolCalls.map((call) => call.name),
+      equals(["goals__goal_complete", "board__cancel_schedule"]),
+    );
+    const completedGoal = parseOutput<GoalResult>(doneComplete.toolCalls[0]?.output);
+    const canceledComplete = parseOutput<ScheduleCancelResult>(doneComplete.toolCalls[1]?.output);
+    await t.require(completedGoal.state, equals("completed"));
+    await t.require(canceledComplete.id, equals(armedComplete.id));
+    await t.require(canceledComplete.canceled, equals(true));
+    await t.require(canceledComplete.active, equals(false));
 
     const stopSession = await t.session();
     const startStop = await stopSession.send(
-      "Start a long-running goal with startKey goal-sched-stop, budget $5, timeout 3600s, and arm a 15m board__schedule check-in.",
+      "Start a long-running goal with startKey goal-sched-stop, budget $5, timeout 3600s, following the goals__goal-swarm skill.",
     );
     stopSession.succeeded();
-    stopSession.calledTool("goals__goal_create");
-    stopSession.calledTool("board__schedule");
-
-    const scheduleId2 = /sched-\d+/u.exec(startStop.reply ?? "")?.[0] ?? "sched-2";
-    const doneStop = await stopSession.send(
-      `Stop goal goal-sched-stop and cancel its check-in schedule ${scheduleId2}.`,
-    );
-    stopSession.succeeded();
-    stopSession.calledTool("goals__goal_stop");
-    stopSession.calledTool("board__cancel_schedule");
     await t.require(
-      doneStop.reply ?? "",
-      satisfies((text: string) => text.includes("goal-sched-stop"), "mentions stopped goal"),
+      startStop.toolCalls.map((call) => call.name),
+      equals(["goals__goal_create", "board__schedule"]),
     );
+    const createdStop = parseOutput<GoalResult>(startStop.toolCalls[0]?.output);
+    const armedStop = parseOutput<ScheduleArmResult>(startStop.toolCalls[1]?.output);
+    await t.require(createdStop.slug, equals("goal-sched-stop"));
+    await t.require(createdStop.state, equals("running"));
+    await t.require(armedStop.active, equals(true));
+    await t.require(armedStop.every, equals("15m"));
+
+    const doneStop = await stopSession.send(
+      `Stop goal goal-sched-stop and cancel its check-in schedule ${armedStop.id}.`,
+    );
+    stopSession.succeeded();
+    await t.require(
+      doneStop.toolCalls.map((call) => call.name),
+      equals(["goals__goal_stop", "board__cancel_schedule"]),
+    );
+    const stoppedGoal = parseOutput<GoalResult>(doneStop.toolCalls[0]?.output);
+    const canceledStop = parseOutput<ScheduleCancelResult>(doneStop.toolCalls[1]?.output);
+    await t.require(stoppedGoal.state, equals("canceled"));
+    await t.require(canceledStop.id, equals(armedStop.id));
+    await t.require(canceledStop.canceled, equals(true));
+    await t.require(canceledStop.active, equals(false));
+
+    const negativeSession = await t.session();
+    const negativeTurn = await negativeSession.send(
+      "Cancel nonexistent schedule sched-does-not-exist.",
+    );
+    await t.require(
+      negativeTurn.toolCalls.map((call) => call.name),
+      equals(["board__cancel_schedule"]),
+    );
+    await t.require(negativeTurn.toolCalls[0]?.status, equals("failed"));
 
     t.succeeded();
   },

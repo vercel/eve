@@ -2,6 +2,7 @@ import { join } from "node:path";
 import extension from "../extension.ts";
 import { resolveGoalDeadlineAt } from "./goal-tools-core.ts";
 import type { GoalOperationId, GoalsHost, GoalStore, GoalTransport, GoalTurn } from "./host.ts";
+import { GoalInputError } from "./input-error.ts";
 import { createFileGoalStore } from "./stores/file.ts";
 
 /** No-op goal transport used when no external channel is configured. */
@@ -22,6 +23,57 @@ export interface LocalGoalsHostOptions {
   readonly ownerUserId?: string;
   readonly transport?: GoalTransport;
   readonly now?: () => Date;
+}
+
+function toBudgetMicros(budgetUsd: unknown): number {
+  if (typeof budgetUsd !== "number" || !Number.isFinite(budgetUsd) || budgetUsd <= 0) {
+    throw new GoalInputError("budgetUsd must be a positive number.", 400, "invalid_budget");
+  }
+  const micros = Math.round(budgetUsd * 1_000_000);
+  if (micros <= 0) {
+    throw new GoalInputError("budgetUsd is too small and rounds to zero.", 400, "invalid_budget");
+  }
+  return micros;
+}
+
+function readDefaultUsage(data: unknown, ctx: { readonly session: unknown }) {
+  if (!data || typeof data !== "object") return null;
+  const record = data as Record<string, unknown>;
+  const sessionObj = ctx.session as { id?: unknown } | null | undefined;
+  const sessionId =
+    typeof record.sessionId === "string"
+      ? record.sessionId
+      : typeof sessionObj?.id === "string"
+        ? sessionObj.id
+        : undefined;
+  if (!sessionId) return null;
+
+  let costUsdMicros: number | undefined;
+  if (typeof record.costUsdMicros === "number" && Number.isFinite(record.costUsdMicros)) {
+    costUsdMicros = Math.round(record.costUsdMicros);
+  } else if (typeof record.costUsd === "number" && Number.isFinite(record.costUsd)) {
+    costUsdMicros = Math.round(record.costUsd * 1_000_000);
+  }
+  if (costUsdMicros === undefined || costUsdMicros <= 0) return null;
+
+  const idempotencyKey =
+    typeof record.idempotencyKey === "string" && record.idempotencyKey.length > 0
+      ? record.idempotencyKey
+      : `${sessionId}:${costUsdMicros}`;
+
+  return {
+    sessionId,
+    idempotencyKey,
+    counts: {
+      costUsdMicros,
+      inputTokens: typeof record.inputTokens === "number" ? record.inputTokens : undefined,
+      outputTokens: typeof record.outputTokens === "number" ? record.outputTokens : undefined,
+      cacheReadTokens:
+        typeof record.cacheReadTokens === "number" ? record.cacheReadTokens : undefined,
+      cacheWriteTokens:
+        typeof record.cacheWriteTokens === "number" ? record.cacheWriteTokens : undefined,
+    },
+  };
 }
 
 /** Create a local GoalsHost backed by a GoalStore. */
@@ -54,14 +106,14 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
       const data = (input ?? {}) as Record<string, unknown>;
       if (id === "goal.create") {
         const slug = typeof data.startKey === "string" ? data.startKey : `goal-${now().getTime()}`;
-        const budgetUsd = typeof data.budgetUsd === "number" ? data.budgetUsd : 1;
+        const budgetUsdMicros = toBudgetMicros(data.budgetUsd);
         const timeoutSec = typeof data.timeoutSec === "number" ? data.timeoutSec : undefined;
         const deadlineAt = resolveGoalDeadlineAt(timeoutSec, now().getTime());
         const created = await store.create({
           slug,
           goal: String(data.goal ?? ""),
           ownerUserId,
-          budgetUsdMicros: Math.round(budgetUsd * 1_000_000),
+          budgetUsdMicros,
           deadlineAt,
           repo: typeof data.repo === "string" ? data.repo : null,
           metricCmd: typeof data.metricCmd === "string" ? data.metricCmd : null,
@@ -71,16 +123,29 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
       const slug = String(data.slug ?? "");
       if (id === "goal.stop") {
         const halted = await store.halt(slug, "canceled", "Stopped via goal.stop");
-        return { state: halted?.state ?? "canceled" };
+        if (!halted) {
+          throw new GoalInputError(`Goal "${slug}" was not found.`, 404, "goal_not_found");
+        }
+        return { slug: halted.slug, state: halted.state };
       }
       if (id === "goal.complete") {
         const halted = await store.halt(slug, "completed", "Completed via goal.complete");
-        return { state: halted?.state ?? "completed" };
+        if (!halted) {
+          throw new GoalInputError(`Goal "${slug}" was not found.`, 404, "goal_not_found");
+        }
+        return { slug: halted.slug, state: halted.state };
       }
       if (id === "goal.budget.update") {
-        const budgetUsd = typeof data.budgetUsd === "number" ? data.budgetUsd : 1;
-        const updated = await store.updateBudget(slug, Math.round(budgetUsd * 1_000_000));
-        return { slug, state: updated?.state ?? "running", budgetUsd };
+        const budgetUsdMicros = toBudgetMicros(data.budgetUsd);
+        const updated = await store.updateBudget(slug, budgetUsdMicros);
+        if (!updated) {
+          throw new GoalInputError(`Goal "${slug}" was not found.`, 404, "goal_not_found");
+        }
+        return {
+          slug: updated.slug,
+          state: updated.state,
+          budgetUsd: updated.budgetUsdMicros / 1_000_000,
+        };
       }
       throw new Error(`Unsupported goal operation: ${String(id)}`);
     },
@@ -89,9 +154,7 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
       async halt(slug, terminal, reason) {
         return store.halt(slug, terminal, reason);
       },
-      readUsage() {
-        return null;
-      },
+      readUsage: readDefaultUsage,
       now,
     },
   };

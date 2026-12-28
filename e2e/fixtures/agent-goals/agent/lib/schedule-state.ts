@@ -15,11 +15,11 @@ export function armSchedule(every: string, note: string): ArmedSchedule {
   return entry;
 }
 
-export function cancelSchedule(id: string): { id: string; canceled: boolean; active: boolean } {
+export function cancelSchedule(id: string): { id: string; canceled: true; active: false } {
   const entry = schedules.get(id);
   if (!entry) {
-    return { id, canceled: false, active: false };
+    throw new Error(`Unknown schedule id "${id}".`);
   }
-  entry.active = false;
+  schedules.set(id, { ...entry, active: false });
   return { id, canceled: true, active: false };
 }

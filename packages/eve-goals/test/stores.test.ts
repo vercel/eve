@@ -272,4 +272,155 @@ describe("createGoalHook", () => {
     await onModelRequested({} as never, nextTurn.ctx as never);
     assert.deepEqual(nextTurn.cancelled, ["goal_halted"]);
   });
+
+  it("enforces worker session usage and lowered budget caps via default createLocalGoalsHost", async () => {
+    const store = createMemoryGoalStore(() => new Date("2026-01-01T00:00:00.000Z"));
+    const host = createLocalGoalsHost({ store, now: () => new Date("2026-01-01T00:00:00.000Z") });
+    const hook = createGoalHook(() => host.enforcement);
+    const onUsageRecorded = hook.events["usage.recorded"];
+    const onModelRequested = hook.events["model.requested"];
+    assert.ok(onUsageRecorded);
+    assert.ok(onModelRequested);
+
+    const turn = {} as never;
+    await host.runOperation(
+      "goal.create",
+      {
+        goal: "Default host enforcement",
+        budgetUsd: 2,
+        startKey: "goal-default-host",
+      },
+      turn,
+    );
+    await store.registerSession("worker-1", "goal-default-host");
+
+    const workerCtx = (sessionId: string) => {
+      const cancelled: string[] = [];
+      return {
+        cancelled,
+        ctx: {
+          session: { id: sessionId, auth: { current: { attributes: {} } } },
+          cancel(reason: string) {
+            cancelled.push(reason);
+          },
+          end() {},
+        },
+      };
+    };
+
+    const usageTurn = workerCtx("worker-1");
+    await onUsageRecorded(
+      { data: { sessionId: "worker-1", idempotencyKey: "k1", costUsd: 1.5 } } as never,
+      usageTurn.ctx as never,
+    );
+    assert.deepEqual(usageTurn.cancelled, []);
+    assert.equal((await store.get("goal-default-host"))?.spentUsdMicros, 1_500_000);
+
+    await host.runOperation(
+      "goal.budget.update",
+      { slug: "goal-default-host", budgetUsd: 1 },
+      turn,
+    );
+
+    const nextWorkerTurn = workerCtx("worker-1");
+    await onModelRequested({} as never, nextWorkerTurn.ctx as never);
+    assert.deepEqual(nextWorkerTurn.cancelled, ["budget_exhausted"]);
+
+    const controllerTurn = workerCtx("controller-1");
+    await onModelRequested({} as never, controllerTurn.ctx as never);
+    assert.deepEqual(controllerTurn.cancelled, []);
+  });
+
+  it("rejects tiny budgets rounding to zero, unknown slugs, and conflicting terminal transitions", async () => {
+    const store = createMemoryGoalStore(() => new Date("2026-01-01T00:00:00.000Z"));
+    const host = createLocalGoalsHost({ store, now: () => new Date("2026-01-01T00:00:00.000Z") });
+    const turn = {} as never;
+
+    await assert.rejects(
+      () =>
+        host.runOperation("goal.create", { goal: "Tiny", budgetUsd: 1e-9, startKey: "tiny" }, turn),
+      /rounds to zero/u,
+    );
+    await assert.rejects(
+      () => host.runOperation("goal.stop", { slug: "missing-goal" }, turn),
+      /was not found/u,
+    );
+    await assert.rejects(
+      () => host.runOperation("goal.complete", { slug: "missing-goal" }, turn),
+      /was not found/u,
+    );
+    await assert.rejects(
+      () => host.runOperation("goal.budget.update", { slug: "missing-goal", budgetUsd: 5 }, turn),
+      /was not found/u,
+    );
+
+    await host.runOperation(
+      "goal.create",
+      { goal: "Transitions", budgetUsd: 5, startKey: "g-trans" },
+      turn,
+    );
+    await host.runOperation("goal.stop", { slug: "g-trans" }, turn);
+    const idempotentStop = await host.runOperation("goal.stop", { slug: "g-trans" }, turn);
+    assert.equal(idempotentStop.state, "canceled");
+
+    await assert.rejects(
+      () => host.runOperation("goal.complete", { slug: "g-trans" }, turn),
+      /cannot transition/u,
+    );
+    await assert.rejects(
+      () => host.runOperation("goal.budget.update", { slug: "g-trans", budgetUsd: 10 }, turn),
+      /budget cannot be updated/u,
+    );
+  });
+
+  it("keeps file store slugs collision-free and preserves state under overlapping writes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "eve-goals-sqlite-"));
+    try {
+      const store = createFileGoalStore(dir, () => new Date("2026-01-01T00:00:00.000Z"));
+      await store.create({
+        slug: "a/b",
+        goal: "Slash",
+        ownerUserId: "u1",
+        budgetUsdMicros: 5_000_000,
+      });
+      await store.create({
+        slug: "a_b",
+        goal: "Underscore",
+        ownerUserId: "u1",
+        budgetUsdMicros: 5_000_000,
+      });
+      await store.create({
+        slug: "_sessions",
+        goal: "Reserved-looking",
+        ownerUserId: "u1",
+        budgetUsdMicros: 5_000_000,
+      });
+
+      assert.equal((await store.get("a/b"))?.goal, "Slash");
+      assert.equal((await store.get("a_b"))?.goal, "Underscore");
+      assert.equal((await store.get("_sessions"))?.goal, "Reserved-looking");
+
+      await Promise.all([
+        store.recordUsage({
+          idempotencyKey: "c1",
+          goalSlug: "a/b",
+          sessionId: "s1",
+          costUsdMicros: 300_000,
+        }),
+        store.recordUsage({
+          idempotencyKey: "c2",
+          goalSlug: "a/b",
+          sessionId: "s1",
+          costUsdMicros: 400_000,
+        }),
+        store.halt("a/b", "canceled", "stop"),
+      ]);
+
+      const row = await store.get("a/b");
+      assert.equal(row?.state, "canceled");
+      assert.equal(row?.spentUsdMicros, 700_000);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

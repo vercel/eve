@@ -76,6 +76,33 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             });
           return;
         }
+        if (
+          row &&
+          !HALTED_GOAL_STATES.has(row.state) &&
+          row.spentUsdMicros >= row.budgetUsdMicros
+        ) {
+          log("goal.hook.budget_exhausted", {
+            goalSlug,
+            sessionId,
+            spentUsdMicros: row.spentUsdMicros,
+            budgetUsdMicros: row.budgetUsdMicros,
+          });
+          ctx.cancel("budget_exhausted");
+          ctx.end?.("budget_exhausted");
+          if (sessionId) {
+            await enforcement.ledger.settleSession(sessionId, "canceled");
+          }
+          void Promise.resolve()
+            .then(() => enforcement.halt(goalSlug, "failed", "budget_exhausted", sessionId))
+            .catch((error) => {
+              log("goal.hook.halt_failed", {
+                goalSlug,
+                sessionId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            });
+          return;
+        }
       },
 
       async "turn.settled"(event, ctx) {

@@ -7,6 +7,7 @@ import type {
   GoalUsage,
   GoalUsageResult,
 } from "../host.ts";
+import { GoalInputError } from "../input-error.ts";
 
 interface MemoryGoalEntry {
   record: GoalRecord;
@@ -143,14 +144,32 @@ export function createMemoryGoalStore(now: () => Date = () => new Date()): GoalS
     ): Promise<GoalRecord | null> {
       const entry = goals.get(slug);
       if (!entry) return null;
+      if (HALTED_GOAL_STATES.has(entry.record.state)) {
+        if (entry.record.state === terminal) return { ...entry.record };
+        throw new GoalInputError(
+          `Goal "${slug}" is already "${entry.record.state}" and cannot transition to "${terminal}".`,
+          409,
+          "goal_state_conflict",
+        );
+      }
       const nextState: GoalState = terminal;
       entry.record = { ...entry.record, state: nextState, reason, updatedAt: now().toISOString() };
       return { ...entry.record };
     },
 
     async updateBudget(slug: string, budgetUsdMicros: number): Promise<GoalRecord | null> {
+      if (!Number.isFinite(budgetUsdMicros) || budgetUsdMicros <= 0) {
+        throw new GoalInputError("budgetUsdMicros must be positive.", 400, "invalid_budget");
+      }
       const entry = goals.get(slug);
       if (!entry) return null;
+      if (HALTED_GOAL_STATES.has(entry.record.state)) {
+        throw new GoalInputError(
+          `Goal "${slug}" is already "${entry.record.state}" and its budget cannot be updated.`,
+          409,
+          "goal_state_conflict",
+        );
+      }
       entry.record = { ...entry.record, budgetUsdMicros, updatedAt: now().toISOString() };
       return { ...entry.record };
     },

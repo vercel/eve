@@ -1,6 +1,8 @@
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { HALTED_GOAL_STATES, type GoalRecord, type GoalState } from "../goal-tools-core.ts";
+import { DatabaseSync } from "node:sqlite";
+import { HALTED_GOAL_STATES } from "../goal-tools-core.ts";
+import type { GoalRecord, GoalState } from "../goal-tools-core.ts";
 import type {
   CreateGoalStoreRecord,
   GoalEvent,
@@ -9,192 +11,158 @@ import type {
   GoalUsage,
   GoalUsageResult,
 } from "../host.ts";
+import { GoalInputError } from "../input-error.ts";
 
-interface PersistedGoalFile {
-  record: GoalRecord;
-  seq: number;
-  events: GoalStoredEvent[];
-  usageKeys: string[];
+function rowToRecord(row: Record<string, unknown>): GoalRecord {
+  return {
+    slug: String(row.slug),
+    goal: String(row.goal),
+    state: String(row.state) as GoalState,
+    ownerUserId: String(row.owner_user_id),
+    teamId: String(row.team_id),
+    scopeId: String(row.scope_id),
+    kickoffThread: String(row.kickoff_thread),
+    budgetUsdMicros: Number(row.budget_usd_micros),
+    spentUsdMicros: Number(row.spent_usd_micros),
+    deadlineAt: typeof row.deadline_at === "string" ? row.deadline_at : null,
+    reason: typeof row.reason === "string" ? row.reason : null,
+    repo: typeof row.repo === "string" ? row.repo : null,
+    metricCmd: typeof row.metric_cmd === "string" ? row.metric_cmd : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
 }
 
-interface PersistedSessionsFile {
-  sessions: Record<string, { goalSlug: string; settled?: string }>;
-}
-
-function safeFileSlug(slug: string): string {
-  return slug.replace(/[^a-zA-Z0-9._-]/g, "_");
-}
-
-async function atomicWriteJson(filePath: string, data: unknown): Promise<void> {
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
-  await rename(tmp, filePath);
-}
-
-async function readJsonOrNull<T>(filePath: string): Promise<T | null> {
-  try {
-    const raw = await readFile(filePath, "utf8");
-    return JSON.parse(raw) as T;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-    throw error;
-  }
-}
-
-/** Create a file-backed GoalStore rooted at `dir`. */
+/** Create a file-backed GoalStore rooted at `dir` using transactional SQLite storage. */
 export function createFileGoalStore(dir: string, now: () => Date = () => new Date()): GoalStore {
-  const goalPath = (slug: string) => join(dir, `${safeFileSlug(slug)}.json`);
-  const sessionsPath = () => join(dir, "_sessions.json");
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(join(dir, "goals.sqlite"));
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS goals (
+      slug TEXT PRIMARY KEY,
+      goal TEXT NOT NULL,
+      state TEXT NOT NULL,
+      owner_user_id TEXT NOT NULL,
+      team_id TEXT NOT NULL,
+      scope_id TEXT NOT NULL,
+      kickoff_thread TEXT NOT NULL,
+      budget_usd_micros INTEGER NOT NULL,
+      spent_usd_micros INTEGER NOT NULL,
+      deadline_at TEXT,
+      reason TEXT,
+      repo TEXT,
+      metric_cmd TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS goal_usage_keys (
+      goal_slug TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL,
+      PRIMARY KEY (goal_slug, idempotency_key)
+    );
+    CREATE TABLE IF NOT EXISTS goal_sessions (
+      session_id TEXT PRIMARY KEY,
+      goal_slug TEXT NOT NULL,
+      outcome TEXT
+    );
+    CREATE TABLE IF NOT EXISTS goal_events (
+      goal_slug TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      event_json TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (goal_slug, seq)
+    );
+  `);
 
-  const ensureDir = () => mkdir(dir, { recursive: true });
+  function runTx<T>(fn: () => T): T {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const value = fn();
+      db.exec("COMMIT");
+      return value;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
 
-  const loadGoal = (slug: string) => readJsonOrNull<PersistedGoalFile>(goalPath(slug));
-
-  const saveGoal = async (slug: string, data: PersistedGoalFile) => {
-    await ensureDir();
-    await atomicWriteJson(goalPath(slug), data);
-  };
-
-  const loadSessions = async (): Promise<PersistedSessionsFile> =>
-    (await readJsonOrNull<PersistedSessionsFile>(sessionsPath())) ?? { sessions: {} };
-
-  const saveSessions = async (data: PersistedSessionsFile) => {
-    await ensureDir();
-    await atomicWriteJson(sessionsPath(), data);
-  };
+  function getRow(slug: string): GoalRecord | null {
+    const row = db.prepare("SELECT * FROM goals WHERE slug = ?").get(slug) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? rowToRecord(row) : null;
+  }
 
   return {
     async create(input: CreateGoalStoreRecord): Promise<GoalRecord> {
-      const existing = await loadGoal(input.slug);
-      if (existing) return { ...existing.record };
-      const ts = now().toISOString();
-      const record: GoalRecord = {
-        slug: input.slug,
-        goal: input.goal,
-        ownerUserId: input.ownerUserId,
-        teamId: input.teamId ?? "local",
-        scopeId: input.scopeId ?? "local",
-        kickoffThread: input.kickoffThread ?? `local:${input.slug}`,
-        state: input.state ?? "running",
-        reason: null,
-        budgetUsdMicros: input.budgetUsdMicros,
-        spentUsdMicros: 0,
-        deadlineAt: input.deadlineAt ?? null,
-        createdAt: ts,
-        updatedAt: ts,
-        repo: input.repo ?? null,
-        metricCmd: input.metricCmd ?? null,
-      };
-      await saveGoal(input.slug, {
-        record,
-        seq: 0,
-        events: [],
-        usageKeys: [],
+      return runTx(() => {
+        const existing = getRow(input.slug);
+        if (existing) return existing;
+        const iso = now().toISOString();
+        const record: GoalRecord = {
+          slug: input.slug,
+          goal: input.goal,
+          state: input.state ?? "running",
+          ownerUserId: input.ownerUserId,
+          teamId: input.teamId ?? "local",
+          scopeId: input.scopeId ?? "local",
+          kickoffThread: input.kickoffThread ?? "",
+          budgetUsdMicros: input.budgetUsdMicros,
+          spentUsdMicros: 0,
+          deadlineAt: input.deadlineAt ?? null,
+          reason: null,
+          repo: input.repo ?? null,
+          metricCmd: input.metricCmd ?? null,
+          createdAt: iso,
+          updatedAt: iso,
+        };
+        db.prepare(
+          `INSERT INTO goals (
+            slug, goal, state, owner_user_id, team_id, scope_id, kickoff_thread,
+            budget_usd_micros, spent_usd_micros, deadline_at, reason, repo, metric_cmd,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          record.slug,
+          record.goal,
+          record.state,
+          record.ownerUserId,
+          record.teamId ?? "local",
+          record.scopeId ?? "local",
+          record.kickoffThread ?? "",
+          record.budgetUsdMicros,
+          record.spentUsdMicros,
+          record.deadlineAt ?? null,
+          record.reason ?? null,
+          record.repo ?? null,
+          record.metricCmd ?? null,
+          record.createdAt,
+          record.updatedAt,
+        );
+        return record;
       });
-      return { ...record };
     },
 
     async get(slug: string): Promise<GoalRecord | null> {
-      const entry = await loadGoal(slug);
-      return entry ? { ...entry.record } : null;
+      return getRow(slug);
     },
 
     async list(ownerUserId?: string): Promise<GoalRecord[]> {
-      let names: string[];
-      try {
-        names = await readdir(dir);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-        throw error;
-      }
-      const out: GoalRecord[] = [];
-      for (const name of names) {
-        if (!name.endsWith(".json") || name === "_sessions.json") continue;
-        const entry = await readJsonOrNull<PersistedGoalFile>(join(dir, name));
-        if (!entry) continue;
-        if (!ownerUserId || entry.record.ownerUserId === ownerUserId) {
-          out.push({ ...entry.record });
-        }
-      }
-      return out;
+      const rows = (
+        ownerUserId
+          ? db
+              .prepare("SELECT * FROM goals WHERE owner_user_id = ? ORDER BY created_at ASC")
+              .all(ownerUserId)
+          : db.prepare("SELECT * FROM goals ORDER BY created_at ASC").all()
+      ) as Record<string, unknown>[];
+      return rows.map((row) => rowToRecord(row));
     },
 
     async isHalted(slug: string): Promise<boolean> {
-      const entry = await loadGoal(slug);
-      return !entry || HALTED_GOAL_STATES.has(entry.record.state);
-    },
-
-    async findSession(sessionId: string): Promise<{ goalSlug: string } | null> {
-      const data = await loadSessions();
-      const entry = data.sessions[sessionId];
-      return entry ? { goalSlug: entry.goalSlug } : null;
-    },
-
-    async registerSession(sessionId: string, goalSlug: string): Promise<void> {
-      const data = await loadSessions();
-      data.sessions[sessionId] = { goalSlug };
-      await saveSessions(data);
-    },
-
-    async settleSession(sessionId: string, outcome: string): Promise<void> {
-      const data = await loadSessions();
-      const entry = data.sessions[sessionId];
-      if (!entry) return;
-      entry.settled = outcome;
-      await saveSessions(data);
-    },
-
-    async recordUsage(input: GoalUsage): Promise<GoalUsageResult> {
-      const entry = await loadGoal(input.goalSlug);
-      if (!entry) {
-        return {
-          applied: false,
-          previousSpentUsdMicros: 0,
-          spentUsdMicros: 0,
-          budgetUsdMicros: 0,
-          state: "failed",
-        };
-      }
-      const previous = entry.record.spentUsdMicros;
-      if (entry.usageKeys.includes(input.idempotencyKey)) {
-        return {
-          applied: false,
-          previousSpentUsdMicros: previous,
-          spentUsdMicros: previous,
-          budgetUsdMicros: entry.record.budgetUsdMicros,
-          state: entry.record.state,
-        };
-      }
-      entry.usageKeys.push(input.idempotencyKey);
-      const nextSpent = previous + Math.max(0, Math.trunc(input.costUsdMicros));
-      entry.record = { ...entry.record, spentUsdMicros: nextSpent, updatedAt: now().toISOString() };
-      await saveGoal(input.goalSlug, entry);
-      return {
-        applied: true,
-        previousSpentUsdMicros: previous,
-        spentUsdMicros: nextSpent,
-        budgetUsdMicros: entry.record.budgetUsdMicros,
-        state: entry.record.state,
-      };
-    },
-
-    async appendEvent(slug: string, event: GoalEvent): Promise<GoalStoredEvent> {
-      const entry = await loadGoal(slug);
-      if (!entry) throw new Error(`Goal "${slug}" not found.`);
-      entry.seq += 1;
-      const stored: GoalStoredEvent = {
-        seq: entry.seq,
-        event,
-        recordedAt: now().toISOString(),
-      };
-      entry.events.push(stored);
-      await saveGoal(slug, entry);
-      return stored;
-    },
-
-    async listEvents(slug: string): Promise<GoalStoredEvent[]> {
-      const entry = await loadGoal(slug);
-      return entry ? [...entry.events] : [];
+      const row = getRow(slug);
+      return row ? HALTED_GOAL_STATES.has(row.state) : false;
     },
 
     async halt(
@@ -202,20 +170,150 @@ export function createFileGoalStore(dir: string, now: () => Date = () => new Dat
       terminal: "completed" | "failed" | "canceled",
       reason: string,
     ): Promise<GoalRecord | null> {
-      const entry = await loadGoal(slug);
-      if (!entry) return null;
-      const nextState: GoalState = terminal;
-      entry.record = { ...entry.record, state: nextState, reason, updatedAt: now().toISOString() };
-      await saveGoal(slug, entry);
-      return { ...entry.record };
+      return runTx(() => {
+        const row = getRow(slug);
+        if (!row) return null;
+        if (HALTED_GOAL_STATES.has(row.state)) {
+          if (row.state === terminal) return row;
+          throw new GoalInputError(
+            `Goal "${slug}" is already "${row.state}" and cannot transition to "${terminal}".`,
+            409,
+            "goal_state_conflict",
+          );
+        }
+        const updatedAt = now().toISOString();
+        db.prepare("UPDATE goals SET state = ?, reason = ?, updated_at = ? WHERE slug = ?").run(
+          terminal,
+          reason,
+          updatedAt,
+          slug,
+        );
+        return { ...row, state: terminal, reason, updatedAt };
+      });
     },
 
     async updateBudget(slug: string, budgetUsdMicros: number): Promise<GoalRecord | null> {
-      const entry = await loadGoal(slug);
-      if (!entry) return null;
-      entry.record = { ...entry.record, budgetUsdMicros, updatedAt: now().toISOString() };
-      await saveGoal(slug, entry);
-      return { ...entry.record };
+      if (!Number.isFinite(budgetUsdMicros) || budgetUsdMicros <= 0) {
+        throw new GoalInputError("budgetUsdMicros must be positive.", 400, "invalid_budget");
+      }
+      return runTx(() => {
+        const row = getRow(slug);
+        if (!row) return null;
+        if (HALTED_GOAL_STATES.has(row.state)) {
+          throw new GoalInputError(
+            `Goal "${slug}" is already "${row.state}" and its budget cannot be updated.`,
+            409,
+            "goal_state_conflict",
+          );
+        }
+        const updatedAt = now().toISOString();
+        db.prepare("UPDATE goals SET budget_usd_micros = ?, updated_at = ? WHERE slug = ?").run(
+          budgetUsdMicros,
+          updatedAt,
+          slug,
+        );
+        return { ...row, budgetUsdMicros, updatedAt };
+      });
+    },
+
+    async recordUsage(input: GoalUsage): Promise<GoalUsageResult> {
+      return runTx(() => {
+        const row = getRow(input.goalSlug);
+        if (!row) {
+          return {
+            applied: false,
+            previousSpentUsdMicros: 0,
+            spentUsdMicros: 0,
+            budgetUsdMicros: 0,
+            state: "failed",
+          };
+        }
+        const existingKey = db
+          .prepare("SELECT 1 FROM goal_usage_keys WHERE goal_slug = ? AND idempotency_key = ?")
+          .get(input.goalSlug, input.idempotencyKey);
+        if (existingKey) {
+          return {
+            applied: false,
+            previousSpentUsdMicros: row.spentUsdMicros,
+            spentUsdMicros: row.spentUsdMicros,
+            budgetUsdMicros: row.budgetUsdMicros,
+            state: row.state,
+          };
+        }
+        const previousSpentUsdMicros = row.spentUsdMicros;
+        const spentUsdMicros = previousSpentUsdMicros + Math.max(0, input.costUsdMicros);
+        const updatedAt = now().toISOString();
+        db.prepare("INSERT INTO goal_usage_keys (goal_slug, idempotency_key) VALUES (?, ?)").run(
+          input.goalSlug,
+          input.idempotencyKey,
+        );
+        db.prepare("UPDATE goals SET spent_usd_micros = ?, updated_at = ? WHERE slug = ?").run(
+          spentUsdMicros,
+          updatedAt,
+          input.goalSlug,
+        );
+        return {
+          applied: true,
+          previousSpentUsdMicros,
+          spentUsdMicros,
+          budgetUsdMicros: row.budgetUsdMicros,
+          state: row.state,
+        };
+      });
+    },
+
+    async registerSession(sessionId: string, goalSlug: string): Promise<void> {
+      runTx(() => {
+        db.prepare(
+          "INSERT INTO goal_sessions (session_id, goal_slug, outcome) VALUES (?, ?, NULL) ON CONFLICT(session_id) DO UPDATE SET goal_slug = excluded.goal_slug",
+        ).run(sessionId, goalSlug);
+      });
+    },
+
+    async findSession(sessionId: string): Promise<{ goalSlug: string } | null> {
+      const row = db
+        .prepare("SELECT goal_slug FROM goal_sessions WHERE session_id = ?")
+        .get(sessionId) as { goal_slug: string } | undefined;
+      return row ? { goalSlug: row.goal_slug } : null;
+    },
+
+    async settleSession(sessionId: string, outcome: string): Promise<void> {
+      runTx(() => {
+        db.prepare("UPDATE goal_sessions SET outcome = ? WHERE session_id = ?").run(
+          outcome,
+          sessionId,
+        );
+      });
+    },
+
+    async appendEvent(slug: string, event: GoalEvent): Promise<GoalStoredEvent> {
+      return runTx(() => {
+        const last = db
+          .prepare("SELECT MAX(seq) AS max_seq FROM goal_events WHERE goal_slug = ?")
+          .get(slug) as { max_seq: number | null } | undefined;
+        const seq = (last?.max_seq ?? 0) + 1;
+        const recordedAt = now().toISOString();
+        db.prepare(
+          "INSERT INTO goal_events (goal_slug, seq, event_json, recorded_at) VALUES (?, ?, ?, ?)",
+        ).run(slug, seq, JSON.stringify(event), recordedAt);
+        return { seq, event, recordedAt };
+      });
+    },
+
+    async listEvents(slug: string): Promise<GoalStoredEvent[]> {
+      const rows = db
+        .prepare(
+          "SELECT seq, event_json, recorded_at FROM goal_events WHERE goal_slug = ? ORDER BY seq ASC",
+        )
+        .all(slug) as Record<string, unknown>[];
+      return rows.map((raw) => {
+        const row = raw as { seq: number; event_json: string; recorded_at: string };
+        return {
+          seq: row.seq,
+          event: JSON.parse(row.event_json) as GoalEvent,
+          recordedAt: row.recorded_at,
+        };
+      });
     },
   };
 }

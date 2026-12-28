@@ -35,7 +35,8 @@ export function respond(request: MockModelRequest): MockModelResponse | string {
 
   if (message.includes("Complete goal")) {
     const slug = /Complete goal ([0-9A-Za-z._-]+)/u.exec(message)?.[1] ?? "goal-default";
-    const scheduleId = /schedule ([0-9A-Za-z._-]+)/u.exec(message)?.[1] ?? "sched-1";
+    const scheduleId = /schedule ([0-9A-Za-z_-]+)/u.exec(message)?.[1];
+    if (!scheduleId) throw new Error("Missing schedule id in prompt.");
     return once(request, "goals__goal_complete", { slug }, () =>
       once(request, "board__cancel_schedule", { id: scheduleId }, () => {
         return `Completed goal ${slug} and canceled schedule ${scheduleId}.`;
@@ -44,13 +45,21 @@ export function respond(request: MockModelRequest): MockModelResponse | string {
   }
 
   if (message.includes("Stop goal")) {
-    const slug = /Stop goal ([0-9A-Za-z._-]+)/u.exec(message)?.[1] ?? "goal-default";
-    const scheduleId = /schedule ([0-9A-Za-z._-]+)/u.exec(message)?.[1] ?? "sched-2";
+    const slug = /Stop goal ([0-9A-Za-z_-]+)/u.exec(message)?.[1] ?? "goal-default";
+    const scheduleId = /schedule ([0-9A-Za-z_-]+)/u.exec(message)?.[1];
+    if (!scheduleId) throw new Error("Missing schedule id in prompt.");
     return once(request, "goals__goal_stop", { slug }, () =>
       once(request, "board__cancel_schedule", { id: scheduleId }, () => {
         return `Stopped goal ${slug} and canceled schedule ${scheduleId}.`;
       }),
     );
+  }
+
+  if (message.includes("Cancel nonexistent schedule")) {
+    const scheduleId = /schedule ([0-9A-Za-z_-]+)/u.exec(message)?.[1] ?? "sched-missing";
+    return once(request, "board__cancel_schedule", { id: scheduleId }, (out) => {
+      return `Cancel attempt result: ${out}`;
+    });
   }
 
   return `Mock reply: ${message}`;
