@@ -706,19 +706,44 @@ export async function restoreStack(
       writeDefinitionsState(ctx, { ...cur, slots });
   }
   if (input.restoreLive === false) return;
-  const where: StepWhere = { history: input.conversation, signal: input.abortSignal };
+  const failController = new AbortController();
+  const restoreSignal =
+    input.abortSignal !== undefined
+      ? AbortSignal.any([input.abortSignal, failController.signal])
+      : failController.signal;
+  const where: StepWhere = { history: input.conversation, signal: restoreSignal };
   await chooseModel(stack, ctx, { container: ctx, mode: "read", where });
   const draft = harnessStepDraft(stack, { container: ctx, mode: "read", where });
-  await draft.tools();
-  await draft.system();
-  await draft.announcements();
+  if (hasNativeAsyncContext) {
+    try {
+      await Promise.all([draft.tools(), draft.system(), draft.announcements()]);
+    } catch (error) {
+      failController.abort(error);
+      throw error;
+    }
+  } else {
+    await draft.tools();
+    await draft.system();
+    await draft.announcements();
+  }
 }
 
 export async function installStack(ctx: ContextContainer, stack?: HarnessStack): Promise<void> {
-  for (const install of new Set(
-    [...(stack ?? (await sessionHarness(ctx))).layers].reverse().map((l) => l.install),
-  ))
-    await install?.(ctx);
+  const installs = [
+    ...new Set(
+      [...(stack ?? (await sessionHarness(ctx))).layers]
+        .reverse()
+        .flatMap((l) => (l.install !== undefined ? [l.install] : [])),
+    ),
+  ];
+  if (hasNativeAsyncContext && installs.length > 1) {
+    const settled = await Promise.allSettled(installs.map(async (install) => await install(ctx)));
+    for (const outcome of settled) {
+      if (outcome.status === "rejected") throw outcome.reason;
+    }
+    return;
+  }
+  for (const install of installs) await install(ctx);
 }
 
 const mergeNamed =

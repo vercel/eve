@@ -27,6 +27,7 @@ import {
   enterSessionProjectionAt,
 } from "#harness/session-machine/current.js";
 import { captureLogRecords } from "#testing/log-records.js";
+import { extractCausalDag, VirtualClock } from "#testing/perf-invariants.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { foldLine } from "#protocol/session-projection/fold.js";
 import type { HookContext } from "#definitions/authoring/hook.js";
@@ -52,6 +53,7 @@ import {
   dynamicConnectionVersions,
   dynamicLayer,
   forgetSessionLive,
+  installStack,
   memoBytes,
   readDefinitionsState,
   restoreStack as restoreDefinitions,
@@ -1752,5 +1754,170 @@ describe("live caching and metadataOnly", () => {
       await second.draft.tools();
     });
     expect(ephemeralLoads).toBe(2);
+  });
+
+  it("restoreStack overlaps tools, system, and announcements cold rebuilds", async () => {
+    const runRestore = async (onNode: (node: string) => Promise<void>) => {
+      const ctx = new ContextContainer();
+      ctx.set(SessionIdKey, `session-restore-dag-${Math.random()}`);
+      ctx.set(SessionKey, {
+        auth: { current: null, initiator: null },
+        sessionId: ctx.get(SessionIdKey),
+      } as never);
+      enterSessionProjection(ctx, undefined);
+      const harness: HarnessStack = {
+        activeStages: 0,
+        layers: [
+          {
+            id: "restore:tool",
+            label: "restore:tool",
+            resolveTools: async (_run, below) => {
+              await onNode("restore:tool");
+              return await below();
+            },
+          },
+          {
+            id: "restore:instr",
+            label: "restore:instr",
+            resolveSystem: async (_run, below) => {
+              await onNode("restore:instr");
+              return await below();
+            },
+          },
+          {
+            id: "restore:ann",
+            label: "restore:ann",
+            resolveAnnouncements: async (_run, below) => {
+              await onNode("restore:ann");
+              return await below();
+            },
+          },
+        ],
+        naked: false,
+      };
+      await contextStorage.run(ctx, () => restoreDefinitions(ctx, { harness }));
+    };
+
+    expect(
+      await extractCausalDag(["restore:tool", "restore:instr", "restore:ann"], runRestore),
+    ).toEqual([]);
+
+    const clock = new VirtualClock();
+    const durations: Record<string, number> = {
+      "restore:ann": 40,
+      "restore:instr": 50,
+      "restore:tool": 30,
+    };
+    await clock.drive(runRestore((node) => clock.work(node, durations[node]!)));
+    expect(clock.now, clock.formatTimeline()).toBe(50);
+  });
+
+  it("installStack overlaps independent install hooks while deduplicating shared references", async () => {
+    const makeCtx = () => new ContextContainer();
+    const runInstall = async (onNode: (node: string) => Promise<void>) => {
+      const shared = async () => {
+        await onNode("install:a");
+      };
+      const harness: HarnessStack = {
+        activeStages: 0,
+        layers: [
+          { id: "a1", install: shared, label: "a1" },
+          { id: "a2", install: shared, label: "a2" },
+          {
+            id: "b",
+            install: async () => {
+              await onNode("install:b");
+            },
+            label: "b",
+          },
+        ],
+        naked: false,
+      };
+      await installStack(makeCtx(), harness);
+    };
+
+    expect(await extractCausalDag(["install:a", "install:b"], runInstall)).toEqual([]);
+
+    const clock = new VirtualClock();
+    const calls: string[] = [];
+    await clock.drive(
+      runInstall(async (node) => {
+        calls.push(node);
+        await clock.work(node, node === "install:a" ? 30 : 45);
+      }),
+    );
+    expect(clock.now, clock.formatTimeline()).toBe(45);
+    expect(calls.toSorted()).toEqual(["install:a", "install:b"]);
+  });
+
+  it("aborts sibling restoreStack stages on failure and settles all installStack hooks before rethrowing in registration order", async () => {
+    const restoreCtx = new ContextContainer();
+    restoreCtx.set(SessionIdKey, `restore-abort-${Math.random()}`);
+    let siblingSignal: AbortSignal | undefined;
+    const siblingGate = Promise.withResolvers<void>();
+    const restoreHarness: HarnessStack = {
+      activeStages: 0,
+      layers: [
+        {
+          id: "failing-tools",
+          label: "failing-tools",
+          resolveTools: async () => {
+            throw new Error("restore-tools-boom");
+          },
+        },
+        {
+          id: "slow-instr",
+          label: "slow-instr",
+          resolveSystem: async (run, below) => {
+            siblingSignal = run.where.signal;
+            await siblingGate.promise;
+            return await below();
+          },
+        },
+      ],
+      naked: false,
+    };
+    await expect(
+      contextStorage.run(restoreCtx, () =>
+        restoreDefinitions(restoreCtx, { harness: restoreHarness }),
+      ),
+    ).rejects.toThrow("restore-tools-boom");
+    expect(siblingSignal?.aborted).toBe(true);
+    siblingGate.resolve();
+
+    const slowDone = Promise.withResolvers<void>();
+    let slowFinished = false;
+    const installHarness: HarnessStack = {
+      activeStages: 0,
+      layers: [
+        {
+          id: "second",
+          install: async () => {
+            await slowDone.promise;
+            slowFinished = true;
+            throw new Error("second-install-boom");
+          },
+          label: "second",
+        },
+        {
+          id: "first",
+          install: async () => {
+            throw new Error("first-install-boom");
+          },
+          label: "first",
+        },
+      ],
+      naked: false,
+    };
+    const pendingInstall = installStack(new ContextContainer(), installHarness);
+    let installRejected = false;
+    void pendingInstall.catch(() => {
+      installRejected = true;
+    });
+    await new Promise<void>((r) => setImmediate(r));
+    expect(installRejected).toBe(false);
+    slowDone.resolve();
+    await expect(pendingInstall).rejects.toThrow("first-install-boom");
+    expect(slowFinished).toBe(true);
   });
 });

@@ -8,6 +8,8 @@ import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
+import { captureLogRecords } from "#testing/log-records.js";
+import { extractCausalDag, VirtualClock } from "#testing/perf-invariants.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import {
   fromPublicTools,
@@ -24,6 +26,7 @@ import {
   harnessStepDraft,
   hasStage,
   runCallStage,
+  runHarnessObservers,
   runRequestStage,
   section,
   SECTION_ORDER,
@@ -53,6 +56,7 @@ import {
   toolMap,
 } from "#testing/catalog-fixtures.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { withPublished } from "#testing/session-machine.js";
@@ -1705,5 +1709,104 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       request: { below: false, outer: true },
       selectTools: { below: true, outer: true },
     });
+  });
+
+  it("runHarnessObservers overlaps independent on layers while preserving per-layer event order and isolating errors", async () => {
+    const logs = captureLogRecords();
+    const events: readonly SessionEvent[] = [
+      { data: { deliveryId: "d1" }, type: "delivery.admitted" },
+      {
+        data: { cause: { deliveryId: "d1" }, follows: null, turnId: "turn-1" },
+        type: "turn.started",
+      },
+    ];
+    const makeCtx = () => {
+      const ctx = new ContextContainer();
+      ctx.set(SessionIdKey, "s-obs");
+      ctx.set(SessionKey, {
+        auth: { current: null, initiator: null },
+        sessionId: "s-obs",
+      } as never);
+      enterSessionProjection(ctx, undefined);
+      return ctx;
+    };
+    const buildStack = (
+      onNode: (node: string, eventType: string) => Promise<void>,
+      failA = false,
+    ) =>
+      stackOf([
+        {
+          harness: defineHarness([
+            {
+              on: {
+                "delivery.admitted": async (ev) => {
+                  await onNode("observer:b", ev.type);
+                },
+                "turn.started": async (ev) => {
+                  await onNode("observer:b", ev.type);
+                },
+              },
+            },
+            {
+              on: {
+                "delivery.admitted": async (ev) => {
+                  await onNode("observer:a", ev.type);
+                  if (failA) throw new Error("observer-a boom");
+                },
+                "turn.started": async (ev) => {
+                  await onNode("observer:a", ev.type);
+                },
+              },
+            },
+          ]),
+          label: "test-observers",
+        },
+      ]);
+
+    expect(
+      await extractCausalDag(["observer:a", "observer:b"], async (enter) => {
+        const ctx = makeCtx();
+        const entered = new Set<string>();
+        await contextStorage.run(ctx, () =>
+          runHarnessObservers(
+            ctx,
+            buildStack(async (node) => {
+              if (!entered.has(node)) {
+                entered.add(node);
+                await enter(node);
+              }
+            }),
+            events,
+          ),
+        );
+      }),
+    ).toEqual([]);
+
+    const clock = new VirtualClock();
+    const orderByLayer: Record<string, string[]> = { "observer:a": [], "observer:b": [] };
+    const ctx = makeCtx();
+    await clock.drive(
+      contextStorage.run(ctx, () =>
+        runHarnessObservers(
+          ctx,
+          buildStack(async (node, eventType) => {
+            await clock.work(`${node}:${eventType}`, node === "observer:a" ? 20 : 30);
+            orderByLayer[node]!.push(eventType);
+          }, true),
+          events,
+        ),
+      ),
+    );
+    expect(clock.now, clock.formatTimeline()).toBe(60);
+    expect(orderByLayer).toEqual({
+      "observer:a": ["delivery.admitted", "turn.started"],
+      "observer:b": ["delivery.admitted", "turn.started"],
+    });
+    expect(
+      logs.records.some(
+        (record) =>
+          record.level === "warn" && JSON.stringify(record.fields).includes("observer-a boom"),
+      ),
+    ).toBe(true);
   });
 });
