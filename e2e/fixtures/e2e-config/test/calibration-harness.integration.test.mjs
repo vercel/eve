@@ -252,3 +252,90 @@ test("createCalibrationHarness pairs usage with the active call after a failed o
   assert.deepEqual(telemetry.warnings, []);
   assert.deepEqual(warnings, []);
 });
+
+test("createCalibrationHarness preserves calibration when an attempt is abandoned and retried within one call", async (t) => {
+  const sessionId = "cal-test-session-abandoned-retry";
+  clearCalibrationTelemetry(sessionId);
+  t.after(() => clearCalibrationTelemetry(sessionId));
+
+  const warnings = [];
+  t.mock.method(console, "warn", (msg) => warnings.push(String(msg)));
+
+  const harness = createCalibrationHarness({
+    minActualTokensForRatio: 1_000,
+    minEstimateRatio: 0.5,
+    maxEstimateRatio: 1.5,
+  });
+  const layer = harness.layers[0];
+
+  await layer.call(
+    {
+      step: 0,
+      purpose: "turn",
+      sessionId,
+      model: {
+        id: "openai/gpt-6.1-sol",
+        contextWindowTokens: 400_000,
+        maxOutputTokens: 32_768,
+      },
+      request: { instructions: [], messages: [{ role: "user", content: "retry me" }], tools: {} },
+      getEstimatedInputTokens: async () => 5_000,
+    },
+    async () => {
+      await layer.on["model.settled"](
+        {
+          type: "model.settled",
+          data: { runId: "run-abandoned", outcome: "abandoned" },
+        },
+        { session: { id: sessionId } },
+      );
+      await layer.on["usage.recorded"](
+        {
+          type: "usage.recorded",
+          data: {
+            kind: "model",
+            owner: { runId: "run-abandoned" },
+            usage: { inputTokens: 200 },
+          },
+        },
+        { session: { id: sessionId } },
+      );
+      await layer.on["usage.recorded"](
+        {
+          type: "usage.recorded",
+          data: {
+            kind: "model",
+            owner: { runId: "run-retry-ok" },
+            usage: { inputTokens: 5_000 },
+          },
+        },
+        { session: { id: sessionId } },
+      );
+      await layer.on["model.settled"](
+        {
+          type: "model.settled",
+          data: { runId: "run-retry-ok", outcome: "completed" },
+        },
+        { session: { id: sessionId } },
+      );
+      return "ok";
+    },
+  );
+
+  const telemetry = readCalibrationTelemetry(sessionId);
+  assert.equal(telemetry.calls.length, 1);
+  assert.equal(telemetry.calls[0].failed, undefined);
+  assert.equal(telemetry.calls[0].actualInputTokens, 5_000);
+  assert.equal(telemetry.calls[0].runId, "run-retry-ok");
+  assert.deepEqual(telemetry.calibrations, [
+    {
+      step: 0,
+      modelId: "openai/gpt-6.1-sol",
+      estimatedInputTokens: 5_000,
+      actualInputTokens: 5_000,
+      ratio: 1,
+    },
+  ]);
+  assert.deepEqual(telemetry.warnings, []);
+  assert.deepEqual(warnings, []);
+});

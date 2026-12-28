@@ -10,6 +10,7 @@ export interface CalibrationCallEntry {
   readonly maxOutputTokens: number | undefined;
   readonly estimatedInputTokens: number | undefined;
   actualInputTokens?: number | undefined;
+  runId?: string | undefined;
   failed?: boolean | undefined;
   readonly messageCount: number;
 }
@@ -67,6 +68,7 @@ const STANDARD_PROVIDER_MODEL_SLUG =
   /^(?:openai|anthropic|google|xai|mistral|deepseek|cohere|meta|bedrock|vertex)\/[^\s/]+$/iu;
 
 const TELEMETRY_STORE_KEY = Symbol.for("eve.e2e.calibration.telemetry");
+const ABANDONED_RUNS_STORE_KEY = Symbol.for("eve.e2e.calibration.abandoned-runs");
 
 function store(): Map<string, CalibrationSessionTelemetry> {
   const holder = globalThis as Record<symbol, Map<string, CalibrationSessionTelemetry> | undefined>;
@@ -76,6 +78,30 @@ function store(): Map<string, CalibrationSessionTelemetry> {
     holder[TELEMETRY_STORE_KEY] = current;
   }
   return current;
+}
+
+function abandonedRunsStore(): Map<string, Set<string>> {
+  const holder = globalThis as Record<symbol, Map<string, Set<string>> | undefined>;
+  let current = holder[ABANDONED_RUNS_STORE_KEY];
+  if (current === undefined) {
+    current = new Map<string, Set<string>>();
+    holder[ABANDONED_RUNS_STORE_KEY] = current;
+  }
+  return current;
+}
+
+function abandonedRunsFor(sessionId: string): Set<string> {
+  const sessions = abandonedRunsStore();
+  let runs = sessions.get(sessionId);
+  if (runs === undefined) {
+    if (sessions.size >= MAX_STORED_SESSIONS) {
+      const oldest = sessions.keys().next().value;
+      if (oldest !== undefined) sessions.delete(oldest);
+    }
+    runs = new Set<string>();
+    sessions.set(sessionId, runs);
+  }
+  return runs;
 }
 
 function emptyTelemetry(): CalibrationSessionTelemetry {
@@ -126,9 +152,11 @@ export function readCalibrationTelemetry(sessionId: string): CalibrationSessionT
 export function clearCalibrationTelemetry(sessionId?: string): void {
   if (sessionId === undefined) {
     store().clear();
+    abandonedRunsStore().clear();
     return;
   }
   store().delete(sessionId);
+  abandonedRunsStore().delete(sessionId);
 }
 
 export function modelInputTokens(turn: EveEvalTurn): number[] {
@@ -224,6 +252,10 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
         ) {
           return;
         }
+        const runId = event.data.owner.runId;
+        if (abandonedRunsStore().get(ctx.session.id)?.has(runId) === true) {
+          return;
+        }
         const actualInputTokens = event.data.usage.inputTokens;
         const telemetry = entryFor(ctx.session.id);
         telemetry.actualInputTokens.push(actualInputTokens);
@@ -236,6 +268,7 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
         );
         if (unpaired === undefined) return;
         unpaired.actualInputTokens = actualInputTokens;
+        unpaired.runId = runId;
         if (
           actualInputTokens >= minActualTokensForRatio &&
           typeof unpaired.estimatedInputTokens === "number" &&
@@ -261,6 +294,19 @@ export function createCalibrationHarness(options: CalibrationHarnessOptions = {}
       },
       "model.settled"(event, ctx) {
         if (event.data.outcome === "completed") return;
+        if (event.data.outcome === "abandoned") {
+          const runId = event.data.runId;
+          if (typeof runId === "string") {
+            abandonedRunsFor(ctx.session.id).add(runId);
+            const telemetry = entryFor(ctx.session.id);
+            const paired = findLastCall(telemetry.calls, (entry) => entry.runId === runId);
+            if (paired !== undefined) {
+              paired.actualInputTokens = undefined;
+              paired.runId = undefined;
+            }
+          }
+          return;
+        }
         const latest = findLastCall(
           entryFor(ctx.session.id).calls,
           (entry) => entry.purpose === "turn" && entry.actualInputTokens === undefined,
