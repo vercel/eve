@@ -46,6 +46,7 @@ async function main() {
   if (changes.additions.length === 0 && changes.deletions.length === 0) {
     throw new Error("no staged changes; stage files with git add before running gh-signed-commit");
   }
+  await ensureMatchingSignOff(options.message, options.body);
   const resolved = await resolveBranchAndBase(options.branch, options.base);
   let head = resolved.branchHead;
   if (head === null) {
@@ -105,6 +106,7 @@ async function publishServerMerge(inRepo) {
       ["diff", "--cached", "--quiet"],
       "staged changes would be overwritten; commit or unstage them before running --merge",
     );
+  await ensureMatchingSignOff(options.message, options.body);
   const head = await branchHead(options.branch);
   if (head === null) throw new Error("branch not found: " + options.branch);
   const localHead = inRepo ? tryRevParse("HEAD") : null;
@@ -144,6 +146,7 @@ async function publishLocalMerge(mergeHead) {
   if (options.merge && tryRevParse(options.merge + "^{commit}") !== mergeHead) {
     throw new Error("--merge " + options.merge + " does not match active MERGE_HEAD " + mergeHead);
   }
+  await ensureMatchingSignOff(options.message, options.body);
   const head = git("rev-parse", "HEAD").toString().trim();
   const remoteHead = await branchHead(options.branch);
   if (remoteHead !== head) {
@@ -365,6 +368,71 @@ async function mergeBranchOnGitHub(base, head, commitMessage) {
     );
   }
   return payload.sha;
+}
+
+async function ensureMatchingSignOff(headline, body) {
+  const trailers = parseSignedOffBy([headline, body].filter(Boolean).join("\n"));
+  if (trailers.length === 0) return;
+  const viewer = await fetchViewerIdentity();
+  if (!viewer || !viewer.login) return;
+  const login = viewer.login.toLowerCase();
+  const allowedEmails = new Set([login + "@users.noreply.github.com"]);
+  if (viewer.databaseId) {
+    allowedEmails.add(String(viewer.databaseId) + "+" + login + "@users.noreply.github.com");
+  }
+  if (viewer.email) allowedEmails.add(viewer.email.toLowerCase());
+  const allowedNames = new Set([login]);
+  if (viewer.name) allowedNames.add(viewer.name.trim().toLowerCase());
+  const matched = trailers.some((trailer) => {
+    const email = trailer.email.toLowerCase();
+    if (allowedEmails.has(email)) return true;
+    if (!viewer.email && !email.endsWith("@users.noreply.github.com")) {
+      return allowedNames.has(trailer.name.trim().toLowerCase());
+    }
+    return false;
+  });
+  if (matched) return;
+  const expectedName = (viewer.name || viewer.login).trim();
+  const expectedEmail =
+    viewer.email ||
+    (viewer.databaseId
+      ? String(viewer.databaseId) + "+" + viewer.login + "@users.noreply.github.com"
+      : viewer.login + "@users.noreply.github.com");
+  const expected = "Signed-off-by: " + expectedName + " <" + expectedEmail + ">";
+  const found = trailers.map((trailer) => trailer.name + " <" + trailer.email + ">").join(", ");
+  throw new Error(
+    "Signed-off-by trailer does not match the authenticated GitHub user (found " +
+      JSON.stringify(found) +
+      "); GitHub will author this commit as " +
+      expectedName +
+      " <" +
+      expectedEmail +
+      ">. Use " +
+      JSON.stringify(expected) +
+      " and retry. Your staged changes are preserved.",
+  );
+}
+
+function parseSignedOffBy(text) {
+  const trailers = [];
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^Signed-off-by:\s*(.+?)\s*<([^<>\s]+)>\s*$/i.exec(line.trim());
+    if (match) trailers.push({ name: match[1].trim(), email: match[2].trim() });
+  }
+  return trailers;
+}
+
+async function fetchViewerIdentity() {
+  const response = await fetch(api + "/graphql", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      query: "query ViewerIdentity { viewer { login name email databaseId } }",
+    }),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || payload?.errors?.length) return null;
+  return payload?.data?.viewer ?? null;
 }
 
 function commitMessage(headline, body) {
