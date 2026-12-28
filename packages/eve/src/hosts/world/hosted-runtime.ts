@@ -216,15 +216,14 @@ async function resolveOpenEventsChannel(
   return await loadVercelEventsChannel();
 }
 
-let vercelWaitUntilPromise: Promise<WaitUntilFn | undefined> | undefined;
+const VERCEL_REQUEST_CONTEXT = Symbol.for("@vercel/request-context");
 
-function loadVercelWaitUntil(): Promise<WaitUntilFn | undefined> {
-  vercelWaitUntilPromise ??= import(["@vercel", "functions"].join("/"))
-    .then((mod: { readonly waitUntil?: unknown }) =>
-      typeof mod.waitUntil === "function" ? (mod.waitUntil as WaitUntilFn) : undefined,
-    )
-    .catch(() => undefined);
-  return vercelWaitUntilPromise;
+function readVercelRequestWaitUntil(): WaitUntilFn | undefined {
+  const holder = Reflect.get(globalThis, VERCEL_REQUEST_CONTEXT);
+  if (!isObject(holder) || typeof holder.get !== "function") return undefined;
+  const ctx = holder.get();
+  if (!isObject(ctx) || typeof ctx.waitUntil !== "function") return undefined;
+  return (promise) => (ctx.waitUntil as WaitUntilFn)(promise);
 }
 
 const defaultStartWorkflowToolRun: StartWorkflowToolRun = (input) =>
@@ -500,9 +499,9 @@ export function createHostedWorldActorRuntime(
   const now = options.now ?? Date.now;
   const servedAgent = options.compiledArtifactsSource?.agentId;
   const codeRevision = options.codeRevision ?? resolveProcessCodeRevision();
-  let externalWaitUntil: WaitUntilFn | undefined = options.waitUntil;
+  const externalWaitUntil = options.waitUntil;
   const inflight = createInflightTracker((promise) => {
-    externalWaitUntil?.(promise);
+    (externalWaitUntil ?? readVercelRequestWaitUntil())?.(promise);
   });
 
   let readyPromise: Promise<InitializedHostedActor> | undefined;
@@ -513,9 +512,6 @@ export function createHostedWorldActorRuntime(
       return Promise.reject(new Error("Hosted WorldActor runtime has been closed."));
     }
     readyPromise ??= (async () => {
-      if (externalWaitUntil === undefined) {
-        externalWaitUntil = await loadVercelWaitUntil();
-      }
       const runtimeConfig = resolveSessionRuntimeConfig(options);
       const agent =
         runtimeConfig.agent ??
@@ -584,6 +580,7 @@ export function createHostedWorldActorRuntime(
           },
         );
         const workflowToolDriver = createWorldWorkflowToolContinuationDriver({
+          queueNamespace,
           startRun: options.startWorkflowToolRun ?? defaultStartWorkflowToolRun,
         });
         const rawTimeout =

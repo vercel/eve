@@ -99,6 +99,7 @@ export type WorldQueueHandler = (
 
 export interface WorldQueueOptions {
   readonly delaySeconds?: number;
+  readonly deploymentId?: string;
   readonly experimental_hold?: true | { readonly consumerGroup?: string };
   readonly idempotencyKey?: string;
   readonly routing?: "pin" | "follow";
@@ -195,6 +196,7 @@ export interface WorldPort {
   registerHandler?(prefix: string, handler: (request: Request) => Promise<Response>): void;
   registerRoute?(prefix: string, path: string): void;
   getDeploymentId?(): Promise<string | undefined>;
+  resolveLatestDeploymentId?(): Promise<string | undefined>;
   getEncryptionKeyForRun?(
     runId: string,
     context?: { readonly deploymentId?: string },

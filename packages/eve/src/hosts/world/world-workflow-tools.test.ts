@@ -17,6 +17,7 @@ import { createWorldAgentRuntime } from "#hosts/world/world-subagents.js";
 import {
   createWorldActorInboxRoute,
   createWorldWorkflowToolContinuationDriver,
+  parseWorldActorInboxAddress,
   parseWorldActorInboxToken,
   WORLD_ACTOR_INBOX_PREFIX,
   worldActorInboxToken,
@@ -34,8 +35,55 @@ describe("world-workflow-tools bridge", () => {
     const token = worldActorInboxToken("sess-42");
     expect(token).toBe("eve:actor:inbox:sess-42");
     expect(parseWorldActorInboxToken(token)).toBe("sess-42");
+    expect(parseWorldActorInboxAddress(token)).toEqual({ sessionId: "sess-42" });
+    const namespaced = worldActorInboxToken("wrun_123", "eveactor61");
+    expect(namespaced).toBe("eve:actor:inbox:eveactor61:wrun_123");
+    expect(parseWorldActorInboxToken(namespaced)).toBe("wrun_123");
+    expect(parseWorldActorInboxAddress(namespaced)).toEqual({
+      queueNamespace: "eveactor61",
+      sessionId: "wrun_123",
+    });
     expect(parseWorldActorInboxToken("eve:actor:inbox:")).toBeUndefined();
+    expect(parseWorldActorInboxToken("eve:actor:inbox::wrun_123")).toBeUndefined();
+    expect(parseWorldActorInboxToken("eve:actor:inbox:ns:")).toBeUndefined();
     expect(parseWorldActorInboxToken("eve:session:sess-42")).toBeUndefined();
+  });
+
+  it("falls back and caches pinned routing when Vqs-Routing: follow returns ForbiddenError", async () => {
+    const sim = createSimulatedWorld({ now: () => 1_000_000 });
+    const calls: WorldQueueOptions[] = [];
+    const baseWorld = sim.world as WorldPort;
+    const world: WorldPort = {
+      ...baseWorld,
+      capabilities: {
+        ...baseWorld.capabilities,
+        queueFollowRouting: true,
+      },
+      resolveLatestDeploymentId: async () => "dpl_latest_prod",
+      async queue(topic, message, options) {
+        if (options !== undefined) calls.push(options);
+        if (options?.routing === "follow") {
+          const err = new Error("Vqs-Routing: follow is not enabled for this project");
+          err.name = "ForbiddenError";
+          throw err;
+        }
+        return await baseWorld.queue(topic, message, options);
+      },
+    };
+    const io = createRunIo({ world }, 9);
+    const handle = await io.open("sess-fallback", true);
+    expect(handle).toBeDefined();
+    await io.enqueue(handle!, { eve: 1, reason: "drive", sessionId: "sess-fallback" });
+    await io.enqueue(
+      handle!,
+      { eve: 1, reason: "drive", sessionId: "sess-fallback" },
+      { routing: "follow" },
+    );
+    expect(calls.map((c) => ({ deploymentId: c.deploymentId, routing: c.routing }))).toEqual([
+      { deploymentId: undefined, routing: "follow" },
+      { deploymentId: "dpl_latest_prod", routing: undefined },
+      { deploymentId: "dpl_latest_prod", routing: undefined },
+    ]);
   });
 
   it("bridges foreground defineWorkflowTool runs through createWorldActorInboxRoute", async () => {

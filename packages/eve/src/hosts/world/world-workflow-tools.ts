@@ -50,18 +50,38 @@ import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import { isRunTargetGone } from "#shared/run-errors.js";
 import { createUlid as ulid } from "#shared/ulid.js";
-import type { RunIo, WakeInput } from "./world-actor-io.js";
+import { ensureWorkflowWorldInstalled } from "#hosts/workflow-world-lifecycle.js";
+import { workflowRuns } from "#hosts/runtime/workflow-host.js";
+import { createRunIo, requireFencedWorld, type RunIo, type WakeInput } from "./world-actor-io.js";
+import type { WorldPort } from "./world-port.js";
 
 export const WORLD_ACTOR_INBOX_PREFIX = "eve:actor:inbox:";
 
-export function worldActorInboxToken(sessionId: string): string {
-  return `${WORLD_ACTOR_INBOX_PREFIX}${sessionId}`;
+export interface WorldActorInboxAddress {
+  readonly queueNamespace?: string;
+  readonly sessionId: string;
+}
+
+export function worldActorInboxToken(sessionId: string, queueNamespace?: string): string {
+  return queueNamespace !== undefined && queueNamespace.length > 0
+    ? `${WORLD_ACTOR_INBOX_PREFIX}${queueNamespace}:${sessionId}`
+    : `${WORLD_ACTOR_INBOX_PREFIX}${sessionId}`;
+}
+
+export function parseWorldActorInboxAddress(token: string): WorldActorInboxAddress | undefined {
+  if (!token.startsWith(WORLD_ACTOR_INBOX_PREFIX)) return undefined;
+  const rest = token.slice(WORLD_ACTOR_INBOX_PREFIX.length);
+  if (rest.length === 0) return undefined;
+  const colon = rest.indexOf(":");
+  if (colon === -1) return { sessionId: rest };
+  const queueNamespace = rest.slice(0, colon);
+  const sessionId = rest.slice(colon + 1);
+  if (queueNamespace.length === 0 || sessionId.length === 0) return undefined;
+  return { queueNamespace, sessionId };
 }
 
 export function parseWorldActorInboxToken(token: string): string | undefined {
-  if (!token.startsWith(WORLD_ACTOR_INBOX_PREFIX)) return undefined;
-  const sessionId = token.slice(WORLD_ACTOR_INBOX_PREFIX.length);
-  return sessionId.length > 0 ? sessionId : undefined;
+  return parseWorldActorInboxAddress(token)?.sessionId;
 }
 
 function readSavedSessionAuth(value: unknown): SessionAuth | undefined {
@@ -164,14 +184,15 @@ function captureWorldAgentSessionContext(input: {
 export interface WorldWorkflowRunsPortInput {
   readonly ctx: AlsContext;
   readonly onRunActivity?: () => void;
+  readonly queueNamespace?: string;
   readonly session: () => HarnessSessionBase;
   readonly startRun: StartWorkflowToolRun;
 }
 
 export function createWorldWorkflowRunsPort(input: WorldWorkflowRunsPortInput): WorkflowRunsPort {
-  const { ctx, onRunActivity, startRun } = input;
+  const { ctx, onRunActivity, queueNamespace, startRun } = input;
   const ownerOf = (sessionId: string): WorkflowToolRunOwner => ({
-    inbox: worldActorInboxToken(sessionId),
+    inbox: worldActorInboxToken(sessionId, queueNamespace),
   });
 
   return {
@@ -278,6 +299,7 @@ export function createWorldWorkflowRunsPort(input: WorldWorkflowRunsPortInput): 
 
 export interface WorldWorkflowToolContinuationDriverOptions {
   readonly onRunActivity?: () => void;
+  readonly queueNamespace?: string;
   readonly startRun?: StartWorkflowToolRun;
   readonly workflowRunsPort?: WorkflowRunsPort;
 }
@@ -297,6 +319,7 @@ export function createWorldWorkflowToolContinuationDriver(
       createWorldWorkflowRunsPort({
         ctx: runtime.ctx,
         onRunActivity: options.onRunActivity,
+        queueNamespace: options.queueNamespace,
         session: () => store.session(),
         startRun: options.startRun!,
       });
@@ -432,4 +455,40 @@ export function createWorldActorInboxRoute(target: WorldActorInboxRouteTarget): 
     runEnded: () => undefined,
     cancelRun: () => undefined,
   };
+}
+
+export async function deliverWorldActorInboxToken(
+  token: string,
+  payload: unknown,
+): Promise<"delivered" | "gone" | "miss"> {
+  const address = parseWorldActorInboxAddress(token);
+  if (address === undefined) return "miss";
+  await ensureWorkflowWorldInstalled().catch(() => undefined);
+  let world: WorldPort | undefined;
+  let release: (() => Promise<void>) | undefined;
+  try {
+    world = (await workflowRuns.getInstalledWorld()) as WorldPort | undefined;
+  } catch {
+    world = undefined;
+  }
+  if (world === undefined) {
+    const acquired = await workflowRuns.acquireDefaultWorld();
+    world = acquired.world as WorldPort;
+    release = acquired.release;
+  }
+  try {
+    const io = createRunIo(
+      {
+        ...(address.queueNamespace !== undefined && { queueNamespace: address.queueNamespace }),
+        world,
+      },
+      requireFencedWorld(world),
+    );
+    const deliverWake = createWorldActorWakeDeliverer(io);
+    const wakes = extractInboxContinuationWakes(payload);
+    const outcome = await deliverWake(address.sessionId, wakes, payload);
+    return outcome === "gone" || outcome === false ? "gone" : "delivered";
+  } finally {
+    await release?.();
+  }
 }

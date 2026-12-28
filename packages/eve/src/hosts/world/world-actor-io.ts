@@ -1575,20 +1575,45 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       throw new Error("Incomplete World stream");
   }
 
-  const enqueue = (
+  let followRoutingAllowed = world.capabilities?.queueFollowRouting === true;
+
+  const isFollowRoutingRejected = (error: unknown): boolean => {
+    if (error instanceof Error) {
+      return error.name === "ForbiddenError" || error.message.includes("Vqs-Routing: follow");
+    }
+    return false;
+  };
+
+  const enqueue = async (
     handle: RunHandle,
     input: WakeInput,
     options: WorldQueueOptions = {},
-  ): Promise<WorldQueueResult> =>
-    world.queue(
-      topic,
-      { input, runId: handle.runId, runSpecVersion: specVersion },
-      {
-        ...(world.capabilities?.queueFollowRouting === true && { routing: "follow" as const }),
-        specVersion,
-        ...options,
-      },
-    );
+  ): Promise<WorldQueueResult> => {
+    const payload = { input, runId: handle.runId, runSpecVersion: specVersion };
+    const requestedFollow =
+      options.routing === "follow" || (options.routing === undefined && followRoutingAllowed);
+    if (requestedFollow && followRoutingAllowed) {
+      try {
+        return await world.queue(topic, payload, {
+          ...options,
+          routing: "follow",
+          specVersion,
+        });
+      } catch (error) {
+        if (!isFollowRoutingRejected(error)) throw error;
+        followRoutingAllowed = false;
+      }
+    }
+    const { routing: _ignoredRouting, ...pinnedOptions } = options;
+    const deploymentId =
+      pinnedOptions.deploymentId ??
+      (await world.resolveLatestDeploymentId?.().catch(() => undefined));
+    return await world.queue(topic, payload, {
+      ...pinnedOptions,
+      ...(deploymentId !== undefined && { deploymentId }),
+      specVersion,
+    });
+  };
 
   const publishedThrough = async (
     handle: RunHandle,
