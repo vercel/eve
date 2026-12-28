@@ -120,7 +120,6 @@ export type SessionCommand =
       readonly kind: "cancel";
       readonly turnId?: string | null;
     } & SessionControlIdentity)
-  | { readonly kind: "prewarm"; readonly targetDeploymentId?: string }
   | ({ readonly kind: "compact" } & SessionControlIdentity)
   | ({ readonly kind: "clear" } & SessionControlIdentity)
   | ({ readonly kind: "reset"; readonly reason?: string } & SessionControlIdentity)
@@ -164,19 +163,17 @@ export type EmitDataSessionResult =
   | { readonly status: "no_active_session" };
 
 export type SessionCommandResult<TCommand extends SessionCommand = SessionCommand> =
-  TCommand extends { readonly kind: "prewarm" }
-    ? import("#protocol/prewarm-session.js").PrewarmSessionResult
-    : TCommand extends { readonly kind: "send" }
-      ? SessionSendCommandResult
-      : TCommand extends { readonly kind: "cancel" }
-        ? CancelTurnResult
-        : TCommand extends { readonly kind: "compact" }
-          ? CompactSessionResult
-          : TCommand extends { readonly kind: "clear" }
-            ? ClearSessionResult
-            : TCommand extends { readonly kind: "emit-data" }
-              ? EmitDataSessionResult
-              : EndSessionResult;
+  TCommand extends { readonly kind: "send" }
+    ? SessionSendCommandResult
+    : TCommand extends { readonly kind: "cancel" }
+      ? CancelTurnResult
+      : TCommand extends { readonly kind: "compact" }
+        ? CompactSessionResult
+        : TCommand extends { readonly kind: "clear" }
+          ? ClearSessionResult
+          : TCommand extends { readonly kind: "emit-data" }
+            ? EmitDataSessionResult
+            : EndSessionResult;
 
 export interface DispatchContinuationInput<TCommand extends SessionCommand = SessionCommand> {
   readonly command: TCommand;

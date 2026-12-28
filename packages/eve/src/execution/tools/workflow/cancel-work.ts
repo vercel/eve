@@ -11,8 +11,6 @@ import {
 } from "#execution/publish-session-events.js";
 import { stopRuns, waitedCallRuns, type RunStopTarget } from "#execution/stop-runs.js";
 import {
-  DEPLOYMENT_HANDOFF_TASK_END_REASON,
-  idleResumableWorkflowTasks,
   packJsonRecord,
   readWorkflowToolContinuations,
   TASK_CANCEL_REASON,
@@ -182,41 +180,5 @@ export async function cancelWorkflowWork(
     ),
     stopRuns(calls, { kind: "cancel", reason: TURN_CANCEL_REASON }),
   ]);
-  return removeFinishedRuns(committed, cancelledOutright);
-}
-
-export async function retireIdleWorkflowTasks(
-  step: SessionStepState,
-): Promise<PublishedSessionEvents> {
-  const session = readDurableSession(step.sessionState);
-  const idle = idleResumableWorkflowTasks(session.state);
-  if (idle.length === 0) {
-    return { serializedContext: step.serializedContext, sessionState: step.sessionState };
-  }
-  const idleIds = new Set(idle.map((task) => task.taskId));
-  const { detached: workflowDetached } = readWorkflowToolContinuations(session.state);
-  const updates = workflowDetached.flatMap(({ continuation, state }) => {
-    if (!idleIds.has(state.taskId)) return [];
-    const { heldCommands: _h, ...clean } = state;
-    return [
-      updateDetachedEntry(continuation, {
-        ...clean,
-        activeCalls: [],
-        cancelled: true,
-        resumable: false,
-      }),
-    ];
-  });
-  const outcome: TaskCallOutcome = { reason: "deployment-handoff", status: "cancelled" };
-  const committed = await commitSessionStep(
-    { ...step, sessionState: saveUpdatedContinuations(step.sessionState, session, updates) },
-    (v) => idle.map(({ taskId }) => endTask(v, { outcome, taskId })),
-    { origin: "own" },
-  );
-  const cancelledOutright = await stopRuns(
-    idle.map(({ hookToken, runId }) => ({ ends: true, run: { hookToken, runId } })),
-    { kind: "end", reason: DEPLOYMENT_HANDOFF_TASK_END_REASON },
-    { waitForEnd: false },
-  );
   return removeFinishedRuns(committed, cancelledOutright);
 }

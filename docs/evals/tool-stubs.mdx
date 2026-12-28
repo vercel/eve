@@ -185,7 +185,7 @@ A broken stub, or a failure while processing its response, fails the eval even i
 
 Two calls in one turn use two entries, and later turns continue the same sequence. Calls waiting for approval, or denied, don't use an entry. A replayed workflow step returns its recorded outcome without using another entry. Each session supports up to 10,000 tool calls.
 
-Rules are fixed when the session is created. Local subagents use them through qualified tool paths, and sequence positions survive a handoff to a new deployment. A separate session starts each sequence over.
+Rules are fixed when the session is created. Local subagents use them through qualified tool paths. A separate session starts each sequence over.
 
 Parallel calls use responses in the order they arrive, which can vary. Use separate argument matchers when particular arguments must receive particular responses.
 

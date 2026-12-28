@@ -11,12 +11,8 @@ import { resetTestRealm } from "#testing/reset-test-realm.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { sessions } from "#public/server/index.js";
 
-const prewarmWorkflowSessionMock = vi.fn();
 const getWorldMock = vi.fn();
 
-vi.mock("#hosts/workflow/runtime/session-prewarm.js", () => ({
-  prewarmWorkflowSession: (...args: unknown[]) => prewarmWorkflowSessionMock(...args),
-}));
 vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   cancelRun: vi.fn(),
   getHookByToken: vi.fn(),
@@ -50,7 +46,6 @@ function createFakeRuntime(overrides: Partial<Runtime> = {}): Runtime {
 beforeEach(() => {
   resetTestRealm();
   vi.unstubAllEnvs();
-  prewarmWorkflowSessionMock.mockReset();
   getWorldMock.mockReset();
   getWorldMock.mockRejectedValue(new Error("Unsupported in eve: @workflow/core createWorld()"));
 });
@@ -240,46 +235,8 @@ describe("eve/server in a standalone Workflow deployment", () => {
     });
   });
 
-  it("passes trimmed VERCEL_DEPLOYMENT_ID to prewarmWorkflowSession without calling getWorld()", async () => {
-    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "  dpl_current  ");
-    prewarmWorkflowSessionMock.mockResolvedValue({ status: "accepted" });
-
-    await expect(standalone.prewarm("wrun_session_1")).resolves.toEqual({ status: "accepted" });
-    expect(prewarmWorkflowSessionMock).toHaveBeenCalledWith("wrun_session_1", "dpl_current");
-    expect(getWorldMock).not.toHaveBeenCalled();
-  });
-
-  it("falls back to the world deployment id when the world supports deployment affinity", async () => {
-    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
-    getWorldMock.mockResolvedValue({
-      capabilities: { deploymentAffinity: true },
-      getDeploymentId: vi.fn().mockResolvedValue("dpl_world"),
-    });
-    prewarmWorkflowSessionMock.mockResolvedValue({ status: "accepted" });
-
-    await expect(standalone.prewarm("wrun_session_1")).resolves.toEqual({ status: "accepted" });
-    expect(prewarmWorkflowSessionMock).toHaveBeenCalledWith("wrun_session_1", "dpl_world");
-  });
-
-  it("passes undefined deployment id when the world has no deployment affinity", async () => {
-    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
-    getWorldMock.mockResolvedValue({
-      capabilities: { deploymentAffinity: false },
-      getDeploymentId: vi.fn().mockResolvedValue("dpl_local"),
-    });
-    prewarmWorkflowSessionMock.mockResolvedValue({ status: "unsupported" });
-
+  it("returns unsupported for prewarm on the workflow runtime without calling getWorld()", async () => {
     await expect(standalone.prewarm("wrun_session_1")).resolves.toEqual({ status: "unsupported" });
-    expect(prewarmWorkflowSessionMock).toHaveBeenCalledWith("wrun_session_1", undefined);
-  });
-
-  it("exposes prewarmSession on createWorkflowRuntime() directly", async () => {
-    const { createWorkflowRuntime } = await import("#hosts/workflow/runtime/workflow-runtime.js");
-    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_direct");
-    prewarmWorkflowSessionMock.mockResolvedValue({ status: "ready" });
-    const runtime = createWorkflowRuntime();
-
-    await expect(runtime.prewarmSession?.("wrun_session_2")).resolves.toEqual({ status: "ready" });
-    expect(prewarmWorkflowSessionMock).toHaveBeenCalledWith("wrun_session_2", "dpl_direct");
+    expect(getWorldMock).not.toHaveBeenCalled();
   });
 });

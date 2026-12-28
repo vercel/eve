@@ -266,7 +266,7 @@ export async function routedRunEnded(runId: string): Promise<boolean> {
   return durable === undefined ? true : await durableRunEnded(durable, runId);
 }
 
-export async function durableRunEnded(host: DurableHost, runId: string): Promise<boolean> {
+async function durableRunEnded(host: DurableHost, runId: string): Promise<boolean> {
   try {
     return !isRunning(await host.runStatus(runId));
   } catch (error) {

@@ -25,8 +25,6 @@ describe("a workflow tool's endsTurn", () => {
     const turn = await runtime.run(async () => {
       const run = await startSessionOwner(workflowEntry, [
         {
-          kind: "initial",
-          ownerDeploymentId: "dpl_inline",
           input: { message: 'Run deploy_service with service "api"' },
           serializedContext: buildWorkflowToolSerializedContext({
             continuationToken: "http:workflow-tool-ends-turn-true",

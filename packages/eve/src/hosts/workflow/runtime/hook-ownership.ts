@@ -37,20 +37,6 @@ export function isHookConflictError(error: unknown): error is {
   );
 }
 
-export function isHookForceClaimedError(error: unknown): error is {
-  readonly claimedByRunId: string;
-  readonly name: "HookForceClaimedError";
-} {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "name" in error &&
-    error.name === "HookForceClaimedError" &&
-    "claimedByRunId" in error &&
-    typeof error.claimedByRunId === "string"
-  );
-}
-
 export function createHookConflictError(
   token: string,
   conflictingRunId: string,

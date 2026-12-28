@@ -205,7 +205,7 @@ invoke_agent <agent>
   └── agent.channel.deliver
 ```
 
-A `chat` span directly under `invoke_agent` is a [compaction](../concepts/execution-model-and-durability#compaction-handoff) summary request made during the turn. It carries `ai.settings.context.eve.compaction.request=summary`, so you can sum or exclude compaction usage and cost. A compaction between turns, such as one `session.compact()` starts, has no turn and exports no span.
+A `chat` span directly under `invoke_agent` is a [compaction](../concepts/default-harness#compaction) summary request made during the turn. It carries `ai.settings.context.eve.compaction.request=summary`, so you can sum or exclude compaction usage and cost. A compaction between turns, such as one `session.compact()` starts, has no turn and exports no span.
 
 An `agent.channel.deliver` span records the channel posting something a person reads: the final reply or a request for input, such as an approval. It also records any channel event the channel failed to deliver. `agent.channel.delivery.outcome` is `completed` or `failed`. A failed delivery sets `error.type`, such as `reply_undelivered` or `channel_handler_failed`, and `eve.error.id`, the error ID in the server logs. `completed` means the channel's handler finished without reporting a failure. It doesn't confirm that the provider showed the message.
 
@@ -245,16 +245,3 @@ When AI Gateway reports [session affinity](https://vercel.com/docs/ai-gateway/mo
 | `vercel.ai_gateway.affinity.outcome`            | What affinity did, such as `promoted`, `confirmed`, or `no_pin` |
 | `vercel.ai_gateway.affinity.pinned_provider`    | Provider the session's pin named                                |
 | `vercel.ai_gateway.affinity.displaced_provider` | Provider that would have gone first, when the pin moved it      |
-
-## Session handover events
-
-When a session moves to a new workflow run, after a deployment change or [compaction](../concepts/execution-model-and-durability#compaction-handoff), Workflow step spans include these events:
-
-- `eve.session.handover.forwarding_started`: the previous run starts sending its buffered messages, even when the buffer is empty.
-- `eve.session.handover.part_submitted`: eve saved one buffered part for the new run.
-- `eve.session.handover.final_submitted`: eve saved the final marker. The new run may not have processed it yet.
-- `eve.session.handover.inbox_unblocked`: a turn step in the new run sees that every buffered part and the final marker were applied.
-
-Join the two runs with `eve.session.id` and `eve.handoff.attempt_key`. `workflow.run.id` identifies the run that emitted the event, and submission events also include `eve.handoff.destination_run_id`. Counts and part indexes describe the transfer without message content. Step retries can repeat events, so tell them apart by step ID and `eve.handoff.step_attempt` instead of counting events.
-
-The new run records `eve.handoff.applied_at_ms` on Workflow's replay-stable clock (`eve.handoff.applied_at_clock: workflow`). That value is logical event time, not host time. The event's own timestamp is when the next turn step exports it, so the new run emits no event until a later turn step runs. An abandoned handover emits no success event.

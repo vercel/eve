@@ -2,7 +2,7 @@ import type { Runtime } from "#channel/types.js";
 import { dehydrateStepArguments, hydrateStepArguments } from "@workflow/core/serialization";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
 import { sessionLineStore } from "#execution/hosts.js";
-import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
+import type { WorkflowEntryInput } from "#execution/session/entry-input.js";
 import type { DeliveryScheduler } from "#hosts/local/actor.js";
 import { createLocalRuntime, type LocalRuntime, type StepHost } from "#hosts/local/runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
@@ -182,7 +182,7 @@ export interface InProcessEntryRun {
 }
 
 export async function startInProcessEntry(
-  entry: InitialWorkflowEntryInput,
+  entry: WorkflowEntryInput,
   options: {
     readonly callbackBaseUrl?: string;
     readonly stepFaults?: StepFaults;
@@ -228,8 +228,7 @@ export async function startInProcessEntry(
   );
   for (const { body, workflowId } of options.workflows ?? [])
     runtime.registerWorkflow(workflowId, body);
-  const { ownerDeploymentId: _, ...initial } = entry;
-  ({ sessionId } = await runtime.startEntry(initial));
+  ({ sessionId } = await runtime.startEntry(entry));
   return {
     runId: sessionId,
     readable: sessionLineStore(sessionId).readable(sessionId),

@@ -128,7 +128,7 @@ export interface Session extends SessionReader {
     options: SessionRespondOptions,
   ): Promise<Delivery>;
   cancel(options?: SessionControlOptions & { readonly turnId?: string | null }): Promise<Delivery>;
-  /** Prepares an idle session on the deployment accepting this request, without a model turn. */
+  /** Prewarms this session without a model turn where the active runtime supports it. */
   prewarm(): Promise<PrewarmSessionResult>;
   clear(options?: SessionControlOptions): Promise<Delivery>;
   compact(options?: SessionControlOptions): Promise<Delivery>;

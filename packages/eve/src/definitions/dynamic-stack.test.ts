@@ -136,7 +136,6 @@ async function withLocalDynamicSession(
     try {
       const { sessionId } = await local.startEntry({
         input: options.input as never,
-        kind: "initial",
         serializedContext: {
           ...buildSerializedContext({
             auth: { ...ALICE },

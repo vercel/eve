@@ -66,7 +66,6 @@ const LEGACY_WORKFLOW_FILES = new Map([
   ["hosts/workflow/sandbox/bash-job-workflow", "execution/sandbox/bash-job-workflow"],
   ["hosts/workflow/session/end-sandbox-step", "execution/session/end-sandbox-step"],
   ["hosts/workflow/session/entry", "execution/session/entry"],
-  ["hosts/workflow/session/handoff-steps", "execution/session/handoff-steps"],
   ["hosts/workflow/session/idle-sandbox-step", "execution/session/idle-sandbox-step"],
   ["hosts/workflow/session/ingest-delivery-step", "execution/session/ingest-delivery-step"],
   ["hosts/workflow/session/prewarm-step", "execution/session/prewarm-step"],

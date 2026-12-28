@@ -1,15 +1,4 @@
-import { getRun, getWorld } from "#hosts/workflow/world.js";
-
-export async function assertSessionAnchorKeyAvailable(sessionId: string): Promise<void> {
-  const world = await getWorld();
-  if (world.getEncryptionKeyForRun === undefined) return;
-  const { deploymentId } = await world.runs.get(sessionId, { resolveData: "none" });
-  await world.getEncryptionKeyForRun(sessionId, { deploymentId });
-}
-
-export async function getWorldDeploymentId(): Promise<string> {
-  return await (await getWorld()).getDeploymentId();
-}
+import { getRun } from "#hosts/workflow/world.js";
 
 export async function readFirstRunNamespaceValue(
   runId: string,

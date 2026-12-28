@@ -1,11 +1,7 @@
 // @linux-only: session inbox hooks on Workflow
 import { describe, expect, it } from "vitest";
 
-import {
-  sessionCommandInboxWorkflow,
-  sessionInboxForceClaimWorkflow,
-  sessionInboxTakeoverWorkflow,
-} from "#testing/session-inbox-workflow.js";
+import { sessionCommandInboxWorkflow } from "#testing/session-inbox-workflow.js";
 import { sessionHookPumpWorkflow } from "#testing/workflow-fixtures/session-hook-pump-workflow.js";
 import { waitForHook, startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { getHookByToken, resumeHook, start } from "#hosts/workflow/runtime/runtime.js";
@@ -57,32 +53,4 @@ describe("session command inbox integration", () => {
       if (status === "pending" || status === "running") await run.cancel();
     }
   });
-
-  it("keeps payloads accepted before a forced takeover and can take the address back", async () => {
-    const token = "http:session-inbox:takeover";
-    const physicalToken = sessionInboxHookToken(token);
-    const owner = await start(sessionInboxTakeoverWorkflow, [{ token }]);
-    const runs: { cancel(): Promise<unknown>; status: Promise<string> }[] = [owner];
-    try {
-      await waitForHook(owner, { token: physicalToken });
-      const before = [send("one"), send("two")];
-      for (const payload of before) await resumeHook(physicalToken, payload);
-
-      const claimer = await start(sessionInboxForceClaimWorkflow, [{ token }]);
-      runs.push(claimer);
-      await claimer.returnValue;
-      await resumeHook(physicalToken, send("three"));
-
-      await expect(owner.returnValue).resolves.toEqual({
-        afterReclaim: send("three"),
-        beforeTakeover: before,
-      });
-    } finally {
-      for (const run of runs) if ((await run.status) === "running") await run.cancel();
-    }
-  });
 });
-
-function send(message: string) {
-  return { kind: "send", payload: { message } } as const;
-}

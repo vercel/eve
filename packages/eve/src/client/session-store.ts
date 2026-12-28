@@ -159,7 +159,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
 
   /**
    * Creates an idle session, sharing creation with sends already in flight, or
-   * prepares an existing session's idle owner without a model turn.
+   * prewarms an existing session without a model turn.
    */
   async prewarm(): Promise<void> {
     if (this.#session !== undefined) return await this.#prepare(this.#session);

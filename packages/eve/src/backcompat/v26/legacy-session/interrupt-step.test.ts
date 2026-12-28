@@ -34,7 +34,6 @@ function fixture(turnId = ""): PreparedLegacySession {
     ...importConversation(session),
     serializedContext: {},
     sessionTimeoutMs: false,
-    deploymentId: "new",
     input: {
       retention: undefined,
       completionToken: "old:completion",

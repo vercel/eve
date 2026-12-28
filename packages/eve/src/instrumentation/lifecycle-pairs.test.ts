@@ -178,7 +178,6 @@ describe("instrumentation lifecycle event pairs", () => {
       });
       const { sessionId: runId } = await local.startEntry({
         input: { message: "Deploy it." },
-        kind: "initial",
         serializedContext: {
           ...buildSerializedContext({ auth: { ...ALICE }, channelKind: "http", continuationToken }),
           "eve.capabilities": { requestInput: true },

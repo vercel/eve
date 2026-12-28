@@ -552,13 +552,11 @@ function checkRule45(file, allowlist, violations) {
 // ---------- Rule 46: tasks own their records and model text ----------
 
 const TASK_RENDER_FILE = "packages/eve/src/execution/tasks/render.ts";
-const CHECKPOINT_MIGRATIONS_FILE =
-  "packages/eve/src/backcompat/checkpoints/checkpoint-migrations.ts";
 const TASK_MODEL_MARKERS = ["<task_result", "[Tasks]", "Started task ", "Sent to task "];
 
 function checkRule46(file, violations) {
   if (!file.posix.startsWith(EVE_SRC) || file.posix.endsWith(".test.ts")) return;
-  const checkKey = file.posix !== CHECKPOINT_MIGRATIONS_FILE && file.content.includes("eve.work");
+  const checkKey = file.content.includes("eve.work");
   const checkMarkers =
     file.posix !== TASK_RENDER_FILE && TASK_MODEL_MARKERS.some((m) => file.content.includes(m));
   if (!checkKey && !checkMarkers) return;
@@ -574,7 +572,7 @@ function checkRule46(file, violations) {
           file,
           ast,
           node,
-          "names legacy eve.work running-work state outside backcompat/checkpoints/checkpoint-migrations.ts. Store workflow tool state in unified TurnState continuations.",
+          "names legacy eve.work running-work state. Store workflow tool state in unified TurnState continuations.",
         );
       }
       if (checkMarkers) {
@@ -693,16 +691,12 @@ function checkRule49(file, violations) {
 const HUMAN_INPUT_DIR = "packages/eve/src/harness/hitl/";
 const HITL_PUBLIC_MODULES = new Set([
   "#harness/hitl/index.js",
-  "#harness/hitl/view.js",
   "#harness/hitl/approval-prompt.js",
   "#harness/hitl/budget-request.js",
   "#harness/hitl/relays.js",
   "#harness/hitl/sign-ins.js",
 ]);
-const HITL_REQUESTS_READERS = new Set([
-  "packages/eve/src/harness/session-machine/commit.ts",
-  "packages/eve/src/backcompat/checkpoints/checkpoint-migrations.ts",
-]);
+const HITL_REQUESTS_READERS = new Set(["packages/eve/src/harness/session-machine/commit.ts"]);
 
 export function checkRule50(file, violations) {
   if (
@@ -716,7 +710,7 @@ export function checkRule50(file, violations) {
   checkImports(file, violations, 50, (_imp, resolved) => {
     if (!resolved.startsWith("#harness/hitl/") || HITL_PUBLIC_MODULES.has(resolved)) return;
     if (resolved === "#harness/hitl/requests.js" && HITL_REQUESTS_READERS.has(file.posix)) return;
-    return "imports the human-in-the-loop lifecycle's internals. Reach it through `#harness/hitl/index.js`, or use the read-only `#harness/hitl/view.js` from workflow bodies.";
+    return "imports the human-in-the-loop lifecycle's internals. Reach it through `#harness/hitl/index.js`.";
   });
 }
 
@@ -1146,7 +1140,6 @@ const HOST_NEUTRAL_FILES = new Set([
   "packages/eve/src/execution/session/next-input.ts",
   "packages/eve/src/execution/session/turn-step.ts",
   "packages/eve/src/execution/session/owner-boot.ts",
-  "packages/eve/src/execution/session/checkpoint.ts",
   "packages/eve/src/execution/session/step-state-delta.ts",
   "packages/eve/src/execution/session-inbox/inbox.ts",
 ]);
@@ -1228,7 +1221,6 @@ export function checkRule71(file, violations) {
 
 const PUBLIC_SERVER_FORBIDDEN_IMPORTS = new Set([
   "#hosts/workflow/runtime/workflow-runtime.js",
-  "#hosts/workflow/runtime/session-prewarm.js",
   "#execution/session-event-stream.js",
   "#hosts/workflow/runtime/runtime.js",
 ]);
@@ -1443,7 +1435,6 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "execution/session/program.ts": [
       "runtime/settle-cancelled-turn-step.js",
       "session/emit-data-step.js",
-      "session/handoff.js",
       "session/idle-sandbox-step.js",
       "session/prewarm-step.js",
       "session/settle-control-delivery-step.js",

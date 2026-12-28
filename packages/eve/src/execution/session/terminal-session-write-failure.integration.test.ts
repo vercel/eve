@@ -56,8 +56,6 @@ it("does not report an expired session as failed when its terminal stream close 
 
     const run = await startSessionOwner(workflowEntry, [
       {
-        kind: "initial",
-        ownerDeploymentId: "dpl_inline",
         input: { message: "Say hello." },
         serializedContext: buildSerializedContext({
           channelKind: "channel:terminal-write-failure",

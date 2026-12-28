@@ -94,19 +94,13 @@ export const sessions = {
   },
 
   /**
-   * Prepares an idle session to move onto the deployment running this code,
-   * without starting a model turn. Runs without channel auth, so check that the
-   * caller may prewarm the session before passing an ID from a request.
+   * Prewarms an existing session without starting a model turn where the active
+   * runtime supports it. Runs without channel auth, so check that the caller may
+   * prewarm the session before passing an ID from a request.
    */
   async prewarm(sessionId: string): Promise<PrewarmSessionResult> {
     const runtime = await activeServerSessionRuntime();
-    if (runtime.prewarmSession !== undefined) {
-      return await runtime.prewarmSession(sessionId);
-    }
-    return await runtime.dispatchSession({
-      command: { kind: "prewarm" },
-      sessionId,
-    });
+    return (await runtime.prewarmSession?.(sessionId)) ?? { status: "unsupported" };
   },
 
   /**

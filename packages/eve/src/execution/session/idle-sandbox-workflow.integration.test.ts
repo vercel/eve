@@ -74,8 +74,6 @@ describe("idle sandbox stop on the workflow host", () => {
     await runtime.run(async () => {
       const run = await startSessionOwner(workflowEntry, [
         {
-          kind: "initial",
-          ownerDeploymentId: "dpl_inline",
           sessionTimeoutMs: false,
           input: { message: "Alice asks to prepare the api service." },
           serializedContext: {
@@ -118,8 +116,6 @@ describe("idle sandbox stop on the workflow host", () => {
     await runtime.run(async () => {
       const run = await startSessionOwner(workflowEntry, [
         {
-          kind: "initial",
-          ownerDeploymentId: "dpl_inline",
           sessionTimeoutMs: false,
           input: { message: "Alice opens the project notes." },
           serializedContext: {

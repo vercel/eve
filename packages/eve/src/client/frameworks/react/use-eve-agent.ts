@@ -158,10 +158,10 @@ export interface UseEveAgentOptions<
   /** Keep following while the committed view matches; local obligations always keep the stream open. @default () => true */
   readonly followWhile?: (view: SessionStoreSnapshot["view"]) => boolean;
   /**
-   * Create a session or prepare its existing idle owner when true. React observes
-   * this value across renders; changing it from false to true prepares the current
-   * session, and `newSession()` checks the latest rendered value before preparing
-   * the next session.
+   * Create or prewarm a session when true. React observes this value across
+   * renders; changing it from false to true prewarms the current session, and
+   * `newSession()` checks the latest rendered value before preparing the next
+   * session.
    *
    * Changing the value to false does not discard an existing session or abort
    * session creation already in flight.

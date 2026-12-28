@@ -6,7 +6,6 @@ import {
   type InboxHook,
   type RememberedInboxOwner,
 } from "#hosts/workflow/session-inbox/handle.js";
-import type { SessionPrewarmPayload } from "#execution/session-inbox/prewarm-payload.js";
 import type { SessionFailurePayload } from "#execution/session-inbox/inbox.js";
 import { HookNotFoundError, WorkflowWorldError } from "@workflow/errors";
 import { startHookId } from "@workflow/world";
@@ -55,12 +54,7 @@ export interface ResumedSessionInboxHook {
 
 export async function resumeSessionInbox(
   address: string | SessionInboxAddress,
-  command:
-    | DeliverHookPayload
-    | SessionCommand
-    | SessionTimeoutHookPayload
-    | SessionFailurePayload
-    | SessionPrewarmPayload,
+  command: DeliverHookPayload | SessionCommand | SessionTimeoutHookPayload | SessionFailurePayload,
 ): Promise<ResumedSessionInboxHook> {
   command = withPreV27Answers(command);
   const token = logicalSessionToken(address);
@@ -88,7 +82,7 @@ export async function resumeSessionInbox(
         };
       }
     }
-    if (command.kind === "session-failure" || command.kind === "session-prewarm") throw error;
+    if (command.kind === "session-failure") throw error;
     return await resumeLegacyInbox(token, command).catch(rethrowUnsupportedAsNotFound);
   }
   if (remembered !== undefined && remembered.hook.hookId !== hook.hookId)

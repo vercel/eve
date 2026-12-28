@@ -48,7 +48,6 @@ type QueuedSessionInput = QueuedDelivery | QueuedControl | QueuedAuthorization;
 export interface TurnSelection {
   readonly context?: readonly string[];
   readonly delivery: DeliverHookPayload;
-  readonly handoffEligible: boolean;
   readonly kind: "turn";
   readonly sequences: readonly number[];
 }
@@ -61,23 +60,9 @@ export class SessionInputQueue {
   private readonly entries: QueuedSessionInput[] = [];
   private readonly admittedKeys: Set<string>;
   private nextSequence = 0;
-  private prewarmDeploymentId: string | undefined;
-
-  prepareOnDeployment(deploymentId: string): void {
-    this.prewarmDeploymentId = deploymentId;
-  }
-  takePrewarmDeployment(): string | undefined {
-    const target = this.prewarmDeploymentId;
-    this.prewarmDeploymentId = undefined;
-    return target;
-  }
 
   constructor(admittedDeliveryKeys: readonly string[]) {
     this.admittedKeys = new Set(admittedDeliveryKeys);
-  }
-
-  get admittedDeliveryKeys(): readonly string[] {
-    return [...this.admittedKeys];
   }
 
   isDuplicate(delivery: DeliverHookPayload): boolean {
@@ -100,7 +85,6 @@ export class SessionInputQueue {
         this.admittedKeys.delete(this.admittedKeys.values().next().value!);
       }
     }
-    this.prewarmDeploymentId = undefined;
     const admission = { delivery, sequence: this.nextSequence++ };
     this.entries.push({ ...admission, kind: "delivery" });
     return admission;
@@ -219,13 +203,12 @@ export class SessionInputQueue {
     return {
       ...contextOf(steering),
       delivery: combine(steering),
-      handoffEligible: false,
       kind: "turn",
       sequences: steering.map(({ sequence }) => sequence),
     };
   }
 
-  takeNext(options?: { readonly freshSequence?: number }): SessionInputSelection | undefined {
+  takeNext(): SessionInputSelection | undefined {
     this.retain((entry) => entry.kind !== "authorization");
     const first = this.entries.shift() as QueuedDelivery | QueuedControl | undefined;
     if (first === undefined) return undefined;
@@ -240,11 +223,6 @@ export class SessionInputQueue {
     return {
       ...contextOf(turnEntries),
       delivery: combined,
-      handoffEligible:
-        sequences.length === 1 &&
-        sequences[0] === options?.freshSequence &&
-        combined.caller === undefined &&
-        this.entries.length === 0,
       kind: "turn",
       sequences,
     };

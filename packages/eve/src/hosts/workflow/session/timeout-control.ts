@@ -13,8 +13,7 @@ export function createSessionTimeoutControl(
 ): SessionTimeoutControl | undefined {
   const { retention, sessionId, timeoutMs } = input;
   if (timeoutMs === false) return undefined;
-  let lastActivityAt =
-    input.deadline === undefined ? Date.now() : input.deadline.getTime() - timeoutMs;
+  let lastActivityAt = Date.now();
   let active: { readonly runId: string } | undefined;
   let startup: Promise<void> | undefined;
 
@@ -31,10 +30,6 @@ export function createSessionTimeoutControl(
   };
 
   return {
-    getDeadline(): Date {
-      return new Date(lastActivityAt + timeoutMs);
-    },
-
     async dispose(): Promise<void> {
       try {
         await startup;

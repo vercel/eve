@@ -290,9 +290,7 @@ async function buildRouteArgs(input: {
     );
   };
   const adapter = channel.adapter ?? { kind: "channel" };
-  const acceptedDeploymentId = await resolveAcceptedDeploymentId(config);
   const deliverySource = {
-    acceptedDeploymentId,
     channelKind,
     channelName,
     requestId,
@@ -393,26 +391,6 @@ async function buildRouteArgs(input: {
     turnPolicy: channel.turnPolicy,
     waitUntil,
   });
-}
-
-export async function resolveAcceptedDeploymentId(
-  config: NitroArtifactsConfig,
-): Promise<string | undefined> {
-  const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
-  if (hosted !== undefined && hosted.length > 0) return validateDeploymentId(hosted);
-
-  if (config.kind === "development") {
-    return undefined;
-  }
-  const { workflowRuns } = await import("#hosts/runtime/workflow-host.js");
-  return validateDeploymentId(await workflowRuns.getWorldDeploymentId());
-}
-
-function validateDeploymentId(deploymentId: string): string {
-  if (deploymentId.length === 0 || deploymentId === "latest") {
-    throw new Error("Channel ingress could not resolve an exact deployment id.");
-  }
-  return deploymentId;
 }
 
 export function readVercelRequestId(headers: Headers): string | undefined {

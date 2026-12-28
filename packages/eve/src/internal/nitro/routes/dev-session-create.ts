@@ -7,7 +7,6 @@ import type { EveAuthResult } from "#eve-channel/types.js";
 import { createLogger, logError } from "#context/logging.js";
 import {
   readVercelRequestId,
-  resolveAcceptedDeploymentId,
   withDevelopmentVercelOidcContext,
 } from "#internal/nitro/routes/channel-dispatch.js";
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
@@ -99,7 +98,6 @@ export async function handleDevSessionCreateRequest(
     adapter.kind;
   const requestId = readVercelRequestId(request.headers);
   const delivery = createChannelDeliveryMetadata({
-    acceptedDeploymentId: await resolveAcceptedDeploymentId(config),
     channelKind,
     channelName,
     requestId,

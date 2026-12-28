@@ -209,10 +209,6 @@ test("rule 50 keeps requests storage private with only the save and migration ex
 
     const readers = [];
     checkRule50(makeFile(file, 'import { readHitlState } from "#harness/hitl/index.js";'), readers);
-    checkRule50(
-      makeFile(file, 'import { holdsHitlRequests } from "#harness/hitl/view.js";'),
-      readers,
-    );
     assert.equal(readers.length, 0);
   }
 
@@ -226,17 +222,15 @@ test("rule 50 keeps requests storage private with only the save and migration ex
   );
   assert.equal(relativeViolations.length, 1);
 
-  for (const file of [
-    "packages/eve/src/harness/session-machine/commit.ts",
-    "packages/eve/src/backcompat/checkpoints/checkpoint-migrations.ts",
-  ]) {
-    const violations = [];
-    checkRule50(
-      makeFile(file, 'import * as requests from "#harness/hitl/requests.js";'),
-      violations,
-    );
-    assert.equal(violations.length, 0);
-  }
+  const commitViolations = [];
+  checkRule50(
+    makeFile(
+      "packages/eve/src/harness/session-machine/commit.ts",
+      'import * as requests from "#harness/hitl/requests.js";',
+    ),
+    commitViolations,
+  );
+  assert.equal(commitViolations.length, 0);
 });
 
 test("rule 51 counts fact builder imports, member commitOf calls, and inline fact objects", () => {
@@ -630,7 +624,7 @@ test("rule 66 counts #hosts/workflow/* imports in host-neutral/local files and s
   checkRule66(
     makeFile(
       "packages/eve/src/execution/session/program.ts",
-      'import "#hosts/workflow/session/emit-data-step.js";\nimport "#hosts/workflow/session/handoff.js";',
+      'import "#hosts/workflow/session/emit-data-step.js";\nimport "#hosts/workflow/session/idle-sandbox-step.js";',
     ),
     violations,
     state,

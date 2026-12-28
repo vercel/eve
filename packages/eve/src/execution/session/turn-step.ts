@@ -13,7 +13,7 @@ import { createEveCoreHost } from "#hosts/register-eve-host.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
 import { channelOf } from "#definitions/frame.js";
 import { bindTurnCallerContext } from "#hosts/workflow/subagents/parent-notification.js";
-import type { Commit, HandleEventFn } from "#harness/types.js";
+import type { Commit } from "#harness/types.js";
 import { deriveSessionTitle } from "#execution/eve-workflow-attributes.js";
 import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
@@ -125,7 +125,6 @@ import { createLogger, formatError } from "#context/logging.js";
 import { planAdmission, type DeliveryAdmission } from "#execution/session/delivery-facts.js";
 import { getAdapterKind } from "#channel/adapter.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
-import { eventsOf } from "#harness/publication.js";
 import { createTurnEventHandler } from "#execution/session/turn-event-handler.js";
 import {
   forgetSessionLive,
@@ -424,24 +423,13 @@ async function runSessionStepBody(
       : AbortSignal.any([input.abortSignal, hookCancellation.signal]);
   try {
     const sessionUsageLimit = agent.settings.limits?.sessionUsage;
-    let compacted = false;
-    const emitTurnEvent = createTurnEventHandler({
+    const handleEvent = createTurnEventHandler({
       abortSignal,
       canCancelTurn: input.input?.control === undefined,
       conversation: initialSession.history,
       hookCancellation,
       publisher,
     });
-    const handleEvent: HandleEventFn = async (publication, messages) => {
-      const completesCompaction = eventsOf(publication).some(
-        (event) =>
-          event.type === "context.settled" &&
-          event.data.kind === "compaction" &&
-          event.data.outcome === "completed",
-      );
-      if (completesCompaction) compacted = true;
-      await emitTurnEvent(publication, messages);
-    };
     const previousAdapterState =
       delivery !== undefined && !startedBetweenTurns
         ? structuredClone(adapterCtx.state)
@@ -932,7 +920,7 @@ async function runSessionStepBody(
         ? { ...resolvedResult, statusKeepalive }
         : resolvedResult;
     if (durableResult.action === "done") await publisher.writer.close();
-    return compacted ? { ...durableResult, compacted: true } : durableResult;
+    return durableResult;
   } finally {
     void ensureInstrumentationFlush(pendingFlush);
     await publisher.release();

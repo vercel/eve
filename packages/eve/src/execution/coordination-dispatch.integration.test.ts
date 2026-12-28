@@ -87,8 +87,6 @@ async function runUntilSessionEnds(
 ): Promise<string> {
   const run = await startSessionOwner(workflowEntry, [
     {
-      kind: "initial",
-      ownerDeploymentId: "dpl_inline",
       input: { message },
       ...(options?.retention !== undefined && { retention: options.retention }),
       serializedContext: buildSerializedContext({ channelKind: "http" }),

@@ -6,7 +6,7 @@ import { serializeContext } from "#execution/session/serialize-context.js";
 import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
 import { agentLimits } from "#execution/core/effective-agent-config.js";
 import { buildRunContext } from "#execution/runtime-context.js";
-import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
+import type { WorkflowEntryInput } from "#execution/session/entry-input.js";
 import { initializeSessionInstrumentation } from "#instrumentation/runtime.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import {
@@ -41,7 +41,7 @@ export type SessionRuntimeConfig = CompiledSessionRuntimeConfig | AgentSessionRu
 export interface PreparedInitialEntry {
   readonly input: RunInput;
   readonly agent: SessionAgent;
-  readonly entry: Omit<InitialWorkflowEntryInput, "ownerDeploymentId">;
+  readonly entry: WorkflowEntryInput;
   readonly serializedContext: Record<string, unknown>;
 }
 
@@ -109,7 +109,6 @@ export async function prepareInitialEntry(
     -readonly [K in keyof PreparedInitialEntry["entry"]]: PreparedInitialEntry["entry"][K];
   } = {
     idempotencyKey: input.idempotencyKey,
-    kind: "initial",
     input: input.input,
     serializedContext,
   };

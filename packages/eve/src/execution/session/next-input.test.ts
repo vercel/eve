@@ -5,11 +5,7 @@ import type { DeliverHookPayload, SessionAuthContext } from "#channel/types.js";
 import { nextTurnDelivery } from "#execution/session/next-input.js";
 import { SessionInputQueue } from "#execution/session/input-queue.js";
 import { ingestDelivery } from "#execution/session/ingest-delivery.js";
-import type {
-  SessionInbox,
-  SessionInboxHandle,
-  SessionInboxPayload,
-} from "#execution/session-inbox/inbox.js";
+import type { SessionInbox, SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { pendingContinuation } from "#definitions/continuation.js";
 
@@ -34,16 +30,12 @@ interface ScriptedRead {
   readonly result: IteratorResult<SessionInboxPayload>;
 }
 
-type MockInbox = SessionInbox &
-  Pick<SessionInboxHandle, "awaitingHandover" | "whenHandoverSettled">;
+type MockInbox = SessionInbox;
 
 function createMockInbox(reads: readonly ScriptedRead[]): MockInbox {
   const remaining = [...reads];
 
   return {
-    awaitingHandover: false,
-    async whenHandoverSettled() {},
-    claimedTokens: [],
     ownerRunId: () => "owner-1",
     takeLeading: () => [],
     async claimSessionHook() {},
@@ -67,7 +59,6 @@ function createMockInbox(reads: readonly ScriptedRead[]): MockInbox {
     onInterrupt() {
       return () => {};
     },
-    restore() {},
   };
 }
 
@@ -177,30 +168,6 @@ describe("nextTurnDelivery", () => {
     });
   });
 
-  it("holds a continuation behind input an awaited handover still holds back", async () => {
-    vi.mocked(pendingContinuation).mockReturnValue(continuation);
-    let settled = false;
-    const reads = [messageRead("Alice asks for the appendix.")];
-    const inbox = {
-      ...createMockInbox(reads),
-      get awaitingHandover() {
-        return !settled;
-      },
-      hasPending: () => settled && reads.length > 0,
-      async next() {
-        return reads.shift()?.result.value;
-      },
-      async whenHandoverSettled() {
-        settled = true;
-      },
-    };
-
-    await expect(nextTurnDelivery({ ...batchingInputFor([]), inbox })).resolves.toMatchObject({
-      delivery: { payloads: [{ message: "Alice asks for the appendix." }] },
-      kind: "turn",
-    });
-  });
-
   it("retains an accepted cancel's identity when background tasks must stop", async () => {
     const inbox = createMockInbox([
       { result: { done: false, value: { kind: "cancel", deliveryId: "cancel-tasks" } } },
@@ -266,42 +233,6 @@ describe("nextTurnDelivery", () => {
       context: ["Subagent task deploy was stopped."],
       delivery: followUp,
       kind: "turn",
-    });
-  });
-
-  it("reports a sole conversation delivery with its single admission", async () => {
-    const delivery: DeliverHookPayload = {
-      kind: "deliver",
-      payloads: [{ message: "continue on the accepting deployment" }],
-    };
-    const input = batchingInputFor([delivery]);
-
-    await expect(nextTurnDelivery(input)).resolves.toMatchObject({
-      delivery,
-      handoffEligible: false,
-      kind: "turn",
-    });
-  });
-
-  it("considers a sole pumped delivery an idle handoff candidate", async () => {
-    const input = batchingInputFor([]);
-    const inbox = createMockInbox([messageRead("next turn")]);
-
-    await expect(nextTurnDelivery({ ...input, inbox })).resolves.toMatchObject({
-      kind: "turn",
-      handoffEligible: true,
-      delivery: { payloads: [{ message: "next turn" }] },
-    });
-  });
-
-  it("does not hand off the first delivery in a buffered burst", async () => {
-    const input = batchingInputFor([]);
-    const inbox = createMockInbox([messageRead("first"), messageRead("second")]);
-
-    await expect(nextTurnDelivery({ ...input, inbox })).resolves.toMatchObject({
-      kind: "turn",
-      handoffEligible: false,
-      delivery: { payloads: [{ message: "first" }] },
     });
   });
 

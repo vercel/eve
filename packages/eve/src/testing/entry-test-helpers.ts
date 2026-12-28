@@ -1,11 +1,9 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { expect } from "vitest";
-import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
+import { captureTurnEvents } from "#testing/events.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
 
 export function buildSerializedContext(overrides: {
-  acceptedDeploymentId?: string;
   audience?: "public" | "private" | "unknown";
   auth?: Record<string, unknown>;
   channelKind: string;
@@ -40,7 +38,6 @@ export function buildSerializedContext(overrides: {
     };
   }
   context["eve.channelDelivery"] = {
-    acceptedDeploymentId: overrides.acceptedDeploymentId,
     channelKind: overrides.channelKind,
     channelName: "test",
     deliveryId: "delivery-initial",
@@ -52,17 +49,6 @@ export function buildSerializedContext(overrides: {
     context["eve.parentSession"] = overrides.parent;
   }
   return context;
-}
-
-export function expectSingleTurn(events: readonly SessionStreamEvent[], turnId: string): void {
-  expect(filterEventsByType(events, "turn.started")).toHaveLength(1);
-  const eventTurnIds = events.flatMap((event) => {
-    if (!("data" in event) || typeof event.data !== "object" || event.data === null) return [];
-    if (!("turnId" in event.data) || typeof event.data.turnId !== "string") return [];
-    return [event.data.turnId];
-  });
-  expect(eventTurnIds.length).toBeGreaterThan(0);
-  expect(new Set(eventTurnIds)).toEqual(new Set([turnId]));
 }
 
 export interface CapturedEventStream {
@@ -99,12 +85,11 @@ export async function withTimeout<T>(promise: Promise<T>, label: string): Promis
   }
 }
 
-export function handoffFollowUp(acceptedDeploymentId: string, message: string, deliveryId: string) {
+export function followUpSend(message: string, deliveryId: string) {
   return {
     turnPolicy: "queue" as const,
     auth: null,
     delivery: {
-      acceptedDeploymentId,
       channelKind: "http",
       channelName: "test",
       deliveryId,

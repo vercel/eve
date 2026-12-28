@@ -36,7 +36,6 @@ import {
 } from "#execution/session/workflow-tool-run.js";
 import {
   hasWorkingDetachedTasks,
-  idleResumableWorkflowTasks,
   isContinuationWakeMessage,
   toContinuationWake,
 } from "#execution/tools/workflow/continuation-state.js";
@@ -46,7 +45,6 @@ import { settleCancelledTurnStep } from "#hosts/workflow/runtime/settle-cancelle
 import { finalizeSession, type SessionTerminalOutcome } from "#execution/session/finalization.js";
 import { type SessionInboxHandle } from "#execution/session-inbox/inbox.js";
 import type { SessionTimeoutControl } from "#execution/session/timeout.js";
-import type { SessionHandoff } from "#hosts/workflow/session/handoff.js";
 import { prewarmSessionStep } from "#hosts/workflow/session/prewarm-step.js";
 import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
 import type { SandboxRunning } from "#sandbox/state.js";
@@ -58,79 +56,36 @@ function createSafeOuterWorkflowError(): Error {
   return error;
 }
 
-export type SessionAnchor =
-  | {
-      readonly kind: "self";
-      readonly notify?: (result: WorkflowEntryResult) => Promise<void>;
-    }
-  | {
-      readonly kind: "successor";
-      readonly notify: (result: WorkflowEntryResult) => Promise<void>;
-    };
-
 export type SessionStart =
   | { readonly kind: "turn"; readonly input: DeliverHookPayload | undefined }
-  | { readonly kind: "first-message" }
-  | { readonly kind: "parked" };
+  | { readonly kind: "first-message" };
 
 export interface SessionBoot {
   readonly admittedDeliveryKeys: readonly string[];
-  readonly anchor: SessionAnchor;
   readonly caller: TurnCaller | undefined;
   readonly capabilities?: SessionCapabilities;
-  readonly compactFirst?: boolean;
-  readonly deploymentId: string;
   readonly history: HarnessModelMessage[];
   readonly initialTurnControl?: TurnControl;
-  readonly retireIdleTasks?: boolean;
+  readonly onComplete?: (result: WorkflowEntryResult) => Promise<void>;
   readonly start: SessionStart;
   readonly retention?: AgentWorkflowRetentionDefinition;
   readonly serializedContext: Record<string, unknown>;
   readonly sessionId: string;
   readonly sessionState: DurableSessionState;
   readonly sessionTimeoutControl?: SessionTimeoutControl;
-  readonly sessionTimeoutMs: number | false;
   readonly sessionWritable: WritableStream<Uint8Array>;
 }
 
-type SessionLoopOutcome =
-  | { readonly kind: "terminal"; readonly outcome: SessionTerminalOutcome }
-  | { readonly kind: "transferred" };
-
 type SessionActionResult =
   | { readonly action: TurnOutcome; readonly kind: "action" }
-  | SessionLoopOutcome;
+  | { readonly kind: "terminal"; readonly outcome: SessionTerminalOutcome };
 
 interface SessionProgress {
   caller: TurnCaller | undefined;
   turnId?: string;
 }
 
-export type SessionMoves = Pick<
-  SessionHandoff,
-  | "adoptTakeover"
-  | "awaitAnchoredResult"
-  | "disposeAnchor"
-  | "tryCompactionTransfer"
-  | "tryPrewarmTransfer"
-  | "tryTransfer"
->;
-
-const RETAINED: SessionMoves = {
-  adoptTakeover: async () => {
-    throw new Error("A session its host keeps in one place can't be taken over.");
-  },
-  awaitAnchoredResult: async () => {
-    throw new Error("A session its host keeps in one place never moves, so nothing anchors it.");
-  },
-  disposeAnchor: async () => {},
-  tryCompactionTransfer: async () => ({ kind: "retained", reason: "same-deployment" }),
-  tryPrewarmTransfer: async () => ({ kind: "retained", reason: "same-deployment" }),
-  tryTransfer: async () => ({ kind: "retained", reason: "same-deployment" }),
-};
-
 export interface SessionHost extends SessionTurnHost {
-  readonly moves?: SessionMoves;
   readonly toolStubs?: ToolStubHost;
 }
 
@@ -151,24 +106,18 @@ export async function runPreparedSession(
     sessionState: boot.sessionState,
   });
   const progress: SessionProgress = { caller: boot.caller };
-  const handoff = host.moves ?? RETAINED;
   let result: WorkflowEntryResult = { output: "", isError: true };
-  let loop: SessionLoopOutcome | undefined;
   let finalizing = false;
   try {
     result = await runServingToolStubs(host.toolStubs, scope, boot.sessionId, async () => {
+      let outcome: SessionTerminalOutcome;
       try {
-        loop = await runSessionLoop(boot, { cursor, host, inbox, progress });
+        outcome = await runSessionLoop(boot, { cursor, host, inbox, progress });
       } finally {
         await inbox.dispose();
       }
-      if (loop.kind === "transferred") {
-        if (boot.anchor.kind !== "self") return { output: "" };
-        result = await handoff.awaitAnchoredResult();
-        return result;
-      }
       finalizing = true;
-      result = await finalizeSession(loop.outcome, {
+      result = await finalizeSession(outcome, {
         caller: progress.caller,
         cursor,
         sessionWritable: boot.sessionWritable,
@@ -186,7 +135,7 @@ export async function runPreparedSession(
     throw createSafeOuterWorkflowError();
   } finally {
     await inbox.dispose();
-    await reportResultToAnchor(boot, result, handoff, loop);
+    await boot.onComplete?.(result);
   }
 }
 
@@ -218,24 +167,6 @@ export async function failSession(input: {
   throw createSafeOuterWorkflowError();
 }
 
-async function reportResultToAnchor(
-  boot: SessionBoot,
-  result: WorkflowEntryResult,
-  handoff: SessionMoves,
-  loop: SessionLoopOutcome | undefined,
-): Promise<void> {
-  switch (boot.anchor.kind) {
-    case "self":
-      await handoff.disposeAnchor();
-      await boot.anchor.notify?.(result);
-      return;
-    case "successor":
-      if (loop?.kind === "transferred") return;
-      await boot.anchor.notify(result);
-      return;
-  }
-}
-
 async function runSessionLoop(
   boot: SessionBoot,
   deps: {
@@ -244,9 +175,8 @@ async function runSessionLoop(
     readonly inbox: SessionInboxHandle;
     readonly progress: SessionProgress;
   },
-): Promise<SessionLoopOutcome> {
+): Promise<SessionTerminalOutcome> {
   const { cursor, host, inbox, progress } = deps;
-  const handoff = host.moves ?? RETAINED;
   const queue = new SessionInputQueue(boot.admittedDeliveryKeys);
   const unstarted: ControlSettlement[] = [];
   const unstartedData: DataEmittedData[] = [];
@@ -326,10 +256,6 @@ async function runSessionLoop(
       const running = sandboxMayBeRunning();
       if (running === undefined) idleWindow = undefined;
       if (running === undefined || idleWindow === "attempted" || sessionBusy()) return;
-      if (inbox.awaitingHandover) {
-        if (!(await beforeInbox(inbox.whenHandoverSettled()))) return;
-        continue;
-      }
       if (running.idleTimeoutMs > 0) {
         idleWindow ??= host.until(Date.now() + running.idleTimeoutMs);
         if (!(await beforeInbox(idleWindow)) || inbox.hasPending()) return;
@@ -346,12 +272,11 @@ async function runSessionLoop(
   };
 
   const nextParkedActivity = async (): Promise<
-    | Exclude<NextTurnInstruction, { kind: "workflow" | "cancel-working-tasks" | "prewarm" }>
+    | Exclude<NextTurnInstruction, { kind: "workflow" | "cancel-working-tasks" }>
     | {
         readonly kind: "continuation-wakes";
         readonly wakes: NonNullable<TurnStepPayload["continuationWakes"]>;
       }
-    | { readonly kind: "transferred" }
   > => {
     while (true) {
       if (timerError !== undefined) throw timerError.error;
@@ -366,25 +291,6 @@ async function runSessionLoop(
       });
       const next =
         timerFailure === undefined ? await delivery : await Promise.race([timerFailure, delivery]);
-      if (next.kind === "prewarm") {
-        if (
-          prewarmSettled &&
-          unstartedData.length === 0 &&
-          progress.caller === undefined &&
-          !hasWorkingDetachedTasks(cursor.sessionState.snapshot.session.state) &&
-          queue.pendingCount === 0 &&
-          !inbox.hasPending()
-        ) {
-          const deadline = sessionTimeout?.getDeadline();
-          const result = await handoff.tryPrewarmTransfer(
-            transferState(),
-            next.targetDeploymentId,
-            deadline,
-          );
-          if (result.kind === "transferred") return result;
-        }
-        continue;
-      }
       if (next.kind === "workflow") {
         if (isContinuationWakeMessage(next.message)) {
           const admits = runMessageBatchBudget();
@@ -417,9 +323,7 @@ async function runSessionLoop(
     }
   };
 
-  let turnControl =
-    boot.initialTurnControl ?? (boot.anchor.kind === "self" ? createTurnControl() : undefined);
-  let compactionHandoffDue = false;
+  let turnControl: TurnControl | undefined = boot.initialTurnControl ?? createTurnControl();
   const runTurn = async (payload: TurnStepPayload | undefined): Promise<TurnOutcome> => {
     const caller = progress.caller;
     const control = turnControl;
@@ -434,35 +338,14 @@ async function runSessionLoop(
     progress.turnId = undefined;
     sessionTimeout?.recordActivity();
     if (outcome.caller !== undefined) progress.caller = outcome.caller;
-    if (outcome.compacted === true) compactionHandoffDue = true;
     return outcome;
-  };
-  const transferState = () => ({
-    admittedDeliveryKeys: queue.admittedDeliveryKeys,
-    history: cursor.history,
-    serializedContext: cursor.serializedContext,
-    sessionState: cursor.sessionState,
-  });
-  const compactionHandoffReady = (): boolean =>
-    compactionHandoffDue &&
-    progress.caller === undefined &&
-    !hasWorkingDetachedTasks(cursor.sessionState.snapshot.session.state);
-  const tryCompactionHandoff = async (): Promise<SessionLoopOutcome | undefined> => {
-    if (!compactionHandoffReady() || queue.pendingCount > 0 || inbox.hasPending()) return undefined;
-    const transfer = await handoff.tryCompactionTransfer(transferState());
-    return transfer.kind === "transferred" ? transfer : undefined;
   };
   const runDeliveredTurn = async (
     next: Extract<NextTurnInstruction, { kind: "turn" }>,
-  ): Promise<SessionActionResult> => {
-    const transfer =
-      unstartedData.length > 0
-        ? { kind: "continue" as const }
-        : await handoff.tryTransfer(next, transferState());
-    if (transfer.kind === "transferred") return transfer;
+  ): Promise<TurnOutcome> => {
     if (next.delivery.caller !== undefined) progress.caller = next.delivery.caller;
     const payload = next.context === undefined ? {} : { context: next.context };
-    return { action: await runTurn({ ...payload, delivery: next.delivery }), kind: "action" };
+    return await runTurn({ ...payload, delivery: next.delivery });
   };
   const settleCancelledTurn = async (reportUsage: boolean, control?: ControlDelivery) => {
     const settled = await cursor.advanceWithHistory((state) =>
@@ -484,10 +367,6 @@ async function runSessionLoop(
         case "end":
           return { kind: "terminal", outcome: hookEnded(next.hook) };
         case "closed":
-          if (inbox.takenOver) return await handoff.adoptTakeover();
-          return { kind: "terminal", outcome: expired() };
-        case "transferred":
-          return next;
         case "expired":
           return { kind: "terminal", outcome: expired() };
         case "clear":
@@ -500,7 +379,7 @@ async function runSessionLoop(
             });
           continue;
         case "turn":
-          return await runDeliveredTurn(next);
+          return { action: await runDeliveredTurn(next), kind: "action" };
         case "continuation-wakes":
           return { action: await runTurn({ continuationWakes: next.wakes }), kind: "action" };
         case "cancel-turn":
@@ -509,21 +388,6 @@ async function runSessionLoop(
     }
   };
   const runInitialAction = async (): Promise<SessionActionResult> => {
-    if (
-      boot.retireIdleTasks === true &&
-      host.retireIdleTasks !== undefined &&
-      idleResumableWorkflowTasks(cursor.sessionState.snapshot.session.state).length > 0
-    ) {
-      await cursor.advance((state) => host.retireIdleTasks!(state));
-      const end = pendingSessionEnd(cursor.serializedContext);
-      if (end !== undefined) return { kind: "terminal", outcome: hookEnded(end.hook) };
-    }
-    if (boot.compactFirst === true) {
-      await runTurn({ control: "compact" });
-      compactionHandoffDue = false;
-      const end = pendingSessionEnd(cursor.serializedContext);
-      if (end !== undefined) return { kind: "terminal", outcome: hookEnded(end.hook) };
-    }
     switch (boot.start.kind) {
       case "first-message":
         awaitingFirstInput = true;
@@ -545,8 +409,6 @@ async function runSessionLoop(
             prewarmSettled = true;
           });
         return await awaitPrewarmedAction();
-      case "parked":
-        return { action: { kind: "park" }, kind: "action" };
       case "turn": {
         const { input } = boot.start;
         const action = await runTurn(input === undefined ? undefined : { delivery: input });
@@ -576,12 +438,12 @@ async function runSessionLoop(
   try {
     if (boot.start.kind !== "turn") armTimer();
     const initial = await runInitialAction();
-    if (initial.kind !== "action") return initial;
+    if (initial.kind !== "action") return initial.outcome;
     let action = initial.action;
 
     while (true) {
       if (action.kind === "done") {
-        return { kind: "terminal", outcome: { action, kind: "done" } };
+        return { action, kind: "done" };
       }
       await settleUnstarted();
 
@@ -591,10 +453,7 @@ async function runSessionLoop(
         const end = pendingSessionEnd(cursor.serializedContext);
         if (end !== undefined) {
           progress.caller = caller;
-          return {
-            kind: "terminal",
-            outcome: hookEnded(end.hook, { cancelled: { usage: settled.usage } }),
-          };
+          return hookEnded(end.hook, { cancelled: { usage: settled.usage } });
         }
         if (caller !== undefined) {
           const notification = { caller, sessionId: boot.sessionId };
@@ -605,10 +464,7 @@ async function runSessionLoop(
       } else {
         const end = pendingSessionEnd(cursor.serializedContext);
         if (end !== undefined) {
-          return {
-            kind: "terminal",
-            outcome: hookEnded(end.hook, { settled: action.settled }),
-          };
+          return hookEnded(end.hook, { settled: action.settled });
         }
         if (action.settled !== undefined) {
           if (progress.caller !== undefined) {
@@ -623,9 +479,6 @@ async function runSessionLoop(
         }
       }
 
-      const transferred = await tryCompactionHandoff();
-      if (transferred !== undefined) return transferred;
-
       armTimer();
 
       turnControl ??= createTurnControl();
@@ -633,16 +486,12 @@ async function runSessionLoop(
 
       switch (next.kind) {
         case "reset":
-          return { kind: "terminal", outcome: resetOutcome(next.origin) };
+          return resetOutcome(next.origin);
         case "end":
-          return { kind: "terminal", outcome: hookEnded(next.hook) };
+          return hookEnded(next.hook);
         case "closed":
-          if (inbox.takenOver) return await handoff.adoptTakeover();
-          return { kind: "terminal", outcome: { kind: "expired" } };
-        case "transferred":
-          return next;
         case "expired":
-          return { kind: "terminal", outcome: { kind: "expired" } };
+          return { kind: "expired" };
         case "clear":
         case "compact":
           if (next.kind === "clear")
@@ -665,12 +514,9 @@ async function runSessionLoop(
         case "continuation-wakes":
           action = await runTurn({ continuationWakes: next.wakes });
           continue;
-        case "turn": {
-          const result = await runDeliveredTurn(next);
-          if (result.kind !== "action") return result;
-          action = result.action;
+        case "turn":
+          action = await runDeliveredTurn(next);
           continue;
-        }
       }
     }
   } finally {

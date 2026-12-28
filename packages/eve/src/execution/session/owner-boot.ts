@@ -21,7 +21,7 @@ import {
   type SessionInboxHandle,
   type SessionInboxTransport,
 } from "#execution/session-inbox/inbox.js";
-import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
+import type { WorkflowEntryInput } from "#execution/session/entry-input.js";
 import { failSession, type SessionBoot } from "#execution/session/program.js";
 import { DEFAULT_SESSION_TIMEOUT_MS } from "#execution/session/timeout.js";
 import type { SessionTimeoutControl, SessionTimeouts } from "#execution/session/timeout.js";
@@ -62,10 +62,9 @@ async function prepareInitialOwner(
   input: {
     readonly continuationToken: string;
     readonly retention?: AgentWorkflowRetentionDefinition;
-    readonly sessionCreation: Promise<unknown>;
     readonly sessionId: string;
     readonly sessionTimeoutMs: number | false;
-    readonly startClaim: InitialWorkflowEntryInput["startClaim"];
+    readonly startClaim: WorkflowEntryInput["startClaim"];
     readonly timeouts: SessionTimeouts;
   },
 ): Promise<InitialOwnerPreparation> {
@@ -78,17 +77,16 @@ async function prepareInitialOwner(
     }),
     turnControl: createTurnControl(),
   };
-  const claim = { confirmAfter: input.sessionCreation };
   const [stableClaim, aliasClaim] = await Promise.allSettled([
     inbox.claimSessionHook(
       sessionCommandHookToken(input.sessionId),
-      input.startClaim === "inbox" ? { ...claim, claimedAtStart: true } : claim,
+      input.startClaim === "inbox" ? { claimedAtStart: true } : undefined,
     ),
     input.continuationToken === ""
       ? Promise.resolve()
       : inbox.claimSessionHook(
           input.continuationToken,
-          input.startClaim === "continuation" ? { ...claim, claimedAtStart: true } : claim,
+          input.startClaim === "continuation" ? { claimedAtStart: true } : undefined,
         ),
   ]);
   if (stableClaim.status === "rejected") throw stableClaim.reason;
@@ -110,7 +108,7 @@ export interface InitialOwnerPorts<Hook extends InboxHook = InboxHook> {
 }
 
 export async function bootInitialOwner<Hook extends InboxHook>(
-  input: InitialWorkflowEntryInput,
+  input: WorkflowEntryInput,
   sessionId: string,
   ports: InitialOwnerPorts<Hook>,
 ): Promise<BootOutcome | undefined> {
@@ -140,7 +138,6 @@ export async function bootInitialOwner<Hook extends InboxHook>(
       prepareInitialOwner(inbox, {
         continuationToken,
         ...(input.retention !== undefined && { retention: input.retention }),
-        sessionCreation: Promise.resolve(created),
         sessionId,
         sessionTimeoutMs,
         startClaim: input.startClaim,
@@ -152,12 +149,7 @@ export async function bootInitialOwner<Hook extends InboxHook>(
     if (callerResult.status === "rejected") throw callerResult.reason;
     const prepared = preparedResult.value;
     const caller = callerResult.value;
-    if (
-      prepared.kind === "alias-conflict" ||
-      (continuationToken !== "" &&
-        !inbox.claimedTokens.includes(continuationToken) &&
-        !inbox.hasPending())
-    ) {
+    if (prepared.kind === "alias-conflict") {
       if (input.continuationConflictCommand !== undefined) {
         const conflict = { command: input.continuationConflictCommand, continuationToken };
         await ports.settleContinuationConflict(conflict);
@@ -170,10 +162,8 @@ export async function bootInitialOwner<Hook extends InboxHook>(
       inbox,
       session: {
         admittedDeliveryKeys: input.idempotencyKey === undefined ? [] : [input.idempotencyKey],
-        anchor: { kind: "self" },
         caller,
         capabilities: serializedContext["eve.capabilities"] as SessionCapabilities | undefined,
-        deploymentId: input.ownerDeploymentId,
         history: created.history,
         start:
           input.input.message === undefined
@@ -185,7 +175,6 @@ export async function bootInitialOwner<Hook extends InboxHook>(
         sessionId,
         sessionState: created.state,
         sessionTimeoutControl: prepared.timeoutControl,
-        sessionTimeoutMs,
         sessionWritable,
       },
     };
@@ -202,7 +191,7 @@ export async function bootInitialOwner<Hook extends InboxHook>(
 }
 
 function createInitialDelivery(
-  input: InitialWorkflowEntryInput,
+  input: WorkflowEntryInput,
   serializedContext: Record<string, unknown>,
 ): DeliverHookPayload | undefined {
   if (input.input.message === undefined) return undefined;

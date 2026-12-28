@@ -38,12 +38,9 @@ describe("workflow hook cancellation", () => {
         };
         const run = await startInProcessEntry(
           {
-            kind: "initial",
-            ownerDeploymentId: "dpl_inline",
             input: { message: 'Run confirm_deploy with service "api"' },
             serializedContext: {
               ...buildWorkflowToolSerializedContext({
-                acceptedDeploymentId: "dpl_inline",
                 continuationToken: `http:workflow-answer-delivery-${mode}`,
                 requestInput: true,
               }),
@@ -130,8 +127,6 @@ describe("workflow hook cancellation", () => {
     await runtime.run(async () => {
       const run = await startInProcessEntry(
         {
-          kind: "initial",
-          ownerDeploymentId: "dpl_inline",
           input: { message: 'Run confirm_deploy with service "api"' },
           serializedContext: buildWorkflowToolSerializedContext({
             continuationToken: "http:workflow-tool-guarded-answer",
@@ -188,8 +183,6 @@ describe("workflow hook cancellation", () => {
     await runtime.run(async () => {
       const run = await startInProcessEntry(
         {
-          kind: "initial",
-          ownerDeploymentId: "dpl_inline",
           input: { message: 'Run confirm_deploy with service "api"' },
           serializedContext: buildWorkflowToolSerializedContext({
             continuationToken: "http:workflow-tool-guarded-answer-with-note",
@@ -255,8 +248,6 @@ describe("workflow hook cancellation", () => {
     await runtime.run(async () => {
       const run = await startInProcessEntry(
         {
-          kind: "initial",
-          ownerDeploymentId: "dpl_inline",
           input: { message: 'Run deploy_service with service "api"' },
           serializedContext: buildWorkflowToolSerializedContext({
             continuationToken: "http:workflow-tool-guarded-progress",
@@ -317,8 +308,6 @@ describe("workflow typed answers", () => {
       await runtime.run(async () => {
         const run = await startInProcessEntry(
           {
-            kind: "initial",
-            ownerDeploymentId: "dpl_inline",
             input: { message: 'Run confirm_deploy with service "api"' },
             serializedContext: {
               ...buildWorkflowToolSerializedContext({
@@ -397,8 +386,6 @@ describe("workflow typed answers", () => {
       await runtime.run(async () => {
         const run = await startInProcessEntry(
           {
-            kind: "initial",
-            ownerDeploymentId: "dpl_inline",
             input: { message },
             serializedContext: {
               ...buildWorkflowToolSerializedContext({

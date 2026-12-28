@@ -1,9 +1,17 @@
 import { DEFAULT_SESSION_TIMEOUT_MS } from "#execution/session/timeout.js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareLegacySessionStep } from "./prepare-step.js";
-const mocks = vi.hoisted(() => ({ run: vi.fn(), hydrate: vi.fn(), encryption: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  run: vi.fn(),
+  hydrate: vi.fn(),
+  encryption: vi.fn(),
+  setAttributes: vi.fn(),
+}));
+vi.mock("@workflow/core", () => ({
+  setAttributes: mocks.setAttributes,
+}));
 vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
-  getWorld: async () => ({ runs: { get: mocks.run }, getDeploymentId: async () => "new" }),
+  getWorld: async () => ({ runs: { get: mocks.run } }),
   resolveRunEncryptionKey: mocks.encryption,
 }));
 vi.mock("@workflow/core/serialization", () => ({
@@ -41,9 +49,7 @@ beforeEach(() => {
     startedAt: new Date(1000),
   });
   mocks.encryption.mockResolvedValue("key");
-  vi.stubEnv("VERCEL_DEPLOYMENT_ID", "new");
 });
-afterEach(() => vi.unstubAllEnvs());
 describe("legacy session preparation", () => {
   it("removes retired pre-0.57 framework context without dropping current or app context", async () => {
     mocks.hydrate.mockResolvedValue([{ sessionTimeoutMs: false }]);

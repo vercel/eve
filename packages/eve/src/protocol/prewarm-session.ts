@@ -1,4 +1,4 @@
-/** Acceptance is durable, but does not mean the successor has activated. */
+/** Outcome of prewarming an existing session without starting a model turn. */
 export type PrewarmSessionResult = {
   readonly status: "ready" | "accepted" | "unsupported" | "no_active_session";
 };

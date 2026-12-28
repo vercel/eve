@@ -66,10 +66,6 @@ export async function admitSessionInboxPayload(
   }
 
   switch (command.kind) {
-    case "session-prewarm":
-      if (command.expectedOwnerRunId === input.inbox.ownerRunId())
-        input.queue.prepareOnDeployment(command.targetDeploymentId);
-      return { kind: "consumed" };
     case "emit-data":
       if (input.emitData === undefined) {
         throw new Error("Session admission received emit-data without an emitData handler.");

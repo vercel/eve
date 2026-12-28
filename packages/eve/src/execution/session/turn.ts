@@ -83,7 +83,6 @@ export interface SessionTurnHost {
   cancelWork?(
     input: SessionStepInput & WorkflowWorkCancellationInput,
   ): Promise<SessionStateTransition>;
-  retireIdleTasks?(input: SessionStepInput): Promise<SessionStateTransition>;
   refreshChannelStatus?(
     input: RefreshChannelStatusInput,
   ): Promise<WithSessionStateDelta<RefreshChannelStatusResult>>;
@@ -120,7 +119,6 @@ type TaskWake = { readonly taskWake: true; readonly input: TurnStepPayload | und
 
 export class SessionExecution {
   private readonly input: SessionExecutionInput;
-  private observedHandoverAttemptKey: string | undefined;
 
   constructor(input: SessionExecutionInput) {
     this.input = input;
@@ -158,7 +156,6 @@ export class SessionExecution {
       return {
         ...outcome,
         ...(turn.caller !== undefined && { caller: turn.caller }),
-        ...(turn.compacted && { compacted: true }),
       };
     } finally {
       turn.dispose();
@@ -229,16 +226,12 @@ export class SessionExecution {
       const { cursor } = this.input;
       const caller = bindCaller;
       bindCaller = undefined;
-      const observation = this.input.inbox.handoverObservation;
-      const handover =
-        observation?.attemptKey === this.observedHandoverAttemptKey ? undefined : observation;
       const stepInput = nextStepInput;
       const taskWake = stepInput !== undefined && "taskWake" in stepInput;
       const result = await cursor.advanceWithHistory((state) => {
         const run = (recover?: TurnStepInput["recover"]) =>
           this.input.host.runTurnStep({
             ...state,
-            handover,
             abortSignal: turn.signal,
             caller,
             input: taskWake ? stepInput.input : stepInput,
@@ -255,8 +248,6 @@ export class SessionExecution {
           });
         });
       });
-      if (handover !== undefined) this.observedHandoverAttemptKey = handover.attemptKey;
-      if (result.compacted === true) turn.compacted = true;
 
       const stepAdmission = this.input.queue.nextAdmission;
       const settles = result.action === "parked" && result.settled !== undefined;

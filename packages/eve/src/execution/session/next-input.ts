@@ -13,13 +13,12 @@ import type {
   SessionInputQueue,
   TurnSelection,
 } from "#execution/session/input-queue.js";
-import type { SessionInboxHandle, SessionInboxReader } from "#execution/session-inbox/inbox.js";
+import type { SessionInboxReader } from "#execution/session-inbox/inbox.js";
 import { admitSessionInboxPayload } from "#execution/session/admission.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
 
 export type NextTurnInstruction =
-  | { readonly kind: "prewarm"; readonly targetDeploymentId: string }
   | { readonly kind: "workflow"; readonly message: WorkflowToolRunMessage }
   | { readonly kind: SessionControl; readonly origin?: ControlOrigin }
   | { readonly kind: "end"; readonly hook: string }
@@ -29,8 +28,7 @@ export type NextTurnInstruction =
   | TurnSelection;
 
 export async function nextTurnDelivery(input: {
-  readonly inbox: SessionInboxReader &
-    Pick<SessionInboxHandle, "awaitingHandover" | "whenHandoverSettled">;
+  readonly inbox: SessionInboxReader;
   readonly cursor: SessionStateCursor;
   readonly hasWorkingTasks: () => boolean;
   readonly queue: SessionInputQueue;
@@ -39,14 +37,11 @@ export async function nextTurnDelivery(input: {
   readonly whileWaiting?: () => Promise<void>;
 }): Promise<NextTurnInstruction> {
   const { inbox, cursor, queue } = input;
-  let freshSequence: number | undefined;
   while (true) {
     const end = pendingSessionEnd(cursor.serializedContext);
     if (end !== undefined) return { kind: "end", ...end };
 
-    const selected = queue.takeNext({
-      freshSequence: inbox.hasPending() ? undefined : freshSequence,
-    });
+    const selected = queue.takeNext();
     if (selected?.kind === "control")
       return selected.origin === undefined
         ? { kind: selected.control }
@@ -67,28 +62,14 @@ export async function nextTurnDelivery(input: {
         cursor.serializedContext,
         latestTurnIdOf(storedProjection(readDurableSession(cursor.sessionState).state)),
       );
-      if (continuation !== undefined) {
-        if (inbox.awaitingHandover) {
-          await inbox.whenHandoverSettled();
-          continue;
-        }
-        if (queue.enqueueDelivery(continuation) !== undefined) continue;
-      }
-    }
-
-    if (!inbox.hasPending()) {
-      const targetDeploymentId = queue.takePrewarmDeployment();
-      if (targetDeploymentId !== undefined) return { kind: "prewarm", targetDeploymentId };
+      if (continuation !== undefined && queue.enqueueDelivery(continuation) !== undefined) continue;
     }
 
     if (!inbox.hasPending()) await input.whileWaiting?.();
-    const wasIdle = queue.pendingCount === 0;
     const payload = await inbox.next();
     if (payload === undefined) return { kind: "closed" };
 
     const admitted = await admitSessionInboxPayload(payload, input);
-    freshSequence =
-      wasIdle && admitted.kind === "delivery" ? admitted.admission.sequence : undefined;
     if (admitted.kind === "workflow") return { kind: "workflow", message: admitted.message };
     if (admitted.kind === "unsupported") {
       await input.ignore(admitted.settlement);

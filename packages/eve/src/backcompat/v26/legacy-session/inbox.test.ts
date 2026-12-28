@@ -20,7 +20,6 @@ describe("legacy ingress", () => {
         kind: "send",
         payload: { message: "Alice continues." },
         delivery: {
-          acceptedDeploymentId: "new",
           channelKind: "http",
           channelName: "test",
           deliveryId: "delivery",
@@ -34,9 +33,6 @@ describe("legacy ingress", () => {
       payload: { message: "Alice continues." },
       payloads: [{ message: "Alice continues." }],
     });
-    if (version >= 3)
-      expect(value).toHaveProperty("deliveryMetadata.0.acceptedDeploymentId", "new");
-    else expect(value).not.toHaveProperty("deliveryMetadata.0.acceptedDeploymentId");
   });
   it.each([undefined, 0])("rejects unversioned inbox generation %s", (version) => {
     const command = { kind: "send" as const, payload: { message: "hello" } };

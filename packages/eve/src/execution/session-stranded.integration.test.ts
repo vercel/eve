@@ -23,7 +23,7 @@ import { emptySessionView, foldReceivedEvent } from "#protocol/session-projectio
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import {
@@ -31,12 +31,7 @@ import {
   sessionCommandInboxWorkflow,
 } from "#testing/session-inbox-workflow.js";
 import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
-import {
-  startSessionOwner,
-  waitForHook,
-  waitForHookOwner,
-} from "#testing/workflow-test-helpers.js";
-import { currentTestWorld } from "#testing/workflow-test-world.js";
+import { startSessionOwner, waitForHook } from "#testing/workflow-test-helpers.js";
 import { getRun, getWorld, start } from "#hosts/workflow/runtime/runtime.js";
 import { type SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { transcriptOf, type TranscriptData } from "#client/transcript.js";
@@ -819,12 +814,9 @@ describe("stranded sessions", () => {
     await test.run(async () => {
       const anchor = await startSessionOwner(workflowEntry, [
         {
-          kind: "initial",
-          ownerDeploymentId: "dpl_a",
           sessionTimeoutMs: false,
           input: { message: "Alice asks for the quarterly checklist." },
           serializedContext: buildSerializedContext({
-            acceptedDeploymentId: "dpl_a",
             channelKind: "channel:slack-end-observer",
             continuationToken: "http:schedule-server-end",
           }),
@@ -872,197 +864,7 @@ describe("stranded sessions", () => {
       }
     });
   });
-
-  it("retires a handed-off session whose anchor deployment was deleted via sessions.end()", async () => {
-    const channelEndedCalls: string[] = [];
-    const test = await createTestRuntime({
-      agent: { name: "deleted-anchor-end" },
-      channels: {
-        "deleted-anchor-end": defineChannel({
-          events: {
-            async "session.ended"({ data }) {
-              channelEndedCalls.push(data.outcome);
-            },
-          },
-          routes: [POST("/deleted-anchor-end", async () => new Response("ok"))],
-        }),
-      },
-    });
-    await test.run(async () => {
-      const continuationToken = "http:deleted-anchor-end";
-      const runtime = channelRuntime();
-      const { anchor, owner, dispose } = await startHandedOffSession({
-        channelKind: "channel:deleted-anchor-end",
-        continuationToken,
-        runtime,
-      });
-      const restoreWorld = await deleteOwnerDeployment(anchor.runId);
-      let freshSessionId: string | undefined;
-      try {
-        const delivery = await sessions.end(anchor.runId, { reason: "retire deleted anchor" });
-        expect(delivery.sessionId).toBe(anchor.runId);
-
-        await vi.waitFor(
-          async () => {
-            expect(await getRun(owner.runId).status).toBe("completed");
-            expect(await getRun(anchor.runId).status).toBe("cancelled");
-          },
-          { timeout: 15_000 },
-        );
-        expect(channelEndedCalls).toEqual([]);
-        await expect(runtime.resolveContinuation(continuationToken)).resolves.toBeUndefined();
-
-        const fresh = await httpAddress(runtime, "deleted-anchor-end").send(
-          "Alice opens a fresh conversation after retirement.",
-          { auth: null },
-        );
-        freshSessionId = fresh.sessionId;
-        expect(fresh.sessionId).not.toBe(anchor.runId);
-        expect(fresh.sessionId).not.toBe(owner.runId);
-        await expect(
-          waitForReceivedMessages(fresh.sessionId, [
-            "Alice opens a fresh conversation after retirement.",
-          ]),
-        ).resolves.toEqual([]);
-      } finally {
-        restoreWorld();
-        dispose();
-        await cancelIfActive(owner, anchor);
-        await resetSession(runtime, freshSessionId);
-      }
-    });
-  });
-
-  it("retires a handed-off session whose anchor deployment was deleted when its session timeout elapses", async () => {
-    const channelEndedCalls: string[] = [];
-    const test = await createTestRuntime({
-      agent: { name: "deleted-anchor-timeout" },
-      channels: {
-        "deleted-anchor-timeout": defineChannel({
-          events: {
-            async "session.ended"({ data }) {
-              channelEndedCalls.push(data.outcome);
-            },
-          },
-          routes: [POST("/deleted-anchor-timeout", async () => new Response("ok"))],
-        }),
-      },
-    });
-    await test.run(async () => {
-      const continuationToken = "http:deleted-anchor-timeout";
-      const runtime = channelRuntime();
-      const { anchor, owner, dispose } = await startHandedOffSession({
-        channelKind: "channel:deleted-anchor-timeout",
-        continuationToken,
-        runtime,
-      });
-      const writer = getRun(anchor.runId).getWritable<Uint8Array>().getWriter();
-      await writer.write(
-        new TextEncoder().encode(
-          encodeLine({
-            at: "2026-10-01T00:00:00.000Z",
-            facts: [{ data: { deliveryId: "orphaned-line" }, type: "delivery.admitted" }],
-          }),
-        ),
-      );
-      writer.releaseLock();
-
-      const restoreWorld = await deleteOwnerDeployment(anchor.runId);
-      try {
-        await signalSessionTimeoutStep({
-          ownerRunId: owner.runId,
-          token: sessionCommandHookToken(anchor.runId),
-        });
-
-        await vi.waitFor(
-          async () => {
-            expect(await getRun(owner.runId).status).toBe("completed");
-            expect(await getRun(anchor.runId).status).toBe("cancelled");
-          },
-          { timeout: 15_000 },
-        );
-        expect(channelEndedCalls).toEqual([]);
-        await expect(runtime.resolveContinuation(continuationToken)).resolves.toBeUndefined();
-      } finally {
-        restoreWorld();
-        dispose();
-        await cancelIfActive(owner, anchor);
-      }
-    });
-  });
-
-  it("keeps failing when the anchor key lookup returns a non-deleted-deployment 404", async () => {
-    const test = await createTestRuntime({ agent: { name: "deleted-anchor-negative-control" } });
-    await test.run(async () => {
-      const continuationToken = "http:deleted-anchor-negative-control";
-      const runtime = channelRuntime();
-      const { anchor, owner, dispose } = await startHandedOffSession({
-        channelKind: "http",
-        continuationToken,
-        runtime,
-      });
-      const restoreWorld = await deleteOwnerDeployment(anchor.runId, "Project not found.");
-      try {
-        await sessions.end(anchor.runId);
-
-        await vi.waitFor(
-          async () => {
-            expect(await getRun(owner.runId).status).toBe("failed");
-          },
-          { timeout: 15_000 },
-        );
-        await expect(getRun(anchor.runId).status).resolves.toBe("running");
-      } finally {
-        restoreWorld();
-        dispose();
-        await cancelIfActive(owner, anchor);
-      }
-    });
-  });
 });
-
-async function startHandedOffSession(input: {
-  readonly channelKind: string;
-  readonly continuationToken: string;
-  readonly runtime: Runtime;
-}) {
-  const anchor = await startSessionOwner(workflowEntry, [
-    {
-      kind: "initial",
-      ownerDeploymentId: "dpl_a",
-      sessionTimeoutMs: false,
-      input: { message: "Alice starts the release checklist." },
-      serializedContext: buildSerializedContext({
-        acceptedDeploymentId: "dpl_a",
-        channelKind: input.channelKind,
-        continuationToken: input.continuationToken,
-      }),
-    },
-  ]);
-  const stream = captureTurnEvents(anchor);
-  await stream.nextTurn();
-  await waitForParkedTurnStep(anchor.runId);
-  await input.runtime.dispatchSession({
-    command: handoffFollowUp("dpl_b", "Bob reviews the checklist on deployment B.", "handoff-turn"),
-    sessionId: anchor.runId,
-  });
-  await stream.nextTurn();
-  const inboxToken = sessionInboxHookToken(sessionCommandHookToken(anchor.runId));
-  let ownerRunId = "";
-  await vi.waitFor(async () => {
-    const holder = await waitForHookOwner(inboxToken);
-    expect(holder.runId).not.toBe(anchor.runId);
-    ownerRunId = holder.runId;
-  });
-  await waitForHook(anchor, { token: `${anchor.runId}:anchor` });
-  await waitForParkedTurnStep(ownerRunId);
-  await currentTestWorld().idle();
-  return {
-    anchor,
-    owner: getRun(ownerRunId),
-    dispose: () => stream.dispose(),
-  };
-}
 
 type TranscriptRead = TranscriptData & { readonly predecessor: SessionPredecessor };
 
