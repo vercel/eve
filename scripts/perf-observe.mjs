@@ -1556,7 +1556,7 @@ export function buildProfileSubprocessArgs(scriptPath, options, overrides) {
     "--sampling-interval",
     String(options.samplingIntervalUs),
     ...options.workloads.flatMap((w) => ["--workload", w]),
-    ...(overrides.eveRoot !== undefined ? ["--eve-root", overrides.eveRoot] : []),
+    ...(overrides.eveRoot !== undefined ? ["--eve-root", resolve(overrides.eveRoot)] : []),
     "--label",
     overrides.label,
     "--json",

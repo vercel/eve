@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 import test from "node:test";
 
 import {
@@ -247,7 +248,7 @@ test("summarizeDurations and parseCliArgs validate inputs", () => {
   assert.throws(() => parseCliArgs(["--compare", "only-one.json"]), /--compare requires/);
 });
 
-test("buildProfileSubprocessArgs forwards explicit --eve-root when supplied", () => {
+test("buildProfileSubprocessArgs forwards and resolves relative --eve-root when supplied", () => {
   const options = parseCliArgs([
     "--workload",
     "memory-and-harness",
@@ -256,7 +257,7 @@ test("buildProfileSubprocessArgs forwards explicit --eve-root when supplied", ()
     "--warmup",
     "0",
     "--eve-root",
-    "/custom/eve/dist/src",
+    "dist/src",
   ]);
   const withCustom = buildProfileSubprocessArgs("/repo/scripts/perf-observe.mjs", options, {
     eveRoot: options.eveRoot,
@@ -274,7 +275,7 @@ test("buildProfileSubprocessArgs forwards explicit --eve-root when supplied", ()
     "--workload",
     "memory-and-harness",
     "--eve-root",
-    "/custom/eve/dist/src",
+    resolve("dist/src"),
     "--label",
     "HEAD",
     "--json",
