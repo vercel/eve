@@ -677,6 +677,31 @@ describe("createGoalHook", () => {
       const failFlag = { fail: true };
       const clientA = createLibsqlGoalStore(openClient(failFlag));
       const clientB = createLibsqlGoalStore(openClient());
+      const baseClient = openClient();
+      let failNextTx = true;
+      const flakyLibsqlStore = createLibsqlGoalStore({
+        execute: baseClient.execute,
+        async transaction(mode) {
+          if (failNextTx) {
+            failNextTx = false;
+            throw new Error("SQLITE_BUSY: database is locked");
+          }
+          return baseClient.transaction(mode);
+        },
+      });
+      await assert.rejects(
+        () => flakyLibsqlStore.halt("goal-libsql", "canceled", "transient"),
+        /SQLITE_BUSY/u,
+      );
+      const unrelated = await flakyLibsqlStore.create({
+        slug: "goal-unrelated",
+        goal: "Unrelated goal",
+        ownerUserId: "u1",
+        budgetUsdMicros: 1_000_000,
+        kickoffThread: "goal-thread:goal-unrelated",
+      });
+      const haltedUnrelated = await flakyLibsqlStore.halt(unrelated.slug, "canceled", "user_stop");
+      assert.equal(haltedUnrelated?.state, "canceled");
       await clientA.create({
         slug: "goal-libsql",
         goal: "Libsql goal",

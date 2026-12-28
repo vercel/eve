@@ -103,16 +103,8 @@ export function createLibsqlGoalStore(
     await initialized;
   }
 
-  let txTail: Promise<void> = Promise.resolve();
-
   async function runTx<T>(fn: (tx: LibsqlExecutor) => Promise<T>): Promise<T> {
     await ensureSchema();
-    const prev = txTail;
-    let release!: () => void;
-    txTail = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await prev;
     const tx = await client.transaction("write");
     try {
       const value = await fn(tx);
@@ -121,8 +113,6 @@ export function createLibsqlGoalStore(
     } catch (error) {
       await tx.rollback();
       throw error;
-    } finally {
-      release();
     }
   }
 

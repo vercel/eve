@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { defineEval } from "eve/evals";
 import { equals } from "eve/evals/expect";
 
@@ -44,10 +47,12 @@ export default defineEval({
     await t.require(stopped.state, equals("canceled"));
 
     const blockedWorkerTurn = await worker.send("Run worker step after stop.");
-    await t.require(
-      (blockedWorkerTurn.reply ?? "").includes("Mock reply: Run worker step after stop."),
-      equals(false),
-    );
+    const workerCallsLog = join(tmpdir(), "eve-e2e-agent-goals", "worker-provider-calls.log");
+    const workerProviderCalls = existsSync(workerCallsLog)
+      ? readFileSync(workerCallsLog, "utf8").trim().split("\n").filter(Boolean).length
+      : 0;
+    await t.require(workerProviderCalls, equals(0));
+    await t.require(blockedWorkerTurn.reply, equals(undefined));
 
     const followUp = await controller.send("Confirm controller session is still responsive.");
     controller.succeeded();
