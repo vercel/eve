@@ -536,12 +536,9 @@ export function dynamicLayer<TRaw = Kept | null>(
       if (!hasNativeAsyncContext) return apply(await below(), await load(run), run);
       const lowerPromise = below();
       const prepared = prepare(run);
-      try {
-        const lower = await lowerPromise;
-        return apply(lower, await load(run), run);
-      } finally {
-        await prepared.catch(() => {});
-      }
+      void prepared.catch(() => {});
+      const lower = await lowerPromise;
+      return apply(lower, await load(run), run);
     };
   return {
     id: spec.id,

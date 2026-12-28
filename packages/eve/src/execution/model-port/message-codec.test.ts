@@ -1179,15 +1179,24 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
     expect(folded[4]).toMatchObject({ content: "Actual user prompt", kind: "user" });
   });
 
-  it("caches per-message codec conversions by message identity without cross-linking directions", () => {
+  it("deep-freezes decoded messages, caches frozen round-trips, and avoids stale cache hits on mutable caller objects", () => {
     const sdk: ModelMessage = { content: [{ text: "hello", type: "text" }], role: "user" };
     const decodedFirst = fromAiSdkMessage(sdk);
+    expect(Object.isFrozen(decodedFirst)).toBe(true);
+    expect(Object.isFrozen(decodedFirst.content)).toBe(true);
+    expect(Object.isFrozen((decodedFirst.content as readonly unknown[])[0])).toBe(true);
     expect(fromAiSdkMessage(sdk)).toBe(decodedFirst);
     expect(fromAiSdkMessages([sdk])[0]).toBe(decodedFirst);
 
     const encodedFirst = toAiSdkMessage(decodedFirst);
+    expect(Object.isFrozen(encodedFirst)).toBe(true);
     expect(toAiSdkMessage(decodedFirst)).toBe(encodedFirst);
     expect(toAiSdkMessages([decodedFirst])[0]).toBe(encodedFirst);
     expect(encodedFirst).not.toBe(sdk);
+
+    const mutable: { content: string; role: "user" } = { content: "first", role: "user" };
+    expect(toAiSdkMessage(mutable).content).toBe("first");
+    mutable.content = "mutated";
+    expect(toAiSdkMessage(mutable).content).toBe("mutated");
   });
 });

@@ -820,13 +820,14 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
     turnAbort.abort(new Error("turn-cancelled"));
     expect(capturedSignal?.aborted).toBe(true);
 
+    const lateEntered = Promise.withResolvers<void>();
     const lateGate = Promise.withResolvers<void>();
     const fencedStep = await openStepContext(
       makePlan({
         harness: defineHarness({
           instructions: () => [],
           turnContext: async () => {
-            await Promise.resolve();
+            await lateEntered.promise;
             throw new Error("turnContext-rejects-early");
           },
         }),
@@ -835,6 +836,7 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
             dynamicInstructionsLayer({
               ...meta("instructions", "late"),
               evaluate: async () => {
+                lateEntered.resolve();
                 await lateGate.promise;
                 return defineInstructions({ content: "Late dynamic instruction." });
               },
@@ -1105,7 +1107,24 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
       };
       const dynamicTools = Array.from({ length: 1 + Math.floor(rng() * 3) }, (_, i) => {
         labels.push(`tool:${i}`);
-        return makeTool(`t${i}`, `dyn_t${i}`, () => runHook(`tool:${i}`));
+        return toolLayerFor({
+          ...meta("tool", `t${i}`),
+          evaluate: async (ctx: {
+            readonly memo: (k: string, fn: () => Promise<string>) => Promise<string>;
+          }) => {
+            await ctx.memo(`dst-tool-${i}`, async () => {
+              await runHook(`tool:${i}`);
+              return `ok:${i}`;
+            });
+            return {
+              [`dyn_t${i}`]: defineTool({
+                description: `Dynamic dyn_t${i}.`,
+                execute: async () => `ok:dyn_t${i}`,
+                inputSchema: EMPTY_SCHEMA,
+              }),
+            };
+          },
+        });
       });
       const dynamicInstructions = Array.from({ length: 1 + Math.floor(rng() * 3) }, (_, i) => {
         labels.push(`instr:${i}`);
@@ -1186,7 +1205,7 @@ describe("harness step concurrency, causal DAG, makespan, and work budgets", () 
         expect(contextStorage.run(ctx, () => dstState.get())).toEqual([]);
       if (failLabel === "tool:0") {
         expect(slotsOf(ctx, "tool")).toEqual([]);
-        expect(readDefinitionsState(ctx).memos?.["tool:t0"]).toBeUndefined();
+        expect(readDefinitionsState(ctx).memos?.["tool::t0"]).toBeUndefined();
       }
       if (PR1_BASELINES.orphanedInflightRecallDeadlock) {
         failSched.drain();

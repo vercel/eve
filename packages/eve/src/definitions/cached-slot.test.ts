@@ -1254,7 +1254,7 @@ describe("live caching and metadataOnly", () => {
     const first = Promise.withResolvers<unknown>();
     const second = Promise.withResolvers<unknown>();
     const thirdGate = Promise.withResolvers<void>();
-    let thirdSettled = false;
+    let thirdSignal: AbortSignal | undefined;
     const thirdTool = countTool("third");
 
     const { ctx } = definitionSession({
@@ -1268,9 +1268,12 @@ describe("live caching and metadataOnly", () => {
           slug: "second",
         },
         {
-          evaluate: async () => {
-            await thirdGate.promise;
-            thirdSettled = true;
+          evaluate: async (dynCtx) => {
+            await dynCtx.memo("third_memo", async ({ abortSignal }) => {
+              thirdSignal = abortSignal;
+              await thirdGate.promise;
+              return "late";
+            });
             return { third_only: thirdTool };
           },
           slug: "third",
@@ -1279,22 +1282,53 @@ describe("live caching and metadataOnly", () => {
     });
 
     const pending = beforeModelCall(ctx);
-    let settledEarly = false;
-    void pending.catch(() => {
-      settledEarly = true;
-    });
     second.reject(new Error("second failed first in time"));
     first.reject(new Error("first failed in definition order"));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(settledEarly).toBe(false);
+    await expect(pending).rejects.toThrow("first failed in definition order");
+    expect(thirdSignal?.aborted).toBe(true);
 
     thirdGate.resolve();
-    await expect(pending).rejects.toThrow("first failed in definition order");
-    expect(thirdSettled).toBe(true);
+    await new Promise<void>((r) => setImmediate(r));
     expect(slotsOf(ctx, "tool")).toEqual([]);
     expect(readDefinitionsState(ctx).memos).toBeUndefined();
     expect(await dynamicTools(ctx)).toEqual([]);
+  });
+
+  it("does not deadlock when an outer dynamic sibling awaits ctx.abortSignal while an inner sibling throws", async () => {
+    const inner = Promise.withResolvers<unknown>();
+    let outerAborted = false;
+    const { ctx } = definitionSession({
+      tools: [
+        { evaluate: () => inner.promise, slug: "inner" },
+        {
+          evaluate: async (dynCtx) => {
+            await dynCtx.memo(
+              "outer_wait",
+              ({ abortSignal }) =>
+                new Promise<string>((_resolve, reject) => {
+                  abortSignal.addEventListener(
+                    "abort",
+                    () => {
+                      outerAborted = true;
+                      reject(abortSignal.reason ?? new Error("aborted"));
+                    },
+                    { once: true },
+                  );
+                }),
+            );
+            return {};
+          },
+          slug: "outer",
+        },
+      ],
+    });
+
+    const pending = beforeModelCall(ctx);
+    await new Promise<void>((r) => setImmediate(r));
+    inner.reject(new Error("inner-boom"));
+    await expect(pending).rejects.toThrow("inner-boom");
+    expect(outerAborted).toBe(true);
+    expect(slotsOf(ctx, "tool")).toEqual([]);
   });
 
   it("overlaps dynamic instructions with memory recalls concurrently and skips inner dynamic tools when outer harness omits below()", async () => {
