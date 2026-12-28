@@ -1,9 +1,5 @@
 import type { ToolContext } from "eve/tools";
-import type { GoalChannels, GoalProgressEvent, GoalStateValue } from "./goal-progress.ts";
-import type { GoalBundleSubject } from "./goal-bundles.ts";
-import type { GoalRecord, GoalToolRuntime } from "./goal-tools.ts";
-
-/** Optional transport seam for posting progress or reading threads (default: no-op). */
+import type { GoalRecord, GoalState } from "./goal-tools-core.ts";
 export interface GoalTransport {
   post(
     channel: string,
@@ -15,24 +11,9 @@ export interface GoalTransport {
   ): Promise<unknown>;
 }
 
-export interface GoalTransportMessage {
-  id?: string;
-  text?: string;
-  by?: { principal?: string; actor?: string };
-}
-
-export interface GoalAgentRow extends GoalBundleSubject {
-  readonly id: string;
-  readonly profile: string;
-  readonly ownerHandle: string;
-}
-
 export interface GoalTurn {
-  readonly row: GoalAgentRow;
   readonly owner: { readonly userId: string; readonly handle: string; readonly scopeId?: string };
   readonly actor: string;
-  /** Optional external client (for example a team Board client) used to claim measurement tasks. */
-  readonly deployment: unknown;
   readonly sessionId: string | undefined;
   readonly channel: string | undefined;
   readonly threadId: string | undefined;
@@ -57,30 +38,26 @@ export interface GoalUsageResult {
   previousSpentUsdMicros: number;
   spentUsdMicros: number;
   budgetUsdMicros: number;
-  state: GoalStateValue;
+  state: GoalState;
 }
 
 export interface GoalLedger {
   get(slug: string): Promise<GoalRecord | null>;
   isHalted(slug: string): Promise<boolean>;
   findSession(sessionId: string): Promise<{ goalSlug: string } | null>;
-  reopenSession(sessionId: string): Promise<void>;
   settleSession(sessionId: string, outcome: string): Promise<void>;
   recordUsage(input: GoalUsage): Promise<GoalUsageResult>;
-  nextSeq(slug: string): Promise<number>;
-  setProgressRoot(slug: string, root: string): Promise<void>;
+}
+
+export interface GoalEvent {
+  readonly type: string;
+  readonly data?: Record<string, unknown>;
 }
 
 export interface GoalStoredEvent {
   readonly seq: number;
-  readonly event: GoalProgressEvent;
+  readonly event: GoalEvent;
   readonly recordedAt: string;
-}
-
-export interface GoalAttemptClaim {
-  readonly ok: boolean;
-  readonly attemptId: string;
-  readonly holder?: string;
 }
 
 export interface CreateGoalStoreRecord {
@@ -91,22 +68,14 @@ export interface CreateGoalStoreRecord {
   readonly teamId?: string;
   readonly scopeId?: string;
   readonly kickoffThread?: string;
-  readonly state?: GoalStateValue;
+  readonly state?: GoalState;
   readonly deadlineAt?: string | null;
-  readonly timeoutSec?: number;
-  readonly maxExperiments?: number | null;
-  readonly maxInflight?: number | null;
   readonly repo?: string | null;
   readonly metricCmd?: string | null;
-  readonly clientOptions?: GoalRecord["clientOptions"];
 }
-
-/** Minimal standalone storage port for goals: pure state + append-only event log + spend ledger + attempt claims. */
 export interface GoalStore extends GoalLedger {
   create(input: CreateGoalStoreRecord): Promise<GoalRecord>;
   list(ownerUserId?: string): Promise<GoalRecord[]>;
-  appendEvent(slug: string, event: GoalProgressEvent): Promise<GoalStoredEvent>;
-  listEvents(slug: string): Promise<GoalStoredEvent[]>;
   halt(
     slug: string,
     terminal: "completed" | "failed" | "canceled",
@@ -114,34 +83,8 @@ export interface GoalStore extends GoalLedger {
   ): Promise<GoalRecord | null>;
   updateBudget(slug: string, budgetUsdMicros: number): Promise<GoalRecord | null>;
   registerSession(sessionId: string, goalSlug: string): Promise<void>;
-  claimAttempt(slug: string, attemptId: string, holder: string): Promise<GoalAttemptClaim>;
-  finalizeAttempt(
-    slug: string,
-    attemptId: string,
-    holder: string,
-    result?: string,
-  ): Promise<boolean>;
-}
-
-export type GoalStreamResolver = (
-  handle: string,
-  slug: string,
-  overrides?: Partial<GoalChannels> | null,
-) => GoalChannels;
-
-export function resolveGoalStreams(
-  handle: string,
-  slug: string,
-  overrides?: Partial<GoalChannels> | null,
-  resolver?: GoalStreamResolver,
-): GoalChannels {
-  if (resolver) return resolver(handle, slug, overrides);
-  const base = `${handle}/goals/${slug}`;
-  return {
-    human: overrides?.human ?? base,
-    events: overrides?.events ?? `${base}/events`,
-    journal: overrides?.journal ?? `${base}/journal`,
-  };
+  appendEvent(slug: string, event: GoalEvent): Promise<GoalStoredEvent>;
+  listEvents(slug: string): Promise<GoalStoredEvent[]>;
 }
 
 export function sameGoalScope(
@@ -151,8 +94,6 @@ export function sameGoalScope(
   if (!goal.scopeId || !owner.scopeId) return true;
   return goal.scopeId === owner.scopeId;
 }
-
-/** What the goal hook needs from the service to stop work and record spend. */
 export interface GoalEnforcement {
   readonly ledger: GoalLedger;
   halt(
@@ -161,15 +102,6 @@ export interface GoalEnforcement {
     reason: string,
     triggeringSessionId?: string,
   ): Promise<unknown>;
-  transportFor?(goal: GoalRecord):
-    | (GoalTransport & {
-        me?(): Promise<{ principal?: string; actor?: string }>;
-        thread?(
-          id: string,
-        ): Promise<{ message?: GoalTransportMessage; replies?: readonly GoalTransportMessage[] }>;
-      })
-    | undefined;
-  ownerHandleFor(goal: GoalRecord): string | undefined | Promise<string | undefined>;
   publishRootLabels?(
     goal: Pick<
       GoalRecord,
@@ -183,8 +115,6 @@ export interface GoalEnforcement {
     >,
     trigger: "turn_settled" | "threshold" | "spend",
   ): Promise<unknown>;
-  resolveStreams?: GoalStreamResolver;
-  /** Reads the cost and tokens of a root session's usage event; `null` when there is nothing to count. */
   readUsage(
     data: unknown,
     ctx: { readonly session: unknown },
@@ -195,17 +125,9 @@ export interface GoalEnforcement {
   } | null;
   now?(): Date;
 }
-
-/** Everything the goals extension needs from the service that mounts it. */
 export interface GoalsHost {
   turnOf(ctx: ToolContext): Promise<GoalTurn>;
-  findAgent(agentId: string): Promise<GoalAgentRow | null>;
-  /** Optional transport client acting as the turn's agent, limited to one channel. */
-  transportFor?(turn: GoalTurn, channel: string): GoalTransport & Record<string, any>;
-  resolveStreams?: GoalStreamResolver;
-  verifierActor(agentId: string, journalChannel: string): Promise<string | undefined>;
-  runtime(): GoalToolRuntime | undefined;
-  /** Runs one goal operation for the person behind the turn, after the service checks they own the goal. */
+  transportFor?(slug: string): GoalTransport | undefined;
   runOperation(
     id: GoalOperationId,
     input: unknown,

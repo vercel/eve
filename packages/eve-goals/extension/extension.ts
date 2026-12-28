@@ -2,7 +2,7 @@ import { defineExtension } from "eve/extension";
 import { z } from "zod";
 import type { GoalsHost } from "./lib/host.ts";
 
-/** Goals extension for autonomous outcome goals with a configurable host and local file store. */
+/** Autonomous outcome goals extension for eve agents. */
 export default defineExtension({
   config: z.object({
     host: z

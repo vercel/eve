@@ -13,10 +13,7 @@ export function goalFailure(error: unknown) {
   if (!(error instanceof Error) || typeof (error as { status?: unknown }).status !== "number")
     throw error;
   const code = (error as { code?: unknown }).code;
-  const result: { ok: false; error: string; code?: string } = {
-    ok: false,
-    error: error.message,
-  };
+  const result: { ok: false; error: string; code?: string } = { ok: false, error: error.message };
   if (typeof code === "string") result.code = code;
   return result;
 }

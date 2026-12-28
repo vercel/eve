@@ -1,4 +1,4 @@
 import { goalOperationTool } from "../lib/operation-tool.ts";
 
-/** Creates and starts a new goal. */
+/** Start a new autonomous goal with a budget, optional timeout, repository, or metric command. */
 export default goalOperationTool("goal.create");

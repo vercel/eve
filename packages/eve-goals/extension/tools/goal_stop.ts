@@ -1,4 +1,4 @@
 import { goalOperationTool } from "../lib/operation-tool.ts";
 
-/** Halts the current goal as canceled. */
+/** Stop a running autonomous goal by its slug. */
 export default goalOperationTool("goal.stop");

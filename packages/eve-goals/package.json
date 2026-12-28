@@ -1,9 +1,8 @@
 {
   "name": "@eve/goals",
   "version": "0.1.0",
-  "description": "Autonomous outcome goals extension for eve agents with zero-config local storage and pluggable host/transport adapters",
+  "description": "Autonomous outcome goals for eve agents: hard-rail budget, deadline, and stop tools with composable intake and swarm skills",
   "keywords": [
-    "autonomous-agents",
     "eve",
     "eve-extension",
     "goals"
@@ -43,25 +42,9 @@
       "types": "./dist/extension/lib/stores/file.d.ts",
       "default": "./dist/extension/lib/stores/file.mjs"
     },
-    "./internal/lib/*": {
-      "types": "./dist/extension/lib/*.d.ts",
-      "default": "./dist/extension/lib/*.mjs"
-    },
-    "./internal/tools/*": {
-      "types": "./dist/extension/tools/*.d.ts",
-      "default": "./dist/extension/tools/*.mjs"
-    },
-    "./internal/hooks/*": {
-      "types": "./dist/extension/hooks/*.d.ts",
-      "default": "./dist/extension/hooks/*.mjs"
-    },
-    "./internal/instructions/*": {
-      "types": "./dist/extension/instructions/*.d.ts",
-      "default": "./dist/extension/instructions/*.mjs"
-    },
-    "./internal/skills/*": {
-      "types": "./dist/extension/skills/*.d.ts",
-      "default": "./dist/extension/skills/*.mjs"
+    "./host": {
+      "types": "./dist/extension/lib/default-host.d.ts",
+      "default": "./dist/extension/lib/default-host.mjs"
     }
   },
   "publishConfig": {
@@ -69,8 +52,9 @@
   },
   "scripts": {
     "build": "eve extension build && node ../../scripts/copy-package-license.mjs .",
-    "test": "node --test \"test/*.test.ts\"",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "test": "pnpm run test:unit",
+    "test:unit": "node --test \"test/*.test.ts\""
   },
   "dependencies": {
     "zod": "catalog:"

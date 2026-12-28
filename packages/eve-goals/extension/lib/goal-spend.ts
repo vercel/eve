@@ -59,7 +59,6 @@ export interface GoalCallSpendStore<TRef extends GoalRef = GoalRef> {
   raiseSandboxSpend(goal: TRef, usdMicros: number): Promise<GoalSpend>;
   read(goal: TRef): Promise<GoalSpend>;
 }
-
 export interface MeteredCall {
   generation(id: string): Promise<void>;
   refused(): Promise<void>;
@@ -73,16 +72,13 @@ export interface GatewayCallMeter {
     readonly abortSignal?: AbortSignal;
   }): Promise<MeteredCall>;
 }
-
 export type CallCostLookup = (generationId: string) => Promise<number | null>;
 
 export interface CallPriceEntry {
   readonly highestPrice?: { readonly input: number; readonly output: number } | null;
   readonly maxOutputTokens?: number | null;
 }
-
 export const STALE_RESERVATION_MS = 15 * 60_000;
-
 export const STALE_GENERATION_MS = 60 * 60_000;
 
 export const OPEN_RETRY_TIMEOUT_MS = 3 * 60_000;
@@ -91,7 +87,6 @@ const BUDGET_WAIT_SPAN_MS = 4_000;
 
 const BYTES_PER_TOKEN = 3;
 const TOKENS_PER_FILE = 5_000;
-
 export function estimatePromptTokens(prompt: unknown): number {
   let files = 0;
   const text = JSON.stringify(prompt, (_key, value: unknown) => {
@@ -103,7 +98,6 @@ export function estimatePromptTokens(prompt: unknown): number {
   });
   return Math.ceil(Buffer.byteLength(text ?? "") / BYTES_PER_TOKEN) + files * TOKENS_PER_FILE;
 }
-
 export function callReservation(
   entry: CallPriceEntry | undefined,
   call: { readonly prompt: unknown; readonly maxOutputTokens: number | undefined },
@@ -116,7 +110,6 @@ export function callReservation(
     Math.ceil((estimatePromptTokens(call.prompt) * input + outputTokens * output) * 1_000_000),
   );
 }
-
 export class GoalCallRefused extends Error {
   readonly code: string;
   constructor(slug: string, code: string) {
@@ -149,7 +142,6 @@ export function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
-
 export async function sleepWithinDeadline(opts: {
   readonly delayMs: number;
   readonly deadlineMs: number;
@@ -170,7 +162,6 @@ function isHoldStale(hold: OpenHold, nowMs: number): boolean {
   const openedAt = Date.parse(hold.openedAt);
   return Number.isFinite(openedAt) && nowMs - openedAt >= ttlMs;
 }
-
 export async function settleOpenHolds(
   deps: {
     readonly store: GoalCallSpendStore;
@@ -234,7 +225,6 @@ export interface SharedGoalCallMeterDeps {
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   readonly random?: () => number;
 }
-
 export function createGoalCallMeter(
   deps: SharedGoalCallMeterDeps,
   goal: GoalRef,

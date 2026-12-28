@@ -1,15 +1,8 @@
 import { z } from "zod";
-import { GoalClientOptionsSchema } from "./goal-client.ts";
+
+export const DEFAULT_GOAL_TIMEOUT_SEC = 3600;
 
 export const MAX_GOAL_TIMEOUT_SEC = 1_209_600;
-
-export const GoalOptionsSchema = z
-  .object({
-    maxInflight: z.number().int().positive().optional(),
-  })
-  .passthrough();
-
-export type GoalOptions = z.infer<typeof GoalOptionsSchema>;
 
 export const CreateGoalInputSchema = z.object({
   goal: z.string().min(1),
@@ -20,15 +13,13 @@ export const CreateGoalInputSchema = z.object({
     .int()
     .positive()
     .max(MAX_GOAL_TIMEOUT_SEC)
-    .describe(`Wall-clock timeout in seconds (maximum ${MAX_GOAL_TIMEOUT_SEC} / 14 days).`)
+    .describe(
+      `Wall-clock timeout in seconds (default ${DEFAULT_GOAL_TIMEOUT_SEC}, maximum ${MAX_GOAL_TIMEOUT_SEC} / 14 days).`,
+    )
     .optional(),
-  maxExperiments: z.number().int().positive().optional(),
-  maxInflight: z.number().int().positive().optional(),
   repo: z.string().min(1).optional(),
   metricCmd: z.string().min(1).optional(),
   board: z.string().min(1).optional(),
-  openGoalsSeen: z.array(z.string().min(1)).optional(),
-  clientOptions: GoalClientOptionsSchema.optional(),
 });
 
 export type CreateGoalInput = z.infer<typeof CreateGoalInputSchema>;
@@ -54,7 +45,7 @@ export const UpdateGoalBudgetOperationInputSchema = UpdateGoalBudgetInputSchema.
 export const GOAL_TOOL_OPERATIONS = {
   "goal.create": {
     description:
-      "Start a new autonomous goal with a budget and optional repository or metric command.",
+      "Start a new autonomous goal with a budget, optional timeout, repository, or metric command.",
     input: CreateGoalInputSchema,
   },
   "goal.stop": {
@@ -62,7 +53,7 @@ export const GOAL_TOOL_OPERATIONS = {
     input: StopGoalOperationInputSchema,
   },
   "goal.complete": {
-    description: "Complete a running autonomous goal by its slug and run deterministic cleanup.",
+    description: "Complete a running autonomous goal by its slug.",
     input: CompleteGoalOperationInputSchema,
   },
   "goal.budget.update": {

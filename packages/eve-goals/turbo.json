@@ -4,9 +4,9 @@
     "build": {
       "tags": ["ci"]
     },
-    "test": {
+    "test:unit": {
       "dependsOn": ["eve#build"],
-      "tags": ["$TURBO_EXTENDS$", "ci:cpus:4"]
+      "tags": ["$TURBO_EXTENDS$"]
     },
     "typecheck": {
       "dependsOn": ["eve#build"]

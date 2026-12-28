@@ -1,31 +1,14 @@
-# @eve/goals
+# `@eve/goals`
 
-`@eve/goals` adds autonomous outcome goals to an eve agent. It ships with a zero-config local file store (`createFileGoalStore`) and an in-memory store (`createMemoryGoalStore`), and accepts a custom `GoalsHost` and optional `GoalTransport` for external persistence and progress streaming.
+An eve extension for autonomous outcome goals with hard-rail budget, deadline, and stop enforcement plus composable `goal-intake` and `goal-swarm` skills.
 
-## Install
+## Tools
 
-```sh
-pnpm add @eve/goals
-```
+- `goal_create`: start a new autonomous goal with a budget cap, deadline, and idempotency `startKey`.
+- `goal_stop`: halt a running goal immediately.
+- `goal_complete`: mark a running goal complete after independent verification.
+- `goal_update_budget`: update an active goal's USD budget cap mid-flight.
 
-```ts
-// agent/extensions/goals.ts
-import goals from "@eve/goals";
+## Persistence
 
-export default goals();
-```
-
-## Entry points
-
-- `@eve/goals`: the extension, with goal lifecycle tools (`goal_create`, `goal_status`, `goal_report`, `goal_verify`, `goal_complete`, `goal_stop`, `goal_update_budget`), hooks, worker instructions, and the `goal` skill.
-- `@eve/goals/tools`: individual goal tools for standalone registration.
-- `@eve/goals/stores/memory`, `@eve/goals/stores/file`: built-in `GoalStore` implementations.
-- `@eve/goals/internal/lib/*`: internal goal schemas, progress fold helpers, host contracts, and local host factory.
-
-## Validate
-
-```sh
-pnpm --filter @eve/goals typecheck
-pnpm --filter @eve/goals test
-pnpm --filter @eve/goals build
-```
+Ships zero-config local stores (`@eve/goals/stores/memory` and `@eve/goals/stores/file`) and pluggable `GoalsHost` / `GoalStore` interfaces (`@eve/goals/lib/host`).
