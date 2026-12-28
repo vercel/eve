@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import extension from "../extension.ts";
 import { resolveGoalDeadlineAt } from "./goal-tools-core.ts";
+export type { GoalEnforcement, GoalsHost, GoalStore, GoalTransport } from "./host.ts";
 import type { GoalOperationId, GoalsHost, GoalStore, GoalTransport, GoalTurn } from "./host.ts";
 import { GoalInputError } from "./input-error.ts";
 import { createFileGoalStore } from "./stores/file.ts";

@@ -326,23 +326,23 @@ describe("createGoalHook", () => {
         scope: { turnId: "t1", runId: "run_1" },
         data: { kind: "model", owner: { runId: "run_1" }, usage: fullUsage },
       } as never,
-      usageTurn.ctx as never,
+      { ...usageTurn.ctx, occurrence: { idempotencyKey: "worker-1:goal:1.0:fact-1" } } as never,
     );
     await onUsageRecorded(
       {
         type: "usage.recorded",
-        scope: { turnId: "t1", runId: "run_2" },
-        data: { kind: "model", owner: { runId: "run_2" }, usage: fullUsage },
+        scope: { turnId: "t1", runId: "run_1" },
+        data: { kind: "model", owner: { runId: "run_1" }, usage: fullUsage },
       } as never,
-      usageTurn.ctx as never,
+      { ...usageTurn.ctx, occurrence: { idempotencyKey: "worker-1:goal:1.1:fact-2" } } as never,
     );
     await onUsageRecorded(
       {
         type: "usage.recorded",
-        scope: { turnId: "t1", runId: "run_2" },
-        data: { kind: "model", owner: { runId: "run_2" }, usage: fullUsage },
+        scope: { turnId: "t1", runId: "run_1" },
+        data: { kind: "model", owner: { runId: "run_1" }, usage: fullUsage },
       } as never,
-      usageTurn.ctx as never,
+      { ...usageTurn.ctx, occurrence: { idempotencyKey: "worker-1:goal:1.1:fact-2" } } as never,
     );
     assert.deepEqual(usageTurn.cancelled, []);
     assert.equal((await store.get("goal-default-host"))?.spentUsdMicros, 1_500_000);

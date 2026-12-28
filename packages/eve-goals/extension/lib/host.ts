@@ -1,5 +1,6 @@
 import type { ToolContext } from "eve/tools";
 import type { GoalRecord, GoalState } from "./goal-tools-core.ts";
+/** Transport adapter for publishing goal threads and lifecycle updates (e.g. Board). */
 export interface GoalTransport {
   post(
     channel: string,
@@ -73,6 +74,7 @@ export interface CreateGoalStoreRecord {
   readonly repo?: string | null;
   readonly metricCmd?: string | null;
 }
+/** Durable ledger and session store for goal state, budget, and idempotent spend accounting. */
 export interface GoalStore extends GoalLedger {
   create(input: CreateGoalStoreRecord): Promise<GoalRecord>;
   setKickoffThread?(slug: string, kickoffThread: string): Promise<void>;
@@ -95,6 +97,7 @@ export function sameGoalScope(
   if (!goal.scopeId || !owner.scopeId) return true;
   return goal.scopeId === owner.scopeId;
 }
+/** Enforcement contract consumed by the goal runtime hook. */
 export interface GoalEnforcement {
   readonly ledger: GoalLedger;
   halt(
@@ -134,6 +137,7 @@ export interface GoalEnforcement {
     | null;
   now?(): Date;
 }
+/** Host contract wiring goal tool operations, enforcement, and optional transport. */
 export interface GoalsHost {
   turnOf(ctx: ToolContext): Promise<GoalTurn>;
   transportFor?(slug: string): GoalTransport | undefined;

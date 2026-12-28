@@ -129,20 +129,15 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
 
       async "usage.recorded"(event, ctx) {
         const enforcement = getEnforcement();
-        const ownerRunId =
-          event.data && typeof event.data === "object" && "owner" in event.data
-            ? (event.data.owner as { runId?: unknown } | undefined)?.runId
-            : undefined;
-        const scopeRunId = event.scope?.runId ?? event.scope?.turnId;
+        const occurrenceKey = (ctx as { occurrence?: { idempotencyKey?: unknown } }).occurrence
+          ?.idempotencyKey;
         const rawId = "id" in event ? (event as { id?: unknown }).id : undefined;
         const eventId =
-          typeof ownerRunId === "string" && ownerRunId.length > 0
-            ? ownerRunId
-            : typeof scopeRunId === "string" && scopeRunId.length > 0
-              ? scopeRunId
-              : typeof rawId === "string" && rawId.length > 0
-                ? rawId
-                : undefined;
+          typeof occurrenceKey === "string" && occurrenceKey.length > 0
+            ? occurrenceKey
+            : typeof rawId === "string" && rawId.length > 0
+              ? rawId
+              : undefined;
         const usage = enforcement.readUsage(event.data, ctx, eventId);
         if (!usage) return;
 
