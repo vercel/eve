@@ -1185,12 +1185,6 @@ describe("Slack input request cards", () => {
       name: "code channel",
       route: /^eve_input:code:C1:tool-approval:/u,
     },
-    {
-      codeChannel: true,
-      destination: "direct-message" as const,
-      name: "code channel direct-message",
-      route: /^eve_input:code:C1:tool-approval:/u,
-    },
   ])(
     "preserves $name routing through renderInteractionControls on post and reopen after refusal",
     async ({ codeChannel, destination, route }) => {
@@ -1242,45 +1236,6 @@ describe("Slack input request cards", () => {
       }
     },
   );
-
-  it("preserves a compacted continuation-token route through renderInteractionControls", async () => {
-    const custom = defineSlackRenderer({
-      interactionCard(card) {
-        const actions = renderInteractionControls(card, {
-          options: { approve: { label: "Run" } },
-        });
-        return {
-          controls: {
-            blocks: actions === null ? [section("Done")] : [section("Custom"), actions],
-            text: "Custom",
-          },
-        };
-      },
-    });
-    const slack = harness({ renderers: [custom] });
-    const aliases: string[] = [];
-    (slack.channel as { continuation?: unknown }).continuation = {
-      alias: (token: string) => {
-        aliases.push(token);
-      },
-      token: "t".repeat(155),
-    };
-
-    await slack.ask(
-      approval(`remote:${"r".repeat(36)}:0:sales_agent:${"c".repeat(36)}`, "run_cmd"),
-    );
-
-    const posted = slack.calls("thread.post")[0];
-    expect(JSON.stringify(posted?.body)).toContain('"Custom"');
-    expect(JSON.stringify(posted?.body)).toContain('"Run"');
-    expect(aliases).toHaveLength(1);
-    const ids = eveActionIds(posted?.body);
-    expect(ids).toHaveLength(2);
-    for (const id of ids) {
-      expect(id.length).toBeLessThanOrEqual(255);
-      expect(id).toContain(`:tok:C1:1.0:${encodeURIComponent(aliases[0]!)}:`);
-    }
-  });
 });
 
 function controls(

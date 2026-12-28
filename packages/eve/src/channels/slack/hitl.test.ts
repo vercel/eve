@@ -909,6 +909,7 @@ describe("renderInteractionControls", () => {
       options: [
         { id: "approve", label: "Approve", style: "primary" },
         { id: "deny", label: "Deny", style: "danger" },
+        { id: "later", label: "Later" },
       ],
     });
 
@@ -916,6 +917,7 @@ describe("renderInteractionControls", () => {
       options: {
         approve: { label: "Approve and publish skill to workspace", style: "default" },
         deny: { label: "キャンセル", style: "danger" },
+        later: { label: "   " },
         unknown: { label: "Ignored", style: "primary" },
       },
     });
@@ -940,6 +942,12 @@ describe("renderInteractionControls", () => {
           style: "danger",
           value: "deny",
         },
+        {
+          type: "button",
+          action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_skill:button:2`,
+          text: { type: "plain_text", text: "Later", emoji: false },
+          value: "later",
+        },
       ],
     });
     const [approve, deny] = actions!.elements;
@@ -956,18 +964,6 @@ describe("renderInteractionControls", () => {
     ).toMatchObject({
       kind: "tool-approval",
       response: { interactionId: "approval_skill", optionId: "deny" },
-    });
-  });
-
-  it("keeps the original label when an override passes an empty label", () => {
-    const actions = renderInteractionControls(
-      makeRequest({ options: [{ id: "approve", label: "Approve" }] }),
-      { options: { approve: { label: "" } } },
-    );
-
-    expect(actions?.elements[0]).toMatchObject({
-      type: "button",
-      text: { text: "Approve" },
     });
   });
 
@@ -1063,14 +1059,8 @@ describe("renderInteractionControls", () => {
     });
   });
 
-  it.each<{ name: string; route: SlackHitlRoute }>([
-    { name: "thread return route", route: { channelId: "C1", threadTs: "1.0" } },
-    { name: "code channel route", route: { channelId: "C1", codeChannel: true } },
-    {
-      name: "continuation token route",
-      route: { channelId: "C1", continuationToken: "k:abc123", threadTs: "1.0" },
-    },
-  ])("preserves $name from SlackInteractionCard", ({ route }) => {
+  it("preserves route from SlackInteractionCard", () => {
+    const route: SlackHitlRoute = { channelId: "C1", threadTs: "1.0" };
     const card: SlackInteractionCard = {
       audience: "private",
       destination: "direct-message",

@@ -178,7 +178,7 @@ async function postThreadCards(
   const route = routeForChannel(channel, requests, false);
   const entries = requests.map((request): CardEntry => ({
     interactionId: request.interactionId,
-    ...renderRequestCard(chain, cardOf(request, "thread", ctx, route), route),
+    ...renderRequestCard(chain, cardOf(request, "thread", ctx, route)),
   }));
   const post = async (message: SlackCardMessage) =>
     (await channel.thread.post({ blocks: [...message.blocks], text: message.text })).id;
@@ -282,7 +282,7 @@ async function postPrivateCard(
     return;
   }
   const route = routeForChannel(channel, [request], true)!;
-  const card = renderRequestCard(chain, cardOf(request, destination, ctx, route), route);
+  const card = renderRequestCard(chain, cardOf(request, destination, ctx, route));
   let announcementTs: string | undefined;
   let delivery: PrivateInteractionDelivery;
   if (destination === "ephemeral") {
@@ -358,7 +358,7 @@ async function repostEphemeralCard(
   const card = cardOf(interaction, "ephemeral", ctx, record.route);
   if (card.interaction.answer !== undefined) return record;
   const delivery = await deliverEphemeralInteraction({
-    card: renderRequestCard(chain, card, record.route),
+    card: renderRequestCard(chain, card),
     channelId: record.channelId,
     reviewer,
     thread: ctx.channel.thread,
@@ -453,7 +453,6 @@ async function writeRequests(
     const card = renderRequestCard(
       chain,
       cardOf(interaction, record.destination, ctx, record.route),
-      record.route,
     );
     const fallback = card.fallback.controls;
     return [

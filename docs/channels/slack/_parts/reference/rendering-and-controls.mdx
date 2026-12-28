@@ -293,7 +293,7 @@ export default slackChannel({ renderers: [plan] });
 
 ### Render and decode HITL controls yourself
 
-`renderInteractionControls(request, options?)` returns eve's Block Kit `actions` block for an open request (`Interaction`), or `null` once answered or ended. `renderInteractionBlocks(request, route?)` returns eve's full default card blocks. `answerFromSlackAction(action)` decodes a click on them into `{ response, kind?, route? }`, where `response` is the eve `Answer`, or returns `null` for any other action. Every eve control's `action_id` starts with `ANSWER_ACTION_PREFIX` (`"eve_input:"`), so give your own buttons a different prefix to route them to `onInteraction`.
+`renderInteractionControls(request, options?)` returns eve's Block Kit `actions` block for an open request (`Interaction`), or `null` once answered or ended; pass `options.route` for direct-message, ephemeral, or code-channel targets. `renderInteractionBlocks(request, route?)` returns eve's full default card blocks. `answerFromSlackAction(action)` decodes a click on them into `{ response, kind?, route? }`, where `response` is the eve `Answer`, or returns `null` for any other action. Every eve control's `action_id` starts with `ANSWER_ACTION_PREFIX` (`"eve_input:"`), so give your own buttons a different prefix to route them to `onInteraction`.
 
 ```ts
 import { answerFromSlackAction, renderInteractionControls } from "eve/channels/slack";

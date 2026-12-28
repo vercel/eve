@@ -70,7 +70,6 @@ const ANSWERED_TEXT_PREFIX = ":white_check_mark: *";
 const ANSWERED_TEXT_SUFFIX = "*";
 
 type SlackInteractionOption = NonNullable<Interaction["request"]["options"]>[number];
-type CardButtonOption = Pick<SlackInteractionOption, "id" | "label" | "style">;
 
 /** Per-option presentation overrides for {@link renderInteractionControls}. */
 export interface SlackInteractionOptionOverride {
@@ -182,8 +181,9 @@ interface DecodedHitlActionId {
 
 /**
  * Decodes one Slack interactivity action on a widget from
- * {@link renderInteractionBlocks} into an HITL response, or returns `null`
- * when the action does not match an HITL widget eve rendered.
+ * {@link renderInteractionBlocks} or {@link renderInteractionControls} into an
+ * HITL response, or returns `null` when the action does not match an HITL
+ * widget eve rendered.
  */
 export const answerFromSlackAction: (action: SlackHitlAction) => DerivedHitlResponse | null = (
   action,
@@ -313,18 +313,19 @@ export function renderInteractionControls(
     return null;
   }
   const route = isCard ? target.route : options?.route;
-  return buildInteractionControls(request, route, options);
+  return buildInteractionControls(request, route, options).block;
 }
 
 function buildInteractionControls(
   request: Interaction,
   route?: SlackHitlRoute,
   overrides?: SlackInteractionControlOptions,
-): SlackInteractionActionsBlock | null {
+): {
+  readonly block: SlackInteractionActionsBlock;
+  readonly cardButtons?: readonly SlackControlButton[];
+} {
   const actionId = encodeHitlActionId(request, route);
   const options = request.request.options;
-  const acceptsFreeform =
-    request.request.allowFreeform === true || !options || options.length === 0;
 
   if (
     options &&
@@ -334,83 +335,76 @@ function buildInteractionControls(
     const builtOptions = options.map((option) =>
       buildOption(option, optionOverrideOf(overrides, option.id)),
     );
-    const initial = options.find((option) => option.id === request.request.initialOptionId);
-    const initialOverride =
-      initial === undefined ? undefined : optionOverrideOf(overrides, initial.id);
-    const initialOption = initial === undefined ? undefined : buildOption(initial, initialOverride);
+    const initialIndex = options.findIndex(
+      (option) => option.id === request.request.initialOptionId,
+    );
+    const initial = initialIndex >= 0 ? options[initialIndex] : undefined;
+    const initialOption = initialIndex >= 0 ? builtOptions[initialIndex] : undefined;
+    const base = {
+      action_id: actionId,
+      options: builtOptions,
+      ...(initialOption !== undefined && { initial_option: initialOption }),
+    };
     const widget: SlackInteractionControlElement =
       options.length <= RADIO_SELECT_OPTION_LIMIT
-        ? {
-            type: "radio_buttons",
-            action_id: actionId,
-            options: builtOptions,
-            ...(initialOption !== undefined && { initial_option: initialOption }),
-          }
+        ? { type: "radio_buttons", ...base }
         : {
             type: "static_select",
-            action_id: actionId,
-            options: builtOptions,
+            ...base,
             placeholder: {
               type: "plain_text",
               text: truncatePlainText(resolveLabel("Choose an option", overrides?.placeholder)),
             },
-            ...(initialOption !== undefined && { initial_option: initialOption }),
           };
-    if (initial === undefined) return { type: "actions", elements: [widget] };
-    const initialLabel = resolveLabel(initial.label, initialOverride?.label);
-    const useStyle = resolveButtonStyle("primary", initialOverride?.style);
+    if (initial === undefined) return { block: { type: "actions", elements: [widget] } };
+    const initialOverride = optionOverrideOf(overrides, initial.id);
     const use = buildCardButton(
-      {
-        id: initial.id,
-        label: `${USE_LABEL_PREFIX}${initialLabel}`,
-        ...(useStyle !== undefined && { style: useStyle }),
-      },
+      initial.id,
+      `${USE_LABEL_PREFIX}${resolveLabel(initial.label, initialOverride?.label)}`,
+      initialOverride?.style ?? "primary",
       actionId,
       0,
     );
     return {
-      type: "actions",
-      block_id: `${USE_BLOCK_PREFIX}${request.interactionId}`,
-      elements: [widget, use],
+      block: {
+        type: "actions",
+        block_id: `${USE_BLOCK_PREFIX}${request.interactionId}`,
+        elements: [widget, use],
+      },
     };
   }
 
   if (options && options.length > 0) {
     const buttons = options.map((option, index) => {
       const override = optionOverrideOf(overrides, option.id);
-      const style = resolveButtonStyle(option.style, override?.style);
       return buildCardButton(
-        {
-          id: option.id,
-          label: resolveLabel(option.label, override?.label),
-          ...(style !== undefined && { style }),
-        },
+        option.id,
+        resolveLabel(option.label, override?.label),
+        override?.style ?? option.style,
         actionId,
         index,
       );
     });
-    return { type: "actions", elements: buttons };
+    return { block: { type: "actions", elements: buttons }, cardButtons: buttons };
   }
 
-  if (acceptsFreeform) {
-    const freeformActionId = actionId.replace(ANSWER_ACTION_PREFIX, HITL_FREEFORM_ACTION_PREFIX);
-    const label = truncatePlainText(resolveLabel("Type your answer", overrides?.freeform?.label));
-    const style = resolveButtonStyle("primary", overrides?.freeform?.style);
-    return {
+  return {
+    block: {
       type: "actions",
       elements: [
         {
           type: "button",
-          action_id: freeformActionId,
-          text: { type: "plain_text", text: label },
-          ...(style !== undefined && { style }),
+          action_id: actionId.replace(ANSWER_ACTION_PREFIX, HITL_FREEFORM_ACTION_PREFIX),
+          text: {
+            type: "plain_text",
+            text: truncatePlainText(resolveLabel("Type your answer", overrides?.freeform?.label)),
+          },
+          ...optionalButtonStyle(overrides?.freeform?.style ?? "primary"),
           value: request.interactionId,
         },
       ],
-    };
-  }
-
-  return null;
+    },
+  };
 }
 
 function optionOverrideOf(
@@ -422,15 +416,13 @@ function optionOverrideOf(
 }
 
 function resolveLabel(base: string, override?: string): string {
-  return override !== undefined && override.length > 0 ? override : base;
+  return override !== undefined && override.trim().length > 0 ? override : base;
 }
 
-function resolveButtonStyle(
-  base: CardButtonOption["style"],
-  override?: ButtonStyle,
-): "primary" | "danger" | undefined {
-  const style = override ?? base;
-  return style === "primary" || style === "danger" ? style : undefined;
+function optionalButtonStyle(
+  style?: ButtonStyle,
+): { readonly style: "primary" | "danger" } | undefined {
+  return style === "primary" || style === "danger" ? { style } : undefined;
 }
 
 /**
@@ -461,27 +453,18 @@ export function renderInteractionBlocks(
   request: Interaction,
   route?: SlackHitlRoute,
 ): BlockKitBlock[] {
+  const { block, cardButtons } = buildInteractionControls(request, route);
+  if (cardButtons !== undefined) {
+    const input = renderToolInputPreviewBlock(request);
+    return input === undefined
+      ? [renderInteractionCardBlock(request, cardButtons)]
+      : [renderApprovalContainerBlock(request, cardButtons, input)];
+  }
   const prompt = {
     text: { text: truncateSectionText(formatPromptMrkdwn(request.request.prompt)), type: "mrkdwn" },
     type: "section",
   };
-  const details = renderInteractionDetailBlocks(request);
-  const controls = buildInteractionControls(request, route);
-  if (controls === null) return [prompt];
-
-  const options = request.request.options;
-  const usesButtonsCard =
-    options !== undefined &&
-    options.length > 0 &&
-    request.request.display !== "select" &&
-    fitsCard(options);
-  if (!usesButtonsCard) return [prompt, ...details, controls];
-
-  const buttons = controls.elements as readonly SlackControlButton[];
-  const input = renderToolInputPreviewBlock(request);
-  return input === undefined
-    ? [renderInteractionCardBlock(request, buttons)]
-    : [renderApprovalContainerBlock(request, buttons, input)];
+  return [prompt, ...renderInteractionDetailBlocks(request), block];
 }
 
 function formatPromptMrkdwn(prompt: string): string {
@@ -569,48 +552,34 @@ export function decodeFreeformHitlActionId(actionId: string): DecodedHitlActionI
 }
 
 function buildCardButton(
-  opt: CardButtonOption,
+  id: string,
+  label: string,
+  style: ButtonStyle | undefined,
   actionId: string,
   index: number,
 ): SlackControlButton {
-  const button: {
-    type: "button";
-    text: SlackControlPlainText;
-    action_id: string;
-    value: string;
-    style?: "primary" | "danger";
-  } = {
+  return {
     type: "button",
-    text: { type: "plain_text", text: truncatePlainText(opt.label), emoji: false },
+    text: { type: "plain_text", text: truncatePlainText(label), emoji: false },
     action_id: `${actionId}:button:${index}`,
-    value: opt.id,
+    value: id,
+    ...optionalButtonStyle(style),
   };
-  if (opt.style === "primary" || opt.style === "danger") {
-    button.style = opt.style;
-  }
-  return button;
 }
 
 function buildOption(
   opt: SlackInteractionOption,
   override?: SlackInteractionOptionOverride,
 ): SlackControlSelectOption {
-  const label = resolveLabel(opt.label, override?.label);
-  const rawDescription =
-    override?.description !== undefined ? override.description : opt.description;
-  const description = truncatePlainText(rawDescription);
-  const option: {
-    text: { readonly type: "plain_text"; readonly text: string };
-    value: string;
-    description?: { readonly type: "plain_text"; readonly text: string };
-  } = {
-    text: { text: truncatePlainText(label), type: "plain_text" },
+  const description = truncatePlainText(override?.description ?? opt.description);
+  return {
+    text: { text: truncatePlainText(resolveLabel(opt.label, override?.label)), type: "plain_text" },
     value: opt.id,
+    ...(description !== undefined &&
+      description.trim().length > 0 && {
+        description: { text: description, type: "plain_text" },
+      }),
   };
-  if (description && description.length > 0) {
-    option.description = { text: description, type: "plain_text" };
-  }
-  return option;
 }
 
 function renderInteractionCardBlock(
