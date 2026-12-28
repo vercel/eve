@@ -1,0 +1,79 @@
+{
+  "name": "@eve/goals",
+  "version": "0.1.0",
+  "description": "Autonomous outcome goals for eve agents: hard-rail budget, deadline, and stop tools with composable intake and swarm skills",
+  "keywords": [
+    "eve",
+    "eve-extension",
+    "goals"
+  ],
+  "homepage": "https://eve.dev",
+  "bugs": {
+    "url": "https://github.com/vercel/eve/issues"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vercel/eve.git",
+    "directory": "packages/eve-goals"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "NOTICE"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.mjs"
+    },
+    "./package.json": "./package.json",
+    "./tools": {
+      "types": "./dist/tools/index.d.ts",
+      "default": "./dist/tools/index.mjs"
+    },
+    "./stores/memory": {
+      "types": "./dist/extension/lib/stores/memory.d.ts",
+      "default": "./dist/extension/lib/stores/memory.mjs"
+    },
+    "./stores/file": {
+      "types": "./dist/extension/lib/stores/file.d.ts",
+      "default": "./dist/extension/lib/stores/file.mjs"
+    },
+    "./host": {
+      "types": "./dist/extension/lib/default-host.d.ts",
+      "default": "./dist/extension/lib/default-host.mjs"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "eve extension build && node ../../scripts/copy-package-license.mjs .",
+    "typecheck": "tsc",
+    "test": "pnpm run test:unit",
+    "test:unit": "node --test \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "eve": "workspace:*",
+    "typescript": "catalog:"
+  },
+  "peerDependencies": {
+    "eve": ">=1.19.0"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "eve": {
+    "extension": {
+      "source": "./extension",
+      "dist": "./dist/extension"
+    }
+  }
+}

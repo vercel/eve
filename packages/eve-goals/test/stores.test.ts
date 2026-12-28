@@ -1,0 +1,275 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { createLocalGoalsHost } from "../extension/lib/default-host.ts";
+import { createGoalHook } from "../extension/lib/goal-hook.ts";
+import type { GoalEnforcement, GoalStore } from "../extension/lib/host.ts";
+import { createFileGoalStore } from "../extension/lib/stores/file.ts";
+import { createMemoryGoalStore } from "../extension/lib/stores/memory.ts";
+
+function runGoalStoreSuite(
+  name: string,
+  makeStore: () => Promise<{ store: GoalStore; cleanup: () => Promise<void> }>,
+) {
+  describe(name, () => {
+    it("creates, reads, lists, updates budget, and halts goals with startKey idempotency", async () => {
+      const { store, cleanup } = await makeStore();
+      try {
+        const created = await store.create({
+          slug: "goal-alpha",
+          goal: "Make tests fast",
+          ownerUserId: "user-1",
+          budgetUsdMicros: 5_000_000,
+          deadlineAt: "2026-01-01T01:00:00.000Z",
+        });
+        assert.equal(created.slug, "goal-alpha");
+        assert.equal(created.state, "running");
+        assert.equal(created.budgetUsdMicros, 5_000_000);
+        assert.equal(created.deadlineAt, "2026-01-01T01:00:00.000Z");
+        assert.equal(await store.isHalted("goal-alpha"), false);
+        const dup = await store.create({
+          slug: "goal-alpha",
+          goal: "Different text",
+          ownerUserId: "user-1",
+          budgetUsdMicros: 1_000_000,
+        });
+        assert.equal(dup.goal, "Make tests fast");
+        assert.equal(dup.budgetUsdMicros, 5_000_000);
+
+        const list = await store.list("user-1");
+        assert.equal(list.length, 1);
+        assert.equal((await store.list("user-2")).length, 0);
+
+        const updated = await store.updateBudget("goal-alpha", 8_000_000);
+        assert.equal(updated?.budgetUsdMicros, 8_000_000);
+
+        const halted = await store.halt("goal-alpha", "completed", "Done");
+        assert.equal(halted?.state, "completed");
+        assert.equal(halted?.reason, "Done");
+        assert.equal(await store.isHalted("goal-alpha"), true);
+      } finally {
+        await cleanup();
+      }
+    });
+
+    it("records idempotent usage, sessions, and lifecycle events", async () => {
+      const { store, cleanup } = await makeStore();
+      try {
+        await store.create({
+          slug: "goal-beta",
+          goal: "Reduce latency",
+          ownerUserId: "user-1",
+          budgetUsdMicros: 10_000_000,
+        });
+
+        await store.registerSession("sess-1", "goal-beta");
+        assert.deepEqual(await store.findSession("sess-1"), { goalSlug: "goal-beta" });
+        await store.settleSession("sess-1", "completed");
+
+        const first = await store.recordUsage({
+          idempotencyKey: "k1",
+          goalSlug: "goal-beta",
+          sessionId: "sess-1",
+          costUsdMicros: 250_000,
+        });
+        assert.equal(first.applied, true);
+        assert.equal(first.spentUsdMicros, 250_000);
+
+        const replay = await store.recordUsage({
+          idempotencyKey: "k1",
+          goalSlug: "goal-beta",
+          sessionId: "sess-1",
+          costUsdMicros: 250_000,
+        });
+        assert.equal(replay.applied, false);
+        assert.equal(replay.spentUsdMicros, 250_000);
+
+        const stored = await store.appendEvent("goal-beta", {
+          type: "goal.started",
+          data: { summary: "started" },
+        });
+        assert.equal(stored.seq, 1);
+        const events = await store.listEvents("goal-beta");
+        assert.equal(events.length, 1);
+        assert.equal(events[0]?.event.type, "goal.started");
+      } finally {
+        await cleanup();
+      }
+    });
+  });
+}
+
+runGoalStoreSuite("createMemoryGoalStore", async () => ({
+  store: createMemoryGoalStore(() => new Date("2026-01-01T00:00:00.000Z")),
+  cleanup: async () => {},
+}));
+
+runGoalStoreSuite("createFileGoalStore", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "eve-goals-store-"));
+  return {
+    store: createFileGoalStore(dir, () => new Date("2026-01-01T00:00:00.000Z")),
+    cleanup: () => rm(dir, { recursive: true, force: true }),
+  };
+});
+
+describe("createLocalGoalsHost", () => {
+  it("wires timeoutSec -> deadlineAt, startKey idempotency, goal_stop, and goal_complete", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "eve-goals-host-"));
+    try {
+      const fixedNow = () => new Date("2026-01-01T00:00:00.000Z");
+      const host = createLocalGoalsHost({ dir, now: fixedNow });
+
+      const created = await host.runOperation(
+        "goal.create",
+        {
+          goal: "Ship standalone goals",
+          budgetUsd: 2.5,
+          startKey: "goal-local-1",
+          timeoutSec: 900,
+        },
+        {} as never,
+      );
+      assert.equal(created.slug, "goal-local-1");
+      assert.equal(created.state, "running");
+      assert.equal(created.deadlineAt, "2026-01-01T00:15:00.000Z");
+      const dup = await host.runOperation(
+        "goal.create",
+        { goal: "Other", budgetUsd: 1, startKey: "goal-local-1", timeoutSec: 60 },
+        {} as never,
+      );
+      assert.equal(dup.slug, "goal-local-1");
+      assert.equal(dup.deadlineAt, "2026-01-01T00:15:00.000Z");
+
+      const updated = await host.runOperation(
+        "goal.budget.update",
+        { slug: "goal-local-1", budgetUsd: 4 },
+        {} as never,
+      );
+      assert.equal(updated.budgetUsd, 4);
+
+      const completed = await host.runOperation(
+        "goal.complete",
+        { slug: "goal-local-1" },
+        {} as never,
+      );
+      assert.equal(completed.state, "completed");
+
+      await host.runOperation(
+        "goal.create",
+        { goal: "Stoppable goal", budgetUsd: 1, startKey: "goal-local-2" },
+        {} as never,
+      );
+      const stopped = await host.runOperation("goal.stop", { slug: "goal-local-2" }, {} as never);
+      assert.equal(stopped.state, "canceled");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("createGoalHook", () => {
+  function makeCtx(sessionId: string, goalSlug: string) {
+    const cancelled: string[] = [];
+    const ended: string[] = [];
+    return {
+      cancelled,
+      ended,
+      ctx: {
+        session: {
+          id: sessionId,
+          auth: { current: { attributes: { goalSlug } } },
+        },
+        cancel(reason: string) {
+          cancelled.push(reason);
+        },
+        end(reason: string) {
+          ended.push(reason);
+        },
+      },
+    };
+  }
+
+  it("cancels model.requested with timeout and halts when past deadlineAt", async () => {
+    let nowMs = Date.parse("2026-01-01T00:00:00.000Z");
+    const store = createMemoryGoalStore(() => new Date(nowMs));
+    await store.create({
+      slug: "goal-timeout",
+      goal: "Test timeout",
+      ownerUserId: "u1",
+      budgetUsdMicros: 5_000_000,
+      deadlineAt: "2026-01-01T00:10:00.000Z",
+    });
+
+    const enforcement: GoalEnforcement = {
+      ledger: store,
+      halt: (slug, terminal, reason) => store.halt(slug, terminal, reason),
+      readUsage: () => null,
+      now: () => new Date(nowMs),
+    };
+    const hook = createGoalHook(() => enforcement);
+
+    const onModelRequested = hook.events["model.requested"];
+    assert.ok(onModelRequested);
+
+    const before = makeCtx("s1", "goal-timeout");
+    await onModelRequested({} as never, before.ctx as never);
+    assert.deepEqual(before.cancelled, []);
+
+    nowMs = Date.parse("2026-01-01T00:10:01.000Z");
+    const after = makeCtx("s1", "goal-timeout");
+    await onModelRequested({} as never, after.ctx as never);
+    assert.deepEqual(after.cancelled, ["timeout"]);
+    await Promise.resolve();
+    await Promise.resolve();
+    const row = await store.get("goal-timeout");
+    assert.equal(row?.state, "failed");
+    assert.equal(row?.reason, "timeout");
+  });
+
+  it("cancels usage.recorded with budget_exhausted and halts once spent >= budget", async () => {
+    const store = createMemoryGoalStore(() => new Date("2026-01-01T00:00:00.000Z"));
+    await store.create({
+      slug: "goal-budget",
+      goal: "Test budget",
+      ownerUserId: "u1",
+      budgetUsdMicros: 1_000_000,
+    });
+
+    const enforcement: GoalEnforcement = {
+      ledger: store,
+      halt: (slug, terminal, reason) => store.halt(slug, terminal, reason),
+      readUsage(data) {
+        const d = data as { sessionId: string; idempotencyKey: string; costUsdMicros: number };
+        return {
+          sessionId: d.sessionId,
+          idempotencyKey: d.idempotencyKey,
+          counts: { costUsdMicros: d.costUsdMicros },
+        };
+      },
+    };
+    const hook = createGoalHook(() => enforcement);
+
+    const onUsageRecorded = hook.events["usage.recorded"];
+    const onModelRequested = hook.events["model.requested"];
+    assert.ok(onUsageRecorded);
+    assert.ok(onModelRequested);
+
+    const turn = makeCtx("s2", "goal-budget");
+    await onUsageRecorded(
+      { data: { sessionId: "s2", idempotencyKey: "u1", costUsdMicros: 1_200_000 } } as never,
+      turn.ctx as never,
+    );
+    assert.deepEqual(turn.cancelled, ["budget_exhausted"]);
+    await Promise.resolve();
+    await Promise.resolve();
+    const row = await store.get("goal-budget");
+    assert.equal(row?.state, "failed");
+    assert.equal(row?.reason, "budget_exhausted");
+
+    const nextTurn = makeCtx("s3", "goal-budget");
+    await onModelRequested({} as never, nextTurn.ctx as never);
+    assert.deepEqual(nextTurn.cancelled, ["goal_halted"]);
+  });
+});
