@@ -1,7 +1,7 @@
 import type { ModelMessage, ToolCallPart } from "ai";
 
 import { extractToolResultCallIds } from "#execution/model-port/call/response.js";
-import type { ToolResultPart } from "#harness/session-machine/suspended-steps.js";
+import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { awaitedProviderToolCallIds } from "#shared/provider-tool-history.js";
 
 const UNKNOWN_OUTCOME =
@@ -23,14 +23,20 @@ export function repairToolHistory(input: {
       (part): part is ToolCallPart => part.type === "tool-call" && part.providerExecuted !== true,
     );
     for (const call of localCalls) {
+      const current = messages[index]!;
+      const callPartIndex =
+        current.role === "assistant" && Array.isArray(current.content)
+          ? current.content.indexOf(call)
+          : -1;
       if (
+        callPartIndex === -1 ||
         protectedIds.has(call.toolCallId) ||
         isAnsweredBeforeBoundary(messages, index, call.toolCallId) ||
-        hasEarlierResult(messages, index, call.toolCallId)
+        hasEarlierResult(messages, index, callPartIndex, call.toolCallId)
       ) {
         continue;
       }
-      const misplaced = findMisplacedResult(messages, index, call.toolCallId);
+      const misplaced = findMisplacedResult(messages, index, callPartIndex, call);
       if (misplaced === "ambiguous") continue;
 
       let part: ToolResultPart;
@@ -53,9 +59,17 @@ export function repairToolHistory(input: {
         };
       }
 
-      const inserted = insertToolResult(messages, index, part, insertionIndex);
-      messages = inserted.messages;
-      insertionIndex = inserted.insertionIndex;
+      let insertAt = index + 1;
+      while (messages[insertAt]?.role === "assistant") insertAt += 1;
+      const repaired = withResult(messages, part);
+      if (
+        insertionIndex !== undefined &&
+        repaired.length > messages.length &&
+        insertAt <= insertionIndex
+      ) {
+        insertionIndex += 1;
+      }
+      messages = repaired;
     }
   }
   return { messages, insertionIndex };
@@ -99,9 +113,10 @@ function isAnsweredBeforeBoundary(
 function hasEarlierResult(
   messages: readonly ModelMessage[],
   callIndex: number,
+  callPartIndex: number,
   toolCallId: string,
 ): boolean {
-  for (let i = 0; i < callIndex; i += 1) {
+  for (let i = 0; i <= callIndex; i += 1) {
     const message = messages[i]!;
     if (
       (message.role !== "tool" && message.role !== "assistant") ||
@@ -109,10 +124,10 @@ function hasEarlierResult(
     ) {
       continue;
     }
-    if (
-      message.content.some((part) => part.type === "tool-result" && part.toolCallId === toolCallId)
-    ) {
-      return true;
+    const end = i === callIndex ? callPartIndex : message.content.length;
+    for (let p = 0; p < end; p += 1) {
+      const part = message.content[p]!;
+      if (part.type === "tool-result" && part.toolCallId === toolCallId) return true;
     }
   }
   return false;
@@ -121,7 +136,8 @@ function hasEarlierResult(
 function findMisplacedResult(
   messages: readonly ModelMessage[],
   callIndex: number,
-  toolCallId: string,
+  callPartIndex: number,
+  call: ToolCallPart,
 ):
   | { readonly messageIndex: number; readonly partIndex: number; readonly part: ToolResultPart }
   | "ambiguous"
@@ -137,10 +153,11 @@ function findMisplacedResult(
     ) {
       continue;
     }
-    for (let partIndex = 0; partIndex < message.content.length; partIndex += 1) {
+    const start = messageIndex === callIndex ? callPartIndex + 1 : 0;
+    for (let partIndex = start; partIndex < message.content.length; partIndex += 1) {
       const part = message.content[partIndex]!;
-      if (part.type !== "tool-result" || part.toolCallId !== toolCallId) continue;
-      if (found !== undefined) return "ambiguous";
+      if (part.type !== "tool-result" || part.toolCallId !== call.toolCallId) continue;
+      if (part.toolName !== call.toolName || found !== undefined) return "ambiguous";
       found = { messageIndex, partIndex, part };
     }
   }
@@ -169,28 +186,6 @@ function removeResultPart(
   }
   next[messageIndex] = { ...message, content } as ModelMessage;
   return { messages: next, insertionIndex };
-}
-
-function insertToolResult(
-  messages: readonly ModelMessage[],
-  callIndex: number,
-  part: ToolResultPart,
-  insertionIndex: number | undefined,
-): { messages: ModelMessage[]; insertionIndex: number | undefined } {
-  const next = [...messages];
-  let end = callIndex + 1;
-  while (next[end]?.role === "assistant") end += 1;
-  const following = next[end];
-  if (following?.role === "tool") {
-    next[end] = { ...following, content: [...following.content, part] };
-    return { messages: next, insertionIndex };
-  }
-  next.splice(end, 0, { role: "tool", content: [part] });
-  return {
-    messages: next,
-    insertionIndex:
-      insertionIndex !== undefined && end <= insertionIndex ? insertionIndex + 1 : insertionIndex,
-  };
 }
 
 function closeProviderCalls(messages: readonly ModelMessage[], endsRequest: boolean) {

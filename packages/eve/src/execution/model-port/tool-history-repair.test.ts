@@ -296,6 +296,8 @@ describe("saved tool history", () => {
     "sdk-approval",
     "duplicate-call",
     "ambiguous-late-result",
+    "mismatched-tool-name",
+    "earlier-inline-result",
     "earlier-result",
     "nested-provider-call",
     "provider-approval",
@@ -322,6 +324,12 @@ describe("saved tool history", () => {
     if (kind === "duplicate-call") messages.push(calling);
     if (kind === "ambiguous-late-result") {
       messages.push({ role: "tool", content: [result] }, { role: "tool", content: [result] });
+    }
+    if (kind === "mismatched-tool-name") {
+      messages.push({ role: "tool", content: [{ ...result, toolName: "other" }] });
+    }
+    if (kind === "earlier-inline-result") {
+      messages = [{ role: "assistant", content: [result, call] }, user];
     }
     if (kind === "earlier-result") messages.unshift({ role: "tool", content: [result] });
     if (kind === "nested-provider-call") {
