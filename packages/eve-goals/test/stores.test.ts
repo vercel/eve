@@ -1426,4 +1426,506 @@ describe("createGoalHook", () => {
       await rm(upgradeDir, { recursive: true, force: true });
     }
   });
+
+  it("releases creator session instead of ending it on external halt, deadline, budget, and unmetered usage", async () => {
+    let nowMs = Date.parse("2026-01-01T00:00:00.000Z");
+    const store = createMemoryGoalStore(() => new Date(nowMs));
+    const host = createLocalGoalsHost({ store, now: () => new Date(nowMs) });
+    const hook = createGoalHook(() => host.enforcement);
+    const onModel = hook.events["model.requested"];
+    const onUsage = hook.events["usage.recorded"];
+    assert.ok(onModel && onUsage);
+
+    const mkSessionCtx = (sessionId: string) => {
+      const cancelled: string[] = [];
+      const ended: string[] = [];
+      return {
+        cancelled,
+        ended,
+        ctx: {
+          session: { id: sessionId },
+          cancel(reason: string) {
+            cancelled.push(reason);
+          },
+          end(reason: string) {
+            ended.push(reason);
+          },
+        },
+      };
+    };
+
+    await host.runOperation(
+      "goal.create",
+      { goal: "External stop test", budgetUsd: 5, startKey: "goal-ext-stop" },
+      { sessionId: "creator-ext" } as never,
+    );
+    await store.registerSession("worker-ext", "goal-ext-stop");
+    await host.runOperation("goal.stop", { slug: "goal-ext-stop" }, {
+      sessionId: "other-controller",
+    } as never);
+
+    const creatorAfterStop = mkSessionCtx("creator-ext");
+    await onModel({} as never, creatorAfterStop.ctx as never);
+    assert.deepEqual(creatorAfterStop.cancelled, []);
+    assert.deepEqual(creatorAfterStop.ended, []);
+    assert.equal((await store.findSession("creator-ext"))?.outcome, "controller_halted");
+
+    const workerAfterStop = mkSessionCtx("worker-ext");
+    await onModel({} as never, workerAfterStop.ctx as never);
+    assert.deepEqual(workerAfterStop.cancelled, ["goal_halted"]);
+    assert.deepEqual(workerAfterStop.ended, ["goal_halted"]);
+
+    await host.runOperation(
+      "goal.create",
+      { goal: "Deadline test", budgetUsd: 5, startKey: "goal-ext-deadline", timeoutSec: 60 },
+      { sessionId: "creator-deadline" } as never,
+    );
+    await store.registerSession("worker-deadline", "goal-ext-deadline");
+    nowMs += 120_000;
+
+    const creatorAtDeadline = mkSessionCtx("creator-deadline");
+    await onModel({} as never, creatorAtDeadline.ctx as never);
+    assert.deepEqual(creatorAtDeadline.cancelled, []);
+    assert.deepEqual(creatorAtDeadline.ended, []);
+    assert.equal((await store.findSession("creator-deadline"))?.outcome, "controller_halted");
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal((await store.get("goal-ext-deadline"))?.state, "failed");
+
+    const workerAtDeadline = mkSessionCtx("worker-deadline");
+    await onModel({} as never, workerAtDeadline.ctx as never);
+    assert.deepEqual(workerAtDeadline.cancelled, ["goal_halted"]);
+    assert.deepEqual(workerAtDeadline.ended, ["goal_halted"]);
+
+    await host.runOperation(
+      "goal.create",
+      { goal: "Budget test", budgetUsd: 1, startKey: "goal-ext-budget" },
+      { sessionId: "creator-budget" } as never,
+    );
+    await store.registerSession("worker-budget", "goal-ext-budget");
+    const workerSpend = mkSessionCtx("worker-budget");
+    await onUsage(
+      {
+        type: "usage.recorded",
+        data: { kind: "model", owner: { runId: "r-b1" }, usage: { costUsd: 1.1 } },
+      } as never,
+      { ...workerSpend.ctx, occurrence: { idempotencyKey: "k-b1" } } as never,
+    );
+    assert.deepEqual(workerSpend.cancelled, ["budget_exhausted"]);
+    assert.deepEqual(workerSpend.ended, ["budget_exhausted"]);
+
+    const creatorAtBudget = mkSessionCtx("creator-budget");
+    await onModel({} as never, creatorAtBudget.ctx as never);
+    assert.deepEqual(creatorAtBudget.cancelled, []);
+    assert.deepEqual(creatorAtBudget.ended, []);
+
+    await host.runOperation(
+      "goal.create",
+      { goal: "Unmetered creator test", budgetUsd: 1, startKey: "goal-ext-unmetered" },
+      { sessionId: "creator-unmetered" } as never,
+    );
+    const creatorUnmetered = mkSessionCtx("creator-unmetered");
+    await onUsage(
+      {
+        type: "usage.recorded",
+        data: {
+          kind: "model",
+          owner: { runId: "r-u1" },
+          usage: { inputTokens: 100, outputTokens: 20 },
+        },
+      } as never,
+      { ...creatorUnmetered.ctx, occurrence: { idempotencyKey: "k-u1" } } as never,
+    );
+    assert.deepEqual(creatorUnmetered.cancelled, []);
+    assert.deepEqual(creatorUnmetered.ended, []);
+    assert.equal((await store.get("goal-ext-unmetered"))?.state, "failed");
+  });
+
+  it("clears stale session outcome when rebinding durable file and libSQL sessions", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "eve-goals-rebind-"));
+    try {
+      const fileStore = createFileGoalStore(dir);
+      const { DatabaseSync } = await import("node:sqlite");
+      const db = new DatabaseSync(":memory:");
+      const client: LibsqlClient = {
+        async execute(stmt) {
+          const sql = typeof stmt === "string" ? stmt : stmt.sql;
+          const args = typeof stmt === "string" ? [] : (stmt.args ?? []);
+          const prepared = db.prepare(sql);
+          const trimmed = sql.trimStart().toUpperCase();
+          if (
+            trimmed.startsWith("SELECT") ||
+            trimmed.startsWith("PRAGMA") ||
+            trimmed.includes("RETURNING")
+          ) {
+            return { rows: prepared.all(...args) as Array<Record<string, unknown>> };
+          }
+          prepared.run(...args);
+          return { rows: [] };
+        },
+        async transaction() {
+          db.exec("BEGIN IMMEDIATE");
+          return {
+            execute: (stmt) => client.execute(stmt),
+            async commit() {
+              db.exec("COMMIT");
+            },
+            async rollback() {
+              db.exec("ROLLBACK");
+            },
+          };
+        },
+      };
+      const libsqlStore = createLibsqlGoalStore(client);
+
+      for (const store of [fileStore, libsqlStore]) {
+        await store.create({
+          slug: "goal-rebind-old",
+          goal: "Old",
+          ownerUserId: "local",
+          budgetUsdMicros: 1_000_000,
+        });
+        await store.create({
+          slug: "goal-rebind-new",
+          goal: "New",
+          ownerUserId: "local",
+          budgetUsdMicros: 1_000_000,
+        });
+        await store.registerSession("rebound-worker", "goal-rebind-old");
+        await store.settleSession("rebound-worker", "controller_halted");
+        await store.registerSession("rebound-worker", "goal-rebind-new");
+
+        const found = await store.findSession("rebound-worker");
+        assert.equal(found?.goalSlug, "goal-rebind-new");
+        assert.equal(found?.outcome, undefined);
+
+        await store.halt("goal-rebind-new", "canceled", "stopped");
+        const host = createLocalGoalsHost({ store });
+        const hook = createGoalHook(() => host.enforcement);
+        const onModel = hook.events["model.requested"];
+        assert.ok(onModel);
+        const cancelled: string[] = [];
+        await onModel(
+          {} as never,
+          {
+            session: { id: "rebound-worker" },
+            cancel(reason: string) {
+              cancelled.push(reason);
+            },
+          } as never,
+        );
+        assert.deepEqual(cancelled, ["goal_halted"]);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not double-charge delegated usage to the same goal", async () => {
+    const store = createMemoryGoalStore();
+    const host = createLocalGoalsHost({ store });
+    const hook = createGoalHook(() => host.enforcement);
+    const onUsage = hook.events["usage.recorded"];
+    assert.ok(onUsage);
+
+    await host.runOperation(
+      "goal.create",
+      { goal: "Delegated budget", budgetUsd: 1, startKey: "goal-delegated" },
+      { sessionId: "parent-ctrl" } as never,
+    );
+    await store.registerSession("child-worker", "goal-delegated");
+
+    const childCancelled: string[] = [];
+    await onUsage(
+      {
+        type: "usage.recorded",
+        data: {
+          kind: "model",
+          owner: { runId: "child-run-1" },
+          usage: { inputTokens: 100, outputTokens: 50, costUsd: 0.6 },
+        },
+      } as never,
+      {
+        session: { id: "child-worker" },
+        occurrence: { idempotencyKey: "occ-child-1" },
+        cancel(reason: string) {
+          childCancelled.push(reason);
+        },
+      } as never,
+    );
+
+    const parentCancelled: string[] = [];
+    await onUsage(
+      {
+        type: "usage.recorded",
+        data: {
+          kind: "model",
+          owner: { callId: "delegate-call-1" },
+          usage: { inputTokens: 100, outputTokens: 50, costUsd: 0.6 },
+        },
+      } as never,
+      {
+        session: { id: "parent-ctrl" },
+        occurrence: { idempotencyKey: "occ-parent-delegated-1" },
+        cancel(reason: string) {
+          parentCancelled.push(reason);
+        },
+      } as never,
+    );
+
+    await onUsage(
+      {
+        type: "usage.recorded",
+        data: {
+          kind: "delegated-late",
+          usage: { inputTokens: 100, outputTokens: 50, costUsd: 0.6 },
+        },
+      } as never,
+      {
+        session: { id: "parent-ctrl" },
+        occurrence: { idempotencyKey: "occ-parent-late-1" },
+        cancel(reason: string) {
+          parentCancelled.push(reason);
+        },
+      } as never,
+    );
+
+    assert.deepEqual(childCancelled, []);
+    assert.deepEqual(parentCancelled, []);
+    const record = await store.get("goal-delegated");
+    assert.equal(record?.spentUsdMicros, 600_000);
+    assert.equal(record?.state, "running");
+  });
+
+  it("keeps retry accounting fenced until the final attempt settles", async () => {
+    let clockMs = Date.parse("2026-01-01T00:00:00.000Z");
+    const baseStore = createMemoryGoalStore(() => new Date(clockMs));
+    let outage = false;
+    const store = {
+      ...baseStore,
+      async recordUsage(u: Parameters<typeof baseStore.recordUsage>[0]) {
+        if (outage) throw new Error("Simulated ledger outage");
+        return baseStore.recordUsage(u);
+      },
+      async halt(slug: string, terminal: Parameters<typeof baseStore.halt>[1], reason: string) {
+        if (outage) throw new Error("Simulated halt outage");
+        return baseStore.halt(slug, terminal, reason);
+      },
+    };
+    const host1 = createLocalGoalsHost({ store, now: () => new Date(clockMs) });
+    const hook1 = createGoalHook(() => host1.enforcement);
+    const onModel1 = hook1.events["model.requested"]!;
+    const onRetried1 = hook1.events["model.retried"]!;
+    const onSettled1 = hook1.events["model.settled"]!;
+    const onUsage1 = hook1.events["usage.recorded"]!;
+
+    await baseStore.create({
+      slug: "goal-retry-fence",
+      goal: "Retry fence",
+      ownerUserId: "local",
+      budgetUsdMicros: 5_000_000,
+    });
+    await baseStore.registerSession("worker-retry-a", "goal-retry-fence");
+    await baseStore.registerSession("worker-retry-b", "goal-retry-fence");
+
+    const mkCtx = (sessionId: string) => {
+      const cancelled: string[] = [];
+      return {
+        cancelled,
+        ctx: {
+          session: { id: sessionId },
+          cancel(reason: string) {
+            cancelled.push(reason);
+          },
+        },
+      };
+    };
+
+    const startA = mkCtx("worker-retry-a");
+    await onModel1({ scope: { turnId: "t-retry" } } as never, startA.ctx as never);
+    assert.deepEqual(startA.cancelled, []);
+
+    clockMs += 60_000;
+    await onRetried1(
+      { scope: { turnId: "t-retry" }, data: { runId: "run-1", attempt: 0 } } as never,
+      startA.ctx as never,
+    );
+    await onUsage1(
+      {
+        type: "usage.recorded",
+        data: { kind: "model", owner: { runId: "run-1" }, usage: { costUsd: 0.1 } },
+      } as never,
+      { ...startA.ctx, occurrence: { idempotencyKey: "partial-1" } } as never,
+    );
+    assert.equal((await baseStore.get("goal-retry-fence"))?.spentUsdMicros, 100_000);
+    assert.ok((await baseStore.findSession("worker-retry-a"))?.outcome?.startsWith("in_flight:"));
+
+    outage = true;
+    await onSettled1(
+      { scope: { turnId: "t-retry" }, data: { runId: "run-1", outcome: "completed" } } as never,
+      startA.ctx as never,
+    );
+    await onUsage1(
+      {
+        type: "usage.recorded",
+        data: { kind: "model", owner: { runId: "run-1" }, usage: { costUsd: 0.2 } },
+      } as never,
+      { ...startA.ctx, occurrence: { idempotencyKey: "final-1" } } as never,
+    );
+    assert.deepEqual(startA.cancelled, ["usage_accounting_failed"]);
+
+    outage = false;
+    clockMs += 11 * 60_000;
+    const host2 = createLocalGoalsHost({ store, now: () => new Date(clockMs) });
+    const hook2 = createGoalHook(() => host2.enforcement);
+    const otherB = mkCtx("worker-retry-b");
+    await hook2.events["model.requested"]!(
+      { scope: { turnId: "t-other" } } as never,
+      otherB.ctx as never,
+    );
+    assert.deepEqual(otherB.cancelled, ["usage_accounting_failed"]);
+    assert.equal((await baseStore.get("goal-retry-fence"))?.state, "failed");
+  });
+
+  it("fences unmetered goals fail-closed when persisting the halt fails transiently", async () => {
+    let clockMs = Date.parse("2026-01-01T00:00:00.000Z");
+    const baseStore = createMemoryGoalStore(() => new Date(clockMs));
+    let haltOutage = false;
+    const store = {
+      ...baseStore,
+      async halt(slug: string, terminal: Parameters<typeof baseStore.halt>[1], reason: string) {
+        if (haltOutage) throw new Error("Simulated transient halt failure");
+        return baseStore.halt(slug, terminal, reason);
+      },
+    };
+    const host = createLocalGoalsHost({ store, now: () => new Date(clockMs) });
+    const hook = createGoalHook(() => host.enforcement);
+    const onModel = hook.events["model.requested"]!;
+    const onUsage = hook.events["usage.recorded"]!;
+
+    await baseStore.create({
+      slug: "goal-unm-fence",
+      goal: "Unmetered fence",
+      ownerUserId: "local",
+      budgetUsdMicros: 5_000_000,
+    });
+    await baseStore.registerSession("worker-unm-1", "goal-unm-fence");
+    await baseStore.registerSession("worker-unm-2", "goal-unm-fence");
+
+    const mkCtx = (sessionId: string) => {
+      const cancelled: string[] = [];
+      return {
+        cancelled,
+        ctx: {
+          session: { id: sessionId },
+          cancel(reason: string) {
+            cancelled.push(reason);
+          },
+        },
+      };
+    };
+
+    const w1 = mkCtx("worker-unm-1");
+    await onModel({ scope: { turnId: "t-u1" } } as never, w1.ctx as never);
+
+    haltOutage = true;
+    await onUsage(
+      {
+        type: "usage.recorded",
+        data: {
+          kind: "model",
+          owner: { runId: "r-unm-1" },
+          usage: { inputTokens: 200, outputTokens: 50 },
+        },
+      } as never,
+      { ...w1.ctx, occurrence: { idempotencyKey: "occ-unm-1" } } as never,
+    );
+    assert.deepEqual(w1.cancelled, ["unmetered_usage"]);
+    assert.equal((await baseStore.get("goal-unm-fence"))?.state, "running");
+    assert.ok((await baseStore.findSession("worker-unm-1"))?.outcome?.startsWith("in_flight:"));
+
+    haltOutage = false;
+    const w2 = mkCtx("worker-unm-2");
+    await onModel({ scope: { turnId: "t-u2" } } as never, w2.ctx as never);
+    assert.deepEqual(w2.cancelled, ["goal_halted"]);
+    const haltedRecord = await baseStore.get("goal-unm-fence");
+    assert.equal(haltedRecord?.state, "failed");
+    assert.equal(haltedRecord?.reason, "unmetered_usage");
+  });
+
+  it("authorizes resource ownership before goal lifecycle mutations across shared stores", async () => {
+    const sharedStore = createMemoryGoalStore();
+    const aliceHost = createLocalGoalsHost({
+      store: sharedStore,
+      ownerUserId: "alice",
+      ownerHandle: "alice",
+    });
+    const bobHost = createLocalGoalsHost({
+      store: sharedStore,
+      ownerUserId: "bob",
+      ownerHandle: "bob",
+    });
+
+    await aliceHost.runOperation(
+      "goal.create",
+      { goal: "Alice goal", budgetUsd: 5, startKey: "goal-alice-owned" },
+      { sessionId: "alice-sess" } as never,
+    );
+
+    await assert.rejects(
+      () =>
+        bobHost.runOperation("goal.stop", { slug: "goal-alice-owned" }, {
+          sessionId: "bob-sess",
+        } as never),
+      (error: unknown) =>
+        error instanceof Error &&
+        (error as { status?: number; code?: string }).status === 403 &&
+        (error as { code?: string }).code === "goal_forbidden",
+    );
+    await assert.rejects(
+      () =>
+        bobHost.runOperation("goal.complete", { slug: "goal-alice-owned" }, {
+          sessionId: "bob-sess",
+        } as never),
+      (error: unknown) =>
+        error instanceof Error &&
+        (error as { status?: number; code?: string }).status === 403 &&
+        (error as { code?: string }).code === "goal_forbidden",
+    );
+    await assert.rejects(
+      () =>
+        bobHost.runOperation("goal.budget.update", { slug: "goal-alice-owned", budgetUsd: 99 }, {
+          sessionId: "bob-sess",
+        } as never),
+      (error: unknown) =>
+        error instanceof Error &&
+        (error as { status?: number; code?: string }).status === 403 &&
+        (error as { code?: string }).code === "goal_forbidden",
+    );
+    await assert.rejects(
+      () =>
+        bobHost.runOperation(
+          "goal.create",
+          { goal: "Hijack", budgetUsd: 5, startKey: "goal-alice-owned" },
+          { sessionId: "bob-sess" } as never,
+        ),
+      (error: unknown) =>
+        error instanceof Error &&
+        (error as { status?: number; code?: string }).status === 403 &&
+        (error as { code?: string }).code === "goal_forbidden",
+    );
+
+    const untouched = await sharedStore.get("goal-alice-owned");
+    assert.equal(untouched?.state, "running");
+    assert.equal(untouched?.budgetUsdMicros, 5_000_000);
+
+    await aliceHost.runOperation("goal.budget.update", { slug: "goal-alice-owned", budgetUsd: 8 }, {
+      sessionId: "alice-sess",
+    } as never);
+    await aliceHost.runOperation("goal.stop", { slug: "goal-alice-owned" }, {
+      sessionId: "alice-sess",
+    } as never);
+    const stopped = await sharedStore.get("goal-alice-owned");
+    assert.equal(stopped?.state, "canceled");
+    assert.equal(stopped?.budgetUsdMicros, 8_000_000);
+  });
 });

@@ -396,7 +396,7 @@ export function createFileGoalStore(dir: string, now: () => Date = () => new Dat
     async registerSession(sessionId: string, goalSlug: string): Promise<void> {
       runTx(() => {
         db.prepare(
-          "INSERT INTO goal_sessions (session_id, goal_slug, outcome) VALUES (?, ?, NULL) ON CONFLICT(session_id) DO UPDATE SET goal_slug = excluded.goal_slug",
+          "INSERT INTO goal_sessions (session_id, goal_slug, outcome) VALUES (?, ?, NULL) ON CONFLICT(session_id) DO UPDATE SET goal_slug = excluded.goal_slug, outcome = NULL",
         ).run(sessionId, goalSlug);
       });
     },

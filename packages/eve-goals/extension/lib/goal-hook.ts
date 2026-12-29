@@ -18,15 +18,54 @@ function turnIdOf(event: unknown): string {
   return typeof scope?.turnId === "string" ? scope.turnId : "";
 }
 
+function formatInFlight(turnId: string, startedAtMs: number, retrying = false): string {
+  return retrying
+    ? `in_flight:retry:${turnId}:${startedAtMs}`
+    : `in_flight:${turnId}:${startedAtMs}`;
+}
+
 function parseInFlight(
   outcome: string | null | undefined,
-): { turnId: string; startedAtMs: number } | null {
+): { turnId: string; startedAtMs: number; retrying: boolean } | null {
   if (!outcome?.startsWith("in_flight:")) return null;
   const lastColon = outcome.lastIndexOf(":");
   if (lastColon <= "in_flight:".length - 1) return null;
-  const turnId = outcome.slice("in_flight:".length, lastColon);
+  const middle = outcome.slice("in_flight:".length, lastColon);
   const startedAtMs = Number(outcome.slice(lastColon + 1));
-  return Number.isFinite(startedAtMs) ? { turnId, startedAtMs } : null;
+  if (!Number.isFinite(startedAtMs)) return null;
+  if (middle.startsWith("retry:")) {
+    return { turnId: middle.slice("retry:".length), startedAtMs, retrying: true };
+  }
+  return { turnId: middle, startedAtMs, retrying: false };
+}
+
+function isDelegatedUsageEvent(data: unknown): boolean {
+  if (!data || typeof data !== "object") return false;
+  const record = data as { kind?: unknown; owner?: unknown };
+  if (record.kind === "delegated-late") return true;
+  if (record.kind === "model" && record.owner && typeof record.owner === "object") {
+    const owner = record.owner as { callId?: unknown; runId?: unknown };
+    if (typeof owner.callId === "string" && owner.callId.length > 0 && owner.runId === undefined) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function isCreatorSession(
+  ledger: GoalEnforcement["ledger"],
+  goalSlug: string,
+  sessionId: string | undefined,
+): Promise<boolean> {
+  if (!sessionId || !ledger.listEvents) return false;
+  try {
+    const events = await ledger.listEvents(goalSlug);
+    return events.some(
+      (e) => e.event.type === "creator_session" && e.event.data?.sessionId === sessionId,
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function crossedSpendThresholds(
@@ -55,7 +94,52 @@ async function resolveGoalSlug(
   return row?.goalSlug;
 }
 export function createGoalHook(getEnforcement: () => GoalEnforcement) {
-  const fencedGoals = new Set<string>();
+  const fencedGoals = new Map<string, string>();
+
+  async function settleOrSkip(
+    ledger: GoalEnforcement["ledger"],
+    sessionId: string | undefined,
+    outcome: string,
+    goalSlug: string,
+  ): Promise<void> {
+    if (!sessionId) return;
+    try {
+      await ledger.settleSession(sessionId, outcome);
+    } catch (error) {
+      log("goal.hook.settle_failed", {
+        goalSlug,
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  async function persistHaltWithFence(
+    enforcement: GoalEnforcement,
+    goalSlug: string,
+    reason: string,
+    sessionId: string | undefined,
+    creator: boolean,
+  ): Promise<void> {
+    fencedGoals.set(goalSlug, reason);
+    try {
+      await enforcement.halt(goalSlug, "failed", reason, sessionId);
+      fencedGoals.delete(goalSlug);
+      await settleOrSkip(
+        enforcement.ledger,
+        sessionId,
+        creator ? "controller_halted" : "canceled",
+        goalSlug,
+      );
+    } catch (error) {
+      log("goal.hook.halt_failed", {
+        goalSlug,
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   return defineHook({
     events: {
       async "model.requested"(event, ctx) {
@@ -65,18 +149,24 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         const goalSlug = await resolveGoalSlug(enforcement.ledger, sessionId, attrs);
         if (!goalSlug) return;
 
-        if (fencedGoals.has(goalSlug)) {
-          log("goal.hook.model_cancelled", { goalSlug, sessionId, reason: "goal_halted" });
-          ctx.cancel("goal_halted");
-          ctx.end?.("goal_halted");
-          await Promise.allSettled([
-            enforcement.halt(goalSlug, "failed", "usage_accounting_failed", sessionId),
-            sessionId ? enforcement.ledger.settleSession(sessionId, "canceled") : Promise.resolve(),
-          ]);
+        const fenceReason = fencedGoals.get(goalSlug);
+        if (fenceReason) {
+          const creator = await isCreatorSession(enforcement.ledger, goalSlug, sessionId);
+          if (!creator) {
+            log("goal.hook.model_cancelled", { goalSlug, sessionId, reason: "goal_halted" });
+            ctx.cancel("goal_halted");
+            ctx.end?.("goal_halted");
+          }
+          await persistHaltWithFence(enforcement, goalSlug, fenceReason, sessionId, creator);
           return;
         }
 
         if (await enforcement.ledger.isHalted(goalSlug)) {
+          const creator = await isCreatorSession(enforcement.ledger, goalSlug, sessionId);
+          if (creator) {
+            await settleOrSkip(enforcement.ledger, sessionId, "controller_halted", goalSlug);
+            return;
+          }
           log("goal.hook.model_cancelled", { goalSlug, sessionId, reason: "goal_halted" });
           ctx.cancel("goal_halted");
           ctx.end?.("goal_halted");
@@ -89,11 +179,17 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         const row = await enforcement.ledger.get(goalSlug);
         const nowMs = (enforcement.now ? enforcement.now() : new Date()).getTime();
         if (row && !HALTED_GOAL_STATES.has(row.state) && isPastDeadline(row.deadlineAt, nowMs)) {
+          const creator = await isCreatorSession(enforcement.ledger, goalSlug, sessionId);
           log("goal.hook.deadline_reached", { goalSlug, sessionId, deadlineAt: row.deadlineAt });
-          ctx.cancel("timeout");
-          ctx.end?.("timeout");
+          if (!creator) {
+            ctx.cancel("timeout");
+            ctx.end?.("timeout");
+          }
           if (sessionId) {
-            await enforcement.ledger.settleSession(sessionId, "canceled");
+            await enforcement.ledger.settleSession(
+              sessionId,
+              creator ? "controller_halted" : "canceled",
+            );
           }
           void Promise.resolve()
             .then(() => enforcement.halt(goalSlug, "failed", "timeout", sessionId))
@@ -111,16 +207,22 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
           !HALTED_GOAL_STATES.has(row.state) &&
           row.spentUsdMicros >= row.budgetUsdMicros
         ) {
+          const creator = await isCreatorSession(enforcement.ledger, goalSlug, sessionId);
           log("goal.hook.budget_exhausted", {
             goalSlug,
             sessionId,
             spentUsdMicros: row.spentUsdMicros,
             budgetUsdMicros: row.budgetUsdMicros,
           });
-          ctx.cancel("budget_exhausted");
-          ctx.end?.("budget_exhausted");
+          if (!creator) {
+            ctx.cancel("budget_exhausted");
+            ctx.end?.("budget_exhausted");
+          }
           if (sessionId) {
-            await enforcement.ledger.settleSession(sessionId, "canceled");
+            await enforcement.ledger.settleSession(
+              sessionId,
+              creator ? "controller_halted" : "canceled",
+            );
           }
           void Promise.resolve()
             .then(() => enforcement.halt(goalSlug, "failed", "budget_exhausted", sessionId))
@@ -141,17 +243,24 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             )
           : null;
         if (expiredSession) {
+          const creator = await isCreatorSession(enforcement.ledger, goalSlug, sessionId);
           log("goal.hook.pending_usage_blocked", {
             goalSlug,
             sessionId,
             expiredSession,
             reason: "usage_accounting_failed",
           });
-          ctx.cancel("usage_accounting_failed");
-          ctx.end?.("usage_accounting_failed");
-          await Promise.allSettled([
-            enforcement.halt(goalSlug, "failed", "usage_accounting_failed", sessionId),
-          ]);
+          if (!creator) {
+            ctx.cancel("usage_accounting_failed");
+            ctx.end?.("usage_accounting_failed");
+          }
+          await persistHaltWithFence(
+            enforcement,
+            goalSlug,
+            "usage_accounting_failed",
+            sessionId,
+            creator,
+          );
           return;
         }
         if (sessionId) {
@@ -164,23 +273,27 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             sessionRow?.outcome === "usage_accounting_failed" ||
             (prevInFlight && !sameTurnSteering)
           ) {
+            const creator = await isCreatorSession(enforcement.ledger, goalSlug, sessionId);
             log("goal.hook.pending_usage_blocked", {
               goalSlug,
               sessionId,
               reason: "usage_accounting_failed",
             });
-            ctx.cancel("usage_accounting_failed");
-            ctx.end?.("usage_accounting_failed");
-            await Promise.allSettled([
-              enforcement.halt(goalSlug, "failed", "usage_accounting_failed", sessionId),
-            ]);
+            if (!creator) {
+              ctx.cancel("usage_accounting_failed");
+              ctx.end?.("usage_accounting_failed");
+            }
+            await persistHaltWithFence(
+              enforcement,
+              goalSlug,
+              "usage_accounting_failed",
+              sessionId,
+              creator,
+            );
             return;
           }
           if (sessionRow && sessionRow.outcome !== "controller_halted") {
-            await enforcement.ledger.settleSession(
-              sessionId,
-              `in_flight:${currentTurnId}:${nowMs}`,
-            );
+            await enforcement.ledger.settleSession(sessionId, formatInFlight(currentTurnId, nowMs));
           }
         }
       },
@@ -195,7 +308,7 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         const nowMs = (enforcement.now ? enforcement.now() : new Date()).getTime();
         await enforcement.ledger.settleSession(
           sessionId,
-          `in_flight:${prevInFlight.turnId}:${nowMs}`,
+          formatInFlight(prevInFlight.turnId, nowMs, true),
         );
       },
 
@@ -204,11 +317,17 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         const sessionId = ctx.session.id;
         if (!sessionId) return;
         const outcome = String(event.data?.outcome ?? "");
+        const sessionRow = await enforcement.ledger.findSession(sessionId);
+        const prevInFlight = parseInFlight(sessionRow?.outcome);
+        if (!prevInFlight) return;
         if (outcome === "interrupted" || outcome === "abandoned") {
-          const sessionRow = await enforcement.ledger.findSession(sessionId);
-          if (parseInFlight(sessionRow?.outcome)) {
-            await enforcement.ledger.settleSession(sessionId, outcome);
-          }
+          await enforcement.ledger.settleSession(sessionId, outcome);
+        } else if (prevInFlight.retrying) {
+          const nowMs = (enforcement.now ? enforcement.now() : new Date()).getTime();
+          await enforcement.ledger.settleSession(
+            sessionId,
+            formatInFlight(prevInFlight.turnId, nowMs, false),
+          );
         }
       },
 
@@ -244,6 +363,7 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
       },
 
       async "usage.recorded"(event, ctx) {
+        if (isDelegatedUsageEvent(event.data)) return;
         const enforcement = getEnforcement();
         const occurrenceKey = (ctx as { occurrence?: { idempotencyKey?: unknown } }).occurrence
           ?.idempotencyKey;
@@ -259,7 +379,8 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
           const sid = ctx.session.id;
           if (sid) {
             const sessionRow = await enforcement.ledger.findSession(sid);
-            if (parseInFlight(sessionRow?.outcome)) {
+            const inFlight = parseInFlight(sessionRow?.outcome);
+            if (inFlight && !inFlight.retrying) {
               await enforcement.ledger.settleSession(sid, "accounted");
             }
           }
@@ -271,19 +392,19 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         if (!goalSlug) return;
 
         if (usage.unmetered) {
+          const creator = await isCreatorSession(enforcement.ledger, goalSlug, usage.sessionId);
           log("goal.hook.unmetered_usage", { goalSlug, sessionId: usage.sessionId });
-          ctx.cancel("unmetered_usage");
-          ctx.end?.("unmetered_usage");
-          await enforcement.ledger.settleSession(usage.sessionId, "canceled");
-          void Promise.resolve()
-            .then(() => enforcement.halt(goalSlug, "failed", "unmetered_usage", usage.sessionId))
-            .catch((error) => {
-              log("goal.hook.halt_failed", {
-                goalSlug,
-                sessionId: usage.sessionId,
-                error: error instanceof Error ? error.message : String(error),
-              });
-            });
+          if (!creator) {
+            ctx.cancel("unmetered_usage");
+            ctx.end?.("unmetered_usage");
+          }
+          await persistHaltWithFence(
+            enforcement,
+            goalSlug,
+            "unmetered_usage",
+            usage.sessionId,
+            creator,
+          );
           return;
         }
 
@@ -298,43 +419,39 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             sessionId,
             ...counts,
           });
-          await enforcement.ledger.settleSession(sessionId, "accounted");
+          const sessionRow = await enforcement.ledger.findSession(sessionId);
+          const inFlight = parseInFlight(sessionRow?.outcome);
+          if (!inFlight?.retrying) {
+            await enforcement.ledger.settleSession(sessionId, "accounted");
+          }
         } catch (error) {
-          fencedGoals.add(goalSlug);
+          const creator = await isCreatorSession(enforcement.ledger, goalSlug, sessionId);
           log("goal.hook.usage_record_failed", {
             goalSlug,
             sessionId,
             error: error instanceof Error ? error.message : String(error),
           });
-          ctx.cancel("usage_accounting_failed");
-          ctx.end?.("usage_accounting_failed");
-          const [haltRes, settleRes] = await Promise.allSettled([
-            enforcement.halt(goalSlug, "failed", "usage_accounting_failed", sessionId),
-            enforcement.ledger.settleSession(sessionId, "canceled"),
-          ]);
-          if (haltRes.status === "rejected") {
-            log("goal.hook.halt_failed", {
-              goalSlug,
-              sessionId,
-              error:
-                haltRes.reason instanceof Error ? haltRes.reason.message : String(haltRes.reason),
-            });
+          if (!creator) {
+            ctx.cancel("usage_accounting_failed");
+            ctx.end?.("usage_accounting_failed");
           }
-          if (settleRes.status === "rejected") {
-            log("goal.hook.settle_failed", {
-              goalSlug,
-              sessionId,
-              error:
-                settleRes.reason instanceof Error
-                  ? settleRes.reason.message
-                  : String(settleRes.reason),
-            });
-          }
+          await persistHaltWithFence(
+            enforcement,
+            goalSlug,
+            "usage_accounting_failed",
+            sessionId,
+            creator,
+          );
           return;
         }
 
         const alreadyHalted = HALTED_GOAL_STATES.has(updated.state);
         if (alreadyHalted) {
+          const creator = await isCreatorSession(enforcement.ledger, goalSlug, sessionId);
+          if (creator) {
+            await settleOrSkip(enforcement.ledger, sessionId, "controller_halted", goalSlug);
+            return;
+          }
           log("goal.hook.usage_cancelled", {
             goalSlug,
             sessionId,
@@ -350,6 +467,7 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         const budgetExhausted =
           updated.budgetUsdMicros > 0 && updated.spentUsdMicros >= updated.budgetUsdMicros;
         if (budgetExhausted) {
+          const creator = await isCreatorSession(enforcement.ledger, goalSlug, sessionId);
           log("goal.hook.budget_exhausted", {
             goalSlug,
             sessionId,
@@ -357,8 +475,12 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             budgetUsdMicros: updated.budgetUsdMicros,
             overshootUsdMicros: updated.spentUsdMicros - updated.budgetUsdMicros,
           });
-          ctx.cancel("budget_exhausted");
-          ctx.end?.("budget_exhausted");
+          if (!creator) {
+            ctx.cancel("budget_exhausted");
+            ctx.end?.("budget_exhausted");
+          } else {
+            await settleOrSkip(enforcement.ledger, sessionId, "controller_halted", goalSlug);
+          }
           void Promise.resolve()
             .then(() => enforcement.halt(goalSlug, "failed", "budget_exhausted", sessionId))
             .catch((error) => {

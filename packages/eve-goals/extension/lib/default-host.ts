@@ -126,6 +126,17 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
     );
   }
 
+  async function requireOwnedGoal(slug: string) {
+    const existing = await store.get(slug);
+    if (!existing) {
+      throw new GoalInputError(`Goal "${slug}" was not found.`, 404, "goal_not_found");
+    }
+    if (existing.ownerUserId !== ownerUserId) {
+      throw new GoalInputError(`Goal "${slug}" is not owned by this host.`, 403, "goal_forbidden");
+    }
+    return existing;
+  }
+
   async function publishUpdate(
     slug: string,
     kickoffThread: string | null | undefined,
@@ -170,6 +181,14 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         const goalText = String(data.goal ?? "");
         const idempotentPostId = `goal-thread:${slug}`;
         const ctxSessionId = sessionIdOf(ctx);
+        const existing = await store.get(slug);
+        if (existing && existing.ownerUserId !== ownerUserId) {
+          throw new GoalInputError(
+            `Goal "${slug}" is not owned by this host.`,
+            403,
+            "goal_forbidden",
+          );
+        }
         const created = await store.create({
           slug,
           goal: goalText,
@@ -181,6 +200,13 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
           metricCmd: typeof data.metricCmd === "string" ? data.metricCmd : null,
           creatorSessionId: ctxSessionId,
         });
+        if (created.ownerUserId !== ownerUserId) {
+          throw new GoalInputError(
+            `Goal "${slug}" is not owned by this host.`,
+            403,
+            "goal_forbidden",
+          );
+        }
         if (created.state === "running" && !created.kickoffThread) {
           const posted = await transport.post(`${ownerHandle}/goals/${slug}`, {
             id: idempotentPostId,
@@ -203,6 +229,7 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
       }
       const slug = String(data.slug ?? "");
       if (id === "goal.stop") {
+        await requireOwnedGoal(slug);
         const halted = await store.halt(slug, "canceled", "Stopped via goal.stop");
         if (!halted) {
           throw new GoalInputError(`Goal "${slug}" was not found.`, 404, "goal_not_found");
@@ -221,6 +248,7 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         return { slug: halted.slug, state: halted.state };
       }
       if (id === "goal.complete") {
+        await requireOwnedGoal(slug);
         const halted = await store.halt(slug, "completed", "Completed via goal.complete");
         if (!halted) {
           throw new GoalInputError(`Goal "${slug}" was not found.`, 404, "goal_not_found");
@@ -239,6 +267,7 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         return { slug: halted.slug, state: halted.state };
       }
       if (id === "goal.budget.update") {
+        await requireOwnedGoal(slug);
         const budgetUsdMicros = toBudgetMicros(data.budgetUsd);
         const updated = await store.updateBudget(slug, budgetUsdMicros);
         if (!updated) {

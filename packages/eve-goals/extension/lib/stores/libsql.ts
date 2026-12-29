@@ -375,7 +375,7 @@ export function createLibsqlGoalStore(
     async registerSession(sessionId: string, goalSlug: string): Promise<void> {
       await ensureSchema();
       await client.execute({
-        sql: "INSERT INTO goal_sessions (session_id, goal_slug, outcome) VALUES (?, ?, NULL) ON CONFLICT(session_id) DO UPDATE SET goal_slug = excluded.goal_slug",
+        sql: "INSERT INTO goal_sessions (session_id, goal_slug, outcome) VALUES (?, ?, NULL) ON CONFLICT(session_id) DO UPDATE SET goal_slug = excluded.goal_slug, outcome = NULL",
         args: [sessionId, goalSlug],
       });
     },
