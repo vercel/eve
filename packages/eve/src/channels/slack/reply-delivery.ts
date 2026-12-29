@@ -94,14 +94,19 @@ export async function postCompletedSlackReply(
   await deliverCompletedSlackReply(channel, reply, {});
 }
 
+export type SlackReplyDeliveryResult =
+  | { readonly kind: "dropped" }
+  | { readonly kind: "message"; readonly ts: string }
+  | { readonly kind: "snippet"; readonly fileIds: readonly string[]; readonly anchorTs?: string };
+
 export async function deliverCompletedSlackReply(
   channel: SlackContext,
   reply: SlackCompletedReply,
   { rootGone, ...logFields }: { readonly rootGone?: Promise<boolean>; readonly turnId?: string },
-): Promise<string> {
+): Promise<SlackReplyDeliveryResult> {
   if (await (rootGone ?? checkThreadRootGone(channel))) {
     log.warn(ROOT_GONE_LOG, logFields);
-    return "";
+    return { kind: "dropped" };
   }
   precheckedPosts.add(channel.slack);
   try {
@@ -115,7 +120,7 @@ async function postReply(
   channel: SlackContext,
   reply: SlackCompletedReply,
   logFields: { readonly turnId?: string },
-): Promise<string> {
+): Promise<SlackReplyDeliveryResult> {
   const { blocks, markdown, text } = typeof reply === "string" ? { markdown: reply } : reply;
   const rawMarkdown = unlinkedMarkdownForSnippet(channel, markdown);
   let slackError: string | undefined;
@@ -133,7 +138,7 @@ async function postReply(
                 : markdown,
             );
       const posted = await channel.thread.post({ blocks: linkedBlocks, text: linkedText });
-      return posted.id;
+      return { kind: "message", ts: posted.id };
     } catch (error) {
       slackError = slackErrorCode(error, (code) => BLOCKS_FALLBACK_ERRORS.has(code));
       if (slackError === undefined) throw error;
@@ -147,7 +152,7 @@ async function postReply(
     }
     try {
       const posted = await channel.thread.post(inlineMarkdown);
-      return posted.id;
+      return { kind: "message", ts: posted.id };
     } catch (error) {
       slackError = refusedPayloadError(error);
       if (slackError === undefined) throw error;
@@ -183,7 +188,10 @@ export async function checkThreadRootGone({
   }
 }
 
-async function uploadReplySnippet(channel: SlackContext, message: string): Promise<string> {
+async function uploadReplySnippet(
+  channel: SlackContext,
+  message: string,
+): Promise<SlackReplyDeliveryResult> {
   const file = {
     data: new Blob([message], { type: "text/markdown" }),
     filename: LONG_RESPONSE_FILENAME,
@@ -203,7 +211,17 @@ async function uploadReplySnippet(channel: SlackContext, message: string): Promi
     initialComment: hasThread ? LONG_RESPONSE_NOTICE : undefined,
     snippetType: "markdown",
   });
-  return anchorTs || uploaded.fileIds[0] || "";
+  if (anchorTs) {
+    return {
+      kind: "snippet",
+      fileIds: uploaded.fileIds,
+      anchorTs,
+    };
+  }
+  return {
+    kind: "snippet",
+    fileIds: uploaded.fileIds,
+  };
 }
 
 export function isRefusedPayloadCode(code: unknown): code is string {
