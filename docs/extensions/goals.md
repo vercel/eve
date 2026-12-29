@@ -45,20 +45,20 @@ Pass one storage backend when mounting `goals(config)`:
 
 If `libsql`, `dir`, `store`, and `host` are all omitted, `@eve/goals` falls back to an in-memory store that does not persist across process restarts.
 
-| Subpath                    | Exports                                                                                     |
-| -------------------------- | ------------------------------------------------------------------------------------------- |
-| `@eve/goals`               | Default export (`goals`) extension factory.                                                 |
-| `@eve/goals/tools`         | `goalCreate`, `goalStop`, `goalComplete`, and `goalUpdateBudget` tool definitions.          |
-| `@eve/goals/host`          | `createLocalGoalsHost` and `GoalsHost`, `GoalStore`, `GoalLedger`, `GoalEnforcement` types. |
-| `@eve/goals/stores/libsql` | `createLibsqlGoalStore` and `LibsqlClient`.                                                 |
-| `@eve/goals/stores/file`   | `createFileGoalStore` (local SQLite store).                                                 |
-| `@eve/goals/stores/memory` | `createMemoryGoalStore` (in-memory store for tests and local runs).                         |
+| Subpath                    | Exports                                                                                        |
+| -------------------------- | ---------------------------------------------------------------------------------------------- |
+| `@eve/goals`               | Default export (`goals`) extension factory.                                                    |
+| `@eve/goals/tools`         | `goal_create`, `goal_stop`, `goal_complete`, and `goal_update_budget` tool definitions.        |
+| `@eve/goals/host`          | `createLocalGoalsHost` and `GoalsHost`, `GoalStore`, `GoalTransport`, `GoalEnforcement` types. |
+| `@eve/goals/stores/libsql` | `createLibsqlGoalStore` and `LibsqlClient`.                                                    |
+| `@eve/goals/stores/file`   | `createFileGoalStore` (local SQLite store).                                                    |
+| `@eve/goals/stores/memory` | `createMemoryGoalStore` (in-memory store for tests and local runs).                            |
 
 ## Enforcement behavior
 
 The runtime hook listens to `model.requested`, `model.retried`, `model.settled`, `turn.settled`, and `usage.recorded`:
 
-- **Budget, deadline, and stop checks**: before each model call and after each usage record, bound worker sessions are canceled and ended when a goal is halted, past `deadlineAt`, or at or above `budgetUsdMicros`.
-- **Creator session survival**: the conversation session that called `goal_create` is released from the goal binding on halt instead of being ended, so the human conversation continues.
-- **Delegated subagent spend**: child subagent sessions inherit their parent's goal binding and are charged once on their own `usage.recorded` facts, while parent delegated roll-up facts are skipped to prevent double-charging.
-- **Fail-closed accounting**: unmetered model usage (non-zero tokens without `costUsd`), ledger write failures, and enforcement read failures cancel work and persist a durable pending marker so subsequent worker requests remain blocked across restarts until the halt is recorded.
+- **Budget, deadline, and stop checks**: before each model call (`model.requested`), bound worker sessions are canceled and ended when a goal is halted, past `deadlineAt`, or at or above `budgetUsdMicros`. After each usage record (`usage.recorded`), spend is recorded atomically and bound sessions are halted once `spentUsdMicros >= budgetUsdMicros`.
+- **Creator session survival**: when a goal is already halted (such as after `goal_stop` or `goal_complete`), the creator session is released (`controller_halted`) without canceling or ending so cleanup and follow-up human turns continue. When active creator work hits a budget, deadline, or unmetered rail, only the active turn is canceled (`ctx.cancel`) and the session is never ended (`ctx.end`).
+- **Delegated subagent and workflow spend**: child subagent sessions inherit their parent's goal binding and charge once on their own `usage.recorded` facts; parent delegated roll-ups are skipped only when a matching child session is confirmed on the same goal ledger, so workflow and non-hook delegated spend is still accounted.
+- **Fail-closed accounting**: unmetered model usage (non-zero tokens without `costUsd`), admission or ledger write failures, and enforcement read failures cancel work and persist a durable pending marker so same-session restarts fail closed immediately and other workers are blocked once the 10-minute in-flight window expires.
