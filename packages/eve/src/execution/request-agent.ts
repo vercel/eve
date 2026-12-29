@@ -1,3 +1,4 @@
+import { isPre128Version, ownsLegacySession } from "#backcompat/pre-1-28/owner.js";
 import type { RunInput, Runtime } from "#channel/types.js";
 import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 
@@ -42,8 +43,17 @@ export function isRequestBoundToAgent(request: Request): boolean {
 export function requestMayReachSessionAgent(
   request: Request,
   sessionAgent: string | undefined,
+  session?: { readonly sessionId: string; readonly version: string | undefined },
 ): boolean {
-  return !isRequestBoundToAgent(request) || requestAgents.get(request) === sessionAgent;
+  if (!isRequestBoundToAgent(request)) return true;
+  const agent = requestAgents.get(request);
+  if (agent === sessionAgent) return true;
+  return (
+    sessionAgent === undefined &&
+    session !== undefined &&
+    isPre128Version(session.version) &&
+    ownsLegacySession(agent, session.sessionId)
+  );
 }
 
 export function scopeContinuationToken(token: string, servedAgent: string): string {

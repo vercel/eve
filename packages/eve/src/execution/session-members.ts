@@ -20,6 +20,7 @@ export type SessionMembers =
   | {
       readonly kind: "members";
       readonly agent: string | undefined;
+      readonly version: string | undefined;
       readonly address: string | undefined;
       includes(auth: SessionAuthContext): boolean;
     }
@@ -83,6 +84,7 @@ function sessionMembers(
   return {
     kind: "members",
     agent: attributes[SESSION_AGENT_ATTRIBUTE],
+    version: attributes[EVE_VERSION_ATTRIBUTE],
     address: attributes[SESSION_ADDRESS_ATTRIBUTE],
     includes: (auth) => creators.has(invocationOwnerKey(auth)),
   };

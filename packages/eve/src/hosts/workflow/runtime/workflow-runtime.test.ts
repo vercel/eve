@@ -534,6 +534,50 @@ describe("createWorkflowRuntime#resolveContinuation", () => {
     await expect(beta.resolveContinuation("slack:C1:1700.001")).resolves.toBeUndefined();
   });
 
+  it("resumes a mapped pre-1.28 thread by verified session id only on a scoped miss", async () => {
+    vi.stubEnv("EVE_LEGACY_SESSION_OWNERS", JSON.stringify({ old: "route:/sales" }));
+    const scoped = (agentId: string) =>
+      createWorkflowRuntime({ compiledArtifactsSource: { kind: "bundled", agentId } });
+    const sales = scoped("route:/sales");
+    const token = "slack:C1:thread";
+    getHookByTokenMock.mockImplementation(async (key: string) => {
+      if (key === sessionInboxHookToken(token)) return currentSessionHook(key, "old");
+      if (key === sessionInboxHookToken("slack:C2:other"))
+        return currentSessionHook(key, "unmapped");
+      throw new HookNotFoundError(key);
+    });
+    getRunRecordMock.mockResolvedValue({
+      attributes: { "$eve.version": "1.27.0", "$eve.type": "session" },
+    });
+    expect(await scoped("route:/support").resolveContinuation(token)).toBeUndefined();
+    expect(await sales.resolveContinuation("slack:C2:other")).toBeUndefined();
+    expect(await sales.resolveContinuation(token)).toEqual({ sessionId: "old" });
+    resumeHookMock.mockResolvedValue(currentSessionHook("eve:session:old:inbox", "old"));
+    expect(
+      await sales.dispatchContinuation({
+        continuationToken: token,
+        command: { kind: "send", auth: null, payload: { message: "continue" } },
+      }),
+    ).toMatchObject({ status: "accepted", sessionId: "old" });
+    expect(resumeHookMock.mock.calls[0]?.[0]).toBe(
+      sessionInboxHookToken(sessionCommandHookToken("old")),
+    );
+    getRunRecordMock.mockResolvedValue({
+      attributes: { "$eve.version": "1.28.0", "$eve.type": "session" },
+    });
+    expect(await sales.resolveContinuation(token)).toBeUndefined();
+    getRunRecordMock.mockResolvedValue({
+      attributes: {
+        "$eve.version": "1.27.0",
+        "$eve.type": "session",
+        "$eve.session_agent": "route:/support",
+      },
+    });
+    expect(await sales.resolveContinuation(token)).toBeUndefined();
+    getHookByTokenMock.mockResolvedValue(currentSessionHook("scoped", "new"));
+    expect(await sales.resolveContinuation(token)).toEqual({ sessionId: "new" });
+  });
+
   it("returns undefined for an unknown token", async () => {
     const { HookNotFoundError } = await import("@workflow/errors");
     getHookByTokenMock.mockRejectedValue(new HookNotFoundError("test:token"));

@@ -1,6 +1,7 @@
 import { RunExpiredError, WorkflowRunNotFoundError, WorkflowWorldError } from "@workflow/errors";
 
 import type { SessionAuthContext } from "#channel/types.js";
+import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { readInProcessRun } from "#execution/hosts.js";
 import {
   INVOCATION_OWNER_ATTRIBUTE,
@@ -16,9 +17,10 @@ export async function readOwnedInvocationRun(
   request: Request,
 ) {
   const run = readInProcessRun(sessionId) ?? (await readWorldRun(sessionId));
-  if (run === undefined || run.attributes[INVOCATION_TOKEN_ATTRIBUTE] === undefined)
-    return undefined;
-  if (!requestMayReachSessionAgent(request, run.attributes[SESSION_AGENT_ATTRIBUTE])) {
+  if (run?.attributes?.[INVOCATION_TOKEN_ATTRIBUTE] === undefined) return undefined;
+  const agent = run.attributes[SESSION_AGENT_ATTRIBUTE];
+  const version = run.attributes[EVE_VERSION_ATTRIBUTE];
+  if (!requestMayReachSessionAgent(request, agent, { sessionId, version })) {
     return undefined;
   }
   return run.attributes[INVOCATION_OWNER_ATTRIBUTE] === invocationOwnerKey(auth) ? run : undefined;
