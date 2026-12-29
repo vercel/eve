@@ -1,12 +1,20 @@
 #!/bin/bash
 set -uo pipefail
 
-mkdir -p /logs/verifier
-chown -R root:root /app /logs/verifier
-chmod -R go-w /app /logs/verifier
+mkdir -p /logs/verifier || exit 1
+if ! chown -R root:root /app /logs/verifier || ! chmod -R go-w /app /logs/verifier; then
+  echo "failed to lock down /app and /logs/verifier permissions" >&2
+  printf '0\n' > /logs/verifier/reward.txt
+  exit 1
+fi
+if runuser -u nobody -- test -w /app/eval.py || runuser -u nobody -- test -w /logs/verifier; then
+  echo "permission boundary check failed: nobody has write access" >&2
+  printf '0\n' > /logs/verifier/reward.txt
+  exit 1
+fi
 
-tmp_json="$(mktemp /tmp/toy-schedule-XXXXXX.json)"
-chown nobody:nogroup "$tmp_json"
+tmp_json="$(mktemp /tmp/toy-schedule-XXXXXX.json)" || { printf '0\n' > /logs/verifier/reward.txt; exit 1; }
+chown nobody:nogroup "$tmp_json" || { rm -f "$tmp_json"; printf '0\n' > /logs/verifier/reward.txt; exit 1; }
 trap 'rm -f "$tmp_json"' EXIT
 
 # Step 1: Run candidate code as unprivileged nobody in an isolated child process
