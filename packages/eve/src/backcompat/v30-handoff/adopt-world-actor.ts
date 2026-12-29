@@ -273,10 +273,14 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
     const newRunId = mintWorldRunId(world);
     const ts = Date.now();
     const durableSession = parsed.sessionState.snapshot.session;
-    const mergedContext: Record<string, unknown> = {
-      ...parsed.serializedContext,
-      ...(parsed.capabilities !== undefined && { "eve.capabilities": parsed.capabilities }),
-    };
+    const mergedContext: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(parsed.serializedContext)) {
+      if (key === "eve.agent" || key === "eve.channel" || key === "eve.compiledArtifacts") continue;
+      mergedContext[key] = value;
+    }
+    if (parsed.capabilities !== undefined) {
+      mergedContext["eve.capabilities"] = parsed.capabilities;
+    }
     const contextSlice = splitSessionContext(mergedContext);
     const upgradedState = writeCodeUpgradeState(
       durableSession.state,
