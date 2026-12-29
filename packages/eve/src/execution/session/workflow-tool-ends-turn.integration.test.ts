@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { summarizeTurnEvents } from "#client/session-utils.js";
-import { workflowEntry } from "#hosts/workflow/session/entry.js";
-import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
+import { captureSessionEvents, filterEventsByType } from "#testing/events.js";
 import { deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
-import {
-  buildWorkflowToolSerializedContext,
-  createWorkflowToolRuntime,
-} from "#testing/workflow-fixtures/workflow-tool-run-harness.js";
-import { startSessionOwner } from "#testing/workflow-test-helpers.js";
+import { createWorkflowToolRuntime } from "#testing/workflow-fixtures/workflow-tool-run-harness.js";
 
 describe("a workflow tool's endsTurn", () => {
   it("settles the turn on the call's result, with no second model call and no reply", async () => {
@@ -23,20 +20,28 @@ describe("a workflow tool's endsTurn", () => {
       toolName: "deploy_service",
     });
     const turn = await runtime.run(async () => {
-      const run = await startSessionOwner(workflowEntry, [
-        {
-          input: { message: 'Run deploy_service with service "api"' },
-          serializedContext: buildWorkflowToolSerializedContext({
-            continuationToken: "http:workflow-tool-ends-turn-true",
-          }),
-        },
-      ]);
-      const stream = captureTurnEvents(run);
+      const hosted = createDualHostedRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
       try {
-        return await stream.nextTurn();
+        const handle = await hosted.createSession({
+          adapter: { kind: "http" },
+          auth: null,
+          continuationToken: "http:workflow-tool-ends-turn-true",
+          input: { message: 'Run deploy_service with service "api"' },
+        });
+        const stream = captureSessionEvents(handle.events);
+        try {
+          return await stream.nextTurn();
+        } finally {
+          stream.dispose();
+          await hosted.dispatchSession({
+            command: { deliveryId: "reset-1", kind: "reset" },
+            sessionId: handle.sessionId,
+          });
+        }
       } finally {
-        stream.dispose();
-        await run.cancel().catch(() => {});
+        await hosted.close();
       }
     });
 

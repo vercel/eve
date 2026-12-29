@@ -1,24 +1,13 @@
-import { getWritable } from "@workflow/core";
 import { HookNotFoundError } from "@workflow/errors";
 import { adoptLegacyV30SessionIntoWorldActorStep } from "#backcompat/v30-handoff/adopt-world-actor.js";
 import {
   isLegacyV30HandoffEntry,
   type LegacyV30HandoffInput,
 } from "#backcompat/v30-handoff/index.js";
-import type { WorkflowEntryInput, WorkflowEntryResult } from "#execution/session/entry-input.js";
-import type { InitialOwnerPorts } from "#execution/session/owner-boot.js";
-import { settleContinuationConflictStep } from "#hosts/workflow/runtime/continuation-conflict-step.js";
+import type { WorkflowEntryResult } from "#execution/session/entry-input.js";
 import { resumeHook } from "#hosts/workflow/runtime/runtime.js";
-import { createSessionTimeoutControl } from "#hosts/workflow/session/timeout-control.js";
-import {
-  workflowInboxTransport,
-  type SessionHook,
-} from "#hosts/workflow/session-inbox/workflow-transport.js";
 
-export type WorkflowSessionEntryInput =
-  | WorkflowEntryInput
-  | { readonly upgrade: unknown }
-  | LegacyV30HandoffInput;
+export type WorkflowSessionEntryInput = LegacyV30HandoffInput;
 
 export async function workflowEntry(
   input: WorkflowSessionEntryInput,
@@ -44,13 +33,4 @@ async function runAdoptLegacyV30SessionStep(input: LegacyV30HandoffInput): Promi
       }
     },
   });
-}
-
-export function workflowOwnerPorts(sessionId: string): InitialOwnerPorts<SessionHook> {
-  return {
-    sessionWritable: getWritable<Uint8Array>(),
-    inboxTransport: workflowInboxTransport(sessionId),
-    timeouts: createSessionTimeoutControl,
-    settleContinuationConflict: (conflict) => settleContinuationConflictStep(conflict),
-  };
 }

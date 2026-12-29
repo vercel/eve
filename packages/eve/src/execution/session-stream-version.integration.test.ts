@@ -6,11 +6,10 @@ import {
   EVE_STREAM_VERSION_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
 } from "#execution/eve-workflow-attributes.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { sessionCommandInboxWorkflow } from "#testing/session-inbox-workflow.js";
+import { parkedAnchorWorkflow } from "#testing/session-inbox-workflow.js";
 import { waitForHook } from "#testing/workflow-test-helpers.js";
-import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { getRun, getWorld, start } from "#hosts/workflow/runtime/runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 
@@ -34,7 +33,7 @@ describe("session stream version resolution against workflow world", () => {
   it("stamps $eve.stream_version on new sessions and skips startIndex=0 reads on cold instances", async () => {
     const test = await createTestRuntime({ agent: { name: "stream-version-new" } });
     await test.run(async () => {
-      const runtime = createWorkflowRuntime({
+      const runtime = createDualHostedRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
       const world = await getWorld();
@@ -49,37 +48,33 @@ describe("session stream version resolution against workflow world", () => {
         expect(stored.attributes[EVE_VERSION_ATTRIBUTE]).toBeTruthy();
         await expect(runtime.getStreamVersion!(created.sessionId)).resolves.toBe("27");
 
-        await writeLines(created.sessionId, [
-          { at, facts: [{ data: { deliveryId: "d0" }, type: "delivery.admitted" }] },
-          { at, facts: [{ data: { deliveryId: "d1" }, type: "delivery.admitted" }] },
-        ]);
-
-        const streamGets: Array<number | undefined> = [];
-        const originalGet = world.streams.get.bind(world.streams);
-        const spy = vi.spyOn(world.streams, "get").mockImplementation((...args) => {
-          streamGets.push(args[2]);
-          return originalGet(...args);
+        const delivery = await runtime.dispatchSession({
+          command: { kind: "send", payload: { message: "second" } },
+          sessionId: created.sessionId,
+        });
+        expect(delivery.status).toBe("accepted");
+        if (delivery.status !== "accepted") throw new Error("Expected accepted delivery");
+        await vi.waitFor(async () => {
+          const info = await runtime.getStreamTailInfo!(created.sessionId);
+          expect(info.tailIndex).toBeGreaterThanOrEqual(2);
         });
 
-        try {
-          const response = await createSessionStreamResponse(
-            new Request(
-              `https://eve.test/eve/v1/session/${created.sessionId}/stream?follow=false&startIndex=1`,
-            ),
-            createSession(created.sessionId, runtime),
-          );
-          expect(response.status).toBe(200);
-          const body = await response.text();
-          expect(body).toContain('"deliveryId":"d1"');
-          expect(streamGets).toEqual([1]);
-        } finally {
-          spy.mockRestore();
-        }
+        const response = await createSessionStreamResponse(
+          new Request(
+            `https://eve.test/eve/v1/session/${created.sessionId}/stream?follow=false&startIndex=1`,
+          ),
+          createSession(created.sessionId, runtime),
+        );
+        expect(response.status).toBe(200);
+        const body = await response.text();
+        expect(body).not.toContain('"type":"session.started"');
+        expect(body).toContain(`"deliveryId":"${delivery.deliveryId}"`);
       } finally {
         await runtime.dispatchSession({
           command: { deliveryId: "reset-1", kind: "reset" },
           sessionId: created.sessionId,
         });
+        await runtime.close();
       }
     });
   });
@@ -87,16 +82,16 @@ describe("session stream version resolution against workflow world", () => {
   it("classifies existing 1.0.0-rc.6 runs without $eve.stream_version as v27 and skips startIndex=0", async () => {
     const test = await createTestRuntime({ agent: { name: "stream-version-rc6" } });
     await test.run(async () => {
-      const runtime = createWorkflowRuntime({
+      const runtime = createDualHostedRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
       const world = await getWorld();
       const token = "http:stream-version-rc6";
-      const run = await start(sessionCommandInboxWorkflow, [{ token }], {
+      const run = await start(parkedAnchorWorkflow, [{ token }], {
         allowReservedAttributes: true,
         attributes: { [EVE_VERSION_ATTRIBUTE]: "1.0.0-rc.6" },
       });
-      await waitForHook(run, { token: sessionInboxHookToken(token) });
+      await waitForHook(run, { token });
       try {
         const stored = await world.runs.get(run.runId, { resolveData: "none" });
         expect(stored.attributes[EVE_STREAM_VERSION_ATTRIBUTE]).toBeUndefined();
@@ -131,6 +126,7 @@ describe("session stream version resolution against workflow world", () => {
         }
       } finally {
         await run.cancel().catch(() => {});
+        await runtime.close();
       }
     });
   });
@@ -138,16 +134,16 @@ describe("session stream version resolution against workflow world", () => {
   it("falls back to reading line 0 for pre-0.84.0 runs", async () => {
     const test = await createTestRuntime({ agent: { name: "stream-version-v26" } });
     await test.run(async () => {
-      const runtime = createWorkflowRuntime({
+      const runtime = createDualHostedRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
       const world = await getWorld();
       const token = "http:stream-version-v26";
-      const run = await start(sessionCommandInboxWorkflow, [{ token }], {
+      const run = await start(parkedAnchorWorkflow, [{ token }], {
         allowReservedAttributes: true,
         attributes: { [EVE_VERSION_ATTRIBUTE]: "0.71.0" },
       });
-      await waitForHook(run, { token: sessionInboxHookToken(token) });
+      await waitForHook(run, { token });
       try {
         await expect(runtime.getStreamVersion!(run.runId)).resolves.toBeUndefined();
 
@@ -184,6 +180,7 @@ describe("session stream version resolution against workflow world", () => {
         }
       } finally {
         await run.cancel().catch(() => {});
+        await runtime.close();
       }
     });
   });

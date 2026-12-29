@@ -15,7 +15,6 @@ function isolatedFiles(): string[] {
     "src/cli/commands/set.test.ts",
     "src/compiler/model-catalog.test.ts",
     "src/execution/hosts.test.ts",
-    "src/hosts/workflow/runtime/workflow-runtime-host.test.ts",
     "src/hosts/workflow/runtime/builtins-host.test.ts",
     "src/internal/nitro/host/sandbox-shutdown-plugin.test.ts",
     "src/memory/index.test.ts",

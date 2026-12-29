@@ -28,7 +28,7 @@ import {
 import { createAuthorizationContext } from "#connections/authorization-context.js";
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
 import { completeWorkflowStepAuthorization } from "#hosts/workflow/tools/authorization-completion.js";
 import {
@@ -92,7 +92,7 @@ export function withWorkflowStepAuthorization(execute: (...args: never[]) => unk
         requireAuth: auth.requireAuth,
         channel: input.channel,
         to: createToolChannelTo({
-          createRuntime: createWorkflowRuntime,
+          createRuntime: createDualHostedRuntime,
           delegated: input.delegated,
           loadAgent,
         }),

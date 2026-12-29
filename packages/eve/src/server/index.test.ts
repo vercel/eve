@@ -225,18 +225,22 @@ describe("eve/server in a standalone Workflow deployment", () => {
   });
 
   it("reports an inactive session without first loading the Workflow runtime", async () => {
-    const { resumeHook } = await import("#hosts/workflow/runtime/runtime.js");
-    const { WorkflowRunNotFoundError } = await import("@workflow/errors");
-    getWorldMock.mockResolvedValue({});
-    vi.mocked(resumeHook).mockRejectedValueOnce(new WorkflowRunNotFoundError("wrun_missing"));
+    const { HookNotFoundError, WorkflowRunNotFoundError } = await import("@workflow/errors");
+    getWorldMock.mockResolvedValue({
+      hooks: {
+        getByToken: vi.fn().mockRejectedValue(new HookNotFoundError("wrun_missing")),
+      },
+      runs: {
+        get: vi.fn().mockRejectedValue(new WorkflowRunNotFoundError("wrun_missing")),
+      },
+    });
 
     await expect(standalone.end("wrun_missing")).rejects.toMatchObject({
       code: "session_not_active",
     });
   });
 
-  it("returns unsupported for prewarm on the workflow runtime without calling getWorld()", async () => {
+  it("returns unsupported for prewarm on a legacy session when no WorldActor artifacts are bundled", async () => {
     await expect(standalone.prewarm("wrun_session_1")).resolves.toEqual({ status: "unsupported" });
-    expect(getWorldMock).not.toHaveBeenCalled();
   });
 });

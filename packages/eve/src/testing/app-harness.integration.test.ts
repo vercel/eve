@@ -1,12 +1,12 @@
 // @linux-only: test harness artifact isolation (memory)
-import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { describe, expect, it } from "vitest";
 
-import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { summarizeTurnEvents } from "#client/session-utils.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { getActiveRuntimeSession } from "#execution/session/runtime-session.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { readFirstTurnReply } from "#testing/events.js";
+import { captureSessionEvents } from "#testing/events.js";
 
 describe("AppHarness", () => {
   it("keeps compiled artifacts scoped to the test runtime session", async () => {
@@ -30,31 +30,41 @@ describe("AppHarness", () => {
     const runtimeA = await createTestRuntime({ agent: { name: "tenant-a" } });
     const runtimeB = await createTestRuntime({ agent: { name: "tenant-b" } });
 
+    const runTenant = async (
+      app: Awaited<ReturnType<typeof createTestRuntime>>,
+      message: string,
+      continuationToken: string,
+    ): Promise<string | null> =>
+      await app.run(async () => {
+        const hosted = createDualHostedRuntime({
+          compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+        });
+        try {
+          const handle = await hosted.createSession({
+            adapter: { kind: "http" },
+            auth: null,
+            continuationToken,
+            input: { message },
+          });
+          const stream = captureSessionEvents(handle.events);
+          try {
+            const turn = await stream.nextTurn();
+            return summarizeTurnEvents(turn).message ?? null;
+          } finally {
+            stream.dispose();
+            await hosted.dispatchSession({
+              command: { deliveryId: "reset-1", kind: "reset" },
+              sessionId: handle.sessionId,
+            });
+          }
+        } finally {
+          await hosted.close();
+        }
+      });
+
     const outputs = await Promise.all([
-      runtimeA.run(async () => {
-        const run = await startSessionOwner(workflowEntry, [
-          {
-            input: { message: "hello tenant-a" },
-            serializedContext: buildSerializedContext({
-              channelKind: "http",
-              continuationToken: "schedule:app-harness-tenant-a",
-            }),
-          },
-        ]);
-        return await readFirstTurnReply(run);
-      }),
-      runtimeB.run(async () => {
-        const run = await startSessionOwner(workflowEntry, [
-          {
-            input: { message: "hello tenant-b" },
-            serializedContext: buildSerializedContext({
-              channelKind: "http",
-              continuationToken: "schedule:app-harness-tenant-b",
-            }),
-          },
-        ]);
-        return await readFirstTurnReply(run);
-      }),
+      runTenant(runtimeA, "hello tenant-a", "schedule:app-harness-tenant-a"),
+      runTenant(runtimeB, "hello tenant-b", "schedule:app-harness-tenant-b"),
     ]);
 
     expect(outputs[0]).toContain("hello tenant-a");

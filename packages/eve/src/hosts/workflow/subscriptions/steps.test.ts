@@ -82,8 +82,7 @@ vi.mock("./owner.js", async (importOriginal) => ({
     auth: binding.auth,
   }),
 }));
-vi.mock("#hosts/workflow/runtime/workflow-runtime.js", () => ({
-  createWorkflowRuntime: (input: unknown) => ({ runtime: input }),
+vi.mock("#hosts/workflow/runtime/start-workflow.js", () => ({
   startWorkflowOnCurrentDeployment: mocks.startWorkflow,
   startWorkflowOnDeployment: mocks.startWorkflowOnDeployment,
 }));

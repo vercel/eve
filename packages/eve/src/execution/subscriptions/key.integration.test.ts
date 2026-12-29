@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
 import { subscriptionKeyWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
-import { startWorkflowOnCurrentDeployment } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { startWorkflowOnCurrentDeployment } from "#hosts/workflow/runtime/start-workflow.js";
 import { waitForHook } from "#testing/workflow-test-helpers.js";
 import { getRun, resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { emitSubscriptionEvent } from "#hosts/workflow/subscriptions/owner.js";

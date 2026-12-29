@@ -6,7 +6,6 @@ import {
   type OwnerRun,
 } from "#hosts/workflow/session-inbox/runnable-owner.js";
 import {
-  SESSION_TIMEOUT_WORKFLOW_NAME,
   SUBSCRIPTION_DELIVERY_WORKFLOW_NAME,
   SUBSCRIPTION_KEY_WORKFLOW_NAME,
   SUBSCRIPTION_WORKFLOW_NAME,
@@ -30,7 +29,6 @@ const STRANDED_RUNS: Readonly<Record<StableWorkflowName, StrandedRun>> = {
   [WORKFLOW_TOOL_RUN_WORKFLOW_NAME]: "retire",
   [SUBSCRIPTION_WORKFLOW_NAME]: "retire",
   [SUBSCRIPTION_KEY_WORKFLOW_NAME]: "retire",
-  [SESSION_TIMEOUT_WORKFLOW_NAME]: "replay",
   [SUBSCRIPTION_DELIVERY_WORKFLOW_NAME]: "replay",
 };
 

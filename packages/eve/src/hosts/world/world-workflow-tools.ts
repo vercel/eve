@@ -22,13 +22,13 @@ import type { ContinuationDriver } from "#execution/core/continuation-driver.js"
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { HostedRoute } from "#execution/hosts.js";
 import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 import { serializeContext } from "#execution/session/serialize-context.js";
 import { readDynamicSubagentSelections } from "#execution/subagents/layer.js";
 import { workflowToolContinuationDriver } from "#execution/tools/workflow/continuation-driver.js";
 import {
-  isContinuationWakeMessage,
-  toContinuationWake,
-  type WorkflowToolWakeMessage,
+  isWorkflowToolInboxWakeMessage,
+  toWorkflowToolInboxWake,
 } from "#execution/tools/workflow/continuation-state.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
 import { createSessionWorkflowRunsPort } from "#execution/tools/workflow/runs-port.js";
@@ -85,13 +85,16 @@ export function parseWorldActorInboxToken(token: string): string | undefined {
   return parseWorldActorInboxAddress(token)?.sessionId;
 }
 
-function captureWorldAgentSessionContext(input: {
-  readonly callId: string;
-  readonly ctx: AlsContext;
-  readonly sequence: number;
-  readonly session: HarnessSessionBase;
-  readonly turnId: string;
-}): AgentSessionContext {
+function captureWorldAgentSessionContext(
+  input: {
+    readonly callId: string;
+    readonly ctx: AlsContext;
+    readonly sequence: number;
+    readonly session: HarnessSessionBase;
+    readonly turnId: string;
+  },
+  ownerAgent?: SessionAgent,
+): AgentSessionContext {
   const { callId, ctx, sequence, session, turnId } = input;
   if (
     ctx instanceof ContextContainer &&
@@ -118,7 +121,7 @@ function captureWorldAgentSessionContext(input: {
     ctx.get(TraceRootKey) !== undefined
       ? { kind: "inherited" as const, sessionId: resolveTraceRootSessionId(ctx, session.sessionId) }
       : undefined;
-  const owner = ctx.get(SessionAgentKey);
+  const owner = ctx.get(SessionAgentKey) ?? ownerAgent;
   const identity = ctx.get(AgentIdentityKey);
   const ownerFields =
     owner !== undefined
@@ -164,17 +167,18 @@ function captureWorldAgentSessionContext(input: {
 
 export interface WorldWorkflowRunsPortInput {
   readonly ctx: AlsContext;
-  readonly onRunActivity?: () => void;
+  readonly onRunActivity?: (sessionId?: string) => void;
+  readonly ownerAgent?: SessionAgent;
   readonly queueNamespace?: string;
   readonly session: () => HarnessSessionBase;
   readonly startRun: StartWorkflowToolRun;
 }
 
 export function createWorldWorkflowRunsPort(input: WorldWorkflowRunsPortInput): WorkflowRunsPort {
-  const { queueNamespace, ...rest } = input;
+  const { ownerAgent, queueNamespace, ...rest } = input;
   return createSessionWorkflowRunsPort({
     ...rest,
-    captureContext: captureWorldAgentSessionContext,
+    captureContext: (captureInput) => captureWorldAgentSessionContext(captureInput, ownerAgent),
     ownerOf: (sessionId) => ({
       inbox: worldActorInboxToken(sessionId, queueNamespace),
     }),
@@ -182,7 +186,8 @@ export function createWorldWorkflowRunsPort(input: WorldWorkflowRunsPortInput): 
 }
 
 export interface WorldWorkflowToolContinuationDriverOptions {
-  readonly onRunActivity?: () => void;
+  readonly onRunActivity?: (sessionId?: string) => void;
+  readonly ownerAgent?: SessionAgent;
   readonly queueNamespace?: string;
   readonly startRun?: StartWorkflowToolRun;
 }
@@ -197,6 +202,7 @@ export function createWorldWorkflowToolContinuationDriver(
     const workflowRuns = createWorldWorkflowRunsPort({
       ctx: runtime.ctx,
       onRunActivity: options.onRunActivity,
+      ownerAgent: options.ownerAgent,
       queueNamespace: options.queueNamespace,
       session: () => store.session(),
       startRun: options.startRun,
@@ -252,14 +258,14 @@ export function extractInboxContinuationWakes(
   if (payload.kind === "workflow-batch" && Array.isArray(payload.messages)) {
     const wakes: ContinuationWakePayload[] = [];
     for (const message of payload.messages) {
-      if (isWorkflowToolMessageLike(message) && isContinuationWakeMessage(message)) {
-        wakes.push(toContinuationWake(message));
+      if (isWorkflowToolMessageLike(message) && isWorkflowToolInboxWakeMessage(message)) {
+        wakes.push(toWorkflowToolInboxWake(message));
       }
     }
     return wakes;
   }
-  if (isWorkflowToolMessageLike(payload) && isContinuationWakeMessage(payload)) {
-    return [toContinuationWake(payload satisfies WorkflowToolWakeMessage)];
+  if (isWorkflowToolMessageLike(payload) && isWorkflowToolInboxWakeMessage(payload)) {
+    return [toWorkflowToolInboxWake(payload)];
   }
   if (Array.isArray(payload.continuationWakes)) {
     return payload.continuationWakes.filter(isContinuationWakePayloadLike);

@@ -8,7 +8,7 @@ import type { SessionLineStore } from "#shared/session-line-store.js";
 import { resumeSignInCallback } from "#hosts/workflow/session-inbox/owner.js";
 import { resumeSessionInbox } from "#hosts/workflow/session-inbox/resume.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import {
   deliverSubscriptionEvent,
   emitSubscriptionEvent,
@@ -69,7 +69,7 @@ export const workflowHost: DurableHost = {
     await cancelRun(await getWorld(), runId, { cancelReason: reason });
   },
   lineStore: workflowLineStore,
-  createRuntime: (input) => createWorkflowRuntime(input),
+  createRuntime: (input) => createDualHostedRuntime(input),
   subscriptions: {
     start: (binding, bundle, signal) => startSubscriptionOwner(binding, bundle, signal),
     find: (bindingId) => findSubscriptionOwner(bindingId),

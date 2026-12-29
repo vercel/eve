@@ -1,4 +1,77 @@
 {
+  "compaction": {
+    "estimateRatio": 0.0006161429451632779,
+    "lastKnownInputTokens": 1,
+    "lastKnownPromptMessageCount": 2,
+    "measurementsByModel": {
+      "openai/layout": {
+        "inputTokens": 1,
+        "promptMessageCount": 2,
+        "requestEnvelopeTokens": 1564
+      }
+    },
+    "recentRewrite": true,
+    "requestEnvelopeTokens": 1564
+  },
+  "harnessState": {
+    "eve.channelInstrumentation": {
+      "kind": "runtime",
+      "metadata": {}
+    },
+    "eve.harness.stackShape": {
+      "shape": "ur_UcS5_2T-SFCftHVc0jG"
+    },
+    "eve.historyState": {},
+    "eve.model": {
+      "reference": {
+        "contextWindowTokens": 200000,
+        "id": "openai/layout"
+      }
+    },
+    "eve.reactions": {
+      "at": "<time>",
+      "latest": {
+        "*": 19,
+        "content.completed": 17,
+        "content.delta": 17,
+        "context.settled": 11,
+        "context.settled:compaction": 11,
+        "context.started": 9,
+        "context.started:compaction": 9,
+        "delivery.admitted": 13,
+        "delivery.consumed": 14,
+        "delivery.settled": 19,
+        "model.requested": 15,
+        "model.settled": 18,
+        "model.started": 16,
+        "session.started": 1,
+        "turn.settled": 19,
+        "turn.started": 14,
+        "usage.recorded": 18
+      },
+      "slots": {
+        "model:agent": {
+          "digest": "73k_W8o1EGGLe7T_hzcT_I",
+          "live": true,
+          "since": 2,
+          "value": {
+            "reference": {
+              "contextWindowTokens": 200000,
+              "id": "openai/layout"
+            }
+          }
+        },
+        "tool::team": {
+          "digest": "dCNOmK_nSY-12vHzasLXis",
+          "since": 2,
+          "value": null
+        }
+      }
+    },
+    "eve.runtime.effectLineSeq": 19,
+    "eve.runtime.sandboxState": null,
+    "eve.sessionId": "wrun_<ulid0>"
+  },
   "history": [
     {
       "content": [
@@ -34,108 +107,128 @@
       "role": "assistant"
     }
   ],
-  "serializedContext": {
-    "eve.auth": null,
-    "eve.bundle": {
-      "source": {
-        "kind": "bundled"
-      }
+  "state": {
+    "eve.harness.reportedSessionUsage": {
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "inputTokens": 1,
+      "outputTokens": 1
     },
-    "eve.callbackBaseUrl": "http://localhost:3000",
-    "eve.capabilities": {
-      "requestInput": true
-    },
-    "eve.channel": {
-      "kind": "http",
-      "state": {}
-    },
-    "eve.channelDelivery": {
-      "channelKind": "channel:http",
-      "channelName": "http",
-      "deliveryId": "<uuid0>"
-    },
-    "eve.channelInstrumentation": {
-      "channelType": "http",
-      "kind": "channel:http",
-      "metadata": {}
-    },
-    "eve.continuationHookTokens": [
-      "http:layout-native-compaction"
-    ],
-    "eve.continuationToken": "http:layout-native-compaction",
-    "eve.conversation": {
-      "audience": "unknown",
-      "channel": {
-        "kind": "channel:http",
-        "name": "http"
+    "eve.harness.sessionProjection": {
+      "counters": {
+        "changes": 1,
+        "runs": 3
       },
-      "environment": "production",
-      "principalType": "anonymous"
-    },
-    "eve.conversationId": "wrun_<ulid0>",
-    "eve.harness.stackShape": {
-      "revision": "bundled",
-      "shape": "ur_UcS5_2T-SFCftHVc0jG"
-    },
-    "eve.historyState": {},
-    "eve.initiatorAuth": null,
-    "eve.model": {
-      "reference": {
-        "contextWindowTokens": 200000,
-        "id": "openai/layout"
-      }
-    },
-    "eve.otelTraceEnabled": false,
-    "eve.reactions": {
-      "at": "<time>",
-      "latest": {
-        "*": 20,
-        "content.completed": 18,
-        "content.delta": 17,
-        "context.settled": 11,
-        "context.settled:compaction": 11,
-        "context.started": 9,
-        "context.started:compaction": 9,
-        "delivery.admitted": 13,
-        "delivery.consumed": 14,
-        "delivery.settled": 20,
-        "model.requested": 15,
-        "model.settled": 19,
-        "model.started": 16,
-        "session.started": 0,
-        "turn.settled": 20,
-        "turn.started": 14,
-        "usage.recorded": 19
-      },
-      "revision": "bundled",
-      "slots": {
-        "model:agent": {
-          "digest": "73k_W8o1EGGLe7T_hzcT_I",
-          "live": true,
-          "since": 1,
-          "value": {
-            "reference": {
-              "contextWindowTokens": 200000,
-              "id": "openai/layout"
+      "outputStarted": "turn_1",
+      "view": {
+        "calls": {},
+        "changes": {},
+        "children": {},
+        "data": [],
+        "deliveries": {
+          "<uuid0>": {
+            "closedAt": "<closedAt>",
+            "consumedAt": "<consumedAt>",
+            "deliveryId": "<uuid0>",
+            "endedAt": "<time>",
+            "introducedAt": "<introducedAt>",
+            "outcome": "handled",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Is it out?"
+              }
+            ],
+            "startedAt": "<time>",
+            "status": "settled",
+            "turnId": "turn_1"
+          }
+        },
+        "interactions": {},
+        "parts": {
+          "run_2.0": {
+            "introducedAt": "<introducedAt>",
+            "kind": "text",
+            "partId": "run_2.0",
+            "phase": "reply",
+            "runId": "run_2",
+            "startedAt": "<time>",
+            "value": "Yes."
+          }
+        },
+        "position": 21,
+        "responses": {},
+        "runs": {
+          "run_2": {
+            "attempt": 0,
+            "closedAt": "<closedAt>",
+            "endedAt": "<time>",
+            "finishReason": "stop",
+            "introducedAt": "<introducedAt>",
+            "modelId": "openai/layout",
+            "outcome": "completed",
+            "owner": {
+              "turnId": "turn_1"
+            },
+            "responseModelId": "layout",
+            "runId": "run_2",
+            "startedAt": "<time>",
+            "status": "settled",
+            "step": 0,
+            "usage": {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1,
+              "outputTokens": 1
             }
           }
         },
-        "tool::team": {
-          "digest": "dCNOmK_nSY-12vHzasLXis",
-          "since": 1,
-          "value": null
+        "session": {
+          "latestTurnId": "turn_1",
+          "startedAt": "<time>",
+          "status": "open",
+          "turnCount": 2
+        },
+        "tasks": {},
+        "turns": {
+          "turn_1": {
+            "cause": {
+              "deliveryId": "<uuid0>"
+            },
+            "closedAt": "<closedAt>",
+            "endedAt": "<time>",
+            "follows": "turn_0",
+            "introducedAt": "<introducedAt>",
+            "outcome": "completed",
+            "reply": [
+              "run_2.0"
+            ],
+            "runs": 1,
+            "startedAt": "<time>",
+            "status": "settled",
+            "turnId": "turn_1"
+          }
+        },
+        "usage": {
+          "byKind": {
+            "model": {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 3,
+              "outputTokens": 3
+            }
+          },
+          "total": {
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+            "inputTokens": 3,
+            "outputTokens": 3
+          }
         }
       }
-    },
-    "eve.sessionId": "wrun_<ulid0>",
-    "eve.sessionInbox": {
-      "sessionId": "wrun_<ulid0>"
-    },
-    "eve.sessionTitle": "Did QA pass?",
-    "eve.stateLayout": 1,
-    "eve.turnDeliveryIds": [
-      "<uuid1>"
-    ],
+    }
+  },
+  "userState": {
     "eve/memory:team:recall": {
       "batches": [
         {
@@ -152,7 +245,7 @@
       "callerScoped": false,
       "cleared": null,
       "compacted": null,
-      "configKey": "bundled:layout-native-compaction:fn:replace",
+      "configKey": ":layout-native-compaction:fn:replace",
       "principal": null,
       "scope": "memscope1_E5YJf50lfBgjJcUOx82L-fIVkSQsxP8owp5vo1buSu0",
       "steeredBy": "",
@@ -162,164 +255,5 @@
       "statusAnnounced": false,
       "toolsOffered": true
     }
-  },
-  "sessionState": {
-    "continuationToken": "http:layout-native-compaction",
-    "hasProxyInputRequests": false,
-    "sessionId": "wrun_<ulid0>",
-    "snapshot": {
-      "session": {
-        "compaction": {
-          "estimateRatio": 0.0006161429451632779,
-          "lastKnownInputTokens": 1,
-          "lastKnownPromptMessageCount": 2,
-          "measurementsByModel": {
-            "openai/layout": {
-              "inputTokens": 1,
-              "promptMessageCount": 2,
-              "requestEnvelopeTokens": 1564
-            }
-          },
-          "recentRewrite": true,
-          "requestEnvelopeTokens": 1564
-        },
-        "continuationToken": "http:layout-native-compaction",
-        "sandboxState": {
-          "session": null
-        },
-        "sessionId": "wrun_<ulid0>",
-        "state": {
-          "eve.harness.reportedSessionUsage": {
-            "cacheReadTokens": 0,
-            "cacheWriteTokens": 0,
-            "inputTokens": 3,
-            "outputTokens": 3
-          },
-          "eve.harness.sessionProjection": {
-            "counters": {
-              "changes": 1,
-              "runs": 3
-            },
-            "outputStarted": "turn_1",
-            "view": {
-              "calls": {},
-              "changes": {},
-              "children": {},
-              "data": [],
-              "deliveries": {
-                "<uuid1>": {
-                  "closedAt": "<closedAt>",
-                  "consumedAt": "<consumedAt>",
-                  "deliveryId": "<uuid1>",
-                  "endedAt": "<time>",
-                  "introducedAt": "<introducedAt>",
-                  "outcome": "handled",
-                  "parts": [
-                    {
-                      "kind": "text",
-                      "text": "Is it out?"
-                    }
-                  ],
-                  "source": {
-                    "channel": "channel:http",
-                    "channelName": "http"
-                  },
-                  "startedAt": "<time>",
-                  "status": "settled",
-                  "turnId": "turn_1"
-                }
-              },
-              "interactions": {},
-              "parts": {
-                "run_2.0": {
-                  "introducedAt": "<introducedAt>",
-                  "kind": "text",
-                  "partId": "run_2.0",
-                  "phase": "reply",
-                  "runId": "run_2",
-                  "startedAt": "<time>",
-                  "value": "Yes."
-                }
-              },
-              "position": 21,
-              "responses": {},
-              "runs": {
-                "run_2": {
-                  "attempt": 0,
-                  "closedAt": "<closedAt>",
-                  "endedAt": "<time>",
-                  "finishReason": "stop",
-                  "introducedAt": "<introducedAt>",
-                  "modelId": "openai/layout",
-                  "outcome": "completed",
-                  "owner": {
-                    "turnId": "turn_1"
-                  },
-                  "responseModelId": "layout",
-                  "runId": "run_2",
-                  "startedAt": "<time>",
-                  "status": "settled",
-                  "step": 0,
-                  "usage": {
-                    "cacheReadTokens": 0,
-                    "cacheWriteTokens": 0,
-                    "inputTokens": 1,
-                    "outputTokens": 1
-                  }
-                }
-              },
-              "session": {
-                "latestTurnId": "turn_1",
-                "runtime": {
-                  "agentId": "layout-native-compaction",
-                  "agentName": "layout-native-compaction",
-                  "eveVersion": "<eveVersion>"
-                },
-                "startedAt": "<time>",
-                "status": "open",
-                "turnCount": 2
-              },
-              "tasks": {},
-              "turns": {
-                "turn_1": {
-                  "cause": {
-                    "deliveryId": "<uuid1>"
-                  },
-                  "closedAt": "<closedAt>",
-                  "endedAt": "<time>",
-                  "follows": "turn_0",
-                  "introducedAt": "<introducedAt>",
-                  "outcome": "completed",
-                  "reply": [
-                    "run_2.0"
-                  ],
-                  "runs": 1,
-                  "startedAt": "<time>",
-                  "status": "settled",
-                  "turnId": "turn_1"
-                }
-              },
-              "usage": {
-                "byKind": {
-                  "model": {
-                    "cacheReadTokens": 0,
-                    "cacheWriteTokens": 0,
-                    "inputTokens": 3,
-                    "outputTokens": 3
-                  }
-                },
-                "total": {
-                  "cacheReadTokens": 0,
-                  "cacheWriteTokens": 0,
-                  "inputTokens": 3,
-                  "outputTokens": 3
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "version": 2
   }
 }

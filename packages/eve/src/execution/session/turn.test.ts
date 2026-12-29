@@ -11,7 +11,6 @@ import { sleep } from "@workflow/core";
 import { createTurnControl } from "#execution/session/turn-control.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { cancelWorkflowWorkStep } from "#hosts/workflow/tools/workflow-work-steps.js";
-import { turnStep } from "#hosts/workflow/host/turn-step.js";
 import { publishSessionEvents, type Entered } from "#execution/publish-session-events.js";
 import type {
   DeliverHookPayload,
@@ -38,6 +37,8 @@ import type {
   WorkflowToolRunRef,
 } from "#execution/tools/workflow/messages.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+
+const turnStep = vi.fn<SessionTurnHost["runTurnStep"]>();
 
 const WORKFLOW_TURN_HOST: SessionTurnHost = {
   applyRunMessages: (input) => applyRunMessagesStep(input),
@@ -81,9 +82,6 @@ vi.mock("#execution/publish-session-events.js", async (importOriginal) => {
     ),
   };
 });
-vi.mock("#hosts/workflow/host/turn-step.js", () => ({
-  turnStep: vi.fn(),
-}));
 vi.mock("#hosts/workflow/tools/workflow-work-steps.js", () => ({
   cancelWorkflowWorkStep: vi.fn(async () => ({ stateDelta: {} })),
 }));

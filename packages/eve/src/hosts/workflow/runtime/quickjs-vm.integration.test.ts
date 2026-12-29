@@ -1,66 +1,92 @@
-import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
-import { defineDynamic } from "#dynamic/definition.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { installWorkflowVm } from "#hosts/workflow/runtime/vm-mode.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
-import { markMockModel } from "#internal/mock-model-identity.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult } from "#testing/scripted-model.js";
+import { deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
+import { defineWorkflowTool } from "#tools/workflow-definition.js";
 
 afterEach(() => {
   installWorkflowVm(undefined);
   vi.unstubAllEnvs();
 });
 
-async function runMultiTurnSession(options: {
+async function listWorkflowToolRunIds(): Promise<Set<string>> {
+  const world = await getWorld();
+  const ids = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await world.runs.list({
+      pagination: { cursor, limit: 100 },
+      resolveData: "none",
+      workflowName: workflowToolRunWorkflowReference.workflowId,
+    });
+    for (const run of page.data) ids.add(run.runId);
+    cursor = page.hasMore ? (page.cursor ?? undefined) : undefined;
+  } while (cursor !== undefined);
+  return ids;
+}
+
+async function runWorkflowToolSession(options: {
   readonly agentVm?: "node" | "quickjs";
   readonly name: string;
 }): Promise<{
   readonly executionContext: Record<string, unknown> | undefined;
-  readonly replies: readonly (string | undefined)[];
+  readonly reply: string | undefined;
 }> {
-  let turn = 0;
-  const model = markMockModel(
-    new MockLanguageModelV4({
-      doStream: async () => textStreamResult(`reply-${++turn}`),
-      modelId: `${options.name}-scripted`,
-      provider: "eve-test",
-    }),
-  );
   const definition = defineAgent({
     ...(options.agentVm !== undefined && { experimental: { workflow: { vm: options.agentVm } } }),
-    model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+    model: "openai/gpt-5.4",
   });
   const test = await createTestRuntime({
     agent: { definition, name: options.name },
+    tools: {
+      deploy_service: defineWorkflowTool({
+        description: "Deploy a service.",
+        execute: deployServiceWorkflow,
+        inputSchema: {
+          properties: { service: { type: "string" } },
+          required: ["service"],
+          type: "object",
+        },
+      }),
+    },
   });
-  let sessionId = "";
-  const replies: (string | undefined)[] = [];
+  let toolRunId = "";
+  let reply: string | undefined;
   await test.run(async () => {
-    const runtime = createWorkflowRuntime({
+    const before = await listWorkflowToolRunIds();
+    const runtime = createDualHostedRuntime({
       compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
     });
-    const address = createChannelAddress({
-      adapter: { kind: "http" },
-      channelName: "http",
-      continuationToken: `${options.name}-${crypto.randomUUID()}`,
-      runtime,
-    });
-    const first = await (await address.send("first turn", { auth: null })).result();
-    const second = await (await address.send("second turn", { auth: null })).result();
-    sessionId = first.sessionId;
-    replies.push(first.reply, second.reply);
+    try {
+      const address = createChannelAddress({
+        adapter: { kind: "http" },
+        channelName: "http",
+        continuationToken: `${options.name}-${crypto.randomUUID()}`,
+        runtime,
+      });
+      const first = await (
+        await address.send('Run deploy_service with service "api"', { auth: null })
+      ).result();
+      reply = first.reply;
+      const after = [...(await listWorkflowToolRunIds())].filter((id) => !before.has(id));
+      expect(after).toHaveLength(1);
+      toolRunId = after[0]!;
+    } finally {
+      await runtime.close();
+    }
   });
   const world = await getWorld();
-  const record = await world.runs.get(sessionId, { resolveData: "none" });
+  const record = await world.runs.get(toolRunId, { resolveData: "none" });
   return {
     executionContext: record.executionContext as Record<string, unknown> | undefined,
-    replies,
+    reply,
   };
 }
 
@@ -94,9 +120,9 @@ describe("QuickJS workflow VM opt-in", () => {
       if (expectedVm === "quickjs") {
         vi.stubEnv("WORKFLOW_DEPLOYMENT_ID", "eve_0123456789abcdef0123456789abcdef");
       }
-      const result = await runMultiTurnSession({ agentVm, name });
+      const result = await runWorkflowToolSession({ agentVm, name });
 
-      expect(result.replies).toEqual(["reply-1", "reply-2"]);
+      expect(result.reply).toBeTruthy();
       expect(result.executionContext).toMatchObject(
         expectedVm === "quickjs"
           ? {

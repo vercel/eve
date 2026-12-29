@@ -2,4 +2,4 @@
 "eve": minor
 ---
 
-Add opt-in hosted `WorldActor` session runtime support (`experimental.runtime: "world-actor"` or `EVE_RUNTIME=world-actor`) with cross-deployment encryption, zero-delay cross-deployment code upgrades, Workflow tool and subscription bridges, and automatic dual-router fallback for existing Workflow sessions.
+Migrate hosted `eve` sessions to `WorldActor` with cross-deployment encryption, zero-delay cross-deployment code upgrades, and automatic drain and adoption for existing `1.30` Workflow sessions.

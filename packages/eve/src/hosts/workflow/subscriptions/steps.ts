@@ -12,7 +12,7 @@ import {
 import {
   startWorkflowOnCurrentDeployment,
   startWorkflowOnDeployment,
-} from "#hosts/workflow/runtime/workflow-runtime.js";
+} from "#hosts/workflow/runtime/start-workflow.js";
 import { createLogger, logError } from "#context/logging.js";
 import { resolveSessionAgentFromSource } from "#execution/session/runtime-artifacts-source.js";
 import { subscriptionTargetFromAgent } from "#execution/subscriptions/runtime-target.js";

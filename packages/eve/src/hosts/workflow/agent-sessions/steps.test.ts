@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   bundle: { compiledArtifactsSource: { kind: "bundled" }, graph: {} } as Record<string, unknown>,
   createSession: vi.fn(),
   dispatch: vi.fn(),
-  resolveSessionInbox: vi.fn(),
+  resolveContinuation: vi.fn(),
   resumeSessionStartHook: vi.fn(),
   resumeHook: vi.fn(),
   startWorkflow: vi.fn(),
@@ -30,13 +30,17 @@ vi.mock("@workflow/core", async (importOriginal) => ({
   getStepMetadata: () => ({ stepId: "step_0" }),
   getWorkflowMetadata: () => ({ url: "https://parent.example", workflowRunId: "run_0" }),
 }));
-vi.mock("#hosts/workflow/runtime/workflow-runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#hosts/workflow/runtime/workflow-runtime.js")>()),
-  createWorkflowRuntime: (config: unknown) => {
+vi.mock("#hosts/world/hosted-runtime.js", () => ({
+  createDualHostedRuntime: (config?: unknown) => {
     mocks.runtimeConfig = config;
-    return { createSession: mocks.createSession };
+    return {
+      createSession: mocks.createSession,
+      dispatchSession: mocks.dispatch,
+      resolveContinuation: mocks.resolveContinuation,
+    };
   },
-  dispatchWorkflowSessionCommand: mocks.dispatch,
+}));
+vi.mock("#hosts/workflow/runtime/start-workflow.js", () => ({
   startWorkflowOnCurrentDeployment: mocks.startWorkflow,
 }));
 vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => ({
@@ -49,7 +53,6 @@ vi.mock("#context/logging.js", async (importOriginal) => ({
 }));
 vi.mock("#hosts/workflow/session-inbox/resume.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#hosts/workflow/session-inbox/resume.js")>()),
-  resolveSessionInbox: mocks.resolveSessionInbox,
   resumeSessionStartHook: mocks.resumeSessionStartHook,
 }));
 vi.mock("#execution/session/runtime-artifacts-source.js", async (importOriginal) => ({
@@ -587,15 +590,15 @@ describe('openAgentSessionStep with open-ended agent({ models: "*" | fn })', () 
 
 describe("commands to a session that opened without waiting", () => {
   it("delivers to the session a duplicate start claimed when the recorded run lost it", async () => {
-    mocks.dispatch.mockResolvedValueOnce({ status: "session_not_active" }).mockResolvedValueOnce({
+    mocks.dispatch.mockResolvedValueOnce({ status: "no_active_session" }).mockResolvedValueOnce({
       sessionId: "child-2",
       status: "accepted",
     });
-    mocks.resolveSessionInbox.mockResolvedValue({ sessionId: "child-2" });
+    mocks.resolveContinuation.mockResolvedValue({ sessionId: "child-2" });
 
     await sendAgentSessionMessageStep(message);
 
-    expect(mocks.resolveSessionInbox).toHaveBeenCalledWith("child-continuation");
+    expect(mocks.resolveContinuation).toHaveBeenCalledWith("child-continuation");
     expect(mocks.dispatch).toHaveBeenLastCalledWith(
       expect.objectContaining({ sessionId: "child-2" }),
     );
@@ -603,6 +606,7 @@ describe("commands to a session that opened without waiting", () => {
 
   it("logs an unavailable late child without scheduling another workflow", async () => {
     const unavailable = new HookNotFoundError("child-inbox");
+    mocks.dispatch.mockResolvedValueOnce({ status: "no_active_session" });
     mocks.resumeHook.mockRejectedValue(unavailable);
 
     await expect(stopLateAgentSessionStep(session)).resolves.toBeUndefined();
@@ -621,8 +625,8 @@ describe("commands to a session that opened without waiting", () => {
   });
 
   it("fails a message to a session that ended with a NonRetryableError", async () => {
-    mocks.dispatch.mockResolvedValue({ status: "session_not_active" });
-    mocks.resolveSessionInbox.mockRejectedValue(new HookNotFoundError("child-continuation"));
+    mocks.dispatch.mockResolvedValue({ status: "no_active_session" });
+    mocks.resolveContinuation.mockResolvedValue(undefined);
 
     const error = await sendAgentSessionMessageStep(message).catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(NonRetryableError);

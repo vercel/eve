@@ -95,6 +95,7 @@ interface LocalLineFeed {
   nextSeq: number;
   active: boolean;
   closed: boolean;
+  hasOob?: true;
   readonly lines: Map<number, ConfirmedLine>;
   readonly oobSubscribers: Set<(entry: EphemeralProgress) => void>;
   readonly progressSubscribers: Set<(entry: EphemeralProgress) => void>;
@@ -198,6 +199,7 @@ export function mintWorldRunId(world: Pick<WorldPort, "createRunId">): string {
 export interface CreateSessionOptions {
   readonly attributes?: Readonly<Record<string, unknown>>;
   readonly fresh?: true;
+  readonly rootSessionId?: string;
   readonly runId?: string;
 }
 
@@ -248,6 +250,7 @@ function parentSessionOf(sessionId: string): string | undefined {
 export function absorb(
   record: WorldSessionRecord,
   entries: readonly MailboxEntry[],
+  onIgnoredDuplicate?: (deliveryId: string) => void,
 ): WorldSessionRecord {
   let { pendingInputs, cancelRequested, pendingControls } = record;
   for (const entry of entries) {
@@ -273,11 +276,21 @@ export function absorb(
       continue;
     }
     const id = deliveryIdOf(entry.input);
-    if (
+    const ik =
+      entry.input.idempotencyKey !== undefined ? `ik:${entry.input.idempotencyKey}` : undefined;
+    const sameId =
       id !== undefined &&
       (record.deliveredIds?.includes(id) === true ||
-        pendingInputs.some((pending) => deliveryIdOf(pending) === id))
-    ) {
+        pendingInputs.some((pending) => deliveryIdOf(pending) === id));
+    const sameKey =
+      ik !== undefined &&
+      (record.deliveredIds?.includes(ik) === true ||
+        pendingInputs.some(
+          (pending) =>
+            pending.idempotencyKey !== undefined && `ik:${pending.idempotencyKey}` === ik,
+        ));
+    if (sameId || sameKey) {
+      if (!sameId && sameKey && id !== undefined) onIgnoredDuplicate?.(id);
       continue;
     }
     pendingInputs = [...pendingInputs, entry.input];
@@ -1529,6 +1542,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     await writeChunks(world, handle.runId, handle.streamName, [chunk]);
     const feed = feeds.get(handle.runId);
     if (feed !== undefined && !feed.closed) {
+      feed.hasOob = true;
       for (const notify of feed.oobSubscribers) {
         notify({ afterSeq: feed.nextSeq, epoch, json });
       }
@@ -1617,6 +1631,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       const feed = feeds.get(handle.runId);
       const canUseFeed =
         feed !== undefined &&
+        feed.hasOob !== true &&
         cursor >= feed.firstSeq &&
         (feed.active ||
           (feed.nextSeq > cursor && views.get(handle.runId)?.record?.fence === feed.epoch));

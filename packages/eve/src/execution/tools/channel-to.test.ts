@@ -6,7 +6,7 @@ import { SessionIdKey } from "#context/keys.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
 import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 
 function inbox() {
   const receive = vi.fn(async (_input: unknown) => ({ id: "session_inbox" }) as never);
@@ -37,7 +37,7 @@ describe("createToolChannelTo", () => {
       return { id: "session_inbox" } as never;
     });
     const to = createToolChannelTo({
-      createRuntime: createWorkflowRuntime,
+      createRuntime: createDualHostedRuntime,
       delegated: false,
       loadAgent: () => agent,
     });

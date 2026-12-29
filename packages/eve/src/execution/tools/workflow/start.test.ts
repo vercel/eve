@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { startWorkflowToolRun } from "#hosts/workflow/host/start-run.js";
 import { getHookByToken } from "#hosts/workflow/runtime/runtime.js";
-import { startWorkflowOnCurrentDeployment } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { startWorkflowOnCurrentDeployment } from "#hosts/workflow/runtime/start-workflow.js";
 import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import { workflowToolRunHookToken } from "./start.js";
@@ -12,7 +12,7 @@ import type { WorkflowToolRunInput } from "./types.js";
 vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   getHookByToken: vi.fn(),
 }));
-vi.mock("#hosts/workflow/runtime/workflow-runtime.js", () => ({
+vi.mock("#hosts/workflow/runtime/start-workflow.js", () => ({
   startWorkflowOnCurrentDeployment: vi.fn(),
 }));
 vi.mock("#hosts/workflow/runtime/workflow-references.js", () => ({

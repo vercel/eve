@@ -328,6 +328,44 @@ export function tasksAwaitingPerson(
     .map((task) => ({ id: task.taskId, kind: task.taskKind, name: task.toolName }));
 }
 
+const WORKFLOW_TOOL_INBOX_WAKE_KINDS = new Set([
+  "agent-sent",
+  "agent-started",
+  "outcome",
+  "reply",
+  "report",
+  "request",
+  "started",
+  "usage",
+  "withdraw",
+]);
+
+export function isWorkflowToolInboxWakeMessage(
+  message: WorkflowToolRunMessage,
+): message is WorkflowToolRunMessage {
+  return WORKFLOW_TOOL_INBOX_WAKE_KINDS.has(message.kind);
+}
+
+export function toWorkflowToolInboxWake(message: WorkflowToolRunMessage): ContinuationWakePayload {
+  return {
+    callId: message.from.taskId ?? message.from.callId,
+    payload: packJsonRecord(message),
+  };
+}
+
+export function parseWorkflowToolInboxWake(
+  wake: ContinuationWakePayload,
+): WorkflowToolRunMessage | undefined {
+  const payload = wake.payload;
+  if (!isObject(payload) || !isObject(payload.from)) return undefined;
+  const raw: object = payload;
+  const kind = payload.kind;
+  if (typeof kind === "string" && WORKFLOW_TOOL_INBOX_WAKE_KINDS.has(kind)) {
+    return raw as WorkflowToolRunMessage;
+  }
+  return undefined;
+}
+
 export function isContinuationWakeMessage(
   message: WorkflowToolRunMessage,
 ): message is WorkflowToolWakeMessage {

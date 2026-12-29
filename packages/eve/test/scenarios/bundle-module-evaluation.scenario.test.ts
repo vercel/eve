@@ -103,7 +103,6 @@ describe("eve dist single-chunk module evaluation", () => {
       "src/hosts/workflow/subagents/adapter.ts",
       "src/execution/session/turn.ts",
       "src/hosts/workflow/session/entry.ts",
-      "src/hosts/workflow/host/turn-step.ts",
     ].map((relative) => resolvePackageSourceFilePath(relative));
 
     const entryFile = join(scratch, "entry.mjs");

@@ -5,7 +5,7 @@ import {
   toCrossChannelTargets,
   type CrossChannelToFn,
 } from "#channel/cross-channel-receive.js";
-import type { Runtime } from "#channel/types.js";
+import type { ChannelInstrumentationProjection, Runtime, SessionParent } from "#channel/types.js";
 import { McpToolCatalogAgentScopeKey } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import type { StepLifecyclePort, StepLifecycleScope } from "#context/core-host.js";
@@ -70,6 +70,7 @@ import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import {
   clearSandboxRunning,
   isRetiredSandboxSessionState,
+  markSandboxRunning,
   type SandboxState,
 } from "#sandbox/state.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
@@ -81,6 +82,8 @@ import type { StubScope } from "#tool-stubs/types.js";
 import { extractSessionIdFromAuthHookToken } from "./oauth-callback.js";
 
 export const CALLBACK_BASE_URL_STATE_KEY = "eve.runtime.callbackBaseUrl";
+const PARENT_SESSION_STATE_KEY = "eve.runtime.parentSession";
+const CHANNEL_INSTRUMENTATION_STATE_KEY = "eve.runtime.channelInstrumentation";
 const PersistedCallbackBaseUrlKey = new ContextKey<string>(CALLBACK_BASE_URL_STATE_KEY);
 const PersistedSandboxStateKey = new ContextKey<SandboxState | null>("eve.runtime.sandboxState");
 const PersistedEffectLineKey = new ContextKey<number>("eve.runtime.effectLineSeq");
@@ -94,6 +97,22 @@ export function readPersistedCallbackBaseUrl(
 ): string | undefined {
   const value = state?.[CALLBACK_BASE_URL_STATE_KEY];
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function readPersistedParentSession(state: SessionStateMap | undefined): SessionParent | undefined {
+  const value = state?.[PARENT_SESSION_STATE_KEY];
+  return value !== null && typeof value === "object" && "sessionId" in value
+    ? (value as SessionParent)
+    : undefined;
+}
+
+function readPersistedChannelMetadata(
+  state: SessionStateMap | undefined,
+): ChannelInstrumentationProjection | undefined {
+  const value = state?.[CHANNEL_INSTRUMENTATION_STATE_KEY];
+  return value !== null && typeof value === "object" && "kind" in value
+    ? (value as ChannelInstrumentationProjection)
+    : undefined;
 }
 
 export interface RuntimeScheduleContext {
@@ -146,7 +165,13 @@ export interface InlineNodeResources {
 export interface RuntimeStepLifecycle {
   readonly port: StepLifecyclePort;
   bindNode(resources: InlineNodeResources): StepLifecyclePort;
+  markWorkflowRunActivity(sessionId: string): void;
   setCallbackBaseUrl(baseUrl: string, sessionId?: string): void;
+  setChannelMetadata(
+    metadata: ChannelInstrumentationProjection | undefined,
+    sessionId?: string,
+  ): void;
+  setParentSession(parent: SessionParent | undefined, sessionId?: string): void;
   setScheduleContext(schedule: RuntimeScheduleContext | undefined, sessionId?: string): void;
   setToolStubs(stubs: StubScope | undefined, sessionId?: string): void;
   close(): Promise<void>;
@@ -226,8 +251,11 @@ export function createRuntimeStepLifecycle(
   const trackedSandboxes = new Map<string, TrackedSandboxSession>();
   const idleSandboxTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const sessionCallbackBaseUrls = new Map<string, string>();
+  const sessionChannelMetadata = new Map<string, ChannelInstrumentationProjection | null>();
+  const sessionParents = new Map<string, SessionParent | null>();
   const sessionSchedules = new Map<string, RuntimeScheduleContext | null>();
   const sessionToolStubs = new Map<string, StubScope | null>();
+  const sessionWorkflowRunActivity = new Set<string>();
   const explicitBaseUrl = options.callbackBaseUrl?.trim().replace(/\/+$/, "") || undefined;
 
   const clearIdleTimer = (key: string | undefined) => {
@@ -250,10 +278,14 @@ export function createRuntimeStepLifecycle(
     resources?: InlineNodeResources,
   ): Promise<StepLifecycleScope> => {
     const stepNow = now ?? (() => Date.now());
-    if (ctx.get(ChannelInstrumentationKey) === undefined) {
-      ctx.set(ChannelInstrumentationKey, { kind: "runtime", metadata: {} });
-    }
     const activeSessionId = ctx.get(SessionIdKey);
+    const channelMetadata =
+      ctx.get(ChannelInstrumentationKey) ??
+      readPersistedChannelMetadata(session.state) ??
+      (activeSessionId !== undefined
+        ? (sessionChannelMetadata.get(activeSessionId) ?? undefined)
+        : undefined);
+    ctx.set(ChannelInstrumentationKey, channelMetadata ?? { kind: "runtime", metadata: {} });
     const persistedCallbackBaseUrl =
       ctx.get(PersistedCallbackBaseUrlKey) ??
       readPersistedCallbackBaseUrl(session.state) ??
@@ -266,6 +298,15 @@ export function createRuntimeStepLifecycle(
     if (callbackBaseUrl !== undefined) {
       ctx.set(CallbackBaseUrlKey, callbackBaseUrl);
       ctx.set(PersistedCallbackBaseUrlKey, callbackBaseUrl);
+    }
+    const parentSession =
+      ctx.get(ParentSessionKey) ??
+      readPersistedParentSession(session.state) ??
+      (activeSessionId !== undefined
+        ? (sessionParents.get(activeSessionId) ?? undefined)
+        : undefined);
+    if (parentSession !== undefined) {
+      ctx.set(ParentSessionKey, parentSession);
     }
 
     const sessionScheduleOverride =
@@ -511,6 +552,14 @@ export function createRuntimeStepLifecycle(
           ctx.set(PersistedSandboxStateKey, committed.sandboxState ?? null);
         }
         if (ensuredSandbox) {
+          if (
+            activeSessionId !== undefined &&
+            sessionWorkflowRunActivity.delete(activeSessionId) &&
+            ensuredSandbox.idleTimeoutMs !== undefined
+          ) {
+            committed = markSandboxRunning(committed, ensuredSandbox.idleTimeoutMs);
+            ctx.set(PersistedSandboxStateKey, committed.sandboxState ?? null);
+          }
           const proj = currentProjection(ctx);
           const idleTimeoutMs = ensuredSandbox.idleTimeoutMs;
           const idleOrParked =
@@ -559,6 +608,32 @@ export function createRuntimeStepLifecycle(
             },
           };
         }
+        if (
+          parentSession !== undefined &&
+          readPersistedParentSession(committed.state) === undefined
+        ) {
+          committed = {
+            ...committed,
+            state: {
+              ...committed.state,
+              [PARENT_SESSION_STATE_KEY]: parentSession,
+            },
+          };
+        }
+        if (
+          channelMetadata !== undefined &&
+          (channelMetadata.kind !== "runtime" ||
+            Object.keys(channelMetadata.metadata).length > 0) &&
+          readPersistedChannelMetadata(committed.state) === undefined
+        ) {
+          committed = {
+            ...committed,
+            state: {
+              ...committed.state,
+              [CHANNEL_INSTRUMENTATION_STATE_KEY]: channelMetadata,
+            },
+          };
+        }
         return committed;
       },
       async dispose() {
@@ -569,8 +644,11 @@ export function createRuntimeStepLifecycle(
       async onEnd(reason) {
         if (activeSessionId !== undefined) {
           sessionCallbackBaseUrls.delete(activeSessionId);
+          sessionChannelMetadata.delete(activeSessionId);
+          sessionParents.delete(activeSessionId);
           sessionSchedules.delete(activeSessionId);
           sessionToolStubs.delete(activeSessionId);
+          sessionWorkflowRunActivity.delete(activeSessionId);
         }
         if (!sandboxCreated) {
           await ctx.get(SandboxTerminalCleanupKey)?.(reason === "failed" ? "failed" : "completed");
@@ -642,8 +720,18 @@ export function createRuntimeStepLifecycle(
       for (const entry of trackedSandboxes.values()) sandboxConnectionPool.discardSession(entry);
       trackedSandboxes.clear();
       sessionCallbackBaseUrls.clear();
+      sessionChannelMetadata.clear();
+      sessionParents.clear();
       sessionSchedules.clear();
       sessionToolStubs.clear();
+      sessionWorkflowRunActivity.clear();
+    },
+    markWorkflowRunActivity(sessionId: string) {
+      if (sessionWorkflowRunActivity.size >= MAX_TRACKED_ENTRIES) {
+        const oldest = sessionWorkflowRunActivity.values().next().value;
+        if (oldest !== undefined) sessionWorkflowRunActivity.delete(oldest);
+      }
+      sessionWorkflowRunActivity.add(sessionId);
     },
     port: bindNode(),
     setCallbackBaseUrl(baseUrl: string, sessionId?: string) {
@@ -651,6 +739,14 @@ export function createRuntimeStepLifecycle(
       const normalized = baseUrl.trim().replace(/\/+$/, "");
       if (!normalized) return;
       setBounded(sessionCallbackBaseUrls, sessionId, normalized);
+    },
+    setChannelMetadata(metadata: ChannelInstrumentationProjection | undefined, sessionId?: string) {
+      if (!sessionId) return;
+      setBounded(sessionChannelMetadata, sessionId, metadata ?? null);
+    },
+    setParentSession(parent: SessionParent | undefined, sessionId?: string) {
+      if (!sessionId) return;
+      setBounded(sessionParents, sessionId, parent ?? null);
     },
     setScheduleContext(schedule: RuntimeScheduleContext | undefined, sessionId?: string) {
       if (!sessionId) return;

@@ -188,10 +188,12 @@ export function createLegacyWorkflowDrainRuntime(
   };
 
   const resolveFollowMode = async (sessionId: string): Promise<"live" | "history"> => {
-    const run = await withWorld((world) =>
-      world.runs.get(sessionId, { resolveData: "none" }).catch(() => undefined),
+    const run = await withWorld((world) => world.runs.get(sessionId, { resolveData: "none" }));
+    if (isEndedRunStatus(run?.status)) return "history";
+    await workflowCallbacks.assertRunnableSessionInbox(
+      sessionInboxHookToken(sessionCommandHookToken(sessionId)),
     );
-    return isEndedRunStatus(run?.status) ? "history" : "live";
+    return "live";
   };
 
   const runtime: Runtime = {

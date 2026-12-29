@@ -8,21 +8,17 @@ import { createWorld } from "@workflow/world-local";
 import { createChannelAddress } from "#channel/channel-address.js";
 import { createSession } from "#channel/session.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
-import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { registerInProcessRuntime } from "#execution/hosts.js";
-import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import { dispatchWorkflowSessionCommand } from "#hosts/workflow/runtime/workflow-runtime.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#testing/scripted-model.js";
-import { getRun, setWorld } from "#hosts/workflow/runtime/runtime.js";
+import { setWorld } from "#hosts/workflow/runtime/runtime.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
-import { encodeLineBytes, isStoredLine } from "#protocol/session-events/envelope.js";
+import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { schemaViolation } from "#protocol/session-events/schemas.js";
-import { createEventReader } from "#protocol/session-lines.js";
 import {
   data,
   emptySessionView,
@@ -302,102 +298,77 @@ describe("server sessions.emitData and Workflow World custom data integration", 
     }
   });
 
-  it("appends out-of-band data directly to an active Workflow World stream while a step writer stays open", async () => {
+  it("appends out-of-band data directly to an active WorldActor session stream and rejects after close", async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "eve-custom-data-world-"));
     const world = createWorld({ dataDir });
     setWorld(world);
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async () => textStreamResult("Done."),
+      }),
+    );
+    const test = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "custom-data-world-actor",
+      },
+    });
     try {
-      const deploymentId = await world.getDeploymentId();
-      const created = await world.events.create(null, {
-        eventType: "run_created",
-        specVersion: 2,
-        eventData: {
-          allowReservedAttributes: true,
-          attributes: { [EVE_VERSION_ATTRIBUTE]: resolveInstalledPackageInfo().version },
-          deploymentId,
-          workflowName: "test",
-          input: [],
-        },
+      await test.run(async () => {
+        const runtime = createDualHostedRuntime({
+          compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+        });
+        try {
+          const handle = await runtime.createSession({
+            adapter: { kind: "http" },
+            auth: null,
+            input: { message: "Start session" },
+          });
+          await vi.waitFor(async () => {
+            const events = await readAllEvents(
+              await runtime.getEventStream(handle.sessionId, { follow: false }),
+            );
+            expect(events.some((event) => event.type === "turn.settled")).toBe(true);
+          });
+
+          const emitResult = await runtime.dispatchSession({
+            command: {
+              data: { id: "current", kind: "session-title", value: { title: "World mid-turn" } },
+              kind: "emit-data",
+            },
+            sessionId: handle.sessionId,
+          });
+          expect(emitResult).toMatchObject({ sessionId: handle.sessionId, status: "accepted" });
+
+          const allEvents = await readAllEvents(
+            await runtime.getEventStream(handle.sessionId, { follow: false }),
+          );
+          expect(latestData(foldEvents(emptySessionView(), allEvents), "session-title")).toEqual({
+            title: "World mid-turn",
+          });
+          expect(
+            await checkViolations(await runtime.getLineStream(handle.sessionId, { follow: false })),
+          ).toEqual([]);
+
+          await runtime.dispatchSession({
+            command: { deliveryId: "reset-1", kind: "reset" },
+            sessionId: handle.sessionId,
+          });
+
+          const lateResult = await runtime.dispatchSession({
+            command: {
+              data: { id: "current", kind: "session-title", value: { title: "After close" } },
+              kind: "emit-data",
+            },
+            sessionId: handle.sessionId,
+          });
+          expect(lateResult).toEqual({ status: "no_active_session" });
+        } finally {
+          await runtime.close();
+        }
       });
-      const runId = created.run!.runId;
-      await world.events.create(runId, {
-        eventType: "hook_created",
-        specVersion: 2,
-        correlationId: `hook_${runId}`,
-        eventData: {
-          token: sessionInboxHookToken(sessionCommandHookToken(runId)),
-          metadata: new TextEncoder().encode(`devl${JSON.stringify([{ sessionId: 1 }, runId])}`),
-        },
-      });
-
-      const stepOps: Promise<void>[] = [];
-      const stepWriter = getRun(runId).getWritable<Uint8Array>({ ops: stepOps }).getWriter();
-      const at = "2026-12-08T00:00:00.000Z";
-      await stepWriter.write(
-        encodeLineBytes({ at, facts: [{ data: {}, type: "session.started" }] }),
-      );
-
-      const reader = getRun(runId).getReadable<Uint8Array>().getReader();
-      const decoder = new TextDecoder();
-      const firstChunk = await reader.read();
-      expect(firstChunk.done).toBe(false);
-
-      const emitResult = await dispatchWorkflowSessionCommand({
-        command: {
-          data: { id: "current", kind: "session-title", value: { title: "World mid-turn" } },
-          kind: "emit-data",
-        },
-        sessionId: runId,
-      });
-      expect(emitResult).toMatchObject({ sessionId: runId, status: "accepted" });
-
-      const secondChunk = await reader.read();
-      expect(secondChunk.done).toBe(false);
-      expect(JSON.parse(decoder.decode(secondChunk.value).trim())).toMatchObject({
-        facts: [
-          {
-            data: { id: "current", kind: "session-title", value: { title: "World mid-turn" } },
-            type: "data.emitted",
-          },
-        ],
-        outOfBand: true,
-      });
-
-      await stepWriter.write(
-        encodeLineBytes({ at, facts: [{ data: { outcome: "completed" }, type: "session.ended" }] }),
-      );
-      await stepWriter.close();
-      await Promise.all(stepOps);
-
-      const thirdChunk = await reader.read();
-      expect(thirdChunk.done).toBe(false);
-      expect((await reader.read()).done).toBe(true);
-
-      const checker = createStreamChecker({ validate: schemaViolation });
-      const eventReader = createEventReader();
-      const rawLines = [firstChunk.value, secondChunk.value, thirdChunk.value].map((chunk) =>
-        JSON.parse(decoder.decode(chunk).trim()),
-      );
-      const allEvents: SessionStreamEvent[] = [];
-      const violations: Violation[] = [];
-      rawLines.forEach((raw, index) => {
-        if (!isStoredLine(raw)) throw new Error(`Line ${index} is not a stored line.`);
-        violations.push(...checker.check(raw, index));
-        allEvents.push(...eventReader.read(raw, index));
-      });
-      expect(violations).toEqual([]);
-      expect(latestData(foldEvents(emptySessionView(), allEvents), "session-title")).toEqual({
-        title: "World mid-turn",
-      });
-
-      const lateResult = await dispatchWorkflowSessionCommand({
-        command: {
-          data: { id: "current", kind: "session-title", value: { title: "After close" } },
-          kind: "emit-data",
-        },
-        sessionId: runId,
-      });
-      expect(lateResult).toEqual({ status: "no_active_session" });
     } finally {
       setWorld(undefined);
       await world.close?.();

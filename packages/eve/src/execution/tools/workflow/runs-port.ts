@@ -54,7 +54,7 @@ export type CaptureWorkflowAgentSessionContext = (input: {
 export function createSessionWorkflowRunsPort(input: {
   readonly captureContext?: CaptureWorkflowAgentSessionContext;
   readonly ctx: AlsContext;
-  readonly onRunActivity?: () => void;
+  readonly onRunActivity?: (sessionId?: string) => void;
   readonly ownerOf?: (sessionId: string) => WorkflowToolRunOwner;
   readonly session: () => HarnessSessionBase;
   readonly startRun: StartWorkflowToolRun;
@@ -113,7 +113,7 @@ export function createSessionWorkflowRunsPort(input: {
         toolName: request.toolName,
         workflowId: request.workflowId,
       });
-      onRunActivity?.();
+      onRunActivity?.(session.sessionId);
       return address;
     },
 
@@ -159,7 +159,7 @@ export function createSessionWorkflowRunsPort(input: {
       }
       try {
         await resumeRoutedHook(address.hookToken, wire);
-        if (wire.kind === "call") onRunActivity?.();
+        if (wire.kind === "call") onRunActivity?.(input.session().sessionId);
         return true;
       } catch (error) {
         if (isGoneTarget(error)) return false;

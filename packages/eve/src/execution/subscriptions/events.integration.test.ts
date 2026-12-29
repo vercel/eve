@@ -1,6 +1,7 @@
 // @linux-only: Connect event watches (subscription logic)
 import { createHash } from "node:crypto";
-import * as workflowRuntime from "#hosts/workflow/runtime/workflow-runtime.js";
+import { registerInProcessRuntime } from "#execution/hosts.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 import { eventTracing } from "#testing/event-tracing.js";
 import { parseJsonValue } from "#shared/json.js";
@@ -1068,14 +1069,16 @@ it("links callback sends to the callback span through durable channel delivery m
   onTestFinished(() => tracing.close());
   await watch();
   initial = { ...initial, serializedContext: serializeContext(ctx) };
-  const runtime = workflowRuntime.createWorkflowRuntime({
+  const runtime = createDualHostedRuntime({
     compiledArtifactsSource: ctx.require(SessionAgentKey).source!,
   });
   const send = vi.fn().mockResolvedValue({ status: "accepted" });
-  vi.spyOn(workflowRuntime, "createWorkflowRuntime").mockReturnValue({
-    ...runtime,
-    dispatchSession: send,
-  });
+  onTestFinished(
+    registerInProcessRuntime({
+      ...runtime,
+      dispatchSession: send,
+    }),
+  );
   callback.mockImplementation(async (args) => {
     const event = args as Parameters<
       NonNullable<typeof connection.experimental_events>["callbacks"]["onEvent"]

@@ -1,6 +1,8 @@
-import { workflowInboxTransport } from "#hosts/workflow/session-inbox/workflow-transport.js";
+import {
+  SESSION_INBOX_SESSION_ID_METADATA_KEY,
+  sessionInboxHookToken,
+} from "#shared/session-inbox-address.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
-import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { takeLeadingAppliedRunMessages } from "#execution/session/workflow-tool-run.js";
 
@@ -8,7 +10,34 @@ import {
   createSessionInbox,
   type SessionInboxHandle,
   type SessionInboxPayload,
+  type SessionInboxTransport,
 } from "#execution/session-inbox/inbox.js";
+import { claimHookOwnership, disposeHook } from "#hosts/workflow/runtime/hook-ownership.js";
+import type { WorkflowToolRunMessageBatch } from "#execution/tools/workflow/messages.js";
+import type { Hook } from "@workflow/core";
+
+function workflowInboxTransport(
+  sessionId: string,
+): SessionInboxTransport<Hook<SessionInboxPayload | WorkflowToolRunMessageBatch>> {
+  return {
+    open: (token, { claimedAtStart, force }) =>
+      createHookMock(
+        claimedAtStart
+          ? { token: sessionInboxHookToken(token) }
+          : {
+              token: sessionInboxHookToken(token),
+              metadata: {
+                codeUpgrade: "1",
+                [SESSION_INBOX_SESSION_ID_METADATA_KEY]: sessionId,
+              },
+              ...(force === true && { experimental_force: true }),
+            },
+      ),
+    confirm: (hook) => claimHookOwnership(hook),
+    dispose: (hook) => disposeHook(hook),
+    ownerRunId: () => "owner-1",
+  };
+}
 
 async function readResult(inbox: SessionInboxHandle): Promise<IteratorResult<SessionInboxPayload>> {
   const value = await inbox.next();

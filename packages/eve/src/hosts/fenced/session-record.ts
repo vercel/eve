@@ -332,6 +332,11 @@ export interface ChannelDeliveryMeta {
   readonly statePatch?: JsonObject;
 }
 
+export interface ChannelStatusKeepaliveSchedule {
+  readonly nextRefreshAt: number;
+  readonly refreshesLeft: number;
+}
+
 export interface ChannelBindingRecord {
   readonly channelKey: string;
   readonly continuationToken?: string;
@@ -340,10 +345,12 @@ export interface ChannelBindingRecord {
   readonly turnId?: string;
   readonly dispatchedSeq: number;
   readonly retired?: true;
+  readonly statusKeepalive?: ChannelStatusKeepaliveSchedule;
 }
 
 export interface PendingDelivery extends HarnessStepInput {
   readonly deliveryId?: string;
+  readonly idempotencyKey?: string;
   readonly inputText?: string;
   readonly clientContext?: readonly string[];
   readonly channelMeta?: ChannelDeliveryMeta;
@@ -384,6 +391,8 @@ export function toPendingDelivery(input: HarnessStepInput | PendingDelivery): Pe
   const out: Record<string, unknown> = {};
   const deliveryId = deliveryIdOf(input);
   if (deliveryId !== undefined) out.deliveryId = deliveryId;
+  if ("idempotencyKey" in input && typeof input.idempotencyKey === "string")
+    out.idempotencyKey = input.idempotencyKey;
   if ("channelMeta" in input && input.channelMeta !== undefined)
     out.channelMeta = input.channelMeta;
   if ("observedRevision" in input && typeof input.observedRevision === "string")
@@ -427,6 +436,7 @@ export function fromPendingDelivery(
     channelMeta: _channelMeta,
     clientContext,
     deliveryId: _deliveryId,
+    idempotencyKey: _idempotencyKey,
     inputText,
     observedRevision: _observedRevision,
     ...rest

@@ -4,7 +4,7 @@ import { vi } from "vitest";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
 import { forgetRunnableOwnerRun } from "#hosts/workflow/session-inbox/runnable-owner.js";
 import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import { cancelRun } from "#hosts/workflow/runtime/runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { currentTestWorld } from "#testing/workflow-test-world.js";
@@ -61,7 +61,7 @@ async function makeWorkflowHost(setup: HostSetup = {}): Promise<HostUnderTest> {
     vi.stubEnv("WORKFLOW_SPEC_VERSION", setup.specVersion);
     await restart();
   }
-  const runtime = createWorkflowRuntime({
+  const runtime = createDualHostedRuntime({
     compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
   });
   return {
@@ -93,6 +93,7 @@ async function makeWorkflowHost(setup: HostSetup = {}): Promise<HostUnderTest> {
     rewriteRunAttributes: (runId, patch) => testWorld.rewriteRunAttributes(runId, patch),
     async dispose() {
       faults?.restore();
+      await runtime.close();
       await testWorld.idle();
       for (const runId of await testWorld.activeRunIds()) {
         await cancelRun(testWorld.world, runId).catch(() => {});

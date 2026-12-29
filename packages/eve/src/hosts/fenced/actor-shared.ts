@@ -492,11 +492,13 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
   const projection = storedProjection(session.state);
   const ended = projection.view.session.status === "ended";
   const id = deliveryIdOf(taken);
+  const ik = taken?.idempotencyKey !== undefined ? `ik:${taken.idempotencyKey}` : undefined;
   let pendingInputs = ended ? [] : withoutTakenDelivery(latest.pendingInputs, taken);
+  const recordedIds = [...(id !== undefined ? [id] : []), ...(ik !== undefined ? [ik] : [])];
   const deliveredIds =
-    id === undefined
+    recordedIds.length === 0
       ? latest.deliveredIds
-      : [...(latest.deliveredIds ?? []), id].slice(-DELIVERED_ID_LIMIT);
+      : [...(latest.deliveredIds ?? []), ...recordedIds].slice(-DELIVERED_ID_LIMIT);
   const activeTurn = activeTurnIdOf(projection);
   const hookEnd = !ended ? context.reactions?.sessionEnd : undefined;
   if (!ended && hookEnd === undefined && activeTurn === undefined && pendingInputs.length === 0) {

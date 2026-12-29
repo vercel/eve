@@ -1,5 +1,5 @@
 import { legacySessionAliasToken } from "#backcompat/v30-handoff/adopt-world-actor.js";
-import type { ChannelAdapter } from "#channel/adapter.js";
+import { seedChannelState, type ChannelAdapter } from "#channel/adapter.js";
 import { CHANNEL_SENTINEL, type CompiledChannel } from "#channel/compiled-channel.js";
 import type {
   DispatchContinuationInput,
@@ -13,7 +13,7 @@ import type {
   SessionStreamOptions,
 } from "#channel/types.js";
 import type { ResolvedChannelDefinition } from "#compiler/types.js";
-import { ContextContainer } from "#context/container.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
 import { mergeCoreHost } from "#context/core-host.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
@@ -64,6 +64,7 @@ import { isSessionEnded, resolveProcessCodeRevision } from "#hosts/fenced/actor-
 import type { ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
 import { createEveCoreHost } from "#hosts/register-eve-host.js";
 import {
+  buildChannelAdapterCtx,
   ChannelNotRegisteredError,
   createActorChannelHost,
   type RuntimeChannelRegistry,
@@ -76,12 +77,17 @@ import {
   type RuntimeStepLifecycle,
 } from "#hosts/runtime/step-lifecycle.js";
 import { createInflightTracker } from "#hosts/runtime/strategy-shared.js";
-import { workflowCallbacks, workflowRuns } from "#hosts/runtime/workflow-host.js";
+import { subagentAdapter, workflowCallbacks, workflowRuns } from "#hosts/runtime/workflow-host.js";
+import { parseSessionCallback } from "#channel/session-callback.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
 import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
+import { failure as turnFailure, replyText } from "#protocol/session-projection/ui-selectors.js";
+import { isSubagentAdapterState, SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
+import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
+import type { DynamicSubagentAgentConfig } from "#shared/dynamic-agent-config.js";
 import { isObject } from "#shared/guards.js";
 import { attachInputText } from "#shared/input-text.js";
 import type { JsonObject } from "#shared/json.js";
@@ -131,9 +137,11 @@ type WaitUntilFn = (promise: Promise<unknown>) => void;
 
 export interface HostedWorldActorRuntimeOptions {
   readonly agent?: SessionAgent;
+  readonly agentSessionRuntimeOverrides?: AgentSessionRuntimeOverrides;
   readonly callbackBaseUrl?: string;
   readonly codeRevision?: string;
   readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
+  readonly dynamicSubagentAgentConfig?: DynamicSubagentAgentConfig;
   readonly nodeId?: string;
   readonly now?: () => number;
   readonly openEventsChannel?: OpenEventsChannel;
@@ -174,6 +182,7 @@ interface InitializedHostedActor {
   readonly prefix: string;
   readonly queueHandler: (request: Request) => Promise<Response>;
   readonly registerAdHocAdapter: (key: string, adapter: ChannelAdapter) => void;
+  readonly registry: RuntimeChannelRegistry;
   readonly releaseWorld?: () => Promise<void>;
   readonly world: WorldPort;
 }
@@ -232,11 +241,79 @@ function wrapCompiledAdapter(adapter: ChannelAdapter): CompiledChannel<any, any,
   };
 }
 
+function callerFromChannelState(
+  state: Record<string, unknown>,
+): import("#channel/types.js").TurnCaller | undefined {
+  if (state.__eveCallback !== undefined) {
+    const parsed = parseSessionCallback(state.__eveCallback);
+    if (parsed.ok) {
+      return {
+        callId: parsed.callback.callId,
+        replyTo: {
+          kind: "callback",
+          token: parsed.callback.token,
+          url: parsed.callback.url,
+        },
+        subagentName: parsed.callback.subagentName,
+      };
+    }
+  }
+  if (!isSubagentAdapterState(state)) return undefined;
+  return {
+    callId: state.callId,
+    ...(state.replyId !== undefined && { replyId: state.replyId }),
+    replyTo: { kind: "hook", token: state.parentContinuationToken },
+    subagentName: state.subagentName,
+  };
+}
+
+function createHostedSubagentAdapter(): ChannelAdapter {
+  return {
+    ...subagentAdapter,
+    async "turn.settled"(event, ctx) {
+      const caller = callerFromChannelState(ctx.state);
+      if (caller === undefined || ctx.view === undefined) return;
+      const sessionId = ctx.ctx.require(SessionIdKey);
+      const lifecycle = ctx.view.session.status === "ended" ? "terminal" : "parked";
+      if (event.data.outcome === "cancelled") {
+        await workflowCallbacks.notifyCancelledTaskCaller({
+          caller,
+          lifecycle,
+          sessionId,
+        });
+        return;
+      }
+      if (event.data.outcome === "failed") {
+        const err = turnFailure(ctx.view, event.data.turnId);
+        await workflowCallbacks.notifyTurnCaller({
+          caller,
+          lifecycle,
+          sessionId,
+          settled: {
+            isError: true,
+            output: err?.message ?? "The subagent turn failed.",
+          },
+        });
+        return;
+      }
+      await workflowCallbacks.notifyTurnCaller({
+        caller,
+        lifecycle,
+        sessionId,
+        settled: {
+          output: replyText(ctx.view, event.data.turnId) ?? "",
+        },
+      });
+    },
+  };
+}
+
 function createHostedChannelRegistry(channels: readonly ResolvedChannelDefinition[]): {
   readonly registerAdHoc: (key: string, adapter: ChannelAdapter) => void;
   readonly registry: RuntimeChannelRegistry;
 } {
   const byKey = new Map<string, CompiledChannel<any, any, any>>();
+  byKey.set(SUBAGENT_ADAPTER_KIND, wrapCompiledAdapter(createHostedSubagentAdapter()));
   for (const channel of channels) {
     if (channel.definition !== undefined) {
       byKey.set(channel.name, channel.definition);
@@ -331,19 +408,29 @@ function toAbortableReadable<T>(
 function resolveSessionRuntimeConfig(
   options: HostedWorldActorRuntimeOptions,
 ): SessionRuntimeConfig {
+  const extra = {
+    ...(options.agentSessionRuntimeOverrides !== undefined && {
+      agentSessionRuntimeOverrides: options.agentSessionRuntimeOverrides,
+    }),
+    ...(options.dynamicSubagentAgentConfig !== undefined && {
+      dynamicSubagentAgentConfig: options.dynamicSubagentAgentConfig,
+    }),
+  };
   if (options.agent !== undefined) {
-    return { agent: options.agent };
+    return { agent: options.agent, ...extra };
   }
   if (options.compiledArtifactsSource !== undefined) {
     return {
       compiledArtifactsSource: options.compiledArtifactsSource,
       ...(options.nodeId !== undefined && { nodeId: options.nodeId }),
+      ...extra,
     };
   }
   if (readBundledCompiledArtifacts() !== null) {
     return {
       compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       ...(options.nodeId !== undefined && { nodeId: options.nodeId }),
+      ...extra,
     };
   }
   throw new Error(
@@ -355,16 +442,35 @@ function resolveChannelMetaForRun(
   input: RunInput,
   registerAdHocAdapter: (key: string, adapter: ChannelAdapter) => void,
 ): ChannelDeliveryMeta | undefined {
-  const needsChannel = hasAdapterEventHandlers(input.adapter) || input.input.state !== undefined;
+  if (input.adapter.kind === SUBAGENT_ADAPTER_KIND || input.callback !== undefined) {
+    const mergedState: Record<string, unknown> = {};
+    if (isObject(input.adapter.state)) Object.assign(mergedState, input.adapter.state);
+    if (isObject(input.input.state)) Object.assign(mergedState, input.input.state);
+    if (input.callback !== undefined) mergedState.__eveCallback = input.callback;
+    return {
+      channelKey: SUBAGENT_ADAPTER_KIND,
+      ...(input.continuationToken !== undefined && {
+        continuationToken: input.continuationToken,
+      }),
+      ...(Object.keys(mergedState).length > 0 && { statePatch: mergedState as JsonObject }),
+    };
+  }
+  const needsChannel =
+    hasAdapterEventHandlers(input.adapter) ||
+    input.input.state !== undefined ||
+    input.adapter.state !== undefined;
   if (!needsChannel) return undefined;
   const channelKey = input.channelName ?? input.adapter.kind;
   registerAdHocAdapter(channelKey, input.adapter);
+  const statePatch: Record<string, unknown> = {};
+  if (isObject(input.adapter.state)) Object.assign(statePatch, input.adapter.state);
+  if (isObject(input.input.state)) Object.assign(statePatch, input.input.state);
   return {
     channelKey,
     ...(input.continuationToken !== undefined && {
       continuationToken: input.continuationToken,
     }),
-    ...(isObject(input.input.state) && { state: input.input.state }),
+    ...(Object.keys(statePatch).length > 0 && { statePatch: statePatch as JsonObject }),
   };
 }
 
@@ -377,7 +483,7 @@ function hasInitialDeliveryContent(input: RunInput): boolean {
 }
 
 function buildInitialStepInput(input: RunInput): HarnessStepInput {
-  const deliveryId = input.idempotencyKey ?? input.delivery?.deliveryId;
+  const deliveryId = input.delivery?.deliveryId ?? input.idempotencyKey;
   const parts = input.input.message !== undefined ? userPartsOf(input.input.message) : [];
   return {
     auth: input.auth,
@@ -501,6 +607,9 @@ function createHostedWorldActorRuntimeInternal(
         runtimeConfig.agent ??
         (await resolveSessionAgentFromSource({
           compiledArtifactsSource: runtimeConfig.compiledArtifactsSource,
+          ...(runtimeConfig.dynamicSubagentAgentConfig !== undefined && {
+            dynamicSubagentAgentConfig: runtimeConfig.dynamicSubagentAgentConfig,
+          }),
           nodeId: runtimeConfig.nodeId,
         }));
       const agentConfig = agent.config;
@@ -510,6 +619,7 @@ function createHostedWorldActorRuntimeInternal(
         );
       }
       const agentName = agent.name ?? agent.id;
+      await workflowRuns.installWorkflowVm(agent.settings.workflowVm);
       const { release: releaseWorld, world } = await resolveInstalledOrDefaultWorld(options.world);
       try {
         const specVersion = requireFencedWorld(world);
@@ -545,7 +655,11 @@ function createHostedWorldActorRuntimeInternal(
 
         const channels = agent.channels?.() ?? [];
         const { registerAdHoc, registry } = createHostedChannelRegistry(channels);
-        const channelHost = createActorChannelHost(registry);
+        const channelHost = createActorChannelHost(registry, {
+          bindContinuationAlias: async (sessionId, token) => {
+            await actor.bindContinuationAlias(sessionId, token);
+          },
+        });
         const coreInput = toServerCoreAgentInput(
           agentConfig,
           agentName,
@@ -553,13 +667,23 @@ function createHostedWorldActorRuntimeInternal(
           options.nodeId ?? agent.nodeId,
           {
             appRoot: agent.appRoot ?? agent.hostMetadata?.appRoot,
+            ...(agent.modelMetadata !== undefined && { modelMetadata: agent.modelMetadata }),
             resolveModel: agent.resolveModel,
-            workflowTools: true,
+            workflowRuns: true,
           },
         );
+        const retention = agent.settings.retention;
         const workflowToolDriver = createWorldWorkflowToolContinuationDriver({
+          onRunActivity: (sessionId) => {
+            if (sessionId !== undefined) lifecycle.markWorkflowRunActivity(sessionId);
+          },
+          ownerAgent: agent,
           queueNamespace,
-          startRun: options.startWorkflowToolRun ?? defaultStartWorkflowToolRun,
+          startRun:
+            options.startWorkflowToolRun ??
+            (retention === undefined
+              ? defaultStartWorkflowToolRun
+              : (runInput) => workflowRuns.startWorkflowToolRun(runInput, { retention })),
         });
         const rawTimeout =
           agentConfig.limits?.sessionTimeoutMs ?? agent.settings.limits?.sessionTimeoutMs;
@@ -588,6 +712,11 @@ function createHostedWorldActorRuntimeInternal(
         const queueHandler = httpQueueHandler(world, prefix, (message, meta) =>
           actor.handleQueueMessage(message, meta),
         );
+        if (options.runInRequest !== false) {
+          registerWorldQueueHandler(world, prefix, (message, meta) =>
+            actor.handleQueueMessage(message, meta),
+          );
+        }
         const inboxRoute = createWorldActorInboxRoute({
           agentKey: agentName,
           io,
@@ -604,6 +733,7 @@ function createHostedWorldActorRuntimeInternal(
           prefix,
           queueHandler,
           registerAdHocAdapter: registerAdHoc,
+          registry,
           releaseWorld,
           world,
         };
@@ -703,7 +833,7 @@ function createHostedWorldActorRuntimeInternal(
   ): Promise<SessionCommandResult<TCommand>> => {
     const sessionId = await resolveSessionId(input.sessionId);
     const command = identifyCommand(input.command);
-    const { actor, lifecycle } = await ensureReady();
+    const { actor, lifecycle, registry } = await ensureReady();
     if (command.kind !== "send" && !(await readLiveSession(actor, sessionId)).live) {
       return inactiveCommandResult(command);
     }
@@ -756,13 +886,82 @@ function createHostedWorldActorRuntimeInternal(
     if (command.schedule !== undefined) {
       lifecycle.setScheduleContext(command.schedule, sessionId);
     }
+    const sendCommand = command as Extract<SessionCommand, { readonly kind: "send" }>;
     const deliveryId =
-      command.idempotencyKey ?? command.delivery?.deliveryId ?? `d_${crypto.randomUUID()}`;
-    const stepInput = buildSendStepInput(command, deliveryId);
+      sendCommand.delivery?.deliveryId ?? sendCommand.idempotencyKey ?? `d_${crypto.randomUUID()}`;
+    let effectiveCommand: Extract<SessionCommand, { readonly kind: "send" }> = sendCommand;
+    let channelMeta: ChannelDeliveryMeta | undefined =
+      sendCommand.caller === undefined
+        ? undefined
+        : {
+            channelKey: SUBAGENT_ADAPTER_KIND,
+            statePatch: (sendCommand.caller.replyTo.kind === "callback"
+              ? {
+                  __eveCallback: {
+                    callId: sendCommand.caller.callId,
+                    subagentName: sendCommand.caller.subagentName,
+                    token: sendCommand.caller.replyTo.token,
+                    url: sendCommand.caller.replyTo.url,
+                  },
+                }
+              : {
+                  callId: sendCommand.caller.callId,
+                  parentContinuationToken: sendCommand.caller.replyTo.token,
+                  ...(sendCommand.caller.replyId !== undefined && {
+                    replyId: sendCommand.caller.replyId,
+                  }),
+                  subagentName: sendCommand.caller.subagentName,
+                }) as JsonObject,
+          };
+    if (channelMeta === undefined) {
+      const record = await actor.getRecord(sessionId).catch(() => undefined);
+      const binding = record?.channel;
+      if (binding !== undefined && binding.retired !== true) {
+        let adapter: ChannelAdapter | undefined;
+        try {
+          adapter = registry.require(binding.channelKey, sessionId).adapter;
+        } catch {
+          adapter = undefined;
+        }
+        if (typeof adapter?.deliver === "function") {
+          const state = seedChannelState(adapter.state, binding.state);
+          const { container, ctx } = buildChannelAdapterCtx({
+            adapter,
+            auth: sendCommand.auth ?? binding.auth,
+            continuationToken: binding.continuationToken,
+            sessionId,
+            state,
+          });
+          const deliveredPayload = await contextStorage.run(container, () =>
+            adapter!.deliver!(sendCommand.payload, ctx),
+          );
+          if (deliveredPayload !== undefined) {
+            effectiveCommand = {
+              ...sendCommand,
+              payload: { ...sendCommand.payload, ...deliveredPayload },
+            };
+          }
+          channelMeta = {
+            channelKey: binding.channelKey,
+            statePatch: JSON.parse(JSON.stringify(ctx.state)) as JsonObject,
+          };
+        } else if (isObject(sendCommand.payload.state)) {
+          channelMeta = {
+            channelKey: binding.channelKey,
+            statePatch: sendCommand.payload.state as JsonObject,
+          };
+        }
+      }
+    }
+    const stepInput = buildSendStepInput(effectiveCommand, deliveryId);
     try {
       const delivered = await actor.deliver(sessionId, stepInput, {
+        ...(channelMeta !== undefined && { channelMeta }),
         createIfMissing: false,
         detached: true,
+        ...(sendCommand.idempotencyKey !== undefined && {
+          idempotencyKey: sendCommand.idempotencyKey,
+        }),
       });
       if (delivered.exit?.kind === "ended") {
         return inactiveCommandResult(command);
@@ -815,7 +1014,18 @@ function createHostedWorldActorRuntimeInternal(
   const startSession = async (input: RunInput, attempt = 0): Promise<RunHandle> => {
     const ready = await ensureReady();
     const { actor, agent, lifecycle, registerAdHocAdapter, world } = ready;
-    const prepared = await prepareInitialEntry({ agent }, input);
+    const prepared = await prepareInitialEntry(
+      {
+        agent,
+        ...(options.agentSessionRuntimeOverrides !== undefined && {
+          agentSessionRuntimeOverrides: options.agentSessionRuntimeOverrides,
+        }),
+        ...(options.dynamicSubagentAgentConfig !== undefined && {
+          dynamicSubagentAgentConfig: options.dynamicSubagentAgentConfig,
+        }),
+      },
+      input,
+    );
     const preparedInput = prepared.input;
     const { serializedContext } = prepared;
     const parentLineage = readParentLineage(serializedContext);
@@ -859,9 +1069,14 @@ function createHostedWorldActorRuntimeInternal(
     }
 
     const sessionId = mintWorldRunId(world);
+    const rootSessionId =
+      parentLineage.sessionId === undefined
+        ? undefined
+        : (parentLineage.rootSessionId ?? parentLineage.sessionId);
     const createSessionOptions: CreateSessionOptions = {
       attributes,
       fresh: true,
+      ...(rootSessionId !== undefined && { rootSessionId }),
       runId: sessionId,
     };
 
@@ -877,6 +1092,12 @@ function createHostedWorldActorRuntimeInternal(
       }
     }
 
+    if (preparedInput.channelMetadata !== undefined) {
+      lifecycle.setChannelMetadata(preparedInput.channelMetadata, sessionId);
+    }
+    if (preparedInput.parent !== undefined) {
+      lifecycle.setParentSession(preparedInput.parent, sessionId);
+    }
     if (preparedInput.schedule !== undefined) {
       lifecycle.setScheduleContext(preparedInput.schedule, sessionId);
     }
@@ -894,6 +1115,9 @@ function createHostedWorldActorRuntimeInternal(
         ...(channelMeta !== undefined && { channelMeta }),
         createSessionOptions,
         detached: true,
+        ...(preparedInput.idempotencyKey !== undefined && {
+          idempotencyKey: preparedInput.idempotencyKey,
+        }),
       });
     } else if (!hasContinuation) {
       await actor.openSession(sessionId, createSessionOptions);
@@ -901,7 +1125,7 @@ function createHostedWorldActorRuntimeInternal(
 
     return sessionHandle(
       sessionId,
-      preparedInput.idempotencyKey ?? preparedInput.delivery?.deliveryId,
+      preparedInput.delivery?.deliveryId ?? preparedInput.idempotencyKey,
       hasContinuation ? true : undefined,
     );
   };

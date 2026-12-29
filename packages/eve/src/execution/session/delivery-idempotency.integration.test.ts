@@ -9,9 +9,9 @@ import {
   createBundledRuntimeCompiledArtifactsSource,
   resolveSessionAgentFromSource,
 } from "#execution/session/runtime-artifacts-source.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
-import { getRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
-import { captureTurnEvents } from "#testing/events.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
+import { getWorld } from "#hosts/workflow/runtime/runtime.js";
+import { captureSessionEvents } from "#testing/events.js";
 import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
 import { ScheduleDispatcher } from "#channel/schedule.js";
 import { slackChannel } from "#channels/slack/slackChannel.js";
@@ -44,7 +44,7 @@ describe("delivery idempotency", () => {
       },
     });
     await app.run(async () => {
-      const runtime = createWorkflowRuntime({
+      const runtime = createDualHostedRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
       const operations = () =>
@@ -57,7 +57,7 @@ describe("delivery idempotency", () => {
       const initial = await Promise.all([send(), send()]);
       expect(initial[0]!.sessionId).toBe(initial[1]!.sessionId);
       const session = initial[0]!;
-      const stream = captureTurnEvents(getRun(session.sessionId));
+      const stream = captureSessionEvents(await runtime.getEventStream(session.sessionId));
       let completed = false;
       try {
         await stream.nextTurn();
@@ -90,9 +90,15 @@ describe("delivery idempotency", () => {
         expect(messages).toHaveLength(3);
       } finally {
         stream.dispose();
-        if (!completed && ["pending", "running"].includes(await getRun(session.sessionId).status)) {
-          await getRun(session.sessionId).cancel();
+        if (!completed) {
+          await runtime
+            .dispatchSession({
+              command: { deliveryId: "cleanup", kind: "reset" },
+              sessionId: session.sessionId,
+            })
+            .catch(() => {});
         }
+        await runtime.close();
       }
     });
   }, 60_000);
@@ -113,7 +119,7 @@ describe("delivery idempotency", () => {
       },
     });
     await app.run(async () => {
-      const runtime = createWorkflowRuntime({
+      const runtime = createDualHostedRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
       const address = createChannelOperations({
@@ -140,11 +146,17 @@ describe("delivery idempotency", () => {
         await createSession(alice.sessionId, runtime).end();
         completed = true;
       } finally {
-        for (const sessionId of new Set([alice.sessionId, bob.sessionId])) {
-          if (!completed && ["pending", "running"].includes(await getRun(sessionId).status)) {
-            await getRun(sessionId).cancel();
+        if (!completed) {
+          for (const sessionId of new Set([alice.sessionId, bob.sessionId])) {
+            await runtime
+              .dispatchSession({
+                command: { deliveryId: "cleanup", kind: "reset" },
+                sessionId,
+              })
+              .catch(() => {});
           }
         }
+        await runtime.close();
       }
     });
   }, 60_000);
@@ -155,7 +167,7 @@ describe("delivery idempotency", () => {
       agent: { name: "cancel-on-create", limits: { sessionTimeoutMs: false } },
     });
     await app.run(async () => {
-      const runtime = createWorkflowRuntime({
+      const runtime = createDualHostedRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
       const started = await runtime.createSession({
@@ -163,7 +175,7 @@ describe("delivery idempotency", () => {
         auth: null,
         input: { message: "Alice asks for a long report." },
       });
-      const stream = captureTurnEvents(getRun(started.sessionId));
+      const stream = captureSessionEvents(started.events);
       try {
         await expect(
           runtime.dispatchSession({
@@ -172,13 +184,17 @@ describe("delivery idempotency", () => {
           }),
         ).resolves.toMatchObject({ sessionId: started.sessionId, status: "accepted" });
         await stream.nextUntil(
-          (event) =>
-            event.type === "delivery.admitted" &&
-            (event.data as { deliveryId?: string }).deliveryId === "alice-stop",
+          (event) => event.type === "turn.settled" || event.type === "session.ended",
         );
       } finally {
         stream.dispose();
-        await getRun(started.sessionId).cancel();
+        await runtime
+          .dispatchSession({
+            command: { deliveryId: "cleanup", kind: "reset" },
+            sessionId: started.sessionId,
+          })
+          .catch(() => {});
+        await runtime.close();
       }
     });
   }, 60_000);
@@ -199,7 +215,7 @@ describe("delivery idempotency", () => {
       },
     });
     await app.run(async () => {
-      const runtime = createWorkflowRuntime({
+      const runtime = createDualHostedRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
       const started = await createChannelOperations({
@@ -209,7 +225,7 @@ describe("delivery idempotency", () => {
       })
         .from(crypto.randomUUID())
         .send("Alice opens the session.", { auth: null });
-      const stream = captureTurnEvents(getRun(started.sessionId));
+      const stream = captureSessionEvents(await runtime.getEventStream(started.sessionId));
       let completed = false;
       try {
         await stream.nextTurn();
@@ -242,9 +258,15 @@ describe("delivery idempotency", () => {
         expect(turns).toBe(2);
       } finally {
         stream.dispose();
-        if (!completed && ["pending", "running"].includes(await getRun(started.sessionId).status)) {
-          await getRun(started.sessionId).cancel();
+        if (!completed) {
+          await runtime
+            .dispatchSession({
+              command: { deliveryId: "cleanup", kind: "reset" },
+              sessionId: started.sessionId,
+            })
+            .catch(() => {});
         }
+        await runtime.close();
       }
     });
   }, 60_000);
@@ -283,7 +305,7 @@ describe("delivery idempotency", () => {
       });
       await app.run(async () => {
         const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-        const runtime = createWorkflowRuntime({ compiledArtifactsSource });
+        const runtime = createDualHostedRuntime({ compiledArtifactsSource });
         const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
         const channels = agent.channels?.() ?? [];
         const to = createCrossChannelToFn(runtime, toCrossChannelTargets(channels));
@@ -296,7 +318,7 @@ describe("delivery idempotency", () => {
 
         const racing = timing === "racing" ? await Promise.all([send(), send()]) : undefined;
         const first = racing?.[0] ?? (await send());
-        const stream = captureTurnEvents(getRun(first.sessionId));
+        const stream = captureSessionEvents(await runtime.getEventStream(first.sessionId));
         try {
           await stream.nextTurn();
           await waitForParkedTurnStep(first.sessionId);
@@ -318,7 +340,13 @@ describe("delivery idempotency", () => {
           expect(turns).toHaveLength(2);
         } finally {
           stream.dispose();
-          await getRun(first.sessionId).cancel();
+          await runtime
+            .dispatchSession({
+              command: { deliveryId: "cleanup", kind: "reset" },
+              sessionId: first.sessionId,
+            })
+            .catch(() => {});
+          await runtime.close();
         }
       });
     },
@@ -352,8 +380,9 @@ describe("delivery idempotency", () => {
     await app.run(async () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
       const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
+      const runtime = createDualHostedRuntime({ compiledArtifactsSource });
       const dispatcher = new ScheduleDispatcher({
-        runtime: createWorkflowRuntime({ compiledArtifactsSource }),
+        runtime,
         channels: agent.channels?.() ?? [],
       });
       const definition = defineDynamicSchedules({
@@ -400,7 +429,7 @@ describe("delivery idempotency", () => {
 
       const first = await trigger("weekly");
       const other = await trigger("daily");
-      const stream = captureTurnEvents(getRun(first.sessionId));
+      const stream = captureSessionEvents(await runtime.getEventStream(first.sessionId));
       try {
         await stream.nextTurn();
         await waitForParkedTurnStep(first.sessionId);
@@ -416,7 +445,21 @@ describe("delivery idempotency", () => {
         expect(outcomes).toEqual(["handled", "ignored"]);
       } finally {
         stream.dispose();
-        await Promise.all([getRun(first.sessionId).cancel(), getRun(other.sessionId).cancel()]);
+        await Promise.all([
+          runtime
+            .dispatchSession({
+              command: { deliveryId: "cleanup-1", kind: "reset" },
+              sessionId: first.sessionId,
+            })
+            .catch(() => {}),
+          runtime
+            .dispatchSession({
+              command: { deliveryId: "cleanup-2", kind: "reset" },
+              sessionId: other.sessionId,
+            })
+            .catch(() => {}),
+        ]);
+        await runtime.close();
       }
     });
   }, 60_000);

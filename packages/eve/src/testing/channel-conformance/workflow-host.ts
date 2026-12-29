@@ -1,6 +1,5 @@
-import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { getRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { currentTestWorld } from "#testing/workflow-test-world.js";
 
@@ -11,15 +10,12 @@ const TERMINAL_STEP_STATUSES = new Set(["completed", "failed", "cancelled"]);
 export function workflowConformanceHost(
   compiledArtifactsSource: RuntimeCompiledArtifactsSource,
 ): ConformanceHost {
+  const runtime = createDualHostedRuntime({ compiledArtifactsSource });
   return {
     kind: "workflow",
-    runtime: createWorkflowRuntime({ compiledArtifactsSource }),
+    runtime,
     async addressClaimed(continuationToken) {
-      const world = await getWorld();
-      return await world.hooks.getByToken(sessionInboxHookToken(continuationToken)).then(
-        () => true,
-        () => false,
-      );
+      return (await runtime.resolveContinuation(continuationToken)) !== undefined;
     },
     async runningSteps(sessionId) {
       const world = await getWorld();
@@ -32,6 +28,8 @@ export function workflowConformanceHost(
     async cancelRunOutsideEve(sessionId) {
       await getRun(sessionId).cancel();
     },
-    dispose: async () => {},
+    dispose: async () => {
+      await runtime.close();
+    },
   };
 }
