@@ -11,7 +11,6 @@ function attrOf(attrs: AttrMap, key: string): string | undefined {
 }
 
 export const GOAL_SPEND_THRESHOLDS = [50, 80, 100] as const;
-const PENDING_USAGE_LEASE_MS = 10 * 60_000;
 
 export function crossedSpendThresholds(
   previousSpentUsdMicros: number,
@@ -38,17 +37,11 @@ async function resolveGoalSlug(
   if (row?.outcome === "controller_halted") return undefined;
   return row?.goalSlug;
 }
-function callKeyOf(event: unknown, sessionId: string): string {
-  const scope = (event as { scope?: { runId?: unknown } } | null | undefined)?.scope;
-  if (typeof scope?.runId === "string" && scope.runId.length > 0) return scope.runId;
-  return sessionId;
-}
-
 export function createGoalHook(getEnforcement: () => GoalEnforcement) {
   const fencedGoals = new Set<string>();
   return defineHook({
     events: {
-      async "model.requested"(event, ctx) {
+      async "model.requested"(_event, ctx) {
         const enforcement = getEnforcement();
         const sessionId = ctx.session.id;
         const attrs = ctx.session.auth?.current?.attributes as AttrMap;
@@ -123,44 +116,12 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             });
           return;
         }
-        if (enforcement.ledger.listEvents && enforcement.ledger.appendEvent) {
-          const events = await enforcement.ledger.listEvents(goalSlug);
-          const pendingCalls = new Map<string, { sessionId?: string; startedAtMs: number }>();
-          for (const stored of events) {
-            const key =
-              typeof stored.event.data?.key === "string" ? stored.event.data.key : undefined;
-            if (stored.event.type === "usage_pending" && key) {
-              const startedAtMs =
-                typeof stored.event.data?.startedAtMs === "number"
-                  ? stored.event.data.startedAtMs
-                  : Date.parse(stored.recordedAt) || nowMs;
-              const pendingSid =
-                typeof stored.event.data?.sessionId === "string"
-                  ? stored.event.data.sessionId
-                  : undefined;
-              pendingCalls.set(key, { sessionId: pendingSid, startedAtMs });
-            }
-            if (stored.event.type === "usage_settled") {
-              if (key) {
-                pendingCalls.delete(key);
-              } else if (typeof stored.event.data?.sessionId === "string") {
-                for (const [k, v] of pendingCalls) {
-                  if (v.sessionId === stored.event.data.sessionId) pendingCalls.delete(k);
-                }
-              }
-            }
-          }
-          let abandonedCount = 0;
-          for (const entry of pendingCalls.values()) {
-            const sameSession = Boolean(sessionId && entry.sessionId === sessionId);
-            const expired = nowMs - entry.startedAtMs >= PENDING_USAGE_LEASE_MS;
-            if (sameSession || expired) abandonedCount++;
-          }
-          if (abandonedCount > 0) {
+        if (sessionId) {
+          const sessionRow = await enforcement.ledger.findSession(sessionId);
+          if (sessionRow?.outcome === "usage_accounting_failed") {
             log("goal.hook.pending_usage_blocked", {
               goalSlug,
               sessionId,
-              abandonedCount,
               reason: "usage_accounting_failed",
             });
             ctx.cancel("usage_accounting_failed");
@@ -170,12 +131,8 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             ]);
             return;
           }
-          if (sessionId) {
-            const key = callKeyOf(event, sessionId);
-            await enforcement.ledger.appendEvent(goalSlug, {
-              type: "usage_pending",
-              data: { key, sessionId, startedAtMs: nowMs },
-            });
+          if (sessionRow && sessionRow.outcome !== "controller_halted") {
+            await enforcement.ledger.settleSession(sessionId, "in_flight");
           }
         }
       },
@@ -187,20 +144,15 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         const outcome = typeof event.data?.outcome === "string" ? event.data.outcome : "completed";
         const sessionRow = await enforcement.ledger.findSession(sessionId);
         if (!sessionRow) return;
-        if (sessionRow.outcome !== "controller_halted") {
-          await enforcement.ledger.settleSession(sessionId, outcome);
-        }
         const outcomeStr = String(outcome);
-        const confirmedNoUsage = outcomeStr !== "canceled" && outcomeStr !== "cancelled";
-        if (
-          confirmedNoUsage &&
-          !fencedGoals.has(sessionRow.goalSlug) &&
-          enforcement.ledger.appendEvent
-        ) {
-          await enforcement.ledger.appendEvent(sessionRow.goalSlug, {
-            type: "usage_settled",
-            data: { sessionId },
-          });
+        const wasCancelled = outcomeStr === "canceled" || outcomeStr === "cancelled";
+        if (wasCancelled && sessionRow.outcome === "in_flight") {
+          await enforcement.ledger.settleSession(sessionId, "usage_accounting_failed");
+          await Promise.allSettled([
+            enforcement.halt(sessionRow.goalSlug, "failed", "usage_accounting_failed", sessionId),
+          ]);
+        } else if (sessionRow.outcome !== "controller_halted") {
+          await enforcement.ledger.settleSession(sessionId, outcome);
         }
         try {
           const row = await enforcement.ledger.get(sessionRow.goalSlug);
@@ -230,14 +182,10 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         const usage = enforcement.readUsage(event.data, ctx, eventId);
         if (!usage) {
           const sid = ctx.session.id;
-          if (sid && enforcement.ledger.appendEvent) {
-            const attrs = ctx.session.auth?.current?.attributes as AttrMap;
-            const slug = await resolveGoalSlug(enforcement.ledger, sid, attrs);
-            if (slug) {
-              await enforcement.ledger.appendEvent(slug, {
-                type: "usage_settled",
-                data: { key: callKeyOf(event, sid), sessionId: sid },
-              });
+          if (sid) {
+            const sessionRow = await enforcement.ledger.findSession(sid);
+            if (sessionRow?.outcome === "in_flight") {
+              await enforcement.ledger.settleSession(sid, "accounted");
             }
           }
           return;
@@ -275,12 +223,7 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             sessionId,
             ...counts,
           });
-          if (enforcement.ledger.appendEvent) {
-            await enforcement.ledger.appendEvent(goalSlug, {
-              type: "usage_settled",
-              data: { key: callKeyOf(event, sessionId), sessionId },
-            });
-          }
+          await enforcement.ledger.settleSession(sessionId, "accounted");
         } catch (error) {
           fencedGoals.add(goalSlug);
           log("goal.hook.usage_record_failed", {

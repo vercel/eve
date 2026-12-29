@@ -1143,10 +1143,30 @@ describe("createGoalHook", () => {
         xprocAfterNoUsage.ctx as never,
       );
       assert.deepEqual(xprocAfterNoUsage.cancelled, []);
-      await secondOnSettled(
-        { data: { outcome: "completed" } } as never,
-        xprocAfterNoUsage.ctx as never,
-      );
+      const steeredNext = mkCtx("worker-xproc");
+      await secondOnModel({ scope: { runId: "run-xproc-4" } } as never, steeredNext.ctx as never);
+      assert.deepEqual(steeredNext.cancelled, []);
+      await secondOnSettled({ data: { outcome: "completed" } } as never, steeredNext.ctx as never);
+
+      for (let i = 0; i < 100; i++) {
+        await failStore.appendEvent("goal-fail-closed", { type: "history", data: { i } });
+      }
+      let listEventsCalls = 0;
+      const countingStore = {
+        ...throwingStore,
+        async listEvents(slug: string) {
+          listEventsCalls++;
+          return failStore.listEvents(slug);
+        },
+      };
+      const boundedHost = createLocalGoalsHost({ store: countingStore });
+      const boundedHook = createGoalHook(() => boundedHost.enforcement);
+      const boundedOnModel = boundedHook.events["model.requested"];
+      assert.ok(boundedOnModel);
+      const boundedTurn = mkCtx("worker-xproc");
+      await boundedOnModel({} as never, boundedTurn.ctx as never);
+      assert.deepEqual(boundedTurn.cancelled, []);
+      assert.equal(listEventsCalls, 0);
 
       const dispatchedTurn = mkCtx("worker-err");
       await onModel({} as never, dispatchedTurn.ctx as never);
@@ -1180,7 +1200,7 @@ describe("createGoalHook", () => {
       );
       const immediateRestart = mkCtx("worker-err");
       await secondOnModel({} as never, immediateRestart.ctx as never);
-      assert.deepEqual(immediateRestart.cancelled, ["usage_accounting_failed"]);
+      assert.deepEqual(immediateRestart.cancelled, ["goal_halted"]);
       assert.equal((await failStore.get("goal-fail-closed"))?.state, "failed");
 
       const ctrlStore = createMemoryGoalStore();
