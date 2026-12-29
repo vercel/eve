@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { defineHook } from "eve/hooks";
 import { HALTED_GOAL_STATES, isPastDeadline } from "./goal-tools-core.ts";
 import type { GoalEnforcement } from "./host.ts";
@@ -39,6 +40,7 @@ async function resolveGoalSlug(
 }
 export function createGoalHook(getEnforcement: () => GoalEnforcement) {
   const fencedGoals = new Set<string>();
+  const inFlightCallBySession = new Map<string, string>();
   return defineHook({
     events: {
       async "model.requested"(_event, ctx) {
@@ -116,12 +118,21 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             });
           return;
         }
-        if (sessionId) {
-          const sessionRow = await enforcement.ledger.findSession(sessionId);
-          if (sessionRow?.outcome === "pending_usage") {
+        if (enforcement.ledger.listEvents && enforcement.ledger.appendEvent) {
+          const events = await enforcement.ledger.listEvents(goalSlug);
+          const pendingCalls = new Set<string>();
+          for (const stored of events) {
+            const callId =
+              typeof stored.event.data?.callId === "string" ? stored.event.data.callId : undefined;
+            if (!callId) continue;
+            if (stored.event.type === "usage_pending") pendingCalls.add(callId);
+            if (stored.event.type === "usage_settled") pendingCalls.delete(callId);
+          }
+          if (pendingCalls.size > 0) {
             log("goal.hook.pending_usage_blocked", {
               goalSlug,
               sessionId,
+              pendingCount: pendingCalls.size,
               reason: "usage_accounting_failed",
             });
             ctx.cancel("usage_accounting_failed");
@@ -131,7 +142,14 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             ]);
             return;
           }
-          await enforcement.ledger.settleSession(sessionId, "pending_usage");
+          if (sessionId) {
+            const callId = randomUUID();
+            inFlightCallBySession.set(sessionId, callId);
+            await enforcement.ledger.appendEvent(goalSlug, {
+              type: "usage_pending",
+              data: { callId, sessionId },
+            });
+          }
         }
       },
 
@@ -142,7 +160,7 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         const outcome = typeof event.data?.outcome === "string" ? event.data.outcome : "completed";
         const sessionRow = await enforcement.ledger.findSession(sessionId);
         if (!sessionRow) return;
-        if (sessionRow.outcome !== "controller_halted" && sessionRow.outcome !== "pending_usage") {
+        if (sessionRow.outcome !== "controller_halted") {
           await enforcement.ledger.settleSession(sessionId, outcome);
         }
         try {
@@ -173,10 +191,16 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         const usage = enforcement.readUsage(event.data, ctx, eventId);
         if (!usage) {
           const sid = ctx.session.id;
-          if (sid) {
-            const sessionRow = await enforcement.ledger.findSession(sid);
-            if (sessionRow?.outcome === "pending_usage") {
-              await enforcement.ledger.settleSession(sid, "accounted");
+          const pendingCallId = sid ? inFlightCallBySession.get(sid) : undefined;
+          if (sid && pendingCallId && enforcement.ledger.appendEvent) {
+            inFlightCallBySession.delete(sid);
+            const attrs = ctx.session.auth?.current?.attributes as AttrMap;
+            const slug = await resolveGoalSlug(enforcement.ledger, sid, attrs);
+            if (slug) {
+              await enforcement.ledger.appendEvent(slug, {
+                type: "usage_settled",
+                data: { callId: pendingCallId, sessionId: sid },
+              });
             }
           }
           return;
@@ -214,7 +238,14 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             sessionId,
             ...counts,
           });
-          await enforcement.ledger.settleSession(sessionId, "accounted");
+          const pendingCallId = inFlightCallBySession.get(sessionId);
+          if (pendingCallId && enforcement.ledger.appendEvent) {
+            inFlightCallBySession.delete(sessionId);
+            await enforcement.ledger.appendEvent(goalSlug, {
+              type: "usage_settled",
+              data: { callId: pendingCallId, sessionId },
+            });
+          }
         } catch (error) {
           fencedGoals.add(goalSlug);
           log("goal.hook.usage_record_failed", {

@@ -1081,13 +1081,14 @@ describe("createGoalHook", () => {
       assert.deepEqual(errTurn.cancelled, ["usage_accounting_failed"]);
 
       outage = false;
+      await failStore.registerSession("worker-b", "goal-fail-closed");
       const secondHost = createLocalGoalsHost({ store: throwingStore });
       const secondHook = createGoalHook(() => secondHost.enforcement);
       const secondOnModel = secondHook.events["model.requested"];
       assert.ok(secondOnModel);
-      const blockedOnSecondHost = mkCtx("worker-err");
-      await secondOnModel({} as never, blockedOnSecondHost.ctx as never);
-      assert.deepEqual(blockedOnSecondHost.cancelled, ["usage_accounting_failed"]);
+      const blockedWorkerB = mkCtx("worker-b");
+      await secondOnModel({} as never, blockedWorkerB.ctx as never);
+      assert.deepEqual(blockedWorkerB.cancelled, ["usage_accounting_failed"]);
       assert.equal((await failStore.get("goal-fail-closed"))?.state, "failed");
 
       const ctrlStore = createMemoryGoalStore();
@@ -1122,12 +1123,32 @@ describe("createGoalHook", () => {
         { sessionId: "owner-session" } as never,
       );
       await ctrlStore.registerSession("rogue-worker", "goal-worker-self-stop");
+      await ctrlHost.runOperation(
+        "goal.create",
+        { goal: "Worker replay startKey", budgetUsd: 5, startKey: "goal-worker-self-stop" },
+        { sessionId: "rogue-worker" } as never,
+      );
       await ctrlHost.runOperation("goal.stop", { slug: "goal-worker-self-stop" }, {
         sessionId: "rogue-worker",
       } as never);
       const rogueFollowup = mkCtx("rogue-worker");
       await ctrlOnModel({} as never, rogueFollowup.ctx as never);
       assert.deepEqual(rogueFollowup.cancelled, ["goal_halted"]);
+
+      await ctrlHost.runOperation(
+        "goal.create",
+        { goal: "Goal A", budgetUsd: 5, startKey: "goal-seq-a" },
+        { sessionId: "multi-session" } as never,
+      );
+      await ctrlHost.runOperation(
+        "goal.create",
+        { goal: "Goal B", budgetUsd: 5, startKey: "goal-seq-b" },
+        { sessionId: "multi-session" } as never,
+      );
+      await ctrlHost.runOperation("goal.stop", { slug: "goal-seq-a" }, {
+        sessionId: "multi-session",
+      } as never);
+      assert.notEqual((await ctrlStore.findSession("multi-session"))?.outcome, "controller_halted");
     } finally {
       await rm(upgradeDir, { recursive: true, force: true });
     }

@@ -169,6 +169,7 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         const deadlineAt = resolveGoalDeadlineAt(timeoutSec, now().getTime());
         const goalText = String(data.goal ?? "");
         const idempotentPostId = `goal-thread:${slug}`;
+        const existingGoal = await store.get(slug);
         const created = await store.create({
           slug,
           goal: goalText,
@@ -198,7 +199,7 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
           }
         }
         const ctxSessionId = sessionIdOf(ctx);
-        if (ctxSessionId) {
+        if (ctxSessionId && !existingGoal) {
           await store.registerSession(ctxSessionId, created.slug);
           await store.appendEvent(created.slug, {
             type: "creator_session",
@@ -215,7 +216,10 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         }
         const ctxSessionId = sessionIdOf(ctx);
         if (ctxSessionId && (await isCreatorSession(halted.slug, ctxSessionId))) {
-          await store.settleSession(ctxSessionId, "controller_halted");
+          const bound = await store.findSession(ctxSessionId);
+          if (bound?.goalSlug === halted.slug) {
+            await store.settleSession(ctxSessionId, "controller_halted");
+          }
         }
         await publishUpdate(halted.slug, halted.kickoffThread, `Stopped goal ${halted.slug}.`, {
           "goal.slug": halted.slug,
@@ -230,7 +234,10 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         }
         const ctxSessionId = sessionIdOf(ctx);
         if (ctxSessionId && (await isCreatorSession(halted.slug, ctxSessionId))) {
-          await store.settleSession(ctxSessionId, "controller_halted");
+          const bound = await store.findSession(ctxSessionId);
+          if (bound?.goalSlug === halted.slug) {
+            await store.settleSession(ctxSessionId, "controller_halted");
+          }
         }
         await publishUpdate(halted.slug, halted.kickoffThread, `Completed goal ${halted.slug}.`, {
           "goal.slug": halted.slug,

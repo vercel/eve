@@ -48,6 +48,8 @@ export interface GoalLedger {
   findSession(sessionId: string): Promise<{ goalSlug: string; outcome?: string | null } | null>;
   settleSession(sessionId: string, outcome: string): Promise<void>;
   recordUsage(input: GoalUsage): Promise<GoalUsageResult>;
+  appendEvent?(slug: string, event: GoalEvent): Promise<GoalStoredEvent>;
+  listEvents?(slug: string): Promise<GoalStoredEvent[]>;
 }
 
 export interface GoalEvent {
