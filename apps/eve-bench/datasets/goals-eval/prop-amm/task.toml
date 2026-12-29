@@ -1,4 +1,5 @@
 schema_version = "1.4"
+artifacts = ["/app/programs/starter/src/lib.rs"]
 
 [task]
 name = "goals-eval/prop-amm"
@@ -11,6 +12,7 @@ timeout_sec = 1800
 
 [verifier]
 timeout_sec = 600
+environment_mode = "separate"
 
 [environment]
 build_timeout_sec = 900
