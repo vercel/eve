@@ -212,7 +212,10 @@ test("tasks lists a queue's tasks oldest first with owner, assignee, dependencie
   );
   assert.equal(indexed.tasks[0][2], "ready");
   assert.equal(indexed.tasks[0][3], "Fix the limiter.");
-  assert.deepEqual(indexed.tasks[1][6], [[first.id, "ready"]]);
+  assert.deepEqual(
+    indexed.tasks[1][6].map((idx: number) => indexed.needs[idx]),
+    [[first.id, "ready"]],
+  );
   assert.equal(indexed.tasks[1][2], "waiting");
   assert.equal(indexed.actors[indexed.tasks[2][4]], "vercel:user:alice+pi");
 
@@ -1507,10 +1510,13 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
   assert.equal(page.channels[waitingRow[1]], "work/a");
   assert.equal(waitingRow[2], "waiting");
   assert.equal(waitingRow[3], "Implement Board schedule mutex");
-  assert.deepEqual(waitingRow[6], [
-    [failedPrereq.id, "failed"],
-    [oobPrereq.id, "unknown"],
-  ]);
+  assert.deepEqual(
+    waitingRow[6].map((idx: number) => page.needs[idx]),
+    [
+      [failedPrereq.id, "failed"],
+      [oobPrereq.id, "unknown"],
+    ],
+  );
   assert.equal(waitingRow[7], null);
   assert.deepEqual(waitingRow[8], [
     "msg_origin_1",
@@ -1520,7 +1526,7 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
     "close-loops",
   ]);
   assert.equal(waitingRow[9], 1);
-  assert.equal(waitingRow[11], reply.createdAt.replace(".000Z", "Z"));
+  assert.equal(waitingRow[11], Date.parse(reply.createdAt));
 
   const heldRow = page.tasks.find((row: unknown[]) => row[0] === held.id);
   assert.equal(heldRow[2], "blocked");
@@ -1559,7 +1565,10 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
   assert.equal(benchPage.tasks.length, 120);
   assert.equal(benchPage.truncatedNeeds, undefined);
   for (let i = 0; i < 120; i += 1) {
-    assert.deepEqual(benchPage.tasks[i][6], [[prereqIds[i], "failed"]]);
+    assert.deepEqual(
+      benchPage.tasks[i][6].map((idx: number) => benchPage.needs[idx]),
+      [[prereqIds[i], "failed"]],
+    );
   }
   const liveBytes = Buffer.byteLength(JSON.stringify(benchPage), "utf8");
   assert.ok(liveBytes < 32_768, `Expected 120 assigned live rows < 32 KB, got ${liveBytes} bytes`);
@@ -1577,14 +1586,23 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
     "ship board search and compact task index",
   ];
   const hostedNeedStates = new Map<string, string>();
+  const distinctPrereqs = Array.from({ length: 35 }, (_, idx) => {
+    const id = hostedId(2000 + idx);
+    hostedNeedStates.set(id, "failed");
+    return id;
+  });
+  const longHoldReason = `[waiting on tenant:user:0000000000000001] ${"PR ready for merge review after green CI checks and owner sign-off on deployment rollout! ".padEnd(92, ".")}`;
   const hostedSummaries: BoardThreadSummary[] = [];
   for (let i = 0; i < 120; i += 1) {
-    const isHeld = i % 5 === 0;
-    const isWaiting = !isHeld && i % 7 === 0;
-    const isClaimed = !isHeld && !isWaiting && i % 4 === 0;
-    const state = isHeld ? "blocked" : isWaiting ? "waiting" : isClaimed ? "claimed" : "ready";
-    const needId = hostedId(2000 + i);
-    if (isWaiting) hostedNeedStates.set(needId, "failed");
+    const isHeld = i < 36;
+    const isWaiting = i >= 36 && i < 87;
+    const state = isHeld ? "blocked" : isWaiting ? "waiting" : "ready";
+    const waitIdx = i - 36;
+    const taskNeeds = isWaiting
+      ? waitIdx < 36
+        ? [distinctPrereqs[waitIdx % 35]!, distinctPrereqs[(waitIdx + 7) % 35]!]
+        : [distinctPrereqs[waitIdx % 35]!]
+      : [];
     const labels: Record<string, string> = {
       "ade.title": `Implement feature slice #${i + 1} for compact board queue`,
       "intent.parent": hostedIntents[i % hostedIntents.length]!,
@@ -1593,8 +1611,11 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
     if (i % 2 === 0) labels["ade.pr"] = `https://github.com/acme/repo/pull/${8300 + i}`;
     if (i % 3 === 0) labels["ade.verdict"] = i % 6 === 0 ? "ship" : "fix-first";
     if (i % 4 === 0) labels["goal.slug"] = "close-open-loops";
-    const createdAt = "2026-12-29T04:00:00.000Z";
-    const lastCreatedAt = i % 2 === 0 ? "2026-12-29T04:30:00.000Z" : createdAt;
+    const createdAt = `2026-12-29T04:00:00.${String(100 + i).padStart(3, "0")}Z`;
+    const hasReplies = i < 84;
+    const lastCreatedAt = hasReplies
+      ? `2026-12-29T04:30:00.${String(200 + i).padStart(3, "0")}Z`
+      : createdAt;
     const msg = {
       attachments: [],
       author: null,
@@ -1607,17 +1628,10 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
       noSync: false,
       re: null,
       task: {
-        blocked: isHeld
-          ? {
-              kind: "awaiting_approval",
-              reason: "[waiting on tenant:user:0000000000000001] PR ready for merge after green CI",
-            }
-          : null,
-        claim: isClaimed
-          ? { actor: hostedActors[i % hostedActors.length]!, until: "2026-12-29T05:00:00.000Z" }
-          : null,
+        blocked: isHeld ? { kind: "awaiting_approval", reason: longHoldReason } : null,
+        claim: null,
         for: hostedActors[i % hostedActors.length]!,
-        needs: isWaiting ? [needId] : [],
+        needs: taskNeeds,
         owner: EVE_PRINCIPAL,
         reason: null,
         result: null,
@@ -1627,9 +1641,9 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
       thread: hostedId(i),
     };
     hostedSummaries.push({
-      last: i % 2 === 0 ? { ...msg, createdAt: lastCreatedAt, id: hostedId(5000 + i) } : null,
+      last: hasReplies ? { ...msg, createdAt: lastCreatedAt, id: hostedId(5000 + i) } : null,
       message: msg,
-      replies: i % 2 === 0 ? 5 : 0,
+      replies: hasReplies ? 5 : 0,
     });
   }
   const hostedPage = summarizeTaskIndexPage(
@@ -1639,10 +1653,11 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
     false,
   );
   assert.ok(hostedPage.strings.includes(hostedIntents[0]!));
+  assert.equal(hostedPage.needs.length, 35);
   const hostedBytes = Buffer.byteLength(JSON.stringify(hostedPage), "utf8");
   assert.ok(
     hostedBytes < 32_768,
-    `Expected 120 realistic hosted-ID mixed rows < 32 KB, got ${hostedBytes} bytes`,
+    `Expected 120 heavy-dependency hosted-ID mixed rows < 32 KB, got ${hostedBytes} bytes`,
   );
 
   const truncatedPage = summarizeTaskIndexPage(

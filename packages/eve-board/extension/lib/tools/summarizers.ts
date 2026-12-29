@@ -138,13 +138,15 @@ export interface TaskIndexPage {
   readonly columns: typeof TASK_INDEX_COLUMNS;
   readonly cursor: string;
   readonly labelColumns: typeof TASK_INDEX_LABEL_COLUMNS;
+  readonly needs: readonly TaskIndexNeed[];
   readonly strings: readonly string[];
   readonly tasks: readonly TaskIndexRow[];
   readonly truncatedNeeds?: true;
 }
 
-function compactIso(iso: string): string {
-  return iso.endsWith(".000Z") ? `${iso.slice(0, -5)}Z` : iso;
+function epochMs(iso: string): number | string {
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? iso : parsed;
 }
 
 function intern(table: Map<string, number>, value: string): number {
@@ -164,6 +166,16 @@ export function summarizeTaskIndexPage(
   const channelTable = new Map<string, number>();
   const actorTable = new Map<string, number>();
   const stringTable = new Map<string, number>();
+  const needTable = new Map<string, number>();
+  const needsList: TaskIndexNeed[] = [];
+  const internNeed = (id: string): number => {
+    const existing = needTable.get(id);
+    if (existing !== undefined) return existing;
+    const index = needsList.length;
+    needTable.set(id, index);
+    needsList.push([id, needStates.get(id) ?? "unknown"]);
+    return index;
+  };
   const labelCounts = new Map<string, number>();
   for (const summary of summaries) {
     for (const key of TASK_INDEX_LABEL_COLUMNS) {
@@ -185,12 +197,9 @@ export function summarizeTaskIndexPage(
       encodeLabel(message.labels[key]),
     );
     while (labelTuple.length > 0 && labelTuple[labelTuple.length - 1] === null) labelTuple.pop();
-    const createdAt = compactIso(message.createdAt);
-    const lastAt = compactIso(summary.last?.createdAt ?? message.createdAt);
-    const needs: TaskIndexNeed[] = (task?.needs ?? []).map((id) => [
-      id,
-      needStates.get(id) ?? "unknown",
-    ]);
+    const createdAt = epochMs(message.createdAt);
+    const lastAt = epochMs(summary.last?.createdAt ?? message.createdAt);
+    const needIndices = (task?.needs ?? []).map((id) => internNeed(id));
     const row: unknown[] = [
       message.id,
       intern(channelTable, message.channel),
@@ -198,7 +207,7 @@ export function summarizeTaskIndexPage(
       titleOf(message),
       task?.for ? intern(actorTable, task.for) : null,
       task?.claim?.actor ? intern(actorTable, task.claim.actor) : null,
-      needs.length > 0 ? needs : null,
+      needIndices.length > 0 ? needIndices : null,
       hold !== null
         ? ([
             hold.kind,
@@ -220,6 +229,7 @@ export function summarizeTaskIndexPage(
     columns: TASK_INDEX_COLUMNS,
     cursor,
     labelColumns: TASK_INDEX_LABEL_COLUMNS,
+    needs: needsList,
     strings: [...stringTable.keys()],
     tasks,
     ...(truncatedNeeds && { truncatedNeeds: true }),
