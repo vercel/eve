@@ -1287,9 +1287,18 @@ describe("createGoalHook", () => {
       const expStartA = mkCtx("worker-exp-a");
       await onModel({ scope: { turnId: "turn-exp-a" } } as never, expStartA.ctx as never);
       assert.deepEqual(expStartA.cancelled, []);
-      clockMs += 11 * 60_000;
+      clockMs += 9 * 60_000;
+      const expRetryA = mkCtx("worker-exp-a");
+      await onModel({ scope: { turnId: "turn-exp-a" } } as never, expRetryA.ctx as never);
+      assert.deepEqual(expRetryA.cancelled, []);
+      clockMs += 2 * 60_000;
+      const expLiveB = mkCtx("worker-exp-b");
+      await secondOnModel({ scope: { turnId: "turn-exp-b-1" } } as never, expLiveB.ctx as never);
+      assert.deepEqual(expLiveB.cancelled, []);
+      await secondOnSettled({ data: { outcome: "completed" } } as never, expLiveB.ctx as never);
+      clockMs += 9 * 60_000;
       const expOtherB = mkCtx("worker-exp-b");
-      await secondOnModel({ scope: { turnId: "turn-exp-b" } } as never, expOtherB.ctx as never);
+      await secondOnModel({ scope: { turnId: "turn-exp-b-2" } } as never, expOtherB.ctx as never);
       assert.deepEqual(expOtherB.cancelled, ["usage_accounting_failed"]);
       assert.equal((await failStore.get("goal-exp-other"))?.state, "failed");
 
