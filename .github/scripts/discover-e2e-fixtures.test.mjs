@@ -779,3 +779,40 @@ test("the Vercel matrix keeps stress standalone, weights redeploys, emits has_re
   assert.equal(isRedeployEval('defineEval({ tags: ["redeploy"] })'), true);
   assert.equal(isRedeployEval('defineEval({ tags: ["real-model"] })'), false);
 });
+
+test("the Vercel matrix packs both stress fixtures as independent standalone stress shards", () => {
+  const result = discover({}, [
+    { name: "agent-workflow-stress", dir: "e2e/fixtures/agent-workflow-stress" },
+    { name: "agent-production-stress", dir: "e2e/fixtures/agent-production-stress" },
+    ...["a", "b", "c"].map((name) => ({ name, dir: `fixtures/${name}` })),
+  ]);
+  const shards = JSON.parse(result.lines.match(/^world_shards_vercel=(.*)$/m)[1]);
+  const requiredShards = JSON.parse(result.lines.match(/^world_shards_required_vercel=(.*)$/m)[1]);
+  const stressShards = JSON.parse(result.lines.match(/^world_shards_stress_vercel=(.*)$/m)[1]);
+
+  assert.equal(stressShards.length, 2);
+  assert.deepEqual(
+    stressShards.map((shard) => ({
+      fixtures: shard.fixtures.map((fixture) => fixture.name),
+      is_stress: shard.is_stress,
+      label: shard.label,
+      shard_id: shard.shard_id,
+    })),
+    [
+      {
+        fixtures: ["agent-workflow-stress"],
+        is_stress: true,
+        label: "agent-workflow-stress",
+        shard_id: "fixture-agent-workflow-stress",
+      },
+      {
+        fixtures: ["agent-production-stress"],
+        is_stress: true,
+        label: "agent-production-stress",
+        shard_id: "fixture-agent-production-stress",
+      },
+    ],
+  );
+  assert.ok(requiredShards.every((shard) => !shard.is_stress));
+  assert.equal(shards.length, requiredShards.length + stressShards.length);
+});
