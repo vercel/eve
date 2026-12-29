@@ -850,8 +850,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             const superseding =
               control.supersedeTasks !== undefined && control.supersedeTasks.length > 0;
             if (control.delivery !== undefined) {
-              const alreadyRecorded =
-                currentProjection(ctx).view.deliveries[control.delivery.deliveryId] !== undefined;
+              const existingDelivery =
+                currentProjection(ctx).view.deliveries[control.delivery.deliveryId];
+              const alreadyRecorded = existingDelivery !== undefined;
+              const alreadyConsumed =
+                existingDelivery?.status === "consumed" || existingDelivery?.status === "settled";
               try {
                 if (!alreadyRecorded) {
                   next = await applyTransition(
@@ -873,7 +876,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                     outerPublish,
                   );
                 }
-                if (activeTurn !== undefined && !superseding) {
+                if (activeTurn !== undefined && !superseding && !alreadyConsumed) {
                   next = await applyTransition(
                     next,
                     unchangedBy(
@@ -981,7 +984,12 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
               setSlice(controlled.outcome, controlled.session);
               return;
             }
-            if (control.delivery !== undefined && activeTurn === undefined) {
+            if (
+              control.delivery !== undefined &&
+              activeTurn === undefined &&
+              currentProjection(ctx).view.deliveries[control.delivery.deliveryId]?.status !==
+                "settled"
+            ) {
               next = await applyTransition(
                 next,
                 unchangedBy(

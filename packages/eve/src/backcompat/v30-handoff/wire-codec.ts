@@ -207,6 +207,7 @@ function buildInboxInputEntry(
   envelope: InboxInputEnvelope,
   deliveryId: string,
   idempotencyKey?: string,
+  idempotencyBatchIndex?: number,
 ): AddressedMailboxEntry {
   const answers: SubmittedAnswer[] | undefined =
     body.answers !== undefined && body.answers.length > 0
@@ -241,7 +242,11 @@ function buildInboxInputEntry(
   const pending = toPendingDelivery(stepInput);
   return {
     entry: {
-      input: idempotencyKey !== undefined ? { ...pending, idempotencyKey } : pending,
+      input: {
+        ...pending,
+        ...(idempotencyBatchIndex !== undefined && { idempotencyBatchIndex }),
+        ...(idempotencyKey !== undefined && { idempotencyKey }),
+      },
       kind: "input",
     },
     resumeId: deliveryId,
@@ -306,18 +311,23 @@ export function translateInboxPayloadsToMailbox(
     } else if (raw.kind === "deliver" && Array.isArray(raw.payloads)) {
       const envelope = raw as InboxInputEnvelope;
       const metadata = Array.isArray(raw.deliveryMetadata) ? raw.deliveryMetadata : undefined;
+      const idempotencyKey =
+        typeof envelope.idempotencyKey === "string" && envelope.idempotencyKey.length > 0
+          ? envelope.idempotencyKey
+          : undefined;
+      const isBatch = idempotencyKey !== undefined && raw.payloads.length > 1;
       for (let i = 0; i < raw.payloads.length; i += 1) {
         const body = raw.payloads[i];
         if (!isObject(body)) continue;
         const deliveryId = deliveryIdForPayload(metadata, i) ?? nextFallbackId();
-        const idempotencyKey =
-          typeof envelope.idempotencyKey === "string" && envelope.idempotencyKey.length > 0
-            ? i === 0
-              ? envelope.idempotencyKey
-              : `${envelope.idempotencyKey}:${i}`
-            : undefined;
         entries.push(
-          buildInboxInputEntry(body as DeliverPayload, envelope, deliveryId, idempotencyKey),
+          buildInboxInputEntry(
+            body as DeliverPayload,
+            envelope,
+            deliveryId,
+            idempotencyKey,
+            isBatch ? i : undefined,
+          ),
         );
       }
     }

@@ -1260,6 +1260,12 @@ export function createHostedWorldActorRuntimeInternal(
       childRuntimes.set(targetKey, existing);
       return existing;
     }
+    const childRunInRequest =
+      options.runInRequest !== undefined
+        ? options.runInRequest
+        : process.env.VERCEL === "1"
+          ? false
+          : undefined;
     const created = createHostedWorldActorRuntimeInternal(
       {
         ...options,
@@ -1272,6 +1278,7 @@ export function createHostedWorldActorRuntimeInternal(
         }),
         ...(target.nodeId !== undefined && { nodeId: target.nodeId }),
         queueNamespace,
+        ...(childRunInRequest !== undefined && { runInRequest: childRunInRequest }),
         world,
       },
       {
@@ -1286,9 +1293,7 @@ export function createHostedWorldActorRuntimeInternal(
     if (childRuntimes.size > MAX_CHILD_RUNTIMES) {
       const oldest = childRuntimes.keys().next().value;
       if (oldest !== undefined) {
-        const evicted = childRuntimes.get(oldest);
         childRuntimes.delete(oldest);
-        void evicted?.close().catch(() => undefined);
       }
     }
     return created;
@@ -2355,7 +2360,11 @@ export function createHostedWorldActorRuntimeInternal(
             : internalOptions.dispatchRootSession;
           let deliveredToChild = false;
           if (directChildDispatch !== undefined) {
-            let targetChildSessionId = child.childSessionInbox?.sessionId;
+            let targetChildSessionId =
+              child.childSessionInbox?.sessionId ??
+              child.payload.answers
+                .map((answer) => tables.interactions[answer.interactionId]?.origin?.sessionId)
+                .find((id): id is string => typeof id === "string" && id.length > 0);
             if (targetChildSessionId === undefined && child.childContinuationToken.length > 0) {
               targetChildSessionId =
                 sessionIdFromCommandHookToken(child.childContinuationToken) ??

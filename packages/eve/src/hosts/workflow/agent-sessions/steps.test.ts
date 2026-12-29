@@ -14,6 +14,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   bundle: { compiledArtifactsSource: { kind: "bundled" }, graph: {} } as Record<string, unknown>,
+  close: vi.fn(),
   createSession: vi.fn(),
   dispatch: vi.fn(),
   resolveContinuation: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock("#hosts/world/hosted-runtime.js", () => ({
   createDualHostedRuntime: (config?: unknown) => {
     mocks.runtimeConfig = config;
     return {
+      close: mocks.close,
       createSession: mocks.createSession,
       dispatchSession: mocks.dispatch,
       resolveContinuation: mocks.resolveContinuation,
@@ -140,6 +142,7 @@ const message = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.close.mockResolvedValue(undefined);
   mocks.bundle = { compiledArtifactsSource: { kind: "bundled" }, graph: {} };
   mocks.runtimeConfig = undefined;
   mocks.targetKind = "local";
@@ -161,6 +164,8 @@ describe("openAgentSessionStep", () => {
       },
       deliveryId: expect.stringMatching(/^agent-session:run-1:0:[A-Za-z0-9_-]{16}:initial$/),
     });
+    expect(mocks.runtimeConfig).toMatchObject({ runInRequest: false });
+    expect(mocks.close).toHaveBeenCalledTimes(1);
   });
 
   it("saves a served agent's child address under the scoped token its session registers", async () => {

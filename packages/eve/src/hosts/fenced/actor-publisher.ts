@@ -48,7 +48,10 @@ export function createActorPublisher({
     return observe(entry);
   };
   const openSoon = () => {
-    if (opening !== undefined || !hasFacts) return;
+    const hasStoredCallProgress =
+      progress?.kind === "stored" &&
+      buffered.some((entry) => entry.progress && entry.publication.type === "call.progress");
+    if (opening !== undefined || (!hasFacts && !hasStoredCallProgress)) return;
     const open = runningStepCheckpoint();
     if (open === undefined) return;
     opening = setTimeout(() => {

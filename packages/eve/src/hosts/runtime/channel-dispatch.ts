@@ -503,7 +503,11 @@ export function createActorChannelHost(
       const staged = stagedLiveStates.get(sessionId);
       if (staged !== undefined) {
         stagedLiveStates.delete(sessionId);
-        live.state = seedChannelState(adapter.state, staged);
+        if (live.state !== undefined) {
+          Object.assign(live.state, staged);
+        } else {
+          live.state = seedChannelState(adapter.state, staged);
+        }
       }
       const view = copyView(beforeView);
       const reader = createEventReader();
@@ -659,7 +663,8 @@ export function createActorChannelHost(
         const oldest = stagedLiveStates.keys().next().value;
         if (oldest !== undefined) stagedLiveStates.delete(oldest);
       }
-      stagedLiveStates.set(sessionId, state);
+      const existing = stagedLiveStates.get(sessionId);
+      stagedLiveStates.set(sessionId, existing === undefined ? state : { ...existing, ...state });
     },
   };
 }

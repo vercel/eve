@@ -33,11 +33,13 @@ import {
   EMPTY_MODEL_METADATA,
   withBundledCompiledArtifacts,
 } from "#execution/session/runtime-artifacts-source.js";
+import { SUBAGENT_RUNTIME_TARGET_STATE_KEY } from "#hosts/runtime/step-lifecycle.js";
 import { setWorld } from "#hosts/workflow/runtime/runtime.js";
 import {
   createDualHostedRuntime,
   createHostedWorldActorRuntime,
 } from "#hosts/world/hosted-runtime.js";
+import { createMemoryWorld } from "#hosts/world/memory-world.js";
 import { deriveEveWorldActorQueueTopic } from "#hosts/world/queue-namespace.js";
 import type { WorldPort, WorldQueueOptions } from "#hosts/world/world-port.js";
 import { handleWorldActorQueueRequest } from "#internal/nitro/routes/world-actor-queue.js";
@@ -53,6 +55,7 @@ import {
   requireFencedWorld,
   WORKFLOW_NAME,
 } from "#hosts/world/world-actor-io.js";
+import { withSandboxConnectionDisposal } from "#sandbox/runtime/connection-disposal.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import {
@@ -2033,6 +2036,191 @@ describe("Hosted WorldActor runtime on @workflow/world-local", () => {
       outcome: "completed",
     });
     expect(replyTexts(settledChildEvents)).toEqual(["WORKER_SHIPPED:canary-v1"]);
+    expect(rootScripted.calls).toHaveLength(0);
+  });
+
+  it("does not close an active child runtime when 65 distinct dynamic targets exceed the child cache cap", async () => {
+    const world = createMemoryWorld();
+    cleanups.push(() => world.close());
+
+    let resumeCalls = 0;
+    const firstStepPaused = Promise.withResolvers<void>();
+    const releaseFirstStep = Promise.withResolvers<void>();
+    const provider = defineSandboxProvider({
+      environment: () => ({
+        async onSessionEnd() {},
+        async prepare() {
+          return { prepared: true };
+        },
+        async resume(context) {
+          resumeCalls += 1;
+          return mockSandbox({ id: context.session.id }).connection;
+        },
+        async start(context) {
+          const connection = mockSandbox({ id: context.session.id }).connection;
+          return {
+            connection: withSandboxConnectionDisposal(connection, async () => {}, {
+              reopen: () => connection,
+            }),
+            state: { id: context.session.id },
+          };
+        },
+      }),
+      name: "eviction-active-child-provider",
+    });
+
+    const runWork = defineTool({
+      description: "Run work inside the child sandbox.",
+      execute: async ({ phase }, ctx) => {
+        await ctx.getSandbox();
+        if (phase === "one") {
+          firstStepPaused.resolve();
+          await releaseFirstStep.promise;
+        }
+        return { phase };
+      },
+      inputSchema: z.object({ phase: z.string() }),
+    });
+
+    const rootScripted = createScriptedModel(["ROOT_UNEXPECTED"]);
+    const workerScripted = createScriptedModel([
+      { toolCall: { id: "work-1", input: { phase: "one" }, name: "run_work" } },
+      { toolCall: { id: "work-2", input: { phase: "two" }, name: "run_work" } },
+      "WORKER_SURVIVED_EVICTION",
+    ]);
+    const agentName = "hosted-child-eviction-agent";
+    const compiled = await compileFromMemory({
+      instructions: "Root agent.",
+      model: "openai/gpt-5.4",
+      name: agentName,
+    });
+    const agentConfig = {
+      ...compiled.agentConfig,
+      experimental: { workflow: { retention: "default" as const } },
+      model: rootScripted.model,
+      modelContextWindowTokens: 128_000,
+      subagents: {
+        worker: {
+          description: "Worker subagent with sandbox.",
+          instructions: "Worker subagent.",
+          model: workerScripted.model,
+          modelContextWindowTokens: 128_000,
+          sandbox: provider.environment(),
+          tools: { run_work: runWork },
+        },
+      },
+    };
+    const source = createMemoryRuntimeCompiledArtifactsSource({
+      agentConfig,
+      appRoot: compiled.hostMetadata.appRoot,
+      hostMetadata: compiled.hostMetadata,
+      id: "hosted-child-eviction",
+      metadata: null,
+      modelMetadata: EMPTY_MODEL_METADATA,
+      sandboxPreparedArtifacts: createSandboxPreparedArtifactsManifest([
+        {
+          artifact: { prepared: true },
+          nodeId: "subagents/worker",
+          providerName: "eviction-active-child-provider",
+        },
+      ]),
+    });
+
+    const io = createRunIo({ queueNamespace: agentName, world }, requireFencedWorld(world));
+    const activeChildId = mintWorldRunId(world);
+    const activeHandle = (await io.open(activeChildId, true, {
+      fresh: true,
+      runId: activeChildId,
+    }))!;
+    await io.cas(activeHandle, () => ({
+      kind: "write",
+      record: {
+        ...createInitialSessionRecord(activeChildId, Date.now()),
+        agentKey: agentName,
+        auth: { current: aliceAuth, initiator: aliceAuth },
+        harnessState: {
+          [SUBAGENT_RUNTIME_TARGET_STATE_KEY]: { nodeId: "subagents/worker" },
+        },
+      },
+      result: undefined,
+    }));
+    await io.post(
+      activeHandle,
+      {
+        input: {
+          auth: aliceAuth,
+          deliveries: [
+            { deliveryId: "child-evict-d1", parts: [{ kind: "text", text: "Start work" }] },
+          ],
+          deliveryId: "child-evict-d1",
+          message: "Start work",
+        },
+        kind: "input",
+      },
+      "child-evict-d1",
+    );
+
+    const dynamicSessionIds: string[] = [];
+    for (let i = 1; i <= 64; i += 1) {
+      const dynId = mintWorldRunId(world);
+      dynamicSessionIds.push(dynId);
+      const dynHandle = (await io.open(dynId, true, { fresh: true, runId: dynId }))!;
+      await io.cas(dynHandle, () => ({
+        kind: "write",
+        record: {
+          ...createInitialSessionRecord(dynId, Date.now()),
+          agentKey: agentName,
+          auth: { current: aliceAuth, initiator: aliceAuth },
+          harnessState: {
+            [SUBAGENT_RUNTIME_TARGET_STATE_KEY]: {
+              dynamicSubagentAgentConfig: {
+                description: `Dynamic worker ${i}`,
+                instructions: `Dynamic worker ${i}`,
+                model: { id: "openai/gpt-5.4" },
+                name: `dyn-${i}`,
+              },
+              nodeId: "subagents/worker",
+            },
+          },
+        },
+        result: undefined,
+      }));
+    }
+
+    const rootRuntime = createHostedWorldActorRuntime({
+      compiledArtifactsSource: source,
+      runInRequest: false,
+      world,
+    });
+    cleanups.push(() => rootRuntime.close());
+
+    const activeDrive = rootRuntime.handleQueueMessage({
+      input: {
+        agentKey: agentName,
+        eve: 1,
+        reason: "delivery",
+        sessionId: activeChildId,
+      },
+    });
+    await firstStepPaused.promise;
+
+    for (const dynId of dynamicSessionIds) {
+      await rootRuntime.handleQueueMessage({
+        input: {
+          agentKey: agentName,
+          eve: 1,
+          reason: "backstop",
+          sessionId: dynId,
+        },
+      });
+    }
+
+    releaseFirstStep.resolve();
+    await activeDrive;
+
+    const events = await waitForDeliverySettled(rootRuntime, activeChildId, "child-evict-d1");
+    expect(replyTexts(events)).toEqual(["WORKER_SURVIVED_EVICTION"]);
+    expect(resumeCalls).toBe(0);
     expect(rootScripted.calls).toHaveLength(0);
   });
 });

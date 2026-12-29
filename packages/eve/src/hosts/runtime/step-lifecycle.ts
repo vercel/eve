@@ -30,6 +30,7 @@ import {
   ScheduleIdKey,
   ScheduleInstanceKey,
   SessionIdKey,
+  SessionInboxKey,
   SessionKey,
   TaskOutputObserverKey,
   ToolChannelKey,
@@ -466,6 +467,9 @@ export function createRuntimeStepLifecycle(
       }
     }
     const activeSessionId = ctx.get(SessionIdKey);
+    if (activeSessionId !== undefined && ctx.get(SessionInboxKey) === undefined) {
+      ctx.set(SessionInboxKey, { sessionId: activeSessionId });
+    }
     const channelMetadata =
       ctx.get(ChannelInstrumentationKey) ??
       readPersistedChannelMetadata(session.state) ??
@@ -735,13 +739,32 @@ export function createRuntimeStepLifecycle(
           delegated,
           resolveRuntime: options.resolveChannelRuntime,
         });
+        const initialChannelStateJson =
+          resolvedChannelAdapter?.state !== undefined
+            ? new Map<string, string | undefined>(
+                Object.entries(resolvedChannelAdapter.state).map(([k, v]) => [
+                  k,
+                  JSON.stringify(v),
+                ]),
+              )
+            : undefined;
         const liveStateHandle: LiveChannelStateHandle | undefined =
           resolvedChannelAdapter !== undefined && activeSessionId !== undefined
             ? {
                 getState: () => resolvedChannelAdapter.state,
                 persist: () => {
                   if (resolvedChannelAdapter.state !== undefined) {
-                    options.persistChannelState?.(activeSessionId, resolvedChannelAdapter.state);
+                    const patch: Record<string, unknown> = {};
+                    for (const [key, value] of Object.entries(resolvedChannelAdapter.state)) {
+                      const serialized = JSON.stringify(value);
+                      if (initialChannelStateJson?.get(key) !== serialized) {
+                        patch[key] = value;
+                        initialChannelStateJson?.set(key, serialized);
+                      }
+                    }
+                    if (Object.keys(patch).length > 0) {
+                      options.persistChannelState?.(activeSessionId, patch);
+                    }
                     syncChannelInstrumentation(resolvedChannelAdapter);
                   }
                 },

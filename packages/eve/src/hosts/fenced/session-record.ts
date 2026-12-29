@@ -350,6 +350,7 @@ export interface ChannelBindingRecord {
 
 export interface PendingDelivery extends HarnessStepInput {
   readonly deliveryId?: string;
+  readonly idempotencyBatchIndex?: number;
   readonly idempotencyKey?: string;
   readonly inputText?: string;
   readonly clientContext?: readonly string[];
@@ -393,6 +394,8 @@ export function toPendingDelivery(input: HarnessStepInput | PendingDelivery): Pe
   const out: Record<string, unknown> = {};
   const deliveryId = deliveryIdOf(input);
   if (deliveryId !== undefined) out.deliveryId = deliveryId;
+  if ("idempotencyBatchIndex" in input && typeof input.idempotencyBatchIndex === "number")
+    out.idempotencyBatchIndex = input.idempotencyBatchIndex;
   if ("idempotencyKey" in input && typeof input.idempotencyKey === "string")
     out.idempotencyKey = input.idempotencyKey;
   if ("channelMeta" in input && input.channelMeta !== undefined)
@@ -444,6 +447,7 @@ export function fromPendingDelivery(
     channelMeta: _channelMeta,
     clientContext,
     deliveryId: _deliveryId,
+    idempotencyBatchIndex: _idempotencyBatchIndex,
     idempotencyKey: _idempotencyKey,
     inputText,
     observedRevision: _observedRevision,

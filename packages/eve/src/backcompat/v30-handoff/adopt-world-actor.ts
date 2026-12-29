@@ -27,6 +27,7 @@ import {
   isSuperseded,
   mintWorldRunId,
   requireFencedWorld,
+  WORKFLOW_NAME,
   type RunHandle,
   type RunIo,
   type WorldSessionRecord,
@@ -296,6 +297,38 @@ async function openAndClaimAdoptedRun(
   return handle;
 }
 
+async function recoverLeasedWorldActorRun(
+  world: WorldPort,
+  io: RunIo,
+  holderRunId: string,
+  legacyAlias: string,
+  attemptKey: string,
+  specVersion: number,
+): Promise<{ readonly handle: RunHandle; readonly runId: string } | undefined> {
+  const holderRun = await world.runs
+    .get(holderRunId, { resolveData: "none" })
+    .catch((error: unknown) => {
+      if (isRunNotFound(error)) return undefined;
+      throw error;
+    });
+  const holderWorkflowName = (holderRun as { readonly workflowName?: unknown } | undefined)
+    ?.workflowName;
+  if (holderWorkflowName !== WORKFLOW_NAME) return undefined;
+  const recoveredHandle = await io.open(holderRunId, false);
+  if (recoveredHandle === undefined) return undefined;
+  try {
+    await io.bindContinuationAlias(holderRunId, legacyAlias);
+    return { handle: recoveredHandle, runId: holderRunId };
+  } catch (error) {
+    if (!(error instanceof ContinuationAliasConflictError)) throw error;
+    const winner = await io.resolveContinuationAlias(legacyAlias);
+    if (winner === undefined) throw error;
+    const winnerHandle = await openAndClaimAdoptedRun(world, io, winner, attemptKey, specVersion);
+    if (winnerHandle === undefined) return undefined;
+    return { handle: winnerHandle, runId: winner };
+  }
+}
+
 async function takeoverLegacyInboxHooks(
   world: WorldPort,
   io: RunIo,
@@ -404,6 +437,7 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
     let seededIdleTimeoutAt: number | undefined;
 
     if (adoptedRunId === undefined) {
+      let recoveredLease: { readonly handle: RunHandle; readonly runId: string } | undefined;
       if (parsed.attemptKey !== undefined) {
         const leaseHolder = await world.hooks
           .getByToken(`${HANDOFF_LEASE_PREFIX}${parsed.attemptKey}`)
@@ -412,130 +446,171 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
             throw error;
           });
         if (leaseHolder !== undefined) {
-          return { adopted: false, reason: "attempt-fenced" };
+          recoveredLease = await recoverLeasedWorldActorRun(
+            world,
+            io,
+            leaseHolder.runId,
+            legacyAlias,
+            parsed.attemptKey,
+            specVersion,
+          );
+          if (recoveredLease === undefined) {
+            return { adopted: false, reason: "attempt-fenced" };
+          }
         }
       }
 
-      const oldRun = await world.runs
-        .get(parsed.sessionId, { resolveData: "none" })
-        .catch((error: unknown) => {
-          if (isRunNotFound(error)) return undefined;
-          throw error;
+      if (recoveredLease !== undefined) {
+        adoptedRunId = recoveredLease.runId;
+        handle = recoveredLease.handle;
+      } else {
+        const oldRun = await world.runs
+          .get(parsed.sessionId, { resolveData: "none" })
+          .catch((error: unknown) => {
+            if (isRunNotFound(error)) return undefined;
+            throw error;
+          });
+        const eveVersion = resolveInstalledEveVersion();
+        const attributes = normalizeEveAttributes({
+          ...oldRun?.attributes,
+          [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
+          [EVE_STREAM_VERSION_ATTRIBUTE]: EVE_MESSAGE_STREAM_VERSION,
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          ...(eveVersion !== undefined && { [EVE_VERSION_ATTRIBUTE]: eveVersion }),
         });
-      const eveVersion = resolveInstalledEveVersion();
-      const attributes = normalizeEveAttributes({
-        ...oldRun?.attributes,
-        [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
-        [EVE_STREAM_VERSION_ATTRIBUTE]: EVE_MESSAGE_STREAM_VERSION,
-        [EVE_TYPE_ATTRIBUTE]: "session",
-        ...(eveVersion !== undefined && { [EVE_VERSION_ATTRIBUTE]: eveVersion }),
-      });
 
-      const newRunId = mintWorldRunId(world);
-      const ts = Date.now();
-      const durableSession = parsed.sessionState.snapshot.session;
-      const mergedContext: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(parsed.serializedContext)) {
-        if (key === "eve.agent" || key === "eve.channel" || key === "eve.compiledArtifacts") {
-          continue;
+        const newRunId = mintWorldRunId(world);
+        const ts = Date.now();
+        const durableSession = parsed.sessionState.snapshot.session;
+        const mergedContext: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(parsed.serializedContext)) {
+          if (key === "eve.agent" || key === "eve.channel" || key === "eve.compiledArtifacts") {
+            continue;
+          }
+          mergedContext[key] = value;
         }
-        mergedContext[key] = value;
-      }
-      if (parsed.capabilities !== undefined) {
-        mergedContext["eve.capabilities"] = parsed.capabilities;
-      }
-      const contextSlice = splitSessionContext(mergedContext);
-      const continuationToken =
-        parsed.continuationTokens[0] ??
-        (durableSession.continuationToken.length > 0
-          ? durableSession.continuationToken
-          : `actor:${newRunId}`);
-      const channel = extractAdoptedChannelBinding(
-        parsed.serializedContext,
-        contextSlice.auth?.current ?? null,
-        continuationToken,
-      );
-      const upgradedState = writeCodeUpgradeState(
-        durableSession.state,
-        recordCodeUpgradeCompleted(ts),
-      );
-      const idleTimeoutAt =
-        parsed.timeoutDeadline !== undefined
-          ? parsed.timeoutDeadline.getTime()
-          : typeof parsed.timeoutMs === "number"
-            ? ts + parsed.timeoutMs
-            : undefined;
-      seededIdleTimeoutAt = idleTimeoutAt;
-      const deliveredIds = importedDeliveredIds(parsed.admittedDeliveryKeys);
-      const record: WorldSessionRecord = {
-        ...createInitialSessionRecord(newRunId, ts, {
-          ...(durableSession.rootSessionId !== undefined && {
-            rootSessionId: durableSession.rootSessionId,
-          }),
-        }),
-        ...contextSlice,
-        ...(agentKey !== undefined && { agentKey }),
-        ...(channel !== undefined && { channel }),
-        compaction: durableSession.compaction ?? {},
-        continuationToken,
-        ...(deliveredIds.length > 0 && { deliveredIds }),
-        ...(idleTimeoutAt !== undefined && { idleTimeoutAt, wakeAt: idleTimeoutAt }),
-        ...(durableSession.outputSchema !== undefined && {
-          outputSchema: durableSession.outputSchema,
-        }),
-        state: upgradedState,
-      };
-
-      const candidateHandle = await io.seedSession(newRunId, record, {
-        createOptions: {
-          attributes,
-          fresh: true,
-          runId: newRunId,
-        },
-        history: normalizeAdoptedHistory(parsed.history),
-      });
-
-      if (parsed.attemptKey !== undefined) {
-        const leaseClaimed = await claimHandoffLease(
-          world,
-          io,
-          candidateHandle,
-          parsed.attemptKey,
-          specVersion,
+        if (parsed.capabilities !== undefined) {
+          mergedContext["eve.capabilities"] = parsed.capabilities;
+        }
+        const contextSlice = splitSessionContext(mergedContext);
+        const continuationToken =
+          parsed.continuationTokens[0] ??
+          (durableSession.continuationToken.length > 0
+            ? durableSession.continuationToken
+            : `actor:${newRunId}`);
+        const channel = extractAdoptedChannelBinding(
+          parsed.serializedContext,
+          contextSlice.auth?.current ?? null,
+          continuationToken,
         );
-        if (!leaseClaimed) {
-          await io.completeRun(candidateHandle, "completed").catch(() => undefined);
-          return { adopted: false, reason: "attempt-fenced" };
-        }
-      }
+        const upgradedState = writeCodeUpgradeState(
+          durableSession.state,
+          recordCodeUpgradeCompleted(ts),
+        );
+        const idleTimeoutAt =
+          parsed.timeoutDeadline !== undefined
+            ? parsed.timeoutDeadline.getTime()
+            : typeof parsed.timeoutMs === "number"
+              ? ts + parsed.timeoutMs
+              : undefined;
+        seededIdleTimeoutAt = idleTimeoutAt;
+        const deliveredIds = importedDeliveredIds(parsed.admittedDeliveryKeys);
+        const record: WorldSessionRecord = {
+          ...createInitialSessionRecord(newRunId, ts, {
+            ...(durableSession.rootSessionId !== undefined && {
+              rootSessionId: durableSession.rootSessionId,
+            }),
+          }),
+          ...contextSlice,
+          ...(agentKey !== undefined && { agentKey }),
+          ...(channel !== undefined && { channel }),
+          compaction: durableSession.compaction ?? {},
+          continuationToken,
+          ...(deliveredIds.length > 0 && { deliveredIds }),
+          ...(idleTimeoutAt !== undefined && { idleTimeoutAt, wakeAt: idleTimeoutAt }),
+          ...(durableSession.outputSchema !== undefined && {
+            outputSchema: durableSession.outputSchema,
+          }),
+          state: upgradedState,
+        };
 
-      try {
-        await io.bindContinuationAlias(newRunId, legacyAlias);
-        adoptedRunId = newRunId;
-        handle = candidateHandle;
-      } catch (error) {
-        if (error instanceof ContinuationAliasConflictError) {
-          await io.completeRun(candidateHandle, "completed").catch(() => undefined);
-          const winner = await io.resolveContinuationAlias(legacyAlias);
-          if (winner !== undefined) {
-            const winnerHandle = await openAndClaimAdoptedRun(
-              world,
-              io,
-              winner,
-              parsed.attemptKey,
-              specVersion,
-            );
-            if (winnerHandle === undefined) {
+        const candidateHandle = await io.seedSession(newRunId, record, {
+          createOptions: {
+            attributes,
+            fresh: true,
+            runId: newRunId,
+          },
+          history: normalizeAdoptedHistory(parsed.history),
+        });
+
+        let leasedRecovered: { readonly handle: RunHandle; readonly runId: string } | undefined;
+        if (parsed.attemptKey !== undefined) {
+          const leaseClaimed = await claimHandoffLease(
+            world,
+            io,
+            candidateHandle,
+            parsed.attemptKey,
+            specVersion,
+          );
+          if (!leaseClaimed) {
+            await io.completeRun(candidateHandle, "completed").catch(() => undefined);
+            const leaseHolder = await world.hooks
+              .getByToken(`${HANDOFF_LEASE_PREFIX}${parsed.attemptKey}`)
+              .catch((error: unknown) => {
+                if (isHookNotFound(error)) return undefined;
+                throw error;
+              });
+            leasedRecovered =
+              leaseHolder !== undefined
+                ? await recoverLeasedWorldActorRun(
+                    world,
+                    io,
+                    leaseHolder.runId,
+                    legacyAlias,
+                    parsed.attemptKey,
+                    specVersion,
+                  )
+                : undefined;
+            if (leasedRecovered === undefined) {
               return { adopted: false, reason: "attempt-fenced" };
             }
-            adoptedRunId = winner;
-            handle = winnerHandle;
-            seededIdleTimeoutAt = undefined;
-          } else {
-            throw error;
           }
+        }
+
+        if (leasedRecovered !== undefined) {
+          adoptedRunId = leasedRecovered.runId;
+          handle = leasedRecovered.handle;
+          seededIdleTimeoutAt = undefined;
         } else {
-          throw error;
+          try {
+            await io.bindContinuationAlias(newRunId, legacyAlias);
+            adoptedRunId = newRunId;
+            handle = candidateHandle;
+          } catch (error) {
+            if (error instanceof ContinuationAliasConflictError) {
+              await io.completeRun(candidateHandle, "completed").catch(() => undefined);
+              const winner = await io.resolveContinuationAlias(legacyAlias);
+              if (winner !== undefined) {
+                const winnerHandle = await openAndClaimAdoptedRun(
+                  world,
+                  io,
+                  winner,
+                  parsed.attemptKey,
+                  specVersion,
+                );
+                if (winnerHandle === undefined) {
+                  return { adopted: false, reason: "attempt-fenced" };
+                }
+                adoptedRunId = winner;
+                handle = winnerHandle;
+                seededIdleTimeoutAt = undefined;
+              } else {
+                throw error;
+              }
+            } else {
+              throw error;
+            }
+          }
         }
       }
     } else {

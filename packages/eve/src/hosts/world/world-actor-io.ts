@@ -101,6 +101,7 @@ interface LocalLineFeed {
   hasOob?: true;
   readonly lines: Map<number, ConfirmedLine>;
   readonly oobSubscribers: Set<(entry: EphemeralProgress) => void>;
+  readonly progressHistory: EphemeralProgress[];
   readonly progressSubscribers: Set<(entry: EphemeralProgress) => void>;
   readonly waiters: Set<() => void>;
 }
@@ -314,7 +315,9 @@ export function absorb(
       (record.deliveredIds?.includes(ik) === true ||
         pendingInputs.some(
           (pending) =>
-            pending.idempotencyKey !== undefined && `ik:${pending.idempotencyKey}` === ik,
+            pending.idempotencyKey !== undefined &&
+            `ik:${pending.idempotencyKey}` === ik &&
+            pending.idempotencyBatchIndex === entry.input.idempotencyBatchIndex,
         ));
     if (sameId || sameKey) {
       if (!sameId && sameKey && id !== undefined) onIgnoredDuplicate?.(id);
@@ -601,6 +604,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       if (oldest === undefined) break;
       feed.lines.delete(oldest);
       if (oldest + 1 > feed.firstSeq) feed.firstSeq = oldest + 1;
+    }
+    while (feed.progressHistory.length > 0 && feed.progressHistory[0]!.afterSeq < feed.firstSeq) {
+      feed.progressHistory.shift();
     }
   };
   const rememberFeed = (runId: string, feed: LocalLineFeed): void => {
@@ -1653,6 +1659,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       lines: new Map(),
       nextSeq: expectedSeq,
       oobSubscribers: new Set(),
+      progressHistory: [],
       progressSubscribers: new Set(),
       waiters: new Set(),
     });
@@ -1780,8 +1787,15 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
             if (entry.kind === "line" && entry.seq >= feed.firstSeq) {
               feed.lines.set(entry.seq, { epoch, json: entry.json, seq: entry.seq });
             } else if (entry.kind === "progress") {
+              const progressEntry = { afterSeq: entry.afterSeq, epoch, json: entry.json };
+              if (entry.afterSeq >= feed.firstSeq) {
+                feed.progressHistory.push(progressEntry);
+                if (feed.progressHistory.length > MAX_FEED_LINES * 4) {
+                  feed.progressHistory.shift();
+                }
+              }
               for (const notify of feed.progressSubscribers) {
-                notify({ afterSeq: entry.afterSeq, epoch, json: entry.json });
+                notify(progressEntry);
               }
             }
           }
@@ -1966,7 +1980,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         (feed.active ||
           (feed.nextSeq > cursor && views.get(handle.runId)?.record?.fence === feed.epoch));
       if (canUseFeed) {
-        const pendingProgress: EphemeralProgress[] = [];
+        const pendingProgress: EphemeralProgress[] = feed.progressHistory.filter((entry) =>
+          includeLeadingProgress ? entry.afterSeq >= cursor : entry.afterSeq > cursor,
+        );
         const pendingOob: EphemeralProgress[] = [];
         const onProgress = (entry: EphemeralProgress) => {
           pendingProgress.push(entry);

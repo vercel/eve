@@ -60,7 +60,8 @@ import {
   type ActorSlicePlan,
   type BaseLocalSession,
 } from "#hosts/fenced/actor-shared.js";
-import { HookNotFoundError } from "#shared/run-errors.js";
+import { walkCauseChain } from "#shared/errors.js";
+import { HookNotFoundError, isRunInactive } from "#shared/run-errors.js";
 import type {
   ActorAccepted,
   ActorDeliverResult,
@@ -126,7 +127,40 @@ const MAX_CAS_RETRIES = 16;
 const QUEUE_SEND_ATTEMPTS = 3;
 const CUTOFF_POLL_MS = 100;
 export const CHILD_CUTOFF_MARGIN_MS = 2 * CUTOFF_POLL_MS;
+const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "cancelled"]);
+const NON_BINARY_ENVELOPE_MESSAGE = "Workflow event payload is not a binary eve envelope.";
 const text = new TextDecoder();
+
+function isStreamAlreadyClosed(error: unknown): boolean {
+  for (const cause of walkCauseChain(error)) {
+    if (typeof cause !== "object" || cause === null) continue;
+    const record = cause as {
+      readonly message?: unknown;
+      readonly name?: unknown;
+      readonly status?: unknown;
+      readonly statusCode?: unknown;
+    };
+    const message = typeof record.message === "string" ? record.message : "";
+    if (message.includes("is already completed")) return true;
+    const status = typeof record.status === "number" ? record.status : record.statusCode;
+    if (
+      status === 409 &&
+      (record.name === "StreamError" || message.toLowerCase().includes("stream"))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isNonBinaryEnvelopeError(error: unknown): boolean {
+  for (const cause of walkCauseChain(error)) {
+    if (cause instanceof Error && cause.message === NON_BINARY_ENVELOPE_MESSAGE) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export interface WorldActorConfig
   extends Omit<FencedActorConfig, "storage" | "lines">, WorldIoConfig {
@@ -2620,7 +2654,24 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         );
         return undefined;
       }
-      return wakeFromQueue(input, meta, options);
+      try {
+        return await wakeFromQueue(input, meta, options);
+      } catch (error) {
+        if (isRunInactive(error) || isStreamAlreadyClosed(error)) {
+          return undefined;
+        }
+        if (isNonBinaryEnvelopeError(error)) {
+          const runId =
+            (await io.open(input.sessionId, false).catch(() => undefined))?.runId ??
+            input.sessionId;
+          const terminal = await world.runs
+            .get(runId, { resolveData: "none" })
+            .then((run) => run.status !== undefined && TERMINAL_RUN_STATUSES.has(run.status))
+            .catch((lookupError: unknown) => isRunInactive(lookupError));
+          if (terminal) return undefined;
+        }
+        throw error;
+      }
     },
 
     async history(sessionId) {

@@ -3402,4 +3402,131 @@ describe("WorldActor Milestone 2A hosted capabilities", () => {
       await world.close();
     }
   });
+
+  it("treats late queue wakes on completed runs, closed streams, and purged terminal runs as clean no-ops", async () => {
+    let clock = 1_000_000;
+    const base = createMemoryWorld({ now: () => clock });
+    try {
+      let mode: "none" | "conflict" | "stream-409" | "non-binary-terminal" | "non-binary-live" =
+        "none";
+      const runStatus = new Map<string, string>();
+      const wrappedWorld: WorldPort = {
+        ...base,
+        events: {
+          ...base.events,
+          async create(runId, data, params) {
+            if (mode === "conflict" && data.eventType === "step_started") {
+              const error = new Error(
+                `Cannot step_started workflow run ${runId} because it has already finished with status 'completed'`,
+              );
+              error.name = "EntityConflictError";
+              throw error;
+            }
+            return await base.events.create(runId, data, params);
+          },
+          async list(params) {
+            if (mode === "non-binary-terminal" || mode === "non-binary-live") {
+              const page = await base.events.list(params);
+              return {
+                ...page,
+                data: page.data.map((event) =>
+                  event.eventType === "step_started"
+                    ? { ...event, eventData: { ...event.eventData, input: "purged" } }
+                    : event,
+                ),
+              };
+            }
+            return await base.events.list(params);
+          },
+        },
+        runs: {
+          ...base.runs,
+          async get(id, params) {
+            const run = await base.runs.get(id, params);
+            const override = runStatus.get(id);
+            return override !== undefined ? { ...run, status: override } : run;
+          },
+        },
+        streams: {
+          ...base.streams,
+          async writeMulti(runId, name, chunks) {
+            if (mode === "stream-409") {
+              const error = Object.assign(new Error(`Stream "${name}" is already completed`), {
+                name: "StreamError",
+                status: 409,
+              });
+              throw error;
+            }
+            return await base.streams.writeMulti!(runId, name, chunks);
+          },
+        },
+      };
+
+      const makeRuntime = () => {
+        const core = createCoreAgent({
+          defaultTools: false,
+          model: createScriptedModel(["ok-1", "ok-2", "ok-3"]).model,
+          modelContextWindowTokens: 128_000,
+          name: "late-wake-agent",
+        });
+        return createWorldActorRuntime({
+          ...core,
+          now: () => clock,
+          runInRequest: false,
+          world: wrappedWorld,
+        });
+      };
+
+      const rtConflict = makeRuntime();
+      await rtConflict.deliver("s-conflict", { message: "hello" });
+      mode = "conflict";
+      await expect(
+        rtConflict.handleQueueMessage({
+          input: { eve: 1, reason: "delivery", sessionId: "s-conflict" },
+        }),
+      ).resolves.toBeUndefined();
+
+      mode = "none";
+      const rtStream = makeRuntime();
+      await rtStream.deliver("s-stream", { message: "hello" });
+      mode = "stream-409";
+      await expect(
+        rtStream.handleQueueMessage({
+          input: { eve: 1, reason: "delivery", sessionId: "s-stream" },
+        }),
+      ).resolves.toBeUndefined();
+
+      mode = "none";
+      const rtNonBinary = makeRuntime();
+      const firstNonBinary = createWorldActorRuntime({
+        ...createCoreAgent({
+          defaultTools: false,
+          model: createScriptedModel(["seeded"]).model,
+          modelContextWindowTokens: 128_000,
+          name: "late-wake-agent",
+        }),
+        now: () => clock,
+        world: base,
+      });
+      await firstNonBinary.deliver("s-purged", { message: "seed" });
+      const purgedRunId = (await firstNonBinary.runIdOf("s-purged"))!;
+      runStatus.set(purgedRunId, "completed");
+      mode = "non-binary-terminal";
+      await expect(
+        rtNonBinary.handleQueueMessage({
+          input: { eve: 1, reason: "backstop", sessionId: "s-purged" },
+        }),
+      ).resolves.toBeUndefined();
+
+      runStatus.set(purgedRunId, "running");
+      mode = "non-binary-live";
+      await expect(
+        makeRuntime().handleQueueMessage({
+          input: { eve: 1, reason: "backstop", sessionId: "s-purged" },
+        }),
+      ).rejects.toThrow("Workflow event payload is not a binary eve envelope.");
+    } finally {
+      await base.close();
+    }
+  });
 });

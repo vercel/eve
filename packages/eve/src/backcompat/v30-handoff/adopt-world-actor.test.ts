@@ -1150,9 +1150,9 @@ describe("1.30 -> WorldActor handoff adoption", () => {
     ]);
     expect(loaded.record?.pendingInputs.map((entry) => entry.idempotencyKey)).toEqual([
       "batch-idem-1",
-      "batch-idem-1:1",
+      "batch-idem-1",
       "batch-idem-2",
-      "batch-idem-2:1",
+      "batch-idem-2",
     ]);
     expect(loaded.record?.pendingInputs.map((entry) => entry.message)).toEqual([
       "First payload",
@@ -1564,5 +1564,136 @@ describe("1.30 -> WorldActor handoff adoption", () => {
       "Encrypted handover survives transient KMS outage",
     ]);
     expect(io.isHandoverFinalized(handle)).toBe(true);
+  });
+
+  it("recovers its own leased WorldActor run on retry when the initial legacy-session alias bind fails", async () => {
+    const base = createMemoryWorld();
+    cleanups.push(() => base.close());
+    const oldSessionId = mintWorldRunId(base);
+    const channelToken = "slack:C996:T996";
+    const attemptKey = `${oldSessionId}:0`;
+    const legacyAliasHookToken = `${ALIAS_TOKEN_PREFIX}${legacySessionAliasToken(oldSessionId)}`;
+    let failLegacyAliasOnce = true;
+
+    const world: WorldPort = {
+      ...base,
+      events: {
+        ...base.events,
+        async create(runId, data, params) {
+          if (
+            failLegacyAliasOnce &&
+            data.eventType === "hook_created" &&
+            data.eventData.token === legacyAliasHookToken
+          ) {
+            failLegacyAliasOnce = false;
+            throw new Error("Transient alias bind failure");
+          }
+          return await base.events.create(runId, data, params);
+        },
+      },
+    };
+
+    const handoffInput = {
+      activationToken: `${oldSessionId}:handoff:0`,
+      attemptKey,
+      bufferedPayloads: {
+        attemptKey,
+        final: true,
+        index: 0,
+        kind: "handover",
+        payloads: [
+          {
+            auth: aliceAuth,
+            kind: "send",
+            payload: { message: "Buffered payload after alias retry" },
+          },
+        ],
+      },
+      checkpoint: makeV21Checkpoint(oldSessionId, channelToken),
+      hookTokens: [sessionCommandHookToken(oldSessionId), channelToken],
+      kind: "handoff" as const,
+      reason: "prewarm" as const,
+      sessionId: oldSessionId,
+    };
+
+    await expect(
+      adoptLegacyV30SessionIntoWorldActorStep(handoffInput, {
+        agentKey: "lease-recovery-agent",
+        world,
+      }),
+    ).rejects.toThrow("Transient alias bind failure");
+
+    const leaseHolder = await base.hooks.getByToken(`eve:handoff:lease:${attemptKey}`);
+    expect(leaseHolder.runId.startsWith("wrun_")).toBe(true);
+    expect(base.hasHook(legacyAliasHookToken)).toBe(false);
+
+    const retried = await adoptLegacyV30SessionIntoWorldActorStep(handoffInput, {
+      agentKey: "lease-recovery-agent",
+      world,
+    });
+    expect(retried).toEqual({
+      adopted: true,
+      runId: leaseHolder.runId,
+      sessionId: leaseHolder.runId,
+    });
+
+    const io = createRunIo({ world: base }, 9);
+    expect(await io.resolveContinuationAlias(legacySessionAliasToken(oldSessionId))).toBe(
+      leaseHolder.runId,
+    );
+    expect(await io.resolveContinuationAlias(channelToken)).toBe(leaseHolder.runId);
+    const handle = (await io.open(leaseHolder.runId, false))!;
+    const loaded = await io.load(handle);
+    expect(loaded.record?.pendingInputs.map((entry) => entry.message)).toEqual([
+      "Buffered payload after alias retry",
+    ]);
+  });
+
+  it("drops all payloads when replaying a multi-payload legacy deliver envelope whose idempotencyKey was already admitted in 1.30", async () => {
+    const world = createMemoryWorld();
+    cleanups.push(() => world.close());
+    const oldSessionId = mintWorldRunId(world);
+    const channelToken = "slack:C997:T997";
+
+    const adopted = await adoptLegacyV30SessionIntoWorldActorStep(
+      {
+        activationToken: `${oldSessionId}:handoff:0`,
+        checkpoint: makeV21Checkpoint(oldSessionId, channelToken, {
+          admittedDeliveryKeys: ["batch-key"],
+        }),
+        delivery: {
+          auth: aliceAuth,
+          deliveryMetadata: [
+            {
+              channelKind: "slack",
+              channelName: "slack",
+              deliveryId: "replay-del-0",
+              payloadIndex: 0,
+            },
+            {
+              channelKind: "slack",
+              channelName: "slack",
+              deliveryId: "replay-del-1",
+              payloadIndex: 1,
+            },
+          ],
+          idempotencyKey: "batch-key",
+          kind: "deliver",
+          payloads: [{ message: "Already admitted first" }, { message: "Already admitted second" }],
+        },
+        hookTokens: [sessionCommandHookToken(oldSessionId), channelToken],
+        kind: "handoff",
+        sessionId: oldSessionId,
+      },
+      { agentKey: "batch-dedupe-agent", world },
+    );
+
+    expect(adopted.adopted).toBe(true);
+    if (!adopted.adopted) throw new Error("Expected adoption to succeed");
+
+    const io = createRunIo({ world }, 9);
+    const handle = (await io.open(adopted.runId, false))!;
+    const loaded = await io.load(handle);
+    expect(loaded.record?.pendingInputs).toEqual([]);
   });
 });
