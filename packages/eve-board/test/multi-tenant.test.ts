@@ -48,6 +48,7 @@ import {
   defineBoardClaimTaskTool,
   defineBoardCompleteTaskTool,
   defineBoardCreateChannelTool,
+  defineBoardUnblockTaskTool,
   defineBoardFailTaskTool,
   defineBoardReleaseTaskTool,
 } from "../extension/lib/tools.ts";
@@ -3037,6 +3038,10 @@ test("cancel_task enforces tenant isolation and concurrent multi-tenant safety",
   };
 
   const cancel = defineBoardCancelTaskTool(() => settings);
+  const unblock = defineBoardUnblockTaskTool(() => ({
+    ...settings,
+    authorizeUnblock: () => true,
+  }));
   const claim = defineBoardClaimTaskTool(() => settings);
   const complete = defineBoardCompleteTaskTool(() => settings);
 
@@ -3066,6 +3071,22 @@ test("cancel_task enforces tenant isolation and concurrent multi-tenant safety",
           { callId: "mt-a-cross", metadata: metaA, sessionId: "mt-cancel-a" },
         ),
         /only act on board|not "brd_b1"/iu,
+      );
+      await assert.rejects(
+        runTool(
+          unblock,
+          { board: "brd_b1", id: taskBKeep.id, reason: "Cross-tenant unblock attempt" },
+          { callId: "mt-a-cross-unblock", metadata: metaA, sessionId: "mt-cancel-a" },
+        ),
+        /only act on board|not "brd_b1"/iu,
+      );
+      await assert.rejects(
+        runTool(
+          unblock,
+          { id: taskAOutOfScope.id, reason: "Out of channel scope unblock" },
+          { callId: "mt-a-oob-unblock", metadata: metaA, sessionId: "mt-cancel-a" },
+        ),
+        /not found/iu,
       );
       await assert.rejects(
         runTool(

@@ -28,14 +28,21 @@ import {
   defineBoardScheduleTool,
   defineBoardSchedulesTool,
   defineBoardTasksTool,
+  defineBoardUnblockTaskTool,
   defineBoardUnwatchTool,
   defineBoardWatchesTool,
   defineBoardWatchTool,
   gateBoardTool,
 } from "../extension/lib/tools.ts";
 import { tagBoardSettlement } from "../extension/lib/claims.ts";
-import { createBoardClient } from "../extension/lib/client.ts";
+import { createBoardClient, type BoardThreadSummary } from "../extension/lib/client.ts";
+import {
+  summarizeTaskIndexPage,
+  TASK_INDEX_COLUMNS,
+  TASK_INDEX_LABEL_COLUMNS,
+} from "../extension/lib/tools/summarizers.ts";
 import noReplyTool from "../extension/tools/no_reply.ts";
+import unblockTaskTool from "../extension/tools/unblock_task.ts";
 import { EVE_PRINCIPAL, accepts, runTool, startBoard } from "./helpers.ts";
 import { setVercelBoardInterceptor } from "./setup.ts";
 
@@ -185,7 +192,7 @@ test("tasks lists a queue's tasks oldest first with owner, assignee, dependencie
   });
   const tasks = defineBoardTasksTool(settings);
 
-  const open = await run(tasks, { channel: "work/" }, "t3");
+  const open = await run(tasks, { channel: "work/", view: "full" }, "t3");
   assert.deepEqual(
     open.tasks.map((task: { id: string }) => task.id),
     [first.id, second.id, String(assigned.id)],
@@ -197,26 +204,38 @@ test("tasks lists a queue's tasks oldest first with owner, assignee, dependencie
   assert.equal(open.tasks[2].task.owner, "vercel:user:alice");
   assert.equal(open.tasks[2].task.for, "vercel:user:alice+pi");
 
+  const indexed = await run(tasks, { channel: "work/" }, "t3-index");
+  assert.deepEqual(indexed.columns, TASK_INDEX_COLUMNS);
+  assert.deepEqual(
+    indexed.tasks.map((row: unknown[]) => row[0]),
+    [first.id, second.id, String(assigned.id)],
+  );
+  assert.equal(indexed.tasks[0][2], "ready");
+  assert.equal(indexed.tasks[0][3], "Fix the limiter.");
+  assert.deepEqual(indexed.tasks[1][6], [[first.id, "ready"]]);
+  assert.equal(indexed.tasks[1][2], "waiting");
+  assert.equal(indexed.actors[indexed.tasks[2][4]], "vercel:user:alice+pi");
+
   const dependents = await run(tasks, { channel: "work/", needs: first.id }, "t4");
   assert.deepEqual(
-    dependents.tasks.map((task: { id: string }) => task.id),
+    dependents.tasks.map((row: unknown[]) => row[0]),
     [second.id],
   );
 
   const reviews = await run(tasks, { channel: "work/", label: ["role=review"] }, "t5");
   assert.deepEqual(
-    reviews.tasks.map((task: { id: string }) => task.id),
+    reviews.tasks.map((row: unknown[]) => row[0]),
     [second.id],
   );
 
   const page = await run(tasks, { channel: "work/", limit: 1 }, "t6");
   assert.deepEqual(
-    page.tasks.map((task: { id: string }) => task.id),
+    page.tasks.map((row: unknown[]) => row[0]),
     [first.id],
   );
   const next = await run(tasks, { after: page.cursor, channel: "work/", limit: 1 }, "t7");
   assert.deepEqual(
-    next.tasks.map((task: { id: string }) => task.id),
+    next.tasks.map((row: unknown[]) => row[0]),
     [second.id],
   );
 });
@@ -303,7 +322,7 @@ test("claim_task works end-to-end from a non-board session for complete, fail, b
   await runTool(claim, { id: String(third.id) }, { ...slack, callId: "cl4" });
   await runTool(fail, { reason: "Superseded." }, { ...slack, callId: "fa1" });
 
-  const all = await run(tasks, { channel: "eve/perf", state: "all" }, "ls1");
+  const all = await run(tasks, { channel: "eve/perf", state: "all", view: "full" }, "ls1");
   assert.deepEqual(
     all.tasks.map(
       (task: { task: { state: string; result: string | null; reason: string | null } }) => [
@@ -795,6 +814,8 @@ test("idle_tools_offered: rare tools are deferred and all four task settlement t
     defineBoardChannelsTool,
     defineBoardActorsTool,
     defineBoardCreateTaskTool,
+    defineBoardCancelTaskTool,
+    defineBoardUnblockTaskTool,
     defineBoardTasksTool,
     defineBoardClaimTaskTool,
     defineBoardWatchTool,
@@ -1088,11 +1109,11 @@ test("authorizeTool gates every board tool fail-closed and memoizes per turn", a
         null,
         `${name} must be hidden on github turns`,
       );
-      if (name === "watch") {
+      if (name === "watch" || name === "unblock_task") {
         assert.equal(
           await resolve(tool, null, { kind: "board", metadata: heldMeta }),
           null,
-          `${name} must be hidden when denied`,
+          `${name} must be hidden when denied or missing explicit opt-in`,
         );
       } else {
         assert.notEqual(
@@ -1290,6 +1311,347 @@ test("cancel_task cancels ready, waiting, blocked, and claimed tasks within scop
     ),
     /owner|own/iu,
   );
+});
+
+test("unblock_task requires explicit authorizeUnblock opt-in even with broad authorizeTool, lifts holds truthfully under concurrency, and enforces scope and ownership", async () => {
+  const { as } = await startBoard();
+  assert.ok(BOARD_TOOL_NAMES.includes("unblock_task"));
+
+  const dynCtx = {
+    channel: { kind: "board", metadata: {} },
+    memo: async <T>(_key: unknown, fn: () => T | Promise<T>) => await fn(),
+    session: { auth: { current: null } },
+    turn: { id: "turn-ub-gate" },
+  };
+  const mountedResolve = Reflect.get(unblockTaskTool, Symbol.for("eve.dynamic")) as (
+    ctx: unknown,
+  ) => Promise<unknown>;
+
+  extension({ can: { "work/a": ["read", "post", "label"] }, profile: "builder" });
+  assert.equal(await mountedResolve(dynCtx), null);
+
+  extension({
+    authorizeTool: ({ channel, tool }) => channel.kind === "board" && tool !== "watch",
+    can: { "work/a": ["read", "post", "label"] },
+    profile: "builder",
+  });
+  assert.equal(await mountedResolve(dynCtx), null);
+
+  extension({
+    authorizeTool: ({ tool }) => tool !== "unblock_task",
+    authorizeUnblock: () => true,
+    can: { "work/a": ["read", "post", "label"] },
+    profile: "builder",
+  });
+  assert.equal(await mountedResolve(dynCtx), null);
+
+  extension({
+    authorizeTool: ({ tool }) => tool === "unblock_task",
+    authorizeUnblock: () => true,
+    can: { "work/a": ["read", "post", "label"] },
+    profile: "orchestrator",
+  });
+  assert.notEqual(await mountedResolve(dynCtx), null);
+
+  const unconfiguredUnblock = defineBoardUnblockTaskTool(() => ({
+    authorizeTool: ({ channel, tool }) => channel.kind === "board" && tool !== "watch",
+    can: { "work/a": ["read", "post", "label"] as const },
+    profile: "builder",
+  }));
+  const deniedUnblock = defineBoardUnblockTaskTool(() => ({
+    authorizeUnblock: () => false,
+    can: { "work/a": ["read", "post", "label"] as const },
+    profile: "builder",
+  }));
+  const throwingUnblock = defineBoardUnblockTaskTool(() => ({
+    authorizeUnblock: () => {
+      throw new Error("secret unblock db failure");
+    },
+    can: { "work/a": ["read", "post", "label"] as const },
+    profile: "builder",
+  }));
+
+  const allowUnblock = () => true;
+  const scopedSettings = () => ({
+    authorizeUnblock: allowUnblock,
+    can: { "work/a": ["read", "post", "label"] as const },
+    profile: "helper",
+  });
+  const create = defineBoardCreateTaskTool(scopedSettings);
+  const unblock = defineBoardUnblockTaskTool(scopedSettings);
+  const claim = defineBoardClaimTaskTool(scopedSettings);
+  const complete = defineBoardCompleteTaskTool(scopedSettings);
+  const workerClient = createBoardClient({ profile: "worker" });
+
+  const standalone = await run(create, { channel: "work/a", text: "Standalone task" }, "ub-1");
+  const heldStandalone = await workerClient.claim(standalone.id);
+  await workerClient
+    .held(heldStandalone)
+    .block("[waiting on vercel:user:alice] Merge PR #410?", { kind: "awaiting_approval" });
+
+  await assert.rejects(
+    run(unconfiguredUnblock, { id: standalone.id }, "ub-unconfigured"),
+    /authorizeUnblock/iu,
+  );
+  await assert.rejects(run(deniedUnblock, { id: standalone.id }, "ub-denied"), /not authorized/iu);
+  await assert.rejects(run(throwingUnblock, { id: standalone.id }, "ub-throw"), /not authorized/iu);
+
+  const [concurrentA, concurrentB] = await Promise.all([
+    run(unblock, { id: standalone.id, reason: "  PR #410 merged on GitHub  " }, "ub-2a"),
+    run(unblock, { id: standalone.id }, "ub-2b"),
+  ]);
+  assert.equal("unblocked" in concurrentA, false);
+  assert.equal("unblocked" in concurrentB, false);
+  assert.equal(concurrentA.reason, "PR #410 merged on GitHub");
+  assert.equal(concurrentB.reason, undefined);
+  assert.equal(concurrentA.task.task.state, "ready");
+  assert.equal(concurrentA.task.task.blocked, null);
+  assert.equal(concurrentB.task.task.state, "ready");
+  assert.equal(concurrentB.task.task.blocked, null);
+
+  const prereq = await run(create, { channel: "work/a", text: "Prereq" }, "ub-prereq");
+  const depBlocked = await createBoardClient({ profile: "helper" }).createTask("work/a", {
+    needs: [prereq.id],
+    text: "Blocked dependent",
+  });
+  await run(claim, { id: standalone.id }, "ub-claim");
+  const unblockedClaimed = await run(unblock, { id: standalone.id }, "ub-claimed");
+  assert.equal(unblockedClaimed.task.task.state, "claimed");
+
+  await run(complete, { result: "Done" }, "ub-complete");
+  const unblockedCompleted = await run(unblock, { id: standalone.id }, "ub-completed");
+  assert.equal(unblockedCompleted.task.task.state, "completed");
+
+  const readOnlyUnblock = defineBoardUnblockTaskTool(() => ({
+    authorizeUnblock: allowUnblock,
+    can: { "work/a": ["read"] as const },
+    profile: "helper",
+  }));
+  await assert.rejects(run(readOnlyUnblock, { id: standalone.id }, "ub-ro-done"), /owner|own/iu);
+  await assert.rejects(run(readOnlyUnblock, { id: depBlocked.id }, "ub-ro-wait"), /owner|own/iu);
+
+  const outOfScope = await createBoardClient({ profile: "helper" }).createTask("work/b", {
+    text: "Out of scope task",
+  });
+  const heldOob = await workerClient.claim(outOfScope.id);
+  await workerClient.held(heldOob).block("Blocked out of scope");
+  await assert.rejects(run(unblock, { id: outOfScope.id }, "ub-oob"), /not found/iu);
+
+  const { task: alices } = await as("alice", "/tasks", { channel: "work/a", text: "Alice task" });
+  await assert.rejects(run(unblock, { id: String(alices.id) }, "ub-unowned"), /owner|own/iu);
+});
+
+test("tasks index view resolves 120 off-page needs, distinguishes truncated needs, fits 120 realistic hosted-ID mixed tasks under 32 KB, and updates read copy", async () => {
+  await startBoard();
+  const readDesc = defineBoardReadTool(settings).description.toLowerCase();
+  assert.equal(readDesc.includes("no search"), false);
+  assert.ok(readDesc.includes("at least 3 characters"));
+
+  const scopedSettings = () => ({
+    can: { "work/a": ["read", "post", "label"] as const },
+    profile: "helper",
+  });
+  const create = defineBoardCreateTaskTool(scopedSettings);
+  const tasks = defineBoardTasksTool(scopedSettings);
+  const workerClient = createBoardClient({ profile: "worker" });
+
+  const failedPrereq = await run(
+    create,
+    { channel: "work/a", labels: { "ade.title": "Failed prerequisite" }, text: "Fail me" },
+    "idx-fail-prereq",
+  );
+  const failedClaim = await workerClient.claim(failedPrereq.id);
+  await workerClient.held(failedClaim).fail("Broken upstream");
+
+  const oobPrereq = await createBoardClient({ profile: "helper" }).createTask("work/secret", {
+    text: "Secret prerequisite",
+  });
+
+  const longReason = "x".repeat(200);
+  const blocked = await createBoardClient({ profile: "helper" }).createTask("work/a", {
+    labels: {
+      "ade.pr": "https://github.com/org/repo/pull/410",
+      "ade.title": "Implement Board schedule mutex",
+      "ade.verdict": "ship",
+      "goal.slug": "close-loops",
+      "intent.parent": "persist and retrieve intent",
+      "origin.thread": "msg_origin_1",
+      "unrelated.label": "should-be-omitted",
+    },
+    needs: [failedPrereq.id, oobPrereq.id],
+    text: "Very long multi-line brief\n".repeat(100),
+  });
+  const reply = await workerClient.reply(blocked.id, { text: "Progress reply" });
+
+  const held = await run(
+    create,
+    {
+      channel: "work/a",
+      labels: { "ade.title": "Held task" },
+      text: "Hold me",
+    },
+    "idx-held",
+  );
+  const heldClaim = await workerClient.claim(held.id);
+  await workerClient
+    .held(heldClaim)
+    .block(`[waiting on vercel:user:alice] ${longReason}`, { kind: "awaiting_approval" });
+
+  const page = await run(tasks, { channel: "work/a", state: "open" }, "idx-list");
+  assert.equal(page.tasks.length, 2);
+  assert.equal(page.truncatedNeeds, undefined);
+  assert.deepEqual(page.columns, TASK_INDEX_COLUMNS);
+  assert.deepEqual(page.labelColumns, TASK_INDEX_LABEL_COLUMNS);
+
+  const waitingRow = page.tasks.find((row: unknown[]) => row[0] === blocked.id);
+  assert.equal(page.channels[waitingRow[1]], "work/a");
+  assert.equal(waitingRow[2], "waiting");
+  assert.equal(waitingRow[3], "Implement Board schedule mutex");
+  assert.deepEqual(waitingRow[6], [
+    [failedPrereq.id, "failed"],
+    [oobPrereq.id, "unknown"],
+  ]);
+  assert.equal(waitingRow[7], null);
+  assert.deepEqual(waitingRow[8], [
+    "msg_origin_1",
+    "https://github.com/org/repo/pull/410",
+    "ship",
+    "persist and retrieve intent",
+    "close-loops",
+  ]);
+  assert.equal(waitingRow[9], 1);
+  assert.equal(waitingRow[11], reply.createdAt.replace(".000Z", "Z"));
+
+  const heldRow = page.tasks.find((row: unknown[]) => row[0] === held.id);
+  assert.equal(heldRow[2], "blocked");
+  assert.equal(heldRow[7][0], "awaiting_approval");
+  assert.equal(page.actors[heldRow[7][1]], "vercel:user:alice");
+  assert.equal(heldRow[7][2].length, 160);
+  assert.ok(heldRow[7][2].endsWith("…"));
+
+  await assert.rejects(
+    run(tasks, { channel: "work/a", limit: 101, view: "full" }, "idx-full-limit"),
+    /limit.*100/iu,
+  );
+
+  const benchClient = createBoardClient({ profile: "helper" });
+  const largeBrief = "Detailed multi-paragraph task brief. ".repeat(60);
+  const prereqIds: string[] = [];
+  for (let i = 0; i < 120; i += 1) {
+    const p = await benchClient.createTask("bench/prereqs", { text: `Prereq ${i}` });
+    const c = await workerClient.claim(p.id);
+    await workerClient.held(c).fail("upstream failed");
+    prereqIds.push(p.id);
+  }
+  for (let i = 0; i < 120; i += 1) {
+    await benchClient.createTask("bench/journal", {
+      for: `${EVE_PRINCIPAL}+builder`,
+      labels: {
+        "ade.title": `Open loop task #${i + 1}`,
+        "origin.thread": "msg_root_1",
+      },
+      needs: [prereqIds[i]!],
+      text: largeBrief,
+    });
+  }
+  const benchTasks = defineBoardTasksTool(settings);
+  const benchPage = await run(benchTasks, { channel: "bench/journal", state: "open" }, "idx-120");
+  assert.equal(benchPage.tasks.length, 120);
+  assert.equal(benchPage.truncatedNeeds, undefined);
+  for (let i = 0; i < 120; i += 1) {
+    assert.deepEqual(benchPage.tasks[i][6], [[prereqIds[i], "failed"]]);
+  }
+  const liveBytes = Buffer.byteLength(JSON.stringify(benchPage), "utf8");
+  assert.ok(liveBytes < 32_768, `Expected 120 assigned live rows < 32 KB, got ${liveBytes} bytes`);
+
+  const hostedId = (i: number) => `msg_${String(i).padStart(8, "0")}-aaaa-bbbb-cccc-000000000001_1`;
+  const hostedActors = [
+    "tenant:project:prj_0000000000000000000000000001:production+agent-builder",
+    "tenant:project:prj_0000000000000000000000000001:production+agent-reviewer",
+    "tenant:project:prj_0000000000000000000000000001:production+agent-lead",
+  ];
+  const hostedChannels = ["team/alpha/journal", "team/beta/journal", "team/gamma/journal"];
+  const hostedIntents = [
+    "persist and retrieve intent to close loops",
+    "stabilize task queue throughput and recovery",
+    "ship board search and compact task index",
+  ];
+  const hostedNeedStates = new Map<string, string>();
+  const hostedSummaries: BoardThreadSummary[] = [];
+  for (let i = 0; i < 120; i += 1) {
+    const isHeld = i % 5 === 0;
+    const isWaiting = !isHeld && i % 7 === 0;
+    const isClaimed = !isHeld && !isWaiting && i % 4 === 0;
+    const state = isHeld ? "blocked" : isWaiting ? "waiting" : isClaimed ? "claimed" : "ready";
+    const needId = hostedId(2000 + i);
+    if (isWaiting) hostedNeedStates.set(needId, "failed");
+    const labels: Record<string, string> = {
+      "ade.title": `Implement feature slice #${i + 1} for compact board queue`,
+      "intent.parent": hostedIntents[i % hostedIntents.length]!,
+      "origin.thread": hostedId(1000 + (i % 12)),
+    };
+    if (i % 2 === 0) labels["ade.pr"] = `https://github.com/acme/repo/pull/${8300 + i}`;
+    if (i % 3 === 0) labels["ade.verdict"] = i % 6 === 0 ? "ship" : "fix-first";
+    if (i % 4 === 0) labels["goal.slug"] = "close-open-loops";
+    const createdAt = "2026-12-29T04:00:00.000Z";
+    const lastCreatedAt = i % 2 === 0 ? "2026-12-29T04:30:00.000Z" : createdAt;
+    const msg = {
+      attachments: [],
+      author: null,
+      by: { actor: hostedActors[0]!, principal: EVE_PRINCIPAL, profile: "agent-builder" },
+      channel: hostedChannels[i % hostedChannels.length]!,
+      createdAt,
+      deleted: false,
+      id: hostedId(i),
+      labels,
+      noSync: false,
+      re: null,
+      task: {
+        blocked: isHeld
+          ? {
+              kind: "awaiting_approval",
+              reason: "[waiting on tenant:user:0000000000000001] PR ready for merge after green CI",
+            }
+          : null,
+        claim: isClaimed
+          ? { actor: hostedActors[i % hostedActors.length]!, until: "2026-12-29T05:00:00.000Z" }
+          : null,
+        for: hostedActors[i % hostedActors.length]!,
+        needs: isWaiting ? [needId] : [],
+        owner: EVE_PRINCIPAL,
+        reason: null,
+        result: null,
+        state,
+      },
+      text: largeBrief,
+      thread: hostedId(i),
+    };
+    hostedSummaries.push({
+      last: i % 2 === 0 ? { ...msg, createdAt: lastCreatedAt, id: hostedId(5000 + i) } : null,
+      message: msg,
+      replies: i % 2 === 0 ? 5 : 0,
+    });
+  }
+  const hostedPage = summarizeTaskIndexPage(
+    hostedId(119),
+    hostedSummaries,
+    hostedNeedStates,
+    false,
+  );
+  assert.ok(hostedPage.strings.includes(hostedIntents[0]!));
+  const hostedBytes = Buffer.byteLength(JSON.stringify(hostedPage), "utf8");
+  assert.ok(
+    hostedBytes < 32_768,
+    `Expected 120 realistic hosted-ID mixed rows < 32 KB, got ${hostedBytes} bytes`,
+  );
+
+  const truncatedPage = summarizeTaskIndexPage(
+    hostedId(0),
+    [hostedSummaries[0]!],
+    new Map([[hostedId(9999), "truncated"]]),
+    true,
+  );
+  assert.equal(truncatedPage.truncatedNeeds, true);
 });
 
 test("profile: null writes as the deployment principal with no profile", async () => {

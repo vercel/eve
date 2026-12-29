@@ -1,4 +1,9 @@
-import type { BoardAuthorize, BoardChannelsAuthorize, BoardClaimAuthorize } from "./authorize.ts";
+import type {
+  BoardAuthorize,
+  BoardChannelsAuthorize,
+  BoardClaimAuthorize,
+  BoardUnblockAuthorize,
+} from "./authorize.ts";
 import {
   BOARD_ID_PATTERN,
   getCached,
@@ -45,6 +50,7 @@ export interface ResolvedBoardConfig {
   readonly authorize?: BoardAuthorize;
   readonly authorizeClaim?: BoardClaimAuthorize;
   readonly authorizeChannels?: BoardChannelsAuthorize;
+  readonly authorizeUnblock?: BoardUnblockAuthorize;
   readonly routeBase: string;
   readonly registrationRouteBase: string;
 }
@@ -57,6 +63,7 @@ export interface ResolvedBoardFallback {
   readonly authorize?: BoardAuthorize;
   readonly authorizeClaim?: BoardClaimAuthorize;
   readonly authorizeChannels?: BoardChannelsAuthorize;
+  readonly authorizeUnblock?: BoardUnblockAuthorize;
 }
 
 export interface ResolvedBoardSet {
@@ -328,6 +335,7 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
       authorize: settings.authorize,
       authorizeClaim: settings.authorizeClaim,
       authorizeChannels: settings.authorizeChannels,
+      authorizeUnblock: settings.authorizeUnblock,
       can: settings.can,
       ...(settings.id !== undefined && { id: settings.id }),
       ...(settings.name !== undefined && { name: settings.name }),
@@ -356,6 +364,7 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
       authorize: entry.authorize ?? settings.authorize,
       authorizeClaim: entry.authorizeClaim ?? settings.authorizeClaim,
       authorizeChannels: entry.authorizeChannels ?? settings.authorizeChannels,
+      authorizeUnblock: entry.authorizeUnblock ?? settings.authorizeUnblock,
       can: entry.can ?? settings.can,
       ...(keyDerivedName && { ensure: false }),
       ...(entry.id !== undefined && { id: entry.id }),
@@ -376,6 +385,7 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
     authorize: wildcardObj?.authorize ?? settings.authorize,
     authorizeClaim: wildcardObj?.authorizeClaim ?? settings.authorizeClaim,
     authorizeChannels: wildcardObj?.authorizeChannels ?? settings.authorizeChannels,
+    authorizeUnblock: wildcardObj?.authorizeUnblock ?? settings.authorizeUnblock,
     can: wildcardObj?.can ?? settings.can,
     profile: wildcardObj?.profile !== undefined ? wildcardObj.profile : settings.profile,
     team: wildcardObj?.team ?? settings.team,
@@ -649,6 +659,7 @@ export function tenantBoardConfig(
     authorize: own?.authorize ?? settings.authorize,
     authorizeChannels: own?.authorizeChannels ?? settings.authorizeChannels,
     authorizeClaim: own?.authorizeClaim ?? settings.authorizeClaim,
+    authorizeUnblock: own?.authorizeUnblock ?? settings.authorizeUnblock,
     can: own?.can ?? settings.can,
     id,
     key: configured?.key ?? tenant.board,

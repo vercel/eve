@@ -51,3 +51,177 @@ export function summarizeTask(summary: BoardThreadSummary) {
     replies: summary.replies,
   };
 }
+
+export const TASK_INDEX_LABEL_COLUMNS = [
+  "origin.thread",
+  "ade.pr",
+  "ade.verdict",
+  "intent.parent",
+  "goal.slug",
+] as const;
+
+const TASK_INDEX_TITLE_LIMIT = 120;
+const TASK_INDEX_REASON_LIMIT = 160;
+const HELD_FOR_PREFIX = "[waiting on ";
+const ACTOR_ID_PATTERN = /^[\w.-]+(:[\w.-]+)+(\+[\w./-]+)?$/u;
+
+function truncate(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  return `${text.slice(0, limit - 1)}…`;
+}
+
+function titleOf(message: BoardMessage): string {
+  const labeled = message.labels["ade.title"]?.trim();
+  if (labeled !== undefined && labeled.length > 0) {
+    return truncate(labeled, TASK_INDEX_TITLE_LIMIT);
+  }
+  if (message.deleted) return "(deleted)";
+  const firstLine = message.text
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  return firstLine === undefined ? "" : truncate(firstLine, TASK_INDEX_TITLE_LIMIT);
+}
+
+function parseHold(blocked: { readonly kind: string | null; readonly reason: string } | null): {
+  readonly kind: string | null;
+  readonly reason: string;
+  readonly waitingOn: string | null;
+} | null {
+  if (blocked === null) return null;
+  let waitingOn: string | null = null;
+  let reason = blocked.reason;
+  if (reason.startsWith(HELD_FOR_PREFIX)) {
+    const end = reason.indexOf("] ", HELD_FOR_PREFIX.length);
+    if (end > HELD_FOR_PREFIX.length) {
+      const candidate = reason.slice(HELD_FOR_PREFIX.length, end);
+      if (ACTOR_ID_PATTERN.test(candidate)) {
+        waitingOn = candidate;
+        reason = reason.slice(end + 2);
+      }
+    }
+  }
+  return {
+    kind: blocked.kind,
+    reason: truncate(reason, TASK_INDEX_REASON_LIMIT),
+    waitingOn,
+  };
+}
+
+export const TASK_INDEX_COLUMNS = [
+  "id",
+  "channel",
+  "state",
+  "title",
+  "for",
+  "holder",
+  "needs",
+  "hold",
+  "labels",
+  "replies",
+  "createdAt",
+  "lastAt",
+] as const;
+
+export type TaskIndexNeed = readonly [id: string, state: string];
+export type TaskIndexHold = readonly [
+  kind: string | null,
+  waitingOn: number | null,
+  reason: string,
+];
+export type TaskIndexLabelValue = string | number | null;
+export type TaskIndexRow = readonly unknown[];
+
+export interface TaskIndexPage {
+  readonly actors: readonly string[];
+  readonly channels: readonly string[];
+  readonly columns: typeof TASK_INDEX_COLUMNS;
+  readonly cursor: string;
+  readonly labelColumns: typeof TASK_INDEX_LABEL_COLUMNS;
+  readonly strings: readonly string[];
+  readonly tasks: readonly TaskIndexRow[];
+  readonly truncatedNeeds?: true;
+}
+
+function compactIso(iso: string): string {
+  return iso.endsWith(".000Z") ? `${iso.slice(0, -5)}Z` : iso;
+}
+
+function intern(table: Map<string, number>, value: string): number {
+  const existing = table.get(value);
+  if (existing !== undefined) return existing;
+  const index = table.size;
+  table.set(value, index);
+  return index;
+}
+
+export function summarizeTaskIndexPage(
+  cursor: string,
+  summaries: readonly BoardThreadSummary[],
+  needStates: ReadonlyMap<string, string>,
+  truncatedNeeds: boolean,
+): TaskIndexPage {
+  const channelTable = new Map<string, number>();
+  const actorTable = new Map<string, number>();
+  const stringTable = new Map<string, number>();
+  const labelCounts = new Map<string, number>();
+  for (const summary of summaries) {
+    for (const key of TASK_INDEX_LABEL_COLUMNS) {
+      const value = summary.message.labels[key];
+      if (value !== undefined) {
+        labelCounts.set(value, (labelCounts.get(value) ?? 0) + 1);
+      }
+    }
+  }
+  const encodeLabel = (value: string | undefined): TaskIndexLabelValue => {
+    if (value === undefined) return null;
+    return (labelCounts.get(value) ?? 0) >= 2 ? intern(stringTable, value) : value;
+  };
+  const tasks: TaskIndexRow[] = summaries.map((summary) => {
+    const { message } = summary;
+    const task = message.task;
+    const hold = parseHold(task?.blocked ?? null);
+    const labelTuple: TaskIndexLabelValue[] = TASK_INDEX_LABEL_COLUMNS.map((key) =>
+      encodeLabel(message.labels[key]),
+    );
+    while (labelTuple.length > 0 && labelTuple[labelTuple.length - 1] === null) labelTuple.pop();
+    const createdAt = compactIso(message.createdAt);
+    const lastAt = compactIso(summary.last?.createdAt ?? message.createdAt);
+    const needs: TaskIndexNeed[] = (task?.needs ?? []).map((id) => [
+      id,
+      needStates.get(id) ?? "unknown",
+    ]);
+    const row: unknown[] = [
+      message.id,
+      intern(channelTable, message.channel),
+      task?.state ?? null,
+      titleOf(message),
+      task?.for ? intern(actorTable, task.for) : null,
+      task?.claim?.actor ? intern(actorTable, task.claim.actor) : null,
+      needs.length > 0 ? needs : null,
+      hold !== null
+        ? ([
+            hold.kind,
+            hold.waitingOn !== null ? intern(actorTable, hold.waitingOn) : null,
+            hold.reason,
+          ] satisfies TaskIndexHold)
+        : null,
+      labelTuple.length > 0 ? labelTuple : null,
+      summary.replies > 0 ? summary.replies : null,
+      createdAt,
+      lastAt !== createdAt ? lastAt : null,
+    ];
+    while (row.length > 4 && row[row.length - 1] === null) row.pop();
+    return row;
+  });
+  return {
+    actors: [...actorTable.keys()],
+    channels: [...channelTable.keys()],
+    columns: TASK_INDEX_COLUMNS,
+    cursor,
+    labelColumns: TASK_INDEX_LABEL_COLUMNS,
+    strings: [...stringTable.keys()],
+    tasks,
+    ...(truncatedNeeds && { truncatedNeeds: true }),
+  };
+}

@@ -33,6 +33,10 @@ export type BoardAuthorizationPolicy =
   | {
       readonly kind: "schedule";
       readonly details?: Pick<BoardClaimAuthorizeRequest, "claimChannel">;
+    }
+  | {
+      readonly kind: "unblock";
+      readonly details: { readonly taskId: string };
     };
 
 export async function authorizationDenial(
@@ -48,13 +52,36 @@ export async function authorizationDenial(
         ? "You are not authorized to create board channels or change who can access them on this agent."
         : policy.kind === "schedule"
           ? "You are not authorized to schedule board check-ins on this agent."
-          : "You are not authorized to claim board tasks on this agent.";
+          : policy.kind === "unblock"
+            ? "You are not authorized to unblock board tasks on this agent."
+            : "You are not authorized to claim board tasks on this agent.";
   const baseRequest = {
     auth: caller,
     board: board.key,
     ...(board.name !== undefined && { boardName: board.name }),
     ...(board.team !== undefined && { team: board.team }),
   };
+  if (policy.kind === "unblock") {
+    if (board.authorizeUnblock === undefined) {
+      return "Lifting a hold on a board task requires an explicit `authorizeUnblock` callback on the board extension.";
+    }
+    try {
+      const allowed =
+        (await board.authorizeUnblock({
+          ...baseRequest,
+          taskId: policy.details.taskId,
+        })) === true;
+      return allowed ? undefined : denied;
+    } catch (error) {
+      log.error("board unblock authorization callback failed", {
+        board: board.key,
+        error,
+        errorId: crypto.randomUUID(),
+        taskId: policy.details.taskId,
+      });
+      return denied;
+    }
+  }
   if (policy.kind === "channels") {
     if (board.authorizeChannels === undefined) {
       return "Creating board channels and changing who can access them uses this deployment's own board authority, so it needs an `authorizeChannels` callback that checks the requester. Configure `authorizeChannels` on the board extension to allow it.";
@@ -178,6 +205,21 @@ export async function authorizingChannels(
 ) {
   const resolved = await targetBoard(settings, board, ctx, { needsMetadata: true });
   const denial = await authorizationDenial(resolved, ctx, { action, details, kind: "channels" });
+  if (denial !== undefined) throw new Error(denial);
+  return boardClients(resolved).model;
+}
+
+export async function authorizingUnblock(
+  settings: Settings,
+  board: string | undefined,
+  taskId: string,
+  ctx: ToolContext,
+) {
+  const resolved = await targetBoard(settings, board, ctx, { needsMetadata: true });
+  const denial = await authorizationDenial(resolved, ctx, {
+    details: { taskId },
+    kind: "unblock",
+  });
   if (denial !== undefined) throw new Error(denial);
   return boardClients(resolved).model;
 }
