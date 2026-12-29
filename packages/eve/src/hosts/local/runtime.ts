@@ -35,6 +35,7 @@ import { createStoredLineStore, type StoredLineStore } from "#hosts/fenced/sessi
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import {
   createHostedWorldActorRuntime,
+  extractAuthorizationCallbacks,
   trackSiblingDeliveries,
   type HostedWorldActorRuntime,
 } from "#hosts/world/hosted-runtime.js";
@@ -509,18 +510,25 @@ export function createLocalRuntime(
           return result.status === "accepted" ? "delivered" : "gone";
         };
         if (isSessionCommandHookToken(logical)) {
-          if (
-            typeof payload === "object" &&
-            payload !== null &&
-            (payload as { readonly kind?: unknown }).kind === "authorization-callback"
-          ) {
-            return undefined;
-          }
           const sessionId = logical.slice(
             SESSION_COMMAND_PREFIX.length,
             logical.length - SESSION_COMMAND_SUFFIX.length,
           );
           if (baseWorld.runStatus(sessionId) === undefined) return undefined;
+          if (
+            typeof payload === "object" &&
+            payload !== null &&
+            (payload as { readonly kind?: unknown }).kind === "authorization-callback"
+          ) {
+            const callbacks = extractAuthorizationCallbacks(payload);
+            if (callbacks.length === 0) return "delivered";
+            const owner = sessionOwnerHosted.get(sessionId)?.();
+            if (owner === undefined) return undefined;
+            for (const callback of callbacks) {
+              if (!(await owner.deliverAuthorizationCallback(sessionId, callback))) return "gone";
+            }
+            return "delivered";
+          }
           return await dispatchPayload(sessionId);
         }
         const rootAgentId = config.compiledArtifactsSource?.agentId;

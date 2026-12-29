@@ -1417,7 +1417,13 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return { cursor: next, foreign };
   };
 
+  const fitResumeId = async (resumeId: string): Promise<string> => {
+    const encoded = utf8.encode(resumeId);
+    return encoded.byteLength <= 64 ? resumeId : await sha256Hex(encoded);
+  };
+
   const post = async (handle: RunHandle, entry: MailboxEntry, resumeId?: string) => {
+    const normalizedResumeId = resumeId === undefined ? undefined : await fitResumeId(resumeId);
     await createWorldEvent(
       handle.runId,
       {
@@ -1426,7 +1432,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         eventType: "hook_received",
         specVersion,
       },
-      { inBand: false, ...(resumeId !== undefined && { resumeId }) },
+      { inBand: false, ...(normalizedResumeId !== undefined && { resumeId: normalizedResumeId }) },
     );
   };
 

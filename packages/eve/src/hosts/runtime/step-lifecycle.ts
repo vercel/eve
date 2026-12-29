@@ -468,7 +468,7 @@ export function createRuntimeStepLifecycle(
     }
     const activeSessionId = ctx.get(SessionIdKey);
     if (activeSessionId !== undefined && ctx.get(SessionInboxKey) === undefined) {
-      ctx.set(SessionInboxKey, { sessionId: activeSessionId });
+      ctx.setVirtualContext(SessionInboxKey, { sessionId: activeSessionId });
     }
     const channelMetadata =
       ctx.get(ChannelInstrumentationKey) ??

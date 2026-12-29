@@ -688,7 +688,9 @@ function parseAuthorizationCallbackObject(
   };
 }
 
-function extractAuthorizationCallbacks(payload: unknown): readonly AuthorizationCallbackInput[] {
+export function extractAuthorizationCallbacks(
+  payload: unknown,
+): readonly AuthorizationCallbackInput[] {
   if (!isObject(payload)) return [];
   const rawList = Array.isArray(payload.payloads) ? payload.payloads : [payload];
   const callbacks: AuthorizationCallbackInput[] = [];
