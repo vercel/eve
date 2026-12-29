@@ -121,9 +121,6 @@ vi.mock("#execution/session/runtime-artifacts-source.js", async (importOriginal)
   ...(await importOriginal<typeof import("#execution/session/runtime-artifacts-source.js")>()),
   resolveSessionAgentFromSource: loadBundle,
 }));
-vi.mock("#hosts/workflow/runtime/terminal-session-completion-step.js", () => ({
-  emitTerminalSessionCompletionStep: vi.fn(),
-}));
 installWorkflowHost();
 
 let ctx: ContextContainer;

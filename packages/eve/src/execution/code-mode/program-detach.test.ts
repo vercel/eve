@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
-import { attributeAnswers } from "#execution/session/answer-caller.js";
 import { codeModeHarness, PROGRAM_STEERED_MESSAGE } from "#execution/code-mode/harness.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import { sessionView } from "#harness/session-machine/commit.js";
@@ -858,73 +857,6 @@ describe("code-mode detach-on-steer", () => {
     expect(overridden.seenEvents).not.toContain("task.started");
     expect(overridden.prompts[1]).toContain(PROGRAM_STEERED_MESSAGE);
     expect(overridden.step2Calls).toBe(0);
-  });
-
-  it("attributes responder on local detached Code Mode inner approvals for both cross-principal and pre-steer caller answers", async () => {
-    const steerHarness = defineInternalHarness({
-      steerWork: (): SteerWorkDecision => "background",
-    });
-
-    const session = createCoreSession({
-      agent: {
-        harness: defineInternalHarness([
-          createBackgroundTasksHarness(),
-          codeModeHarness(),
-          steerHarness,
-        ]),
-        instructions: "Run workflow.",
-        model: createScriptedModel([
-          {
-            toolCall: {
-              id: "cm-attr-1",
-              input: { js: `return await tools.gated({ item: "deploy" });` },
-              name: "workflow",
-            },
-          },
-          "Moved to background.",
-          "Done.",
-        ]).model,
-        name: "cm-detached-attr",
-        tools: {
-          gated: defineTool({
-            approval: always(),
-            description: "Requires approval.",
-            execute: async (input) => ({ released: input.item }),
-            inputSchema: z.object({ item: z.string() }),
-          }),
-        },
-      },
-      storage: memory(),
-    });
-
-    const parked = await session.send("Run release.", { auth: aliceAuth });
-    expect(parked.status).toBe("parked");
-    const interactionId = parked.openInteractionIds[0]!;
-
-    await session.send("Unrelated follow-up.", { auth: aliceAuth });
-    const record = await readRecord(session);
-
-    const bobAttributed = attributeAnswers({
-      owner: aliceAuth,
-      responder: bobAuth,
-      state: record.state,
-      stepInput: {
-        answers: [{ deliveryId: "d-bob", interactionId, optionId: "approve", responseId: "r-bob" }],
-      },
-    });
-    expect(bobAttributed?.answers?.[0]?.responder).toEqual(bobAuth);
-
-    const aliceAttributed = attributeAnswers({
-      owner: bobAuth,
-      responder: aliceAuth,
-      state: record.state,
-      stepInput: {
-        answers: [
-          { deliveryId: "d-alice", interactionId, optionId: "approve", responseId: "r-alice" },
-        ],
-      },
-    });
-    expect(aliceAttributed?.answers?.[0]?.responder).toEqual(aliceAuth);
   });
 
   it("completes a detached Code Mode program cleanly when an inner tool detaches on yield instead of parking an uncompletable batch work item", async () => {

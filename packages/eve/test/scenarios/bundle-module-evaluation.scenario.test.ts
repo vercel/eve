@@ -101,7 +101,6 @@ describe("eve dist single-chunk module evaluation", () => {
     const stepSources = [
       "src/hosts/workflow/runtime/builtins.ts",
       "src/hosts/workflow/subagents/adapter.ts",
-      "src/execution/session/turn.ts",
       "src/hosts/workflow/session/entry.ts",
     ].map((relative) => resolvePackageSourceFilePath(relative));
 

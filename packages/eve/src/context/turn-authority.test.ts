@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { ContextContainer } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { AuthKey, InitiatorAuthKey, SteeredByKey, TurnDeliveryIdsKey } from "#context/keys.js";
-import { serializeContext } from "#execution/session/serialize-context.js";
 import {
   clearTurnSteeredBy,
   isTurnSteered,
@@ -11,14 +10,6 @@ import {
   runWithDetachedAuthSnapshot,
   sessionAuthSummary,
 } from "#context/turn-authority.js";
-import {
-  appendSerializedTurnDeliveryIds,
-  appendTurnDeliveryIds,
-  copySerializedTurnAuthority,
-  replaceTurnDeliveryIds,
-  setTurnInitiatorIfUnset,
-  setTurnSteeredBy,
-} from "#context/turn-authority-host.js";
 
 import type { SessionAuthContext } from "#channel/types.js";
 
@@ -48,52 +39,24 @@ describe("TurnAuthority", () => {
 
     ctx.set(AuthKey, alice);
     ctx.set(InitiatorAuthKey, alice);
-    setTurnSteeredBy(ctx, [bob]);
+    ctx.set(SteeredByKey, [bob]);
+    ctx.set(TurnDeliveryIdsKey, ["d1", "d2"]);
     expect(isTurnSteered(ctx)).toBe(true);
     expect(sessionAuthSummary(ctx)).toEqual({
       current: alice,
       initiator: alice,
       steeredBy: [bob],
     });
-
-    setTurnInitiatorIfUnset(ctx, bob);
-    expect(ctx.get(InitiatorAuthKey)).toEqual(alice);
-
-    appendTurnDeliveryIds(ctx, ["d1", "d2"]);
-    appendTurnDeliveryIds(ctx, ["d2", "d3"]);
-    expect(ctx.get(TurnDeliveryIdsKey)).toEqual(["d1", "d2", "d3"]);
-
-    replaceTurnDeliveryIds(ctx, ["d4"]);
-    expect(ctx.get(TurnDeliveryIdsKey)).toEqual(["d4"]);
+    expect(readTurnAuthority(ctx)).toEqual({
+      current: alice,
+      deliveryIds: ["d1", "d2"],
+      initiator: alice,
+      steeredBy: [bob],
+    });
 
     clearTurnSteeredBy(ctx);
     expect(isTurnSteered(ctx)).toBe(false);
     expect(sessionAuthSummary(ctx)).toEqual({ current: alice, initiator: alice });
-
-    setTurnSteeredBy(ctx, []);
-    expect(ctx.has(SteeredByKey)).toBe(false);
-  });
-
-  it("copies and updates serialized checkpoint authority without dropping or leaking steeredBy", () => {
-    const sourceCtx = new ContextContainer();
-    sourceCtx.set(AuthKey, alice);
-    setTurnSteeredBy(sourceCtx, [bob]);
-    appendTurnDeliveryIds(sourceCtx, ["d1"]);
-    const source = serializeContext(sourceCtx);
-
-    const targetCtx = new ContextContainer();
-    targetCtx.set(AuthKey, bob);
-    const copied = copySerializedTurnAuthority(serializeContext(targetCtx), source);
-    expect(copied[AuthKey.name]).toEqual(alice);
-    expect(copied[SteeredByKey.name]).toEqual([bob]);
-    expect(copied[TurnDeliveryIdsKey.name]).toEqual(["d1"]);
-
-    appendSerializedTurnDeliveryIds(copied, ["d1", "d2"]);
-    expect(copied[TurnDeliveryIdsKey.name]).toEqual(["d1", "d2"]);
-
-    clearTurnSteeredBy(sourceCtx);
-    const cleared = copySerializedTurnAuthority(copied, serializeContext(sourceCtx));
-    expect(SteeredByKey.name in cleared).toBe(false);
   });
 
   it("isolates connection authorization resolver, token, and in-flight caches in detached auth scopes (security 1385)", async () => {

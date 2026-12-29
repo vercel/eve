@@ -8,6 +8,7 @@ import type {
   RunHandle,
   RunInput,
   Runtime,
+  SessionAuthContext,
   SessionCommand,
   SessionCommandResult,
   SessionStreamOptions,
@@ -72,8 +73,9 @@ import { promptQueueHead } from "#protocol/session-projection/reader.js";
 import { unsettledResponseInteractionIds } from "#protocol/session-projection/task-requests.js";
 import { readAnswerText } from "#shared/input-text.js";
 import { answerFromText } from "#shared/resolve-text.js";
+import { defined } from "#harness/facts.js";
 import { samePrincipal } from "#harness/hitl/sign-ins.js";
-import { principalOf } from "#execution/session/delivery-facts.js";
+import type { Principal } from "#protocol/session-events/envelope.js";
 import { commitDataFact } from "#harness/session-machine/data.js";
 import type {
   AuthorizationCallbackInput,
@@ -580,6 +582,11 @@ function hasInitialDeliveryContent(input: RunInput): boolean {
     input.input.message !== undefined ||
     (input.input.context !== undefined && input.input.context.length > 0)
   );
+}
+
+function principalOf(auth: SessionAuthContext | null | undefined): Principal | undefined {
+  if (auth === undefined || auth === null) return undefined;
+  return defined({ id: auth.principalId, issuer: auth.issuer, type: auth.principalType });
 }
 
 function deliverySourceFromMeta(

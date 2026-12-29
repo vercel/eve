@@ -23,11 +23,6 @@
   "rule51_factBuildersByFile": {},
   "rule59_nitroVirtualIdAllowlist": [],
   "rule66_workflowStepImportsByFile": {
-    "packages/eve/src/execution/session/active-turn.ts": 3,
-    "packages/eve/src/execution/session/owner-boot.ts": 3,
-    "packages/eve/src/execution/session/program.ts": 6,
-    "packages/eve/src/execution/session/turn-step.ts": 2,
-    "packages/eve/src/execution/session/turn.ts": 1,
     "packages/eve/src/hosts/local/runs.ts": 2,
     "packages/eve/src/hosts/local/runtime.ts": 1,
     "packages/eve/src/hosts/local/workflow-shim.ts": 2
@@ -102,7 +97,6 @@
     "packages/eve/src/harness/usage-sink.ts": 5,
     "packages/eve/src/hosts/local/workflow-shim.ts": 3,
     "packages/eve/src/hosts/workflow/runtime/builtins.ts": 1,
-    "packages/eve/src/hosts/workflow/runtime/workflow-runtime.ts": 1,
     "packages/eve/src/hosts/workflow/tools/step-execution.ts": 1,
     "packages/eve/src/hosts/world/world-subagents.ts": 2,
     "packages/eve/src/instrumentation/decide.ts": 1,

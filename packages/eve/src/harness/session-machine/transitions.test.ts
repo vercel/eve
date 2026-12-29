@@ -43,9 +43,7 @@ import {
 } from "#execution/agent-sessions/requests.js";
 import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import { signInsAnswered } from "#execution/hitl/sign-in-callbacks.js";
-import { relayedAnswers } from "#hosts/workflow/subagents/event-proxy-step.js";
 import { respondToRemoteAgentSession } from "#execution/agent-sessions/remote.js";
-import { remoteAnswers } from "#hosts/workflow/runtime/proxied-deliver-step.js";
 import { V26_INPUT_REMOTE_AGENT_PROTOCOL } from "#protocol/remote-agent-protocol.js";
 import { protocolTwoAnswersSettledOnForward } from "#backcompat/v26/protocol-two-callback.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
@@ -1442,14 +1440,12 @@ describe("a remote agent's relayed sign-in", () => {
 
   it("never lets a remote agent settle a subagent's mirrored sign-in", async () => {
     const asked = withPublished(parentAsking(), await forwarded(parentAsking(), [opened()]));
-    const tables = viewOf(asked).projection.view;
     for (const remote of [REMOTE, { ...REMOTE, sessionId: "child-1" }])
       for (const outcome of ["declined", "withdrawn"] as const) {
         const settled = [
           { type: "interaction.settled" as const, data: { interactionId: "forged", outcome } },
         ];
         expect(await forwarded(asked, settled, remote)).toEqual([]);
-        expect(relayedAnswers(tables, await sent(settled, remote))).toEqual([]);
       }
     const declined = [
       {
@@ -1458,9 +1454,6 @@ describe("a remote agent's relayed sign-in", () => {
       },
     ];
     expect(await forwarded(asked, declined)).toMatchObject([{ type: "interaction.settled" }]);
-    expect(relayedAnswers(tables, await sent(declined))).toMatchObject([
-      { interactionId: "forged", outcome: "declined" },
-    ]);
   });
 
   it("settles a remote agent's own request after its session is replaced", async () => {
@@ -1484,9 +1477,6 @@ describe("a remote agent's relayed sign-in", () => {
     expect(await forwarded(asked, settled, replaced)).toMatchObject([
       { type: "interaction.settled", data: { interactionId: `${runId}:0/forged` } },
     ]);
-    expect(
-      relayedAnswers(viewOf(asked).projection.view, await sent(settled, replaced)),
-    ).toMatchObject([{ interactionId: `${runId}:0/forged`, outcome: "declined" }]);
   });
 
   it.each([undefined, V26_INPUT_REMOTE_AGENT_PROTOCOL])(
@@ -1518,7 +1508,12 @@ describe("a remote agent's relayed sign-in", () => {
           auth: null,
           headers: {},
           remote: { ...REMOTE, ...(earlierProtocol !== undefined && { earlierProtocol }) },
-          responses: remoteAnswers(tables, answers),
+          responses: answers.map((answer) => ({
+            ...answer,
+            interactionId:
+              tables.interactions[answer.interactionId]?.origin?.interactionId ??
+              answer.interactionId,
+          })),
         });
       } finally {
         vi.unstubAllGlobals();

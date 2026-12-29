@@ -2,9 +2,7 @@ import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
   sessionInboxHookToken,
 } from "#shared/session-inbox-address.js";
-import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { takeLeadingAppliedRunMessages } from "#execution/session/workflow-tool-run.js";
 
 import {
   createSessionInbox,
@@ -167,58 +165,6 @@ describe("createSessionInbox", () => {
     expect(inbox.drain()).toEqual([]);
     expect(createHookMock).toHaveBeenCalledOnce();
     expect(inbox.drain()).toEqual([]);
-    await inbox.dispose();
-  });
-
-  it("reads a run's relayed messages separately, and takes them a batch's budget at a time", async () => {
-    const from = {
-      callId: "call",
-      input: {},
-      runId: "tool-run",
-      sequence: 0,
-      stepIndex: 0,
-      toolName: "review",
-      turnId: "turn-1",
-    };
-    const opened: SessionInboxPayload = {
-      context: { parent: { sessionId: "parent" } } as AgentSessionContext,
-      from,
-      kind: "agent-started",
-      session: {
-        continuationToken: "subagent:child-1",
-        kind: "local",
-        name: "reviewer",
-        nodeId: "reviewer",
-        sessionId: "child-1",
-      },
-    };
-    const findings = (label: string): SessionInboxPayload => ({
-      from,
-      kind: "report",
-      update: label.padEnd(40_000, "."),
-    });
-    const batch = {
-      kind: "workflow-batch",
-      messages: [opened, findings("first"), findings("second")],
-    };
-    installHooks(
-      createMockHook({
-        token: "stable",
-        reads: [
-          Promise.resolve(resolved(batch as never)),
-          Promise.resolve(resolved(send("Bob asks how it is going."))),
-        ],
-      }),
-    );
-    const inbox = createSessionInbox(workflowInboxTransport("session-1"));
-    await inbox.claimSessionHook("stable");
-    await vi.waitFor(() => expect(inbox.hasPending()).toBe(true));
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-
-    expect(takeLeadingAppliedRunMessages(inbox)).toEqual([opened, findings("first")]);
-    expect(takeLeadingAppliedRunMessages(inbox)).toEqual([findings("second")]);
-    expect(takeLeadingAppliedRunMessages(inbox)).toEqual([]);
-    expect(inbox.drain()).toEqual([send("Bob asks how it is going.")]);
     await inbox.dispose();
   });
 

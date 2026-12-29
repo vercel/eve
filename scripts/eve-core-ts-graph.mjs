@@ -9,7 +9,6 @@ const ENTRY = path.join(ROOT, "packages/eve-core/src/index.ts");
 const TSCONFIG = path.join(ROOT, "packages/eve-core/tsconfig.json");
 const DEFAULT_TARGETS = [
   "execution/public-destination.ts",
-  "execution/publish-session-events.ts",
   "execution/session-events/",
   "instrumentation/",
   "compiler/",

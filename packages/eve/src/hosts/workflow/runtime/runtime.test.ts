@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
-
 const runtimeStartMock = vi.fn();
 const runtimeGetWorldMock = vi.fn();
 const activeShimMock = vi.fn();
@@ -250,11 +248,5 @@ describe("workflow runtime start()", () => {
     runtimeStartMock.mockResolvedValue({ runId: "run_1" });
     vi.stubEnv("WORKFLOW_VM", bad);
     await expect(start(oneArgWorkflow, ["hello"])).rejects.toThrow("Invalid WORKFLOW_VM value");
-  });
-});
-
-describe("speculative-safety step retry caps", () => {
-  it("sets maxRetries=0 on idle sandbox stop step", () => {
-    expect(stopIdleSessionSandboxStep.maxRetries).toBe(0);
   });
 });
