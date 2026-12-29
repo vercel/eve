@@ -31,7 +31,13 @@ export interface SlackThreadFacadeOptions {
   readonly botToken: SlackBotToken | undefined;
   /** Target Slack channel id. */
   readonly channelId: string;
-  /** Target Slack thread root timestamp, or empty string for top-level DMs. */
+  /**
+   * Target Slack thread root timestamp, or empty string (`""`) to start a new
+   * thread on the first ordinary post (latching `slack.threadTs` to that first
+   * posted message's timestamp so subsequent `deliver()`, `setStatus()`, and
+   * `parseAction()` calls stay in that thread; create a fresh facade for each
+   * independent top-level message).
+   */
   readonly threadTs?: string;
   /**
    * Whether the target thread root already has replies.
@@ -176,7 +182,8 @@ export interface SlackThreadFacade extends SlackContext {
    * Set or clear the assistant status indicator via `assistant.threads.setStatus`
    * (or the code-channel session status). Pass `null` to clear.
    * Slack requires `thread_ts` for `assistant.threads.setStatus`, so this is a
-   * no-op when `threadTs` is empty outside a code channel.
+   * no-op outside a code channel until a thread timestamp is bound (either via
+   * `threadTs` or after the first ordinary post latches one).
    */
   setStatus(status: string | null): Promise<void>;
 
