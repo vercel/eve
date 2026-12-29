@@ -27,7 +27,6 @@ export interface LocalGoalsHostOptions {
   readonly ownerHandle?: string;
   readonly ownerUserId?: string;
   readonly transport?: GoalTransport;
-  readonly allowUnmeteredUsage?: boolean;
   readonly now?: () => Date;
 }
 
@@ -42,12 +41,7 @@ function toBudgetMicros(budgetUsd: unknown): number {
   return micros;
 }
 
-function readDefaultUsage(
-  data: unknown,
-  ctx: { readonly session: unknown },
-  eventId?: string,
-  allowUnmeteredUsage = false,
-) {
+function readDefaultUsage(data: unknown, ctx: { readonly session: unknown }, eventId?: string) {
   if (!data || typeof data !== "object") return null;
   const record = data as Record<string, unknown>;
   const sessionObj = ctx.session as { id?: unknown } | null | undefined;
@@ -73,7 +67,7 @@ function readDefaultUsage(
     const tokens =
       (typeof usageObj.inputTokens === "number" ? usageObj.inputTokens : 0) +
       (typeof usageObj.outputTokens === "number" ? usageObj.outputTokens : 0);
-    if (tokens > 0 && !allowUnmeteredUsage) {
+    if (tokens > 0) {
       return { sessionId, unmetered: true as const };
     }
   }
@@ -106,7 +100,6 @@ function readDefaultUsage(
 /** Create a GoalsHost using Board for coordination/visibility and libSQL/SQLite for atomic spend and stop accounting. */
 export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): GoalsHost {
   const now = options.now ?? (() => new Date());
-  const allowUnmeteredUsage = options.allowUnmeteredUsage === true;
   const store =
     options.store ??
     (options.libsql
@@ -261,7 +254,7 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         return halted;
       },
       readUsage(event, ctx, eventId) {
-        return readDefaultUsage(event, ctx, eventId, allowUnmeteredUsage);
+        return readDefaultUsage(event, ctx, eventId);
       },
       now,
     },
@@ -280,7 +273,6 @@ export function resolveGoalsHost(): GoalsHost {
       board: extension.config?.board,
       libsql: extension.config?.libsql,
       dir: extension.config?.dir,
-      allowUnmeteredUsage: extension.config?.allowUnmeteredUsage,
     });
   }
   return cachedDefaultHost;

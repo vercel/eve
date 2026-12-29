@@ -98,6 +98,12 @@ export function createFileGoalStore(dir: string, now: () => Date = () => new Dat
     const insertSession = db.prepare(
       "INSERT OR IGNORE INTO goal_sessions (session_id, goal_slug, outcome) VALUES (?, ?, ?)",
     );
+    const insertUsageKey = db.prepare(
+      "INSERT OR IGNORE INTO goal_usage_keys (goal_slug, idempotency_key) VALUES (?, ?)",
+    );
+    const insertEvent = db.prepare(
+      "INSERT OR IGNORE INTO goal_events (goal_slug, seq, event_json, recorded_at) VALUES (?, ?, ?, ?)",
+    );
     const ts = now().toISOString();
     for (const entry of entries) {
       if (!entry.endsWith(".json")) continue;
@@ -109,7 +115,12 @@ export function createFileGoalStore(dir: string, now: () => Date = () => new Dat
       }
       if (!parsed || typeof parsed !== "object") continue;
       if (entry === "_sessions.json") {
-        for (const [sid, val] of Object.entries(parsed as Record<string, unknown>)) {
+        const root = parsed as Record<string, unknown>;
+        const sessionsMap =
+          root.sessions && typeof root.sessions === "object"
+            ? (root.sessions as Record<string, unknown>)
+            : root;
+        for (const [sid, val] of Object.entries(sessionsMap)) {
           if (typeof val === "string") {
             insertSession.run(sid, val, null);
           } else if (
@@ -117,13 +128,23 @@ export function createFileGoalStore(dir: string, now: () => Date = () => new Dat
             typeof val === "object" &&
             typeof (val as { goalSlug?: unknown }).goalSlug === "string"
           ) {
-            const v = val as { goalSlug: string; outcome?: unknown };
-            insertSession.run(sid, v.goalSlug, typeof v.outcome === "string" ? v.outcome : null);
+            const v = val as { goalSlug: string; settled?: unknown; outcome?: unknown };
+            const outcome =
+              typeof v.settled === "string"
+                ? v.settled
+                : typeof v.outcome === "string"
+                  ? v.outcome
+                  : null;
+            insertSession.run(sid, v.goalSlug, outcome);
           }
         }
         continue;
       }
-      const g = parsed as Record<string, unknown>;
+      const root = parsed as Record<string, unknown>;
+      const g =
+        root.record && typeof root.record === "object"
+          ? (root.record as Record<string, unknown>)
+          : root;
       if (typeof g.slug !== "string" || typeof g.goal !== "string" || typeof g.state !== "string") {
         continue;
       }
@@ -144,6 +165,32 @@ export function createFileGoalStore(dir: string, now: () => Date = () => new Dat
         typeof g.createdAt === "string" ? g.createdAt : ts,
         typeof g.updatedAt === "string" ? g.updatedAt : ts,
       );
+      if (Array.isArray(root.usageKeys)) {
+        for (const key of root.usageKeys) {
+          if (typeof key === "string" && key.length > 0) {
+            insertUsageKey.run(g.slug, key);
+          }
+        }
+      }
+      if (Array.isArray(root.events)) {
+        for (const ev of root.events) {
+          if (
+            ev &&
+            typeof ev === "object" &&
+            typeof (ev as { seq?: unknown }).seq === "number" &&
+            (ev as { event?: unknown }).event &&
+            typeof (ev as { event?: unknown }).event === "object"
+          ) {
+            const stored = ev as { seq: number; recordedAt?: unknown; event: unknown };
+            insertEvent.run(
+              g.slug,
+              stored.seq,
+              JSON.stringify(stored.event),
+              typeof stored.recordedAt === "string" ? stored.recordedAt : ts,
+            );
+          }
+        }
+      }
     }
   });
 

@@ -37,6 +37,7 @@ async function resolveGoalSlug(
   return row?.goalSlug;
 }
 export function createGoalHook(getEnforcement: () => GoalEnforcement) {
+  const fencedGoals = new Set<string>();
   return defineHook({
     events: {
       async "model.requested"(_event, ctx) {
@@ -45,6 +46,13 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         const attrs = ctx.session.auth?.current?.attributes as AttrMap;
         const goalSlug = await resolveGoalSlug(enforcement.ledger, sessionId, attrs);
         if (!goalSlug) return;
+
+        if (fencedGoals.has(goalSlug)) {
+          log("goal.hook.model_cancelled", { goalSlug, sessionId, reason: "goal_halted" });
+          ctx.cancel("goal_halted");
+          ctx.end?.("goal_halted");
+          return;
+        }
 
         if (await enforcement.ledger.isHalted(goalSlug)) {
           log("goal.hook.model_cancelled", { goalSlug, sessionId, reason: "goal_halted" });
@@ -174,6 +182,7 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             ...counts,
           });
         } catch (error) {
+          fencedGoals.add(goalSlug);
           log("goal.hook.usage_record_failed", {
             goalSlug,
             sessionId,
@@ -181,16 +190,28 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
           });
           ctx.cancel("usage_accounting_failed");
           ctx.end?.("usage_accounting_failed");
-          await enforcement.ledger.settleSession(sessionId, "canceled");
-          void Promise.resolve()
-            .then(() => enforcement.halt(goalSlug, "failed", "usage_accounting_failed", sessionId))
-            .catch((haltErr) => {
-              log("goal.hook.halt_failed", {
-                goalSlug,
-                sessionId,
-                error: haltErr instanceof Error ? haltErr.message : String(haltErr),
-              });
+          const [haltRes, settleRes] = await Promise.allSettled([
+            enforcement.halt(goalSlug, "failed", "usage_accounting_failed", sessionId),
+            enforcement.ledger.settleSession(sessionId, "canceled"),
+          ]);
+          if (haltRes.status === "rejected") {
+            log("goal.hook.halt_failed", {
+              goalSlug,
+              sessionId,
+              error:
+                haltRes.reason instanceof Error ? haltRes.reason.message : String(haltRes.reason),
             });
+          }
+          if (settleRes.status === "rejected") {
+            log("goal.hook.settle_failed", {
+              goalSlug,
+              sessionId,
+              error:
+                settleRes.reason instanceof Error
+                  ? settleRes.reason.message
+                  : String(settleRes.reason),
+            });
+          }
           return;
         }
 

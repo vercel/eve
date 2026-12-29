@@ -31,6 +31,5 @@ export default defineExtension({
       )
       .optional(),
     dir: z.string().min(1).optional(),
-    allowUnmeteredUsage: z.boolean().optional(),
   }),
 });

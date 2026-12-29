@@ -89,35 +89,60 @@ export function createLibsqlGoalStore(
           balance_after_micros INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY (goal_slug, idempotency_key)
         )`);
-        const colsRes = await client.execute("PRAGMA table_info(goal_usage_keys)");
-        const existingCols = new Set(colsRes.rows.map((r) => String(r.name ?? "")));
-        if (!existingCols.has("cost_usd_micros")) {
-          await client.execute(
-            "ALTER TABLE goal_usage_keys ADD COLUMN cost_usd_micros INTEGER NOT NULL DEFAULT 0",
+        const needsUpgrade = async (exec: LibsqlExecutor) => {
+          const colsRes = await exec.execute("PRAGMA table_info(goal_usage_keys)");
+          const existingCols = new Set(colsRes.rows.map((r) => String(r.name ?? "")));
+          const trigRes = await exec.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'goal_usage_keys_after_insert'",
           );
+          const trigSql = typeof trigRes.rows[0]?.sql === "string" ? trigRes.rows[0].sql : "";
+          return {
+            missingCost: !existingCols.has("cost_usd_micros"),
+            missingRecordedAt: !existingCols.has("recorded_at"),
+            missingBalance: !existingCols.has("balance_after_micros"),
+            missingTrigger: !trigSql.includes("balance_after_micros"),
+          };
+        };
+        const pre = await needsUpgrade(client);
+        if (pre.missingCost || pre.missingRecordedAt || pre.missingBalance || pre.missingTrigger) {
+          const tx = await client.transaction("write");
+          try {
+            const cur = await needsUpgrade(tx);
+            if (cur.missingCost) {
+              await tx.execute(
+                "ALTER TABLE goal_usage_keys ADD COLUMN cost_usd_micros INTEGER NOT NULL DEFAULT 0",
+              );
+            }
+            if (cur.missingRecordedAt) {
+              await tx.execute(
+                "ALTER TABLE goal_usage_keys ADD COLUMN recorded_at TEXT NOT NULL DEFAULT ''",
+              );
+            }
+            if (cur.missingBalance) {
+              await tx.execute(
+                "ALTER TABLE goal_usage_keys ADD COLUMN balance_after_micros INTEGER NOT NULL DEFAULT 0",
+              );
+            }
+            if (cur.missingTrigger) {
+              await tx.execute("DROP TRIGGER IF EXISTS goal_usage_keys_after_insert");
+              await tx.execute(`CREATE TRIGGER goal_usage_keys_after_insert
+                AFTER INSERT ON goal_usage_keys
+                BEGIN
+                  UPDATE goals
+                  SET spent_usd_micros = spent_usd_micros + NEW.cost_usd_micros,
+                      updated_at = NEW.recorded_at
+                  WHERE slug = NEW.goal_slug;
+                  UPDATE goal_usage_keys
+                  SET balance_after_micros = (SELECT spent_usd_micros FROM goals WHERE slug = NEW.goal_slug)
+                  WHERE goal_slug = NEW.goal_slug AND idempotency_key = NEW.idempotency_key;
+                END`);
+            }
+            await tx.commit();
+          } catch (error) {
+            await tx.rollback();
+            throw error;
+          }
         }
-        if (!existingCols.has("recorded_at")) {
-          await client.execute(
-            "ALTER TABLE goal_usage_keys ADD COLUMN recorded_at TEXT NOT NULL DEFAULT ''",
-          );
-        }
-        if (!existingCols.has("balance_after_micros")) {
-          await client.execute(
-            "ALTER TABLE goal_usage_keys ADD COLUMN balance_after_micros INTEGER NOT NULL DEFAULT 0",
-          );
-        }
-        await client.execute("DROP TRIGGER IF EXISTS goal_usage_keys_after_insert");
-        await client.execute(`CREATE TRIGGER goal_usage_keys_after_insert
-          AFTER INSERT ON goal_usage_keys
-          BEGIN
-            UPDATE goals
-            SET spent_usd_micros = spent_usd_micros + NEW.cost_usd_micros,
-                updated_at = NEW.recorded_at
-            WHERE slug = NEW.goal_slug;
-            UPDATE goal_usage_keys
-            SET balance_after_micros = (SELECT spent_usd_micros FROM goals WHERE slug = NEW.goal_slug)
-            WHERE goal_slug = NEW.goal_slug AND idempotency_key = NEW.idempotency_key;
-          END`);
         await client.execute(`CREATE TABLE IF NOT EXISTS goal_sessions (
           session_id TEXT PRIMARY KEY,
           goal_slug TEXT NOT NULL,
@@ -130,7 +155,10 @@ export function createLibsqlGoalStore(
           recorded_at TEXT NOT NULL,
           PRIMARY KEY (goal_slug, seq)
         )`);
-      })();
+      })().catch((error) => {
+        initialized = undefined;
+        throw error;
+      });
     }
     await initialized;
   }

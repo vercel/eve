@@ -823,40 +823,102 @@ describe("createGoalHook", () => {
     const legacyDir = await mkdtemp(join(tmpdir(), "eve-goals-legacy-json-"));
     try {
       await writeFile(
-        join(legacyDir, "goal-legacy.json"),
+        join(legacyDir, "goal-legacy-canceled.json"),
         JSON.stringify({
-          slug: "goal-legacy",
-          goal: "Legacy canceled goal",
-          state: "canceled",
-          ownerUserId: "u1",
-          teamId: "t1",
-          scopeId: "sc1",
-          kickoffThread: "thread-legacy",
-          budgetUsdMicros: 1_000_000,
-          spentUsdMicros: 200_000,
-          deadlineAt: null,
-          reason: "user_stop",
-          createdAt: "2026-01-01T00:00:00.000Z",
-          updatedAt: "2026-01-01T00:00:00.000Z",
+          record: {
+            slug: "goal-legacy-canceled",
+            goal: "Legacy canceled goal",
+            state: "canceled",
+            ownerUserId: "u1",
+            teamId: "t1",
+            scopeId: "sc1",
+            kickoffThread: "thread-legacy-1",
+            budgetUsdMicros: 1_000_000,
+            spentUsdMicros: 200_000,
+            deadlineAt: null,
+            reason: "user_stop",
+            repo: null,
+            metricCmd: null,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+          seq: 1,
+          events: [
+            {
+              seq: 1,
+              recordedAt: "2026-01-01T00:00:00.000Z",
+              event: { type: "created", goal: "Legacy canceled goal" },
+            },
+          ],
+          usageKeys: ["legacy-key-1"],
+        }),
+        "utf8",
+      );
+      await writeFile(
+        join(legacyDir, "goal-legacy-expired.json"),
+        JSON.stringify({
+          record: {
+            slug: "goal-legacy-expired",
+            goal: "Legacy expired goal",
+            state: "running",
+            ownerUserId: "u1",
+            teamId: "t1",
+            scopeId: "sc1",
+            kickoffThread: "thread-legacy-2",
+            budgetUsdMicros: 1_000_000,
+            spentUsdMicros: 100_000,
+            deadlineAt: "2025-01-01T00:00:00.000Z",
+            reason: null,
+            repo: null,
+            metricCmd: null,
+            createdAt: "2025-01-01T00:00:00.000Z",
+            updatedAt: "2025-01-01T00:00:00.000Z",
+          },
+          seq: 0,
+          events: [],
+          usageKeys: ["legacy-exp-1"],
         }),
         "utf8",
       );
       await writeFile(
         join(legacyDir, "_sessions.json"),
-        JSON.stringify({ "worker-legacy": { goalSlug: "goal-legacy" } }),
+        JSON.stringify({
+          sessions: {
+            "worker-legacy-canceled": { goalSlug: "goal-legacy-canceled" },
+            "worker-legacy-expired": { goalSlug: "goal-legacy-expired" },
+          },
+        }),
         "utf8",
       );
       const migratedStore = createFileGoalStore(legacyDir);
-      assert.equal((await migratedStore.get("goal-legacy"))?.state, "canceled");
-      assert.equal((await migratedStore.findSession("worker-legacy"))?.goalSlug, "goal-legacy");
+      assert.equal((await migratedStore.get("goal-legacy-canceled"))?.state, "canceled");
+      assert.equal(
+        (await migratedStore.findSession("worker-legacy-canceled"))?.goalSlug,
+        "goal-legacy-canceled",
+      );
+      assert.equal((await migratedStore.listEvents("goal-legacy-canceled")).length, 1);
+      const replayCheck = await migratedStore.recordUsage({
+        idempotencyKey: "legacy-key-1",
+        goalSlug: "goal-legacy-canceled",
+        sessionId: "worker-legacy-canceled",
+        costUsdMicros: 100_000,
+      });
+      assert.equal(replayCheck.applied, false);
+      assert.equal(replayCheck.spentUsdMicros, 200_000);
 
-      const legacyHost = createLocalGoalsHost({ store: migratedStore });
+      const legacyHost = createLocalGoalsHost({
+        store: migratedStore,
+        now: () => new Date("2026-01-01T00:00:00.000Z"),
+      });
       const legacyHook = createGoalHook(() => legacyHost.enforcement);
       const onModelRequested = legacyHook.events["model.requested"];
       assert.ok(onModelRequested);
-      const legacyTurn = mkCtx("worker-legacy");
-      await onModelRequested({} as never, legacyTurn.ctx as never);
-      assert.deepEqual(legacyTurn.cancelled, ["goal_halted"]);
+      const canceledTurn = mkCtx("worker-legacy-canceled");
+      await onModelRequested({} as never, canceledTurn.ctx as never);
+      assert.deepEqual(canceledTurn.cancelled, ["goal_halted"]);
+      const expiredTurn = mkCtx("worker-legacy-expired");
+      await onModelRequested({} as never, expiredTurn.ctx as never);
+      assert.deepEqual(expiredTurn.cancelled, ["timeout"]);
     } finally {
       await rm(legacyDir, { recursive: true, force: true });
     }
@@ -936,6 +998,35 @@ describe("createGoalHook", () => {
       assert.equal(rec.spentUsdMicros, 600_000);
       assert.equal((await upgradedStore.get("goal-upgraded"))?.spentUsdMicros, 600_000);
 
+      let dropTriggerSeen = false;
+      const guardedClient: LibsqlClient = {
+        async execute(stmt) {
+          const sql = typeof stmt === "string" ? stmt : stmt.sql;
+          if (/DROP\s+TRIGGER/iu.test(sql)) dropTriggerSeen = true;
+          return upgradeClient.execute(stmt);
+        },
+        transaction: upgradeClient.transaction,
+      };
+      const secondStore = createLibsqlGoalStore(guardedClient);
+      const [r1, r2] = await Promise.all([
+        secondStore.recordUsage({
+          idempotencyKey: "upg-concurrent-1",
+          goalSlug: "goal-upgraded",
+          sessionId: "s-upg",
+          costUsdMicros: 150_000,
+        }),
+        upgradedStore.recordUsage({
+          idempotencyKey: "upg-concurrent-2",
+          goalSlug: "goal-upgraded",
+          sessionId: "s-upg",
+          costUsdMicros: 250_000,
+        }),
+      ]);
+      assert.equal(dropTriggerSeen, false);
+      assert.equal(r1.applied, true);
+      assert.equal(r2.applied, true);
+      assert.equal((await upgradedStore.get("goal-upgraded"))?.spentUsdMicros, 1_000_000);
+
       const failStore = createMemoryGoalStore();
       await failStore.create({
         slug: "goal-fail-closed",
@@ -948,6 +1039,12 @@ describe("createGoalHook", () => {
         ...failStore,
         async recordUsage() {
           throw new Error("Simulated ledger write outage");
+        },
+        async settleSession() {
+          throw new Error("Simulated settleSession write outage");
+        },
+        async halt() {
+          throw new Error("Simulated halt write outage");
         },
       };
       const failHost = createLocalGoalsHost({ store: throwingStore });
@@ -973,8 +1070,6 @@ describe("createGoalHook", () => {
         { ...errTurn.ctx, occurrence: { idempotencyKey: "err-key-1" } } as never,
       );
       assert.deepEqual(errTurn.cancelled, ["usage_accounting_failed"]);
-      await new Promise((r) => setTimeout(r, 10));
-      assert.equal((await failStore.get("goal-fail-closed"))?.state, "failed");
       const blockedNext = mkCtx("worker-err");
       await onModel({} as never, blockedNext.ctx as never);
       assert.deepEqual(blockedNext.cancelled, ["goal_halted"]);
