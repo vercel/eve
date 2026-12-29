@@ -293,6 +293,17 @@ export async function searchDirectoryCatalog(input: {
   }
 
   if (namespace !== undefined && candidates.length === 0 && unavailable.length === 0) {
+    if (namespace === BUILT_IN_NAMESPACE) {
+      // No deferred entry may live under eve__, so an eve__ name scopes to nothing:
+      // search the words after it instead of discarding them.
+      const rest = query.trim().split(/\s+/u).slice(1).join(" ");
+      if (!isEmptyQuery(rest)) {
+        return await searchDirectoryCatalog({ ...input, input: { ...input.input, query: rest } });
+      }
+      throw new Error(
+        `"${BUILT_IN_NAMESPACE}__" names are eve's built-in tools, already in your tool list when available; call ${searchToolName} with plain words to find other entries.`,
+      );
+    }
     throw new Error(
       unknownNamespaceMessage(
         namespace,
@@ -373,6 +384,8 @@ function unknownNamespaceMessage(
       : `Find names in the catalog listing or your tool list, or call ${searchToolName} with plain words.`;
   return `No entries are named "${namespace}__…". ${hint}`;
 }
+
+const BUILT_IN_NAMESPACE = "eve";
 
 function parseNamespace(query: string): string | undefined {
   const word = (query.trim().split(/\s+/u)[0] ?? "").replace(/^[^A-Za-z0-9_-]+/u, "");

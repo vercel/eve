@@ -770,6 +770,15 @@ describe("search", () => {
         for (const getToolMetadata of outside) expect(getToolMetadata).not.toHaveBeenCalled();
       }
     });
+
+    it("searches the words after an eve__ built-in name, which no deferred entry can own", async () => {
+      const { search } = await namespaced();
+
+      expect(names(await search({ query: "eve__reply export ledger" }))[0]).toBe("export_ledger");
+      await expect(search({ query: "eve__reply" })).rejects.toThrow(
+        '"eve__" names are eve\'s built-in tools, already in your tool list when available; call eve__search with plain words to find other entries.',
+      );
+    });
   });
 
   it("deduplicates completeConnectionSignIn per connection across concurrent searchConnection and extraCollectors", async () => {
