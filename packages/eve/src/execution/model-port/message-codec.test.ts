@@ -1110,11 +1110,12 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
       agent: {
         harness: defineHarness({
           compact: async (ctx) => {
+            const history = await ctx.getHistory();
             seenHistoryShapes.push(
-              ctx.history.map((m) => (m.role === "user" ? `user:${m.kind ?? ""}` : m.role)),
+              history.map((m) => (m.role === "user" ? `user:${m.kind ?? ""}` : m.role)),
             );
             if (!ctx.requested) return undefined;
-            const keptUser = ctx.history.find((m) => m.role === "user" && m.kind === "user");
+            const keptUser = history.find((m) => m.role === "user" && m.kind === "user");
             return [
               {
                 content: "Compacted summary.",
@@ -1177,5 +1178,26 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
     expect(folded[2]).toMatchObject({ content: "State snapshot", kind: "context.state" });
     expect(folded[3]).toMatchObject({ content: "Loaded memory", kind: "memory.load" });
     expect(folded[4]).toMatchObject({ content: "Actual user prompt", kind: "user" });
+  });
+
+  it("deep-freezes decoded messages, caches frozen round-trips, and avoids stale cache hits on mutable caller objects", () => {
+    const sdk: ModelMessage = { content: [{ text: "hello", type: "text" }], role: "user" };
+    const decodedFirst = fromAiSdkMessage(sdk);
+    expect(Object.isFrozen(decodedFirst)).toBe(true);
+    expect(Object.isFrozen(decodedFirst.content)).toBe(true);
+    expect(Object.isFrozen((decodedFirst.content as readonly unknown[])[0])).toBe(true);
+    expect(fromAiSdkMessage(sdk)).toBe(decodedFirst);
+    expect(fromAiSdkMessages([sdk])[0]).toBe(decodedFirst);
+
+    const encodedFirst = toAiSdkMessage(decodedFirst);
+    expect(Object.isFrozen(encodedFirst)).toBe(true);
+    expect(toAiSdkMessage(decodedFirst)).toBe(encodedFirst);
+    expect(toAiSdkMessages([decodedFirst])[0]).toBe(encodedFirst);
+    expect(encodedFirst).not.toBe(sdk);
+
+    const mutable: { content: string; role: "user" } = { content: "first", role: "user" };
+    expect(toAiSdkMessage(mutable).content).toBe("first");
+    mutable.content = "mutated";
+    expect(toAiSdkMessage(mutable).content).toBe("mutated");
   });
 });

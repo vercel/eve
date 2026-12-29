@@ -11,7 +11,12 @@ import {
   MERGED,
 } from "./fixtures.js";
 import type { RecoveryWrite } from "../../extension/lib/storage.js";
-import type { Active, Experiment, ReviewFeedback } from "../../extension/lib/types.js";
+import type {
+  Active,
+  Experiment,
+  InvestigationRecord,
+  ReviewFeedback,
+} from "../../extension/lib/types.js";
 
 const c = config();
 let metadata = evidence();
@@ -1863,4 +1868,422 @@ test("cycle reports keep correction outcomes separate from opt-in, person-weight
   } finally {
     c.telemetry.transcripts = undefined;
   }
+});
+
+test("recently rejected correction findings cool down across bases so classification findings can run, and break out on a spike", async (t) => {
+  const { digest } = await import("../../extension/lib/config.js");
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(GitHub.prototype, "main", async () => MERGED);
+
+  const makeWindow = (correctionCount: number, totalTurns: number) => {
+    const turns = Array.from({ length: totalTurns }, (_, i) =>
+      observation(i, {
+        kind: "turn",
+        target: "agent",
+        session: `s-${i}`,
+        turn: `t-${i}`,
+        principal: `PRIVATE-p-${i % 4}`,
+        revision: MERGED,
+      }),
+    );
+    const feedbackObs = Array.from({ length: correctionCount }, (_, i) =>
+      observation(100 + i, {
+        kind: "feedback",
+        target: "agent",
+        session: `s-${i}`,
+        turn: `t-${i}`,
+        principal: `PRIVATE-p-${i % 4}`,
+        feedback: "correction",
+        confidence: 1,
+      }),
+    );
+    const toolObs = Array.from({ length: 6 }, (_, i) =>
+      observation(200 + i, {
+        kind: "tool",
+        target: "slack",
+        session: `s-${i}`,
+        turn: `t-${i}`,
+        principal: `PRIVATE-p-${i % 4}`,
+        outcome: "failed",
+        error: { code: "CALL_FAILED" },
+        attributes: { errorShape: "shape-unavailable", status: "unavailable" },
+      }),
+    );
+    return [...turns, ...feedbackObs, ...toolObs];
+  };
+
+  reset(experiment());
+  active.experiment = null;
+  const correctionId = digest(["agent", "correction"]).slice(0, 24);
+  records.set("experiment:prior-rejection", {
+    ...experiment(),
+    id: "prior-rejection",
+    base: BASE,
+    status: "rejected",
+    createdAt: now - 12 * 3600 * 1000,
+    updatedAt: now - 12 * 3600 * 1000,
+    finding: {
+      id: correctionId,
+      target: "agent",
+      metric: "correction",
+      count: 4,
+      samples: 40,
+      principals: 4,
+      summary: "4/40 corrected",
+    },
+  });
+  observationWindow = { complete: true, values: makeWindow(4, 40) };
+  const cooled = await prepare(ctx);
+  assert.equal(cooled.action, "analyze");
+  assert.equal(active.experiment!.finding.metric, "classification");
+  assert.equal(active.experiment!.finding.target, "slack");
+
+  reset(experiment());
+  active.experiment = null;
+  records.set("experiment:prior-rejection", {
+    ...experiment(),
+    id: "prior-rejection",
+    base: BASE,
+    status: "rejected",
+    createdAt: now - 12 * 3600 * 1000,
+    updatedAt: now - 12 * 3600 * 1000,
+    finding: {
+      id: correctionId,
+      target: "agent",
+      metric: "correction",
+      count: 4,
+      samples: 40,
+      principals: 4,
+      summary: "4/40 corrected",
+    },
+  });
+  observationWindow = { complete: true, values: makeWindow(8, 40) };
+  const spiked = await prepare({ ...ctx, callId: "spike" });
+  assert.equal(spiked.action, "analyze");
+  assert.equal(active.experiment!.finding.metric, "correction");
+  const payload = JSON.parse(spiked.payload!);
+  assert.equal(payload.experiment.evidence.correctionAttribution.turns, 8);
+  assert.equal(payload.experiment.evidence.correctionAttribution.tools[0].target, "slack");
+  assert.equal(payload.experiment.evidence.correctionAttribution.tools[0].failedTurns, 6);
+  assert.equal(payload.experiment.evidence.correctionAttribution.revisions[0].corrections, 8);
+  assert.ok(!spiked.payload!.includes("PRIVATE"));
+});
+
+test("no-action advances through the top-10 queue in the same cycle, records investigation memory, and skips declined findings on the next base", async (t) => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let currentBase = BASE;
+  t.mock.method(GitHub.prototype, "main", async () => currentBase);
+
+  const values = [
+    ...Array.from({ length: 10 }, (_, i) =>
+      observation(i, {
+        kind: "turn",
+        target: "agent",
+        session: `s-${i}`,
+        turn: `t-${i}`,
+        principal: `p-${i % 4}`,
+        revision: BASE,
+      }),
+    ),
+    ...Array.from({ length: 4 }, (_, i) =>
+      observation(100 + i, {
+        kind: "feedback",
+        target: "agent",
+        session: `s-${i}`,
+        turn: `t-${i}`,
+        principal: `p-${i % 4}`,
+        feedback: "correction",
+        confidence: 1,
+      }),
+    ),
+    ...Array.from({ length: 5 }, (_, i) =>
+      observation(200 + i, {
+        kind: "tool",
+        target: "slack",
+        session: `s-cls-${i}`,
+        turn: `t-cls-${i}`,
+        principal: `p-cls-${i}`,
+        outcome: "failed",
+        error: { code: "CALL_FAILED" },
+        attributes: { errorShape: "shape-slack-unavailable", status: "unavailable" },
+      }),
+    ),
+    ...Array.from({ length: 6 }, (_, i) =>
+      observation(300 + i, {
+        kind: "tool",
+        target: "git__gh",
+        session: `s-gh-${i}`,
+        turn: `t-gh-${i}`,
+        principal: `p-gh-${i}`,
+        outcome: "failed",
+        attributes: { failure: "gh api:jq_parse", errorCategory: "jq_parse" },
+      }),
+    ),
+  ];
+
+  reset(experiment());
+  active.experiment = null;
+  observationWindow = { complete: true, values };
+  const first = await prepare(ctx);
+  assert.equal(first.action, "analyze");
+  active.experiment!.coordinatorSession = "coord-session-1";
+  const firstFinding = active.experiment!.finding;
+  assert.equal(firstFinding.metric, "correction");
+  assert.ok((active.experiment!.queue?.length ?? 0) >= 2);
+  assert.equal(JSON.parse(first.payload!).experiment.queue, undefined);
+
+  const second = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: firstFinding.id,
+      decision: "no-action",
+      reason: "Corrections do not cluster on one cause.",
+    }),
+  );
+  assert.equal(second.action, "analyze");
+  assert.equal(active.experiment!.coordinatorSession, "coord-session-1");
+  const secondFinding = active.experiment!.finding;
+  assert.equal(secondFinding.metric, "classification");
+  assert.equal(secondFinding.target, "slack");
+  assert.equal(active.experiment!.triage?.length, 1);
+  assert.equal(active.experiment!.triage?.[0]?.finding.id, firstFinding.id);
+  const firstRecord = records.get(`investigation:${firstFinding.id}`) as {
+    lastOutcome: string;
+    consecutiveRejections: number;
+    createdAt: number;
+    updatedAt: number;
+  };
+  assert.equal(firstRecord.lastOutcome, "no-action");
+  assert.equal(firstRecord.consecutiveRejections, 1);
+  assert.equal(firstRecord.createdAt, now);
+  assert.equal(firstRecord.updatedAt, now);
+
+  const third = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: secondFinding.id,
+      decision: "no-action",
+      reason: "Cannot distinguish slack unavailable at boundary yet.",
+    }),
+  );
+  assert.equal(third.action, "analyze");
+  const thirdFinding = active.experiment!.finding;
+  assert.equal(thirdFinding.metric, "failure");
+  assert.equal(thirdFinding.target, "git__gh");
+  assert.equal(active.experiment!.triage?.length, 2);
+
+  const coding = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: thirdFinding.id,
+      hypothesis: "gh api calls pass invalid jq expressions.",
+      change: "Validate or guide jq expressions before invoking gh api.",
+      regression: "Synthetic invalid jq expression is rejected cleanly.",
+    }),
+  );
+  assert.equal(coding.action, "code");
+  assert.equal(active.experiment!.queue, undefined);
+  assert.equal(JSON.parse(coding.payload!).queue, undefined);
+  const report = await finish(active.lease);
+  assert.equal(report.triage?.length, 2);
+  assert.equal(report.findings.length, 3);
+
+  currentBase = MERGED;
+  const savedInvestigations = new Map(
+    [...records].filter(([key]) => key.startsWith("investigation:")),
+  );
+  reset(experiment());
+  for (const [key, value] of savedInvestigations) records.set(key, value);
+  active.experiment = null;
+  observationWindow = { complete: true, values };
+  const nextCycle = await prepare({ ...ctx, callId: "next-base" });
+  assert.equal(nextCycle.action, "analyze");
+  assert.notEqual(active.experiment!.finding.id, firstFinding.id);
+  assert.notEqual(active.experiment!.finding.id, secondFinding.id);
+  assert.equal(active.experiment!.finding.target, "git__gh");
+});
+
+test("proposal preserves rejection streak so closing its PR advances cooldown to 4 days, and merging clears it", async (t) => {
+  const { digest } = await import("../../extension/lib/config.js");
+  const { isFindingCooledDown } = await import("../../extension/lib/analyze.js");
+  const day = 86_400_000;
+  let now = 10 * day;
+  t.mock.method(Date, "now", () => now);
+  const finding = {
+    id: digest(["search", "failure"]).slice(0, 24),
+    target: "search",
+    metric: "failure" as const,
+    count: 4,
+    samples: 10,
+    principals: 2,
+    summary: "Four failures",
+  };
+  reset({
+    ...experiment(),
+    base: BASE,
+    status: "analyzing",
+    finding,
+    attempts: 0,
+  });
+  await acceptAnalysis(
+    active.lease,
+    JSON.stringify({ findingId: finding.id, decision: "no-action", reason: "First decline" }),
+  );
+  let record = records.get(`investigation:${finding.id}`) as InvestigationRecord;
+  assert.equal(record.consecutiveRejections, 1);
+  assert.equal(record.totalInvestigations, 1);
+  const initialCreatedAt = record.createdAt;
+
+  now += 2 * day;
+  active.lease.until = now + 60_000;
+  active.experiment = {
+    ...experiment(),
+    base: HEAD,
+    status: "analyzing",
+    finding,
+    attempts: 0,
+  };
+  await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: finding.id,
+      hypothesis: "Fix retry bug",
+      change: "Retry on transient error",
+      regression: "Check retry succeeds once",
+    }),
+  );
+  record = records.get(`investigation:${finding.id}`) as InvestigationRecord;
+  assert.equal(record.lastOutcome, "proposed");
+  assert.equal(record.consecutiveRejections, 1);
+  assert.equal(record.totalInvestigations, 2);
+  assert.equal(record.createdAt, initialCreatedAt);
+  assert.equal(record.updatedAt, now);
+
+  active.experiment!.status = "review";
+  active.experiment!.candidate = candidate();
+  prState = { state: "closed", merged: false };
+  await advance(active.lease);
+  record = records.get(`investigation:${finding.id}`) as InvestigationRecord;
+  assert.equal(record.lastOutcome, "rejected");
+  assert.equal(record.consecutiveRejections, 2);
+  assert.equal(record.totalInvestigations, 2);
+  assert.equal(
+    isFindingCooledDown(finding, [], MERGED, now + 3 * day, [record]),
+    true,
+    "second rejection after proposed PR cools down past day 3 (4-day backoff)",
+  );
+
+  now += 4 * day;
+  active.lease.until = now + 60_000;
+  active.experiment = {
+    ...experiment(),
+    base: MERGED,
+    status: "review",
+    finding,
+    candidate: { ...candidate(), base: MERGED },
+    verifiedHead: HEAD,
+  };
+  prState = { state: "closed", merged: true, head: { sha: HEAD }, merge_commit_sha: MERGED };
+  t.mock.method(GitHub.prototype, "api", async (path: string) =>
+    path.includes("/commits/")
+      ? { commit: { verification: { verified: true } } }
+      : { id: 1, full_name: "fixture/agent" },
+  );
+  await advance(active.lease);
+  record = records.get(`investigation:${finding.id}`) as typeof record;
+  assert.equal(record.lastOutcome, "merged");
+  assert.equal(record.consecutiveRejections, 0);
+});
+
+test("storage failure during no-action handoff keeps the queue intact for retry without double-counting", async (t) => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const first = {
+    id: "finding-one",
+    target: "tool_a",
+    metric: "failure" as const,
+    count: 3,
+    samples: 10,
+    principals: 2,
+    summary: "First",
+  };
+  const second = {
+    id: "finding-two",
+    target: "tool_b",
+    metric: "failure" as const,
+    count: 2,
+    samples: 10,
+    principals: 2,
+    summary: "Second",
+  };
+  reset({
+    ...experiment(),
+    base: BASE,
+    status: "analyzing",
+    finding: first,
+    queue: [{ finding: second }],
+    context: {
+      source: {
+        window: { from: 1, to: 2 },
+        complete: true,
+        observationsComplete: true,
+        reasons: [],
+        checks: [],
+      },
+      overview: {
+        window: { from: 1, to: 2 },
+        tools: [],
+        turns: {},
+        rejectedCalls: 0,
+        feedback: {},
+        runs: {},
+        telemetryGaps: 0,
+      },
+      otherFindings: [second],
+      history: [],
+    },
+    attempts: 0,
+  });
+  const originalPut = db.put.bind(db);
+  const originalSave = db.save.bind(db);
+  const saveMock = t.mock.method(db, "save", async () => {
+    throw new Error("Transient save error");
+  });
+  await assert.rejects(
+    acceptAnalysis(
+      active.lease,
+      JSON.stringify({ findingId: first.id, decision: "no-action", reason: "Skip first" }),
+    ),
+    /Transient save error/,
+  );
+  assert.equal(active.experiment!.status, "analyzing");
+  assert.equal(active.experiment!.queue?.length, 1);
+  assert.ok(active.experiment!.context);
+  assert.equal(records.get(`experiment:${first.id}`), undefined);
+  assert.equal(records.get(`investigation:${first.id}`), undefined);
+
+  saveMock.mock.restore();
+  db.save = originalSave;
+  const putMock = t.mock.method(db, "put", async (key: string, value: unknown) => {
+    if (key.startsWith("investigation:") || key === `experiment:${first.id}`)
+      throw new Error("Transient post-handoff error");
+    return originalPut(key, value);
+  });
+  const resumed = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({ findingId: first.id, decision: "no-action", reason: "Skip first" }),
+  );
+  putMock.mock.restore();
+  assert.equal(resumed.action, "analyze");
+  assert.equal(active.experiment!.finding.id, second.id);
+  assert.equal(active.experiment!.triage?.[0]?.finding.id, first.id);
+  assert.equal(active.experiment!.triage?.[0]?.outcome, "no-action");
+  const { isFindingCooledDown } = await import("../../extension/lib/analyze.js");
+  assert.equal(
+    isFindingCooledDown(first, [active.experiment!], MERGED, now + 3600_000, []),
+    true,
+    "committed triage record keeps the declined finding cooled down even if post-handoff puts fail",
+  );
 });

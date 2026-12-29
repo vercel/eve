@@ -1895,6 +1895,7 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkRule95(file, v);
   checkRule96WorkflowQuarantine(file, v);
   checkRule97NoFunctionToStringCacheKey(file, v);
+  checkRule98NoHarnessLayerPrepareHooks(file, v);
 }
 
 export function checkRule97NoFunctionToStringCacheKey(file, violations) {
@@ -1925,6 +1926,44 @@ export function checkRule97NoFunctionToStringCacheKey(file, violations) {
         node,
         "Never call prepare.toString() for template or cache keys — closure-captured state is invisible to source text (use an explicit revision or randomUUID()).",
       );
+    }
+  });
+}
+
+export function checkRule98NoHarnessLayerPrepareHooks(file, violations) {
+  if (isTestFile(file.posix)) return;
+  if (!file.posix.startsWith("packages/eve/src/definitions/harness/")) return;
+  const ast = file.getAst();
+  const checkMembers = (members) => {
+    for (const member of members) {
+      if (
+        (member.kind !== ts.SyntaxKind.PropertySignature &&
+          member.kind !== ts.SyntaxKind.MethodSignature) ||
+        member.name === undefined
+      ) {
+        continue;
+      }
+      const name =
+        ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)
+          ? member.name.text
+          : undefined;
+      if (name !== undefined && /^prepare[A-Z]/.test(name)) {
+        push(
+          violations,
+          98,
+          file,
+          ast,
+          member,
+          `HarnessLayer must not declare private pre-start hook "${name}". Use composable defineHarness() stages and async context getters instead.`,
+        );
+      }
+    }
+  };
+  walkAst(ast, (node) => {
+    if (ts.isTypeAliasDeclaration(node) && node.name.text === "HarnessLayer") {
+      if (ts.isTypeLiteralNode(node.type)) checkMembers(node.type.members);
+    } else if (ts.isInterfaceDeclaration(node) && node.name.text === "HarnessLayer") {
+      checkMembers(node.members);
     }
   });
 }

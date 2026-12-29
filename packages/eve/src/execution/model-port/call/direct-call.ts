@@ -164,10 +164,12 @@ export async function createDirectModelCaller(
           ) as ToolSet);
     const initialTools = publicTools ?? publicToolsFromToolSet(strippedTools);
     const initialMessages = fromAiSdkMessages(initialAiMessages);
-    const estimatedInputTokens =
-      estimateTokens(modelInstructions({ instructions: initialInstructions, profile }) ?? "") +
-      estimateTokens(initialAiMessages) +
-      (strippedTools ? estimateTokens(strippedTools) : 0);
+    let cachedEstimatedInputTokens: number | undefined;
+    const getEstimatedInputTokens = async (): Promise<number | undefined> =>
+      (cachedEstimatedInputTokens ??=
+        estimateTokens(modelInstructions({ instructions: initialInstructions, profile }) ?? "") +
+        estimateTokens(initialAiMessages) +
+        (strippedTools ? estimateTokens(strippedTools) : 0));
 
     const directAttempts = modelAttempts<DirectModelResult, AttemptModelTarget>(
       async (override, meta) => {
@@ -189,8 +191,6 @@ export async function createDirectModelCaller(
           attemptNumber + 1,
           snapshotOf(active),
           initialAiMessages,
-          initialInstructions,
-          initialTools,
           EMPTY_TOOL_DIRECTORY,
           baseRequest,
           undefined,
@@ -332,7 +332,8 @@ export async function createDirectModelCaller(
       config.harness,
       {
         abortSignal: config.abortSignal,
-        estimatedInputTokens,
+        getEstimatedInputTokens,
+        getTasks: async () => undefined,
         hasEmittedOutput: false,
         model: snapshotOf(baseTarget),
         purpose: "compaction",

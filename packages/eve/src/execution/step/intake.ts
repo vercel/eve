@@ -166,20 +166,21 @@ export async function prepareTurnInput(
   const note = (text: string) => createFrameworkUserMessage("context.instruction", text);
   const attachments = options.attachments ?? NOOP_ATTACHMENTS;
   const ephemeral = (clientContext ?? storedClientContext?.messages)?.map(note) ?? [];
-  const imported = await attachments.stageHistoryAttachments(
-    createImportedHistoryMessages(input?.history ?? [], session.history),
-    ctx,
-  );
+  const kind = frameworkMessageKindForStepInput(input);
+  const content = normalizeMessage(input?.message);
+  const [imported, staged] = await Promise.all([
+    attachments.stageHistoryAttachments(
+      createImportedHistoryMessages(input?.history ?? [], session.history),
+      ctx,
+    ),
+    content !== undefined && !consumedMessage
+      ? attachments.stageAttachmentsToSandbox(userContentOf(content), ctx)
+      : undefined,
+  ]);
   const messages: HarnessModelMessage[] = [
     ...imported,
     ...(input?.context ?? []).map((entry) => anchorToTurn(note(entry), turnId)),
   ];
-  const kind = frameworkMessageKindForStepInput(input);
-  const content = normalizeMessage(input?.message);
-  const staged =
-    content !== undefined && !consumedMessage
-      ? await attachments.stageAttachmentsToSandbox(userContentOf(content), ctx)
-      : undefined;
   const hasUserMessage = staged !== undefined && kind === undefined;
   if (staged !== undefined) {
     if (isContinuation(store, input)) {

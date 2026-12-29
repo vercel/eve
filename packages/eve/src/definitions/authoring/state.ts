@@ -1,6 +1,13 @@
 import { ContextKey } from "#context/key.js";
 import { type AlsContext, loadContext } from "#context/container.js";
-import { isInReadOnlyState, readOnlyStateStage } from "#context/read-only-state.js";
+import {
+  activeStagedStateWrites,
+  isInReadOnlyState,
+  readOnlyStateStage,
+  STAGED_STATE_UNSET,
+  type StagedStateEntry,
+  type StagedStateWrites,
+} from "#context/read-only-state.js";
 import { isInWorkflowStep } from "#context/workflow-step.js";
 import { snapshotValue } from "#shared/value-delta.js";
 
@@ -75,6 +82,21 @@ function createStateHandle<T>(name: string, initial: () => T): StateHandle<T> {
       if (isInReadOnlyState()) {
         return ctx.has(key) ? snapshotValue(ctx.require(key)) : initial();
       }
+      const staged = activeStagedStateWrites();
+      if (staged !== undefined) {
+        const entry = staged.get(key.name);
+        if (entry !== undefined) return entry.view as T;
+        if (ctx.has(key)) return snapshotValue(ctx.require(key));
+        const value = initial();
+        staged.set(key.name, {
+          base: STAGED_STATE_UNSET,
+          initialized: { value },
+          key: key as ContextKey<unknown>,
+          updates: [],
+          view: value,
+        });
+        return value;
+      }
       return editableState(ctx, key, initial);
     },
 
@@ -88,10 +110,49 @@ function createStateHandle<T>(name: string, initial: () => T): StateHandle<T> {
         );
       }
       const ctx = loadStateContext();
+      const staged = activeStagedStateWrites();
+      if (staged !== undefined) {
+        const entry = ensureStagedEntry(ctx, staged, key, initial);
+        const next = fn(snapshotValue(entry.view as T));
+        entry.updates.push(fn as (current: unknown) => unknown);
+        entry.view = next;
+        return;
+      }
       const current = editableState(ctx, key, initial);
       ctx.set(key, fn(current));
     },
   };
+}
+
+function ensureStagedEntry<T>(
+  ctx: AlsContext,
+  staged: StagedStateWrites,
+  key: ContextKey<T>,
+  initial: () => T,
+): StagedStateEntry {
+  const existing = staged.get(key.name);
+  if (existing !== undefined) return existing;
+  if (ctx.has(key)) {
+    const base = ctx.require(key);
+    const entry: StagedStateEntry = {
+      base: snapshotValue(base),
+      key: key as ContextKey<unknown>,
+      updates: [],
+      view: snapshotValue(base),
+    };
+    staged.set(key.name, entry);
+    return entry;
+  }
+  const value = initial();
+  const entry: StagedStateEntry = {
+    base: STAGED_STATE_UNSET,
+    initialized: { value },
+    key: key as ContextKey<unknown>,
+    updates: [],
+    view: value,
+  };
+  staged.set(key.name, entry);
+  return entry;
 }
 
 function editableState<T>(ctx: AlsContext, key: ContextKey<T>, initial: () => T): T {

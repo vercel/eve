@@ -40,16 +40,17 @@ function keepNativeRecord(
   recordAt: (messages: readonly ModelMessage[]) => number,
 ): NativeCompactionProfile["keepRecord"] {
   return (summarize) => async (ctx) => {
-    const at = recordAt(toAiSdkMessages(ctx.history));
+    const history = await ctx.getHistory();
+    const at = recordAt(toAiSdkMessages(history));
     if (at === -1) return await summarize(ctx);
-    const kept = ctx.history.slice(0, at + 1);
-    const rest = ctx.history.slice(at + 1);
+    const kept = history.slice(0, at + 1);
+    const rest = history.slice(at + 1);
     if (rest.length === 0) return undefined;
     const keptTokens = ctx.estimate(kept);
     const summarized = await summarize({
       ...ctx,
       fixedTokens: ctx.fixedTokens + keptTokens,
-      history: rest,
+      getHistory: async () => rest,
       tokens: Math.max(0, ctx.tokens - keptTokens),
     });
     return summarized === undefined ? undefined : [...kept, ...summarized];
@@ -73,14 +74,15 @@ export function createNativeCompactionProfile(spec: {
       if (belowThreshold(ctx, thresholdTokens(ctx.model.contextWindowTokens, fraction))) {
         return undefined;
       }
-      const at = spec.recordAt(toAiSdkMessages(ctx.history));
-      if (at !== -1 && ctx.history.slice(at + 1).every((message) => message.role === "user")) {
+      const history = await ctx.getHistory();
+      const at = spec.recordAt(toAiSdkMessages(history));
+      if (at !== -1 && history.slice(at + 1).every((message) => message.role === "user")) {
         return undefined;
       }
-      const lastNonUser = ctx.history.findLastIndex((message) => message.role !== "user");
-      const firstTrailing = lastNonUser === -1 ? ctx.history.length : lastNonUser + 1;
+      const lastNonUser = history.findLastIndex((message) => message.role !== "user");
+      const firstTrailing = lastNonUser === -1 ? history.length : lastNonUser + 1;
       const result = await ctx.call({
-        messages: ctx.history.slice(0, firstTrailing),
+        messages: history.slice(0, firstTrailing),
         promptCache: "turn",
         providerOptions: spec.triggerOptions(),
         tools: "turn",
@@ -89,7 +91,7 @@ export function createNativeCompactionProfile(spec: {
         finishReason: result.finishReason,
         messages: toAiSdkMessages(result.messages),
       });
-      return [...result.messages, ...ctx.history.slice(firstTrailing)];
+      return [...result.messages, ...history.slice(firstTrailing)];
     },
     isTrigger: spec.isTrigger,
     keepRecord: keepNativeRecord(spec.recordAt),

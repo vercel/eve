@@ -24,6 +24,8 @@ vi.mock("#shared/wait-with-signal.js", async (importOriginal) => ({
 
 const session: HarnessCallContext = {
   compact: async () => false,
+  getEstimatedInputTokens: async () => undefined,
+  getTasks: async () => undefined,
   hasEmittedOutput: false,
   model: { id: "test" },
   purpose: "turn",
