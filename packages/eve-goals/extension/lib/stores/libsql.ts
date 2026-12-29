@@ -395,6 +395,22 @@ export function createLibsqlGoalStore(
         : { goalSlug: String(row.goal_slug) };
     },
 
+    async findExpiredInFlightSession(goalSlug: string, cutoffMs: number): Promise<string | null> {
+      await ensureSchema();
+      const res = await client.execute({
+        sql: "SELECT session_id, outcome FROM goal_sessions WHERE goal_slug = ? AND outcome LIKE 'in_flight:%'",
+        args: [goalSlug],
+      });
+      for (const row of res.rows) {
+        const outcome = typeof row.outcome === "string" ? row.outcome : "";
+        const startedAtMs = Number(outcome.slice(outcome.lastIndexOf(":") + 1));
+        if (Number.isFinite(startedAtMs) && startedAtMs <= cutoffMs) {
+          return String(row.session_id);
+        }
+      }
+      return null;
+    },
+
     async settleSession(sessionId: string, outcome: string): Promise<void> {
       await ensureSchema();
       await client.execute({

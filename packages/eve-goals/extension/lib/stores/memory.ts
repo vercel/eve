@@ -102,6 +102,15 @@ export function createMemoryGoalStore(now: () => Date = () => new Date()): GoalS
         : { goalSlug: entry.goalSlug };
     },
 
+    async findExpiredInFlightSession(goalSlug: string, cutoffMs: number): Promise<string | null> {
+      for (const [sid, entry] of sessions.entries()) {
+        if (entry.goalSlug !== goalSlug || !entry.settled?.startsWith("in_flight:")) continue;
+        const startedAtMs = Number(entry.settled.slice(entry.settled.lastIndexOf(":") + 1));
+        if (Number.isFinite(startedAtMs) && startedAtMs <= cutoffMs) return sid;
+      }
+      return null;
+    },
+
     async registerSession(sessionId: string, goalSlug: string): Promise<void> {
       sessions.set(sessionId, { goalSlug });
     },

@@ -11,6 +11,23 @@ function attrOf(attrs: AttrMap, key: string): string | undefined {
 }
 
 export const GOAL_SPEND_THRESHOLDS = [50, 80, 100] as const;
+const IN_FLIGHT_EXPIRY_MS = 10 * 60_000;
+
+function turnIdOf(event: unknown): string {
+  const scope = (event as { scope?: { turnId?: unknown } } | null | undefined)?.scope;
+  return typeof scope?.turnId === "string" ? scope.turnId : "";
+}
+
+function parseInFlight(
+  outcome: string | null | undefined,
+): { turnId: string; startedAtMs: number } | null {
+  if (!outcome?.startsWith("in_flight:")) return null;
+  const lastColon = outcome.lastIndexOf(":");
+  if (lastColon <= "in_flight:".length - 1) return null;
+  const turnId = outcome.slice("in_flight:".length, lastColon);
+  const startedAtMs = Number(outcome.slice(lastColon + 1));
+  return Number.isFinite(startedAtMs) ? { turnId, startedAtMs } : null;
+}
 
 export function crossedSpendThresholds(
   previousSpentUsdMicros: number,
@@ -41,7 +58,7 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
   const fencedGoals = new Set<string>();
   return defineHook({
     events: {
-      async "model.requested"(_event, ctx) {
+      async "model.requested"(event, ctx) {
         const enforcement = getEnforcement();
         const sessionId = ctx.session.id;
         const attrs = ctx.session.auth?.current?.attributes as AttrMap;
@@ -116,9 +133,37 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             });
           return;
         }
+        const currentTurnId = turnIdOf(event);
+        const expiredSession = enforcement.ledger.findExpiredInFlightSession
+          ? await enforcement.ledger.findExpiredInFlightSession(
+              goalSlug,
+              nowMs - IN_FLIGHT_EXPIRY_MS,
+            )
+          : null;
+        if (expiredSession) {
+          log("goal.hook.pending_usage_blocked", {
+            goalSlug,
+            sessionId,
+            expiredSession,
+            reason: "usage_accounting_failed",
+          });
+          ctx.cancel("usage_accounting_failed");
+          ctx.end?.("usage_accounting_failed");
+          await Promise.allSettled([
+            enforcement.halt(goalSlug, "failed", "usage_accounting_failed", sessionId),
+          ]);
+          return;
+        }
         if (sessionId) {
           const sessionRow = await enforcement.ledger.findSession(sessionId);
-          if (sessionRow?.outcome === "usage_accounting_failed") {
+          const prevInFlight = parseInFlight(sessionRow?.outcome);
+          const sameTurnSteering = Boolean(
+            prevInFlight && currentTurnId.length > 0 && prevInFlight.turnId === currentTurnId,
+          );
+          if (
+            sessionRow?.outcome === "usage_accounting_failed" ||
+            (prevInFlight && !sameTurnSteering)
+          ) {
             log("goal.hook.pending_usage_blocked", {
               goalSlug,
               sessionId,
@@ -132,7 +177,10 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             return;
           }
           if (sessionRow && sessionRow.outcome !== "controller_halted") {
-            await enforcement.ledger.settleSession(sessionId, "in_flight");
+            await enforcement.ledger.settleSession(
+              sessionId,
+              `in_flight:${currentTurnId}:${nowMs}`,
+            );
           }
         }
       },
@@ -146,7 +194,7 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         if (!sessionRow) return;
         const outcomeStr = String(outcome);
         const wasCancelled = outcomeStr === "canceled" || outcomeStr === "cancelled";
-        if (wasCancelled && sessionRow.outcome === "in_flight") {
+        if (wasCancelled && parseInFlight(sessionRow.outcome)) {
           await enforcement.ledger.settleSession(sessionId, "usage_accounting_failed");
           await Promise.allSettled([
             enforcement.halt(sessionRow.goalSlug, "failed", "usage_accounting_failed", sessionId),
@@ -184,7 +232,7 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
           const sid = ctx.session.id;
           if (sid) {
             const sessionRow = await enforcement.ledger.findSession(sid);
-            if (sessionRow?.outcome === "in_flight") {
+            if (parseInFlight(sessionRow?.outcome)) {
               await enforcement.ledger.settleSession(sid, "accounted");
             }
           }

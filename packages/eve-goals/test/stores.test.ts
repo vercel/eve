@@ -1139,12 +1139,15 @@ describe("createGoalHook", () => {
       await secondOnSettled({ data: { outcome: "failed" } } as never, xprocNext.ctx as never);
       const xprocAfterNoUsage = mkCtx("worker-xproc");
       await secondOnModel(
-        { scope: { runId: "run-xproc-3" } } as never,
+        { scope: { turnId: "turn-steer", runId: "run-xproc-3" } } as never,
         xprocAfterNoUsage.ctx as never,
       );
       assert.deepEqual(xprocAfterNoUsage.cancelled, []);
       const steeredNext = mkCtx("worker-xproc");
-      await secondOnModel({ scope: { runId: "run-xproc-4" } } as never, steeredNext.ctx as never);
+      await secondOnModel(
+        { scope: { turnId: "turn-steer", runId: "run-xproc-4" } } as never,
+        steeredNext.ctx as never,
+      );
       assert.deepEqual(steeredNext.cancelled, []);
       await secondOnSettled({ data: { outcome: "completed" } } as never, steeredNext.ctx as never);
 
@@ -1202,6 +1205,56 @@ describe("createGoalHook", () => {
       await secondOnModel({} as never, immediateRestart.ctx as never);
       assert.deepEqual(immediateRestart.cancelled, ["goal_halted"]);
       assert.equal((await failStore.get("goal-fail-closed"))?.state, "failed");
+
+      await failStore.create({
+        slug: "goal-req-first",
+        goal: "Request-first restart",
+        ownerUserId: "u1",
+        budgetUsdMicros: 1_000_000,
+      });
+      await failStore.registerSession("worker-req-first", "goal-req-first");
+      const reqFirstStart = mkCtx("worker-req-first");
+      await onModel({ scope: { turnId: "turn-1" } } as never, reqFirstStart.ctx as never);
+      assert.deepEqual(reqFirstStart.cancelled, []);
+      outage = true;
+      await onUsage(
+        {
+          type: "usage.recorded",
+          data: {
+            kind: "model",
+            usage: {
+              inputTokens: 10,
+              outputTokens: 10,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              costUsd: 0.25,
+            },
+          },
+        } as never,
+        { ...reqFirstStart.ctx, occurrence: { idempotencyKey: "req-first-1" } } as never,
+      );
+      outage = false;
+      const reqFirstNext = mkCtx("worker-req-first");
+      await secondOnModel({ scope: { turnId: "turn-2" } } as never, reqFirstNext.ctx as never);
+      assert.deepEqual(reqFirstNext.cancelled, ["usage_accounting_failed"]);
+      assert.equal((await failStore.get("goal-req-first"))?.state, "failed");
+
+      await failStore.create({
+        slug: "goal-exp-other",
+        goal: "Expired other worker",
+        ownerUserId: "u1",
+        budgetUsdMicros: 1_000_000,
+      });
+      await failStore.registerSession("worker-exp-a", "goal-exp-other");
+      await failStore.registerSession("worker-exp-b", "goal-exp-other");
+      const expStartA = mkCtx("worker-exp-a");
+      await onModel({ scope: { turnId: "turn-exp-a" } } as never, expStartA.ctx as never);
+      assert.deepEqual(expStartA.cancelled, []);
+      clockMs += 11 * 60_000;
+      const expOtherB = mkCtx("worker-exp-b");
+      await secondOnModel({ scope: { turnId: "turn-exp-b" } } as never, expOtherB.ctx as never);
+      assert.deepEqual(expOtherB.cancelled, ["usage_accounting_failed"]);
+      assert.equal((await failStore.get("goal-exp-other"))?.state, "failed");
 
       const ctrlStore = createMemoryGoalStore();
       const ctrlHost = createLocalGoalsHost({ store: ctrlStore });

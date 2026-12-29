@@ -413,6 +413,19 @@ export function createFileGoalStore(dir: string, now: () => Date = () => new Dat
         : { goalSlug: row.goal_slug };
     },
 
+    async findExpiredInFlightSession(goalSlug: string, cutoffMs: number): Promise<string | null> {
+      const rows = db
+        .prepare(
+          "SELECT session_id, outcome FROM goal_sessions WHERE goal_slug = ? AND outcome LIKE 'in_flight:%'",
+        )
+        .all(goalSlug) as Array<{ session_id: string; outcome: string }>;
+      for (const row of rows) {
+        const startedAtMs = Number(row.outcome.slice(row.outcome.lastIndexOf(":") + 1));
+        if (Number.isFinite(startedAtMs) && startedAtMs <= cutoffMs) return row.session_id;
+      }
+      return null;
+    },
+
     async settleSession(sessionId: string, outcome: string): Promise<void> {
       runTx(() => {
         db.prepare("UPDATE goal_sessions SET outcome = ? WHERE session_id = ?").run(
