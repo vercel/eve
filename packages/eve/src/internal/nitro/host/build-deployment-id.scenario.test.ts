@@ -36,7 +36,7 @@ describe("production deployment identity", () => {
           "export function createWorld() {",
           "  const constructed = process.env.WORKFLOW_DEPLOYMENT_ID;",
           "  const world = {",
-          "    specVersion: 8, events: {},",
+          "    specVersion: 9, capabilities: { inBandFence: true }, events: {},",
           '    createQueueHandler: () => async () => new Response("ok"),',
           "    getDeploymentId: async () => process.env.WORKFLOW_DEPLOYMENT_ID,",
           "    start: async () => writeFileSync(process.env.EVE_TEST_DEPLOYMENT_LOG, JSON.stringify({ constructed, started: await world.getDeploymentId() })),",

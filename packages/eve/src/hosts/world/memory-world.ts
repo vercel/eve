@@ -58,6 +58,20 @@ const namedError = (name: string, message: string, extra?: Readonly<Record<strin
 
 const slotId = (slot: number) => `evnt_${String(slot).padStart(26, "0")}`;
 
+function paginateSlice<T>(
+  items: readonly T[],
+  pagination: { readonly cursor?: string; readonly limit: number },
+): { readonly cursor: string | null; readonly data: T[]; readonly hasMore: boolean } {
+  const start = Number(pagination.cursor ?? 0);
+  const limit = pagination.limit;
+  const hasMore = start + limit < items.length;
+  return {
+    cursor: hasMore ? String(start + limit) : null,
+    data: items.slice(start, start + limit),
+    hasMore,
+  };
+}
+
 export function createMemoryWorld(options: MemoryWorldOptions = {}): MemoryWorld {
   const now = options.now ?? Date.now;
   const runs = new Map<string, MemoryRun>();
@@ -154,19 +168,23 @@ export function createMemoryWorld(options: MemoryWorldOptions = {}): MemoryWorld
     const direct = directHandlers.get(httpHandler);
     const run =
       direct !== undefined
-        ? direct(message, meta)
-        : httpHandler(
-            new Request(`http://memory-world.local/${encodeURIComponent(topic)}`, {
-              body: JSON.stringify({ message, meta }),
-              headers: { "content-type": "application/json" },
-              method: "POST",
-            }),
-          ).then(async (response) => {
-            if (response.status === 204) return undefined;
-            const text = await response.text();
-            return text.length > 0 ? (JSON.parse(text) as unknown) : undefined;
-          });
-    void Promise.resolve(run)
+        ? Promise.resolve().then(() => direct(message, meta))
+        : Promise.resolve()
+            .then(() =>
+              httpHandler(
+                new Request(`http://memory-world.local/${encodeURIComponent(topic)}`, {
+                  body: JSON.stringify({ message, meta }),
+                  headers: { "content-type": "application/json" },
+                  method: "POST",
+                }),
+              ),
+            )
+            .then(async (response) => {
+              if (response.status === 204) return undefined;
+              const text = await response.text();
+              return text.length > 0 ? (JSON.parse(text) as unknown) : undefined;
+            });
+    void run
       .then((result) => {
         if (closed) return;
         const timeoutSeconds =
@@ -335,14 +353,8 @@ export function createMemoryWorld(options: MemoryWorldOptions = {}): MemoryWorld
         const run = runOf(params.runId);
         const ordered =
           params.pagination.sortOrder === "desc" ? [...run.events].reverse() : [...run.events];
-        const start = Number(params.pagination.cursor ?? 0);
-        const limit = params.pagination.limit;
-        const data = ordered.slice(start, start + limit);
-        const hasMore = start + limit < ordered.length;
         return {
-          cursor: hasMore ? String(start + limit) : null,
-          data,
-          hasMore,
+          ...paginateSlice(ordered, params.pagination),
           snapshot: { seq: run.events.length, seqInBand: run.seqInBand },
         };
       },
@@ -364,14 +376,7 @@ export function createMemoryWorld(options: MemoryWorldOptions = {}): MemoryWorld
       },
       async list(params) {
         const all = [...runs.values()].filter((run) => run.workflowName === params.workflowName);
-        const start = Number(params.pagination.cursor ?? 0);
-        const limit = params.pagination.limit;
-        const hasMore = start + limit < all.length;
-        return {
-          cursor: hasMore ? String(start + limit) : null,
-          data: all.slice(start, start + limit),
-          hasMore,
-        };
+        return paginateSlice(all, params.pagination);
       },
     },
 
@@ -432,14 +437,10 @@ export function createMemoryWorld(options: MemoryWorldOptions = {}): MemoryWorld
 
       async getChunks(runId, name, opts) {
         const stream = streamOf(runId, name);
-        const start = Number(opts.cursor ?? 0);
-        const limit = opts.limit;
-        const data = stream.chunks.slice(start, start + limit).map((chunk) => ({ data: chunk }));
-        const hasMore = start + limit < stream.chunks.length;
+        const page = paginateSlice(stream.chunks, opts);
         return {
-          cursor: hasMore ? String(start + limit) : null,
-          data,
-          hasMore,
+          ...page,
+          data: page.data.map((chunk) => ({ data: chunk })),
         };
       },
 

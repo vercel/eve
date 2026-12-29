@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { adoptLegacyV30SessionIntoWorldActorStep } from "#backcompat/v30-handoff/adopt-world-actor.js";
 import { createSession } from "#channel/session.js";
 import type { Runtime, SessionAuthContext } from "#channel/types.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import { cachedHostedWorldActorRuntime } from "#execution/default-session-runtime.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { createDurableSessionState } from "#execution/durable-session-store.js";
 import {
@@ -733,5 +735,256 @@ describe("Hosted WorldActor runtime on @workflow/world-local", () => {
 
     const events = await waitForDeliverySettled(dual, oldRunId, sent.deliveryId!);
     expect(replyTexts(events)).toEqual(["Adopted WorldActor reply."]);
+  });
+
+  it("rejects user continuation tokens starting with legacy-session:", async () => {
+    const { world } = openInstalledLocalWorld();
+    const { model } = createScriptedModel([{ text: "never" }]);
+    const { source } = await createMemorySource({
+      id: "legacy-token-idor",
+      model,
+      name: "legacy-token-idor",
+    });
+    const hosted = createHostedWorldActorRuntime({ compiledArtifactsSource: source, world });
+    const dual = createDualHostedRuntime({ compiledArtifactsSource: source, world });
+    cleanups.push(
+      () => hosted.close(),
+      () => dual.close(),
+    );
+
+    for (const rt of [hosted, dual]) {
+      await expect(rt.resolveContinuation("legacy-session:wrun_victim")).rejects.toThrow(
+        /legacy-session:/,
+      );
+      await expect(
+        rt.dispatchContinuation({
+          command: { auth: aliceAuth, kind: "send", payload: { message: "hijack" } },
+          continuationToken: "legacy-session:wrun_victim",
+        }),
+      ).rejects.toThrow(/legacy-session:/);
+      await expect(
+        rt.createSession({
+          adapter: { kind: "http" },
+          auth: aliceAuth,
+          continuationToken: "legacy-session:wrun_victim",
+          input: { message: "hijack" },
+        }),
+      ).rejects.toThrow(/legacy-session:/);
+    }
+  });
+
+  it("persists prewarmed channel binding and initial history across cold runtime instances", async () => {
+    const { world } = openInstalledLocalWorld();
+    const seenPrompts: string[] = [];
+    const seenChannelDeliver: string[] = [];
+    const customChannel = defineChannel({
+      context: (state) => ({ state }),
+      deliver(payload, ctx) {
+        seenChannelDeliver.push(String(ctx.state.tag ?? "missing"));
+        return payload;
+      },
+      routes: [POST("/hook", async () => new Response("ok"))],
+      state: { tag: "" },
+    });
+    const compiled = await compileFromMemory({
+      channels: { custom: customChannel },
+      instructions: "Respond concisely.",
+      model: "openai/gpt-5.4",
+      name: "prewarm-durable-state",
+    });
+    const { model } = createScriptedModel([
+      (call) => {
+        seenPrompts.push(JSON.stringify(call.prompt));
+        return { text: "Prewarmed reply." };
+      },
+    ]);
+    const agentConfig = {
+      ...compiled.agentConfig,
+      model,
+      modelContextWindowTokens: 128_000,
+    };
+    const source = createMemoryRuntimeCompiledArtifactsSource({
+      agentConfig,
+      appRoot: compiled.hostMetadata.appRoot,
+      hostMetadata: compiled.hostMetadata,
+      id: "prewarm-durable-state",
+      metadata: null,
+      modelMetadata: EMPTY_MODEL_METADATA,
+    });
+
+    const writer = createHostedWorldActorRuntime({ compiledArtifactsSource: source, world });
+    cleanups.push(() => writer.close());
+    const handle = await writer.createSession({
+      adapter: { kind: "channel:custom", state: { tag: "durable-tag" } },
+      auth: aliceAuth,
+      channelName: "custom",
+      continuationToken: "custom:thread-durable",
+      input: {
+        history: [{ role: "user", text: "Prior imported context from prewarm" }],
+      },
+    });
+    await writer.close();
+
+    const reader = createHostedWorldActorRuntime({ compiledArtifactsSource: source, world });
+    cleanups.push(() => reader.close());
+    const sent = await reader.dispatchContinuation({
+      command: { auth: aliceAuth, kind: "send", payload: { message: "Follow up on cold replica" } },
+      continuationToken: "custom:thread-durable",
+    });
+    expect(sent.status).toBe("accepted");
+    if (sent.status !== "accepted") throw new Error("Expected accepted send");
+    expect(sent.sessionId).toBe(handle.sessionId);
+
+    const events = await waitForDeliverySettled(reader, handle.sessionId, sent.deliveryId!);
+    expect(replyTexts(events)).toEqual(["Prewarmed reply."]);
+    expect(seenChannelDeliver).toEqual(["durable-tag"]);
+    expect(seenPrompts[0]).toContain("Prior imported context from prewarm");
+  });
+
+  it("expires unused prewarmed sessions on sessionTimeoutMs and rolls over channel continuation", async () => {
+    const { world } = openInstalledLocalWorld();
+    let clock = 1_000_000;
+    const { model } = createScriptedModel([{ text: "Replacement turn." }]);
+    const compiled = await compileFromMemory({
+      instructions: "Respond concisely.",
+      limits: { sessionTimeoutMs: 500 },
+      model: "openai/gpt-5.4",
+      name: "prewarm-timeout-rollover",
+    });
+    const agentConfig = {
+      ...compiled.agentConfig,
+      model,
+      modelContextWindowTokens: 128_000,
+    };
+    const source = createMemoryRuntimeCompiledArtifactsSource({
+      agentConfig,
+      appRoot: compiled.hostMetadata.appRoot,
+      hostMetadata: compiled.hostMetadata,
+      id: "prewarm-timeout-rollover",
+      metadata: null,
+      modelMetadata: EMPTY_MODEL_METADATA,
+    });
+    const runtime = createHostedWorldActorRuntime({
+      compiledArtifactsSource: source,
+      now: () => clock,
+      world,
+    });
+    cleanups.push(() => runtime.close());
+
+    const token = "threads:prewarm-rollover";
+    const first = await runtime.createSession({
+      adapter: { kind: "http" },
+      auth: aliceAuth,
+      continuationToken: token,
+      input: {},
+    });
+    expect(await runtime.resolveContinuation(token)).toEqual({ sessionId: first.sessionId });
+
+    clock += 1_000;
+    expect(await runtime.resolveContinuation(token)).toBeUndefined();
+
+    const replacement = await runtime.createSession({
+      adapter: { kind: "http" },
+      auth: aliceAuth,
+      continuationToken: token,
+      input: { message: "Fresh turn after prewarm expiry" },
+    });
+    expect(replacement.sessionId).not.toBe(first.sessionId);
+    const events = await waitForDeliverySettled(
+      runtime,
+      replacement.sessionId,
+      replacement.deliveryId!,
+    );
+    expect(replyTexts(events)).toEqual(["Replacement turn."]);
+  });
+
+  it("shares root agentKey across subagent runtimes so root runtime reads subagent streams without WorldAgentKeyMismatchError", async () => {
+    const { world } = openInstalledLocalWorld();
+    const { model: rootModel } = createScriptedModel([{ text: "Root reply." }]);
+    const { model: childModel } = createScriptedModel([{ text: "Worker reply." }]);
+    const compiled = await compileFromMemory({
+      instructions: "Coordinate.",
+      model: "openai/gpt-5.4",
+      name: "root-host-agent",
+      subagents: {
+        worker: {
+          description: "Runs work.",
+          instructions: "Do work.",
+          model: "openai/gpt-5.4",
+        },
+      },
+    });
+    const rawWorker = compiled.agentConfig.subagents?.worker as Record<string, unknown>;
+    const agentConfig = {
+      ...compiled.agentConfig,
+      model: rootModel,
+      modelContextWindowTokens: 128_000,
+      subagents: {
+        worker: {
+          ...rawWorker,
+          model: childModel,
+          modelContextWindowTokens: 128_000,
+        },
+      },
+    };
+    const source = createMemoryRuntimeCompiledArtifactsSource({
+      agentConfig,
+      appRoot: compiled.hostMetadata.appRoot,
+      hostMetadata: compiled.hostMetadata,
+      id: "root-and-worker-agent-key",
+      metadata: null,
+      modelMetadata: EMPTY_MODEL_METADATA,
+    });
+    const rootRuntime = createHostedWorldActorRuntime({ compiledArtifactsSource: source, world });
+    const workerRuntime = createHostedWorldActorRuntime({
+      compiledArtifactsSource: source,
+      nodeId: "subagents/worker",
+      world,
+    });
+    cleanups.push(
+      () => rootRuntime.close(),
+      () => workerRuntime.close(),
+    );
+
+    const childHandle = await workerRuntime.createSession({
+      adapter: { kind: "http" },
+      auth: aliceAuth,
+      input: { message: "Do child task" },
+    });
+    const events = await waitForDeliverySettled(
+      rootRuntime,
+      childHandle.sessionId,
+      childHandle.deliveryId!,
+    );
+    expect(replyTexts(events)).toEqual(["Worker reply."]);
+  });
+
+  it("closes evicted cached hosted runtimes when the 64-entry LRU overflows", () => {
+    const closedIds: number[] = [];
+    const prefix = `evict-${crypto.randomUUID()}`;
+    for (let index = 0; index < 129; index += 1) {
+      const id = `${prefix}-${index}`;
+      const source = createMemoryRuntimeCompiledArtifactsSource({
+        agentConfig: {} as never,
+        appRoot: "/tmp/evict",
+        hostMetadata: {} as never,
+        id,
+        metadata: null,
+        modelMetadata: EMPTY_MODEL_METADATA,
+      });
+      cachedHostedWorldActorRuntime(source, () => ({
+        async close() {
+          closedIds.push(index);
+        },
+        createSession: vi.fn() as never,
+        dispatchContinuation: vi.fn() as never,
+        dispatchSession: vi.fn() as never,
+        getEventStream: vi.fn() as never,
+        getLineStream: vi.fn() as never,
+        getStreamTailIndex: vi.fn() as never,
+        resolveContinuation: vi.fn() as never,
+      }));
+    }
+    expect(closedIds.length).toBeGreaterThanOrEqual(65);
   });
 });

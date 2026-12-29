@@ -1,6 +1,6 @@
 import { context, trace } from "@opentelemetry/api";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
-import { createEveCoreHost } from "#hosts/register-eve-host.js";
+import { resolveInstalledEveVersion } from "#hosts/runtime/step-lifecycle.js";
 import {
   getWorld,
   start,
@@ -11,12 +11,7 @@ import {
 } from "#hosts/workflow/runtime/runtime.js";
 import { isAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 
-function resolveInstalledEveVersion(): string | undefined {
-  const ua = createEveCoreHost().telemetry?.packageUserAgent?.();
-  if (ua === undefined) return undefined;
-  const slash = ua.lastIndexOf("/");
-  return slash >= 0 && slash + 1 < ua.length ? ua.slice(slash + 1) : undefined;
-}
+export { resolveInstalledEveVersion };
 
 export async function startWorkflowOnCurrentDeployment<TArgs extends unknown[], TResult>(
   workflow: WorkflowFunction<TArgs, TResult> | WorkflowMetadata,

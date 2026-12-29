@@ -1,14 +1,11 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   adoptLegacyV30SessionIntoWorldActorStep,
   LEGACY_SESSION_ALIAS_PREFIX,
   legacySessionAliasToken,
 } from "#backcompat/v30-handoff/adopt-world-actor.js";
-import { createLegacyWorkflowDrainRuntime } from "#backcompat/v30-handoff/legacy-drain.js";
-import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import type { Runtime, SessionAuthContext } from "#channel/types.js";
-import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { createDurableSessionState } from "#execution/durable-session-store.js";
 import {
   EVE_DIRECT_REPLY_ATTRIBUTE,
@@ -26,17 +23,18 @@ import {
   EMPTY_MODEL_METADATA,
 } from "#execution/session/runtime-artifacts-source.js";
 import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
+import { createMemoryWorld } from "#hosts/world/memory-world.js";
 import {
   ALIAS_TOKEN_PREFIX,
   createRunIo,
   mintWorldRunId,
   WORKFLOW_NAME,
 } from "#hosts/world/world-actor-io.js";
-import type { WorldEventCreate, WorldPort } from "#hosts/world/world-port.js";
+import type { WorldPort, WorldQueueOptions } from "#hosts/world/world-port.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
-import { createSimulatedWorld } from "#testing/simulated-world.js";
 
 const aliceAuth: SessionAuthContext = {
   attributes: {},
@@ -52,100 +50,6 @@ afterEach(async () => {
     await cleanup();
   }
 });
-
-function createInMemoryFencedWorld(): {
-  readonly world: WorldPort;
-  readonly hooks: Map<
-    string,
-    {
-      readonly hookId: string;
-      readonly metadata?: unknown;
-      readonly runId: string;
-      readonly token: string;
-    }
-  >;
-} {
-  const sim = createSimulatedWorld({ now: () => Date.now() });
-  const base = sim.world as WorldPort;
-  const runMeta = new Map<
-    string,
-    { readonly attributes: Record<string, string>; readonly deploymentId: string }
-  >();
-  const hooks = new Map<
-    string,
-    {
-      readonly hookId: string;
-      readonly metadata?: unknown;
-      readonly runId: string;
-      readonly token: string;
-    }
-  >();
-
-  const world: WorldPort = {
-    ...base,
-    events: {
-      ...base.events,
-      async create(runId: string, data: WorldEventCreate, params) {
-        if (data.eventType === "run_created") {
-          const result = await base.events.create(runId, data, params);
-          runMeta.set(runId, {
-            attributes: { ...data.eventData.attributes },
-            deploymentId: data.eventData.deploymentId,
-          });
-          if (data.eventData.startHook?.token !== undefined) {
-            hooks.set(data.eventData.startHook.token, {
-              hookId: `hook_start_${runId}`,
-              runId,
-              token: data.eventData.startHook.token,
-            });
-          }
-          return result;
-        }
-        if (data.eventType === "hook_created") {
-          const token = data.eventData.token;
-          const existing = hooks.get(token);
-          if (existing !== undefined && existing.runId !== runId) {
-            return {
-              event: {
-                correlationId: data.correlationId,
-                eventData: { conflictingRunId: existing.runId, token },
-                eventId: "evnt_conflict",
-                eventType: "hook_conflict",
-              },
-            };
-          }
-          hooks.set(token, {
-            hookId: data.correlationId,
-            metadata: data.eventData.metadata,
-            runId,
-            token,
-          });
-          return await base.events.create(runId, data, params);
-        }
-        return await base.events.create(runId, data, params);
-      },
-    },
-    hooks: {
-      async getByToken(token: string) {
-        const stored = hooks.get(token);
-        if (stored !== undefined) return stored;
-        return await base.hooks.getByToken(token);
-      },
-    },
-    runs: {
-      ...base.runs,
-      async get(runId: string, params: { readonly resolveData: "none" }) {
-        const run = await base.runs.get(runId, params);
-        const meta = runMeta.get(runId);
-        return meta === undefined
-          ? run
-          : { ...run, attributes: meta.attributes, deploymentId: meta.deploymentId };
-      },
-    },
-  };
-
-  return { hooks, world };
-}
 
 async function createMemoryAgentSource(
   name: string,
@@ -218,14 +122,49 @@ function replyTexts(events: readonly SessionStreamEvent[]): string[] {
     .map((event) => String(event.data.value));
 }
 
-describe("1.30 -> WorldActor handoff adoption and legacy drain", () => {
-  it("adopts a valid v21 1.30 handoff into WorldActor, preserves history/state/attributes, confirms D_old, and runs turns via oldSessionId and continuationToken", async () => {
-    const { world } = createInMemoryFencedWorld();
+function makeV21Checkpoint(
+  oldSessionId: string,
+  channelToken: string,
+  overrides: Partial<{
+    readonly admittedDeliveryKeys: readonly string[];
+    readonly serializedContext: Record<string, unknown>;
+    readonly sessionTimeoutMs: number | false;
+  }> = {},
+) {
+  return {
+    admittedDeliveryKeys: overrides.admittedDeliveryKeys ?? ["d-130-done"],
+    capabilities: { requestInput: true },
+    history: [
+      { content: "My secret code is 42.", role: "user" },
+      { content: "I will remember 42.", role: "assistant" },
+    ],
+    serializedContext: overrides.serializedContext ?? {
+      "eve.auth": aliceAuth,
+      "eve.initiatorAuth": aliceAuth,
+      customNote: "carried-over",
+    },
+    sessionState: createDurableSessionState({
+      session: {
+        compaction: {},
+        continuationToken: channelToken,
+        sessionId: oldSessionId,
+        state: {},
+      },
+    }),
+    ...(overrides.sessionTimeoutMs !== undefined && {
+      sessionTimeoutMs: overrides.sessionTimeoutMs,
+    }),
+    version: 21,
+  };
+}
+
+describe("1.30 -> WorldActor handoff adoption", () => {
+  it("adopts a valid v21 1.30 handoff, restores channel binding/history/state/attributes, claims attemptKey lease without activating activationToken, and runs turns via oldSessionId and continuationToken", async () => {
+    const world = createMemoryWorld();
+    cleanups.push(() => world.close());
     const oldSessionId = mintWorldRunId(world);
     const channelToken = "slack:C100:T200";
-    const readersAttr = sessionMembersAttribute({
-      auth: aliceAuth,
-    });
+    const readersAttr = sessionMembersAttribute({ auth: aliceAuth });
 
     await world.events.create(oldSessionId, {
       eventData: {
@@ -245,43 +184,34 @@ describe("1.30 -> WorldActor handoff adoption and legacy drain", () => {
       specVersion: 9,
     });
 
-    const confirmations: { readonly payload: unknown; readonly token: string }[] = [];
-    const confirmToken = `${oldSessionId}:handoff:0`;
+    const activationCalls: { readonly payload: unknown; readonly token: string }[] = [];
+    const activationToken = `${oldSessionId}:handoff:0`;
+    const attemptKey = `${oldSessionId}:0`;
     const agentName = "adopt-agent";
 
     const adopted = await adoptLegacyV30SessionIntoWorldActorStep(
       {
-        activationToken: confirmToken,
+        activationToken,
+        attemptKey,
         bufferedPayloads: {
-          attemptKey: `${oldSessionId}:0`,
+          attemptKey,
           final: true,
           index: 0,
           kind: "handover",
           payloads: [{ deliveryId: "buffered-cancel-1", kind: "cancel", turnId: "old-turn" }],
         },
-        checkpoint: {
-          admittedDeliveryKeys: ["d-130-done"],
-          capabilities: { requestInput: true },
-          history: [
-            { content: "My secret code is 42.", role: "user" },
-            { content: "I will remember 42.", role: "assistant" },
-          ],
+        checkpoint: makeV21Checkpoint(oldSessionId, channelToken, {
           serializedContext: {
             "eve.auth": aliceAuth,
+            "eve.channel": {
+              kind: "slack",
+              state: { channelId: "C100", threadTs: "T200" },
+            },
             "eve.initiatorAuth": aliceAuth,
             customNote: "carried-over",
           },
-          sessionState: createDurableSessionState({
-            session: {
-              compaction: {},
-              continuationToken: channelToken,
-              sessionId: oldSessionId,
-              state: {},
-            },
-          }),
           sessionTimeoutMs: 3_600_000,
-          version: 21,
-        },
+        }),
         hookTokens: [sessionCommandHookToken(oldSessionId), channelToken],
         kind: "handoff",
         reason: "prewarm",
@@ -290,7 +220,7 @@ describe("1.30 -> WorldActor handoff adoption and legacy drain", () => {
       {
         agentKey: agentName,
         resumeHook: async (token, payload) => {
-          confirmations.push({ payload, token });
+          activationCalls.push({ payload, token });
         },
         world,
       },
@@ -300,12 +230,8 @@ describe("1.30 -> WorldActor handoff adoption and legacy drain", () => {
     if (!adopted.adopted) throw new Error("Expected adoption to succeed");
     expect(adopted.runId.startsWith("wrun_")).toBe(true);
     expect(adopted.runId).not.toBe(oldSessionId);
-    expect(confirmations).toEqual([
-      {
-        payload: { kind: "activated", ok: true, successorRunId: adopted.runId },
-        token: confirmToken,
-      },
-    ]);
+    expect(activationCalls).toEqual([]);
+    expect(world.hasHook(`eve:handoff:lease:${attemptKey}`)).toBe(true);
 
     const newRun = await world.runs.get(adopted.runId, { resolveData: "none" });
     expect((newRun as { readonly workflowName?: string }).workflowName).toBe(WORKFLOW_NAME);
@@ -332,6 +258,13 @@ describe("1.30 -> WorldActor handoff adoption and legacy drain", () => {
     expect(seededView.record?.auth?.current).toEqual(aliceAuth);
     expect(seededView.record?.userState).toEqual({ customNote: "carried-over" });
     expect(seededView.record?.harnessState?.["eve.capabilities"]).toEqual({ requestInput: true });
+    expect(seededView.record?.channel).toEqual({
+      auth: aliceAuth,
+      channelKey: "slack",
+      continuationToken: channelToken,
+      dispatchedSeq: -1,
+      state: { channelId: "C100", threadTs: "T200" },
+    });
 
     const seenPrompts: string[] = [];
     const scripted = createScriptedModel((call) => {
@@ -387,8 +320,130 @@ describe("1.30 -> WorldActor handoff adoption and legacy drain", () => {
     ]);
   });
 
-  it("rejects pre-v21 checkpoints cleanly without claiming legacy or continuation aliases", async () => {
-    const { hooks, world } = createInMemoryFencedWorld();
+  it("follows the 1.30 takeover protocol: force-claims and disposes legacy inbox hooks in order, and respects an already-fenced attemptKey", async () => {
+    const base = createMemoryWorld();
+    cleanups.push(() => base.close());
+    const oldSessionId = mintWorldRunId(base);
+    const channelToken = "slack:C101:T201";
+    const stablePhysical = sessionInboxHookToken(sessionCommandHookToken(oldSessionId));
+    const aliasPhysical = sessionInboxHookToken(channelToken);
+    const legacyHooks = new Map<string, { readonly hookId: string; readonly runId: string }>([
+      [stablePhysical, { hookId: "hook_legacy_stable", runId: oldSessionId }],
+      [aliasPhysical, { hookId: "hook_legacy_alias", runId: oldSessionId }],
+    ]);
+    const forceClaims: string[] = [];
+    const disposedIds: string[] = [];
+
+    const world: WorldPort = {
+      ...base,
+      capabilities: {
+        ...base.capabilities,
+        hookForceClaim: true,
+      } as WorldPort["capabilities"],
+      events: {
+        ...base.events,
+        async create(runId, data, params) {
+          const raw = data as {
+            readonly correlationId?: string;
+            readonly eventData?: { readonly force?: boolean; readonly token?: string };
+            readonly eventType: string;
+          };
+          if (raw.eventType === "hook_created" && raw.eventData?.force === true) {
+            const token = raw.eventData.token!;
+            forceClaims.push(token);
+            legacyHooks.set(token, { hookId: raw.correlationId!, runId });
+            return {
+              event: { eventId: "evnt_00000000000000000000000099", eventType: "hook_created" },
+            };
+          }
+          if (raw.eventType === "hook_disposed") {
+            disposedIds.push(raw.correlationId!);
+            for (const [token, entry] of legacyHooks) {
+              if (entry.hookId === raw.correlationId) legacyHooks.delete(token);
+            }
+            return {
+              event: { eventId: "evnt_00000000000000000000000100", eventType: "hook_disposed" },
+            };
+          }
+          return await base.events.create(runId, data, params);
+        },
+      },
+      hooks: {
+        async getByToken(token) {
+          const legacy = legacyHooks.get(token);
+          if (legacy !== undefined) return { ...legacy, token };
+          return await base.hooks.getByToken(token);
+        },
+      },
+    };
+
+    const activationCalls: unknown[] = [];
+    const attemptKey = `${oldSessionId}:0`;
+    const adopted = await adoptLegacyV30SessionIntoWorldActorStep(
+      {
+        activationToken: `${oldSessionId}:handoff:0`,
+        attemptKey,
+        checkpoint: makeV21Checkpoint(oldSessionId, channelToken),
+        hookTokens: [sessionCommandHookToken(oldSessionId), channelToken],
+        kind: "handoff",
+        reason: "prewarm",
+        sessionId: oldSessionId,
+      },
+      {
+        agentKey: "takeover-agent",
+        resumeHook: async (token, payload) => {
+          activationCalls.push({ payload, token });
+        },
+        world,
+      },
+    );
+
+    expect(adopted.adopted).toBe(true);
+    expect(activationCalls).toEqual([]);
+    expect(forceClaims).toEqual([aliasPhysical, stablePhysical]);
+    expect(disposedIds).toHaveLength(2);
+    expect(legacyHooks.size).toBe(0);
+
+    const fencedSessionId = mintWorldRunId(base);
+    const fencedAttemptKey = `${fencedSessionId}:1`;
+    await base.events.create(fencedSessionId, {
+      eventData: {
+        deploymentId: "dpl_130",
+        executionContext: {},
+        input: new TextEncoder().encode("{}"),
+        startHook: { token: `eve:legacy:${fencedSessionId}` },
+        workflowName: "workflow//eve//workflowEntry",
+      },
+      eventType: "run_created",
+      specVersion: 9,
+    });
+    await base.events.create(fencedSessionId, {
+      correlationId: "hook_lease_owner",
+      eventData: { token: `eve:handoff:lease:${fencedAttemptKey}` },
+      eventType: "hook_created",
+      specVersion: 9,
+    });
+
+    const fencedResult = await adoptLegacyV30SessionIntoWorldActorStep(
+      {
+        activationToken: `${fencedSessionId}:handoff:1`,
+        attemptKey: fencedAttemptKey,
+        checkpoint: makeV21Checkpoint(fencedSessionId, "slack:C999:T999"),
+        hookTokens: [sessionCommandHookToken(fencedSessionId)],
+        kind: "handoff",
+        sessionId: fencedSessionId,
+      },
+      { agentKey: "takeover-agent", world },
+    );
+    expect(fencedResult).toEqual({ adopted: false, reason: "attempt-fenced" });
+    expect(base.hasHook(`${ALIAS_TOKEN_PREFIX}${legacySessionAliasToken(fencedSessionId)}`)).toBe(
+      false,
+    );
+  });
+
+  it("rejects pre-v21 checkpoints cleanly with 1.30 checkpoint-version verdict without claiming aliases", async () => {
+    const world = createMemoryWorld();
+    cleanups.push(() => world.close());
     const oldSessionId = mintWorldRunId(world);
     const channelToken = "slack:C200:T300";
     const confirmations: { readonly payload: unknown; readonly token: string }[] = [];
@@ -427,110 +482,271 @@ describe("1.30 -> WorldActor handoff adoption and legacy drain", () => {
       {
         payload: {
           kind: "incompatible",
-          ok: false,
           payloads: [],
-          reason: "unsupported-checkpoint",
+          reason: "checkpoint-version",
         },
         token: `${oldSessionId}:handoff:0`,
       },
     ]);
-    expect(hooks.has(`${ALIAS_TOKEN_PREFIX}${legacySessionAliasToken(oldSessionId)}`)).toBe(false);
-    expect(hooks.has(`${ALIAS_TOKEN_PREFIX}${channelToken}`)).toBe(false);
+    expect(world.hasHook(`${ALIAS_TOKEN_PREFIX}${legacySessionAliasToken(oldSessionId)}`)).toBe(
+      false,
+    );
+    expect(world.hasHook(`${ALIAS_TOKEN_PREFIX}${channelToken}`)).toBe(false);
   });
 
-  it("drains un-adopted legacy sessions via createLegacyWorkflowDrainRuntime, triggers session-prewarm for <1.31 owners, and forbids creating new sessions", async () => {
-    const { world } = createInMemoryFencedWorld();
-    const oldRunId = mintWorldRunId(world);
-    const stablePhysicalToken = sessionInboxHookToken(sessionCommandHookToken(oldRunId));
-    const continuationToken = "slack:C300:T400";
-    const continuationPhysicalToken = sessionInboxHookToken(continuationToken);
+  it("recovers buffered delivery and wake idempotently when the first io.post throws and the step retries", async () => {
+    const base = createMemoryWorld();
+    cleanups.push(() => base.close());
+    const oldSessionId = mintWorldRunId(base);
+    const channelToken = "slack:C400:T500";
+    let failNextPost = true;
+    const queued: { readonly message: unknown; readonly options?: WorldQueueOptions }[] = [];
 
-    await world.events.create(oldRunId, {
-      eventData: {
-        deploymentId: "dpl_130",
-        executionContext: {},
-        input: new TextEncoder().encode("{}"),
-        startHook: { token: `eve:legacy:${oldRunId}` },
-        workflowName: "workflow//eve//workflowEntry",
+    const world: WorldPort = {
+      ...base,
+      events: {
+        ...base.events,
+        async create(runId, data, params) {
+          if (data.eventType === "hook_received" && failNextPost) {
+            failNextPost = false;
+            throw new Error("Transient mailbox post failure");
+          }
+          return await base.events.create(runId, data, params);
+        },
       },
-      eventType: "run_created",
-      specVersion: 9,
-    });
-    await world.events.create(oldRunId, {
-      correlationId: "hook_inbox_1",
-      eventData: {
-        metadata: new TextEncoder().encode(JSON.stringify({ sessionId: oldRunId })),
-        token: stablePhysicalToken,
+      async queue(topic, message, options) {
+        queued.push({ message, options });
+        return await base.queue(topic, message, options);
       },
-      eventType: "hook_created",
-      specVersion: 9,
-    });
-    await world.events.create(oldRunId, {
-      correlationId: "hook_cont_1",
-      eventData: {
-        metadata: new TextEncoder().encode(JSON.stringify({ sessionId: oldRunId })),
-        token: continuationPhysicalToken,
-      },
-      eventType: "hook_created",
-      specVersion: 9,
-    });
+    };
 
-    const resumed = vi.fn(async (_token: string, _payload: unknown) => {});
-    const drain = createLegacyWorkflowDrainRuntime({
-      resumeHook: resumed,
-      world,
-    });
+    const handoffInput = {
+      activationToken: `${oldSessionId}:handoff:0`,
+      bufferedPayloads: {
+        attemptKey: `${oldSessionId}:0`,
+        final: true,
+        index: 0,
+        kind: "handover",
+        payloads: [{ kind: "send", payload: { message: "Buffered follow-up" } }],
+      },
+      checkpoint: makeV21Checkpoint(oldSessionId, channelToken),
+      delivery: {
+        auth: aliceAuth,
+        kind: "deliver" as const,
+        payloads: [{ message: "Triggering message" }],
+      },
+      hookTokens: [sessionCommandHookToken(oldSessionId), channelToken],
+      kind: "handoff" as const,
+      sessionId: oldSessionId,
+    };
 
     await expect(
-      drain.createSession({
-        adapter: { kind: "http" },
-        auth: aliceAuth,
-        input: { message: "Should fail" },
-      }),
-    ).rejects.toThrow(/cannot create new sessions/i);
+      adoptLegacyV30SessionIntoWorldActorStep(handoffInput, { agentKey: "retry-agent", world }),
+    ).rejects.toThrow("Transient mailbox post failure");
 
-    expect(await drain.hasRunnableOwner!(oldRunId)).toBe(true);
-    expect(await drain.resolveContinuation(continuationToken)).toEqual({ sessionId: oldRunId });
-
-    const sent = await drain.dispatchSession({
-      command: {
-        auth: aliceAuth,
-        delivery: createChannelDeliveryMetadata({
-          channelKind: "channel:eve",
-          channelName: "eve",
-          observedRevision: "dpl_131",
-        }),
-        kind: "send",
-        payload: { message: "Drain this legacy session" },
-      },
-      sessionId: oldRunId,
+    const retryResult = await adoptLegacyV30SessionIntoWorldActorStep(handoffInput, {
+      agentKey: "retry-agent",
+      world,
     });
-    expect(sent.status).toBe("accepted");
-    if (sent.status !== "accepted") throw new Error("Expected accepted drain send");
-    expect(sent.sessionId).toBe(oldRunId);
+    expect(retryResult.adopted).toBe(true);
+    if (!retryResult.adopted) throw new Error("Expected retry adoption to succeed");
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(resumed).toHaveBeenCalledTimes(2);
-    expect(resumed.mock.calls[0]?.[0]).toBe(stablePhysicalToken);
-    expect(resumed.mock.calls[1]).toEqual([
-      stablePhysicalToken,
-      {
-        expectedOwnerRunId: oldRunId,
-        kind: "session-prewarm",
-        targetDeploymentId: "dpl_131",
-      },
+    const io = createRunIo({ world: base }, 9);
+    expect(await io.resolveContinuationAlias(channelToken)).toBe(retryResult.runId);
+    const handle = (await io.open(retryResult.runId, false))!;
+    const loaded = await io.load(handle);
+    expect(loaded.record?.pendingInputs).toHaveLength(2);
+    expect(loaded.record?.pendingInputs.map((entry) => entry.deliveryId)).toEqual([
+      `handover:${oldSessionId}:0`,
+      `handover:${oldSessionId}:1`,
     ]);
+    expect(loaded.record?.pendingInputs.map((entry) => entry.message)).toEqual([
+      "Triggering message",
+      "Buffered follow-up",
+    ]);
+    expect(queued).toHaveLength(1);
+    expect(
+      (queued[0]?.message as { readonly input?: { readonly reason?: string } })?.input?.reason,
+    ).toBe("handover");
 
-    resumed.mockClear();
-    const contSent = await drain.dispatchContinuation({
-      command: {
-        deliveryId: "cancel-legacy-1",
-        kind: "cancel",
-      },
-      continuationToken,
+    const secondRetry = await adoptLegacyV30SessionIntoWorldActorStep(handoffInput, {
+      agentKey: "retry-agent",
+      world,
     });
-    expect(contSent).toEqual({ sessionId: oldRunId, status: "accepted" });
-    expect(resumed).toHaveBeenCalledTimes(1);
-    expect(resumed.mock.calls[0]?.[0]).toBe(continuationPhysicalToken);
+    expect(secondRetry).toEqual(retryResult);
+    const afterSecondRetry = await io.load(handle);
+    expect(afterSecondRetry.record?.pendingInputs).toHaveLength(2);
+  });
+
+  it("schedules a delayed or immediate alarm wake when adopting a parked session with idleTimeoutAt and no buffered payloads", async () => {
+    const base = createMemoryWorld();
+    cleanups.push(() => base.close());
+    const queued: { readonly message: unknown; readonly options?: WorldQueueOptions }[] = [];
+    const world: WorldPort = {
+      ...base,
+      async queue(topic, message, options) {
+        queued.push({ message, options });
+        return await base.queue(topic, message, options);
+      },
+    };
+
+    const futureSessionId = mintWorldRunId(base);
+    const futureDeadline = new Date(Date.now() + 90_000);
+    const futureAdopted = await adoptLegacyV30SessionIntoWorldActorStep(
+      {
+        activationToken: `${futureSessionId}:handoff:0`,
+        checkpoint: makeV21Checkpoint(futureSessionId, "slack:C600:T700"),
+        hookTokens: [sessionCommandHookToken(futureSessionId), "slack:C600:T700"],
+        kind: "handoff",
+        reason: "prewarm",
+        sessionId: futureSessionId,
+        sessionTimeoutDeadline: futureDeadline,
+      },
+      { agentKey: "alarm-agent", world },
+    );
+    expect(futureAdopted.adopted).toBe(true);
+    if (!futureAdopted.adopted) throw new Error("Expected future parked adoption");
+
+    const io = createRunIo({ world: base }, 9);
+    const futureRecord = (await io.load((await io.open(futureAdopted.runId, false))!)).record;
+    expect(futureRecord?.idleTimeoutAt).toBe(futureDeadline.getTime());
+    expect(futureRecord?.wakeAt).toBe(futureDeadline.getTime());
+    expect(queued).toHaveLength(1);
+    expect(queued[0]?.message).toMatchObject({
+      input: {
+        agentKey: "alarm-agent",
+        eve: 1,
+        reason: "alarm",
+        sessionId: futureAdopted.runId,
+        wakeAt: futureDeadline.getTime(),
+      },
+    });
+    expect(queued[0]?.options?.delaySeconds).toBeGreaterThan(0);
+    expect(queued[0]?.options?.idempotencyKey).toBe(
+      `wake:${futureAdopted.runId}:${futureDeadline.getTime()}`,
+    );
+
+    const expiredSessionId = mintWorldRunId(base);
+    const pastDeadline = new Date(Date.now() - 10_000);
+    const pastAdopted = await adoptLegacyV30SessionIntoWorldActorStep(
+      {
+        activationToken: `${expiredSessionId}:handoff:0`,
+        checkpoint: makeV21Checkpoint(expiredSessionId, "slack:C601:T701"),
+        hookTokens: [sessionCommandHookToken(expiredSessionId), "slack:C601:T701"],
+        kind: "handoff",
+        reason: "prewarm",
+        sessionId: expiredSessionId,
+        sessionTimeoutDeadline: pastDeadline,
+      },
+      { agentKey: "alarm-agent", world },
+    );
+    expect(pastAdopted.adopted).toBe(true);
+    expect(queued).toHaveLength(2);
+    expect(queued[1]?.options?.delaySeconds).toBe(0);
+  });
+
+  it("rethrows transient world.runs.get failures instead of creating an attribute-less run", async () => {
+    const base = createMemoryWorld();
+    cleanups.push(() => base.close());
+    const oldSessionId = mintWorldRunId(base);
+    const world: WorldPort = {
+      ...base,
+      runs: {
+        ...base.runs,
+        async get(runId, params) {
+          if (runId === oldSessionId) {
+            throw Object.assign(new Error("503 Service Unavailable"), {
+              name: "WorkflowWorldError",
+            });
+          }
+          return await base.runs.get(runId, params);
+        },
+      },
+    };
+
+    await expect(
+      adoptLegacyV30SessionIntoWorldActorStep(
+        {
+          activationToken: `${oldSessionId}:handoff:0`,
+          checkpoint: makeV21Checkpoint(oldSessionId, "slack:C700:T800"),
+          hookTokens: [sessionCommandHookToken(oldSessionId), "slack:C700:T800"],
+          kind: "handoff",
+          sessionId: oldSessionId,
+        },
+        { agentKey: "idor-agent", world },
+      ),
+    ).rejects.toThrow("503 Service Unavailable");
+
+    expect(base.listActiveRunIds()).toEqual([]);
+  });
+
+  it("completes the losing run on ContinuationAliasConflictError and returns the winner", async () => {
+    const base = createMemoryWorld();
+    cleanups.push(() => base.close());
+    const oldSessionId = mintWorldRunId(base);
+    const channelToken = "slack:C800:T900";
+    const legacyAlias = legacySessionAliasToken(oldSessionId);
+    const io = createRunIo({ world: base }, 9);
+    const winnerRunId = mintWorldRunId(base);
+    await io.seedSession(
+      winnerRunId,
+      {
+        compaction: {},
+        continuationToken: channelToken,
+        fence: 0,
+        historyChunkIds: [],
+        pendingInputs: [],
+        schemaVersion: 1,
+        sessionId: winnerRunId,
+        state: {},
+        updatedAt: Date.now(),
+      },
+      { createOptions: { fresh: true, runId: winnerRunId } },
+    );
+
+    let injectedRace = false;
+    const world: WorldPort = {
+      ...base,
+      events: {
+        ...base.events,
+        async create(runId, data, params) {
+          if (
+            !injectedRace &&
+            data.eventType === "hook_created" &&
+            data.eventData.token === `${ALIAS_TOKEN_PREFIX}${legacyAlias}` &&
+            runId !== winnerRunId
+          ) {
+            injectedRace = true;
+            await io.bindContinuationAlias(winnerRunId, legacyAlias);
+          }
+          return await base.events.create(runId, data, params);
+        },
+      },
+    };
+
+    const result = await adoptLegacyV30SessionIntoWorldActorStep(
+      {
+        activationToken: `${oldSessionId}:handoff:0`,
+        checkpoint: makeV21Checkpoint(oldSessionId, channelToken),
+        delivery: {
+          auth: aliceAuth,
+          kind: "deliver",
+          payloads: [{ message: "Race delivery" }],
+        },
+        hookTokens: [sessionCommandHookToken(oldSessionId), channelToken],
+        kind: "handoff",
+        sessionId: oldSessionId,
+      },
+      { agentKey: "race-agent", world },
+    );
+
+    expect(result).toEqual({ adopted: true, runId: winnerRunId, sessionId: winnerRunId });
+    const losingRunIds = base.listActiveRunIds().filter((id) => id !== winnerRunId);
+    expect(losingRunIds).toEqual([]);
+    expect(await io.resolveContinuationAlias(channelToken)).toBe(winnerRunId);
+    const winnerView = await io.load((await io.open(winnerRunId, false))!);
+    expect(winnerView.record?.pendingInputs.map((entry) => entry.message)).toEqual([
+      "Race delivery",
+    ]);
   });
 });

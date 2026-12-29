@@ -11,8 +11,10 @@ import { eveGlobal } from "#shared/eve-global.js";
 
 const MAX_HOSTED_WORLD_ACTOR_RUNTIMES = 64;
 
+type CachedHostedRuntime = Runtime & { readonly close?: () => Promise<void> };
+
 const hostedWorldActorRuntimes = () =>
-  eveGlobal("eve.hosted-world-actor-runtimes", () => new Map<string, Runtime>());
+  eveGlobal("eve.hosted-world-actor-runtimes", () => new Map<string, CachedHostedRuntime>());
 
 export function compiledArtifactsRuntimeCacheKey(
   source: RuntimeCompiledArtifactsSource | undefined,
@@ -45,7 +47,11 @@ export function cachedHostedWorldActorRuntime<T extends Runtime>(
   const created = create();
   if (cache.size >= MAX_HOSTED_WORLD_ACTOR_RUNTIMES) {
     const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
+    if (oldest !== undefined) {
+      const evicted = cache.get(oldest);
+      cache.delete(oldest);
+      void evicted?.close?.().catch(() => undefined);
+    }
   }
   cache.set(key, created);
   return created;

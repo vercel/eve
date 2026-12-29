@@ -1,12 +1,12 @@
 // @linux-only: in-process TUI steer and cancellation behavior over MockScreen is OS-independent
-import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
+import type { LanguageModelV4CallOptions, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { createAgent } from "#embed/create-agent.js";
 import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#testing/scripted-model.js";
+import { textStreamResult, usage } from "#testing/scripted-model.js";
 import { startTuiRunner, waitForScreenCondition } from "#testing/process-cli/tui-runner-harness.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import type { SessionHandle } from "#shared/session.js";
@@ -47,22 +47,44 @@ describe("EveTUIRunner steer and Esc cancellation", () => {
           }
           if (message.startsWith("Write a")) {
             const gate = message.includes("lighthouses") ? lighthousesGate : tidesGate;
-            await new Promise<void>((resolve, reject) => {
-              const onAbort = () =>
-                reject(options.abortSignal?.reason ?? new Error("Model call aborted"));
-              if (options.abortSignal?.aborted) {
-                onAbort();
-                return;
-              }
-              options.abortSignal?.addEventListener("abort", onAbort, { once: true });
-              void gate.promise.then(() => {
-                options.abortSignal?.removeEventListener("abort", onAbort);
-                resolve();
-              });
+            const stream = new ReadableStream<LanguageModelV4StreamPart>({
+              async start(controller) {
+                controller.enqueue({ type: "stream-start", warnings: [] });
+                controller.enqueue({ id: "answer", type: "text-start" });
+                controller.enqueue({ delta: "The tide ", id: "answer", type: "text-delta" });
+                try {
+                  await new Promise<void>((resolve, reject) => {
+                    const onAbort = () =>
+                      reject(options.abortSignal?.reason ?? new Error("Model call aborted"));
+                    if (options.abortSignal?.aborted) {
+                      onAbort();
+                      return;
+                    }
+                    options.abortSignal?.addEventListener("abort", onAbort, { once: true });
+                    void gate.promise.then(() => {
+                      options.abortSignal?.removeEventListener("abort", onAbort);
+                      resolve();
+                    });
+                  });
+                } catch (error) {
+                  controller.error(error);
+                  return;
+                }
+                controller.enqueue({
+                  delta: "rose over the harbor wall and went out again at dawn.",
+                  id: "answer",
+                  type: "text-delta",
+                });
+                controller.enqueue({ id: "answer", type: "text-end" });
+                controller.enqueue({
+                  finishReason: { raw: undefined, unified: "stop" },
+                  type: "finish",
+                  usage,
+                });
+                controller.close();
+              },
             });
-            return textStreamResult(
-              "The tide rose over the harbor wall and went out again at dawn.",
-            );
+            return { stream };
           }
           return textStreamResult(`Mock reply: ${message}`);
         },

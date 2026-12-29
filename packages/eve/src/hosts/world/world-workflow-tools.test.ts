@@ -143,8 +143,7 @@ describe("world-workflow-tools bridge", () => {
     });
 
     expect(parseWorldActorInboxAddress("eve:actor:inbox:eveactor61:wrun_123")).toEqual({
-      queueNamespace: "eveactor61",
-      sessionId: "wrun_123",
+      sessionId: "eveactor61:wrun_123",
     });
 
     expect(parseWorldActorInboxToken("eve:actor:inbox:")).toBeUndefined();
@@ -152,7 +151,6 @@ describe("world-workflow-tools bridge", () => {
     expect(parseWorldActorInboxToken("eve:actor:inbox:ns=:")).toBeUndefined();
     expect(parseWorldActorInboxToken("eve:actor:inbox:ns=foo:")).toBeUndefined();
     expect(parseWorldActorInboxToken("eve:actor:inbox:ns=foo")).toBeUndefined();
-    expect(parseWorldActorInboxToken("eve:actor:inbox:eveactor61:")).toBeUndefined();
     expect(parseWorldActorInboxToken("eve:session:sess-42")).toBeUndefined();
   });
 

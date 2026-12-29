@@ -58,20 +58,8 @@ import { createActorMailbox, createActorTimers, type DeliveryScheduler } from ".
 import { createInProcessRuns, type WorkflowFunction } from "./runs.js";
 import { createInProcessToolStubs } from "./tool-stubs.js";
 
-export interface LocalStep {
-  readonly name: string;
-  readonly sessionId: string;
-  readonly signal?: AbortSignal;
-}
-
 export interface StepHost {
   cross<T>(value: T): Promise<T>;
-  run<I, T>(
-    step: LocalStep,
-    input: I,
-    sessionWritable: WritableStream<Uint8Array>,
-    body: (input: I, sessionWritable: WritableStream<Uint8Array>) => Promise<T>,
-  ): Promise<T>;
   attempt(): number | undefined;
   readonly deliveries?: DeliveryScheduler;
 }
@@ -145,71 +133,36 @@ async function* iterJsonLines(
   }
 }
 
-function readStoredEvents(
+function readStoredLines<T>(
   store: StoredLineStore,
   sessionId: string,
-  opts?: SessionStreamOptions,
-): ReadableStream<SessionStreamEvent> {
+  opts: LineStreamOptions | SessionStreamOptions | undefined,
+  createEmit: () => (parsed: unknown, seq: number, enqueue: (value: T) => void) => void,
+): ReadableStream<T> {
   const follow = opts?.follow !== false;
   const startIndex = opts?.startIndex ?? 0;
   const signal = opts?.signal;
-  return new ReadableStream<SessionStreamEvent>({
-    async start(controller) {
-      const tail = follow ? undefined : await store.tail(sessionId);
-      if (tail !== undefined && (tail < 0 || startIndex > tail)) {
-        controller.close();
-        return;
-      }
-      const reader = createEventReader();
-      let index = startIndex;
-      try {
-        for await (const raw of iterJsonLines(store.readable(sessionId, startIndex), signal)) {
-          if (signal?.aborted) break;
-          const seq = index;
-          index += 1;
-          const parsed: unknown = JSON.parse(raw);
-          if (isStoredLine(parsed)) {
-            for (const event of reader.read(parsed, seq)) {
-              controller.enqueue(event);
-            }
-          }
-          if (tail !== undefined && seq >= tail) break;
-        }
-        controller.close();
-      } catch (error) {
-        if (!signal?.aborted) controller.error(error);
-        else controller.close();
-      }
-    },
-  });
-}
-
-function readStoredRecords(
-  store: StoredLineStore,
-  sessionId: string,
-  opts?: LineStreamOptions,
-): ReadableStream<unknown> {
-  const follow = opts?.follow !== false;
-  const startIndex = opts?.startIndex ?? 0;
-  const signal = opts?.signal;
-  return new ReadableStream<unknown>({
+  const tailIndex = opts !== undefined && "tailIndex" in opts ? opts.tailIndex : undefined;
+  return new ReadableStream<T>({
     async start(controller) {
       const tail = follow
         ? undefined
-        : opts?.tailIndex !== undefined
-          ? await opts.tailIndex
+        : tailIndex !== undefined
+          ? await tailIndex
           : await store.tail(sessionId);
       if (tail !== undefined && (tail < 0 || startIndex > tail)) {
         controller.close();
         return;
       }
+      const emit = createEmit();
+      const enqueue = (value: T) => controller.enqueue(value);
       let index = startIndex;
       try {
         for await (const raw of iterJsonLines(store.readable(sessionId, startIndex), signal)) {
           if (signal?.aborted) break;
           const seq = index;
           index += 1;
-          controller.enqueue(JSON.parse(raw));
+          emit(JSON.parse(raw), seq, enqueue);
           if (tail !== undefined && seq >= tail) break;
         }
         controller.close();
@@ -227,18 +180,33 @@ function wrapWorldWithStorage(
   zeroRetentionRuns: Set<string>,
 ): WorldPort {
   const mirroredSeq = new Map<string, number>();
-  const mirrorChunks = async (runId: string, name: string, chunks: readonly Uint8Array[]) => {
-    if (name !== `strm_${runId.slice("wrun_".length)}_eve`) return;
-    let nextSeq = mirroredSeq.get(runId) ?? 0;
-    for (const chunk of chunks) {
-      const raw = textDecoder.decode(unwrapSingleFrame(chunk));
-      const entry = parseStreamEntry(raw);
-      if (entry?.kind === "line" && entry.seq >= nextSeq) {
-        nextSeq = entry.seq + 1;
-        await store.append(runId, utf8.encode(`${entry.json}\n`));
+  const mirrorQueue = new Map<string, Promise<void>>();
+  const serialize = (runId: string, fn: () => Promise<void>): Promise<void> => {
+    const prev = mirrorQueue.get(runId) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    const tracked = next.catch(() => undefined);
+    mirrorQueue.set(runId, tracked);
+    void tracked.finally(() => {
+      if (mirrorQueue.get(runId) === tracked) mirrorQueue.delete(runId);
+    });
+    return next;
+  };
+  const mirrorChunks = (runId: string, name: string, chunks: readonly Uint8Array[]) => {
+    if (name !== `strm_${runId.slice("wrun_".length)}_eve`) return Promise.resolve();
+    return serialize(runId, async () => {
+      let nextSeq = mirroredSeq.get(runId) ?? 0;
+      for (const chunk of chunks) {
+        const raw = textDecoder.decode(unwrapSingleFrame(chunk));
+        const entry = parseStreamEntry(raw);
+        if (entry?.kind === "line" && entry.seq >= nextSeq) {
+          nextSeq = entry.seq + 1;
+          await store.append(runId, utf8.encode(`${entry.json}\n`));
+        } else if (entry?.kind === "oob") {
+          await store.append(runId, utf8.encode(`${entry.json}\n`));
+        }
       }
-    }
-    mirroredSeq.set(runId, nextSeq);
+      mirroredSeq.set(runId, nextSeq);
+    });
   };
   return {
     ...baseWorld,
@@ -247,11 +215,14 @@ function wrapWorldWithStorage(
       async close(runId, name) {
         await baseWorld.streams.close(runId, name);
         if (name !== `strm_${runId.slice("wrun_".length)}_eve`) return;
-        await store.close(runId);
-        if (zeroRetentionRuns.has(runId)) {
-          zeroRetentionRuns.delete(runId);
-          await store.expire(runId);
-        }
+        await serialize(runId, async () => {
+          await store.close(runId);
+          mirroredSeq.delete(runId);
+          if (zeroRetentionRuns.has(runId)) {
+            zeroRetentionRuns.delete(runId);
+            await store.expire(runId);
+          }
+        });
       },
       async write(runId, name, chunk) {
         await baseWorld.streams.write(runId, name, chunk);
@@ -408,6 +379,54 @@ export function createLocalRuntime(
         if (direct !== undefined) return direct.kind;
         const logical = logicalSessionInboxToken(token);
         if (logical === undefined) return undefined;
+        const dispatchPayload = async (sessionId: string): Promise<"delivered" | "gone"> => {
+          if (
+            typeof payload === "object" &&
+            payload !== null &&
+            (payload as { readonly kind?: unknown }).kind === "deliver"
+          ) {
+            const deliver = payload as DeliverHookPayload;
+            const payloads = deliver.payloads.length > 0 ? deliver.payloads : [{}];
+            for (let i = 0; i < payloads.length; i += 1) {
+              const meta = deliver.deliveryMetadata?.[i];
+              const result = await dispatchAnySession({
+                command: {
+                  ...(deliver.auth !== undefined && { auth: deliver.auth }),
+                  ...(deliver.caller !== undefined && { caller: deliver.caller }),
+                  ...(meta !== undefined && {
+                    delivery: {
+                      channelKind: meta.channelKind,
+                      channelName: meta.channelName,
+                      deliveryId: meta.deliveryId,
+                    },
+                  }),
+                  ...(deliver.idempotencyKey !== undefined &&
+                    i === 0 && { idempotencyKey: deliver.idempotencyKey }),
+                  kind: "send",
+                  payload: payloads[i]!,
+                  ...(deliver.principalPolicy !== undefined && {
+                    principalPolicy: deliver.principalPolicy,
+                  }),
+                  ...(deliver.preserveAuthAttributes !== undefined && {
+                    preserveAuthAttributes: deliver.preserveAuthAttributes,
+                  }),
+                  ...(deliver.reply !== undefined && { reply: deliver.reply }),
+                  ...(deliver.schedule !== undefined && { schedule: deliver.schedule }),
+                  ...(deliver.steeredBy !== undefined && { steeredBy: deliver.steeredBy }),
+                  ...(deliver.turnPolicy !== undefined && { turnPolicy: deliver.turnPolicy }),
+                },
+                sessionId,
+              });
+              if (result.status !== "accepted") return "gone";
+            }
+            return "delivered";
+          }
+          const result = await dispatchAnySession({
+            command: payload as SessionCommand,
+            sessionId,
+          });
+          return result.status === "accepted" ? "delivered" : "gone";
+        };
         if (isSessionCommandHookToken(logical)) {
           if (
             typeof payload === "object" &&
@@ -421,33 +440,7 @@ export function createLocalRuntime(
             logical.length - SESSION_COMMAND_SUFFIX.length,
           );
           if (baseWorld.runStatus(sessionId) === undefined) return undefined;
-          const command =
-            typeof payload === "object" &&
-            payload !== null &&
-            (payload as { readonly kind?: unknown }).kind === "deliver"
-              ? (() => {
-                  const deliver = payload as DeliverHookPayload;
-                  const meta = deliver.deliveryMetadata?.[0];
-                  const firstPayload = deliver.payloads[0] ?? {};
-                  return {
-                    ...(deliver.auth !== undefined && { auth: deliver.auth }),
-                    ...(meta !== undefined && {
-                      delivery: {
-                        channelKind: meta.channelKind,
-                        channelName: meta.channelName,
-                        deliveryId: meta.deliveryId,
-                      },
-                    }),
-                    kind: "send" as const,
-                    payload: firstPayload,
-                  };
-                })()
-              : (payload as SessionCommand);
-          const result = await dispatchAnySession({
-            command,
-            sessionId,
-          });
-          return result.status === "accepted" ? "delivered" : "gone";
+          return await dispatchPayload(sessionId);
         }
         const rootAgentId = config.compiledArtifactsSource?.agentId;
         const directAlias = `${ALIAS_TOKEN_PREFIX}${logical}`;
@@ -463,11 +456,7 @@ export function createLocalRuntime(
         if (matchedAlias !== undefined) {
           const hook = await baseWorld.hooks.getByToken(matchedAlias).catch(() => undefined);
           if (hook === undefined) return "gone";
-          const result = await dispatchAnySession({
-            command: payload as SessionCommand,
-            sessionId: hook.runId,
-          });
-          return result.status === "accepted" ? "delivered" : "gone";
+          return await dispatchPayload(hook.runId);
         }
         return undefined;
       },
@@ -598,6 +587,7 @@ export function createLocalRuntime(
             onCodeUpgraded: (sessionId, targetRevision) => {
               sessionRevision.set(sessionId, targetRevision);
               forgetSessionLive(sessionId);
+              ensureRevisionRuntime(options.agentSource!());
             },
           },
         );
@@ -613,36 +603,36 @@ export function createLocalRuntime(
         const sessionId = isWakeInput(input) ? input.sessionId : undefined;
         const rev = sessionId !== undefined ? sessionRevision.get(sessionId) : undefined;
         const target =
-          rev !== undefined
-            ? revisionRuntimes.get(rev)
-            : ensureRevisionRuntime(options.agentSource!());
+          (rev !== undefined ? revisionRuntimes.get(rev) : undefined) ??
+          (options.agentSource ? ensureRevisionRuntime(options.agentSource()) : undefined);
         if (target === undefined) return undefined;
         return await target.handleQueueMessage(message, meta);
       });
     }
 
+    const syncBundledHosted = (): HostedWorldActorRuntime => {
+      const currentArtifacts = readBundledCompiledArtifacts();
+      if (staticHosted === undefined || currentArtifacts !== staticBundledArtifacts) {
+        staticBundledArtifacts = currentArtifacts;
+        staticHosted = createHosted(cfg);
+      }
+      return staticHosted;
+    };
+
     const defaultHosted = (): HostedWorldActorRuntime => {
       if (usesAgentSource) return ensureRevisionRuntime(options.agentSource!());
-      if (isBundled) {
-        const currentArtifacts = readBundledCompiledArtifacts();
-        if (staticHosted === undefined || currentArtifacts !== staticBundledArtifacts) {
-          staticBundledArtifacts = currentArtifacts;
-          staticHosted = createHosted(cfg);
-        }
-        return staticHosted;
-      }
+      if (isBundled) return syncBundledHosted();
       staticHosted ??= createHosted(cfg);
       return staticHosted;
     };
 
     const hostedForSession = (sessionId: string): HostedWorldActorRuntime => {
       if (isBundled) {
-        const currentArtifacts = readBundledCompiledArtifacts();
-        if (currentArtifacts !== staticBundledArtifacts) {
-          staticBundledArtifacts = currentArtifacts;
-          staticHosted = createHosted(cfg);
+        const prev = staticHosted;
+        const next = syncBundledHosted();
+        if (next !== prev) {
           sessionOwnerHosted.set(sessionId, () => staticHosted!);
-          return staticHosted;
+          return next;
         }
       }
       const owner = sessionOwnerHosted.get(sessionId);
@@ -766,14 +756,26 @@ export function createLocalRuntime(
 
       async getEventStream(sessionId, streamOptions) {
         if (await hasFallbackStored(sessionId)) {
-          return readStoredEvents(storedLines!, sessionId, streamOptions);
+          return readStoredLines<SessionStreamEvent>(storedLines!, sessionId, streamOptions, () => {
+            const reader = createEventReader();
+            return (parsed, seq, enqueue) => {
+              if (isStoredLine(parsed)) {
+                for (const event of reader.read(parsed, seq)) enqueue(event);
+              }
+            };
+          });
         }
         return await hostedForSession(sessionId).getEventStream(sessionId, streamOptions);
       },
 
       async getLineStream(sessionId, streamOptions) {
         if (await hasFallbackStored(sessionId)) {
-          return readStoredRecords(storedLines!, sessionId, streamOptions);
+          return readStoredLines<unknown>(
+            storedLines!,
+            sessionId,
+            streamOptions,
+            () => (parsed, _seq, enqueue) => enqueue(parsed),
+          );
         }
         return await hostedForSession(sessionId).getLineStream(sessionId, streamOptions);
       },

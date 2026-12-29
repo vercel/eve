@@ -14,6 +14,7 @@ import { ContextContainer } from "#context/container.js";
 import {
   AuthKey,
   OccurrenceIdKey,
+  SandboxKey,
   SandboxTerminalCleanupKey,
   ScheduleIdKey,
   ScheduleInstanceKey,
@@ -22,6 +23,8 @@ import {
   ToolStubsKey,
 } from "#context/keys.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import { hydrateSandboxAttachments, stageToolResultMedia } from "#execution/attachments/staging.js";
+import { renderDefaultAttachment } from "#execution/attachments/harness.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { positiveUsageOf } from "#hosts/fenced/child-sessions.js";
 import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
@@ -31,8 +34,10 @@ import {
   createRuntimeStepLifecycle,
   readPersistedCallbackBaseUrl,
 } from "#hosts/runtime/step-lifecycle.js";
+import { createMemoryWorld } from "#hosts/world/memory-world.js";
 import { createWorldActorRuntime } from "#hosts/world/world-actor.js";
-import type { WorldEventCreate, WorldPort } from "#hosts/world/world-port.js";
+import { createRunIo, eveStreamName } from "#hosts/world/world-actor-io.js";
+import type { WorldEventCreate, WorldPort, WorldQueueOptions } from "#hosts/world/world-port.js";
 import { createWorldAgentRuntime } from "#hosts/world/world-subagents.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
@@ -2895,5 +2900,438 @@ describe("WorldActor Milestone 2A hosted capabilities", () => {
     expect(seenSeqs).toEqual(expectedSeqs);
     expect(seenTypes).toContain("turn.settled");
     expect(seenTypes).toContain("data.emitted");
+  });
+
+  it("serializes bindContinuationAlias through an active drive lease without losing the lease and absorbs concurrent mailbox posts", async () => {
+    const world = createMemoryWorld({ now: () => 700_000 });
+    const dispatchedSeqs: number[] = [];
+    let runtime!: ReturnType<typeof createWorldAgentRuntime>;
+
+    runtime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Channel reply."]).model,
+        modelContextWindowTokens: 128_000,
+        name: "mid-turn-alias-agent",
+      },
+      {
+        channelHost: {
+          async dispatchCommitted(args) {
+            await runtime.bindContinuationAlias(args.sessionId, "slack:C9:T9");
+            dispatchedSeqs.push(args.throughSeq);
+            return {
+              ...args.binding,
+              dispatchedSeq: args.throughSeq,
+            };
+          },
+          async dispatchProgress() {},
+          async recover(args) {
+            return args.binding;
+          },
+        },
+        world,
+      },
+    );
+
+    try {
+      const result = await runtime.deliver(
+        "s-mid-alias",
+        { message: "Hello channel" },
+        {
+          channelMeta: {
+            channelKey: "slack:C9:T9",
+          },
+        },
+      );
+
+      expect(result.settledTurn?.output).toBe("Channel reply.");
+      expect(dispatchedSeqs.length).toBeGreaterThan(0);
+      expect(await runtime.resolveContinuationAlias("slack:C9:T9")).toBe("s-mid-alias");
+      const record = await runtime.getRecord("s-mid-alias");
+      expect(record?.channel?.dispatchedSeq).toBe(dispatchedSeqs.at(-1));
+      expect(record?.ownerId).toBeUndefined();
+
+      const io = createRunIo({ world }, 9);
+      const handle = (await io.open("s-mid-alias", false))!;
+      await io.load(handle);
+      let injectedPost = false;
+      const interceptWorld: WorldPort = {
+        ...world,
+        events: {
+          ...world.events,
+          async create(runId, data, params) {
+            if (data.eventType === "hook_created" && !injectedPost) {
+              injectedPost = true;
+              await io.post(
+                handle,
+                {
+                  input: {
+                    deliveries: [{ deliveryId: "del-concurrent-mail", parts: [] }],
+                    deliveryId: "del-concurrent-mail",
+                    message: "Concurrent mail",
+                  },
+                  kind: "input",
+                },
+                "del-concurrent-mail",
+              );
+            }
+            return await world.events.create(runId, data, params);
+          },
+        },
+      };
+      const io2 = createRunIo({ world: interceptWorld }, 9);
+      const handle2 = (await io2.open("s-mid-alias", false))!;
+      await io2.bindContinuationAlias("s-mid-alias", "slack:C9:T10");
+      const casSeen = await io2.cas(handle2, (current) => ({
+        kind: "done",
+        result: current?.pendingInputs.map((entry) => entry.deliveryId) ?? [],
+      }));
+      expect(casSeen.result).toContain("del-concurrent-mail");
+    } finally {
+      await world.close();
+    }
+  });
+
+  it("reconciles tail on WS-closed TRANSPORT error when first write committed instead of losing the lease", async () => {
+    const baseWorld = createMemoryWorld({ now: () => 800_000 });
+    let failNextStepWriteAfterCommit = false;
+    const stepCreateCounts = new Map<string, number>();
+    let failedCorrelationId: string | undefined;
+    const world: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        async create(runId, data, params) {
+          if (data.eventType === "step_started") {
+            stepCreateCounts.set(
+              data.correlationId,
+              (stepCreateCounts.get(data.correlationId) ?? 0) + 1,
+            );
+            const committed = await baseWorld.events.create(runId, data, params);
+            if (failNextStepWriteAfterCommit) {
+              failNextStepWriteAfterCommit = false;
+              failedCorrelationId = data.correlationId;
+              throw Object.assign(new Error("WS connection closed before ack"), {
+                code: "TRANSPORT",
+              });
+            }
+            return committed;
+          }
+          return await baseWorld.events.create(runId, data, params);
+        },
+      },
+    };
+
+    try {
+      const runtime = createWorldAgentRuntime(
+        {
+          model: createScriptedModel(["Turn 1.", "Turn 2."]).model,
+          modelContextWindowTokens: 128_000,
+          name: "ws-closed-agent",
+        },
+        { world },
+      );
+
+      await runtime.deliver("s-ws-closed", { message: "One" });
+      failNextStepWriteAfterCommit = true;
+      const second = await runtime.deliver("s-ws-closed", { message: "Two" });
+
+      expect(second.settledTurn?.output).toBe("Turn 2.");
+      expect(failedCorrelationId).toBeDefined();
+      expect(stepCreateCounts.get(failedCorrelationId!)).toBe(1);
+      const history = await runtime.history("s-ws-closed");
+      expect(history.filter((m) => m.role === "assistant")).toHaveLength(2);
+    } finally {
+      await baseWorld.close();
+    }
+  });
+
+  it("serializes concurrent idle emitData calls even when stream writes complete in reversed order", async () => {
+    const baseWorld = createMemoryWorld({ now: () => 900_000 });
+    let holdFirstEmit = false;
+    let heldCount = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstEntered!: () => void;
+    const firstEnteredPromise = new Promise<void>((resolve) => {
+      firstEntered = resolve;
+    });
+
+    const wrapWrite = async (fn: () => Promise<void>) => {
+      if (holdFirstEmit) {
+        heldCount += 1;
+        if (heldCount === 1) {
+          firstEntered();
+          await firstGate;
+          await fn();
+          return;
+        }
+        await fn();
+        releaseFirst();
+        return;
+      }
+      await fn();
+    };
+
+    const world: WorldPort = {
+      ...baseWorld,
+      streams: {
+        ...baseWorld.streams,
+        write: (runId, name, chunk) => wrapWrite(() => baseWorld.streams.write(runId, name, chunk)),
+        writeMulti: (runId, name, chunks) =>
+          wrapWrite(() => baseWorld.streams.writeMulti!(runId, name, chunks)),
+      },
+    };
+
+    try {
+      const runtime = createWorldAgentRuntime(
+        {
+          model: createScriptedModel(["Seeded."]).model,
+          modelContextWindowTokens: 128_000,
+          name: "idle-emit-order-agent",
+        },
+        { world },
+      );
+
+      await runtime.deliver("s-idle-race", { message: "Init" });
+      const runId = (await runtime.runIdOf("s-idle-race"))!;
+      expect(eveStreamName(runId)).toBe(`strm_${runId.slice("wrun_".length)}_eve`);
+
+      holdFirstEmit = true;
+      const firstEmit = runtime.emitData("s-idle-race", {
+        data: { kind: "status", value: "first" },
+        meta: { at: "2026-12-28T00:00:00.000Z", endOfLine: true, position: { index: 0, line: 0 } },
+        type: "data.emitted",
+      });
+      await firstEnteredPromise;
+      const secondEmit = runtime.emitData("s-idle-race", {
+        data: { kind: "status", value: "second" },
+        meta: { at: "2026-12-28T00:00:01.000Z", endOfLine: true, position: { index: 0, line: 0 } },
+        type: "data.emitted",
+      });
+
+      await Promise.all([firstEmit, secondEmit]);
+      holdFirstEmit = false;
+
+      const emitted: unknown[] = [];
+      for await (const event of runtime.stream("s-idle-race", { follow: false })) {
+        if (event.type === "data.emitted") emitted.push(event.data);
+      }
+      expect(emitted).toHaveLength(2);
+      expect(emitted).toContainEqual({ kind: "status", value: "first" });
+      expect(emitted).toContainEqual({ kind: "status", value: "second" });
+    } finally {
+      await baseWorld.close();
+    }
+  });
+
+  it("retries transient completeRun failures and releases continuation aliases", async () => {
+    const baseWorld = createMemoryWorld({ now: () => 950_000 });
+    let completeAttempts = 0;
+    const world: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        async create(runId, data, params) {
+          if (data.eventType === "run_completed") {
+            completeAttempts += 1;
+            if (completeAttempts < 3) {
+              throw Object.assign(new Error("Transient 503"), { status: 503 });
+            }
+          }
+          return await baseWorld.events.create(runId, data, params);
+        },
+      },
+    };
+
+    try {
+      const runtime = createWorldAgentRuntime(
+        {
+          model: createScriptedModel(["Done."]).model,
+          modelContextWindowTokens: 128_000,
+          name: "complete-retry-agent",
+        },
+        { world },
+      );
+
+      await runtime.deliver("wrun_complete_retry", { message: "Hello" });
+      await runtime.bindContinuationAlias("wrun_complete_retry", "alias:release-me");
+      expect(await runtime.resolveContinuationAlias("alias:release-me")).toBe(
+        "wrun_complete_retry",
+      );
+
+      await runtime.end("wrun_complete_retry", "done");
+
+      expect(completeAttempts).toBe(3);
+      expect(baseWorld.runStatus("wrun_complete_retry")).toBe("completed");
+      expect(await runtime.resolveContinuationAlias("alias:release-me")).toBeUndefined();
+    } finally {
+      await baseWorld.close();
+    }
+  });
+
+  it("resolves latest deployment on follow-routing fallback even when VERCEL_DEPLOYMENT_ID is set", async () => {
+    const prevDeploymentId = process.env.VERCEL_DEPLOYMENT_ID;
+    const baseWorld = createMemoryWorld({ now: () => 980_000 });
+    const calls: WorldQueueOptions[] = [];
+    let latestLookups = 0;
+    let shouldFailLatest = false;
+
+    const world: WorldPort = {
+      ...baseWorld,
+      capabilities: { ...baseWorld.capabilities, queueFollowRouting: false },
+      async resolveLatestDeploymentId() {
+        latestLookups += 1;
+        if (shouldFailLatest) throw new Error("lookup failed");
+        return "dpl_latest_prod";
+      },
+      async queue(topic, message, options) {
+        if (options !== undefined) calls.push(options);
+        return await baseWorld.queue(topic, message, options);
+      },
+    };
+
+    try {
+      process.env.VERCEL_DEPLOYMENT_ID = "dpl_stale_sender";
+      const io = createRunIo({ world }, 9);
+      const handle = (await io.open("s-follow-fallback", true))!;
+
+      await io.enqueue(
+        handle,
+        { eve: 1, reason: "drive", sessionId: "s-follow-fallback" },
+        { routing: "follow" },
+      );
+      await io.enqueue(
+        handle,
+        { eve: 1, reason: "handover", sessionId: "s-follow-fallback" },
+        { delaySeconds: 0 },
+      );
+      await io.enqueue(
+        handle,
+        { eve: 1, reason: "drive", sessionId: "s-follow-fallback" },
+        { deploymentId: "dpl_explicit_pin" },
+      );
+
+      expect(calls.map((c) => ({ deploymentId: c.deploymentId, routing: c.routing }))).toEqual([
+        { deploymentId: "dpl_latest_prod", routing: undefined },
+        { deploymentId: "dpl_latest_prod", routing: undefined },
+        { deploymentId: "dpl_explicit_pin", routing: undefined },
+      ]);
+      expect(latestLookups).toBe(1);
+
+      shouldFailLatest = true;
+      const ioFallback = createRunIo({ world }, 9);
+      const handleFallback = (await ioFallback.open("s-follow-fallback", false))!;
+      await ioFallback.enqueue(
+        handleFallback,
+        { eve: 1, reason: "drive", sessionId: "s-follow-fallback" },
+        { routing: "follow" },
+      );
+      expect(calls.at(-1)?.deploymentId).toBe("dpl_stale_sender");
+    } finally {
+      if (prevDeploymentId === undefined) delete process.env.VERCEL_DEPLOYMENT_ID;
+      else process.env.VERCEL_DEPLOYMENT_ID = prevDeploymentId;
+      await baseWorld.close();
+    }
+  });
+
+  it("hydrates JSON-round-tripped eve-sandbox: file and image parts inside tool result outputs", async () => {
+    const files = new Map<string, Uint8Array>();
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "s-tool-hydrate");
+    ctx.set(SandboxKey, {
+      open: async () => ({
+        id: "sbx_hydrate_tool",
+        readBinaryFile: async ({ path }: { readonly path: string }) => files.get(path) ?? null,
+        resolvePath: (path: string) => `/workspace/${path}`,
+        writeBinaryFile: async ({
+          content,
+          path,
+        }: {
+          readonly content: Uint8Array;
+          readonly path: string;
+        }) => {
+          files.set(`/workspace/${path}`, Uint8Array.from(content));
+        },
+      }),
+      sessionId: "s-tool-hydrate",
+    } as never);
+
+    const staged = await stageToolResultMedia(
+      [
+        {
+          content: [
+            {
+              output: {
+                type: "content",
+                value: [
+                  {
+                    data: { data: png.toString("base64"), type: "data" },
+                    filename: "shot.png",
+                    mediaType: "image/png",
+                    type: "file",
+                  },
+                ],
+              },
+              toolCallId: "call-shot",
+              toolName: "screenshot",
+              type: "tool-result",
+            },
+          ],
+          role: "tool",
+        },
+      ],
+      ctx,
+    );
+
+    const serialized = JSON.parse(JSON.stringify(staged));
+    const toolContent = serialized[0].content[0].output.value;
+    const refUrlString = toolContent[0].data.url;
+    expect(typeof refUrlString).toBe("string");
+    expect(refUrlString.startsWith("eve-sandbox:")).toBe(true);
+
+    toolContent.push({ type: "image-url", url: refUrlString });
+
+    const hydrated = await hydrateSandboxAttachments(serialized, ctx, renderDefaultAttachment);
+    const toolPart = hydrated[0]!.content[0] as {
+      readonly output: {
+        readonly type: string;
+        readonly value: readonly Record<string, unknown>[];
+      };
+    };
+    const fileOut = toolPart.output.value.find((part) => part.type === "file") as {
+      readonly data: { readonly data: string; readonly type: string };
+      readonly mediaType: string;
+    };
+    const imageOut = toolPart.output.value.find((part) => part.type === "image-data") as {
+      readonly data: string;
+      readonly mediaType: string;
+    };
+    expect(fileOut?.data).toEqual({ data: png.toString("base64"), type: "data" });
+    expect(fileOut?.mediaType).toBe("image/png");
+    expect(imageOut).toEqual({
+      data: png.toString("base64"),
+      mediaType: "image/png",
+      type: "image-data",
+    });
+  });
+
+  it("does not leak inFlight in MemoryWorld when a direct queue handler throws synchronously", async () => {
+    const world = createMemoryWorld({ now: () => 990_000 });
+    try {
+      const handler = world.createQueueHandler!("__test_", () => {
+        throw new Error("sync boom");
+      });
+      world.registerHandler!("__test_", handler);
+      await world.queue("__test_topic", { ping: 1 });
+      await world.drain();
+    } finally {
+      await world.close();
+    }
   });
 });

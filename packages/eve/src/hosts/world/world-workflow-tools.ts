@@ -44,7 +44,6 @@ import { resolveInstalledOrDefaultWorld } from "./world-resolve.js";
 
 export const WORLD_ACTOR_INBOX_PREFIX = "eve:actor:inbox:";
 const INBOX_NAMESPACE_PREFIX = "ns=";
-const LEGACY_QUEUE_NAMESPACE_PATTERN = /^eveactor[0-9a-f]+$/i;
 
 export interface WorldActorInboxAddress {
   readonly queueNamespace?: string;
@@ -68,15 +67,6 @@ export function parseWorldActorInboxAddress(token: string): WorldActorInboxAddre
     const sessionId = rest.slice(colon + 1);
     if (queueNamespace.length === 0 || sessionId.length === 0) return undefined;
     return { queueNamespace, sessionId };
-  }
-  const colon = rest.indexOf(":");
-  if (colon !== -1) {
-    const candidate = rest.slice(0, colon);
-    if (LEGACY_QUEUE_NAMESPACE_PATTERN.test(candidate)) {
-      const sessionId = rest.slice(colon + 1);
-      if (sessionId.length === 0) return undefined;
-      return { queueNamespace: candidate, sessionId };
-    }
   }
   return { sessionId: rest };
 }

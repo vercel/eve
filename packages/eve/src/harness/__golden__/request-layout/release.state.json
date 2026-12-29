@@ -14,10 +14,33 @@
     "requestEnvelopeTokens": 1763
   },
   "harnessState": {
+    "eve.capabilities": {
+      "requestInput": true
+    },
+    "eve.channelDelivery": {
+      "channelKind": "channel:http",
+      "channelName": "http",
+      "deliveryId": "<uuid0>"
+    },
     "eve.channelInstrumentation": {
-      "kind": "runtime",
+      "channelType": "http",
+      "kind": "channel:http",
       "metadata": {}
     },
+    "eve.continuationHookTokens": [
+      "http:layout-release"
+    ],
+    "eve.continuationToken": "http:layout-release",
+    "eve.conversation": {
+      "audience": "unknown",
+      "channel": {
+        "kind": "channel:http",
+        "name": "http"
+      },
+      "environment": "production",
+      "principalType": "anonymous"
+    },
+    "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "shape": "IPgA_QHesShLxiBNCV0cfk"
     },
@@ -37,6 +60,7 @@
         "id": "eve-test/layout"
       }
     },
+    "eve.otelTraceEnabled": false,
     "eve.reactions": {
       "at": "<time>",
       "latest": {
@@ -96,7 +120,8 @@
     },
     "eve.runtime.effectLineSeq": 48,
     "eve.runtime.sandboxState": null,
-    "eve.sessionId": "wrun_<ulid0>"
+    "eve.sessionId": "wrun_<ulid0>",
+    "eve.sessionTitle": "What's in the release?"
   },
   "history": [
     {
@@ -255,10 +280,10 @@
         "children": {},
         "data": [],
         "deliveries": {
-          "<uuid0>": {
+          "<uuid1>": {
             "closedAt": "<closedAt>",
             "consumedAt": "<consumedAt>",
-            "deliveryId": "<uuid0>",
+            "deliveryId": "<uuid1>",
             "endedAt": "<time>",
             "introducedAt": "<introducedAt>",
             "outcome": "handled",
@@ -268,6 +293,10 @@
                 "text": "Did it ship?"
               }
             ],
+            "source": {
+              "channel": "channel:http",
+              "channelName": "http"
+            },
             "startedAt": "<time>",
             "status": "settled",
             "turnId": "turn_3"
@@ -322,7 +351,7 @@
         "turns": {
           "turn_3": {
             "cause": {
-              "deliveryId": "<uuid0>"
+              "deliveryId": "<uuid1>"
             },
             "closedAt": "<closedAt>",
             "endedAt": "<time>",
@@ -355,6 +384,11 @@
           }
         }
       }
+    },
+    "eve.runtime.channelInstrumentation": {
+      "channelType": "http",
+      "kind": "channel:http",
+      "metadata": {}
     }
   },
   "userState": {

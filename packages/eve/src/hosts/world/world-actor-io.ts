@@ -22,6 +22,7 @@ import {
 import { applyRecordDelta, diffRecord, type RecordDelta } from "#hosts/storage/record-delta.js";
 import type {
   WorldEvent,
+  WorldEventCreate,
   WorldPort,
   WorldQueueOptions,
   WorldQueueResult,
@@ -58,6 +59,8 @@ const STREAM_PAGE = 1000;
 const MAX_FEED_LINES = 128;
 const BLOB_TAG = 0;
 const STREAM_WRITE_ATTEMPTS = 3;
+const COMPLETE_RUN_ATTEMPTS = 3;
+const LATEST_DEPLOYMENT_TIMEOUT_MS = 2_000;
 const utf8 = new TextEncoder();
 const text = new TextDecoder();
 
@@ -185,6 +188,10 @@ const DIRECT_WORLD_RUN_ID = /^wrun_[A-Za-z0-9_-]+$/;
 
 function isDirectWorldRunId(sessionId: string): boolean {
   return DIRECT_WORLD_RUN_ID.test(sessionId);
+}
+
+export function eveStreamName(runId: string): string {
+  return `strm_${runId.slice("wrun_".length)}_eve`;
 }
 
 export function mintWorldRunId(world: Pick<WorldPort, "createRunId">): string {
@@ -480,6 +487,7 @@ function* drainEphemeral(
   pendingProgress: EphemeralProgress[],
   cursor: number,
   minProgressSeq: number,
+  includeLeadingProgress: boolean,
   signal?: AbortSignal,
 ): Generator<ConfirmedLine> {
   while (pendingOob.length > 0 && pendingOob[0]!.afterSeq <= cursor) {
@@ -493,7 +501,13 @@ function* drainEphemeral(
   }
   while (pendingProgress.length > 0 && pendingProgress[0]!.afterSeq <= cursor) {
     const nextProgress = pendingProgress.shift()!;
-    if (nextProgress.afterSeq < minProgressSeq) continue;
+    if (
+      includeLeadingProgress
+        ? nextProgress.afterSeq < minProgressSeq
+        : nextProgress.afterSeq <= minProgressSeq
+    ) {
+      continue;
+    }
     yield {
       epoch: nextProgress.epoch,
       json: nextProgress.json,
@@ -667,7 +681,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       hookId: `hook_${runId.slice("wrun_".length)}`,
       runId,
       sessionId,
-      streamName: `strm_${runId.slice("wrun_".length)}_eve`,
+      streamName: eveStreamName(runId),
       token: `${TOKEN_PREFIX}${sessionId}`,
     };
     return handle;
@@ -828,6 +842,154 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return cache(sessionId, resolve(sessionId, true, createOptions));
   };
 
+  const validSlotOf = (
+    event: Pick<WorldEvent, "eventId"> | undefined,
+    fallbackSeq: number,
+  ): number | undefined => {
+    if (event === undefined) return fallbackSeq;
+    const parsed = slotOf(event);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+  };
+
+  const collectForeignBetween = async (
+    handle: RunHandle,
+    afterSeq: number,
+    beforeSeq: number,
+    result: { readonly events?: readonly WorldEvent[]; readonly hasMore?: boolean },
+  ): Promise<readonly MailboxEntry[]> => {
+    const between: WorldEvent[] =
+      result.hasMore === true || (result.events?.length ?? 0) < beforeSeq - afterSeq - 1
+        ? await eventsBetween(handle, afterSeq, beforeSeq)
+        : [...(result.events ?? [])];
+    const foreign: MailboxEntry[] = [];
+    for (const event of between) {
+      const entry = await mailboxOf(handle, event);
+      if (entry !== undefined) foreign.push(entry);
+    }
+    return foreign;
+  };
+
+  const createInBandAliasEvent = async (
+    handle: RunHandle,
+    cursor: Cursor,
+    correlationId: string,
+    aliasToken: string,
+    metadata: Uint8Array,
+  ) => {
+    const eventPayload = {
+      correlationId,
+      eventData: { metadata, token: aliasToken },
+      eventType: "hook_created" as const,
+      specVersion,
+    };
+    const eventParams = {
+      eventCount: cursor.knownSeq,
+      expectedSeqInBand: cursor.seqInBand,
+      inBand: true,
+    };
+    const reconcileAliasTail = async () => {
+      const tail = await world.events
+        .list({
+          pagination: { limit: FIRST_PAGE, sortOrder: "desc" },
+          resolveData: "all",
+          runId: handle.runId,
+          specVersion,
+        })
+        .catch(() => undefined);
+      const event = tail?.data.find(
+        (candidate) =>
+          (candidate.eventType === "hook_created" || candidate.eventType === "hook_conflict") &&
+          candidate.correlationId === correlationId,
+      );
+      if (event === undefined || slotOf(event) <= cursor.knownSeq) return undefined;
+      return { event, events: [] as readonly WorldEvent[], hasMore: false };
+    };
+    try {
+      return await world.events.create(handle.runId, eventPayload, eventParams);
+    } catch (error) {
+      if (!isWsClosedTransportError(error)) throw error;
+      const reconciled = await reconcileAliasTail();
+      if (reconciled !== undefined) return reconciled;
+      try {
+        return await world.events.create(handle.runId, eventPayload, eventParams);
+      } catch (retryError) {
+        if (isSuperseded(retryError)) {
+          const afterRetry = await reconcileAliasTail();
+          if (afterRetry !== undefined) return afterRetry;
+        }
+        throw retryError;
+      }
+    }
+  };
+
+  const bindContinuationAliasOwned = async (
+    handle: RunHandle,
+    cursor: Cursor,
+    record: WorldSessionRecord,
+    token: string,
+  ): Promise<
+    | {
+        readonly conflict?: ContinuationAliasConflictError;
+        readonly cursor: Cursor;
+        readonly foreign: readonly MailboxEntry[];
+      }
+    | undefined
+  > => {
+    const aliasToken = `${ALIAS_TOKEN_PREFIX}${token}`;
+    const correlationId = `hook_${ulid()}`;
+    const metadata = utf8.encode(JSON.stringify({ sessionId: handle.sessionId }));
+    try {
+      const result = await createInBandAliasEvent(
+        handle,
+        cursor,
+        correlationId,
+        aliasToken,
+        metadata,
+      );
+      const conflictError =
+        result.event?.eventType === "hook_conflict" &&
+        result.event.eventData?.conflictingRunId !== handle.runId
+          ? new ContinuationAliasConflictError(
+              token,
+              typeof result.event.eventData?.conflictingRunId === "string"
+                ? result.event.eventData.conflictingRunId
+                : undefined,
+            )
+          : undefined;
+      const slot = validSlotOf(result.event, cursor.knownSeq + 1);
+      if (slot === undefined) {
+        if (conflictError !== undefined) throw conflictError;
+        return undefined;
+      }
+      const foreign = await collectForeignBetween(handle, cursor.knownSeq, slot, result);
+      const next: Cursor = {
+        ...cursor,
+        knownSeq: slot,
+        seqInBand: cursor.seqInBand + 1,
+      };
+      const cached = views.get(handle.runId);
+      if (cached === undefined || cached.cursor.knownSeq <= next.knownSeq) {
+        remember(views, handle.runId, { cursor: next, record: absorb(record, foreign) });
+      }
+      return {
+        ...(conflictError !== undefined && { conflict: conflictError }),
+        cursor: next,
+        foreign,
+      };
+    } catch (error) {
+      if (errorNamed(error, "EntityConflictError")) return undefined;
+      if (errorNamed(error, "HookConflictError")) {
+        const conflicting = (error as { readonly conflictingRunId?: unknown }).conflictingRunId;
+        if (conflicting === handle.runId) return undefined;
+        throw new ContinuationAliasConflictError(
+          token,
+          typeof conflicting === "string" ? conflicting : undefined,
+        );
+      }
+      throw error;
+    }
+  };
+
   const bindContinuationAlias = async (
     sessionId: string,
     token: string,
@@ -845,20 +1007,32 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const view = await load(handle);
       try {
-        const result = await createWorldEvent(
-          handle.runId,
-          {
-            correlationId,
-            eventData: { metadata, token: aliasToken },
-            eventType: "hook_created",
-            specVersion,
-          },
-          {
-            eventCount: view.cursor.knownSeq,
-            expectedSeqInBand: view.cursor.seqInBand,
-            inBand: true,
-          },
+        const result = await createInBandAliasEvent(
+          handle,
+          view.cursor,
+          correlationId,
+          aliasToken,
+          metadata,
         );
+        const slot = validSlotOf(result.event, view.cursor.knownSeq + 1);
+        if (slot !== undefined) {
+          const foreign = await collectForeignBetween(handle, view.cursor.knownSeq, slot, result);
+          const nextCursor: Cursor = {
+            ...view.cursor,
+            knownSeq: slot,
+            seqInBand: view.cursor.seqInBand + 1,
+          };
+          const baseRecord =
+            view.record ??
+            (foreign.length > 0
+              ? createInitialSessionRecord(handle.sessionId, Date.now())
+              : undefined);
+          const nextRecord = baseRecord === undefined ? undefined : absorb(baseRecord, foreign);
+          const cached = views.get(handle.runId);
+          if (cached === undefined || cached.cursor.knownSeq <= slot) {
+            remember(views, handle.runId, { cursor: nextCursor, record: nextRecord });
+          }
+        }
         if (result.event?.eventType === "hook_conflict") {
           const conflicting = result.event.eventData?.conflictingRunId;
           if (conflicting === handle.runId) return;
@@ -866,18 +1040,6 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
             token,
             typeof conflicting === "string" ? conflicting : undefined,
           );
-        }
-        const slot = result.event === undefined ? view.cursor.knownSeq + 1 : slotOf(result.event);
-        const cached = views.get(handle.runId);
-        if (cached !== undefined && cached.cursor.knownSeq <= slot) {
-          remember(views, handle.runId, {
-            ...cached,
-            cursor: {
-              ...cached.cursor,
-              knownSeq: slot,
-              seqInBand: view.cursor.seqInBand + 1,
-            },
-          });
         }
         return;
       } catch (error) {
@@ -1076,30 +1238,25 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     const full =
       delta === undefined || JSON.stringify(delta).length >= JSON.stringify(record).length;
     const correlationId = `step_${ulid()}`;
-    const result = await createWorldEvent(
-      handle.runId,
-      {
-        correlationId,
-        eventData: {
-          attempt: 1,
-          inline: true,
-          input: full
-            ? await seal(handle, { inputsThrough, record, v: 1 } satisfies Checkpoint, "checkpoint")
-            : await seal(handle, { delta: delta!, inputsThrough, v: 1 } satisfies Delta, "delta"),
-          stepName: full ? CHECKPOINT_STEP : DELTA_STEP,
-        },
-        eventType: "step_started",
-        specVersion,
+    const eventPayload: WorldEventCreate = {
+      correlationId,
+      eventData: {
+        attempt: 1,
+        inline: true,
+        input: full
+          ? await seal(handle, { inputsThrough, record, v: 1 } satisfies Checkpoint, "checkpoint")
+          : await seal(handle, { delta: delta!, inputsThrough, v: 1 } satisfies Delta, "delta"),
+        stepName: full ? CHECKPOINT_STEP : DELTA_STEP,
       },
-      { eventCount: cursor.knownSeq, expectedSeqInBand: cursor.seqInBand, inBand: true },
-    ).catch(async (error: unknown) => {
-      if (isSuperseded(error)) throw error;
-      const status =
-        error &&
-        typeof error === "object" &&
-        ("status" in error ? error.status : "statusCode" in error ? error.statusCode : undefined);
-      if (typeof status === "number" && status >= 400 && status < 500 && status !== 408)
-        throw error;
+      eventType: "step_started",
+      specVersion,
+    };
+    const eventParams = {
+      eventCount: cursor.knownSeq,
+      expectedSeqInBand: cursor.seqInBand,
+      inBand: true,
+    };
+    const reconcileWriteTail = async () => {
       const tail = await world.events
         .list({
           pagination: { limit: FIRST_PAGE, sortOrder: "desc" },
@@ -1108,20 +1265,55 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           specVersion,
         })
         .catch(() => undefined);
-      const event = tail?.data.find((candidate) => candidate.eventType === "step_started");
-      if (event?.correlationId !== correlationId || slotOf(event) <= cursor.knownSeq) throw error;
-      return { event, events: [], hasMore: false };
-    });
-    const slot = slotOf(result.event!);
-    const between: WorldEvent[] =
-      result.hasMore === true || (result.events?.length ?? 0) < slot - cursor.knownSeq - 1
-        ? await eventsBetween(handle, cursor.knownSeq, slot)
-        : [...(result.events ?? [])];
-    const foreign: MailboxEntry[] = [];
-    for (const event of between) {
-      const entry = await mailboxOf(handle, event);
-      if (entry !== undefined) foreign.push(entry);
+      const event = tail?.data.find(
+        (candidate) =>
+          candidate.eventType === "step_started" && candidate.correlationId === correlationId,
+      );
+      if (event === undefined || slotOf(event) <= cursor.knownSeq) return undefined;
+      return { event, events: [] as readonly WorldEvent[], hasMore: false };
+    };
+    const reconcileOrThrow = async (error: unknown) => {
+      if (isSuperseded(error)) throw error;
+      const status =
+        error &&
+        typeof error === "object" &&
+        ("status" in error ? error.status : "statusCode" in error ? error.statusCode : undefined);
+      if (typeof status === "number" && status >= 400 && status < 500 && status !== 408)
+        throw error;
+      const reconciled = await reconcileWriteTail();
+      if (reconciled !== undefined) return reconciled;
+      throw error;
+    };
+    let result: Awaited<ReturnType<WorldPort["events"]["create"]>>;
+    try {
+      result = await world.events.create(handle.runId, eventPayload, eventParams);
+    } catch (error) {
+      if (isWsClosedTransportError(error)) {
+        const reconciled = await reconcileWriteTail();
+        if (reconciled !== undefined) {
+          result = reconciled;
+        } else {
+          try {
+            result = await world.events.create(handle.runId, eventPayload, eventParams);
+          } catch (retryError) {
+            if (isSuperseded(retryError)) {
+              const afterRetry = await reconcileWriteTail();
+              if (afterRetry !== undefined) {
+                result = afterRetry;
+              } else {
+                throw retryError;
+              }
+            } else {
+              result = await reconcileOrThrow(retryError);
+            }
+          }
+        }
+      } else {
+        result = await reconcileOrThrow(error);
+      }
     }
+    const slot = slotOf(result.event!);
+    const foreign = await collectForeignBetween(handle, cursor.knownSeq, slot, result);
     const next: Cursor = {
       chain: full ? 0 : cursor.chain + 1,
       knownSeq: slot,
@@ -1154,35 +1346,58 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     error?: unknown,
   ): Promise<void> => {
     if (!isDirectWorldRunId(handle.sessionId)) return;
-    if (status === "failed") {
-      const payload =
-        error instanceof Error
-          ? { message: error.message, name: error.name }
-          : typeof error === "object" && error !== null
-            ? error
-            : { message: typeof error === "string" ? error : "Session failed" };
-      await world.events.create(
-        handle.runId,
-        {
-          eventData: {
-            error: await handle.cipher.seal(utf8.encode(JSON.stringify(payload)), "run_failed"),
-          },
-          eventType: "run_failed",
-          specVersion,
-        },
-        { inBand: false },
-      );
-      return;
+    const eventData: WorldEventCreate =
+      status === "failed"
+        ? {
+            eventData: {
+              error: await handle.cipher.seal(
+                utf8.encode(
+                  JSON.stringify(
+                    error instanceof Error
+                      ? { message: error.message, name: error.name }
+                      : typeof error === "object" && error !== null
+                        ? error
+                        : { message: typeof error === "string" ? error : "Session failed" },
+                  ),
+                ),
+                "run_failed",
+              ),
+            },
+            eventType: "run_failed",
+            specVersion,
+          }
+        : {
+            eventData: {},
+            eventType: "run_completed",
+            specVersion,
+          };
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await createWorldEvent(handle.runId, eventData, { inBand: false });
+        return;
+      } catch (writeError) {
+        if (attempt > 1 && errorNamed(writeError, "EntityConflictError")) return;
+        const statusCode =
+          writeError &&
+          typeof writeError === "object" &&
+          ("status" in writeError
+            ? writeError.status
+            : "statusCode" in writeError
+              ? writeError.statusCode
+              : undefined);
+        if (
+          attempt >= COMPLETE_RUN_ATTEMPTS ||
+          (typeof statusCode === "number" &&
+            statusCode >= 400 &&
+            statusCode < 500 &&
+            statusCode !== 408 &&
+            statusCode !== 429)
+        ) {
+          throw writeError;
+        }
+        await pause(attempt * 50);
+      }
     }
-    await world.events.create(
-      handle.runId,
-      {
-        eventData: {},
-        eventType: "run_completed",
-        specVersion,
-      },
-      { inBand: false },
-    );
   };
 
   const cas = async <T>(
@@ -1645,6 +1860,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     handle: RunHandle,
     options: {
       readonly fallbackSeek?: StreamSeek;
+      readonly includeLeadingProgress?: boolean;
       readonly requireThrough?: number;
       readonly follow: boolean;
       readonly signal?: AbortSignal;
@@ -1652,6 +1868,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     },
   ): AsyncGenerator<ConfirmedLine> {
     const { fallbackSeek, follow, signal } = options;
+    const includeLeadingProgress = options.includeLeadingProgress === true;
     let cursor = options.startIndex;
     if (follow) {
       const feed = feeds.get(handle.runId);
@@ -1683,6 +1900,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
                 pendingProgress,
                 cursor,
                 options.startIndex,
+                includeLeadingProgress,
                 signal,
               );
               if (signal?.aborted) return;
@@ -1692,7 +1910,14 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
               yield entry;
               if (signal?.aborted) return;
             }
-            yield* drainEphemeral(pendingOob, pendingProgress, cursor, options.startIndex, signal);
+            yield* drainEphemeral(
+              pendingOob,
+              pendingProgress,
+              cursor,
+              options.startIndex,
+              includeLeadingProgress,
+              signal,
+            );
             if (signal?.aborted) return;
             if (cursor < feed.firstSeq) break;
             if (feed.closed) return;
@@ -1747,7 +1972,13 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         }
       }
       if (!accepted) continue;
-      if (entry.kind === "progress" || entry.kind === "oob") {
+      if (entry.kind === "progress") {
+        if (includeLeadingProgress ? filter.next >= cursor : filter.next > cursor) {
+          yield { epoch: entry.epoch, json: entry.json, seq: Math.max(0, filter.next - 1) };
+        }
+        continue;
+      }
+      if (entry.kind === "oob") {
         if (filter.next >= cursor) {
           yield { epoch: entry.epoch, json: entry.json, seq: Math.max(0, filter.next - 1) };
         }
@@ -1771,12 +2002,30 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return false;
   };
 
+  const resolveLatestWithTimeout = async (): Promise<string | undefined> => {
+    if (world.resolveLatestDeploymentId === undefined) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        world.resolveLatestDeploymentId().catch(() => undefined),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => resolve(undefined), LATEST_DEPLOYMENT_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+
   const resolvePinnedDeploymentId = async (
     options: WorldQueueOptions,
+    preferLatest: boolean,
   ): Promise<string | undefined> => {
     if (options.deploymentId !== undefined) return options.deploymentId;
     const currentDeploymentId = globalThis.process?.env?.VERCEL_DEPLOYMENT_ID;
     const needsLatest =
+      preferLatest ||
       currentDeploymentId === undefined ||
       (options.delaySeconds !== undefined && options.delaySeconds > 0);
     if (!needsLatest) return currentDeploymentId;
@@ -1784,9 +2033,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     if (cachedLatestDeployment !== undefined && cachedLatestDeployment.expiresAt > ts) {
       return cachedLatestDeployment.id;
     }
-    const resolved = await world.resolveLatestDeploymentId?.().catch(() => undefined);
+    const resolved = await resolveLatestWithTimeout();
     if (resolved !== undefined) {
-      cachedLatestDeployment = { expiresAt: ts + LATEST_DEPLOYMENT_TTL_MS, id: resolved };
+      cachedLatestDeployment = { expiresAt: Date.now() + LATEST_DEPLOYMENT_TTL_MS, id: resolved };
       return resolved;
     }
     return currentDeploymentId;
@@ -1798,9 +2047,10 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     options: WorldQueueOptions = {},
   ): Promise<WorldQueueResult> => {
     const payload = { input, runId: handle.runId, runSpecVersion: specVersion };
-    const requestedFollow =
-      options.routing === "follow" || (options.routing === undefined && followRoutingAllowed);
-    if (requestedFollow && followRoutingAllowed) {
+    const wantsFollow =
+      options.routing === "follow" ||
+      (options.routing === undefined && options.deploymentId === undefined);
+    if (wantsFollow && followRoutingAllowed) {
       try {
         return await world.queue(topic, payload, {
           ...options,
@@ -1813,7 +2063,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       }
     }
     const { routing: _ignoredRouting, ...pinnedOptions } = options;
-    const deploymentId = await resolvePinnedDeploymentId(pinnedOptions);
+    const deploymentId = await resolvePinnedDeploymentId(pinnedOptions, wantsFollow);
     return await world.queue(topic, payload, {
       ...pinnedOptions,
       ...(deploymentId !== undefined && { deploymentId }),
@@ -1868,6 +2118,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     adopt,
     beginLocalFeed,
     bindContinuationAlias,
+    bindContinuationAliasOwned,
     cas,
     completeRun,
     confirmedSeek,

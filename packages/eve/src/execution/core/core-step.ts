@@ -346,9 +346,14 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       messages?: readonly import("ai").ModelMessage[],
     ) => {
       if (messages !== undefined) currentHistory = messages;
-      await flushPendingData(messages);
+      if (currentProjection(ctx).view.session.status !== "new") {
+        await flushPendingData(messages);
+      }
       const materialized = foldPublication(ctx, publication);
       await input.onEvent?.(materialized, messages);
+      if (currentProjection(ctx).view.session.status !== "new") {
+        await flushPendingData(messages);
+      }
       if (stepLifecycle?.onPublish !== undefined) {
         const events = Array.isArray(materialized) ? materialized : [materialized];
         const ends = events.some(
@@ -366,7 +371,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           publication: materialized,
           view: currentProjection(ctx).view,
         });
-        await flushPendingData(messages);
+        if (currentProjection(ctx).view.session.status !== "new") {
+          await flushPendingData(messages);
+        }
         if (canCancel) throwIfTurnAborted(hookCancellation.signal);
       }
     };
@@ -396,10 +403,12 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       serializedContext: serializeCoreContext(ctx),
       session: dropClosedRecords(saveSessionProjection(session, ctx), currentProjection(ctx)),
     });
+    let checkpointsClosed = false;
     let pendingCheckpoint:
       | {
           latest: HarnessSession;
           readonly promise: Promise<void>;
+          readonly resolve: () => void;
         }
       | undefined;
     let inflightCheckpoint: Promise<void> = Promise.resolve();
@@ -407,17 +416,27 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       checkpoint === undefined
         ? undefined
         : (current: HarnessSession): Promise<void> => {
+            if (checkpointsClosed) return Promise.resolve();
             if (pendingCheckpoint !== undefined) {
               pendingCheckpoint.latest = current;
               return pendingCheckpoint.promise;
             }
             const deferred = Promise.withResolvers<void>();
-            const batch = { latest: current, promise: deferred.promise };
+            const batch = {
+              latest: current,
+              promise: deferred.promise,
+              resolve: deferred.resolve,
+            };
             pendingCheckpoint = batch;
             queueMicrotask(() => {
               if (pendingCheckpoint === batch) pendingCheckpoint = undefined;
+              if (checkpointsClosed) {
+                deferred.resolve();
+                return;
+              }
               const target = batch.latest;
               const run = inflightCheckpoint.then(async () => {
+                if (checkpointsClosed) return;
                 await lifecycleScope?.checkpoint?.(target);
                 await checkpoint(snapshot(target));
               });
@@ -426,6 +445,13 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             });
             return deferred.promise;
           };
+    const closeCheckpoints = async (): Promise<void> => {
+      checkpointsClosed = true;
+      const dropped = pendingCheckpoint;
+      pendingCheckpoint = undefined;
+      dropped?.resolve();
+      await inflightCheckpoint;
+    };
 
     const hitl = resolveHitlHandlers({
       continuations,
@@ -1070,9 +1096,16 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         if (endRequest !== undefined) {
           await endNow(slice.session, { hook: endRequest.hook }, slice.stepsRun);
         }
+        if (currentProjection(ctx).view.session.status !== "new") {
+          await flushPendingData(currentHistory);
+        }
       };
       try {
-        await runBody();
+        try {
+          await runBody();
+        } finally {
+          await closeCheckpoints();
+        }
         authStep?.cleanup?.();
         if (lifecycleScope !== undefined && !wasEnded && isEnded()) {
           await lifecycleScope.onEnd?.("completed");

@@ -81,7 +81,8 @@ export const workflowRuns = {
     return await (await import("#hosts/workflow/runtime.js")).getWorld();
   },
   async installWorkflowVm(vm: AgentWorkflowVmDefinition | undefined): Promise<void> {
-    (await import("#hosts/workflow/runtime.js")).installWorkflowVm(vm);
+    const mod = await import("#hosts/workflow/runtime.js");
+    if (mod.configuredWorkflowVm() === undefined) mod.installWorkflowVm(vm);
   },
   async loadCreateDualHostedRuntime() {
     const mod = await import("#hosts/workflow/runtime.js");

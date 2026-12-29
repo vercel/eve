@@ -105,7 +105,7 @@ export interface VercelStrategyOptions {
    * avoid colliding with `/.well-known/workflow/v1/flow`.
    */
   readonly queueRoute?: string;
-  /** Optional WebSocket events channel opener for reducing per-write event latency. Defaults to `@workflow/world-vercel`'s `openEventsChannel` when using Vercel World. */
+  /** Optional opt-in WebSocket events channel opener for reducing per-write event latency. Off by default unless provided or attached to the configured World. */
   readonly openEventsChannel?: (runId: string) => (() => void) | undefined;
   /**
    * Consumer group name for Vercel Queue `experimental_hold` requests when subscribing via
