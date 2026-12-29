@@ -21,6 +21,7 @@ import {
 } from "#execution/tools/workflow/continuation-state.js";
 import { workflowAskPayload } from "#hosts/workflow/tools/owner-inbox.js";
 import { runProxySubagentEventStep } from "#hosts/workflow/subagents/event-proxy-step.js";
+import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import type { WorkflowAskRoute } from "#harness/hitl/relays.js";
 
 interface HandlerInput<T> {
@@ -63,6 +64,15 @@ export async function withdrawOutcomeRunQuestions(
   for (const runId of runIds) {
     await cursor.advance((current) => withdrawFinishedRunQuestionsStep({ ...current, runId }));
   }
+}
+
+export async function proxySubagentInteraction(input: {
+  readonly cursor: SessionStateCursor;
+  readonly payload: SubagentInteractionHookPayload;
+}): Promise<void> {
+  await input.cursor.advance((state) =>
+    runProxySubagentEventStep({ directChild: true, hookPayload: input.payload, ...state }),
+  );
 }
 
 export async function handleWorkflowToolRunMessage(

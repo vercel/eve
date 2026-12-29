@@ -11,20 +11,45 @@ export async function getWorldDeploymentId(): Promise<string> {
   return await (await getWorld()).getDeploymentId();
 }
 
+async function readRunNamespaceValue(
+  runId: string,
+  namespace: string,
+  latest: boolean,
+): Promise<unknown> {
+  const stream = getRun(runId).getReadable<unknown>({ namespace });
+  try {
+    const tailIndex = await stream.getTailIndex();
+    if (tailIndex < 0) return undefined;
+    const reader = stream.getReader();
+    const limit = latest ? tailIndex : 0;
+    let value: unknown;
+    try {
+      for (let index = 0; index <= limit; index++) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        value = chunk.value;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return value;
+  } finally {
+    await stream.cancel().catch(() => {});
+  }
+}
+
 export async function readFirstRunNamespaceValue(
   runId: string,
   namespace: string,
 ): Promise<unknown> {
-  const stream = getRun(runId).getReadable<unknown>({ namespace });
-  try {
-    if ((await stream.getTailIndex()) < 0) return undefined;
-    const reader = stream.getReader();
-    const first = await reader.read();
-    reader.releaseLock();
-    return first.done ? undefined : first.value;
-  } finally {
-    await stream.cancel().catch(() => {});
-  }
+  return await readRunNamespaceValue(runId, namespace, false);
+}
+
+export async function readLatestRunNamespaceValue(
+  runId: string,
+  namespace: string,
+): Promise<unknown> {
+  return await readRunNamespaceValue(runId, namespace, true);
 }
 
 export async function writeRunNamespaceValue(

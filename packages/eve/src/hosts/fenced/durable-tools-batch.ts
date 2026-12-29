@@ -350,7 +350,7 @@ export async function detachResumableContinuation(
     store,
     callId,
     rec.toolName,
-    def,
+    def === undefined ? undefined : { ...def, toModelOutput: undefined },
     detached.receipt,
     false,
   );
@@ -411,6 +411,7 @@ export function startResumableContinuation(
     ...(event && { event }),
     ...(excludedTools?.length && { excludedTools }),
     input: (rawInput ?? null) as JsonValue,
+    ...(input.programCall === true && { programCall: true }),
     state: null,
     toolName,
     ...(event?.turnId && { turnId: event.turnId }),
@@ -457,7 +458,14 @@ export async function startInlineResumableContinuation(
     opts.ctx,
     opts.abortSignal,
     opts.toolDirectory,
-    canBackground && opts.yieldSignal !== undefined ? { yieldSignal: opts.yieldSignal } : undefined,
+    canBackground && opts.yieldSignal !== undefined
+      ? {
+          ...(base.programCall === true && { programCall: true }),
+          yieldSignal: opts.yieldSignal,
+        }
+      : base.programCall === true
+        ? { programCall: true }
+        : undefined,
     undefined,
     {
       ...(opts.messages !== undefined && { messages: opts.messages }),
