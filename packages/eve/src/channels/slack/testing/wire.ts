@@ -22,6 +22,7 @@ const STRUCTURED_FORM_FIELDS: ReadonlySet<string> = new Set([
   "attachments",
   "blocks",
   "files",
+  "loading_messages",
   "metadata",
   "view",
 ]);

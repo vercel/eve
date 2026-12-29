@@ -4,38 +4,47 @@ Use `createSlackSimulator()` from `eve/experimental/channels/slack/testing` to t
 
 #### In-process testing
 
-Spread `simulator.channelOptions()` into `slackChannel()`, mount it on an embedded agent with `createFetchHandler()`, and deliver signed requests built with `messageRequest()`, `actionRequest()`, `viewSubmissionRequest()`, `slashCommandRequest()`, `shortcutRequest()`, `stopRequest()`, or `eventRequest()`:
+Spread `simulator.channelOptions()` into `slackChannel()`, mount it on an embedded agent with `createAgent()` and `createChannelHandler()`, and deliver signed requests built with `messageRequest()`, `actionRequest()`, `viewSubmissionRequest()`, `slashCommandRequest()`, `shortcutRequest()`, `stopRequest()`, or `eventRequest()`:
 
 ```ts
-import { createAgent, createFetchHandler } from "eve/experimental/agent";
+import { createAgent, createChannelHandler } from "eve/experimental/agent";
+import { memory } from "eve/experimental/agent/storage";
 import { slackChannel } from "eve/channels/slack";
 import { createSlackSimulator } from "eve/experimental/channels/slack/testing";
 
 const simulator = createSlackSimulator();
-const agent = createAgent({
-  channels: {
-    slack: slackChannel({
-      ...simulator.channelOptions(),
-      codeChannels: true,
-    }),
+const agent = createAgent(
+  {
+    instructions: "Helpful Slack assistant.",
+    model: "openai/gpt-5.4-mini",
   },
-});
-const handle = createFetchHandler(agent);
-
-await handle(
-  simulator.messageRequest({
-    channelId: "C0SIMCHAN1",
-    text: "Deploy to staging",
-  }),
+  {
+    channels: {
+      slack: slackChannel({
+        ...simulator.channelOptions(),
+        codeChannels: true,
+      }),
+    },
+    storage: memory(),
+  },
 );
-await simulator.waitForCall((call) => call.method === "chat.postMessage");
+const handleSlack = createChannelHandler(agent, "slack");
 
-const [approve] = simulator.findActions({
-  channelId: "C0SIMCHAN1",
-  label: /Approve/iu,
-});
-if (approve) {
-  await handle(simulator.actionRequest({ action: approve }));
+try {
+  const pending: Promise<unknown>[] = [];
+  await handleSlack(
+    simulator.messageRequest({
+      channelId: "C0SIMCHAN1",
+      text: "Check deployment status",
+    }),
+    { waitUntil: (task) => void pending.push(task) },
+  );
+  await Promise.all(pending);
+
+  const reply = simulator.latestReply("C0SIMCHAN1");
+  console.log(reply);
+} finally {
+  await agent.close();
 }
 ```
 

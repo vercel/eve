@@ -148,6 +148,13 @@ describe("startSlackSimulatorServer", () => {
 
     await server.close();
     activeServer = undefined;
+
+    const secondServer = await startSlackSimulatorServer(sim);
+    activeServer = secondServer;
+    await server.close();
+    await expect(startSlackSimulatorServer(sim)).rejects.toThrow(/already has a running server/i);
+    await secondServer.close();
+    activeServer = undefined;
   });
 
   it("supports cross-process control routes, binary seeding, loopback forwarding without redirects, and authenticated reads", async () => {

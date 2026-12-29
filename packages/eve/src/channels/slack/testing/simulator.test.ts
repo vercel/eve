@@ -392,4 +392,90 @@ describe("createSlackSimulator", () => {
     ) as { event: { action_token?: string } };
     expect(parsed.event.action_token).toBe("act_tok_123");
   });
+
+  it("isolates implicit DMs per user, isolates throwing waitForCall predicates, orders latestReply by ts, and avoids stateful regex bugs", async () => {
+    const sim = createSlackSimulator();
+    const aliceDm = JSON.parse(
+      await sim.messageRequest({ dm: true, text: "Hi from Alice", userId: "U0ALICE01" }).text(),
+    ) as { event: { channel: string } };
+    const bobDm = JSON.parse(
+      await sim.messageRequest({ dm: true, text: "Hi from Bob", userId: "U0BOB0001" }).text(),
+    ) as { event: { channel: string } };
+    expect(aliceDm.event.channel).not.toBe(bobDm.event.channel);
+
+    const badWaiter = sim.waitForCall(() => {
+      throw new Error("boom in predicate");
+    });
+    await expect(sim.invoke("auth.test")).resolves.toMatchObject({ ok: true });
+    await expect(badWaiter).rejects.toThrow("boom in predicate");
+
+    sim.seedMessage({
+      botId: "B0OTHER01",
+      channelId: "C0SIMCHAN1",
+      text: "External bot",
+      ts: "1798000000.000050",
+    });
+    const externalBotReplies = await sim.invoke("conversations.replies", {
+      channel: "C0SIMCHAN1",
+      inclusive: true,
+      limit: 1,
+      ts: "1798000000.000050",
+    });
+    expect(externalBotReplies).toMatchObject({
+      messages: [{ bot_profile: { id: "B0OTHER01" } }],
+      ok: true,
+    });
+    expect(
+      (externalBotReplies.messages as Array<{ bot_profile?: { name?: string } }>)[0]?.bot_profile
+        ?.name,
+    ).toBeUndefined();
+
+    sim.seedMessage({
+      botId: sim.botId,
+      channelId: "C0SIMCHAN1",
+      text: "Newer reply",
+      ts: "1798000000.000200",
+      userId: sim.botUserId,
+    });
+    sim.seedMessage({
+      botId: sim.botId,
+      channelId: "C0SIMCHAN1",
+      text: "Older reply inserted later",
+      ts: "1798000000.000100",
+      userId: sim.botUserId,
+    });
+    expect(sim.latestReply("C0SIMCHAN1")).toBe("Newer reply");
+
+    await sim.invoke("chat.postMessage", {
+      blocks: [
+        {
+          elements: [
+            {
+              action_id: "a1",
+              text: { text: "Approve", type: "plain_text" },
+              type: "button",
+              value: "1",
+            },
+            {
+              action_id: "a2",
+              text: { text: "Approve", type: "plain_text" },
+              type: "button",
+              value: "2",
+            },
+          ],
+          type: "actions",
+        },
+      ],
+      channel: "C0SIMCHAN1",
+      text: "Two buttons",
+      thread_ts: "1798000000.000300",
+    });
+    expect(
+      sim.findActions({
+        channelId: "C0SIMCHAN1",
+        label: /Approve/g,
+        threadTs: "1798000000.000300",
+      }),
+    ).toHaveLength(2);
+  });
 });

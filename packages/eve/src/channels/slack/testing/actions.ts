@@ -151,8 +151,12 @@ export function matchesActionQuery(
   if (query.label !== undefined) {
     if (typeof query.label === "string") {
       if (action.label !== query.label) return false;
-    } else if (!query.label.test(action.label)) {
-      return false;
+    } else {
+      const pattern =
+        query.label.global || query.label.sticky
+          ? new RegExp(query.label.source, query.label.flags.replace(/[gy]/gu, ""))
+          : query.label;
+      if (!pattern.test(action.label)) return false;
     }
   }
   return true;

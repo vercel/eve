@@ -375,17 +375,29 @@ export async function startSlackSimulatorServer(
       return;
     }
     if (url.pathname === "/_control/wait" && request.method === "GET") {
-      const since = Number(url.searchParams.get("since") ?? "0");
+      const rawSince = Number(url.searchParams.get("since") ?? "0");
+      const since = Number.isInteger(rawSince) && rawSince > 0 ? rawSince : 0;
       const rawTimeout = Number(url.searchParams.get("timeoutMs") ?? "5000");
       const timeoutMs = Math.max(
         1,
         Math.min(MAX_WAIT_TIMEOUT_MS, Number.isFinite(rawTimeout) ? rawTimeout : 5_000),
       );
+      const disconnectController = new AbortController();
+      const onDisconnect = () => disconnectController.abort();
+      request.once("close", onDisconnect);
       try {
-        const call = await simulator.waitForCall(() => true, { since, timeoutMs });
+        const call = await simulator.waitForCall(() => true, {
+          signal: disconnectController.signal,
+          since,
+          timeoutMs,
+        });
         writeJson(response, 200, { call, ok: true });
       } catch {
-        writeJson(response, 200, { call: null, ok: true, timedOut: true });
+        if (!disconnectController.signal.aborted) {
+          writeJson(response, 200, { call: null, ok: true, timedOut: true });
+        }
+      } finally {
+        request.off("close", onDisconnect);
       }
       return;
     }
@@ -554,6 +566,7 @@ export async function startSlackSimulatorServer(
 
   const apiBaseUrl = `${origin}/api/`;
   const fileBaseUrl = `${origin}/files/`;
+  let closePromise: Promise<void> | undefined;
 
   return {
     actionRequest: (requestOptions) => runtime.buildActionRequestWithOrigin(requestOptions, origin),
@@ -568,12 +581,14 @@ export async function startSlackSimulatorServer(
         },
       };
     },
-    close: () =>
-      new Promise<void>((resolve) => {
+    close() {
+      closePromise ??= new Promise<void>((resolve) => {
         activeServersBySimulator.delete(simulator);
         server.closeAllConnections();
         server.close(() => resolve());
-      }),
+      });
+      return closePromise;
+    },
     ...(controlToken !== undefined && { controlToken }),
     fileBaseUrl,
     host,
