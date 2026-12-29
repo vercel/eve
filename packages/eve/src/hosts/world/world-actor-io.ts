@@ -839,7 +839,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       );
     }
     const aliasToken = `${ALIAS_TOKEN_PREFIX}${token}`;
-    const correlationId = `hook_alias_${(await sha256Hex(utf8.encode(aliasToken))).slice(0, 26)}`;
+    const correlationId = `hook_${ulid()}`;
     const metadata = utf8.encode(JSON.stringify({ sessionId }));
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const view = await load(handle);
