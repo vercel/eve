@@ -778,11 +778,27 @@ describe("search", () => {
         "eve__nested__tool foo",
         '"eve__…" names are built-in framework tools, not searchable catalog entries. Your other terms ("foo") were not searched. Call "eve__nested__tool" directly if it is in your tool list, or call eve__search({ query: "foo" }).',
       ],
-    ])("fails for %s, a namespace with no entries", async (query, message) => {
+      [
+        '"eve__reply" structured output',
+        '"eve__…" names are built-in framework tools, not searchable catalog entries. Your other terms ("structured output") were not searched. Call "eve__reply" directly if it is in your tool list, or call eve__search({ query: "structured output" }).',
+      ],
+      [
+        '"eve__"',
+        '"eve__…" names are built-in framework tools, not searchable catalog entries. Call them directly if they are in your tool list, or call eve__search with plain words.',
+      ],
+      [
+        "eve__reply --",
+        '"eve__…" names are built-in framework tools, not searchable catalog entries. Call "eve__reply" directly if it is in your tool list, or call eve__search with plain words.',
+      ],
+      [
+        "eve__reply eve__search",
+        '"eve__…" names are built-in framework tools, not searchable catalog entries. Your other terms ("eve__search") were not searched. Call "eve__reply" directly if it is in your tool list, or call eve__search with plain words.',
+      ],
+    ])("fails for %s, a namespace with no entries or a reserved prefix", async (query, message) => {
       const { outside, search } = await namespaced();
 
       await expect(search({ query })).rejects.toThrow(message);
-      if (query === "nope__x" || query.startsWith("eve__")) {
+      if (query === "nope__x") {
         for (const getToolMetadata of outside) expect(getToolMetadata).not.toHaveBeenCalled();
       }
     });
