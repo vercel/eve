@@ -185,6 +185,20 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         }
       },
 
+      async "model.retried"(_event, ctx) {
+        const enforcement = getEnforcement();
+        const sessionId = ctx.session.id;
+        if (!sessionId) return;
+        const sessionRow = await enforcement.ledger.findSession(sessionId);
+        const prevInFlight = parseInFlight(sessionRow?.outcome);
+        if (!prevInFlight) return;
+        const nowMs = (enforcement.now ? enforcement.now() : new Date()).getTime();
+        await enforcement.ledger.settleSession(
+          sessionId,
+          `in_flight:${prevInFlight.turnId}:${nowMs}`,
+        );
+      },
+
       async "model.settled"(event, ctx) {
         const enforcement = getEnforcement();
         const sessionId = ctx.session.id;

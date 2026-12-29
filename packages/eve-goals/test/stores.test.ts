@@ -1059,7 +1059,8 @@ describe("createGoalHook", () => {
       const failHook = createGoalHook(() => failHost.enforcement);
       const onUsage = failHook.events["usage.recorded"];
       const onModel = failHook.events["model.requested"];
-      assert.ok(onUsage && onModel);
+      const onModelRetried = failHook.events["model.retried"];
+      assert.ok(onUsage && onModel && onModelRetried);
 
       await failStore.registerSession("worker-b", "goal-fail-closed");
       const parallelA = mkCtx("worker-err");
@@ -1289,8 +1290,7 @@ describe("createGoalHook", () => {
       assert.deepEqual(expStartA.cancelled, []);
       clockMs += 9 * 60_000;
       const expRetryA = mkCtx("worker-exp-a");
-      await onModel({ scope: { turnId: "turn-exp-a" } } as never, expRetryA.ctx as never);
-      assert.deepEqual(expRetryA.cancelled, []);
+      await onModelRetried({ scope: { turnId: "turn-exp-a" } } as never, expRetryA.ctx as never);
       clockMs += 2 * 60_000;
       const expLiveB = mkCtx("worker-exp-b");
       await secondOnModel({ scope: { turnId: "turn-exp-b-1" } } as never, expLiveB.ctx as never);
@@ -1301,6 +1301,10 @@ describe("createGoalHook", () => {
       await secondOnModel({ scope: { turnId: "turn-exp-b-2" } } as never, expOtherB.ctx as never);
       assert.deepEqual(expOtherB.cancelled, ["usage_accounting_failed"]);
       assert.equal((await failStore.get("goal-exp-other"))?.state, "failed");
+
+      await failStore.settleSession("worker-err", "usage_accounting_failed");
+      await onModelRetried({} as never, mkCtx("worker-err").ctx as never);
+      assert.equal((await failStore.findSession("worker-err"))?.outcome, "usage_accounting_failed");
 
       const ctrlStore = createMemoryGoalStore();
       const ctrlHost = createLocalGoalsHost({ store: ctrlStore });
