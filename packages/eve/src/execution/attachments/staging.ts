@@ -34,6 +34,7 @@ import {
   inlinesSandboxRefAsBytes,
   isSandboxRefUrl,
   MAX_FORCED_INLINE_BYTES,
+  SANDBOX_URL_SCHEME,
   type SandboxRef,
 } from "#shared/attachments/sandbox-refs.js";
 import type { SandboxSession } from "#definitions/authoring/sandbox.js";
@@ -186,12 +187,35 @@ export async function stageToolResultMedia<T extends ModelMessage>(
   );
 }
 
+function reconstituteSandboxRefUrls(messages: readonly ModelMessage[]): readonly ModelMessage[] {
+  let changed = false;
+  const out = messages.map((message) => {
+    if (message.role !== "user" || !Array.isArray(message.content)) return message;
+    let contentChanged = false;
+    const content = message.content.map((part) => {
+      if (
+        part.type === "file" &&
+        typeof part.data === "string" &&
+        part.data.startsWith(SANDBOX_URL_SCHEME)
+      ) {
+        contentChanged = true;
+        return { ...part, data: new URL(part.data) };
+      }
+      return part;
+    });
+    if (!contentChanged) return message;
+    changed = true;
+    return { ...message, content };
+  });
+  return changed ? out : messages;
+}
+
 export async function hydrateSandboxAttachments(
   input: readonly ModelMessage[],
   ctx: ContextAccessor,
   render: RenderAttachment,
 ): Promise<ModelMessage[]> {
-  const messages = replaceUnresolvedFileParts(input);
+  const messages = replaceUnresolvedFileParts(reconstituteSandboxRefUrls(input));
   if (!messagesContainHydratableAttachment(messages)) {
     return messages;
   }

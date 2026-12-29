@@ -199,6 +199,7 @@ export function mintWorldRunId(world: Pick<WorldPort, "createRunId">): string {
 export interface CreateSessionOptions {
   readonly attributes?: Readonly<Record<string, unknown>>;
   readonly fresh?: true;
+  readonly initialContext?: Readonly<Record<string, unknown>>;
   readonly rootSessionId?: string;
   readonly runId?: string;
 }

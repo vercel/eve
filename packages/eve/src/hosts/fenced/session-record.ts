@@ -355,11 +355,13 @@ export interface PendingDelivery extends HarnessStepInput {
   readonly clientContext?: readonly string[];
   readonly channelMeta?: ChannelDeliveryMeta;
   readonly observedRevision?: string;
+  readonly userStatePatch?: Readonly<Record<string, unknown>>;
 }
 
 const EPHEMERAL_CONTEXT_KEYS: ReadonlySet<string> = new Set([
   SESSION_AGENT_CONTEXT_KEY_NAME,
   BUNDLE_CONTEXT_KEY_NAME,
+  "eve.channel",
   "eve.stateLayout",
   "eve.uploadPolicy",
 ]);
@@ -397,6 +399,12 @@ export function toPendingDelivery(input: HarnessStepInput | PendingDelivery): Pe
     out.channelMeta = input.channelMeta;
   if ("observedRevision" in input && typeof input.observedRevision === "string")
     out.observedRevision = input.observedRevision;
+  if (
+    "userStatePatch" in input &&
+    typeof input.userStatePatch === "object" &&
+    input.userStatePatch !== null
+  )
+    out.userStatePatch = input.userStatePatch;
   const inputText =
     readInputText(input) ??
     ("inputText" in input && typeof input.inputText === "string" ? input.inputText : undefined);
@@ -439,6 +447,7 @@ export function fromPendingDelivery(
     idempotencyKey: _idempotencyKey,
     inputText,
     observedRevision: _observedRevision,
+    userStatePatch: _userStatePatch,
     ...rest
   } = pending;
   return attachClientContext(attachInputText({ ...rest }, inputText), clientContext);

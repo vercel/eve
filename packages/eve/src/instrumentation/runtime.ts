@@ -36,6 +36,7 @@ import type {
 import type { AgentSpanIdGenerator } from "@vercel/agent-runs";
 import { contextStorage, type ContextContainer } from "#context/container.js";
 import {
+  bindMemoryInstrumentation,
   createMemoryInstrumentation,
   type MemoryInstrumentation,
 } from "#instrumentation/memory.js";
@@ -511,6 +512,7 @@ export function bindSessionInstrumentation(input: {
     sessionId: input.sessionId,
   };
   const bound = bindInstrumentationRuntime(getInstrumentationRuntime(), input.ctx, session);
+  bindMemoryInstrumentation(input.ctx, bound?.memory);
   if (bound !== undefined) return bound;
   return {
     createHandleEvent: ({ handleEvent }) => handleEvent,

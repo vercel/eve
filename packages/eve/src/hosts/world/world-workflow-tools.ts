@@ -170,6 +170,10 @@ export interface WorldWorkflowRunsPortInput {
   readonly onRunActivity?: (sessionId?: string) => void;
   readonly ownerAgent?: SessionAgent;
   readonly queueNamespace?: string;
+  readonly recordRemoteBinding?: (
+    parentSessionId: string,
+    binding: import("#shared/json.js").JsonObject,
+  ) => Promise<void>;
   readonly session: () => HarnessSessionBase;
   readonly startRun: StartWorkflowToolRun;
 }
@@ -189,6 +193,10 @@ export interface WorldWorkflowToolContinuationDriverOptions {
   readonly onRunActivity?: (sessionId?: string) => void;
   readonly ownerAgent?: SessionAgent;
   readonly queueNamespace?: string;
+  readonly recordRemoteBinding?: (
+    parentSessionId: string,
+    binding: import("#shared/json.js").JsonObject,
+  ) => Promise<void>;
   readonly startRun?: StartWorkflowToolRun;
 }
 
@@ -204,6 +212,9 @@ export function createWorldWorkflowToolContinuationDriver(
       onRunActivity: options.onRunActivity,
       ownerAgent: options.ownerAgent,
       queueNamespace: options.queueNamespace,
+      ...(options.recordRemoteBinding !== undefined && {
+        recordRemoteBinding: options.recordRemoteBinding,
+      }),
       session: () => store.session(),
       startRun: options.startRun,
     });
@@ -235,8 +246,13 @@ export function createWorldWorkflowToolContinuationDriver(
     cancel: (runtime, store, callId) =>
       workflowToolContinuationDriver.cancel(bindRuntime(runtime, store), store, callId),
     ...(workflowToolContinuationDriver.terminate !== undefined && {
-      terminate: (runtime, store, callId) =>
-        workflowToolContinuationDriver.terminate!(bindRuntime(runtime, store), store, callId),
+      terminate: (runtime, store, callId, terminateOptions) =>
+        workflowToolContinuationDriver.terminate!(
+          bindRuntime(runtime, store),
+          store,
+          callId,
+          terminateOptions,
+        ),
     }),
   };
 }

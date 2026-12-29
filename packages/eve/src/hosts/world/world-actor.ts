@@ -1,4 +1,5 @@
 import { context as otelContext, propagation as otelPropagation } from "@opentelemetry/api";
+import { isSessionStateEligibleForUpgrade } from "#execution/core/code-upgrade-eligibility.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import type { CoreControl } from "#execution/core/core-step.js";
 import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
@@ -44,6 +45,7 @@ import {
   createLocalSessionRegistry,
   DEFAULT_LEASE_MS,
   DEFAULT_MAX_STEPS_PER_TURN,
+  isNonInterruptingControl,
   isSessionEnded,
   observeMailboxForSlice,
   NO_CANCEL,
@@ -82,6 +84,7 @@ import {
   activeTurnOf,
   mergeCancelRequested,
   saveHistoryChunks,
+  splitSessionContext,
   type ChannelBindingRecord,
   type ChannelDeliveryMeta,
   type PendingDelivery,
@@ -206,6 +209,8 @@ export interface WorldActorRuntime extends FencedActorRuntime {
     sessionId: string,
   ): Promise<{ readonly tailIndex: number; readonly version?: string }>;
   emitData(sessionId: string, event: SessionStreamEvent): Promise<void>;
+  checkCodeUpgrade(sessionId: string, targetRevision: string): Promise<"upgraded" | "retained">;
+  stepsRunning(sessionId: string): number;
 }
 
 interface LocalSession extends BaseLocalSession<WorldDeliverResult> {
@@ -239,6 +244,8 @@ interface Drive {
   readonly cutoffAt?: number;
   readonly cutoffSignal?: AbortSignal;
   readonly inDelivery?: boolean;
+  readonly observedRevision?: string;
+  readonly onCodeUpgraded?: (targetRevision: string) => void;
   readonly priority?: "foreground" | "background";
 }
 
@@ -525,10 +532,14 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     sessionId: string,
     ts: number,
     explicitRootSessionId?: string,
+    initialContext?: Readonly<Record<string, unknown>>,
   ): WorldSessionRecord => {
     const rootSessionId = explicitRootSessionId ?? config.rootSessionIdOf?.(sessionId);
+    const contextSlice =
+      initialContext !== undefined ? splitSessionContext(initialContext) : undefined;
     return {
       ...createInitialSessionRecord(sessionId, ts),
+      ...contextSlice,
       ...(rootSessionId !== undefined && { rootSessionId }),
       ...(agentKey !== undefined && { agentKey }),
     };
@@ -637,7 +648,9 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           return done({ acquired: false, ended: true, record: existing });
         }
         const ts = now();
-        const current = existing ?? initialRecord(sessionId, ts, createOptions?.rootSessionId);
+        const current =
+          existing ??
+          initialRecord(sessionId, ts, createOptions?.rootSessionId, createOptions?.initialContext);
         const active = isSessionLeaseActive(current, ts);
         const ik = input?.idempotencyKey !== undefined ? `ik:${input.idempotencyKey}` : undefined;
         const queuedById =
@@ -785,7 +798,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       const local = getLocal(sessionId);
       if (local !== undefined && local.driving > 0) {
         local.inbox.push(entry);
-        if (control !== "compact") {
+        if (!isNonInterruptingControl(control)) {
           local.cancelling = CANCEL_ANY;
           local.slice?.abort();
         }
@@ -914,7 +927,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       if (
         local.fence === fence &&
         local.slice !== undefined &&
-        latest.pendingControls?.some((entry) => entry.control !== "compact") === true
+        latest.pendingControls?.some((entry) => !isNonInterruptingControl(entry.control)) === true
       ) {
         local.cancelling = CANCEL_ANY;
         local.slice.abort();
@@ -1616,8 +1629,23 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       }
       let session = await hydrate(handle, run.record);
       assertContinuationDrivers(sessionId, session.state, continuations);
+      const sliceConfig =
+        drive.observedRevision === undefined && drive.onCodeUpgraded === undefined
+          ? effectiveConfig
+          : {
+              ...effectiveConfig,
+              ...(drive.observedRevision !== undefined && {
+                observedRevision: () => drive.observedRevision,
+              }),
+              ...(drive.onCodeUpgraded !== undefined && {
+                onCodeUpgraded: (upgradedSessionId: string, targetRevision: string) => {
+                  drive.onCodeUpgraded?.(targetRevision);
+                  effectiveConfig.onCodeUpgraded?.(upgradedSessionId, targetRevision);
+                },
+              }),
+            };
       const driver = createActorSliceDriver(
-        effectiveConfig,
+        sliceConfig,
         run,
         stream,
         run.leaseLost.signal,
@@ -1995,6 +2023,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
                 sessionId,
                 startedAt,
                 options?.createSessionOptions?.rootSessionId,
+                options?.createSessionOptions?.initialContext,
               );
               return { kind: "write", record: bound, result: bound };
             });
@@ -2297,8 +2326,21 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     bindContinuationAlias: (sessionId, token, createOptions) =>
       io.bindContinuationAlias(sessionId, token, createOptions),
     cancel: controls.cancel,
-    clear: (sessionId) => controls.runControl(sessionId, "clear"),
-    compact: (sessionId, options) => controls.runControl(sessionId, "compact", options),
+    clear: (sessionId, options) =>
+      controls.runControl(
+        sessionId,
+        options?.deliveryId !== undefined
+          ? { delivery: { deliveryId: options.deliveryId }, kind: "clear" }
+          : "clear",
+      ),
+    compact: (sessionId, options) =>
+      controls.runControl(
+        sessionId,
+        options?.deliveryId !== undefined
+          ? { delivery: { deliveryId: options.deliveryId }, kind: "compact" }
+          : "compact",
+        options,
+      ),
     driveLimits: (sessionId) => getLocal(sessionId)?.limits,
     deliver: (sessionId, input, options) =>
       options?.detached === true
@@ -2310,7 +2352,30 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         toOutOfBandCommitLine(event, new Date(now()).toISOString()),
       );
     },
-    end: (sessionId, reason) => controls.runControl(sessionId, { kind: "end", reason }),
+    end: (sessionId, reason, options) =>
+      controls.runControl(sessionId, {
+        ...(options?.deliveryId !== undefined && {
+          delivery: { deliveryId: options.deliveryId },
+        }),
+        kind: "end",
+        reason,
+      }),
+    settleControl: (sessionId, options) =>
+      controls.runControl(sessionId, {
+        delivery: { deliveryId: options.deliveryId },
+        kind: "settle-control",
+        outcome: options.outcome,
+        ...(options.reason !== undefined && { reason: options.reason }),
+        source: options.source,
+      }),
+    settleRelayed: (sessionId, options) =>
+      controls.runControl(sessionId, {
+        ...(options.answered !== undefined && { answered: options.answered }),
+        ...(options.delivery !== undefined && { delivery: options.delivery }),
+        kind: "settle-relayed",
+        ...(options.supersedeTasks !== undefined && { supersedeTasks: options.supersedeTasks }),
+        ...(options.withdrawn !== undefined && { withdrawn: options.withdrawn }),
+      }),
 
     getRecord: readRecord,
     async getStreamTailInfo(sessionId) {
@@ -2353,13 +2418,72 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
 
     lines,
 
+    async checkCodeUpgrade(sessionId, targetRevision) {
+      if (codeRevision === undefined || targetRevision === codeRevision) return "retained";
+      const currentLocal = getLocal(sessionId);
+      if (currentLocal !== undefined && currentLocal.driving > 0) return "retained";
+      return await claimed(sessionId, async (local) => {
+        if (local.driving > 0) return "retained";
+        const handle = await io.open(sessionId, false);
+        if (handle === undefined) return "retained";
+        const outcome = await io.cas<Claim | undefined>(handle, (existing) => {
+          if (existing === undefined) return done(undefined);
+          assertAgentKey(existing);
+          const ts = now();
+          if (isSessionEnded(existing) || isSessionLeaseActive(existing, ts)) {
+            return done(undefined);
+          }
+          if (
+            existing.pendingInputs.length > 0 ||
+            (existing.pendingControls?.length ?? 0) > 0 ||
+            existing.hasRunnableWork === true ||
+            !isSessionStateEligibleForUpgrade(existing.state, ts)
+          ) {
+            return done(undefined);
+          }
+          const record = leaseFor(handle, existing, ts);
+          return {
+            kind: "write",
+            record,
+            result: { acquired: true, record, ...takeoverOf(existing) },
+          };
+        });
+        const claim = claimOf(handle, { result: outcome.result, written: outcome.written });
+        if (claim?.acquired !== true) return "retained";
+        let upgraded = false;
+        await driveClaimed(sessionId, claim, local, {
+          observedRevision: targetRevision,
+          onCodeUpgraded: () => {
+            upgraded = true;
+          },
+        });
+        return upgraded ? "upgraded" : "retained";
+      });
+    },
+
     async openSession(sessionId, createOptions) {
       const handle = await io.open(sessionId, true, createOptions);
       if (handle === undefined) {
         throw new Error(`WorldActor could not open session "${sessionId}".`);
       }
+      if (createOptions?.initialContext !== undefined) {
+        const ts = now();
+        await io.cas(handle, (existing) => {
+          if (existing !== undefined) return done(existing);
+          const bound = initialRecord(
+            sessionId,
+            ts,
+            createOptions.rootSessionId,
+            createOptions.initialContext,
+          );
+          return { kind: "write", record: bound, result: bound };
+        });
+        markVerifiedRun(handle.runId);
+      }
       return handle.runId;
     },
+
+    stepsRunning: (sessionId) => (getLocal(sessionId)?.slice !== undefined ? 1 : 0),
 
     async seedSession(sessionId, record, seedOptions) {
       const seeded =

@@ -1,12 +1,13 @@
-import type { Runtime } from "#channel/types.js";
+import type { RunInput, Runtime, SessionAuthContext, SessionParent } from "#channel/types.js";
 import { dehydrateStepArguments, hydrateStepArguments } from "@workflow/core/serialization";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
-import { sessionLineStore } from "#execution/hosts.js";
 import type { WorkflowEntryInput } from "#execution/session/entry-input.js";
 import type { DeliveryScheduler } from "#hosts/local/actor.js";
 import { createLocalRuntime, type LocalRuntime, type StepHost } from "#hosts/local/runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
 import { NonRetryableError } from "#shared/run-errors.js";
+import type { SessionCapabilities } from "#shared/session-types.js";
 import type { StoredWait } from "#testing/local-world-database.js";
 import type { TestHostKind } from "#testing/test-host-kind.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
@@ -219,8 +220,27 @@ export async function startInProcessEntry(
       }
     },
   };
+  const serialized = entry.serializedContext ?? {};
+  const channel = serialized["eve.channel"] as
+    | { readonly kind?: string; readonly state?: Record<string, unknown> }
+    | undefined;
+  const channelKind = channel?.kind ?? "http";
+  const channelName = channelKind.startsWith("channel:")
+    ? channelKind.slice("channel:".length)
+    : undefined;
+  const overrides = serialized["eve.agentSessionRuntimeOverrides"] as
+    | AgentSessionRuntimeOverrides
+    | undefined;
+  const capabilities = serialized["eve.capabilities"] as SessionCapabilities | undefined;
+  const continuationToken = serialized["eve.continuationToken"] as string | undefined;
+  const parent = serialized["eve.parentSession"] as SessionParent | undefined;
+  const auth = (serialized["eve.auth"] as SessionAuthContext | null | undefined) ?? null;
+  const delivery = serialized["eve.channelDelivery"] as RunInput["delivery"];
   const runtime = createLocalRuntime(
-    { compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource() },
+    {
+      ...(overrides !== undefined && { agentSessionRuntimeOverrides: overrides }),
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+    },
     {
       callbackBaseUrl: options.callbackBaseUrl ?? IN_PROCESS_CALLBACK_BASE_URL,
       stepHost,
@@ -228,10 +248,36 @@ export async function startInProcessEntry(
   );
   for (const { body, workflowId } of options.workflows ?? [])
     runtime.registerWorkflow(workflowId, body);
-  ({ sessionId } = await runtime.startEntry(entry));
+  const handle = await runtime.createSession({
+    adapter: {
+      kind: channelKind,
+      ...(channel?.state !== undefined && { state: channel.state }),
+    },
+    auth,
+    ...(capabilities !== undefined && { capabilities }),
+    ...(channelName !== undefined && { channelName }),
+    ...(entry.continuationConflictCommand !== undefined && {
+      continuationConflictCommand: entry.continuationConflictCommand,
+    }),
+    ...(continuationToken !== undefined && { continuationToken }),
+    ...(delivery !== undefined && { delivery }),
+    ...(entry.idempotencyKey !== undefined && { idempotencyKey: entry.idempotencyKey }),
+    input: entry.input,
+    ...(parent !== undefined && { parent }),
+  });
+  sessionId = handle.sessionId;
+  const encoder = new TextEncoder();
+  const lineStream = await runtime.getLineStream(sessionId, { follow: true });
+  const readable = lineStream.pipeThrough(
+    new TransformStream<unknown, Uint8Array>({
+      transform(line, controller) {
+        controller.enqueue(encoder.encode(`${JSON.stringify(line)}\n`));
+      },
+    }),
+  );
   return {
     runId: sessionId,
-    readable: sessionLineStore(sessionId).readable(sessionId),
+    readable,
     cancel: () => runtime.dispose(),
     flushDeliveries: () => deliveries.heard(),
     waitForTurnStepIdle: () =>

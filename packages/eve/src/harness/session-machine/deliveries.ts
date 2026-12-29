@@ -69,6 +69,10 @@ export function failInterruptedControl(
   ]);
 }
 
+export function consumeDelivery(deliveryId: string, turnId: string): Commit {
+  return commitOf([fact("delivery.consumed", { deliveryId, parts: [], turnId })]);
+}
+
 export function settleDelivery(
   deliveryId: string,
   outcome: "applied" | "failed",

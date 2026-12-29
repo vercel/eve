@@ -56,6 +56,7 @@ export function createSessionWorkflowRunsPort(input: {
   readonly ctx: AlsContext;
   readonly onRunActivity?: (sessionId?: string) => void;
   readonly ownerOf?: (sessionId: string) => WorkflowToolRunOwner;
+  readonly recordRemoteBinding?: (parentSessionId: string, binding: JsonObject) => Promise<void>;
   readonly session: () => HarnessSessionBase;
   readonly startRun: StartWorkflowToolRun;
 }): WorkflowRunsPort {
@@ -126,15 +127,24 @@ export function createSessionWorkflowRunsPort(input: {
             `Workflow call command "${command.callId}" is missing its captured authorization snapshot.`,
           );
         }
-        const agentContext = readSavedAgentContext(command.agentContext);
-        if (agentContext === undefined) {
+        const sequence = typeof command.sequence === "number" ? command.sequence : 0;
+        const stepIndex = typeof command.stepIndex === "number" ? command.stepIndex : 0;
+        const turnId = typeof command.turnId === "string" ? command.turnId : "";
+        const savedAgentContext = readSavedAgentContext(command.agentContext);
+        if (savedAgentContext === undefined && input.captureContext === undefined) {
           throw new Error(
             `Workflow call command "${command.callId}" is missing its captured agent session context.`,
           );
         }
-        const sequence = typeof command.sequence === "number" ? command.sequence : 0;
-        const stepIndex = typeof command.stepIndex === "number" ? command.stepIndex : 0;
-        const turnId = typeof command.turnId === "string" ? command.turnId : "";
+        const agentContext =
+          savedAgentContext ??
+          captureContext({
+            callId: command.callId,
+            ctx,
+            sequence,
+            session: input.session(),
+            turnId,
+          });
         wire = {
           call: {
             agentContext,
@@ -178,5 +188,9 @@ export function createSessionWorkflowRunsPort(input: {
         options,
       );
     },
+
+    ...(input.recordRemoteBinding !== undefined && {
+      recordRemoteBinding: input.recordRemoteBinding,
+    }),
   };
 }

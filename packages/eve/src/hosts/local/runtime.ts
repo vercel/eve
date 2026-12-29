@@ -1,19 +1,17 @@
 import type {
   DeliverHookPayload,
+  LineStreamOptions,
   RunHandle,
   RunInput,
   Runtime,
   SessionCommand,
   SessionCommandResult,
+  SessionStreamOptions,
 } from "#channel/types.js";
-import { withoutActiveContextScope } from "#context/container.js";
-import { readRemoteChildBinding } from "#execution/child-binding.js";
-import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { cancelWorkflowWork } from "#execution/tools/workflow/cancel-work.js";
-import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
-import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
+import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
+import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
+import { forgetSessionLive } from "#definitions/cached-slot.js";
 import {
-  hasSessionLineStore,
   registerHost,
   registerInProcessRemoteBinding,
   registerInProcessRun,
@@ -23,62 +21,40 @@ import {
   type DurableHost,
   type SignInCallbacks,
 } from "#execution/hosts.js";
-import { prepareInitialEntry, type SessionRuntimeConfig } from "#execution/initial-entry.js";
-import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
-import { isRunExpired } from "#shared/run-errors.js";
-import {
-  activeCommandResult,
-  identifyCommand,
-  inactiveCommandResult,
-} from "#execution/session-commands.js";
-import {
-  readSessionActiveTurn,
-  readSessionEventHistory,
-  readSessionEventStream,
-  readSessionRecordHistory,
-  readSessionRecords,
-  readSessionStreamTailIndex,
-  readSessionStreamTailInfo,
-} from "#execution/session-event-stream.js";
-import {
-  logicalSessionInboxToken,
-  sessionCommandHookToken,
-} from "#shared/session-inbox-address.js";
-import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
-import type { WorkflowEntryInput } from "#execution/session/entry-input.js";
-import { bootInitialOwner } from "#execution/session/owner-boot.js";
-import { runPreparedSession, type SessionHost } from "#execution/session/program.js";
-import { refreshChannelStatus } from "#execution/session/status-keepalive-step.js";
-import { turnStepOn } from "#execution/session/turn-step.js";
-import { applyRunMessagesOn } from "#hosts/workflow/tools/apply-run-messages.js";
-import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
-import type { WorkflowToolRunMessageBatch } from "#execution/tools/workflow/messages.js";
-import {
-  SESSION_AGENT_ATTRIBUTE,
-  scopeContinuationToken,
-  scopeRuntimeContinuations,
-  unscopeContinuationToken,
-} from "#execution/request-agent.js";
-import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
-import {
-  SESSION_MEMBERS_ATTRIBUTE,
-  sessionAddressAttributes,
-  sessionMembersAttribute,
-} from "#execution/session-members.js";
-import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
-import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
-import type { CodeUpgradePort } from "#context/core-host.js";
-import { harnessObserverContext } from "#definitions/harness/context.js";
-import { evaluateCodeUpgrade } from "#definitions/harness/stack.js";
-import { deserializeContext } from "#execution/session/serialize-context.js";
-import { storedProjection } from "#harness/session-machine/view.js";
-import { readCodeUpgradeState } from "#kernel/upgrade.js";
-import { forgetSessionLive } from "#definitions/cached-slot.js";
-import { writeAgentReference } from "#execution/session/session-agent-key.js";
+import type { SessionLineStore } from "#shared/session-line-store.js";
+import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
+import { scopeContinuationToken } from "#execution/request-agent.js";
+import { identifyCommand, inactiveCommandResult } from "#execution/session-commands.js";
 import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
+import { readBundledCompiledArtifacts } from "#execution/session/runtime-artifacts-source.js";
+import { createStoredLineStore, type StoredLineStore } from "#hosts/fenced/session-lines.js";
+import type { SessionStorage } from "#hosts/fenced/storage.js";
+import {
+  createHostedWorldActorRuntime,
+  type HostedWorldActorRuntime,
+} from "#hosts/world/hosted-runtime.js";
+import { createMemoryWorld, type MemoryWorld } from "#hosts/world/memory-world.js";
+import { isWakeInput } from "#hosts/world/world-actor.js";
+import {
+  ALIAS_TOKEN_PREFIX,
+  parseStreamEntry,
+  queuePrefixOf,
+  registerWorldQueueHandler,
+  unwrapSingleFrame,
+} from "#hosts/world/world-actor-io.js";
+import type { WorldPort } from "#hosts/world/world-port.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { isStoredLine } from "#protocol/session-events/envelope.js";
+import { createEventReader } from "#protocol/session-lines.js";
+import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
+import type { JsonObject } from "#shared/json.js";
 import { isHookNotFound } from "#shared/run-errors.js";
+import {
+  isSessionCommandHookToken,
+  logicalSessionInboxToken,
+} from "#shared/session-inbox-address.js";
 import { createUlid } from "#shared/ulid.js";
-import { createLocalActor, type DeliveryScheduler } from "./actor.js";
+import { createActorMailbox, createActorTimers, type DeliveryScheduler } from "./actor.js";
 import { createInProcessRuns, type WorkflowFunction } from "./runs.js";
 import { createInProcessToolStubs } from "./tool-stubs.js";
 
@@ -119,20 +95,21 @@ export interface LocalRuntime extends Runtime {
   holds(token: string): boolean;
   stepsRunning(sessionId: string): number;
   idle(): Promise<void>;
-  startEntry(entry: WorkflowEntryInput): Promise<{ readonly sessionId: string }>;
   registerWorkflow(workflowId: string, body: WorkflowFunction): void;
   dispose(): Promise<void>;
 }
+
+const SESSION_COMMAND_PREFIX = "eve:session:";
+const SESSION_COMMAND_SUFFIX = ":inbox";
+const utf8 = new TextEncoder();
+const textDecoder = new TextDecoder();
 
 const unavailable = (what: string): never => {
   throw new Error(
     `${what} needs a deployment, which an in-process session doesn't have. Run the agent with \`eve dev\` or deploy it.`,
   );
 };
-const NO_STEP_RUNTIME = new Proxy({} as Runtime, {
-  get: (_t, prop) =>
-    prop === "then" ? undefined : async () => unavailable(`Runtime.${String(prop)}`),
-});
+
 const deliverRouted: DurableHost["deliver"] = async (to, payload) => {
   if ("hook" in to) return await resumeRoutedHook(to.hook, payload);
   if ("session" in to)
@@ -142,6 +119,152 @@ const deliverRouted: DurableHost["deliver"] = async (to, payload) => {
   });
 };
 
+async function* iterJsonLines(
+  readable: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+): AsyncGenerator<string> {
+  const reader = readable.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    while (!signal?.aborted) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      for (let nl = buffer.indexOf("\n"); nl !== -1; nl = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (line.length > 0) yield line;
+      }
+    }
+    const tail = (buffer + decoder.decode()).trim();
+    if (tail.length > 0 && !signal?.aborted) yield tail;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+function readStoredEvents(
+  store: StoredLineStore,
+  sessionId: string,
+  opts?: SessionStreamOptions,
+): ReadableStream<SessionStreamEvent> {
+  const follow = opts?.follow !== false;
+  const startIndex = opts?.startIndex ?? 0;
+  const signal = opts?.signal;
+  return new ReadableStream<SessionStreamEvent>({
+    async start(controller) {
+      const tail = follow ? undefined : await store.tail(sessionId);
+      if (tail !== undefined && (tail < 0 || startIndex > tail)) {
+        controller.close();
+        return;
+      }
+      const reader = createEventReader();
+      let index = startIndex;
+      try {
+        for await (const raw of iterJsonLines(store.readable(sessionId, startIndex), signal)) {
+          if (signal?.aborted) break;
+          const seq = index;
+          index += 1;
+          const parsed: unknown = JSON.parse(raw);
+          if (isStoredLine(parsed)) {
+            for (const event of reader.read(parsed, seq)) {
+              controller.enqueue(event);
+            }
+          }
+          if (tail !== undefined && seq >= tail) break;
+        }
+        controller.close();
+      } catch (error) {
+        if (!signal?.aborted) controller.error(error);
+        else controller.close();
+      }
+    },
+  });
+}
+
+function readStoredRecords(
+  store: StoredLineStore,
+  sessionId: string,
+  opts?: LineStreamOptions,
+): ReadableStream<unknown> {
+  const follow = opts?.follow !== false;
+  const startIndex = opts?.startIndex ?? 0;
+  const signal = opts?.signal;
+  return new ReadableStream<unknown>({
+    async start(controller) {
+      const tail = follow
+        ? undefined
+        : opts?.tailIndex !== undefined
+          ? await opts.tailIndex
+          : await store.tail(sessionId);
+      if (tail !== undefined && (tail < 0 || startIndex > tail)) {
+        controller.close();
+        return;
+      }
+      let index = startIndex;
+      try {
+        for await (const raw of iterJsonLines(store.readable(sessionId, startIndex), signal)) {
+          if (signal?.aborted) break;
+          const seq = index;
+          index += 1;
+          controller.enqueue(JSON.parse(raw));
+          if (tail !== undefined && seq >= tail) break;
+        }
+        controller.close();
+      } catch (error) {
+        if (!signal?.aborted) controller.error(error);
+        else controller.close();
+      }
+    },
+  });
+}
+
+function wrapWorldWithStorage(
+  baseWorld: MemoryWorld,
+  store: StoredLineStore,
+  zeroRetentionRuns: Set<string>,
+): WorldPort {
+  const mirroredSeq = new Map<string, number>();
+  const mirrorChunks = async (runId: string, name: string, chunks: readonly Uint8Array[]) => {
+    if (name !== `strm_${runId.slice("wrun_".length)}_eve`) return;
+    let nextSeq = mirroredSeq.get(runId) ?? 0;
+    for (const chunk of chunks) {
+      const raw = textDecoder.decode(unwrapSingleFrame(chunk));
+      const entry = parseStreamEntry(raw);
+      if (entry?.kind === "line" && entry.seq >= nextSeq) {
+        nextSeq = entry.seq + 1;
+        await store.append(runId, utf8.encode(`${entry.json}\n`));
+      }
+    }
+    mirroredSeq.set(runId, nextSeq);
+  };
+  return {
+    ...baseWorld,
+    streams: {
+      ...baseWorld.streams,
+      async close(runId, name) {
+        await baseWorld.streams.close(runId, name);
+        if (name !== `strm_${runId.slice("wrun_".length)}_eve`) return;
+        await store.close(runId);
+        if (zeroRetentionRuns.has(runId)) {
+          zeroRetentionRuns.delete(runId);
+          await store.expire(runId);
+        }
+      },
+      async write(runId, name, chunk) {
+        await baseWorld.streams.write(runId, name, chunk);
+        await mirrorChunks(runId, name, [chunk]);
+      },
+      async writeMulti(runId, name, chunks) {
+        await baseWorld.streams.writeMulti!(runId, name, chunks);
+        await mirrorChunks(runId, name, chunks);
+      },
+    },
+  };
+}
+
 export function createLocalRuntime(
   config: SessionRuntimeConfig,
   options: LocalRuntimeOptions = {},
@@ -149,410 +272,592 @@ export function createLocalRuntime(
   const { stepHost } = options;
   const now = options.now ?? Date.now;
   const cross = stepHost?.cross ?? (async <T>(value: T) => value);
-  const actor = createLocalActor({
-    cross,
-    disposeGraceMs: options.disposeGraceMs,
-    deliveries: stepHost?.deliveries,
-    now,
-  });
-  const { mailbox, timers } = actor;
-  const lines = createStoredLineStore(options.storage ?? createMemoryStorage());
-  const expirations = new Map<string, () => Promise<void>>();
-  const expireSoon = (sessionId: string) => {
-    let inFlight: Promise<void> | undefined;
-    const expire = () =>
-      (inFlight ??= lines.expire(sessionId).then(
-        () => void expirations.delete(sessionId),
-        (error: unknown) => {
-          inFlight = undefined;
-          throw error;
-        },
-      ));
-    expirations.set(sessionId, expire);
-    timers.schedule(now() + 50, () => void expire().catch(() => {}));
-  };
-  const toolStubs = createInProcessToolStubs();
-  const streams = new Set<string>();
-  let disposed = false;
-  const holdStream = (sessionId: string) => {
-    streams.add(sessionId);
-    actor.onDispose(registerSessionLineStore(sessionId, lines));
-  };
-  const adoptStored = async (sessionId: string) => {
-    if (options.storage === undefined || disposed || streams.has(sessionId)) return;
-    if ((await lines.has(sessionId)) && !hasSessionLineStore(sessionId)) holdStream(sessionId);
-  };
-  const runtimes = new Map<string, LocalRuntime>();
-  const agentRuntimes = new WeakMap<SessionAgent, LocalRuntime>();
-
-  const deliverCommand = async <TCommand extends SessionCommand>(
-    token: string,
-    command: TCommand,
-  ): Promise<SessionCommandResult<TCommand>> => {
-    const identified = identifyCommand(command);
-    if (identified.kind === "emit-data") {
-      const owner = mailbox.holder(token);
-      if (owner === undefined) return inactiveCommandResult(identified);
-      let tail = -1;
-      try {
-        tail = await lines.tail(owner);
-      } catch (error) {
-        if (isRunExpired(error)) return inactiveCommandResult(identified);
-      }
-      if (tail >= 0) {
-        return (await lines.appendActive(owner, buildOutOfBandDataLineBytes(identified.data)))
-          ? activeCommandResult(identified, owner)
-          : inactiveCommandResult(identified);
-      }
-    }
-    const delivery = await mailbox.deliver(token, identified);
-    if (delivery?.kind !== "delivered") return inactiveCommandResult(identified);
-    if (identified.kind === "reset") await actor.settled(delivery.owner);
-    return activeCommandResult(identified, delivery.owner);
-  };
-  const dispatchSession: Runtime["dispatchSession"] = ({ command, sessionId }) =>
-    deliverCommand(sessionCommandHookToken(sessionId), command);
-
   const callbackBaseUrl = options.callbackBaseUrl?.replace(/\/$/, "");
-  const runs = createInProcessRuns({
-    callbackBaseUrl,
-    dispatchSession,
-    mailbox,
-    runtimeFor: (child) => runtimeFor(child),
-    cross,
-    timers,
-    toolStubs,
-  });
   const signInCallbacks: SignInCallbacks | undefined =
     callbackBaseUrl === undefined ? undefined : { callbackBaseUrl, deliver: deliverRouted };
-  const runTurnStep = turnStepOn({
-    createRuntime: () => NO_STEP_RUNTIME,
-    ...(options.agentSource !== undefined && {
-      observedRevision: () => options.agentSource!().revision,
-    }),
-    setAttributes: async () => {},
-    startWorkflowRun: runs.startRun,
-    toolStubs,
-    ...signInCallbacks,
+  const releases: (() => void)[] = [];
+  const allHosted = new Set<HostedWorldActorRuntime>();
+  const sessionOwnerHosted = new Map<string, () => HostedWorldActorRuntime>();
+  const sessionOwnerLocal = new Map<string, LocalRuntime>();
+  const zeroRetentionRuns = new Set<string>();
+  const storedLines =
+    options.storage !== undefined ? createStoredLineStore(options.storage) : undefined;
+  const instanceId = createUlid().toLowerCase();
+  let namespaceCounter = 0;
+  let disposed = false;
+  let disposePromise: Promise<void> | undefined;
+
+  let memoryLineStore!: SessionLineStore;
+  const baseWorld = createMemoryWorld({
+    now,
+    onRunCreated: (run) => {
+      const createdAt = new Date(now());
+      releases.push(
+        registerInProcessRun(run.runId, () => {
+          const status = baseWorld.runStatus(run.runId);
+          return {
+            attributes: run.attributes ?? {},
+            createdAt,
+            runId: run.runId,
+            status: status === "completed" || status === "failed" ? "completed" : "running",
+          };
+        }),
+      );
+      releases.push(registerSessionLineStore(run.runId, memoryLineStore));
+    },
   });
-  const applyMessages = applyRunMessagesOn({
-    recordRemoteBinding:
-      callbackBaseUrl === undefined
-        ? async () => unavailable("A remote agent")
-        : async (parentId, b) => registerInProcessRemoteBinding(parentId, b.childSessionId, b),
-    stopLate: runs.stopLate,
-  });
-  const sessionHost: SessionHost = {
+  const ownerLocalFor = (sessionId: string) => sessionOwnerLocal.get(sessionId) ?? rootRuntime;
+  memoryLineStore = {
+    async assertReadable(sessionId) {
+      if (baseWorld.runStatus(sessionId) !== undefined) return;
+      if (storedLines !== undefined && (await storedLines.has(sessionId))) return;
+      throw Object.assign(new Error(`Session "${sessionId}" not found.`), {
+        name: "WorkflowRunNotFoundError",
+      });
+    },
+    readable(sessionId, startIndex) {
+      let innerReader: ReadableStreamDefaultReader<unknown> | undefined;
+      return new ReadableStream<Uint8Array>({
+        async cancel(reason) {
+          await innerReader?.cancel(reason).catch(() => undefined);
+        },
+        async start(controller) {
+          try {
+            const encoder = new TextEncoder();
+            const stream = await ownerLocalFor(sessionId).getLineStream(sessionId, {
+              follow: true,
+              ...(startIndex !== undefined && { startIndex }),
+            });
+            innerReader = stream.getReader();
+            while (true) {
+              const { done, value } = await innerReader.read();
+              if (done) break;
+              controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
+            }
+            controller.close();
+          } catch (error) {
+            controller.error(error);
+          }
+        },
+      });
+    },
+    async streamVersion(sessionId) {
+      return await ownerLocalFor(sessionId).getStreamVersion?.(sessionId);
+    },
+    async tail(sessionId) {
+      return await ownerLocalFor(sessionId).getStreamTailIndex(sessionId);
+    },
+    async tailInfo(sessionId) {
+      const rt = ownerLocalFor(sessionId);
+      if (rt.getStreamTailInfo !== undefined) return await rt.getStreamTailInfo(sessionId);
+      return { tailIndex: await rt.getStreamTailIndex(sessionId) };
+    },
+  };
+  const world: WorldPort =
+    storedLines !== undefined
+      ? wrapWorldWithStorage(baseWorld, storedLines, zeroRetentionRuns)
+      : baseWorld;
+
+  const runMailbox = createActorMailbox({ cross, deliveries: stepHost?.deliveries });
+  const runTimers = createActorTimers(now);
+  const toolStubs = createInProcessToolStubs();
+  const runtimes = new Map<string, LocalRuntime>();
+  const agentRuntimes = new WeakMap<SessionAgent, LocalRuntime>();
+  let rootRuntime!: LocalRuntime;
+
+  const dispatchAnySession: Runtime["dispatchSession"] = (input) =>
+    (sessionOwnerLocal.get(input.sessionId) ?? rootRuntime).dispatchSession(input);
+
+  const runs = createInProcessRuns({
+    callbackBaseUrl,
+    cross,
+    dispatchSession: dispatchAnySession,
+    mailbox: runMailbox,
+    runtimeFor: (child) => runtimeFor(child),
+    timers: runTimers,
     toolStubs,
-    applyRunMessages: (i) => actor.working(() => applyMessages(i)),
-    cancelWork: (i) => actor.working(() => withSessionStateDelta(i, cancelWorkflowWork)),
-    refreshChannelStatus: (i) => actor.working(() => refreshChannelStatus(i)),
-    runTurnStep: ({ abortSignal, sessionWritable, steeringSignal, ...data }) =>
-      actor.working(async () => {
-        const { sessionId } = data.sessionState;
-        const step = (input: typeof data, writable: WritableStream<Uint8Array>) =>
-          runTurnStep({ ...input, abortSignal, sessionWritable: writable, steeringSignal });
-        try {
-          return await actor.trackStep(sessionId, () =>
-            stepHost === undefined
-              ? step(data, sessionWritable)
-              : stepHost.run(
-                  { name: "turnStep", sessionId, ...(abortSignal && { signal: abortSignal }) },
-                  data,
-                  sessionWritable,
-                  step,
-                ),
-          );
-        } finally {
-          await mailbox.heard();
-        }
-      }),
-    until: timers.until,
+  });
+
+  const recordRemoteBinding =
+    callbackBaseUrl === undefined
+      ? async () => unavailable("A remote agent")
+      : async (parentId: string, binding: JsonObject) => {
+          const childSessionId = binding.childSessionId;
+          if (typeof childSessionId === "string") {
+            registerInProcessRemoteBinding(parentId, childSessionId, binding);
+          }
+        };
+
+  const idle = async (): Promise<void> => {
+    for (let quiet = 0; quiet < 3;) {
+      await stepHost?.deliveries?.heard();
+      await Promise.all([...allHosted].map((rt) => rt.idle()));
+      await baseWorld.idle();
+      const anyRunning = [...allHosted].some((rt) =>
+        baseWorld.listActiveRunIds().some((id) => rt.stepsRunning(id) > 0),
+      );
+      quiet = anyRunning ? 0 : quiet + 1;
+    }
   };
 
-  actor.onDispose(
+  releases.push(
     registerHost({
-      deliver: async (token, payload) =>
-        (await mailbox.deliver(logicalSessionInboxToken(token) ?? token, payload))?.kind,
-      runEnded: runs.runEnded,
       cancelRun: runs.cancelRun,
-      ...(stepHost && { stepAttempt: () => stepHost.attempt() }),
-      signInCallbacks: (sessionId) => (actor.isRunning(sessionId) ? signInCallbacks : undefined),
+      async deliver(token, payload) {
+        const direct = await runMailbox.deliver(token, payload);
+        if (direct !== undefined) return direct.kind;
+        const logical = logicalSessionInboxToken(token);
+        if (logical === undefined) return undefined;
+        if (isSessionCommandHookToken(logical)) {
+          if (
+            typeof payload === "object" &&
+            payload !== null &&
+            (payload as { readonly kind?: unknown }).kind === "authorization-callback"
+          ) {
+            return undefined;
+          }
+          const sessionId = logical.slice(
+            SESSION_COMMAND_PREFIX.length,
+            logical.length - SESSION_COMMAND_SUFFIX.length,
+          );
+          if (baseWorld.runStatus(sessionId) === undefined) return undefined;
+          const command =
+            typeof payload === "object" &&
+            payload !== null &&
+            (payload as { readonly kind?: unknown }).kind === "deliver"
+              ? (() => {
+                  const deliver = payload as DeliverHookPayload;
+                  const meta = deliver.deliveryMetadata?.[0];
+                  const firstPayload = deliver.payloads[0] ?? {};
+                  return {
+                    ...(deliver.auth !== undefined && { auth: deliver.auth }),
+                    ...(meta !== undefined && {
+                      delivery: {
+                        channelKind: meta.channelKind,
+                        channelName: meta.channelName,
+                        deliveryId: meta.deliveryId,
+                      },
+                    }),
+                    kind: "send" as const,
+                    payload: firstPayload,
+                  };
+                })()
+              : (payload as SessionCommand);
+          const result = await dispatchAnySession({
+            command,
+            sessionId,
+          });
+          return result.status === "accepted" ? "delivered" : "gone";
+        }
+        const rootAgentId = config.compiledArtifactsSource?.agentId;
+        const directAlias = `${ALIAS_TOKEN_PREFIX}${logical}`;
+        const scopedAlias =
+          rootAgentId !== undefined
+            ? `${ALIAS_TOKEN_PREFIX}${scopeContinuationToken(logical, rootAgentId)}`
+            : undefined;
+        const matchedAlias = baseWorld.hasHook(directAlias)
+          ? directAlias
+          : scopedAlias !== undefined && baseWorld.hasHook(scopedAlias)
+            ? scopedAlias
+            : undefined;
+        if (matchedAlias !== undefined) {
+          const hook = await baseWorld.hooks.getByToken(matchedAlias).catch(() => undefined);
+          if (hook === undefined) return "gone";
+          const result = await dispatchAnySession({
+            command: payload as SessionCommand,
+            sessionId: hook.runId,
+          });
+          return result.status === "accepted" ? "delivered" : "gone";
+        }
+        return undefined;
+      },
+      runEnded: runs.runEnded,
+      signInCallbacks: (sessionId) => {
+        const status = baseWorld.runStatus(sessionId);
+        return status !== undefined && status !== "completed" && status !== "failed"
+          ? signInCallbacks
+          : undefined;
+      },
+      ...(stepHost !== undefined && { stepAttempt: () => stepHost.attempt() }),
     }),
   );
 
-  const dispose = () => {
-    disposed = true;
-    return actor.dispose({
-      onBeforeClose: () => runs.stopAll("The in-process host is stopping."),
-      onDrainTimeout: async (ids) => {
-        await Promise.all(
-          ids.map((id) =>
-            actor
-              .deliverRaw(
-                sessionCommandHookToken(id),
-                identifyCommand({ deliveryId: `in-process-dispose:${id}`, kind: "reset" }),
-              )
-              .catch(() => {}),
-          ),
-        );
-      },
-      onAfterClose: async () => {
-        try {
-          await Promise.all([...expirations.values()].map((expire) => expire()));
-        } finally {
-          await mcpClientPool.closeIdle();
-          sandboxConnectionPool.clear();
-          mcpToolCatalogCache.clear();
-        }
-      },
-    });
-  };
-
-  const scopeSessionAgent = (sessionId: string, agent: SessionAgent): SessionAgent => ({
-    ...agent,
-    reference: { id: `local:${sessionId}`, kind: "runtime" },
-  });
-
-  const bootEntry = async (
-    entry: WorkflowEntryInput,
-    continuationToken: string | undefined,
-    attributes: Readonly<Record<string, string>> = {},
-    usesAgentSource = false,
-  ) => {
-    const sessionId = `session_${createUlid()}`;
-    const createdAt = new Date();
-    const sessionWritable = lines.open(sessionId);
-    holdStream(sessionId);
-    let completed = false;
-    let pinned = usesAgentSource ? options.agentSource?.() : undefined;
-    let releasePinned: (() => void) | undefined;
-    let effectiveEntry = entry;
-    if (pinned !== undefined) {
-      const scoped = scopeSessionAgent(sessionId, pinned.agent);
-      releasePinned = holdSessionAgent(scoped);
-      const [refKey, refValue] = writeAgentReference(scoped.reference);
-      effectiveEntry = {
-        ...entry,
-        serializedContext: { ...entry.serializedContext, [refKey]: refValue },
-      };
-    }
-    actor.onDispose(
-      registerInProcessRun(sessionId, () => ({
-        attributes,
-        createdAt,
-        runId: sessionId,
-        status: completed ? "completed" : "running",
-      })),
-    );
-    let boot: Awaited<ReturnType<typeof bootInitialOwner>>;
-    try {
-      boot = await bootInitialOwner(effectiveEntry, sessionId, {
-        inboxTransport: mailbox.transportFor<SessionInboxPayload | WorkflowToolRunMessageBatch>(
-          sessionId,
-        ),
-        sessionWritable,
-        timeouts: (t) =>
-          timers.timeout(t.timeoutMs, () => {
-            void mailbox
-              .deliver(sessionCommandHookToken(t.sessionId), {
-                kind: "session-timeout",
-                ownerRunId: t.sessionId,
-              })
-              .catch(() => {});
-          }),
-        async settleContinuationConflict({ command, continuationToken: token }) {
-          if (mailbox.holder(token) === undefined)
-            throw new Error(`No session here holds continuation "${token}".`);
-          await deliverCommand(token, command);
-        },
-      });
-    } catch (error) {
-      releasePinned?.();
-      throw error;
-    }
-    if (boot === undefined) {
-      releasePinned?.();
-      const holder = mailbox.holder(continuationToken ?? "");
-      if (holder === undefined) throw new Error("The session's address is held elsewhere.");
-      return { claimedContinuation: false, sessionId: holder };
-    }
-    const swapPinnedAgent = (): "retained" | "upgraded" => {
-      const latest = options.agentSource!();
-      if (latest.revision === pinned!.revision) return "retained";
-      const previousRelease = releasePinned;
-      const scoped = scopeSessionAgent(sessionId, latest.agent);
-      releasePinned = holdSessionAgent(scoped);
-      previousRelease?.();
-      pinned = latest;
-      forgetSessionLive(sessionId);
-      return "upgraded";
-    };
-    const perSessionHost: SessionHost =
-      !usesAgentSource || options.agentSource === undefined || pinned === undefined
-        ? sessionHost
-        : {
-            ...sessionHost,
-            codeUpgrade: (snapshot): CodeUpgradePort => ({
-              get currentRevision() {
-                return pinned!.revision;
-              },
-              transferCost: "zero",
-              async upgrade(targetRevision) {
-                const latest = options.agentSource!();
-                if (latest.revision === pinned!.revision) return "retained";
-                if (targetRevision === "") {
-                  const live = snapshot();
-                  const state = live.sessionState.snapshot.session.state;
-                  const upgradeState = readCodeUpgradeState(state);
-                  const stack = await pinned!.agent.harness();
-                  const ctx = await deserializeContext(live.serializedContext);
-                  const decision = await evaluateCodeUpgrade(stack, {
-                    ...harnessObserverContext(ctx, {
-                      history: live.history,
-                      sessionId,
-                      view: storedProjection(state).view,
-                    }),
-                    currentRevision: pinned!.revision,
-                    ...(upgradeState?.lastUpgradedAt !== undefined && {
-                      lastUpgradedAt: upgradeState.lastUpgradedAt,
-                    }),
-                    targetRevision: latest.revision,
-                    transferCost: "zero",
-                  });
-                  if (decision === "skip" || decision.afterIdleMs > 0) return "retained";
-                }
-                return swapPinnedAgent();
-              },
-            }),
-          };
-    actor.startSession(
-      sessionId,
-      () =>
-        withoutActiveContextScope(async () => {
-          await runPreparedSession(boot.session, boot.inbox, perSessionHost);
+  const dispose = (): Promise<void> => {
+    disposePromise ??= (async () => {
+      disposed = true;
+      await runs.stopAll("The in-process host is stopping.");
+      runMailbox.closeAll();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        idle().then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), options.disposeGraceMs ?? 5_000);
+          timer.unref?.();
         }),
-      () => {
-        completed = true;
-        releasePinned?.();
-        if (entry.retention === 0) expireSoon(sessionId);
-      },
-    );
-    return { claimedContinuation: true, sessionId };
-  };
+      ]).finally(() => clearTimeout(timer));
 
-  const prewarmSession = async (sessionId: string) => ({
-    status: (mailbox.holder(sessionCommandHookToken(sessionId)) !== undefined
-      ? "ready"
-      : "no_active_session") as "ready" | "no_active_session",
-  });
+      const activeIds = baseWorld.listActiveRunIds();
+      await Promise.all(
+        activeIds.map((id) =>
+          (sessionOwnerHosted.get(id)?.() ?? [...allHosted][0])
+            ?.endSession(id, "in-process-dispose")
+            .catch(() => undefined),
+        ),
+      );
+      await Promise.all([...allHosted].map((rt) => rt.close().catch(() => undefined)));
+      await baseWorld.close();
+      try {
+        if (storedLines !== undefined && zeroRetentionRuns.size > 0) {
+          await Promise.all([...zeroRetentionRuns].map((id) => storedLines.expire(id)));
+          zeroRetentionRuns.clear();
+        }
+      } finally {
+        runTimers.dispose();
+        for (const release of releases.splice(0)) release();
+        await mcpClientPool.closeIdle();
+        sandboxConnectionPool.clear();
+        mcpToolCatalogCache.clear();
+      }
+    })();
+    return disposePromise;
+  };
 
   const buildRuntime = (cfg: SessionRuntimeConfig): LocalRuntime => {
     const usesAgentSource = options.agentSource !== undefined && cfg === config;
-    if (cfg.agent?.reference.kind === "runtime") actor.onDispose(holdSessionAgent(cfg.agent));
+    if (cfg.agent?.reference.kind === "runtime") releases.push(holdSessionAgent(cfg.agent));
     const agentId = cfg.compiledArtifactsSource?.agentId;
+    const queueNamespace = `local-${instanceId}-${namespaceCounter++}`;
+
+    const createHosted = (
+      hostedConfig: SessionRuntimeConfig,
+      extra: {
+        readonly autoRegisterQueueHandler?: boolean;
+        readonly codeRevision?: string;
+        readonly observedRevision?: () => string | undefined;
+        readonly onCodeUpgraded?: (sessionId: string, targetRevision: string) => void;
+      } = {},
+    ): HostedWorldActorRuntime => {
+      const sourceOptions =
+        hostedConfig.agent !== undefined
+          ? { agent: hostedConfig.agent }
+          : {
+              compiledArtifactsSource: hostedConfig.compiledArtifactsSource,
+              ...(hostedConfig.nodeId !== undefined && { nodeId: hostedConfig.nodeId }),
+            };
+      const rt = createHostedWorldActorRuntime({
+        ...sourceOptions,
+        ...(hostedConfig.agentSessionRuntimeOverrides !== undefined && {
+          agentSessionRuntimeOverrides: hostedConfig.agentSessionRuntimeOverrides,
+        }),
+        ...(hostedConfig.dynamicSubagentAgentConfig !== undefined && {
+          dynamicSubagentAgentConfig: hostedConfig.dynamicSubagentAgentConfig,
+        }),
+        ...(callbackBaseUrl !== undefined && { callbackBaseUrl }),
+        ...(extra.autoRegisterQueueHandler !== undefined && {
+          autoRegisterQueueHandler: extra.autoRegisterQueueHandler,
+        }),
+        ...(extra.codeRevision !== undefined && { codeRevision: extra.codeRevision }),
+        ...(process.env.EVE_DEFINITIONS_COLD === "1" && { maxStepsPerSlice: 1 }),
+        ...(extra.observedRevision !== undefined && { observedRevision: extra.observedRevision }),
+        ...(extra.onCodeUpgraded !== undefined && { onCodeUpgraded: extra.onCodeUpgraded }),
+        now,
+        queueNamespace,
+        recordRemoteBinding,
+        startWorkflowToolRun: runs.startRun,
+        toolStubHost: toolStubs,
+        world,
+      });
+      allHosted.add(rt);
+      return rt;
+    };
+
+    const revisionRuntimes = new Map<string, HostedWorldActorRuntime>();
+    const sessionRevision = new Map<string, string>();
+    let staticHosted: HostedWorldActorRuntime | undefined;
+    let staticBundledArtifacts: unknown;
+    const isBundled = !usesAgentSource && cfg.compiledArtifactsSource?.kind === "bundled";
+
+    const ensureRevisionRuntime = (rev: LocalAgentRevision): HostedWorldActorRuntime => {
+      let rt = revisionRuntimes.get(rev.revision);
+      if (rt === undefined) {
+        if (rev.agent.reference.kind === "runtime") releases.push(holdSessionAgent(rev.agent));
+        rt = createHosted(
+          {
+            agent: rev.agent,
+            ...(cfg.agentSessionRuntimeOverrides !== undefined && {
+              agentSessionRuntimeOverrides: cfg.agentSessionRuntimeOverrides,
+            }),
+            ...(cfg.dynamicSubagentAgentConfig !== undefined && {
+              dynamicSubagentAgentConfig: cfg.dynamicSubagentAgentConfig,
+            }),
+          },
+          {
+            autoRegisterQueueHandler: false,
+            codeRevision: rev.revision,
+            observedRevision: () => options.agentSource!().revision,
+            onCodeUpgraded: (sessionId, targetRevision) => {
+              sessionRevision.set(sessionId, targetRevision);
+              forgetSessionLive(sessionId);
+            },
+          },
+        );
+        revisionRuntimes.set(rev.revision, rt);
+      }
+      return rt;
+    };
+
+    if (usesAgentSource) {
+      const topicPrefix = queuePrefixOf(`__${queueNamespace}_wkf_workflow_session`);
+      registerWorldQueueHandler(world, topicPrefix, async (message, meta) => {
+        const input = (message as { readonly input?: unknown } | null)?.input;
+        const sessionId = isWakeInput(input) ? input.sessionId : undefined;
+        const rev = sessionId !== undefined ? sessionRevision.get(sessionId) : undefined;
+        const target =
+          rev !== undefined
+            ? revisionRuntimes.get(rev)
+            : ensureRevisionRuntime(options.agentSource!());
+        if (target === undefined) return undefined;
+        return await target.handleQueueMessage(message, meta);
+      });
+    }
+
+    const defaultHosted = (): HostedWorldActorRuntime => {
+      if (usesAgentSource) return ensureRevisionRuntime(options.agentSource!());
+      if (isBundled) {
+        const currentArtifacts = readBundledCompiledArtifacts();
+        if (staticHosted === undefined || currentArtifacts !== staticBundledArtifacts) {
+          staticBundledArtifacts = currentArtifacts;
+          staticHosted = createHosted(cfg);
+        }
+        return staticHosted;
+      }
+      staticHosted ??= createHosted(cfg);
+      return staticHosted;
+    };
+
+    const hostedForSession = (sessionId: string): HostedWorldActorRuntime => {
+      if (isBundled) {
+        const currentArtifacts = readBundledCompiledArtifacts();
+        if (currentArtifacts !== staticBundledArtifacts) {
+          staticBundledArtifacts = currentArtifacts;
+          staticHosted = createHosted(cfg);
+          sessionOwnerHosted.set(sessionId, () => staticHosted!);
+          return staticHosted;
+        }
+      }
+      const owner = sessionOwnerHosted.get(sessionId);
+      if (owner !== undefined) return owner();
+      if (usesAgentSource) {
+        const rev = sessionRevision.get(sessionId);
+        if (rev !== undefined) {
+          const found = revisionRuntimes.get(rev);
+          if (found !== undefined) return found;
+        }
+      }
+      return defaultHosted();
+    };
+
+    const maybeUpgradeBeforeSend = async (sessionId: string): Promise<void> => {
+      if (!usesAgentSource) return;
+      const pinnedRev = sessionRevision.get(sessionId);
+      const latest = options.agentSource!();
+      if (pinnedRev === undefined || pinnedRev === latest.revision) return;
+      const pinnedRt = revisionRuntimes.get(pinnedRev);
+      if (pinnedRt === undefined || pinnedRt.stepsRunning(sessionId) > 0) return;
+      const outcome = await pinnedRt.checkCodeUpgrade(sessionId, latest.revision);
+      if (outcome === "upgraded") {
+        sessionRevision.set(sessionId, latest.revision);
+        forgetSessionLive(sessionId);
+        ensureRevisionRuntime(latest);
+      }
+    };
+
+    const hasFallbackStored = async (sessionId: string): Promise<boolean> =>
+      !disposed &&
+      storedLines !== undefined &&
+      baseWorld.runStatus(sessionId) === undefined &&
+      (await storedLines.has(sessionId));
+
+    let exposed!: LocalRuntime;
     const baseRuntime: LocalRuntime = {
       async createSession(input: RunInput): Promise<RunHandle> {
-        const entryConfig: SessionRuntimeConfig =
-          usesAgentSource && cfg.agent !== undefined
-            ? { ...cfg, agent: options.agentSource!().agent }
-            : cfg;
-        const prepared = await prepareInitialEntry(entryConfig, input);
-        const rawAddress =
-          agentId === undefined || input.continuationToken === undefined
-            ? input.continuationToken
-            : unscopeContinuationToken(input.continuationToken, agentId);
-        const started = await bootEntry(
-          prepared.entry,
-          input.continuationToken,
-          {
-            [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
-            ...(input.parent === undefined ? sessionAddressAttributes(rawAddress) : {}),
-            ...(agentId !== undefined && { [SESSION_AGENT_ATTRIBUTE]: agentId }),
-            ...(input.externalInvocation
-              ? buildInvocationAttributes(input.externalInvocation)
-              : {}),
-          },
-          usesAgentSource,
-        );
-        const delivery = prepared.input.delivery;
-        let events: ReadableStream | undefined;
-        const base = {
-          sessionId: started.sessionId,
-          ...(delivery && { deliveryId: delivery.deliveryId }),
-        };
-        return started.claimedContinuation
-          ? {
-              ...base,
-              get events() {
-                return (events ??= readSessionEventStream(started.sessionId));
-              },
-            }
-          : {
-              ...base,
-              claimedContinuation: false,
-              events: readSessionEventStream(started.sessionId),
-            };
+        const latest = usesAgentSource ? options.agentSource!() : undefined;
+        const rt = latest !== undefined ? ensureRevisionRuntime(latest) : defaultHosted();
+        const handle = await rt.createSession(input);
+        if (handle.claimedContinuation !== false) {
+          if (latest !== undefined) {
+            sessionRevision.set(handle.sessionId, latest.revision);
+            sessionOwnerHosted.set(handle.sessionId, () => {
+              const rev = sessionRevision.get(handle.sessionId);
+              return (
+                (rev !== undefined ? revisionRuntimes.get(rev) : undefined) ??
+                ensureRevisionRuntime(options.agentSource!())
+              );
+            });
+          } else if (isBundled) {
+            sessionOwnerHosted.set(handle.sessionId, () => defaultHosted());
+          } else {
+            sessionOwnerHosted.set(handle.sessionId, () => rt);
+          }
+          sessionOwnerLocal.set(handle.sessionId, exposed);
+          const effectiveAgent = latest?.agent ?? cfg.agent;
+          if (storedLines !== undefined && effectiveAgent?.settings.retention === 0) {
+            zeroRetentionRuns.add(handle.sessionId);
+          }
+        }
+        return handle;
       },
-      startEntry: (entry) => actor.working(() => bootEntry(entry, undefined, {}, usesAgentSource)),
-      dispatchContinuation: async ({ command, continuationToken }) =>
-        await deliverCommand(continuationToken, command),
-      dispatchSession: async ({ command, sessionId }) =>
-        await deliverCommand(sessionCommandHookToken(sessionId), command),
-      prewarmSession,
-      resolveContinuation: async (token) => {
-        const sessionId = mailbox.holder(token);
-        return sessionId === undefined ? undefined : { sessionId };
+
+      async dispatchContinuation(input) {
+        const resolved = await defaultHosted().resolveContinuation(input.continuationToken);
+        if (resolved === undefined) return inactiveCommandResult(identifyCommand(input.command));
+        return await baseRuntime.dispatchSession({
+          command: input.command,
+          sessionId: resolved.sessionId,
+        });
       },
-      getEventStream: async (id, opts) => {
-        await adoptStored(id);
-        return opts?.follow === false
-          ? readSessionEventHistory(id, opts.startIndex, opts.signal)
-          : readSessionEventStream(id, opts?.startIndex, opts?.signal);
+
+      async dispatchSession(input) {
+        if (stepHost?.deliveries !== undefined && input.command.kind !== "reset") {
+          const status = baseWorld.runStatus(input.sessionId);
+          if (status === undefined || status === "completed" || status === "failed") {
+            return inactiveCommandResult(identifyCommand(input.command));
+          }
+          const command = identifyCommand(input.command);
+          const scheduledInput = { ...input, command };
+          stepHost.deliveries.arrive(() =>
+            (async () => {
+              if (command.kind === "send") {
+                await maybeUpgradeBeforeSend(input.sessionId);
+              }
+              await hostedForSession(input.sessionId).dispatchSession(scheduledInput);
+            })().catch(() => undefined),
+          );
+          if (command.kind === "send") {
+            return {
+              deliveryId: command.delivery?.deliveryId ?? command.idempotencyKey,
+              sessionId: input.sessionId,
+              status: "accepted",
+            } as SessionCommandResult<typeof input.command>;
+          }
+          const controlDeliveryId =
+            "deliveryId" in command && typeof command.deliveryId === "string"
+              ? command.deliveryId
+              : undefined;
+          return {
+            ...(controlDeliveryId !== undefined && { deliveryId: controlDeliveryId }),
+            sessionId: input.sessionId,
+            status: "accepted",
+          } as SessionCommandResult<typeof input.command>;
+        }
+        if (input.command.kind === "send") {
+          await maybeUpgradeBeforeSend(input.sessionId);
+        }
+        return await hostedForSession(input.sessionId).dispatchSession(input);
       },
-      getLineStream: async (id, opts) => {
-        await adoptStored(id);
-        return opts?.follow === false
-          ? readSessionRecordHistory(id, opts.startIndex, opts.tailIndex)
-          : readSessionRecords(id, opts?.startIndex);
+
+      async resolveContinuation(token, resolveOptions) {
+        return await defaultHosted().resolveContinuation(token, resolveOptions);
       },
-      getStreamTailIndex: async (id) => (
-        await adoptStored(id),
-        await readSessionStreamTailIndex(id)
-      ),
-      getStreamTailInfo: async (id) => (await adoptStored(id), await readSessionStreamTailInfo(id)),
-      getTurnState: async (id) => (await adoptStored(id), await readSessionActiveTurn(id)),
-      readChildBinding: readRemoteChildBinding,
-      settled: actor.settled,
-      holds: (token) => mailbox.holder(token) !== undefined,
-      stepsRunning: actor.stepsRunning,
-      idle: actor.idle,
+
+      async prewarmSession(sessionId) {
+        return await hostedForSession(sessionId).prewarmSession!(sessionId);
+      },
+
+      async getEventStream(sessionId, streamOptions) {
+        if (await hasFallbackStored(sessionId)) {
+          return readStoredEvents(storedLines!, sessionId, streamOptions);
+        }
+        return await hostedForSession(sessionId).getEventStream(sessionId, streamOptions);
+      },
+
+      async getLineStream(sessionId, streamOptions) {
+        if (await hasFallbackStored(sessionId)) {
+          return readStoredRecords(storedLines!, sessionId, streamOptions);
+        }
+        return await hostedForSession(sessionId).getLineStream(sessionId, streamOptions);
+      },
+
+      async getStreamTailIndex(sessionId) {
+        if (await hasFallbackStored(sessionId)) {
+          return await storedLines!.tail(sessionId);
+        }
+        return await hostedForSession(sessionId).getStreamTailIndex(sessionId);
+      },
+
+      async getStreamTailInfo(sessionId) {
+        if (await hasFallbackStored(sessionId)) {
+          return { tailIndex: await storedLines!.tail(sessionId) };
+        }
+        return await hostedForSession(sessionId).getStreamTailInfo!(sessionId);
+      },
+
+      async getStreamVersion(sessionId) {
+        return await hostedForSession(sessionId).getStreamVersion!(sessionId);
+      },
+
+      async getTurnState(sessionId) {
+        return await hostedForSession(sessionId).getTurnState!(sessionId);
+      },
+
+      async hasRunnableOwner(sessionId) {
+        return await hostedForSession(sessionId).hasRunnableOwner!(sessionId);
+      },
+
+      async readChildBinding(sessionId, childSessionId) {
+        return await hostedForSession(sessionId).readChildBinding!(sessionId, childSessionId);
+      },
+
+      settled: async (sessionId) => {
+        if (disposed) {
+          await disposePromise;
+          return;
+        }
+        await hostedForSession(sessionId).idle();
+        await baseWorld.drain();
+      },
+
+      holds: (token) => baseWorld.hasHook(`${ALIAS_TOKEN_PREFIX}${token}`),
+
+      stepsRunning: (sessionId) => hostedForSession(sessionId).stepsRunning(sessionId),
+
+      idle,
+
       registerWorkflow: runs.registerWorkflow,
+
       dispose,
     };
-    if (agentId === undefined) return baseRuntime;
-    return {
+
+    if (agentId === undefined) {
+      exposed = baseRuntime;
+      return exposed;
+    }
+    exposed = {
       ...baseRuntime,
-      ...scopeRuntimeContinuations(baseRuntime, agentId),
-      holds: (token) => mailbox.holder(scopeContinuationToken(token, agentId)) !== undefined,
+      holds: (token) =>
+        baseWorld.hasHook(`${ALIAS_TOKEN_PREFIX}${scopeContinuationToken(token, agentId)}`),
     };
+    return exposed;
   };
 
   const runtimeFor = (child: SessionRuntimeConfig): LocalRuntime => {
     if (child.agent !== undefined) {
-      if (child.dynamicSubagentAgentConfig || child.agentSessionRuntimeOverrides)
+      if (child.dynamicSubagentAgentConfig || child.agentSessionRuntimeOverrides) {
         return buildRuntime(child);
+      }
       let runtime = agentRuntimes.get(child.agent);
       if (runtime === undefined) agentRuntimes.set(child.agent, (runtime = buildRuntime(child)));
       return runtime;
     }
-    if (child.dynamicSubagentAgentConfig || child.agentSessionRuntimeOverrides)
+    if (child.dynamicSubagentAgentConfig || child.agentSessionRuntimeOverrides) {
       return buildRuntime(child);
+    }
     const key = JSON.stringify(child);
     let runtime = runtimes.get(key);
     if (runtime === undefined) runtimes.set(key, (runtime = buildRuntime(child)));
     return runtime;
   };
 
-  return runtimeFor(config);
+  rootRuntime = runtimeFor(config);
+  return rootRuntime;
 }

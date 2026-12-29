@@ -121,6 +121,20 @@ export function createMemoryInstrumentation(input: {
   };
 }
 
+const memoryInstrumentations = new WeakMap<object, MemoryInstrumentation>();
+
+export function bindMemoryInstrumentation(
+  ctx: object,
+  instrumentation: MemoryInstrumentation | undefined,
+): void {
+  if (instrumentation === undefined) memoryInstrumentations.delete(ctx);
+  else memoryInstrumentations.set(ctx, instrumentation);
+}
+
+export function readMemoryInstrumentation(ctx: object): MemoryInstrumentation | undefined {
+  return memoryInstrumentations.get(ctx);
+}
+
 export async function instrumentMemoryOperation<T>(
   instrumentation: MemoryInstrumentation | undefined,
   operation: InstrumentationMemoryOperation | (() => InstrumentationMemoryOperation),

@@ -155,6 +155,10 @@ export interface AuthorizationPort {
 }
 
 export interface StepLifecycleScope {
+  readonly instrumentation?: import("#harness/types.js").SessionInstrumentation;
+  readonly wrapHandleEvent?: (
+    handleEvent: import("#harness/types.js").HandleEventFn,
+  ) => import("#harness/types.js").HandleEventFn;
   readonly session: HarnessSession;
   readonly signInCompletions?: SignInCompletions;
   readonly stepInput?: HarnessStepInput;
@@ -162,7 +166,7 @@ export interface StepLifecycleScope {
   commit?(session: HarnessSession): Promise<HarnessSession>;
   requestedEnd?(): { readonly hook: string } | undefined;
   rollback?(error: unknown): Promise<void>;
-  dispose?(): Promise<void>;
+  dispose?(options?: { readonly keepLive?: boolean }): Promise<void>;
   onEnd?(reason: "completed" | "failed" | "cancelled"): Promise<void>;
   idleWakeAt?(): number | undefined;
 }
@@ -292,6 +296,7 @@ export interface WorkflowRunsPort {
     stop: { readonly kind: "cancel" | "end"; readonly reason: string },
     options?: { readonly waitForEnd?: boolean },
   ): Promise<readonly string[] | void>;
+  recordRemoteBinding?(parentSessionId: string, binding: JsonObject): Promise<void>;
 }
 
 export interface CodeUpgradePort {

@@ -200,6 +200,25 @@ async function handleAuxiliaryMessage(
             parentSessionId,
           })
         : createEveSessionStreamRoutePath(message.session.sessionId);
+    if (message.session.kind === "remote") {
+      const binding: Record<string, import("#shared/json.js").JsonValue> = {
+        callId: message.from.callId,
+        childSessionId: message.session.sessionId,
+        name: message.session.name,
+        streamPath: stream,
+        url: message.session.url,
+      };
+      if (message.session.resolverId !== undefined) binding.resolverId = message.session.resolverId;
+      if (message.session.dynamicBinding !== undefined) {
+        binding.dynamicBinding = JSON.parse(
+          JSON.stringify(message.session.dynamicBinding),
+        ) as import("#shared/json.js").JsonValue;
+      }
+      if (message.session.earlierProtocol !== undefined) {
+        binding.earlierProtocol = message.session.earlierProtocol;
+      }
+      await runtime.hostPorts.host.workflowRuns?.recordRemoteBinding?.(parentSessionId, binding);
+    }
     await store.apply(
       openChild(
         {
@@ -916,7 +935,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     }
   },
 
-  async terminate(runtime, store, callId): Promise<boolean> {
+  async terminate(runtime, store, callId, options): Promise<boolean> {
     const port = runtime.hostPorts.host.workflowRuns;
     if (port === undefined) return false;
     const { detached } = readWorkflowToolContinuations(store.session().state);
@@ -925,14 +944,33 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     );
     if (found === undefined) return true;
     const { continuation, state } = found;
+    if (options?.reason === "code-upgrade" && state.taskKind === "agent") return false;
     const address: WorkflowRunAddress = { hookToken: state.hookToken, runId: state.runId };
-    const outcome: TaskCallOutcome = { reason: "turn-cancelled", status: "cancelled" };
+    const outcome: TaskCallOutcome = {
+      reason: options?.reason ?? "turn-cancelled",
+      status: "cancelled",
+    };
     const wasWorkingOrCancelled = state.activeCalls.length > 0 || state.cancelled === true;
+    const requestIds = runRequestIds(store.session(), state.runId);
+    if (requestIds.length > 0) {
+      await store.apply(
+        finishRun(store.view(), {
+          ...(options?.reason === "superseded-by-message" && {
+            reason: "superseded-by-message" as const,
+          }),
+          requestIds,
+          taskId: state.taskId,
+        }),
+      );
+    }
     if (state.activeCalls.length > 0) {
       await store.apply(settleTask(store.view(), { calls: state.activeCalls, outcome }));
     }
     if (!state.cancelled) {
       await store.apply(endTask(store.view(), { outcome, taskId: state.taskId }));
+    }
+    if (options?.reason === "superseded-by-message") {
+      await wakeTaskWaiterOrDeliverResult(store);
     }
     const outright = await port.stop(
       [{ address, ends: true }],

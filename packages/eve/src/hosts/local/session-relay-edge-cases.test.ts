@@ -11,8 +11,7 @@ import { defineChannel, POST, type Channel } from "#definitions/authoring/channe
 import { defineHook, type HookDefinition } from "#definitions/authoring/hook.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { mockModel } from "#evals/mock-model.js";
-import { resumeRoutedHook, sessionLineStore } from "#execution/hosts.js";
-import { readSessionEventHistory } from "#execution/session-event-stream.js";
+import { resumeRoutedHook } from "#execution/hosts.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { toAiSdkLanguageModel } from "#internal/runtime-model.js";
@@ -36,8 +35,7 @@ import {
   type EdgeStreamResult as StreamResult,
   type EdgeToolCall as Call,
 } from "#testing/core-session.js";
-import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#testing/events.js";
+import { captureSessionEvents } from "#testing/events.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool, type ToolContext } from "#tools/definition.js";
 
@@ -77,6 +75,7 @@ interface LocalSession {
   ) => Promise<void>;
   readonly approvals: () => string[];
   readonly events: () => readonly SessionStreamEvent[];
+  readonly readHistory: (sessionId: string) => Promise<ReadableStream<SessionStreamEvent>>;
 }
 
 async function withLocalSession(
@@ -144,37 +143,32 @@ async function withLocalSession(
         },
       },
     );
-    const { sessionId } = await local.startEntry({
+    const handle = await local.createSession({
+      adapter:
+        options.parent !== undefined
+          ? {
+              kind: "subagent",
+              state: {
+                callId: options.parent.callId,
+                parentContinuationToken: `${name}:initial:reply`,
+                parentSessionId: options.parent.sessionId,
+                subagentName: name,
+              },
+            }
+          : options.channel !== undefined
+            ? { kind: "channel:chat" }
+            : { kind: "http" },
+      auth: { ...ALICE },
+      capabilities: { requestInput: true },
+      ...(options.channel !== undefined && { channelName: "chat" }),
+      continuationToken,
+      delivery: { channelKind: "http", channelName: "test", deliveryId: "delivery-initial" },
       input: { message: options.message },
-      serializedContext: {
-        ...buildSerializedContext({
-          auth: { ...ALICE },
-          channelKind:
-            options.parent !== undefined
-              ? "subagent"
-              : options.channel !== undefined
-                ? "channel:chat"
-                : "http",
-          channelState:
-            options.parent === undefined
-              ? undefined
-              : {
-                  callId: options.parent.callId,
-                  parentContinuationToken: `${name}:initial:reply`,
-                  parentSessionId: options.parent.sessionId,
-                  subagentName: name,
-                },
-          continuationToken,
-          parent: options.parent,
-        }),
-        "eve.capabilities": { requestInput: true },
-      },
+      ...(options.parent !== undefined && { parent: options.parent }),
     });
+    const sessionId = handle.sessionId;
     const commandInbox = sessionInboxHookToken(sessionCommandHookToken(sessionId));
-    const stream = captureTurnEvents({
-      cancel: () => local.dispose(),
-      readable: sessionLineStore(sessionId).readable(sessionId),
-    });
+    const stream = captureSessionEvents(handle.events);
     const read = async (label: string, stage: Promise<Stage>) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const readEvents = await Promise.race([
@@ -262,6 +256,7 @@ async function withLocalSession(
           });
         },
         next: (label) => read(label, stream.nextTurn()),
+        readHistory: (id) => local.getEventStream(id, { follow: false }),
         runId: sessionId,
         async send(message, auth = ALICE, extra: Record<string, unknown> = {}) {
           await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
@@ -1347,7 +1342,7 @@ describe("work delegated to a child session (in-process relay)", () => {
       async (session) => {
         await session.until("done", (event) => event.type === "turn.settled");
         const [opened] = ofType(session.events(), "child.opened");
-        const read = readSessionEventHistory(opened!.data.sessionId).getReader();
+        const read = (await session.readHistory(opened!.data.sessionId)).getReader();
         for (let next = await read.read(); !next.done; next = await read.read())
           childEvents.push(next.value);
       },

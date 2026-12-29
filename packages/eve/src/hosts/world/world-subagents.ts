@@ -266,9 +266,9 @@ export function createWorldAgentRuntime(
       if (matched) await wrapped.stopTasks(sessionId);
       return result;
     },
-    async end(sessionId, reason) {
+    async end(sessionId, reason, endOptions) {
       await wrapped.stopTasks(sessionId);
-      return base.end(sessionId, reason);
+      return base.end(sessionId, reason, endOptions);
     },
     async handleQueueMessage(message, meta, driveOptions) {
       const input = (message as { readonly input?: unknown } | null)?.input;

@@ -9,9 +9,10 @@ import type { SessionFrame } from "#dynamic/definition.js";
 import { currentProjection } from "#harness/session-machine/current.js";
 import { activeTurnIdOf, latestTurnIdOf, turnCoordinatesOf } from "#protocol/session-projection.js";
 import {
+  bindMemoryInstrumentation,
   instrumentMemoryOperation,
+  readMemoryInstrumentation,
   type InstrumentationMemoryRecord,
-  type MemoryInstrumentation,
 } from "#instrumentation/memory.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { configuredModelIdOf } from "#models/options.js";
@@ -52,15 +53,7 @@ import { defineHarness, type Harness } from "#shared/harness-definition.js";
 
 const log = createLogger("memory");
 
-const instrumentations = new WeakMap<ContextContainer, MemoryInstrumentation>();
-
-export function bindMemoryInstrumentation(
-  ctx: ContextContainer,
-  instrumentation: MemoryInstrumentation | undefined,
-): void {
-  if (instrumentation === undefined) instrumentations.delete(ctx);
-  else instrumentations.set(ctx, instrumentation);
-}
+export { bindMemoryInstrumentation };
 
 const neverAborted = new AbortController().signal;
 
@@ -416,7 +409,7 @@ async function captureTurn(
   const id = operationId(sessionIdOf(container), memory.slot, "turn.completed", turnContext);
   try {
     await instrumentMemoryOperation(
-      instrumentations.get(container),
+      readMemoryInstrumentation(container),
       {
         idempotencyKey: id,
         operationName: "upsert_memory",
@@ -456,7 +449,7 @@ async function recallOnce(
   const { scope } = resolved;
   const operation = operationId(ctx.session.id, memory.slot, "turn.started", turnContext);
   const result = await instrumentMemoryOperation(
-    instrumentations.get(ctx.ctx),
+    readMemoryInstrumentation(ctx.ctx),
     {
       idempotencyKey: operation,
       operationName: "search_memory",
@@ -529,7 +522,7 @@ async function captureBeforeCompaction(
       memory.slot,
     ].join(":");
     await instrumentMemoryOperation(
-      instrumentations.get(container),
+      readMemoryInstrumentation(container),
       {
         idempotencyKey: id,
         operationName: "upsert_memory",

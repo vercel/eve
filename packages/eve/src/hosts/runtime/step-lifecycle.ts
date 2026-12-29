@@ -28,11 +28,20 @@ import {
 } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
-import { installStack, readDefinitionsState, runEffects } from "#definitions/cached-slot.js";
+import {
+  forgetSessionLive,
+  installStack,
+  readDefinitionsState,
+  restoreStack,
+  runEffects,
+} from "#definitions/cached-slot.js";
+import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
 import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { ResumeSignInKey } from "#execution/hitl/sign-in-callbacks.js";
 import { activeSessionRuntime } from "#execution/hosts.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
+import type { ChannelAdapter } from "#channel/adapter.js";
 import {
   connectionProvider,
   createStepConnectionRegistry,
@@ -133,6 +142,9 @@ export interface RuntimeStepLifecycleOptions {
     sessionId: string,
     callback: AuthorizationCallbackInput,
   ) => Promise<void>;
+  readonly resolveChannelAdapter?: (
+    sessionId: string,
+  ) => Promise<ChannelAdapter | undefined> | ChannelAdapter | undefined;
   readonly resolveChannelRuntime?: () => Runtime | undefined;
   readonly resolveToolChannel?: (
     sessionId: string | undefined,
@@ -269,6 +281,7 @@ export function createRuntimeStepLifecycle(
 
   const openStepWith = async (
     {
+      abortSignal,
       ctx,
       harness,
       input,
@@ -531,7 +544,34 @@ export function createRuntimeStepLifecycle(
       }
     }
 
+    const resolvedChannelAdapter =
+      activeSessionId !== undefined && options.resolveChannelAdapter !== undefined
+        ? await options.resolveChannelAdapter(activeSessionId)
+        : undefined;
+    if (resolvedChannelAdapter !== undefined) {
+      ctx.setVirtualContext(ChannelKey, resolvedChannelAdapter);
+    }
+    const envRevision = globalThis.process?.env?.VERCEL_DEPLOYMENT_ID;
+    const coldDefinitions = globalThis.process?.env?.EVE_DEFINITIONS_COLD === "1";
+    await restoreStack(ctx, {
+      abortSignal,
+      conversation: hydratedSession.history,
+      harness,
+      restoreLive: coldDefinitions,
+      ...(envRevision !== undefined && envRevision.length > 0 && { revision: envRevision }),
+    });
     await installStack(ctx, harness);
+
+    const agentIdentity = ctx.get(AgentIdentityKey);
+    const sessionInstrumentation =
+      activeSessionId !== undefined
+        ? bindSessionInstrumentation({
+            agentName: agentIdentity?.id ?? "agent",
+            ctx,
+            rootSessionId: hydratedSession.rootSessionId ?? activeSessionId,
+            sessionId: activeSessionId,
+          })
+        : undefined;
 
     const syncSandboxState = async () => {
       if (sandboxCreated) {
@@ -541,6 +581,12 @@ export function createRuntimeStepLifecycle(
 
     return definedFields<StepLifecycleScope>({
       checkpoint: syncSandboxState,
+      instrumentation: sessionInstrumentation?.prepareExecution(),
+      wrapHandleEvent:
+        sessionInstrumentation !== undefined
+          ? (handleEvent) =>
+              sessionInstrumentation.createHandleEvent({ handleEvent }) ?? handleEvent
+          : undefined,
       async commit(nextSession) {
         dropClosedSignInResults(ctx);
         let committed = nextSession;
@@ -636,7 +682,11 @@ export function createRuntimeStepLifecycle(
         }
         return committed;
       },
-      async dispose() {
+      async dispose(disposeOptions) {
+        if (disposeOptions?.keepLive !== true && activeSessionId !== undefined) {
+          forgetSessionLive(activeSessionId);
+        }
+        await sessionInstrumentation?.flush().catch(() => undefined);
         if (sandboxCreated) await sandboxProvider.dispose?.(sandboxCreated.value);
         if (connectionRegistry) await connectionProvider.dispose?.(connectionRegistry);
       },
@@ -656,6 +706,7 @@ export function createRuntimeStepLifecycle(
         }
         try {
           const current = await sandboxCreated.value.captureState();
+          if (current.session === null && sandboxCreated.value.wasTouched?.() !== true) return;
           if (current.session !== null && isRetiredSandboxSessionState(current.session)) return;
           await ctx.get(SandboxTerminalCleanupKey)?.(reason === "failed" ? "failed" : "completed");
           await syncSandboxState();
