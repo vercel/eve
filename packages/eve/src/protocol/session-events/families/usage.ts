@@ -12,6 +12,8 @@ export interface UsageRecordedData {
   /** Open: `model` today. */
   readonly kind: "model" | (string & {});
   readonly usage: Usage;
+  /** Child session that produced this delegated roll-up, when billed from a subagent session. */
+  readonly childSessionId?: string;
 }
 
 /** The fact recording usage, such as a model run's tokens. */

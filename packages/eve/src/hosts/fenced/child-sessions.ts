@@ -744,7 +744,7 @@ export function createChildSessionsHost<
   ): Promise<boolean> => {
     if (!delta) return false;
     if (store) {
-      await store.apply(recordDelegatedUsage(store.view(), chargeCallId, delta));
+      await store.apply(recordDelegatedUsage(store.view(), chargeCallId, delta, childId));
     } else if (hasActiveUsageSink()) {
       await recordUsage(delta);
     } else {

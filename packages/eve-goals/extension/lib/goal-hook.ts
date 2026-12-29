@@ -61,26 +61,12 @@ function parseInFlight(outcome: string | null | undefined): {
   return { turnId: middle, startedAtMs, retrying: false, haltFailed: false };
 }
 
-function delegatedChildLookupKey(
-  parentSessionId: string | undefined,
-  event: unknown,
-  data: unknown,
-): string | undefined {
-  if (!parentSessionId || !data || typeof data !== "object") return undefined;
-  const record = data as { kind?: unknown; owner?: unknown };
-  if (record.kind === "model" && record.owner && typeof record.owner === "object") {
-    const owner = record.owner as { callId?: unknown; runId?: unknown };
-    if (typeof owner.callId === "string" && owner.callId.length > 0 && owner.runId === undefined) {
-      return `${parentSessionId}::sub::${owner.callId}`;
-    }
-  }
-  if (record.kind === "delegated-late") {
-    const scope = (event as { scope?: { taskId?: unknown } } | null | undefined)?.scope;
-    if (typeof scope?.taskId === "string" && scope.taskId.length > 0) {
-      return `${parentSessionId}::sub::${scope.taskId}`;
-    }
-  }
-  return undefined;
+function delegatedChildSessionId(data: unknown): string | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  const childSessionId = (data as { childSessionId?: unknown }).childSessionId;
+  return typeof childSessionId === "string" && childSessionId.length > 0
+    ? childSessionId
+    : undefined;
 }
 
 function isUnresolvedOutcome(outcome: string | null | undefined): boolean {
@@ -251,6 +237,22 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         );
       }
     } catch (error) {
+      const code = (error as { code?: unknown } | null | undefined)?.code;
+      if (code === "goal_state_conflict") {
+        const alreadyTerminal = await enforcement.ledger.isHalted(goalSlug).catch(() => false);
+        if (alreadyTerminal) {
+          fencedGoals.delete(goalSlug);
+          if (role !== "unknown") {
+            await settleOrSkip(
+              enforcement.ledger,
+              sessionId,
+              role === "creator" ? "controller_halted" : "canceled",
+              goalSlug,
+            );
+          }
+          return;
+        }
+      }
       log("goal.hook.halt_failed", {
         goalSlug,
         sessionId,
@@ -281,6 +283,29 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
           const attrs = ctx.session.auth?.current?.attributes as AttrMap;
           const goalSlug = await resolveGoalSlug(enforcement.ledger, sessionId, attrs, ctx);
           if (!goalSlug) return;
+
+          const sessionRow = sessionId ? await enforcement.ledger.findSession(sessionId) : null;
+          if (
+            sessionRow &&
+            sessionRow.goalSlug !== goalSlug &&
+            isUnresolvedOutcome(sessionRow.outcome)
+          ) {
+            const role = await classifySession(enforcement.ledger, sessionRow.goalSlug, sessionId);
+            log("goal.hook.pending_usage_blocked", {
+              goalSlug: sessionRow.goalSlug,
+              sessionId,
+              reason: "usage_accounting_failed",
+            });
+            stopSession(ctx, role, "usage_accounting_failed");
+            await persistHaltWithFence(
+              enforcement,
+              sessionRow.goalSlug,
+              "usage_accounting_failed",
+              sessionId,
+              role,
+            );
+            return;
+          }
 
           const fenceReason = fencedGoals.get(goalSlug);
           if (fenceReason) {
@@ -372,30 +397,6 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             return;
           }
           if (sessionId) {
-            const sessionRow = await enforcement.ledger.findSession(sessionId);
-            if (sessionRow && sessionRow.goalSlug !== goalSlug) {
-              if (isUnresolvedOutcome(sessionRow.outcome)) {
-                const role = await classifySession(
-                  enforcement.ledger,
-                  sessionRow.goalSlug,
-                  sessionId,
-                );
-                log("goal.hook.pending_usage_blocked", {
-                  goalSlug: sessionRow.goalSlug,
-                  sessionId,
-                  reason: "usage_accounting_failed",
-                });
-                stopSession(ctx, role, "usage_accounting_failed");
-                await persistHaltWithFence(
-                  enforcement,
-                  sessionRow.goalSlug,
-                  "usage_accounting_failed",
-                  sessionId,
-                  role,
-                );
-                return;
-              }
-            }
             const sameGoalRow = sessionRow?.goalSlug === goalSlug ? sessionRow : null;
             const prevInFlight = parseInFlight(sameGoalRow?.outcome);
             const sameTurnSteering = Boolean(
@@ -547,7 +548,7 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
           if (!goalSlug) return;
           resolvedGoalSlug = goalSlug;
 
-          const childSessionKey = delegatedChildLookupKey(usage.sessionId, event, event.data);
+          const childSessionKey = delegatedChildSessionId(event.data);
           if (childSessionKey) {
             const childRow = await enforcement.ledger.findSession(childSessionKey);
             if (childRow?.goalSlug === goalSlug) {

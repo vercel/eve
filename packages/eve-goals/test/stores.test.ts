@@ -1672,7 +1672,8 @@ describe("createGoalHook", () => {
         type: "usage.recorded",
         data: {
           kind: "model",
-          owner: { callId: "delegate-call-1" },
+          owner: { callId: "call_42" },
+          childSessionId: "parent-ctrl::sub::delegate-call-1",
           usage: { inputTokens: 100, outputTokens: 50, costUsd: 0.6 },
         },
       } as never,
@@ -1688,9 +1689,9 @@ describe("createGoalHook", () => {
     await onUsage(
       {
         type: "usage.recorded",
-        scope: { taskId: "delegate-call-1" },
         data: {
           kind: "delegated-late",
+          childSessionId: "parent-ctrl::sub::delegate-call-1",
           usage: { inputTokens: 100, outputTokens: 50, costUsd: 0.6 },
         },
       } as never,
@@ -1979,6 +1980,7 @@ describe("createGoalHook", () => {
         data: {
           kind: "model",
           owner: { callId: "call-1" },
+          childSessionId: "creator-root::sub::call-1",
           usage: { inputTokens: 100, outputTokens: 50, costUsd: 0.6 },
         },
       } as never,
@@ -1991,9 +1993,9 @@ describe("createGoalHook", () => {
     await onUsage(
       {
         type: "usage.recorded",
-        scope: { taskId: "call-1" },
         data: {
           kind: "delegated-late",
+          childSessionId: "creator-root::sub::call-1",
           usage: { inputTokens: 100, outputTokens: 50, costUsd: 0.6 },
         },
       } as never,
@@ -2411,7 +2413,7 @@ describe("createGoalHook", () => {
       } as never,
       {
         parentSessionId: "creator-wf",
-        session: { id: "creator-wf::sub::sub-1" },
+        session: { id: "creator-wf::sub::reviewer" },
         occurrence: { idempotencyKey: "occ-wf-child-1" },
         cancel() {},
       } as never,
@@ -2420,7 +2422,12 @@ describe("createGoalHook", () => {
     await onUsage(
       {
         type: "usage.recorded",
-        data: { kind: "model", owner: { callId: "sub-1" }, usage: { costUsd: 0.1 } },
+        data: {
+          kind: "model",
+          owner: { callId: "call_42" },
+          childSessionId: "creator-wf::sub::reviewer",
+          usage: { costUsd: 0.1 },
+        },
       } as never,
       {
         session: { id: "creator-wf" },
@@ -2668,6 +2675,163 @@ describe("createGoalHook", () => {
       );
       assert.deepEqual(freshB.cancelled, ["usage_accounting_failed"]);
       assert.equal((await store2.get("goal-b"))?.state, "failed");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks unresolved goal A ownership before already-stopped goal B early exit", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "eve-goals-unresolved-before-b-"));
+    try {
+      const dbPath = join(dir, "unresolved.sqlite");
+      let clockMs = Date.parse("2026-01-01T00:00:00.000Z");
+      const store1 = createFileGoalStore(dbPath, () => new Date(clockMs));
+      let failA = true;
+      const flakyStore: GoalStore = {
+        ...store1,
+        async recordUsage(input) {
+          if (failA && input.goalSlug === "goal-a") throw new Error("Outage on A");
+          return store1.recordUsage(input);
+        },
+        async halt(slug, terminal, reason) {
+          if (failA && slug === "goal-a") throw new Error("Halt outage on A");
+          return store1.halt(slug, terminal, reason);
+        },
+      };
+      const host1 = createLocalGoalsHost({ store: flakyStore, now: () => new Date(clockMs) });
+      const hook1 = createGoalHook(() => host1.enforcement);
+
+      await host1.runOperation(
+        "goal.create",
+        { goal: "Goal A", budgetUsd: 5, startKey: "goal-a" },
+        { sessionId: "creator-a" } as never,
+      );
+      await host1.runOperation(
+        "goal.create",
+        { goal: "Goal B", budgetUsd: 5, startKey: "goal-b" },
+        { sessionId: "creator-b" } as never,
+      );
+      await store1.halt("goal-b", "canceled", "user_stopped");
+
+      const mkCtx = (slug: string, sid: string) => {
+        const cancelled: string[] = [];
+        return {
+          cancelled,
+          ctx: {
+            session: { id: sid, auth: { current: { attributes: { goalSlug: slug } } } },
+            cancel(reason: string) {
+              cancelled.push(reason);
+            },
+            end() {},
+          },
+        };
+      };
+
+      const onA = mkCtx("goal-a", "worker-move");
+      await hook1.events["model.requested"]!(
+        { scope: { turnId: "t-a1" } } as never,
+        onA.ctx as never,
+      );
+      await hook1.events["usage.recorded"]!(
+        {
+          type: "usage.recorded",
+          data: { kind: "model", owner: { runId: "r-a1" }, usage: { costUsd: 0.2 } },
+        } as never,
+        { ...onA.ctx, occurrence: { idempotencyKey: "occ-a1" } } as never,
+      );
+
+      failA = false;
+      const store2 = createFileGoalStore(dbPath, () => new Date(clockMs));
+      const host2 = createLocalGoalsHost({ store: store2, now: () => new Date(clockMs) });
+      const hook2 = createGoalHook(() => host2.enforcement);
+
+      const movedToStoppedB = mkCtx("goal-b", "worker-move");
+      await hook2.events["model.requested"]!(
+        { scope: { turnId: "t-b1" } } as never,
+        movedToStoppedB.ctx as never,
+      );
+      assert.deepEqual(movedToStoppedB.cancelled, ["usage_accounting_failed"]);
+      assert.equal((await store2.get("goal-a"))?.state, "failed");
+
+      clockMs += 11 * 60_000;
+      await store2.registerSession("fresh-a", "goal-a");
+      const freshA = mkCtx("goal-a", "fresh-a");
+      await hook2.events["model.requested"]!(
+        { scope: { turnId: "t-fa" } } as never,
+        freshA.ctx as never,
+      );
+      assert.deepEqual(freshA.cancelled, ["goal_halted"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("treats goal_state_conflict on already-terminal goal as settled so creator turns are not blocked", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "eve-goals-terminal-conflict-"));
+    try {
+      const dbPath = join(dir, "terminal.sqlite");
+      const store = createFileGoalStore(dbPath);
+      const host = createLocalGoalsHost({ store });
+      const hook = createGoalHook(() => host.enforcement);
+
+      await host.runOperation(
+        "goal.create",
+        { goal: "Late unmetered after stop", budgetUsd: 5, startKey: "goal-late-unm" },
+        { sessionId: "creator-late" } as never,
+      );
+      await store.registerSession("worker-late", "goal-late-unm");
+
+      const workerCancelled: string[] = [];
+      const workerCtx = {
+        session: { id: "worker-late" },
+        cancel(reason: string) {
+          workerCancelled.push(reason);
+        },
+        end() {},
+      };
+      await hook.events["model.requested"]!(
+        { scope: { turnId: "t-w1" } } as never,
+        workerCtx as never,
+      );
+
+      await host.runOperation("goal.stop", { slug: "goal-late-unm" }, {
+        sessionId: "other-stopper",
+      } as never);
+
+      await hook.events["usage.recorded"]!(
+        {
+          type: "usage.recorded",
+          data: {
+            kind: "model",
+            owner: { runId: "r-late-1" },
+            usage: { inputTokens: 100, outputTokens: 20 },
+          },
+        } as never,
+        { ...workerCtx, occurrence: { idempotencyKey: "occ-late-unm" } } as never,
+      );
+      await hook.events["turn.settled"]!(
+        { type: "turn.settled", data: { outcome: "canceled" } } as never,
+        workerCtx as never,
+      );
+
+      for (const turnId of ["t-c1", "t-c2"]) {
+        const creatorCancelled: string[] = [];
+        const creatorEnded: string[] = [];
+        await hook.events["model.requested"]!(
+          { scope: { turnId } } as never,
+          {
+            session: { id: "creator-late" },
+            cancel(reason: string) {
+              creatorCancelled.push(reason);
+            },
+            end(reason: string) {
+              creatorEnded.push(reason);
+            },
+          } as never,
+        );
+        assert.deepEqual(creatorCancelled, []);
+        assert.deepEqual(creatorEnded, []);
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
