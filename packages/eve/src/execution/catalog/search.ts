@@ -394,9 +394,23 @@ function reservedEveNamespaceMessage(word: string, remainder: string, searchTool
   return `"eve__…" names are built-in framework tools, not searchable catalog entries.${details}`;
 }
 
+function isWordChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 45 ||
+    code === 95
+  );
+}
+
 function parseNamespaceQuery(query: string) {
   const [first = "", ...rest] = query.trim().split(/\s+/u);
-  const word = first.replace(/^[^A-Za-z0-9_-]+|[^A-Za-z0-9_-]+$/gu, "");
+  let start = 0;
+  let end = first.length;
+  while (start < end && !isWordChar(first.charCodeAt(start))) start++;
+  while (end > start && !isWordChar(first.charCodeAt(end - 1))) end--;
+  const word = first.slice(start, end);
   const namespace = word.slice(0, Math.max(0, word.lastIndexOf("__"))).replace(/_+$/u, "");
   return { namespace: namespace === "" ? undefined : namespace, remainder: rest.join(" "), word };
 }
