@@ -2,12 +2,17 @@
 set -uo pipefail
 
 mkdir -p /logs/verifier
+chown -R root:root /app /logs/verifier
+chmod -R go-w /app /logs/verifier
+
 tmp_json="$(mktemp /tmp/vliw-instrs-XXXXXX.json)"
+chown nobody:nogroup "$tmp_json"
 trap 'rm -f "$tmp_json"' EXIT
 
-# Step 1: Run candidate code in an isolated child process that only emits instruction JSON.
+# Step 1: Run candidate code as unprivileged nobody in an isolated child process
+# with no write access to /app/tests/frozen_problem.py, /tests, or /logs/verifier.
 (
-  cd /app && PYTHONPATH=/app python3 - "$tmp_json" <<'PY'
+  cd /app && PYTHONPATH=/app runuser -u nobody -- python3 - "$tmp_json" <<'PY'
 import json
 import sys
 from perf_takehome import KernelBuilder

@@ -2,12 +2,17 @@
 set -uo pipefail
 
 mkdir -p /logs/verifier
+chown -R root:root /app /logs/verifier
+chmod -R go-w /app /logs/verifier
+
 tmp_json="$(mktemp /tmp/toy-schedule-XXXXXX.json)"
+chown nobody:nogroup "$tmp_json"
 trap 'rm -f "$tmp_json"' EXIT
 
-# Step 1: Run candidate code in an isolated child process that only emits schedule JSON.
+# Step 1: Run candidate code as unprivileged nobody in an isolated child process
+# with no write access to /app/eval.py, /tests, or /logs/verifier.
 (
-  cd /app && python3 - "$tmp_json" <<'PY'
+  cd /app && runuser -u nobody -- python3 - "$tmp_json" <<'PY'
 import json
 import sys
 import schedule
