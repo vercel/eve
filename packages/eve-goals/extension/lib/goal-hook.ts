@@ -116,6 +116,23 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             });
           return;
         }
+        if (sessionId) {
+          const sessionRow = await enforcement.ledger.findSession(sessionId);
+          if (sessionRow?.outcome === "pending_usage") {
+            log("goal.hook.pending_usage_blocked", {
+              goalSlug,
+              sessionId,
+              reason: "usage_accounting_failed",
+            });
+            ctx.cancel("usage_accounting_failed");
+            ctx.end?.("usage_accounting_failed");
+            await Promise.allSettled([
+              enforcement.halt(goalSlug, "failed", "usage_accounting_failed", sessionId),
+            ]);
+            return;
+          }
+          await enforcement.ledger.settleSession(sessionId, "pending_usage");
+        }
       },
 
       async "turn.settled"(event, ctx) {
@@ -125,7 +142,9 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         const outcome = typeof event.data?.outcome === "string" ? event.data.outcome : "completed";
         const sessionRow = await enforcement.ledger.findSession(sessionId);
         if (!sessionRow) return;
-        await enforcement.ledger.settleSession(sessionId, outcome);
+        if (sessionRow.outcome !== "controller_halted" && sessionRow.outcome !== "pending_usage") {
+          await enforcement.ledger.settleSession(sessionId, outcome);
+        }
         try {
           const row = await enforcement.ledger.get(sessionRow.goalSlug);
           if (row) {
@@ -152,7 +171,16 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
               ? rawId
               : undefined;
         const usage = enforcement.readUsage(event.data, ctx, eventId);
-        if (!usage) return;
+        if (!usage) {
+          const sid = ctx.session.id;
+          if (sid) {
+            const sessionRow = await enforcement.ledger.findSession(sid);
+            if (sessionRow?.outcome === "pending_usage") {
+              await enforcement.ledger.settleSession(sid, "accounted");
+            }
+          }
+          return;
+        }
 
         const attrs = ctx.session.auth?.current?.attributes as AttrMap;
         const goalSlug = await resolveGoalSlug(enforcement.ledger, usage.sessionId, attrs);
@@ -186,6 +214,7 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             sessionId,
             ...counts,
           });
+          await enforcement.ledger.settleSession(sessionId, "accounted");
         } catch (error) {
           fencedGoals.add(goalSlug);
           log("goal.hook.usage_record_failed", {

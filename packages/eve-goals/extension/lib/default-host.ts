@@ -119,6 +119,13 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
   const ownerUserId = options.ownerUserId ?? "local";
   const transport = options.board ?? options.transport ?? NOOP_GOAL_TRANSPORT;
 
+  async function isCreatorSession(slug: string, sessionId: string): Promise<boolean> {
+    const events = await store.listEvents(slug);
+    return events.some(
+      (e) => e.event.type === "creator_session" && e.event.data?.sessionId === sessionId,
+    );
+  }
+
   async function publishUpdate(
     slug: string,
     kickoffThread: string | null | undefined,
@@ -193,6 +200,10 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         const ctxSessionId = sessionIdOf(ctx);
         if (ctxSessionId) {
           await store.registerSession(ctxSessionId, created.slug);
+          await store.appendEvent(created.slug, {
+            type: "creator_session",
+            data: { sessionId: ctxSessionId },
+          });
         }
         return { slug: created.slug, state: created.state, deadlineAt: created.deadlineAt };
       }
@@ -203,11 +214,8 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
           throw new GoalInputError(`Goal "${slug}" was not found.`, 404, "goal_not_found");
         }
         const ctxSessionId = sessionIdOf(ctx);
-        if (ctxSessionId) {
-          const bound = await store.findSession(ctxSessionId);
-          if (bound?.goalSlug === halted.slug) {
-            await store.settleSession(ctxSessionId, "controller_halted");
-          }
+        if (ctxSessionId && (await isCreatorSession(halted.slug, ctxSessionId))) {
+          await store.settleSession(ctxSessionId, "controller_halted");
         }
         await publishUpdate(halted.slug, halted.kickoffThread, `Stopped goal ${halted.slug}.`, {
           "goal.slug": halted.slug,
@@ -221,11 +229,8 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
           throw new GoalInputError(`Goal "${slug}" was not found.`, 404, "goal_not_found");
         }
         const ctxSessionId = sessionIdOf(ctx);
-        if (ctxSessionId) {
-          const bound = await store.findSession(ctxSessionId);
-          if (bound?.goalSlug === halted.slug) {
-            await store.settleSession(ctxSessionId, "controller_halted");
-          }
+        if (ctxSessionId && (await isCreatorSession(halted.slug, ctxSessionId))) {
+          await store.settleSession(ctxSessionId, "controller_halted");
         }
         await publishUpdate(halted.slug, halted.kickoffThread, `Completed goal ${halted.slug}.`, {
           "goal.slug": halted.slug,

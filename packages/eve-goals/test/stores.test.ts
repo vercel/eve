@@ -1035,7 +1035,7 @@ describe("createGoalHook", () => {
         budgetUsdMicros: 1_000_000,
       });
       await failStore.registerSession("worker-err", "goal-fail-closed");
-      let outage = true;
+      let outage = false;
       const throwingStore = {
         ...failStore,
         async recordUsage(u: Parameters<typeof failStore.recordUsage>[0]) {
@@ -1056,6 +1056,11 @@ describe("createGoalHook", () => {
       const onUsage = failHook.events["usage.recorded"];
       const onModel = failHook.events["model.requested"];
       assert.ok(onUsage && onModel);
+      const dispatchedTurn = mkCtx("worker-err");
+      await onModel({} as never, dispatchedTurn.ctx as never);
+      assert.deepEqual(dispatchedTurn.cancelled, []);
+
+      outage = true;
       const errTurn = mkCtx("worker-err");
       await onUsage(
         {
@@ -1074,29 +1079,23 @@ describe("createGoalHook", () => {
         { ...errTurn.ctx, occurrence: { idempotencyKey: "err-key-1" } } as never,
       );
       assert.deepEqual(errTurn.cancelled, ["usage_accounting_failed"]);
-      const blockedDuringOutage = mkCtx("worker-err");
-      await onModel({} as never, blockedDuringOutage.ctx as never);
-      assert.deepEqual(blockedDuringOutage.cancelled, ["goal_halted"]);
 
       outage = false;
-      const blockedAfterRecovery = mkCtx("worker-err");
-      await onModel({} as never, blockedAfterRecovery.ctx as never);
-      assert.deepEqual(blockedAfterRecovery.cancelled, ["goal_halted"]);
-      assert.equal((await failStore.get("goal-fail-closed"))?.state, "failed");
-
       const secondHost = createLocalGoalsHost({ store: throwingStore });
       const secondHook = createGoalHook(() => secondHost.enforcement);
       const secondOnModel = secondHook.events["model.requested"];
       assert.ok(secondOnModel);
       const blockedOnSecondHost = mkCtx("worker-err");
       await secondOnModel({} as never, blockedOnSecondHost.ctx as never);
-      assert.deepEqual(blockedOnSecondHost.cancelled, ["goal_halted"]);
+      assert.deepEqual(blockedOnSecondHost.cancelled, ["usage_accounting_failed"]);
+      assert.equal((await failStore.get("goal-fail-closed"))?.state, "failed");
 
       const ctrlStore = createMemoryGoalStore();
       const ctrlHost = createLocalGoalsHost({ store: ctrlStore });
       const ctrlHook = createGoalHook(() => ctrlHost.enforcement);
       const ctrlOnModel = ctrlHook.events["model.requested"];
-      assert.ok(ctrlOnModel);
+      const ctrlOnSettled = ctrlHook.events["turn.settled"];
+      assert.ok(ctrlOnModel && ctrlOnSettled);
       await ctrlHost.runOperation(
         "goal.create",
         { goal: "Same-session controller", budgetUsd: 5, startKey: "goal-same-ctrl" },
@@ -1106,12 +1105,29 @@ describe("createGoalHook", () => {
       await ctrlHost.runOperation("goal.stop", { slug: "goal-same-ctrl" }, {
         sessionId: "ctrl-session",
       } as never);
-      const ctrlFollowup = mkCtx("ctrl-session");
-      await ctrlOnModel({} as never, ctrlFollowup.ctx as never);
-      assert.deepEqual(ctrlFollowup.cancelled, []);
+      const ctrlSameTurn = mkCtx("ctrl-session");
+      await ctrlOnModel({} as never, ctrlSameTurn.ctx as never);
+      assert.deepEqual(ctrlSameTurn.cancelled, []);
+      await ctrlOnSettled({ data: { outcome: "completed" } } as never, ctrlSameTurn.ctx as never);
+      const ctrlNextTurn = mkCtx("ctrl-session");
+      await ctrlOnModel({} as never, ctrlNextTurn.ctx as never);
+      assert.deepEqual(ctrlNextTurn.cancelled, []);
       const workerFollowup = mkCtx("dispatched-worker");
       await ctrlOnModel({} as never, workerFollowup.ctx as never);
       assert.deepEqual(workerFollowup.cancelled, ["goal_halted"]);
+
+      await ctrlHost.runOperation(
+        "goal.create",
+        { goal: "Worker cannot self-exempt", budgetUsd: 5, startKey: "goal-worker-self-stop" },
+        { sessionId: "owner-session" } as never,
+      );
+      await ctrlStore.registerSession("rogue-worker", "goal-worker-self-stop");
+      await ctrlHost.runOperation("goal.stop", { slug: "goal-worker-self-stop" }, {
+        sessionId: "rogue-worker",
+      } as never);
+      const rogueFollowup = mkCtx("rogue-worker");
+      await ctrlOnModel({} as never, rogueFollowup.ctx as never);
+      assert.deepEqual(rogueFollowup.cancelled, ["goal_halted"]);
     } finally {
       await rm(upgradeDir, { recursive: true, force: true });
     }
