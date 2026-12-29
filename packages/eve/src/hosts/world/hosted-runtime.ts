@@ -14,9 +14,9 @@ import type {
   SessionStreamOptions,
 } from "#channel/types.js";
 import type { ResolvedChannelDefinition } from "#compiler/types.js";
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { contextStorage } from "#context/container.js";
 import { mergeCoreHost } from "#context/core-host.js";
-import { AuthKey, ContinuationTokenKey, SessionIdKey } from "#context/keys.js";
+import { ContinuationTokenKey, SessionIdKey } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { isSignInCallbackToken } from "#execution/callback-hook-tokens.js";
 import {
@@ -60,8 +60,6 @@ import {
   type RuntimeCompiledArtifactsSource,
 } from "#execution/session/runtime-artifacts-source.js";
 import { runtimeNodeId, type SessionAgent } from "#execution/session/session-agent.js";
-import { startSessionPrewarmers } from "#execution/session/step-scope/prewarm.js";
-import { createStepSandboxAccess } from "#execution/session/step-scope/providers/sandbox.js";
 import type { StartWorkflowToolRun } from "#execution/tools/workflow/start.js";
 import type { ToolStubHost } from "#execution/tool-stub-host.js";
 import { recordRemoteChildBinding, type RemoteChildBinding } from "#execution/child-binding.js";
@@ -803,9 +801,9 @@ function createHostedWorldActorRuntimeInternal(
             const record = await actor.getRecord(sessionId).catch(() => undefined);
             const binding = record?.channel;
             if (binding?.retired === true) return undefined;
-            const pendingMeta = record?.pendingInputs.find(
-              (entry) => entry.channelMeta !== undefined,
-            )?.channelMeta;
+            const pendingMeta =
+              record?.pendingInputs.find((entry) => entry.channelMeta !== undefined)?.channelMeta ??
+              pendingChannelMeta.get(sessionId);
             const channelKey = binding?.channelKey ?? pendingMeta?.channelKey;
             if (channelKey === undefined) return undefined;
             try {
@@ -1551,6 +1549,38 @@ function createHostedWorldActorRuntimeInternal(
     return await startSession(input, attempt + 1);
   };
 
+  const triggerSessionPrewarm = (
+    ready: InitializedHostedActor,
+    sessionId: string,
+    auth: SessionAuthContext | null,
+  ): void => {
+    const { actor, agent, lifecycle } = ready;
+    inflight.track(
+      lifecycle
+        .prewarmSandbox({
+          auth,
+          fallbackSandbox: () => agent.sandbox(),
+          isSessionIdle: async () => {
+            if (closed || actor.stepsRunning(sessionId) > 0) return false;
+            const live = await readLiveSession(actor, sessionId);
+            if (!live.live) return false;
+            const record = live.record;
+            if (record === undefined) return true;
+            return activeTurnOf(record.state) === undefined && record.pendingInputs.length === 0;
+          },
+          isSessionLive: async () => !closed && (await readLiveSession(actor, sessionId)).live,
+          nodeId: options.nodeId ?? agent.nodeId,
+          sessionId,
+        })
+        .catch((error: unknown) => {
+          log.warn("WorldActor session prewarm failed; the next turn will initialize lazily", {
+            error,
+            sessionId,
+          });
+        }),
+    );
+  };
+
   const startSession = async (input: RunInput, attempt = 0): Promise<RunHandle> => {
     const ready = await ensureReady();
     const { actor, agent, lifecycle, registerAdHocAdapter, world } = ready;
@@ -1715,6 +1745,7 @@ function createHostedWorldActorRuntimeInternal(
         pendingInitialHistory.set(sessionId, preparedInput.input.history);
       }
       await actor.openSession(sessionId, createSessionOptions);
+      triggerSessionPrewarm(ready, sessionId, preparedInput.auth);
     }
 
     return sessionHandle(
@@ -1816,29 +1847,10 @@ function createHostedWorldActorRuntimeInternal(
 
     async prewarmSession(rawSessionId: string): Promise<PrewarmSessionResult> {
       const sessionId = await resolveSessionId(rawSessionId);
-      const { actor, agent } = await ensureReady();
-      const live = await readLiveSession(actor, sessionId);
+      const ready = await ensureReady();
+      const live = await readLiveSession(ready.actor, sessionId);
       if (!live.live) return { status: "no_active_session" };
-      const ctx = new ContextContainer();
-      ctx.set(SessionIdKey, sessionId);
-      ctx.set(AuthKey, live.record?.auth?.current ?? null);
-      try {
-        await createStepSandboxAccess(
-          ctx,
-          {
-            compaction: {},
-            continuationToken: `actor:${sessionId}`,
-            sessionId,
-          },
-          { nodeId: agent.nodeId, sandbox: () => agent.sandbox() },
-        );
-        startSessionPrewarmers(ctx, "session");
-      } catch (error) {
-        log.warn("WorldActor session prewarm failed; the next turn will initialize lazily", {
-          error,
-          sessionId,
-        });
-      }
+      triggerSessionPrewarm(ready, sessionId, live.record?.auth?.current ?? null);
       return { status: "ready" };
     },
 
