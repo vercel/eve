@@ -43,12 +43,24 @@ export function createMemoryGoalStore(now: () => Date = () => new Date()): GoalS
         repo: input.repo ?? null,
         metricCmd: input.metricCmd ?? null,
       };
+      const initialEvents: GoalStoredEvent[] = input.creatorSessionId
+        ? [
+            {
+              seq: 1,
+              recordedAt: ts,
+              event: { type: "creator_session", data: { sessionId: input.creatorSessionId } },
+            },
+          ]
+        : [];
       goals.set(input.slug, {
         record,
-        seq: 0,
-        events: [],
+        seq: initialEvents.length,
+        events: initialEvents,
         usageKeys: new Set(),
       });
+      if (input.creatorSessionId) {
+        sessions.set(input.creatorSessionId, { goalSlug: input.slug });
+      }
       return { ...record };
     },
 

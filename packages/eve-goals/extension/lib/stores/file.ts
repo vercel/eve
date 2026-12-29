@@ -247,6 +247,21 @@ export function createFileGoalStore(dir: string, now: () => Date = () => new Dat
           record.createdAt,
           record.updatedAt,
         );
+        if (input.creatorSessionId) {
+          db.prepare(
+            "INSERT OR REPLACE INTO goal_sessions (session_id, goal_slug, outcome) VALUES (?, ?, NULL)",
+          ).run(input.creatorSessionId, record.slug);
+          db.prepare(
+            "INSERT INTO goal_events (goal_slug, seq, event_json, recorded_at) VALUES (?, 1, ?, ?)",
+          ).run(
+            record.slug,
+            JSON.stringify({
+              type: "creator_session",
+              data: { sessionId: input.creatorSessionId },
+            }),
+            iso,
+          );
+        }
         return record;
       });
     },

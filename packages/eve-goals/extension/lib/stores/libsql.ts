@@ -234,6 +234,23 @@ export function createLibsqlGoalStore(
             record.updatedAt,
           ],
         });
+        if (input.creatorSessionId) {
+          await tx.execute({
+            sql: "INSERT OR REPLACE INTO goal_sessions (session_id, goal_slug, outcome) VALUES (?, ?, NULL)",
+            args: [input.creatorSessionId, record.slug],
+          });
+          await tx.execute({
+            sql: "INSERT INTO goal_events (goal_slug, seq, event_json, recorded_at) VALUES (?, 1, ?, ?)",
+            args: [
+              record.slug,
+              JSON.stringify({
+                type: "creator_session",
+                data: { sessionId: input.creatorSessionId },
+              }),
+              iso,
+            ],
+          });
+        }
         return record;
       });
     },

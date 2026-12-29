@@ -75,6 +75,7 @@ export interface CreateGoalStoreRecord {
   readonly deadlineAt?: string | null;
   readonly repo?: string | null;
   readonly metricCmd?: string | null;
+  readonly creatorSessionId?: string;
 }
 /** Durable ledger and session store for goal state, budget, and idempotent spend accounting. */
 export interface GoalStore extends GoalLedger {

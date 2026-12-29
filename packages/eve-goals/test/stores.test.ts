@@ -1051,11 +1051,57 @@ describe("createGoalHook", () => {
           return failStore.halt(slug, terminal, reason);
         },
       };
-      const failHost = createLocalGoalsHost({ store: throwingStore });
+      let clockMs = Date.parse("2026-01-01T00:00:00.000Z");
+      const failHost = createLocalGoalsHost({
+        store: throwingStore,
+        now: () => new Date(clockMs),
+      });
       const failHook = createGoalHook(() => failHost.enforcement);
       const onUsage = failHook.events["usage.recorded"];
       const onModel = failHook.events["model.requested"];
       assert.ok(onUsage && onModel);
+
+      await failStore.registerSession("worker-b", "goal-fail-closed");
+      const parallelA = mkCtx("worker-err");
+      const parallelB = mkCtx("worker-b");
+      await onModel({} as never, parallelA.ctx as never);
+      await onModel({} as never, parallelB.ctx as never);
+      assert.deepEqual(parallelA.cancelled, []);
+      assert.deepEqual(parallelB.cancelled, []);
+      await onUsage(
+        {
+          type: "usage.recorded",
+          data: {
+            kind: "model",
+            usage: {
+              inputTokens: 10,
+              outputTokens: 10,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              costUsd: 0.1,
+            },
+          },
+        } as never,
+        { ...parallelA.ctx, occurrence: { idempotencyKey: "par-a" } } as never,
+      );
+      await onUsage(
+        {
+          type: "usage.recorded",
+          data: {
+            kind: "model",
+            usage: {
+              inputTokens: 10,
+              outputTokens: 10,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              costUsd: 0.15,
+            },
+          },
+        } as never,
+        { ...parallelB.ctx, occurrence: { idempotencyKey: "par-b" } } as never,
+      );
+      assert.equal((await failStore.get("goal-fail-closed"))?.spentUsdMicros, 250_000);
+
       const dispatchedTurn = mkCtx("worker-err");
       await onModel({} as never, dispatchedTurn.ctx as never);
       assert.deepEqual(dispatchedTurn.cancelled, []);
@@ -1081,8 +1127,11 @@ describe("createGoalHook", () => {
       assert.deepEqual(errTurn.cancelled, ["usage_accounting_failed"]);
 
       outage = false;
-      await failStore.registerSession("worker-b", "goal-fail-closed");
-      const secondHost = createLocalGoalsHost({ store: throwingStore });
+      clockMs += 11 * 60_000;
+      const secondHost = createLocalGoalsHost({
+        store: throwingStore,
+        now: () => new Date(clockMs),
+      });
       const secondHook = createGoalHook(() => secondHost.enforcement);
       const secondOnModel = secondHook.events["model.requested"];
       assert.ok(secondOnModel);
@@ -1149,6 +1198,64 @@ describe("createGoalHook", () => {
         sessionId: "multi-session",
       } as never);
       assert.notEqual((await ctrlStore.findSession("multi-session"))?.outcome, "controller_halted");
+
+      let failFirstPost = true;
+      const flakyBoardStore = createMemoryGoalStore();
+      const flakyBoardHost = createLocalGoalsHost({
+        store: flakyBoardStore,
+        transport: {
+          async post() {
+            if (failFirstPost) {
+              failFirstPost = false;
+              throw new Error("Transient Board post failure");
+            }
+            return { id: "thread-recovered" };
+          },
+          async reply() {
+            return { id: "reply-1" };
+          },
+        },
+      });
+      await assert.rejects(
+        () =>
+          flakyBoardHost.runOperation(
+            "goal.create",
+            { goal: "Flaky delivery", budgetUsd: 5, startKey: "goal-flaky-post" },
+            { sessionId: "creator-flaky" } as never,
+          ),
+        /Transient Board post failure/u,
+      );
+      await flakyBoardHost.runOperation(
+        "goal.create",
+        { goal: "Flaky delivery", budgetUsd: 5, startKey: "goal-flaky-post" },
+        { sessionId: "creator-flaky" } as never,
+      );
+      assert.equal(
+        (await flakyBoardStore.findSession("creator-flaky"))?.goalSlug,
+        "goal-flaky-post",
+      );
+      const creatorEvents = (await flakyBoardStore.listEvents("goal-flaky-post")).filter(
+        (e) => e.event.type === "creator_session",
+      );
+      assert.equal(creatorEvents.length, 1);
+      assert.equal(creatorEvents[0]?.event.data?.sessionId, "creator-flaky");
+
+      await Promise.all([
+        ctrlHost.runOperation(
+          "goal.create",
+          { goal: "Race", budgetUsd: 5, startKey: "goal-creator-race" },
+          { sessionId: "race-a" } as never,
+        ),
+        ctrlHost.runOperation(
+          "goal.create",
+          { goal: "Race", budgetUsd: 5, startKey: "goal-creator-race" },
+          { sessionId: "race-b" } as never,
+        ),
+      ]);
+      const raceCreators = (await ctrlStore.listEvents("goal-creator-race")).filter(
+        (e) => e.event.type === "creator_session",
+      );
+      assert.equal(raceCreators.length, 1);
     } finally {
       await rm(upgradeDir, { recursive: true, force: true });
     }

@@ -169,7 +169,7 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         const deadlineAt = resolveGoalDeadlineAt(timeoutSec, now().getTime());
         const goalText = String(data.goal ?? "");
         const idempotentPostId = `goal-thread:${slug}`;
-        const existingGoal = await store.get(slug);
+        const ctxSessionId = sessionIdOf(ctx);
         const created = await store.create({
           slug,
           goal: goalText,
@@ -179,6 +179,7 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
           deadlineAt,
           repo: typeof data.repo === "string" ? data.repo : null,
           metricCmd: typeof data.metricCmd === "string" ? data.metricCmd : null,
+          creatorSessionId: ctxSessionId,
         });
         if (created.state === "running" && !created.kickoffThread) {
           const posted = await transport.post(`${ownerHandle}/goals/${slug}`, {
@@ -197,14 +198,6 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
           if (store.setKickoffThread) {
             await store.setKickoffThread(created.slug, confirmedId);
           }
-        }
-        const ctxSessionId = sessionIdOf(ctx);
-        if (ctxSessionId && !existingGoal) {
-          await store.registerSession(ctxSessionId, created.slug);
-          await store.appendEvent(created.slug, {
-            type: "creator_session",
-            data: { sessionId: ctxSessionId },
-          });
         }
         return { slug: created.slug, state: created.state, deadlineAt: created.deadlineAt };
       }

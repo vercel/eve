@@ -12,6 +12,7 @@ function attrOf(attrs: AttrMap, key: string): string | undefined {
 }
 
 export const GOAL_SPEND_THRESHOLDS = [50, 80, 100] as const;
+const PENDING_USAGE_LEASE_MS = 10 * 60_000;
 
 export function crossedSpendThresholds(
   previousSpentUsdMicros: number,
@@ -120,19 +121,35 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         }
         if (enforcement.ledger.listEvents && enforcement.ledger.appendEvent) {
           const events = await enforcement.ledger.listEvents(goalSlug);
-          const pendingCalls = new Set<string>();
+          const pendingCalls = new Map<string, { sessionId?: string; startedAtMs: number }>();
           for (const stored of events) {
             const callId =
               typeof stored.event.data?.callId === "string" ? stored.event.data.callId : undefined;
             if (!callId) continue;
-            if (stored.event.type === "usage_pending") pendingCalls.add(callId);
+            if (stored.event.type === "usage_pending") {
+              const startedAtMs =
+                typeof stored.event.data?.startedAtMs === "number"
+                  ? stored.event.data.startedAtMs
+                  : Date.parse(stored.recordedAt) || nowMs;
+              const pendingSid =
+                typeof stored.event.data?.sessionId === "string"
+                  ? stored.event.data.sessionId
+                  : undefined;
+              pendingCalls.set(callId, { sessionId: pendingSid, startedAtMs });
+            }
             if (stored.event.type === "usage_settled") pendingCalls.delete(callId);
           }
-          if (pendingCalls.size > 0) {
+          let abandonedCount = 0;
+          for (const entry of pendingCalls.values()) {
+            const sameSession = Boolean(sessionId && entry.sessionId === sessionId);
+            const expired = nowMs - entry.startedAtMs >= PENDING_USAGE_LEASE_MS;
+            if (sameSession || expired) abandonedCount++;
+          }
+          if (abandonedCount > 0) {
             log("goal.hook.pending_usage_blocked", {
               goalSlug,
               sessionId,
-              pendingCount: pendingCalls.size,
+              abandonedCount,
               reason: "usage_accounting_failed",
             });
             ctx.cancel("usage_accounting_failed");
@@ -147,7 +164,7 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
             inFlightCallBySession.set(sessionId, callId);
             await enforcement.ledger.appendEvent(goalSlug, {
               type: "usage_pending",
-              data: { callId, sessionId },
+              data: { callId, sessionId, startedAtMs: nowMs },
             });
           }
         }
