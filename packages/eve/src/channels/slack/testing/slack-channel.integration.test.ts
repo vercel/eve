@@ -1,4 +1,3 @@
-// @linux-only: runs local runtime with slackChannel, ask_question, approvals, attachSlackFiles, and DMs
 import { MockLanguageModelV4 } from "ai/test";
 import { InMemoryFs } from "just-bash";
 import { describe, expect, it, vi } from "vitest";
