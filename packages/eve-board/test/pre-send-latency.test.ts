@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 
+import { SessionNotActiveError } from "eve/sessions";
+import { setLogRecordSubscriber, type LogRecord } from "../../eve/dist/src/context/logging.js";
+
 import {
   createBoardChannel,
   drainMatches,
+  liveTyping,
   type BoardChannelState,
 } from "../extension/lib/board-channel.ts";
 
@@ -15,6 +19,7 @@ const otelApi = createRequire(import.meta.url)("../../eve/node_modules/@opentele
   };
 };
 import { createBoardClient } from "../extension/lib/client.ts";
+import { ensureInteractionSchemas } from "../extension/lib/hitl.ts";
 import { defineBoardWatchTool } from "../extension/lib/tools.ts";
 import { fakeFrom, runTool, startBoard } from "./helpers.ts";
 
@@ -31,6 +36,7 @@ interface AdapterChannel {
 }
 
 const adapterOf = (channel: unknown) => channel as AdapterChannel;
+const fromOf = (value: unknown) => value as ReturnType<typeof fakeFrom>;
 
 test("drainMatches overlaps deployment.me() with deployment.matches()", async () => {
   await startBoard();
@@ -316,6 +322,205 @@ test("wake and deliver record distinct pre-send and send OpenTelemetry spans", a
     const deliverSpan = recorded.find((span) => span.name === "board.deliver.context");
     assert.equal(deliverSpan?.attributes["board.resumed"], false);
   } finally {
+    otelApi.trace.disable();
+  }
+});
+
+test("fast turn status writes stay ordered after slow wake typing without blocking send()", async () => {
+  const { as } = await startBoard();
+  await runTool(
+    defineBoardWatchTool(settings),
+    { channel: "work", instructions: "Handle it." },
+    { callId: "w1" },
+  );
+  const posted = (await as("alice", "/messages", { channel: "work", text: "Check cache." }))
+    .message;
+
+  const typingWrites: (string | undefined)[] = [];
+  let wakeTypingSettled = false;
+  let sendRanWhileWakeTypingPending = false;
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (request.method === "POST" && request.url.includes("/typing")) {
+      const body = (await request.clone().json()) as { lease?: number; status?: string };
+      if (body.lease === 8) {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        wakeTypingSettled = true;
+      }
+      typingWrites.push(body.status);
+    }
+    return await inner(request);
+  };
+
+  let turnStatusDone: Promise<void> | undefined;
+  const from = fakeFrom((_address, _message, sendOptions) => {
+    if (!wakeTypingSettled) sendRanWhileWakeTypingPending = true;
+    const state = sendOptions?.state as BoardChannelState;
+    const boardClient = createBoardClient(settings());
+    turnStatusDone = (async () => {
+      const ctx = {
+        channel: {
+          board: {
+            edit: () => Promise.resolve(),
+            handleOf: () => Promise.resolve(undefined),
+            post: () => Promise.reject(new Error("unused")),
+            read: () => Promise.reject(new Error("unused")),
+            reply: () => Promise.reject(new Error("unused")),
+            typing: (status?: string, opts?: { readonly lease?: number }) =>
+              boardClient.typing(posted.id, status, opts),
+          },
+          state,
+        },
+      };
+      await liveTyping.turnStarted(ctx, true);
+      await liveTyping.show(ctx, { text: "Reading the cache" });
+    })();
+  });
+
+  await drainMatches({ from, settings: settings(), wait: 25 });
+  await turnStatusDone;
+
+  assert.equal(sendRanWhileWakeTypingPending, true);
+  assert.deepEqual(typingWrites, ["Thinking...", "Reading the cache"]);
+  const live = (await as("alice", `/messages/${posted.id}/typing`)) as {
+    typing?: readonly { status?: string }[];
+  };
+  assert.equal(live.typing?.[0]?.status, "Reading the cache");
+});
+
+test("stale interaction answer skips wake typing and records respond and notice spans instead of send", async () => {
+  const recorded: string[] = [];
+  const tracer = {
+    startActiveSpan(name: string, options: unknown, fn?: unknown) {
+      const callback = (typeof options === "function" ? options : fn) as (span: unknown) => unknown;
+      recorded.push(name);
+      const span = {
+        end() {},
+        setStatus() {
+          return span;
+        },
+      };
+      return callback(span);
+    },
+    startSpan() {
+      throw new Error("unused");
+    },
+  };
+  otelApi.trace.setGlobalTracerProvider({ getTracer: () => tracer });
+
+  try {
+    const { as } = await startBoard();
+    await ensureInteractionSchemas({ createSchema: (input) => as("alice", "/schemas", input) });
+    await runTool(
+      defineBoardWatchTool(settings),
+      { channel: "work", instructions: "Handle it." },
+      { callId: "w1" },
+    );
+    const root = (await as("alice", "/messages", { channel: "work", text: "Need approval." }))
+      .message;
+    await drainMatches({ from: fakeFrom(() => undefined), settings: settings(), wait: 25 });
+    recorded.length = 0;
+
+    await as("alice", "/messages", {
+      re: root.id,
+      text: 'Approve\n\n```json#eve-interaction-answer@1\n{"interactionId":"int-1","optionId":"approve"}\n```',
+    });
+
+    const from = fromOf(() => ({
+      end: async () => undefined,
+      respond: async () => {
+        throw new SessionNotActiveError();
+      },
+      send: async () => {
+        throw new Error("send should not run for interaction answer");
+      },
+    }));
+
+    await drainMatches({ from, settings: settings(), wait: 25 });
+
+    assert.equal(recorded.includes("board.wake.typing"), false);
+    assert.equal(recorded.includes("board.wake.send"), false);
+    assert.equal(recorded.includes("board.wake.respond"), true);
+    assert.equal(recorded.includes("board.wake.notice"), true);
+    const live = (await as("alice", `/messages/${root.id}/typing`)) as {
+      typing?: readonly unknown[];
+    };
+    assert.deepEqual(live.typing ?? [], []);
+  } finally {
+    otelApi.trace.disable();
+  }
+});
+
+test("watch without resolve traces board.wake.grants and measures preSendMs from drain entry, and failed wakeContext does not log dispatched", async () => {
+  const recorded: string[] = [];
+  const logs: LogRecord[] = [];
+  const tracer = {
+    startActiveSpan(name: string, options: unknown, fn?: unknown) {
+      const callback = (typeof options === "function" ? options : fn) as (span: unknown) => unknown;
+      recorded.push(name);
+      const span = {
+        end() {},
+        setStatus() {
+          return span;
+        },
+      };
+      return callback(span);
+    },
+    startSpan() {
+      throw new Error("unused");
+    },
+  };
+  otelApi.trace.setGlobalTracerProvider({ getTracer: () => tracer });
+  const prevLevel = process.env.EVE_LOG_LEVEL;
+  process.env.EVE_LOG_LEVEL = "debug";
+  setLogRecordSubscriber((record) => void logs.push(record));
+
+  try {
+    const { as } = await startBoard();
+    await runTool(
+      defineBoardWatchTool(settings),
+      { channel: "work", instructions: "Handle it." },
+      { callId: "w1" },
+    );
+    await as("alice", "/messages", { channel: "work", text: "Measure grants." });
+
+    await drainMatches({
+      from: fakeFrom(() => undefined),
+      session: async ({ profile }) => {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        return { can: "all", profile };
+      },
+      settings: settings(),
+      wait: 25,
+    });
+
+    assert.equal(recorded.includes("board.wake.grants"), true);
+    const dispatched = logs.find((entry) => entry.message === "board.wake.dispatched");
+    assert.ok(dispatched !== undefined);
+    assert.ok(
+      typeof dispatched.fields?.preSendMs === "number" && dispatched.fields.preSendMs >= 70,
+      `expected preSendMs >= 70, got ${String(dispatched.fields?.preSendMs)}`,
+    );
+
+    logs.length = 0;
+    await as("alice", "/messages", { channel: "work", text: "Fail context." });
+    await drainMatches({
+      from: fakeFrom(() => undefined),
+      settings: settings(),
+      wait: 25,
+      wakeContext: async () => {
+        throw new Error("context exploded");
+      },
+    });
+    assert.equal(
+      logs.some((entry) => entry.message === "board.wake.dispatched"),
+      false,
+    );
+  } finally {
+    setLogRecordSubscriber(undefined);
+    if (prevLevel === undefined) delete process.env.EVE_LOG_LEVEL;
+    else process.env.EVE_LOG_LEVEL = prevLevel;
     otelApi.trace.disable();
   }
 });
