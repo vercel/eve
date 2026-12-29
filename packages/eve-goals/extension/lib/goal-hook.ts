@@ -185,6 +185,19 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         }
       },
 
+      async "model.settled"(event, ctx) {
+        const enforcement = getEnforcement();
+        const sessionId = ctx.session.id;
+        if (!sessionId) return;
+        const outcome = String(event.data?.outcome ?? "");
+        if (outcome === "interrupted" || outcome === "abandoned") {
+          const sessionRow = await enforcement.ledger.findSession(sessionId);
+          if (parseInFlight(sessionRow?.outcome)) {
+            await enforcement.ledger.settleSession(sessionId, outcome);
+          }
+        }
+      },
+
       async "turn.settled"(event, ctx) {
         const enforcement = getEnforcement();
         const sessionId = ctx.session.id;

@@ -1108,9 +1108,10 @@ describe("createGoalHook", () => {
       });
       const secondHook = createGoalHook(() => secondHost.enforcement);
       const secondOnModel = secondHook.events["model.requested"];
+      const secondOnModelSettled = secondHook.events["model.settled"];
       const secondOnUsage = secondHook.events["usage.recorded"];
       const secondOnSettled = secondHook.events["turn.settled"];
-      assert.ok(secondOnModel && secondOnUsage && secondOnSettled);
+      assert.ok(secondOnModel && secondOnModelSettled && secondOnUsage && secondOnSettled);
 
       await failStore.registerSession("worker-xproc", "goal-fail-closed");
       const xprocStart = mkCtx("worker-xproc");
@@ -1150,6 +1151,42 @@ describe("createGoalHook", () => {
       );
       assert.deepEqual(steeredNext.cancelled, []);
       await secondOnSettled({ data: { outcome: "completed" } } as never, steeredNext.ctx as never);
+
+      const userStopTurn = mkCtx("worker-xproc");
+      await secondOnModel(
+        { scope: { turnId: "turn-stop", runId: "run-stop" } } as never,
+        userStopTurn.ctx as never,
+      );
+      await secondOnModelSettled(
+        {
+          scope: { turnId: "turn-stop", runId: "run-stop" },
+          data: { outcome: "interrupted" },
+        } as never,
+        userStopTurn.ctx as never,
+      );
+      await secondOnSettled({ data: { outcome: "cancelled" } } as never, userStopTurn.ctx as never);
+      const afterUserStop = mkCtx("worker-xproc");
+      await secondOnModel(
+        { scope: { turnId: "turn-after-stop" } } as never,
+        afterUserStop.ctx as never,
+      );
+      assert.deepEqual(afterUserStop.cancelled, []);
+      await secondOnModelSettled(
+        { scope: { turnId: "turn-after-stop" }, data: { outcome: "abandoned" } } as never,
+        afterUserStop.ctx as never,
+      );
+      await secondOnSettled(
+        { data: { outcome: "cancelled" } } as never,
+        afterUserStop.ctx as never,
+      );
+      const afterClear = mkCtx("worker-xproc");
+      await secondOnModel(
+        { scope: { turnId: "turn-after-clear" } } as never,
+        afterClear.ctx as never,
+      );
+      assert.deepEqual(afterClear.cancelled, []);
+      await secondOnSettled({ data: { outcome: "completed" } } as never, afterClear.ctx as never);
+      assert.equal((await failStore.get("goal-fail-closed"))?.state, "running");
 
       for (let i = 0; i < 100; i++) {
         await failStore.appendEvent("goal-fail-closed", { type: "history", data: { i } });
