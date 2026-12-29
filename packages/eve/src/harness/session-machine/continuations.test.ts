@@ -38,6 +38,11 @@ function viewOf(session: HarnessSession) {
   return sessionView(storedProjection(session.state), session.state);
 }
 
+function applyAndFold(session: HarnessSession, next: ReturnType<typeof saveContinuations>) {
+  const saved = saveTransition(session, next);
+  return next.events.length > 0 ? withPublished(saved, next.events) : saved;
+}
+
 function makeContinuation(
   callId: string,
   options: {
@@ -313,9 +318,19 @@ describe("continuation disjointness invariant", () => {
         type: "call.requested",
       },
       { data: { callId: "call-1" }, scope: { turnId }, type: "call.started" },
+      {
+        data: {
+          callId: "call-2",
+          capability: { kind: "tool", name: "worker" },
+          owner: { runId },
+        },
+        scope: { runId, turnId },
+        type: "call.requested",
+      },
+      { data: { callId: "call-2" }, scope: { turnId }, type: "call.started" },
     ]);
 
-    session = saveTransition(
+    session = applyAndFold(
       session,
       saveContinuations(viewOf(session), [makeContinuation("call-1"), makeContinuation("call-2")]),
     );
@@ -323,7 +338,7 @@ describe("continuation disjointness invariant", () => {
     expect(state.liveDriverIds).toEqual(new Set(["call-1", "call-2"]));
     expect(state.detachedIds.size).toBe(0);
 
-    session = saveTransition(
+    session = applyAndFold(
       session,
       saveContinuations(viewOf(session), [
         makeContinuation("call-1", { detached: true, status: "working" }),
@@ -332,8 +347,9 @@ describe("continuation disjointness invariant", () => {
     state = assertDisjointContinuations(session);
     expect(state.detachedIds).toEqual(new Set(["call-1"]));
     expect(state.liveDriverIds).toEqual(new Set(["call-2"]));
+    expect(viewOf(session).projection.view.tasks["task_call-1"]?.status).toBe("running");
 
-    session = saveTransition(
+    session = applyAndFold(
       session,
       settle(viewOf(session), {
         results: [
@@ -355,38 +371,39 @@ describe("continuation disjointness invariant", () => {
 
     const interrupted = interruptStartedCalls(viewOf(session));
     if (interrupted !== undefined) {
-      session = saveTransition(session, interrupted);
+      session = applyAndFold(session, interrupted);
     }
     assertDisjointContinuations(session);
 
-    const reattached = saveTransition(
-      session,
-      saveContinuations(viewOf(session), [makeContinuation("call-1")]),
-    );
+    const reattachedTransition = saveContinuations(viewOf(session), [makeContinuation("call-1")]);
+    expect(reattachedTransition.events).toEqual([]);
+    const reattached = applyAndFold(session, reattachedTransition);
     state = assertDisjointContinuations(reattached);
     expect(state.detachedIds).toEqual(new Set(["call-1"]));
     expect(state.liveDriverIds).toEqual(new Set(["call-2"]));
+    expect(viewOf(reattached).projection.view.tasks["task_call-1"]?.status).toBe("running");
 
-    const switchedToForeground = saveTransition(
-      session,
-      saveContinuations(viewOf(session), [
-        makeContinuation("call-2", { detached: true, status: "working" }),
-        makeContinuation("call-2"),
-      ]),
-    );
+    const switchedTransition = saveContinuations(viewOf(session), [
+      makeContinuation("call-2", { detached: true, status: "working" }),
+      makeContinuation("call-2"),
+    ]);
+    expect(switchedTransition.events).toEqual([]);
+    const switchedToForeground = applyAndFold(session, switchedTransition);
     state = assertDisjointContinuations(switchedToForeground);
     expect(state.detachedIds).toEqual(new Set(["call-1"]));
     expect(state.liveDriverIds).toEqual(new Set(["call-2"]));
+    expect(viewOf(switchedToForeground).projection.view.tasks["task_call-2"]).toBeUndefined();
 
-    const ended = saveTransition(session, endContinuation(viewOf(session), "call-1", "completed"));
+    const ended = applyAndFold(session, endContinuation(viewOf(session), "call-1", "completed"));
     state = assertDisjointContinuations(ended);
     expect(state.detachedIds.size).toBe(0);
     expect(state.liveDriverIds).toEqual(new Set(["call-2"]));
+    expect(viewOf(ended).projection.view.tasks["task_call-1"]?.status).toBe("ended");
 
-    const cancelled = saveTransition(session, cancel(viewOf(session), {}));
+    const cancelled = applyAndFold(session, cancel(viewOf(session), {}));
     assertDisjointContinuations(cancelled);
 
-    const cleared = saveTransition(
+    const cleared = applyAndFold(
       session,
       clear(viewOf(session), {
         preservedDetached: [makeContinuation("call-1", { detached: true, status: "working" })],
@@ -395,5 +412,109 @@ describe("continuation disjointness invariant", () => {
     state = assertDisjointContinuations(cleared);
     expect(state.detachedIds).toEqual(new Set(["call-1"]));
     expect(state.liveDriverIds.size).toBe(0);
+  });
+
+  it("closes an unsettled detached task when reattached to foreground so no orphaned running task remains", () => {
+    const batch = makeBatch(0, ["call-1", "call-2"]);
+    let session = sessionWithBatches([batch]);
+    session = withPublished(session, [
+      {
+        data: {
+          callId: "call-1",
+          capability: { kind: "tool", name: "worker" },
+          owner: { runId },
+        },
+        scope: { runId, turnId },
+        type: "call.requested",
+      },
+      { data: { callId: "call-1" }, scope: { turnId }, type: "call.started" },
+      {
+        data: {
+          callId: "call-2",
+          capability: { kind: "tool", name: "worker" },
+          owner: { runId },
+        },
+        scope: { runId, turnId },
+        type: "call.requested",
+      },
+    ]);
+
+    session = applyAndFold(
+      session,
+      saveContinuations(viewOf(session), [
+        makeContinuation("call-1", { detached: true, status: "working" }),
+        makeContinuation("call-2", { detached: true, status: "working" }),
+      ]),
+    );
+    session = withPublished(session, [
+      { data: { callId: "call-2" }, scope: { turnId }, type: "call.started" },
+    ]);
+    expect(viewOf(session).projection.view.tasks["task_call-1"]?.status).toBe("running");
+    expect(viewOf(session).projection.view.tasks["task_call-2"]?.status).toBe("running");
+    expect(viewOf(session).projection.view.calls["call-1"]?.taskId).toBe("task_call-1");
+    expect(viewOf(session).projection.view.calls["call-2"]?.taskId).toBeUndefined();
+
+    const reattachBound = saveContinuations(viewOf(session), [makeContinuation("call-1")]);
+    expect(reattachBound.events).toEqual([
+      {
+        data: { callId: "call-1", outcome: "interrupted", reason: "reattached" },
+        type: "call.settled",
+      },
+      {
+        data: { outcome: "cancelled", reason: "reattached", taskId: "task_call-1" },
+        scope: { turnId },
+        type: "task.ended",
+      },
+    ]);
+    session = applyAndFold(session, reattachBound);
+    let state = assertDisjointContinuations(session);
+    expect(state.detachedIds).toEqual(new Set(["call-2"]));
+    expect(state.liveDriverIds).toEqual(new Set(["call-1"]));
+    expect(viewOf(session).projection.view.tasks["task_call-1"]?.status).toBe("ended");
+    expect(viewOf(session).projection.view.calls["call-1"]?.status).toBe("settled");
+
+    const reattachUnbound = saveContinuations(viewOf(session), [makeContinuation("call-2")]);
+    expect(reattachUnbound.events).toEqual([
+      {
+        data: { outcome: "cancelled", reason: "reattached", taskId: "task_call-2" },
+        scope: { turnId },
+        type: "task.ended",
+      },
+    ]);
+    session = applyAndFold(session, reattachUnbound);
+    state = assertDisjointContinuations(session);
+    expect(state.detachedIds.size).toBe(0);
+    expect(state.liveDriverIds).toEqual(new Set(["call-1", "call-2"]));
+    expect(viewOf(session).projection.view.tasks["task_call-2"]?.status).toBe("ended");
+    expect(viewOf(session).projection.view.calls["call-2"]?.status).toBe("running");
+
+    session = applyAndFold(
+      session,
+      settle(viewOf(session), {
+        results: [
+          {
+            part: {
+              output: { type: "text", value: "done-1" },
+              toolCallId: "call-1",
+              toolName: "worker",
+              type: "tool-result",
+            },
+          },
+          {
+            part: {
+              output: { type: "text", value: "done-2" },
+              toolCallId: "call-2",
+              toolName: "worker",
+              type: "tool-result",
+            },
+          },
+        ],
+      }),
+    );
+    session = applyAndFold(session, endContinuation(viewOf(session), "call-1", "completed"));
+    session = applyAndFold(session, endContinuation(viewOf(session), "call-2", "completed"));
+    expect(viewOf(session).projection.view.tasks["task_call-1"]?.status).toBe("ended");
+    expect(viewOf(session).projection.view.tasks["task_call-2"]?.status).toBe("ended");
+    expect(viewOf(session).projection.view.calls["call-2"]?.status).toBe("settled");
   });
 });
