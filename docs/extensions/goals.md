@@ -7,7 +7,7 @@ description: "Enforce hard-rail budget caps, wall-clock deadlines, and stop cont
 
 ## Install and mount
 
-Install `@eve/goals` in your agent project (`eve >= 1.19.0`, Node.js `>= 24`):
+Install `@eve/goals` in your agent project (`eve >= 1.31.0`, Node.js `>= 24`):
 
 ```bash
 pnpm add @eve/goals
