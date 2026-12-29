@@ -3,6 +3,7 @@ import type { ModelMessage } from "ai";
 import type { AgentIdentity } from "#context/keys.js";
 import type { SessionCapabilities } from "#shared/session-types.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
+import type { SettleRelayedOptions } from "#execution/core/core-step.js";
 import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import type { HostPorts } from "#context/core-host.js";
 import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
@@ -202,17 +203,7 @@ export interface FencedActorRuntime {
       readonly source: string;
     },
   ): Promise<ActorDeliverResult>;
-  settleRelayed?(
-    sessionId: string,
-    options: {
-      readonly answered?: readonly { readonly interactionId: string }[];
-      readonly delivery?: import("#harness/types.js").ControlDelivery & {
-        readonly source?: import("#protocol/session-events/families/delivery.js").DeliverySource;
-      };
-      readonly supersedeTasks?: readonly string[];
-      readonly withdrawn?: readonly string[];
-    },
-  ): Promise<ActorDeliverResult>;
+  settleRelayed?(sessionId: string, options: SettleRelayedOptions): Promise<ActorDeliverResult>;
   scanDueAlarms(at?: number): Promise<readonly string[]>;
   getRecord(sessionId: string): Promise<SessionRecord | undefined>;
   getTurnState(sessionId: string): Promise<ActiveTurnSnapshot>;
@@ -1031,11 +1022,8 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       }),
     settleRelayed: (sessionId, options) =>
       controls.runControl(sessionId, {
-        ...(options.answered !== undefined && { answered: options.answered }),
-        ...(options.delivery !== undefined && { delivery: options.delivery }),
+        ...options,
         kind: "settle-relayed",
-        ...(options.supersedeTasks !== undefined && { supersedeTasks: options.supersedeTasks }),
-        ...(options.withdrawn !== undefined && { withdrawn: options.withdrawn }),
       }),
     getRecord: readRecord,
     getTurnState: async (sessionId) =>

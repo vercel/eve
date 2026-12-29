@@ -167,6 +167,7 @@ import type {
   StepOutcome,
 } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
+import type { UserPart } from "#protocol/session-events/envelope.js";
 import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
@@ -208,6 +209,21 @@ export function stripResponderSteerInput(input: HarnessStepInput): HarnessStepIn
 
 export type CoreStop = "cancel" | { readonly code: string; readonly message: string };
 
+export interface SettleRelayedDelivery extends ControlDelivery {
+  readonly parts?: readonly UserPart[];
+  readonly source?: DeliverySource;
+}
+
+export interface SettleRelayedOptions {
+  readonly answered?: readonly { readonly interactionId: string }[];
+  readonly delivery?: SettleRelayedDelivery;
+  readonly ignoredOnCancel?: readonly (ControlDelivery & { readonly source?: DeliverySource })[];
+  readonly preserveAuthAttributes?: readonly string[];
+  readonly supersedeTasks?: readonly string[];
+  readonly turnAuth?: SessionAuthContext | null;
+  readonly withdrawn?: readonly string[];
+}
+
 export type CoreControl =
   | "clear"
   | "compact"
@@ -221,13 +237,9 @@ export type CoreControl =
       readonly reason?: string;
       readonly source: string;
     }
-  | {
+  | ({
       readonly kind: "settle-relayed";
-      readonly answered?: readonly { readonly interactionId: string }[];
-      readonly delivery?: ControlDelivery & { readonly source?: DeliverySource };
-      readonly supersedeTasks?: readonly string[];
-      readonly withdrawn?: readonly string[];
-    };
+    } & SettleRelayedOptions);
 
 export interface CoreSnapshot {
   readonly activeUploadPolicy?: UploadPolicy;
@@ -359,7 +371,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         const ends = events.some(
           (event) => event.type === "turn.settled" || event.type === "session.ended",
         );
-        const canCancel = !ends && input.control === undefined && !cancelled;
+        const canCancelControl =
+          typeof input.control === "object" && input.control.kind === "settle-relayed";
+        const canCancel = !ends && (input.control === undefined || canCancelControl) && !cancelled;
         await stepLifecycle.onPublish({
           abortSignal: effectiveAbortSignal,
           cancelTurn: canCancel
@@ -755,6 +769,24 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
               );
           setSlice({ kind: "ended", output: undefined }, ended, stepsRun);
         };
+        const stopWith = async (stop: CoreStop, from: HarnessSession) => {
+          const current = stop === "cancel" ? await cancelContinuations(from) : from;
+          const view = sessionView(currentProjection(ctx), current.state);
+          const stopped = await applyTransition(
+            current,
+            stop === "cancel" ? cancel(view) : fail(view, stop),
+            outerPublish,
+          );
+          const { outputSchema: _clearedSchema, ...settled } = saveSessionProjection(stopped, ctx);
+          slice = {
+            outcome: {
+              kind: "settled",
+              ...(stop !== "cancel" && { turn: { isError: true, output: stop.message } }),
+            },
+            session: settled,
+            stepsRun: 0,
+          };
+        };
         if (control !== undefined) {
           if (isEnded()) {
             setSlice({ kind: "ended", output: undefined }, session);
@@ -787,41 +819,105 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             control.kind === "settle-relayed"
           ) {
             let next = session;
+            if (control.turnAuth !== undefined) {
+              const nextAuth =
+                resolvePreDeliverPrincipal({
+                  deliveryAuth: control.turnAuth,
+                  deliverySteeredBy: undefined,
+                  hasDelivery: true,
+                  hasMessagePayload: true,
+                  hasOpenApproval: false,
+                  preserveAuthAttributes: control.preserveAuthAttributes,
+                  previousAuth: ctx.get(AuthKey),
+                  previousSteeredBy: ctx.get(SteeredByKey),
+                  principalPolicy: "match",
+                  sessionStarted: true,
+                  startedBetweenTurns: false,
+                }).turnAuth ?? control.turnAuth;
+              ctx.set(AuthKey, nextAuth);
+              const existingSession = ctx.get(SessionKey);
+              if (existingSession !== undefined) {
+                ctx.setVirtualContext(SessionKey, {
+                  ...existingSession,
+                  auth: {
+                    ...existingSession.auth,
+                    current: nextAuth,
+                  },
+                });
+              }
+            }
             const activeTurn = activeTurnIdOf(currentProjection(ctx));
             const superseding =
               control.supersedeTasks !== undefined && control.supersedeTasks.length > 0;
             if (control.delivery !== undefined) {
               const alreadyRecorded =
                 currentProjection(ctx).view.deliveries[control.delivery.deliveryId] !== undefined;
-              if (!alreadyRecorded) {
-                next = await applyTransition(
-                  next,
-                  unchangedBy(
-                    admitDeliveries([
-                      {
-                        deliveryId: control.delivery.deliveryId,
-                        ...(control.delivery.principal !== undefined && {
-                          principal: control.delivery.principal,
-                        }),
-                        ...(control.delivery.source !== undefined && {
-                          source: control.delivery.source,
-                        }),
-                      },
-                    ]),
-                    sessionView(currentProjection(ctx), next.state).turn,
-                  ),
-                  outerPublish,
-                );
-              }
-              if (activeTurn !== undefined && !superseding) {
-                next = await applyTransition(
-                  next,
-                  unchangedBy(
-                    consumeDelivery(control.delivery.deliveryId, activeTurn),
-                    sessionView(currentProjection(ctx), next.state).turn,
-                  ),
-                  outerPublish,
-                );
+              try {
+                if (!alreadyRecorded) {
+                  next = await applyTransition(
+                    next,
+                    unchangedBy(
+                      admitDeliveries([
+                        {
+                          deliveryId: control.delivery.deliveryId,
+                          ...(control.delivery.principal !== undefined && {
+                            principal: control.delivery.principal,
+                          }),
+                          ...(control.delivery.source !== undefined && {
+                            source: control.delivery.source,
+                          }),
+                        },
+                      ]),
+                      sessionView(currentProjection(ctx), next.state).turn,
+                    ),
+                    outerPublish,
+                  );
+                }
+                if (activeTurn !== undefined && !superseding) {
+                  next = await applyTransition(
+                    next,
+                    unchangedBy(
+                      consumeDelivery(
+                        control.delivery.deliveryId,
+                        activeTurn,
+                        control.delivery.parts,
+                      ),
+                      sessionView(currentProjection(ctx), next.state).turn,
+                    ),
+                    outerPublish,
+                  );
+                }
+              } catch (error) {
+                if (!isTurnCancellation(error) && hookCancellation.signal.aborted !== true) {
+                  throw error;
+                }
+                cancelled = true;
+                if (control.ignoredOnCancel !== undefined && control.ignoredOnCancel.length > 0) {
+                  const currentView = currentProjection(ctx).view;
+                  const pendingIgnored = control.ignoredOnCancel.filter(
+                    (entry) => currentView.deliveries[entry.deliveryId]?.status !== "settled",
+                  );
+                  if (pendingIgnored.length > 0) {
+                    next = await applyTransition(
+                      next,
+                      unchangedBy(
+                        admitDeliveries(
+                          pendingIgnored.map((entry) => ({
+                            deliveryId: entry.deliveryId,
+                            ignored: {},
+                            ...(entry.principal !== undefined && { principal: entry.principal }),
+                            recorded: currentView.deliveries[entry.deliveryId] !== undefined,
+                            ...(entry.source !== undefined && { source: entry.source }),
+                          })),
+                        ),
+                        sessionView(currentProjection(ctx), next.state).turn,
+                      ),
+                      outerPublish,
+                    );
+                  }
+                }
+                await stopWith("cancel", next);
+                return;
               }
             }
             if (control.answered !== undefined && control.answered.length > 0) {
@@ -950,24 +1046,6 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           setSlice(controlled.outcome, controlled.session);
           return;
         }
-        const stopWith = async (stop: CoreStop, from: HarnessSession) => {
-          const current = stop === "cancel" ? await cancelContinuations(from) : from;
-          const view = sessionView(currentProjection(ctx), current.state);
-          const stopped = await applyTransition(
-            current,
-            stop === "cancel" ? cancel(view) : fail(view, stop),
-            outerPublish,
-          );
-          const { outputSchema: _clearedSchema, ...settled } = saveSessionProjection(stopped, ctx);
-          slice = {
-            outcome: {
-              kind: "settled",
-              ...(stop !== "cancel" && { turn: { isError: true, output: stop.message } }),
-            },
-            session: settled,
-            stepsRun: 0,
-          };
-        };
         if (effectiveInput?.deliveries !== undefined && effectiveInput.deliveries.length > 0) {
           const projection = currentProjection(ctx);
           const fresh = effectiveInput.deliveries.filter(

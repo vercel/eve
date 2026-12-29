@@ -18,7 +18,7 @@ import {
   splitSessionContext,
   type ChannelBindingRecord,
 } from "#hosts/fenced/session-record.js";
-import { createEveCoreHost } from "#hosts/register-eve-host.js";
+import { resolveInstalledEveVersion } from "#hosts/runtime/step-lifecycle.js";
 import { workflowCallbacks } from "#hosts/runtime/workflow-host.js";
 import { deriveEveWorldActorQueueNamespace } from "#hosts/world/queue-namespace.js";
 import {
@@ -27,12 +27,15 @@ import {
   isSuperseded,
   mintWorldRunId,
   requireFencedWorld,
-  translateInboxPayloadsToMailbox,
-  type AddressedMailboxEntry,
   type RunHandle,
   type RunIo,
   type WorldSessionRecord,
 } from "#hosts/world/world-actor-io.js";
+import {
+  createLegacyV30ExternalHookDecoder,
+  translateInboxPayloadsToMailbox,
+  type AddressedMailboxEntry,
+} from "./wire-codec.js";
 import type { WorldEventCreate, WorldPort } from "#hosts/world/world-port.js";
 import { resolveInstalledOrDefaultWorld } from "#hosts/world/world-resolve.js";
 import { recordCodeUpgradeCompleted, writeCodeUpgradeState } from "#kernel/upgrade.js";
@@ -101,13 +104,6 @@ function isErrorNamed(error: unknown, name: string): boolean {
 function supportsHookForceClaim(world: WorldPort): boolean {
   const caps = world.capabilities as { readonly hookForceClaim?: unknown } | undefined;
   return caps?.hookForceClaim === true;
-}
-
-function resolveInstalledEveVersion(): string | undefined {
-  const ua = createEveCoreHost().telemetry?.packageUserAgent?.();
-  if (ua === undefined) return undefined;
-  const slash = ua.lastIndexOf("/");
-  return slash >= 0 && slash + 1 < ua.length ? ua.slice(slash + 1) : undefined;
 }
 
 async function resolveBundledAgentName(): Promise<string | undefined> {
@@ -282,6 +278,24 @@ async function claimHandoffLease(
   return holder?.runId === handle.runId;
 }
 
+async function openAndClaimAdoptedRun(
+  world: WorldPort,
+  io: RunIo,
+  runId: string,
+  attemptKey: string | undefined,
+  specVersion: number,
+): Promise<RunHandle | undefined> {
+  const handle = await io.open(runId, false);
+  if (handle === undefined) {
+    throw new Error(`Adopted WorldActor run "${runId}" could not be opened.`);
+  }
+  if (attemptKey !== undefined) {
+    const leaseClaimed = await claimHandoffLease(world, io, handle, attemptKey, specVersion);
+    if (!leaseClaimed) return undefined;
+  }
+  return handle;
+}
+
 async function takeoverLegacyInboxHooks(
   world: WorldPort,
   io: RunIo,
@@ -377,6 +391,7 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
       (agentKey !== undefined ? deriveEveWorldActorQueueNamespace(agentKey) : undefined);
     const io = createRunIo(
       {
+        decodeExternalHookPayload: createLegacyV30ExternalHookDecoder(world),
         ...(queueNamespace !== undefined && { queueNamespace }),
         world,
       },
@@ -503,23 +518,17 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
           await io.completeRun(candidateHandle, "completed").catch(() => undefined);
           const winner = await io.resolveContinuationAlias(legacyAlias);
           if (winner !== undefined) {
-            adoptedRunId = winner;
-            const winnerHandle = await io.open(winner, false);
+            const winnerHandle = await openAndClaimAdoptedRun(
+              world,
+              io,
+              winner,
+              parsed.attemptKey,
+              specVersion,
+            );
             if (winnerHandle === undefined) {
-              throw new Error(`Adopted WorldActor run "${winner}" could not be opened.`);
+              return { adopted: false, reason: "attempt-fenced" };
             }
-            if (parsed.attemptKey !== undefined) {
-              const winnerLease = await claimHandoffLease(
-                world,
-                io,
-                winnerHandle,
-                parsed.attemptKey,
-                specVersion,
-              );
-              if (!winnerLease) {
-                return { adopted: false, reason: "attempt-fenced" };
-              }
-            }
+            adoptedRunId = winner;
             handle = winnerHandle;
             seededIdleTimeoutAt = undefined;
           } else {
@@ -530,21 +539,15 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
         }
       }
     } else {
-      const existingHandle = await io.open(adoptedRunId, false);
+      const existingHandle = await openAndClaimAdoptedRun(
+        world,
+        io,
+        adoptedRunId,
+        parsed.attemptKey,
+        specVersion,
+      );
       if (existingHandle === undefined) {
-        throw new Error(`Adopted WorldActor run "${adoptedRunId}" could not be opened.`);
-      }
-      if (parsed.attemptKey !== undefined) {
-        const leaseClaimed = await claimHandoffLease(
-          world,
-          io,
-          existingHandle,
-          parsed.attemptKey,
-          specVersion,
-        );
-        if (!leaseClaimed) {
-          return { adopted: false, reason: "attempt-fenced" };
-        }
+        return { adopted: false, reason: "attempt-fenced" };
       }
       handle = existingHandle;
     }

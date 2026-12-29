@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import { adoptLegacyV30SessionIntoWorldActorStep } from "#backcompat/v30-handoff/adopt-world-actor.js";
 import { createChannelOperations } from "#channel/channel-operations.js";
@@ -11,6 +12,7 @@ import { cachedHostedWorldActorRuntime } from "#execution/default-session-runtim
 import { defineSandboxProvider } from "#public/sandbox/provider.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { createDurableSessionState } from "#execution/durable-session-store.js";
@@ -1181,6 +1183,115 @@ describe("Hosted WorldActor runtime on @workflow/world-local", () => {
     expect(observedNotes).toEqual(["persisted-value", undefined]);
   });
 
+  it("persists object-valued defineState mutated in place by a channel deliver hook", async () => {
+    const { world } = openInstalledLocalWorld();
+    const counterState = defineState<{ count: number }>(
+      `hosted-runtime.mutable-counter.${crypto.randomUUID()}`,
+      () => ({ count: 0 }),
+    );
+    const observedCounts: number[] = [];
+    const readCountTool = defineTool({
+      description: "Read the counter state.",
+      execute: async () => {
+        const value = counterState.get().count;
+        observedCounts.push(value);
+        return { count: value };
+      },
+      inputSchema: { type: "object", properties: {} },
+    });
+    let callCount = 0;
+    const scripted = createScriptedModel(() => {
+      callCount += 1;
+      if (callCount === 1 || callCount === 3) {
+        return {
+          toolCall: {
+            id: `call-count-${callCount}`,
+            input: {},
+            name: "read_count",
+          },
+        };
+      }
+      return { text: `Done ${callCount}.` };
+    });
+    const mutableChannel = defineChannel({
+      deliver: (delivery) => {
+        if (delivery.message === "inc" || delivery.message === "drop") {
+          counterState.update((state) => {
+            state.count += 1;
+            return state;
+          });
+        }
+        return delivery.message === "drop" ? {} : delivery;
+      },
+      routes: [],
+    });
+    const compiled = await compileFromMemory({
+      instructions: "Use read_count on each turn.",
+      model: "openai/gpt-5.4",
+      name: "deliver-state-inplace-agent",
+    });
+    const agentConfig = {
+      ...compiled.agentConfig,
+      channels: { mutable: mutableChannel },
+      experimental: { workflow: { retention: "default" as const } },
+      model: scripted.model,
+      modelContextWindowTokens: 128_000,
+      tools: { read_count: readCountTool },
+    };
+    const source = createMemoryRuntimeCompiledArtifactsSource({
+      agentConfig,
+      appRoot: compiled.hostMetadata.appRoot,
+      hostMetadata: compiled.hostMetadata,
+      id: "deliver-state-inplace-test",
+      metadata: null,
+      modelMetadata: EMPTY_MODEL_METADATA,
+    });
+    const runtime = createHostedWorldActorRuntime({ compiledArtifactsSource: source, world });
+    cleanups.push(() => runtime.close());
+
+    const created = await runtime.createSession({
+      adapter: { kind: "channel:mutable" },
+      auth: aliceAuth,
+      channelName: "mutable",
+      delivery: { channelKind: "mutable", channelName: "mutable", deliveryId: "counter-1" },
+      input: { message: "inc" },
+    });
+    await waitForDeliverySettled(runtime, created.sessionId, "counter-1");
+    expect(observedCounts).toEqual([1]);
+
+    const dropped = await runtime.dispatchSession({
+      command: {
+        auth: aliceAuth,
+        delivery: { channelKind: "mutable", channelName: "mutable", deliveryId: "counter-drop-2" },
+        kind: "send",
+        payload: { message: "drop" },
+      },
+      sessionId: created.sessionId,
+    });
+    expect(dropped.status).toBe("accepted");
+    await waitForDeliverySettled(runtime, created.sessionId, "counter-drop-2");
+
+    const coldRuntime = createHostedWorldActorRuntime({
+      autoRegisterQueueHandler: false,
+      compiledArtifactsSource: source,
+      world,
+    });
+    cleanups.push(() => coldRuntime.close());
+
+    const second = await coldRuntime.dispatchSession({
+      command: {
+        auth: aliceAuth,
+        delivery: { channelKind: "mutable", channelName: "mutable", deliveryId: "counter-3" },
+        kind: "send",
+        payload: { message: "inc" },
+      },
+      sessionId: created.sessionId,
+    });
+    expect(second.status).toBe("accepted");
+    await waitForDeliverySettled(coldRuntime, created.sessionId, "counter-3");
+    expect(observedCounts).toEqual([1, 3]);
+  });
+
   it("resolves defineParentSandbox() and prebuilt artifacts via agent.sandbox() on subagent runtimes", async () => {
     const { world } = openInstalledLocalWorld();
     const prepareSpy = vi.fn(async () => ({ prepared: true }));
@@ -1768,6 +1879,160 @@ describe("Hosted WorldActor runtime on @workflow/world-local", () => {
       "WORKER_TURN_2",
       "WORKER_QUEUED_TURN_3",
     ]);
+    expect(rootScripted.calls).toHaveLength(0);
+  });
+
+  it("forwards relayed HITL approvals from a cold root runtime directly to a WorldActor subagent child session", async () => {
+    const { world } = openInstalledLocalWorld();
+    const rootScripted = createScriptedModel(["ROOT_UNEXPECTED"]);
+    const workerScripted = createScriptedModel([
+      { toolCall: { id: "ship-1", input: { release: "canary-v1" }, name: "ship_release" } },
+      "WORKER_SHIPPED:canary-v1",
+    ]);
+    const shipRelease = defineTool({
+      approval: always(),
+      description: "Ship a canary release after approval.",
+      execute: async ({ release }) => ({ release, shipped: true }),
+      inputSchema: z.object({ release: z.string() }),
+    });
+    const compiled = await compileFromMemory({
+      instructions: "Root agent.",
+      model: "openai/gpt-5.4",
+      name: "hosted-subagent-hitl-relay-agent",
+    });
+    const agentConfig = {
+      ...compiled.agentConfig,
+      experimental: { workflow: { retention: "default" as const } },
+      model: rootScripted.model,
+      modelContextWindowTokens: 128_000,
+      subagents: {
+        worker: {
+          description: "Worker subagent with approval-gated ship_release tool.",
+          instructions: "Worker subagent.",
+          model: workerScripted.model,
+          modelContextWindowTokens: 128_000,
+          tools: { ship_release: shipRelease },
+        },
+      },
+    };
+    const source = createMemoryRuntimeCompiledArtifactsSource({
+      agentConfig,
+      appRoot: compiled.hostMetadata.appRoot,
+      hostMetadata: compiled.hostMetadata,
+      id: "hosted-subagent-hitl-relay",
+      metadata: null,
+      modelMetadata: EMPTY_MODEL_METADATA,
+    });
+
+    const childContinuationToken = `agent-session:wf_relay:${crypto.randomUUID()}`;
+    const starterWorkerRuntime = createHostedWorldActorRuntime({
+      compiledArtifactsSource: source,
+      nodeId: "subagents/worker",
+      world,
+    });
+    const childHandle = await starterWorkerRuntime.createSession({
+      adapter: { kind: "http" },
+      auth: aliceAuth,
+      continuationToken: childContinuationToken,
+      delivery: { channelKind: "subagent", channelName: "subagent", deliveryId: "sub-ship-1" },
+      input: { message: "Ship canary release." },
+    });
+    const childOpened = await until(async () => {
+      const events = await readAllEvents(starterWorkerRuntime, childHandle.sessionId, {
+        follow: false,
+      });
+      return events.find((event) => event.type === "interaction.opened");
+    }, "worker subagent to park on ship_release approval");
+    await starterWorkerRuntime.idle();
+    await starterWorkerRuntime.close();
+
+    const parentSessionId = mintWorldRunId(world);
+    const parentTurnId = "turn_0";
+    const mirroredInteractionId = `mirror_${childOpened.data.interactionId}`;
+    const seededParent = withRelays(
+      withPublished(
+        {
+          compaction: {},
+          continuationToken: "parent-relay-token",
+          history: [],
+          sessionId: parentSessionId,
+          state: {},
+        },
+        [
+          {
+            data: { cause: { deliveryId: "d_parent_0" }, follows: null, turnId: parentTurnId },
+            scope: { turnId: parentTurnId },
+            type: "turn.started",
+          },
+          {
+            data: {
+              interactionId: mirroredInteractionId,
+              origin: {
+                interactionId: childOpened.data.interactionId,
+                sessionId: childHandle.sessionId,
+              },
+              request: childOpened.data.request,
+              subject: { turnId: parentTurnId },
+            },
+            scope: { turnId: parentTurnId },
+            type: "interaction.opened",
+          },
+        ],
+      ),
+      {
+        [mirroredInteractionId]: {
+          childContinuationToken,
+        },
+      },
+    );
+    const io = createRunIo(
+      { queueNamespace: "hosted-subagent-hitl-relay-agent", world },
+      requireFencedWorld(world),
+    );
+    const parentHandle = await io.open(parentSessionId, true, {
+      fresh: true,
+      runId: parentSessionId,
+    });
+    await io.cas(parentHandle!, () => ({
+      kind: "write",
+      record: {
+        ...createInitialSessionRecord(parentSessionId, Date.now()),
+        agentKey: "hosted-subagent-hitl-relay-agent",
+        auth: { current: aliceAuth, initiator: aliceAuth },
+        state: seededParent.state,
+      },
+      result: undefined,
+    }));
+
+    const coldRootRuntime = createHostedWorldActorRuntime({
+      compiledArtifactsSource: source,
+      world,
+    });
+    cleanups.push(() => coldRootRuntime.close());
+
+    const approved = await coldRootRuntime.dispatchSession({
+      command: {
+        auth: aliceAuth,
+        delivery: { channelKind: "http", channelName: "http", deliveryId: "d_approve_ship" },
+        kind: "send",
+        payload: {
+          answers: [{ interactionId: mirroredInteractionId, optionId: "approve" }],
+        },
+      },
+      sessionId: parentSessionId,
+    });
+    expect(approved.status).toBe("accepted");
+
+    const settledChildEvents = await until(async () => {
+      const events = await readAllEvents(coldRootRuntime, childHandle.sessionId, {
+        follow: false,
+      });
+      return events.some((event) => event.type === "turn.settled") ? events : undefined;
+    }, "worker subagent turn to settle after relayed approval");
+    expect(settledChildEvents.find((event) => event.type === "turn.settled")?.data).toMatchObject({
+      outcome: "completed",
+    });
+    expect(replyTexts(settledChildEvents)).toEqual(["WORKER_SHIPPED:canary-v1"]);
     expect(rootScripted.calls).toHaveLength(0);
   });
 });

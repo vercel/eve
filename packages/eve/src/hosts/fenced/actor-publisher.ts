@@ -70,7 +70,12 @@ export function createActorPublisher({
         return;
       }
       const entry = { publication, messages, progress: true } as const;
-      if (progress && (buffered.length > 0 || pending > 0)) {
+      if (
+        progress &&
+        (buffered.length > 0 ||
+          pending > 0 ||
+          (progress.kind === "stored" && publication.type === "call.progress"))
+      ) {
         buffered.push(entry);
         openSoon();
       } else {

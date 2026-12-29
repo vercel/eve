@@ -83,6 +83,7 @@ import { answerFromText } from "#shared/resolve-text.js";
 import { defined } from "#harness/facts.js";
 import { samePrincipal } from "#harness/hitl/sign-ins.js";
 import type { Principal } from "#protocol/session-events/envelope.js";
+import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import { commitDataFact } from "#harness/session-machine/data.js";
 import type {
   AuthorizationCallbackInput,
@@ -148,6 +149,7 @@ import type { JsonObject } from "#shared/json.js";
 import { normalizeEveAttributes } from "#shared/normalize-attributes.js";
 import { isRunInactive, isRunTargetGone } from "#shared/run-errors.js";
 import {
+  isSessionCommandHookToken,
   logicalSessionToken,
   sessionCommandHookToken,
   sessionInboxHookToken,
@@ -164,6 +166,7 @@ import {
   registerWorldQueueHandler,
   requireFencedWorld,
   type CreateSessionOptions,
+  type ExternalHookPayloadDecoder,
   type RunIo,
   type WorldSessionRecord,
 } from "./world-actor-io.js";
@@ -260,6 +263,47 @@ export interface HostedWorldActorRuntime extends Runtime {
   idle(): Promise<void>;
   registerQueueHandler(): Promise<boolean>;
   stepsRunning(sessionId: string): number;
+}
+
+export interface IgnoredSiblingDelivery {
+  readonly deliveryId: string;
+  readonly principal?: Principal;
+  readonly source?: DeliverySource;
+}
+
+interface TrackedSiblingBatch {
+  cancelled: boolean;
+  readonly deliveries: readonly IgnoredSiblingDelivery[];
+}
+
+const siblingDeliveriesByCommand = new WeakMap<object, TrackedSiblingBatch>();
+
+export function trackSiblingDeliveries(
+  command: object,
+  deliveries: readonly IgnoredSiblingDelivery[],
+): { readonly cancelled: () => boolean } {
+  const entry: TrackedSiblingBatch = { cancelled: false, deliveries };
+  siblingDeliveriesByCommand.set(command, entry);
+  return { cancelled: () => entry.cancelled };
+}
+
+function hasDeliverableParentContent(payload: DeliverPayload | undefined): boolean {
+  if (payload === undefined) return false;
+  return (
+    payload.message !== undefined ||
+    (payload.answers !== undefined && payload.answers.length > 0) ||
+    (payload.context !== undefined && payload.context.length > 0) ||
+    (payload.history !== undefined && payload.history.length > 0)
+  );
+}
+
+const SESSION_COMMAND_PREFIX = "eve:session:";
+const SESSION_COMMAND_SUFFIX = ":inbox";
+
+function sessionIdFromCommandHookToken(token: string): string | undefined {
+  return isSessionCommandHookToken(token)
+    ? token.slice(SESSION_COMMAND_PREFIX.length, token.length - SESSION_COMMAND_SUFFIX.length)
+    : undefined;
 }
 
 interface PersistedSubagentRuntimeTarget {
@@ -938,8 +982,42 @@ function sessionNotFoundError(sessionId: string): Error {
   });
 }
 
+function tryRequireAdapter(
+  registry: RuntimeChannelRegistry,
+  channelKey: string,
+  sessionId: string,
+): ChannelAdapter | undefined {
+  try {
+    return registry.require(channelKey, sessionId).adapter;
+  } catch {
+    return undefined;
+  }
+}
+
+function mergeDeliveredPayload<T extends DeliverPayload | RunInput["input"]>(
+  base: T,
+  delivered: DeliverPayload | RunInput["input"] | undefined,
+): T {
+  const deliveredHistory =
+    delivered !== undefined && "history" in delivered && delivered.history !== undefined
+      ? delivered.history
+      : base.history;
+  const baseAuth = "auth" in base ? base.auth : undefined;
+  return attachClientContext(
+    attachInputText(
+      {
+        ...(baseAuth !== undefined && { auth: baseAuth }),
+        ...delivered,
+        ...(deliveredHistory !== undefined && { history: deliveredHistory }),
+      } as T,
+      delivered !== undefined ? readInputText(delivered) : readInputText(base),
+    ),
+    (delivered !== undefined ? readClientContext(delivered) : undefined) ?? readClientContext(base),
+  );
+}
+
 function diffUserStateEntries(
-  before: Readonly<Record<string, unknown>>,
+  beforeJson: ReadonlyMap<string, string | undefined>,
   after: Readonly<Record<string, unknown>>,
 ): {
   readonly deletedUserStateKeys?: readonly string[];
@@ -948,11 +1026,11 @@ function diffUserStateEntries(
   const patch: Record<string, unknown> = {};
   const deleted: string[] = [];
   for (const [key, value] of Object.entries(after)) {
-    if (!(key in before) || JSON.stringify(before[key]) !== JSON.stringify(value)) {
+    if (!beforeJson.has(key) || beforeJson.get(key) !== JSON.stringify(value)) {
       patch[key] = value;
     }
   }
-  for (const key of Object.keys(before)) {
+  for (const key of beforeJson.keys()) {
     if (!(key in after)) {
       deleted.push(key);
     }
@@ -1061,9 +1139,12 @@ async function runChannelDeliver(input: {
     },
   });
   if (input.record?.userState !== undefined) {
-    await deserializeValidatedCoreEntries(input.record.userState, container);
+    await deserializeValidatedCoreEntries(structuredClone(input.record.userState), container);
   }
   const beforeUserState = splitSessionContext(serializeCoreEntries(container)).userState ?? {};
+  const beforeUserStateJson = new Map<string, string | undefined>(
+    Object.entries(beforeUserState).map(([k, v]) => [k, JSON.stringify(v)]),
+  );
   const existingPayloadAuth = "auth" in payload ? payload.auth : undefined;
   const deliverInput: DeliverPayload =
     input.auth === undefined || existingPayloadAuth !== undefined
@@ -1080,7 +1161,7 @@ async function runChannelDeliver(input: {
   );
   const afterUserState = splitSessionContext(serializeCoreEntries(container)).userState ?? {};
   const { deletedUserStateKeys, userStatePatch } = diffUserStateEntries(
-    beforeUserState,
+    beforeUserStateJson,
     afterUserState,
   );
   const afterStateJson = JSON.stringify(ctx.state);
@@ -1129,6 +1210,10 @@ export function createHostedWorldActorRuntime(
 export function createHostedWorldActorRuntimeInternal(
   options: HostedWorldActorRuntimeOptions = {},
   internalOptions: {
+    readonly createExternalHookDecoder?: (world: WorldPort) => ExternalHookPayloadDecoder;
+    readonly dispatchRootSession?: <TCommand extends SessionCommand>(
+      input: DispatchSessionInput<TCommand>,
+    ) => Promise<SessionCommandResult<TCommand>>;
     readonly registerHostRoute?: boolean;
     readonly resolveAliasSessionId?: (sessionId: string) => Promise<string | undefined>;
   } = {},
@@ -1189,7 +1274,13 @@ export function createHostedWorldActorRuntimeInternal(
         queueNamespace,
         world,
       },
-      { registerHostRoute: false },
+      {
+        ...(internalOptions.createExternalHookDecoder !== undefined && {
+          createExternalHookDecoder: internalOptions.createExternalHookDecoder,
+        }),
+        dispatchRootSession: (input) => dispatchSessionImpl(input),
+        registerHostRoute: false,
+      },
     ).runtime;
     childRuntimes.set(targetKey, created);
     if (childRuntimes.size > MAX_CHILD_RUNTIMES) {
@@ -1296,7 +1387,15 @@ export function createHostedWorldActorRuntimeInternal(
         const queueNamespace =
           options.queueNamespace ?? deriveEveWorldActorQueueNamespace(worldAgentKey);
         const openEventsChannel = await resolveOpenEventsChannel(world, options.openEventsChannel);
-        const io = createRunIo({ queueNamespace, world }, specVersion);
+        const decodeExternalHookPayload = internalOptions.createExternalHookDecoder?.(world);
+        const io = createRunIo(
+          {
+            ...(decodeExternalHookPayload !== undefined && { decodeExternalHookPayload }),
+            queueNamespace,
+            world,
+          },
+          specVersion,
+        );
         const prefix = queuePrefixOf(io.topic);
 
         let actor!: WorldAgentRuntime;
@@ -1320,6 +1419,14 @@ export function createHostedWorldActorRuntimeInternal(
           return true;
         };
 
+        const channels = agent.channels?.() ?? [];
+        const { registerAdHoc, registry } = createHostedChannelRegistry(channels);
+        const channelHost = createActorChannelHost(registry, {
+          bindContinuationAlias: async (sessionId, token) => {
+            await actor.bindContinuationAlias(sessionId, token);
+          },
+        });
+
         const lifecycle = createRuntimeStepLifecycle({
           ...(options.callbackBaseUrl !== undefined && {
             callbackBaseUrl: options.callbackBaseUrl,
@@ -1327,7 +1434,10 @@ export function createHostedWorldActorRuntimeInternal(
           deliverAuthorizationCallback: async (sessionId, callback) => {
             await deliverAuthCallback(sessionId, callback);
           },
-          resolveChannelAdapter: async (sessionId) => {
+          persistChannelState: (sessionId, state) => {
+            channelHost.stageLiveState(sessionId, JSON.parse(JSON.stringify(state)) as JsonObject);
+          },
+          resolveChannelAdapter: async (sessionId, resolveOptions) => {
             const record = await actor.getRecord(sessionId).catch(() => undefined);
             const binding = record?.channel;
             if (binding?.retired === true) return undefined;
@@ -1336,16 +1446,19 @@ export function createHostedWorldActorRuntimeInternal(
             )?.channelMeta;
             const channelKey = binding?.channelKey ?? pendingMeta?.channelKey;
             if (channelKey === undefined) return undefined;
-            try {
-              const adapter = registry.require(channelKey, sessionId).adapter;
-              const mergedState = {
+            const adapter = tryRequireAdapter(registry, channelKey, sessionId);
+            if (adapter === undefined) return undefined;
+            const includePending =
+              resolveOptions?.startingNewTurn === true || binding === undefined;
+            const staged = channelHost.readStagedLiveState(sessionId);
+            return {
+              ...adapter,
+              state: seedChannelState(adapter.state, {
                 ...binding?.state,
-                ...pendingMeta?.statePatch,
-              };
-              return { ...adapter, state: seedChannelState(adapter.state, mergedState) };
-            } catch {
-              return undefined;
-            }
+                ...(includePending ? pendingMeta?.statePatch : undefined),
+                ...staged,
+              }),
+            };
           },
           resolveChannelRuntime: () => exposedRuntime,
           sandbox: {
@@ -1353,14 +1466,6 @@ export function createHostedWorldActorRuntimeInternal(
             resolve: () => agent.sandbox(),
           },
           ...(options.toolStubHost !== undefined && { toolStubHost: options.toolStubHost }),
-        });
-
-        const channels = agent.channels?.() ?? [];
-        const { registerAdHoc, registry } = createHostedChannelRegistry(channels);
-        const channelHost = createActorChannelHost(registry, {
-          bindContinuationAlias: async (sessionId, token) => {
-            await actor.bindContinuationAlias(sessionId, token);
-          },
         });
         const sandboxAppRoot = agent.appRoot ?? agent.hostMetadata?.appRoot;
         const coreInput = toServerCoreAgentInput(
@@ -1435,6 +1540,7 @@ export function createHostedWorldActorRuntimeInternal(
           agentKey: worldAgentKey,
           channelHost,
           ...(codeRevision !== undefined && { codeRevision }),
+          ...(decodeExternalHookPayload !== undefined && { decodeExternalHookPayload }),
           extraContinuationDrivers: [workflowToolDriver],
           hostPorts: mergeCoreHost(baseCoreHost, {
             host: { stepLifecycle: lifecycle.port },
@@ -1645,10 +1751,38 @@ export function createHostedWorldActorRuntimeInternal(
     } as SessionCommandResult<TCommand>;
   };
 
+  const withInflightIdempotencyKey = async <T>(
+    sessionId: string,
+    idempotencyKey: string | undefined,
+    fn: (claimDeferred?: PromiseWithResolvers<boolean>) => Promise<T>,
+    onDuplicate?: () => Promise<T>,
+  ): Promise<T> => {
+    if (idempotencyKey === undefined) return await fn(undefined);
+    const inflightKey = `${sessionId}\0${idempotencyKey}`;
+    if (onDuplicate !== undefined) {
+      while (inFlightIdempotencyKeys.has(inflightKey)) {
+        if ((await inFlightIdempotencyKeys.get(inflightKey)) === true) {
+          return await onDuplicate();
+        }
+      }
+    }
+    const claimDeferred = Promise.withResolvers<boolean>();
+    inFlightIdempotencyKeys.set(inflightKey, claimDeferred.promise);
+    try {
+      return await fn(claimDeferred);
+    } finally {
+      if (inFlightIdempotencyKeys.get(inflightKey) === claimDeferred.promise) {
+        inFlightIdempotencyKeys.delete(inflightKey);
+      }
+      claimDeferred.resolve(false);
+    }
+  };
+
   const dispatchSessionImpl = async <TCommand extends SessionCommand>(
     input: DispatchSessionInput<TCommand>,
   ): Promise<SessionCommandResult<TCommand>> => {
     const sessionId = input.sessionId;
+    const siblingBatch = siblingDeliveriesByCommand.get(input.command);
     const command = identifyCommand(input.command);
     const ready = await ensureReady();
     const child = await resolveChildRuntimeForSession(ready, sessionId);
@@ -1656,52 +1790,43 @@ export function createHostedWorldActorRuntimeInternal(
       return await child.dispatchSession(input);
     }
     const { actor, agent, io, lifecycle, registry, world } = ready;
-    const sendIdempotencyKey = command.kind === "send" ? command.idempotencyKey : undefined;
-    const inflightKey =
-      sendIdempotencyKey !== undefined ? `${sessionId}\0${sendIdempotencyKey}` : undefined;
-    if (inflightKey !== undefined && command.kind === "send") {
-      while (inFlightIdempotencyKeys.has(inflightKey)) {
-        const accepted = await inFlightIdempotencyKeys.get(inflightKey);
-        if (accepted === true) {
-          const liveCheck = await readLiveSession(actor, world, sessionId, now);
-          if (!liveCheck.live) return inactiveCommandResult(command);
-          const dupDeliveryId =
-            command.delivery?.deliveryId ?? command.idempotencyKey ?? `d_${crypto.randomUUID()}`;
-          return settleDuplicateSend<TCommand>(
-            actor,
-            sessionId,
-            dupDeliveryId,
-            command.delivery?.channelKind ?? "channel",
-          );
-        }
-      }
-    }
-    const claimDeferred = inflightKey !== undefined ? Promise.withResolvers<boolean>() : undefined;
-    if (inflightKey !== undefined && claimDeferred !== undefined) {
-      inFlightIdempotencyKeys.set(inflightKey, claimDeferred.promise);
-    }
-    try {
-      return await dispatchSessionOwnedImpl({
-        actor,
-        agent,
-        claimDeferred,
-        command,
-        io,
-        lifecycle,
-        registry,
-        sessionId,
-        world,
-      });
-    } finally {
-      if (
-        inflightKey !== undefined &&
-        claimDeferred !== undefined &&
-        inFlightIdempotencyKeys.get(inflightKey) === claimDeferred.promise
-      ) {
-        inFlightIdempotencyKeys.delete(inflightKey);
-      }
-      claimDeferred?.resolve(false);
-    }
+    const sendCommand =
+      command.kind === "send"
+        ? (command as Extract<SessionCommand, { readonly kind: "send" }>)
+        : undefined;
+    return await withInflightIdempotencyKey(
+      sessionId,
+      sendCommand?.idempotencyKey,
+      (claimDeferred) =>
+        dispatchSessionOwnedImpl({
+          actor,
+          agent,
+          claimDeferred,
+          command,
+          io,
+          lifecycle,
+          registry,
+          sessionId,
+          siblingBatch,
+          world,
+        }),
+      sendCommand === undefined
+        ? undefined
+        : async () => {
+            const liveCheck = await readLiveSession(actor, world, sessionId, now);
+            if (!liveCheck.live) return inactiveCommandResult(command);
+            const dupDeliveryId =
+              sendCommand.delivery?.deliveryId ??
+              sendCommand.idempotencyKey ??
+              `d_${crypto.randomUUID()}`;
+            return settleDuplicateSend<TCommand>(
+              actor,
+              sessionId,
+              dupDeliveryId,
+              sendCommand.delivery?.channelKind ?? "channel",
+            );
+          },
+    );
   };
 
   const dispatchSessionOwnedImpl = async <TCommand extends SessionCommand>(input: {
@@ -1713,10 +1838,21 @@ export function createHostedWorldActorRuntimeInternal(
     readonly lifecycle: RuntimeStepLifecycle;
     readonly registry: RuntimeChannelRegistry;
     readonly sessionId: string;
+    readonly siblingBatch?: TrackedSiblingBatch;
     readonly world: WorldPort;
   }): Promise<SessionCommandResult<TCommand>> => {
-    const { actor, agent, claimDeferred, command, io, lifecycle, registry, sessionId, world } =
-      input;
+    const {
+      actor,
+      agent,
+      claimDeferred,
+      command,
+      io,
+      lifecycle,
+      registry,
+      sessionId,
+      siblingBatch,
+      world,
+    } = input;
     const live = await readLiveSession(actor, world, sessionId, now);
     if (command.kind !== "send" && !live.live) {
       return inactiveCommandResult(command);
@@ -1903,12 +2039,7 @@ export function createHostedWorldActorRuntimeInternal(
       const binding = currentRecord?.channel;
       const activeChannelKey = binding?.retired === true ? undefined : binding?.channelKey;
       if (activeChannelKey !== undefined) {
-        let adapter: ChannelAdapter | undefined;
-        try {
-          adapter = registry.require(activeChannelKey, sessionId).adapter;
-        } catch {
-          adapter = undefined;
-        }
+        const adapter = tryRequireAdapter(registry, activeChannelKey, sessionId);
         if (adapter !== undefined && typeof adapter.deliver === "function") {
           const outcome = await runChannelDeliver({
             adapter,
@@ -1979,29 +2110,9 @@ export function createHostedWorldActorRuntimeInternal(
               status: "accepted",
             } as SessionCommandResult<TCommand>;
           }
-          const deliveredHistory =
-            outcome.payload !== undefined &&
-            "history" in outcome.payload &&
-            outcome.payload.history !== undefined
-              ? outcome.payload.history
-              : sendCommand.payload.history;
-          const replacementPayload = attachClientContext(
-            attachInputText(
-              {
-                ...(sendCommand.payload.auth !== undefined && { auth: sendCommand.payload.auth }),
-                ...outcome.payload,
-                ...(deliveredHistory !== undefined && { history: deliveredHistory }),
-              } as DeliverPayload,
-              outcome.payload !== undefined
-                ? readInputText(outcome.payload)
-                : readInputText(sendCommand.payload),
-            ),
-            (outcome.payload !== undefined ? readClientContext(outcome.payload) : undefined) ??
-              readClientContext(sendCommand.payload),
-          );
           effectiveCommand = {
             ...sendCommand,
-            payload: replacementPayload,
+            payload: mergeDeliveredPayload(sendCommand.payload, outcome.payload),
           };
           if (outcome.stateChanged && outcome.statePatch !== undefined) {
             channelMeta = {
@@ -2040,37 +2151,159 @@ export function createHostedWorldActorRuntimeInternal(
       const effectiveAuth =
         effectiveCommand.auth !== undefined ? effectiveCommand.auth : effectiveCommand.payload.auth;
       const responderPrincipal = principalOf(effectiveAuth);
+      const activePrincipal = principalOf(currentRecord.auth?.current);
+      const allowTypedAnswer =
+        effectiveAuth === undefined ||
+        activePrincipal === undefined ||
+        samePrincipal(responderPrincipal, activePrincipal);
       const tables = storedProjection(currentRecord.state).view;
       const routed = routeDeliverPayload({
         payload: effectiveCommand.payload,
-        resolveMessage: true,
+        resolveMessage: allowTypedAnswer,
         state: currentRecord.state,
       });
+      const hasSelfContent = hasDeliverableParentContent(routed.forSelf);
       const answeredWorkflowAsks: { readonly interactionId: string }[] = [];
+      const workflowAskForwards: {
+        readonly control: string;
+        readonly message: WorkflowToolRunControlMessage;
+      }[] = [];
       const withdrawnWorkflowAsks: string[] = [];
+      const withdrawnWorkflowForwards: {
+        readonly control: string;
+        readonly message: WorkflowToolRunControlMessage;
+      }[] = [];
       const answeredIds = new Set<string>();
-      let localChildForwardIndex = 0;
       for (const child of routed.forChildren) {
         if (child.workflowAsk !== undefined) {
           for (const response of child.payload.answers) {
-            const answerMessage: WorkflowToolRunControlMessage = {
-              kind: "answer",
-              requestId: response.interactionId,
-              ...(effectiveAuth != null && { responderAuth: effectiveAuth }),
-              response: {
-                optionId: response.optionId,
-                ...(responderPrincipal !== undefined && { responder: responderPrincipal }),
-                status: "answered",
-                text: response.text,
+            workflowAskForwards.push({
+              control: child.workflowAsk.control,
+              message: {
+                kind: "answer",
+                requestId: response.interactionId,
+                ...(effectiveAuth != null && { responderAuth: effectiveAuth }),
+                response: {
+                  optionId: response.optionId,
+                  ...(responderPrincipal !== undefined && { responder: responderPrincipal }),
+                  status: "answered",
+                  text: response.text,
+                },
               },
-            };
-            await resumeRoutedHook(child.workflowAsk.control, answerMessage).catch((error) => {
-              if (!isRunTargetGone(error) && !isRunInactive(error)) throw error;
             });
             answeredWorkflowAsks.push({ interactionId: response.interactionId });
             answeredIds.add(response.interactionId);
           }
-        } else if (child.remote !== undefined) {
+        } else {
+          for (const answer of child.payload.answers) answeredIds.add(answer.interactionId);
+        }
+      }
+      if (allowTypedAnswer && routed.forSelf?.message !== undefined) {
+        for (const [interactionId, route] of relays) {
+          if (
+            route.workflowAsk !== undefined &&
+            !answeredIds.has(interactionId) &&
+            tables.interactions[interactionId]?.status === "open"
+          ) {
+            withdrawnWorkflowForwards.push({
+              control: route.workflowAsk.control,
+              message: {
+                kind: "withdrawn",
+                requestId: interactionId,
+              },
+            });
+            withdrawnWorkflowAsks.push(interactionId);
+          }
+        }
+      }
+      let supersededWaiting: readonly import("#execution/tools/workflow/continuation-state.js").WorkflowToolTaskSummary[] =
+        [];
+      if (
+        allowTypedAnswer &&
+        routed.forSelf?.message !== undefined &&
+        (routed.forSelf.answers === undefined || routed.forSelf.answers.length === 0) &&
+        answeredIds.size === 0 &&
+        activeTurnOf(currentRecord.state) !== undefined
+      ) {
+        const responded = unsettledResponseInteractionIds(tables);
+        const head = promptQueueHead(tables, (id) => responded.has(id));
+        const answerText = readAnswerText(routed.forSelf);
+        const answersHead =
+          head !== undefined &&
+          answerText !== undefined &&
+          answerFromText(answerText, head) !== undefined;
+        if (!answersHead) {
+          supersededWaiting = tasksAwaitingPerson(
+            tables,
+            currentRecord.state,
+            new Set([deliveryId]),
+          );
+        }
+      }
+      const deliverySource = deliverySourceFromMeta(sendCommand.delivery);
+      const shouldCancelParentTurn = routed.parentActions.some(
+        (action) => action.kind === "cancel-turn",
+      );
+      const typedAnswer = routed.forChildren.some((child) => child.message !== undefined);
+      const deliveryParts =
+        effectiveCommand.payload.message !== undefined
+          ? userPartsOf(effectiveCommand.payload.message)
+          : undefined;
+      if (
+        (routed.forChildren.length > 0 ||
+          withdrawnWorkflowAsks.length > 0 ||
+          supersededWaiting.length > 0 ||
+          shouldCancelParentTurn) &&
+        actor.settleRelayed !== undefined
+      ) {
+        const settledRelayed = await actor.settleRelayed(sessionId, {
+          ...(answeredWorkflowAsks.length > 0 && { answered: answeredWorkflowAsks }),
+          ...((!hasSelfContent ||
+            answeredWorkflowAsks.length > 0 ||
+            supersededWaiting.length > 0 ||
+            shouldCancelParentTurn) && {
+            delivery: {
+              deliveryId,
+              ...(deliveryParts !== undefined && { parts: deliveryParts }),
+              ...(responderPrincipal !== undefined && { principal: responderPrincipal }),
+              ...(deliverySource !== undefined && { source: deliverySource }),
+            },
+          }),
+          ...(siblingBatch !== undefined &&
+            siblingBatch.deliveries.length > 0 && {
+              ignoredOnCancel: siblingBatch.deliveries,
+            }),
+          ...(typedAnswer &&
+            effectiveAuth !== undefined && {
+              ...(effectiveCommand.preserveAuthAttributes !== undefined && {
+                preserveAuthAttributes: effectiveCommand.preserveAuthAttributes,
+              }),
+              turnAuth: effectiveAuth,
+            }),
+          ...(supersededWaiting.length > 0 && {
+            supersedeTasks: supersededWaiting.map((task) => task.id),
+          }),
+          ...(withdrawnWorkflowAsks.length > 0 && { withdrawn: withdrawnWorkflowAsks }),
+        });
+        if (settledRelayed.cancelled === true) {
+          if (siblingBatch !== undefined) siblingBatch.cancelled = true;
+          claimDeferred?.resolve(true);
+          return {
+            deliveryId,
+            sessionId,
+            status: "accepted",
+          } as SessionCommandResult<TCommand>;
+        }
+      }
+      for (const forward of workflowAskForwards) {
+        await resumeRoutedHook(forward.control, forward.message).catch((error) => {
+          if (!isRunTargetGone(error) && !isRunInactive(error)) throw error;
+        });
+      }
+      let localChildForwardIndex = 0;
+      for (const child of routed.forChildren) {
+        if (child.workflowAsk !== undefined) continue;
+        if (child.remote !== undefined) {
           const headers = await resolveRemoteAgentStreamHeaders({
             dynamicBinding: child.remote.dynamicBinding,
             name: child.remote.name,
@@ -2091,7 +2324,6 @@ export function createHostedWorldActorRuntimeInternal(
             remote: child.remote,
             responses,
           });
-          for (const answer of child.payload.answers) answeredIds.add(answer.interactionId);
         } else {
           const childTarget = child.childSessionInbox ?? child.childContinuationToken;
           const mappedAnswers = child.payload.answers.map((answer) => ({
@@ -2105,7 +2337,7 @@ export function createHostedWorldActorRuntimeInternal(
               ? deliveryId
               : `${deliveryId}_forwarded_${String(localChildForwardIndex)}`;
           localChildForwardIndex += 1;
-          await resumeRoutedHook(sessionInboxHookToken(logicalSessionToken(childTarget)), {
+          const forwardedCommand: Extract<SessionCommand, { readonly kind: "send" }> = {
             auth: effectiveAuth ?? null,
             delivery:
               sendCommand.delivery !== undefined
@@ -2117,86 +2349,48 @@ export function createHostedWorldActorRuntimeInternal(
                   },
             kind: "send",
             payload: { answers: mappedAnswers },
-          }).catch((error) => {
-            if (!isRunTargetGone(error) && !isRunInactive(error)) throw error;
-          });
-          for (const answer of child.payload.answers) answeredIds.add(answer.interactionId);
-        }
-      }
-      if (routed.forSelf?.message !== undefined) {
-        for (const [interactionId, route] of relays) {
-          if (
-            route.workflowAsk !== undefined &&
-            !answeredIds.has(interactionId) &&
-            tables.interactions[interactionId]?.status === "open"
-          ) {
-            const withdrawMessage: WorkflowToolRunControlMessage = {
-              kind: "withdrawn",
-              requestId: interactionId,
-            };
-            await resumeRoutedHook(route.workflowAsk.control, withdrawMessage).catch((error) => {
+          };
+          const directChildDispatch = isRootCompiledRuntime
+            ? dispatchSessionImpl
+            : internalOptions.dispatchRootSession;
+          let deliveredToChild = false;
+          if (directChildDispatch !== undefined) {
+            let targetChildSessionId = child.childSessionInbox?.sessionId;
+            if (targetChildSessionId === undefined && child.childContinuationToken.length > 0) {
+              targetChildSessionId =
+                sessionIdFromCommandHookToken(child.childContinuationToken) ??
+                (await resolveActiveSessionId(child.childContinuationToken).catch(
+                  () => undefined,
+                )) ??
+                (servedAgent !== undefined
+                  ? (
+                      await exposedRuntime
+                        .resolveContinuation(child.childContinuationToken)
+                        .catch(() => undefined)
+                    )?.sessionId
+                  : undefined);
+            }
+            if (targetChildSessionId !== undefined) {
+              const childResult = await directChildDispatch({
+                command: forwardedCommand,
+                sessionId: targetChildSessionId,
+              });
+              deliveredToChild = childResult.status === "accepted";
+            }
+          }
+          if (!deliveredToChild) {
+            await resumeRoutedHook(
+              sessionInboxHookToken(logicalSessionToken(childTarget)),
+              forwardedCommand,
+            ).catch((error) => {
               if (!isRunTargetGone(error) && !isRunInactive(error)) throw error;
             });
-            withdrawnWorkflowAsks.push(interactionId);
           }
         }
       }
-      let supersededWaiting: readonly import("#execution/tools/workflow/continuation-state.js").WorkflowToolTaskSummary[] =
-        [];
-      if (
-        routed.forSelf?.message !== undefined &&
-        (routed.forSelf.answers === undefined || routed.forSelf.answers.length === 0) &&
-        answeredIds.size === 0 &&
-        activeTurnOf(currentRecord.state) !== undefined
-      ) {
-        const activePrincipal = principalOf(currentRecord.auth?.current);
-        const canSupersede =
-          effectiveAuth === undefined ||
-          activePrincipal === undefined ||
-          samePrincipal(responderPrincipal, activePrincipal);
-        if (canSupersede) {
-          const responded = unsettledResponseInteractionIds(tables);
-          const head = promptQueueHead(tables, (id) => responded.has(id));
-          const answerText = readAnswerText(routed.forSelf);
-          const answersHead =
-            head !== undefined &&
-            answerText !== undefined &&
-            answerFromText(answerText, head) !== undefined;
-          if (!answersHead) {
-            supersededWaiting = tasksAwaitingPerson(
-              tables,
-              currentRecord.state,
-              new Set([deliveryId]),
-            );
-          }
-        }
-      }
-      const deliverySource = deliverySourceFromMeta(sendCommand.delivery);
-      const shouldCancelParentTurn = routed.parentActions.some(
-        (action) => action.kind === "cancel-turn",
-      );
-      if (
-        (routed.forChildren.length > 0 ||
-          withdrawnWorkflowAsks.length > 0 ||
-          supersededWaiting.length > 0 ||
-          shouldCancelParentTurn) &&
-        actor.settleRelayed !== undefined
-      ) {
-        await actor.settleRelayed(sessionId, {
-          ...(answeredWorkflowAsks.length > 0 && { answered: answeredWorkflowAsks }),
-          ...((routed.forSelf === undefined ||
-            supersededWaiting.length > 0 ||
-            shouldCancelParentTurn) && {
-            delivery: {
-              deliveryId,
-              ...(responderPrincipal !== undefined && { principal: responderPrincipal }),
-              ...(deliverySource !== undefined && { source: deliverySource }),
-            },
-          }),
-          ...(supersededWaiting.length > 0 && {
-            supersedeTasks: supersededWaiting.map((task) => task.id),
-          }),
-          ...(withdrawnWorkflowAsks.length > 0 && { withdrawn: withdrawnWorkflowAsks }),
+      for (const withdraw of withdrawnWorkflowForwards) {
+        await resumeRoutedHook(withdraw.control, withdraw.message).catch((error) => {
+          if (!isRunTargetGone(error) && !isRunInactive(error)) throw error;
         });
       }
       if (shouldCancelParentTurn) {
@@ -2208,7 +2402,7 @@ export function createHostedWorldActorRuntimeInternal(
           status: "accepted",
         } as SessionCommandResult<TCommand>;
       }
-      if (routed.forChildren.length > 0 && routed.forSelf === undefined) {
+      if (routed.forChildren.length > 0 && !hasSelfContent) {
         claimDeferred?.resolve(true);
         return {
           deliveryId,
@@ -2216,7 +2410,7 @@ export function createHostedWorldActorRuntimeInternal(
           status: "accepted",
         } as SessionCommandResult<TCommand>;
       }
-      if (routed.forChildren.length > 0 && routed.forSelf !== undefined) {
+      if (routed.forChildren.length > 0 && hasSelfContent && routed.forSelf !== undefined) {
         effectiveCommand = { ...effectiveCommand, payload: routed.forSelf };
       }
       if (supersededWaiting.length > 0) {
@@ -2483,204 +2677,176 @@ export function createHostedWorldActorRuntimeInternal(
     if (isRootCompiledRuntime) {
       rememberLru(sessionSubagentTargets, sessionId, null, MAX_SESSION_OWNER_CACHE);
     }
-    const initialInflightKey =
-      preparedInput.idempotencyKey !== undefined
-        ? `${sessionId}\0${preparedInput.idempotencyKey}`
-        : undefined;
-    const initialClaim =
-      initialInflightKey !== undefined ? Promise.withResolvers<boolean>() : undefined;
-    if (initialInflightKey !== undefined && initialClaim !== undefined) {
-      inFlightIdempotencyKeys.set(initialInflightKey, initialClaim.promise);
-    }
 
-    try {
-      if (preparedInput.channelMetadata !== undefined) {
-        lifecycle.setChannelMetadata(preparedInput.channelMetadata, sessionId);
-      }
-      if (preparedInput.parent !== undefined) {
-        lifecycle.setParentSession(preparedInput.parent, sessionId);
-      }
-      if (preparedInput.schedule !== undefined) {
-        lifecycle.setScheduleContext(preparedInput.schedule, sessionId);
-      }
-      if (preparedInput.toolStubs !== undefined) {
-        lifecycle.setToolStubs(preparedInput.toolStubs, sessionId);
-      }
-      if (options.callbackBaseUrl !== undefined) {
-        lifecycle.setCallbackBaseUrl(options.callbackBaseUrl, sessionId);
-      }
-
-      let channelMeta = resolveChannelMetaForRun(preparedInput, registerAdHocAdapter);
-      const initialDeliveryId = preparedInput.delivery?.deliveryId ?? preparedInput.idempotencyKey;
-      let effectiveInput = preparedInput;
-      let initialUserStatePatch: Readonly<Record<string, unknown>> | undefined;
-      let initialDeletedUserStateKeys: readonly string[] | undefined;
-      let initialDropped = false;
-      if (hasInitialDeliveryContent(preparedInput) && channelMeta !== undefined) {
-        let resolvedAdapter: ChannelAdapter | undefined;
-        try {
-          resolvedAdapter = ready.registry.require(channelMeta.channelKey, sessionId).adapter;
-        } catch {
-          resolvedAdapter = undefined;
+    return await withInflightIdempotencyKey(
+      sessionId,
+      preparedInput.idempotencyKey,
+      async (initialClaim) => {
+        if (preparedInput.channelMetadata !== undefined) {
+          lifecycle.setChannelMetadata(preparedInput.channelMetadata, sessionId);
         }
-        if (resolvedAdapter !== undefined && typeof resolvedAdapter.deliver === "function") {
-          const outcome = await runChannelDeliver({
-            adapter: resolvedAdapter,
-            auth: preparedInput.auth,
-            continuationToken: preparedInput.continuationToken,
-            initialState: channelMeta.statePatch,
-            initiatorAuth: preparedInput.initiatorAuth,
-            payload: preparedInput.input,
+        if (preparedInput.parent !== undefined) {
+          lifecycle.setParentSession(preparedInput.parent, sessionId);
+        }
+        if (preparedInput.schedule !== undefined) {
+          lifecycle.setScheduleContext(preparedInput.schedule, sessionId);
+        }
+        if (preparedInput.toolStubs !== undefined) {
+          lifecycle.setToolStubs(preparedInput.toolStubs, sessionId);
+        }
+        if (options.callbackBaseUrl !== undefined) {
+          lifecycle.setCallbackBaseUrl(options.callbackBaseUrl, sessionId);
+        }
+
+        let channelMeta = resolveChannelMetaForRun(preparedInput, registerAdHocAdapter);
+        const initialDeliveryId =
+          preparedInput.delivery?.deliveryId ?? preparedInput.idempotencyKey;
+        let effectiveInput = preparedInput;
+        let initialUserStatePatch: Readonly<Record<string, unknown>> | undefined;
+        let initialDeletedUserStateKeys: readonly string[] | undefined;
+        let initialDropped = false;
+        if (hasInitialDeliveryContent(preparedInput) && channelMeta !== undefined) {
+          const resolvedAdapter = tryRequireAdapter(
+            ready.registry,
+            channelMeta.channelKey,
             sessionId,
-            steeredBy: preparedInput.steeredBy,
-          });
-          initialUserStatePatch = outcome.userStatePatch;
-          initialDeletedUserStateKeys = outcome.deletedUserStateKeys;
-          initialDropped = outcome.dropped;
-          if (outcome.statePatch !== undefined) {
-            channelMeta = {
-              ...channelMeta,
-              statePatch: outcome.statePatch,
-            };
-          }
-          if (!outcome.dropped && outcome.payload !== undefined) {
-            const deliveredHistory =
-              "history" in outcome.payload && outcome.payload.history !== undefined
-                ? outcome.payload.history
-                : preparedInput.input.history;
-            const replacementInput = attachClientContext(
-              attachInputText(
-                {
-                  ...outcome.payload,
-                  ...(deliveredHistory !== undefined && { history: deliveredHistory }),
-                } as RunInput["input"],
-                readInputText(outcome.payload),
-              ),
-              readClientContext(outcome.payload) ?? readClientContext(preparedInput.input),
-            );
-            effectiveInput = {
-              ...preparedInput,
-              input: replacementInput,
-            };
-          }
-        }
-      }
-      if (!initialDropped && hasInitialDeliveryContent(effectiveInput)) {
-        const baseInitialStepInput = buildInitialStepInput(effectiveInput);
-        const contextPatch = initialContextPatchOf(effectiveSerializedContext);
-        const mergedPatch =
-          contextPatch !== undefined || initialUserStatePatch !== undefined
-            ? { ...contextPatch, ...initialUserStatePatch }
-            : undefined;
-        const stepInput =
-          mergedPatch !== undefined
-            ? ({ ...baseInitialStepInput, userStatePatch: mergedPatch } as HarnessStepInput)
-            : baseInitialStepInput;
-        await actor.deliver(sessionId, stepInput, {
-          ...(channelMeta !== undefined && { channelMeta }),
-          createSessionOptions,
-          detached: true,
-          ...(preparedInput.idempotencyKey !== undefined && {
-            idempotencyKey: preparedInput.idempotencyKey,
-          }),
-        });
-        initialClaim?.resolve(true);
-      } else {
-        const ts = now();
-        const contextSlice = splitSessionContext(effectiveSerializedContext);
-        const seededUserState = applyUserStatePatchToMap(
-          contextSlice.userState,
-          initialUserStatePatch,
-          initialDeletedUserStateKeys,
-        );
-        const wakeAt = sessionTimeoutMs !== undefined ? ts + sessionTimeoutMs : undefined;
-        const seededChannel: ChannelBindingRecord | undefined =
-          channelMeta === undefined
-            ? undefined
-            : {
-                auth: preparedInput.auth,
-                channelKey: channelMeta.channelKey,
-                ...(channelMeta.continuationToken !== undefined && {
-                  continuationToken: channelMeta.continuationToken,
-                }),
-                dispatchedSeq: -1,
-                state: channelMeta.statePatch ?? {},
-              };
-        const hasInitialHistory =
-          preparedInput.input.history !== undefined && preparedInput.input.history.length > 0;
-        const harnessState = hasInitialHistory
-          ? {
-              ...contextSlice.harnessState,
-              [INITIAL_HISTORY_STATE_KEY]: preparedInput.input.history,
-            }
-          : contextSlice.harnessState;
-        const { userState: _droppedSeededUserState, ...contextSliceRest } = contextSlice;
-        const seededRecord: WorldSessionRecord = {
-          ...createInitialSessionRecord(sessionId, ts, {
-            ...(rootSessionId !== undefined && { rootSessionId }),
-          }),
-          ...contextSliceRest,
-          ...(seededUserState !== undefined && { userState: seededUserState }),
-          ...(harnessState !== undefined && { harnessState }),
-          agentKey: worldAgentKey,
-          ...(seededChannel !== undefined && { channel: seededChannel }),
-          ...(wakeAt !== undefined && { idleTimeoutAt: wakeAt, wakeAt }),
-        };
-        await actor.seedSession(sessionId, seededRecord, {
-          createOptions: createSessionOptions,
-        });
-        if (
-          initialDropped &&
-          initialDeliveryId !== undefined &&
-          actor.settleControl !== undefined
-        ) {
-          inflight.track(
-            actor.settleControl(sessionId, {
-              deliveryId: initialDeliveryId,
-              outcome: "ignored",
-              source: preparedInput.delivery?.channelKind ?? preparedInput.adapter.kind,
-            }),
           );
-        }
-        initialClaim?.resolve(initialDropped);
-        if (wakeAt !== undefined && sessionTimeoutMs !== undefined) {
-          const handle = await io.open(sessionId, false);
-          if (handle !== undefined) {
-            await io
-              .enqueue(
-                handle,
-                {
-                  agentKey: worldAgentKey,
-                  eve: 1,
-                  reason: "alarm",
-                  sessionId,
-                  wakeAt,
-                },
-                {
-                  delaySeconds: Math.min(
-                    MAX_QUEUE_DELAY_SECONDS,
-                    Math.max(1, Math.ceil(sessionTimeoutMs / 1000)),
-                  ),
-                  idempotencyKey: `wake:${handle.runId}:${wakeAt}`,
-                },
-              )
-              .catch(() => undefined);
+          if (resolvedAdapter !== undefined && typeof resolvedAdapter.deliver === "function") {
+            const outcome = await runChannelDeliver({
+              adapter: resolvedAdapter,
+              auth: preparedInput.auth,
+              continuationToken: preparedInput.continuationToken,
+              initialState: channelMeta.statePatch,
+              initiatorAuth: preparedInput.initiatorAuth,
+              payload: preparedInput.input,
+              sessionId,
+              steeredBy: preparedInput.steeredBy,
+            });
+            initialUserStatePatch = outcome.userStatePatch;
+            initialDeletedUserStateKeys = outcome.deletedUserStateKeys;
+            initialDropped = outcome.dropped;
+            if (outcome.statePatch !== undefined) {
+              channelMeta = {
+                ...channelMeta,
+                statePatch: outcome.statePatch,
+              };
+            }
+            if (!outcome.dropped && outcome.payload !== undefined) {
+              effectiveInput = {
+                ...preparedInput,
+                input: mergeDeliveredPayload(preparedInput.input, outcome.payload),
+              };
+            }
           }
         }
-        triggerSessionPrewarm(ready, sessionId, preparedInput.auth);
-      }
+        if (!initialDropped && hasInitialDeliveryContent(effectiveInput)) {
+          const baseInitialStepInput = buildInitialStepInput(effectiveInput);
+          const contextPatch = initialContextPatchOf(effectiveSerializedContext);
+          const mergedPatch =
+            contextPatch !== undefined || initialUserStatePatch !== undefined
+              ? { ...contextPatch, ...initialUserStatePatch }
+              : undefined;
+          const stepInput =
+            mergedPatch !== undefined
+              ? ({ ...baseInitialStepInput, userStatePatch: mergedPatch } as HarnessStepInput)
+              : baseInitialStepInput;
+          await actor.deliver(sessionId, stepInput, {
+            ...(channelMeta !== undefined && { channelMeta }),
+            createSessionOptions,
+            detached: true,
+            ...(preparedInput.idempotencyKey !== undefined && {
+              idempotencyKey: preparedInput.idempotencyKey,
+            }),
+          });
+          initialClaim?.resolve(true);
+        } else {
+          const ts = now();
+          const contextSlice = splitSessionContext(effectiveSerializedContext);
+          const seededUserState = applyUserStatePatchToMap(
+            contextSlice.userState,
+            initialUserStatePatch,
+            initialDeletedUserStateKeys,
+          );
+          const wakeAt = sessionTimeoutMs !== undefined ? ts + sessionTimeoutMs : undefined;
+          const seededChannel: ChannelBindingRecord | undefined =
+            channelMeta === undefined
+              ? undefined
+              : {
+                  auth: preparedInput.auth,
+                  channelKey: channelMeta.channelKey,
+                  ...(channelMeta.continuationToken !== undefined && {
+                    continuationToken: channelMeta.continuationToken,
+                  }),
+                  dispatchedSeq: -1,
+                  state: channelMeta.statePatch ?? {},
+                };
+          const hasInitialHistory =
+            preparedInput.input.history !== undefined && preparedInput.input.history.length > 0;
+          const harnessState = hasInitialHistory
+            ? {
+                ...contextSlice.harnessState,
+                [INITIAL_HISTORY_STATE_KEY]: preparedInput.input.history,
+              }
+            : contextSlice.harnessState;
+          const { userState: _droppedSeededUserState, ...contextSliceRest } = contextSlice;
+          const seededRecord: WorldSessionRecord = {
+            ...createInitialSessionRecord(sessionId, ts, {
+              ...(rootSessionId !== undefined && { rootSessionId }),
+            }),
+            ...contextSliceRest,
+            ...(seededUserState !== undefined && { userState: seededUserState }),
+            ...(harnessState !== undefined && { harnessState }),
+            agentKey: worldAgentKey,
+            ...(seededChannel !== undefined && { channel: seededChannel }),
+            ...(wakeAt !== undefined && { idleTimeoutAt: wakeAt, wakeAt }),
+          };
+          await actor.seedSession(sessionId, seededRecord, {
+            createOptions: createSessionOptions,
+          });
+          if (
+            initialDropped &&
+            initialDeliveryId !== undefined &&
+            actor.settleControl !== undefined
+          ) {
+            inflight.track(
+              actor.settleControl(sessionId, {
+                deliveryId: initialDeliveryId,
+                outcome: "ignored",
+                source: preparedInput.delivery?.channelKind ?? preparedInput.adapter.kind,
+              }),
+            );
+          }
+          initialClaim?.resolve(initialDropped);
+          if (wakeAt !== undefined && sessionTimeoutMs !== undefined) {
+            const handle = await io.open(sessionId, false);
+            if (handle !== undefined) {
+              await io
+                .enqueue(
+                  handle,
+                  {
+                    agentKey: worldAgentKey,
+                    eve: 1,
+                    reason: "alarm",
+                    sessionId,
+                    wakeAt,
+                  },
+                  {
+                    delaySeconds: Math.min(
+                      MAX_QUEUE_DELAY_SECONDS,
+                      Math.max(1, Math.ceil(sessionTimeoutMs / 1000)),
+                    ),
+                    idempotencyKey: `wake:${handle.runId}:${wakeAt}`,
+                  },
+                )
+                .catch(() => undefined);
+            }
+          }
+          triggerSessionPrewarm(ready, sessionId, preparedInput.auth);
+        }
 
-      return sessionHandle(sessionId, initialDeliveryId, hasContinuation ? true : undefined);
-    } finally {
-      if (
-        initialInflightKey !== undefined &&
-        initialClaim !== undefined &&
-        inFlightIdempotencyKeys.get(initialInflightKey) === initialClaim.promise
-      ) {
-        inFlightIdempotencyKeys.delete(initialInflightKey);
-      }
-      initialClaim?.resolve(false);
-    }
+        return sessionHandle(sessionId, initialDeliveryId, hasContinuation ? true : undefined);
+      },
+    );
   };
 
   const baseRuntime: Runtime = {
@@ -2759,17 +2925,7 @@ export function createHostedWorldActorRuntimeInternal(
     },
 
     async getStreamTailIndex(sessionId: string): Promise<number> {
-      const { actor, world } = await ensureReady();
-      try {
-        const info = await actor.getStreamTailInfo(sessionId);
-        if (info.version === undefined) throw sessionNotFoundError(sessionId);
-        return info.tailIndex;
-      } catch (error) {
-        if (await isZeroRetentionEndedRun(world, sessionId)) {
-          throw sessionExpiredError(sessionId);
-        }
-        throw error;
-      }
+      return (await baseRuntime.getStreamTailInfo!(sessionId)).tailIndex;
     },
 
     async getStreamTailInfo(sessionId: string): Promise<SessionStreamTailInfo> {

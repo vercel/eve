@@ -35,6 +35,7 @@ export const DEFAULT_LEASE_MS = 30_000;
 export const DEFAULT_MAX_STEPS_PER_SLICE = 1;
 export const DEFAULT_MAX_STEPS_PER_TURN = 500;
 export const DELIVERED_ID_LIMIT = 256;
+const DELETED_USER_STATE_KEYS_STATE_KEY = "eve.runtime.deletedUserStateKeys";
 
 export type ActorOutcome = Pick<
   ActorDeliverResult,
@@ -416,6 +417,37 @@ function mergeChannelMeta(
   };
 }
 
+function mergeUserStatePatches(
+  batch: readonly PendingDelivery[],
+): Record<string, unknown> | undefined {
+  let merged: Record<string, unknown> | undefined;
+  let deleted: Set<string> | undefined;
+  for (const entry of batch) {
+    const patch = entry.userStatePatch;
+    if (patch === undefined) continue;
+    merged ??= {};
+    for (const [key, value] of Object.entries(patch)) {
+      if (key === DELETED_USER_STATE_KEYS_STATE_KEY) continue;
+      deleted?.delete(key);
+      merged[key] = value;
+    }
+    const rawDeleted = patch[DELETED_USER_STATE_KEYS_STATE_KEY];
+    if (Array.isArray(rawDeleted)) {
+      deleted ??= new Set<string>();
+      for (const key of rawDeleted) {
+        if (typeof key !== "string" || key.length === 0) continue;
+        delete merged[key];
+        deleted.add(key);
+      }
+    }
+  }
+  if (merged === undefined) return undefined;
+  if (deleted !== undefined && deleted.size > 0) {
+    merged[DELETED_USER_STATE_KEYS_STATE_KEY] = [...deleted];
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 function coalesceQueuedBatch(pending: readonly PendingDelivery[]): PendingDelivery | undefined {
   const first = pending[0];
   if (first === undefined || pending.length < 2 || !isCoalescableQueuedMessage(first)) {
@@ -451,12 +483,9 @@ function coalesceQueuedBatch(pending: readonly PendingDelivery[]): PendingDelive
   const inputTexts = batch.flatMap((entry) =>
     typeof entry.inputText === "string" && entry.inputText.length > 0 ? [entry.inputText] : [],
   );
-  let mergedUserStatePatch: Record<string, unknown> | undefined;
+  const mergedUserStatePatch = mergeUserStatePatches(batch);
   let mergedChannelMeta: ChannelDeliveryMeta | undefined;
   for (const entry of batch) {
-    if (entry.userStatePatch !== undefined) {
-      mergedUserStatePatch = { ...mergedUserStatePatch, ...entry.userStatePatch };
-    }
     mergedChannelMeta = mergeChannelMeta(mergedChannelMeta, entry.channelMeta);
   }
   const allStrings = batch.every((entry) => typeof entry.message === "string");

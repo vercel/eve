@@ -1,4 +1,5 @@
 import { legacySessionAliasToken } from "#backcompat/v30-handoff/adopt-world-actor.js";
+import { createLegacyV30ExternalHookDecoder } from "#backcompat/v30-handoff/wire-codec.js";
 import type {
   DispatchContinuationInput,
   RunHandle,
@@ -33,6 +34,7 @@ export function createDualHostedRuntime(options: DualHostedRuntimeOptions = {}):
   let resolveAdoptedRef: ((sessionId: string) => Promise<string | undefined>) | undefined;
   const { resolveRawContinuationAlias, runtime: worldActor } =
     createHostedWorldActorRuntimeInternal(options, {
+      createExternalHookDecoder: (world) => createLegacyV30ExternalHookDecoder(world),
       resolveAliasSessionId: (sessionId) =>
         resolveAdoptedRef === undefined ? Promise.resolve(undefined) : resolveAdoptedRef(sessionId),
     });
@@ -84,11 +86,15 @@ export function createDualHostedRuntime(options: DualHostedRuntimeOptions = {}):
       }
     | { readonly owner: "workflow"; readonly runtime: Runtime; readonly sessionId: string }
   > => {
+    const actorTarget = (targetSessionId: string) => ({
+      owner: "world-actor" as const,
+      runtime: worldActor,
+      sessionId: rememberActorTarget(sessionId, targetSessionId),
+    });
     const cachedActorTarget = actorSessions.get(sessionId);
-    if (cachedActorTarget !== undefined) {
-      rememberActorTarget(sessionId, cachedActorTarget);
-      return { owner: "world-actor", runtime: worldActor, sessionId: cachedActorTarget };
-    }
+    if (cachedActorTarget !== undefined) return actorTarget(cachedActorTarget);
+
+    let foundLegacyRun = false;
     const resolvedWorld = await resolveInstalledOrDefaultWorld(options.world).catch(
       () => undefined,
     );
@@ -98,31 +104,20 @@ export function createDualHostedRuntime(options: DualHostedRuntimeOptions = {}):
           .get(sessionId, { resolveData: "none" })
           .catch(() => undefined);
         if (run !== undefined) {
-          const workflowName = (run as { readonly workflowName?: string }).workflowName;
-          if (workflowName === WORKFLOW_NAME) {
-            rememberActorTarget(sessionId, sessionId);
-            return { owner: "world-actor", runtime: worldActor, sessionId };
+          if ((run as { readonly workflowName?: string }).workflowName === WORKFLOW_NAME) {
+            return actorTarget(sessionId);
           }
-          const adopted = await resolveAdoptedSessionId(sessionId).catch(() => undefined);
-          if (adopted !== undefined) {
-            rememberActorTarget(sessionId, adopted);
-            return { owner: "world-actor", runtime: worldActor, sessionId: adopted };
-          }
-          return { owner: "workflow", runtime: await getFallback(), sessionId };
+          foundLegacyRun = true;
         }
       } finally {
         await resolvedWorld.release?.();
       }
     }
     const adopted = await resolveAdoptedSessionId(sessionId).catch(() => undefined);
-    if (adopted !== undefined) {
-      rememberActorTarget(sessionId, adopted);
-      return { owner: "world-actor", runtime: worldActor, sessionId: adopted };
-    }
-    const actorVersion = await worldActor.getStreamVersion!(sessionId).catch(() => undefined);
-    if (actorVersion !== undefined) {
-      rememberActorTarget(sessionId, sessionId);
-      return { owner: "world-actor", runtime: worldActor, sessionId };
+    if (adopted !== undefined) return actorTarget(adopted);
+    if (!foundLegacyRun) {
+      const actorVersion = await worldActor.getStreamVersion!(sessionId).catch(() => undefined);
+      if (actorVersion !== undefined) return actorTarget(sessionId);
     }
     return { owner: "workflow", runtime: await getFallback(), sessionId };
   };

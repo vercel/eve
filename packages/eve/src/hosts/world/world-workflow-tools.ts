@@ -307,7 +307,6 @@ export function createWorldActorWakeDeliverer(
       {
         input: {
           continuationWakes: wakes,
-          deliveries: [{ deliveryId, parts: [] }],
           deliveryId,
         },
         kind: "input",

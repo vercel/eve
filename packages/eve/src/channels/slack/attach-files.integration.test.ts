@@ -240,11 +240,13 @@ async function runAttachHarness(
       expect(response.status).toBe(200);
       await Promise.all(pending);
     };
-    const waitForTurns = (count: number) => {
-      if (settledTurns >= count) return Promise.resolve();
-      return new Promise<void>((resolve) => {
-        turnWaiters.push({ count, resolve });
-      });
+    const waitForTurns = async (count: number) => {
+      if (settledTurns < count) {
+        await new Promise<void>((resolve) => {
+          turnWaiters.push({ count, resolve });
+        });
+      }
+      await runtime.idle();
     };
 
     await body({

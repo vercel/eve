@@ -1,3 +1,4 @@
+import { dehydrateStepArguments, deriveRunPayloadKeys } from "@workflow/core/serialization";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -5,6 +6,7 @@ import {
   LEGACY_SESSION_ALIAS_PREFIX,
   legacySessionAliasToken,
 } from "#backcompat/v30-handoff/adopt-world-actor.js";
+import { createLegacyV30ExternalHookDecoder } from "#backcompat/v30-handoff/wire-codec.js";
 import type { Runtime, SessionAuthContext } from "#channel/types.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createDurableSessionState } from "#execution/durable-session-store.js";
@@ -934,7 +936,10 @@ describe("1.30 -> WorldActor handoff adoption", () => {
       { inBand: false },
     );
 
-    const io = createRunIo({ world }, 9);
+    const io = createRunIo(
+      { decodeExternalHookPayload: createLegacyV30ExternalHookDecoder(world), world },
+      9,
+    );
     const handle = (await io.open(adopted.runId, false))!;
     const loaded = await io.load(handle);
     expect(loaded.record?.pendingInputs.map((entry) => entry.deliveryId)).toEqual([
@@ -1334,6 +1339,7 @@ describe("1.30 -> WorldActor handoff adoption", () => {
     const actor = createWorldActorRuntime({
       ...core,
       agentKey: agentName,
+      decodeExternalHookPayload: createLegacyV30ExternalHookDecoder(world),
       now: () => clock,
       world,
     });
@@ -1464,5 +1470,99 @@ describe("1.30 -> WorldActor handoff adoption", () => {
     expect(await actor.handleQueueMessage(emptyWake.message)).toBeUndefined();
     expect(legacyHooks.has(emptyStablePhysical)).toBe(false);
     expect((await actor.getRecord(emptyAdopted.runId))?.handoverDrainUntil).toBeUndefined();
+  });
+
+  it("propagates transient getEncryptionKeyForRun failures during external handover decoding instead of advancing past the event", async () => {
+    const base = createMemoryWorld();
+    cleanups.push(() => base.close());
+    const runKey = crypto.getRandomValues(new Uint8Array(32));
+    let failKeyLookup = false;
+    const world: WorldPort = {
+      ...base,
+      async getEncryptionKeyForRun() {
+        if (failKeyLookup) {
+          throw new Error("Transient KMS outage");
+        }
+        return runKey;
+      },
+    };
+
+    const oldSessionId = mintWorldRunId(base);
+    const channelToken = "slack:C995:T995";
+    const stablePhysical = sessionInboxHookToken(sessionCommandHookToken(oldSessionId));
+
+    const adopted = await adoptLegacyV30SessionIntoWorldActorStep(
+      {
+        activationToken: `${oldSessionId}:handoff:0`,
+        attemptKey: `${oldSessionId}:0`,
+        checkpoint: makeV21Checkpoint(oldSessionId, channelToken),
+        hookTokens: [sessionCommandHookToken(oldSessionId)],
+        kind: "handoff",
+        reason: "prewarm",
+        sessionId: oldSessionId,
+      },
+      { agentKey: "kms-transient-agent", world },
+    );
+    expect(adopted.adopted).toBe(true);
+    if (!adopted.adopted) throw new Error("Expected adoption to succeed");
+
+    const encryptedHandover = await dehydrateStepArguments(
+      {
+        attemptKey: `${oldSessionId}:0`,
+        final: true,
+        index: 0,
+        kind: "handover",
+        payloads: [
+          {
+            auth: aliceAuth,
+            kind: "send",
+            payload: { message: "Encrypted handover survives transient KMS outage" },
+          },
+        ],
+      },
+      adopted.runId,
+      await deriveRunPayloadKeys(runKey),
+    );
+    if (!(encryptedHandover instanceof Uint8Array)) {
+      throw new Error("Expected encrypted handover payload to be Uint8Array.");
+    }
+    expect(new TextDecoder().decode(encryptedHandover.subarray(0, 4))).toBe("encr");
+
+    await base.events.create(
+      adopted.runId,
+      {
+        correlationId: "hook_legacy_encrypted_part",
+        eventData: { payload: encryptedHandover, token: stablePhysical },
+        eventType: "hook_received",
+        specVersion: 9,
+      },
+      { inBand: false },
+    );
+
+    const io = createRunIo(
+      { decodeExternalHookPayload: createLegacyV30ExternalHookDecoder(world), world },
+      9,
+    );
+    const handle = (await io.open(adopted.runId, false))!;
+
+    failKeyLookup = true;
+    await expect(io.load(handle)).rejects.toThrow("Transient KMS outage");
+    await expect(
+      io.cas(handle, (existing) => ({
+        kind: "write",
+        record: { ...existing!, updatedAt: Date.now() },
+        result: true,
+      })),
+    ).rejects.toThrow("Transient KMS outage");
+
+    failKeyLookup = false;
+    const recovered = await io.load(handle);
+    expect(recovered.record?.pendingInputs.map((entry) => entry.deliveryId)).toEqual([
+      `handover:${oldSessionId}:part:0:0`,
+    ]);
+    expect(recovered.record?.pendingInputs.map((entry) => entry.message)).toEqual([
+      "Encrypted handover survives transient KMS outage",
+    ]);
+    expect(io.isHandoverFinalized(handle)).toBe(true);
   });
 });

@@ -350,11 +350,17 @@ export interface ActorChannelHostOptions {
   readonly bindContinuationAlias?: (sessionId: string, token: string) => Promise<void>;
 }
 
+export interface RuntimeActorChannelHost extends ActorChannelHost {
+  readStagedLiveState(sessionId: string): JsonObject | undefined;
+  stageLiveState(sessionId: string, state: JsonObject): void;
+}
+
 export function createActorChannelHost(
   registry: RuntimeChannelRegistry,
   options?: ActorChannelHostOptions,
-): ActorChannelHost {
+): RuntimeActorChannelHost {
   const liveSlices = new WeakMap<object, LiveSliceState>();
+  const stagedLiveStates = new Map<string, JsonObject>();
 
   const requireAdapter = (
     binding: ChannelBindingRecord,
@@ -494,6 +500,11 @@ export function createActorChannelHost(
         };
       }
       const live = ensureLiveSlice(drive, adapter, binding, sessionId);
+      const staged = stagedLiveStates.get(sessionId);
+      if (staged !== undefined) {
+        stagedLiveStates.delete(sessionId);
+        live.state = seedChannelState(adapter.state, staged);
+      }
       const view = copyView(beforeView);
       const reader = createEventReader();
       let sawEnded = ended;
@@ -639,6 +650,16 @@ export function createActorChannelHost(
         });
         return baseBinding;
       }
+    },
+    readStagedLiveState(sessionId: string) {
+      return stagedLiveStates.get(sessionId);
+    },
+    stageLiveState(sessionId: string, state: JsonObject) {
+      if (stagedLiveStates.size >= 2048 && !stagedLiveStates.has(sessionId)) {
+        const oldest = stagedLiveStates.keys().next().value;
+        if (oldest !== undefined) stagedLiveStates.delete(oldest);
+      }
+      stagedLiveStates.set(sessionId, state);
     },
   };
 }

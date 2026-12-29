@@ -1,4 +1,3 @@
-import { buildConversationContext } from "#channel/conversation-context.js";
 import type {
   DeliverHookPayload,
   LineStreamOptions,
@@ -11,9 +10,6 @@ import type {
 } from "#channel/types.js";
 import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
-import { ContextContainer } from "#context/container.js";
-import { ConversationContextKey } from "#context/conversation-context.js";
-import { AuthKey, ChannelInstrumentationKey, ParentTraceContextKey } from "#context/keys.js";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
 import {
   registerHost,
@@ -39,20 +35,20 @@ import { createStoredLineStore, type StoredLineStore } from "#hosts/fenced/sessi
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import {
   createHostedWorldActorRuntime,
+  trackSiblingDeliveries,
   type HostedWorldActorRuntime,
 } from "#hosts/world/hosted-runtime.js";
 import { createMemoryWorld, type MemoryWorld } from "#hosts/world/memory-world.js";
 import { isWakeInput } from "#hosts/world/world-actor.js";
 import {
   ALIAS_TOKEN_PREFIX,
+  eveStreamName,
   parseStreamEntry,
   queuePrefixOf,
   registerWorldQueueHandler,
   unwrapSingleFrame,
 } from "#hosts/world/world-actor-io.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
-import { initializeSessionInstrumentation } from "#instrumentation/runtime.js";
-import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { createEventReader } from "#protocol/session-lines.js";
@@ -198,28 +194,6 @@ function readHeldAgent(id: string, fallback: SessionAgent): SessionAgent {
   }
 }
 
-function isZeroRetentionSession(agent: SessionAgent | undefined, input: RunInput): boolean {
-  if (agent?.settings.retention === 0) return true;
-  if (agent?.settings.retention === "default") return false;
-  const ctx = new ContextContainer();
-  ctx.set(AuthKey, input.auth);
-  ctx.set(
-    ConversationContextKey,
-    buildConversationContext(input, resolveInstrumentationEnvironment()),
-  );
-  if (input.channelMetadata !== undefined) {
-    ctx.set(ChannelInstrumentationKey, input.channelMetadata);
-  }
-  if (input.parentTraceContext !== undefined) {
-    ctx.set(ParentTraceContextKey, input.parentTraceContext);
-  }
-  const decision = initializeSessionInstrumentation({
-    agentName: agent?.id ?? "agent",
-    ctx,
-  });
-  return !(decision.action === "record" && decision.recordInputs && decision.recordOutputs);
-}
-
 function wrapLocalWorld(
   baseWorld: MemoryWorld,
   store: StoredLineStore | undefined,
@@ -240,7 +214,7 @@ function wrapLocalWorld(
     return next;
   };
   const mirrorChunks = (runId: string, name: string, chunks: readonly Uint8Array[]) => {
-    if (store === undefined || name !== `strm_${runId.slice("wrun_".length)}_eve`) {
+    if (store === undefined || name !== eveStreamName(runId)) {
       return Promise.resolve();
     }
     return serialize(runId, async () => {
@@ -264,7 +238,7 @@ function wrapLocalWorld(
       ...baseWorld.streams,
       async close(runId, name) {
         await baseWorld.streams.close(runId, name);
-        if (name !== `strm_${runId.slice("wrun_".length)}_eve`) return;
+        if (name !== eveStreamName(runId)) return;
         const shouldExpire = zeroRetentionRuns.delete(runId);
         if (store !== undefined) {
           await serialize(runId, async () => {
@@ -479,35 +453,52 @@ export function createLocalRuntime(
             const payloads = deliver.payloads.length > 0 ? deliver.payloads : [{}];
             for (let i = 0; i < payloads.length; i += 1) {
               const meta = deliver.deliveryMetadata?.[i];
-              const result = await dispatchAnySession({
-                command: {
-                  ...(deliver.auth !== undefined && { auth: deliver.auth }),
-                  ...(deliver.caller !== undefined && { caller: deliver.caller }),
-                  ...(meta !== undefined && {
-                    delivery: {
-                      channelKind: meta.channelKind,
-                      channelName: meta.channelName,
-                      deliveryId: meta.deliveryId,
+              const sendCommand: SessionCommand = {
+                ...(deliver.auth !== undefined && { auth: deliver.auth }),
+                ...(deliver.caller !== undefined && { caller: deliver.caller }),
+                ...(meta !== undefined && {
+                  delivery: {
+                    channelKind: meta.channelKind,
+                    channelName: meta.channelName,
+                    deliveryId: meta.deliveryId,
+                  },
+                }),
+                ...(deliver.idempotencyKey !== undefined &&
+                  i === 0 && { idempotencyKey: deliver.idempotencyKey }),
+                kind: "send",
+                payload: payloads[i]!,
+                ...(deliver.principalPolicy !== undefined && {
+                  principalPolicy: deliver.principalPolicy,
+                }),
+                ...(deliver.preserveAuthAttributes !== undefined && {
+                  preserveAuthAttributes: deliver.preserveAuthAttributes,
+                }),
+                ...(deliver.reply !== undefined && { reply: deliver.reply }),
+                ...(deliver.schedule !== undefined && { schedule: deliver.schedule }),
+                ...(deliver.steeredBy !== undefined && { steeredBy: deliver.steeredBy }),
+                ...(deliver.turnPolicy !== undefined && { turnPolicy: deliver.turnPolicy }),
+              };
+              const remainingSiblings = (deliver.deliveryMetadata ?? [])
+                .filter((entry, entryIndex) => (entry.payloadIndex ?? entryIndex) > i)
+                .map((entry) => ({
+                  deliveryId: entry.deliveryId,
+                  ...(entry.channelKind !== undefined && {
+                    source: {
+                      channel: entry.channelKind,
+                      ...(entry.channelName !== undefined && { channelName: entry.channelName }),
                     },
                   }),
-                  ...(deliver.idempotencyKey !== undefined &&
-                    i === 0 && { idempotencyKey: deliver.idempotencyKey }),
-                  kind: "send",
-                  payload: payloads[i]!,
-                  ...(deliver.principalPolicy !== undefined && {
-                    principalPolicy: deliver.principalPolicy,
-                  }),
-                  ...(deliver.preserveAuthAttributes !== undefined && {
-                    preserveAuthAttributes: deliver.preserveAuthAttributes,
-                  }),
-                  ...(deliver.reply !== undefined && { reply: deliver.reply }),
-                  ...(deliver.schedule !== undefined && { schedule: deliver.schedule }),
-                  ...(deliver.steeredBy !== undefined && { steeredBy: deliver.steeredBy }),
-                  ...(deliver.turnPolicy !== undefined && { turnPolicy: deliver.turnPolicy }),
-                },
+                }));
+              const tracked =
+                remainingSiblings.length > 0
+                  ? trackSiblingDeliveries(sendCommand, remainingSiblings)
+                  : undefined;
+              const result = await dispatchAnySession({
+                command: sendCommand,
                 sessionId,
               });
               if (result.status !== "accepted") return "gone";
+              if (tracked?.cancelled() === true) return "delivered";
             }
             return "delivered";
           }
@@ -817,10 +808,6 @@ export function createLocalRuntime(
             sessionOwnerHosted.set(handle.sessionId, () => rt);
           }
           sessionOwnerLocal.set(handle.sessionId, exposed);
-          const effectiveAgent = latest?.agent ?? cfg.agent;
-          if (isZeroRetentionSession(effectiveAgent, input)) {
-            zeroRetentionRuns.add(handle.sessionId);
-          }
         }
         return handle;
       },

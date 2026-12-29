@@ -1,17 +1,8 @@
-import type { DeliverHookPayload, DeliverPayload, SessionCommand } from "#channel/types.js";
 import type { CoreControl } from "#execution/core/core-step.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import type { HarnessStepInput, SubmittedAnswer } from "#harness/types.js";
-import type { StoredLine, UserPart } from "#protocol/session-events/envelope.js";
+import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { eveGlobal } from "#shared/eve-global.js";
-import { isObject } from "#shared/guards.js";
-import type { JsonObject } from "#shared/json.js";
-import type { MessageContent } from "#shared/message-content.js";
 import { truncateForTag } from "#shared/normalize-attributes.js";
-import {
-  isSessionInboxHookToken,
-  logicalSessionInboxToken,
-} from "#shared/session-inbox-address.js";
 import { createUlid as ulid } from "#shared/ulid.js";
 import {
   concatBytes,
@@ -45,7 +36,6 @@ import {
   HISTORY_CHUNK_SIZE,
   mergeCancelRequested,
   saveHistoryChunks,
-  toPendingDelivery,
   type PendingDelivery,
   type SessionRecord,
 } from "#hosts/fenced/session-record.js";
@@ -227,12 +217,30 @@ export interface SeedSessionOptions {
   readonly history?: readonly HarnessModelMessage[];
 }
 
+export interface ExternalHookDecodeInput {
+  readonly event: WorldEvent;
+  readonly fallbackDecrypt: (bytes: Uint8Array) => Promise<Uint8Array | undefined>;
+  readonly runId: string;
+  readonly sessionId: string;
+  readonly slot: number;
+}
+
+export interface ExternalHookDecodeResult {
+  readonly disposeHookId?: string;
+  readonly entries: readonly MailboxEntry[];
+}
+
+export type ExternalHookPayloadDecoder = (
+  input: ExternalHookDecodeInput,
+) => Promise<ExternalHookDecodeResult | undefined>;
+
 export interface WorldIoConfig {
   readonly world: WorldPort;
   readonly blobStore?: BlobStore;
   readonly createSessionOptions?:
     | CreateSessionOptions
     | ((sessionId: string) => CreateSessionOptions | undefined);
+  readonly decodeExternalHookPayload?: ExternalHookPayloadDecoder;
   readonly encryption?: WorldEncryption;
   readonly getEncryptionKeyForRun?: (
     runId: string,
@@ -528,11 +536,6 @@ function* drainEphemeral(
   }
 }
 
-export interface AddressedMailboxEntry {
-  readonly entry: MailboxEntry;
-  readonly resumeId: string;
-}
-
 type HookDisposeEvent =
   | WorldEventCreate
   | {
@@ -546,267 +549,6 @@ type HookDisposeEventCreator = (
   data: HookDisposeEvent,
   params?: Parameters<WorldPort["events"]["create"]>[2],
 ) => ReturnType<WorldPort["events"]["create"]>;
-
-type InboxInputEnvelope = Pick<
-  DeliverHookPayload | Extract<SessionCommand, { readonly kind: "send" }>,
-  | "auth"
-  | "idempotencyKey"
-  | "preserveAuthAttributes"
-  | "principalPolicy"
-  | "reply"
-  | "steeredBy"
-  | "turnPolicy"
->;
-
-interface DecodedMailboxEvent {
-  readonly disposeHookId?: string;
-  readonly entries: readonly MailboxEntry[];
-}
-
-const EXTERNAL_ENCR_PREFIX_BYTES = 4;
-const EXTERNAL_AES_GCM_NONCE_BYTES = 12;
-const EXTERNAL_AES_GCM_TAG_BITS = 128;
-
-function hasAsciiPrefix(bytes: Uint8Array, prefix: string): boolean {
-  if (bytes.byteLength < prefix.length) return false;
-  for (let i = 0; i < prefix.length; i += 1) {
-    if (bytes[i] !== prefix.charCodeAt(i)) return false;
-  }
-  return true;
-}
-
-function resolveDevalueNode(table: readonly unknown[], value: unknown, depth = 0): unknown {
-  if (depth > 32 || typeof value !== "number") return value;
-  if (value === -1) return undefined;
-  if (value === -2) return Number.NaN;
-  if (value === -3) return Number.POSITIVE_INFINITY;
-  if (value === -4) return Number.NEGATIVE_INFINITY;
-  if (value === -5) return -0;
-  if (value < 0 || value >= table.length) return undefined;
-  const entry = table[value];
-  if (Array.isArray(entry)) {
-    if (entry.length >= 2 && typeof entry[0] === "string") {
-      if (entry[0] === "Date" && typeof entry[1] === "string") return new Date(entry[1]);
-      if (entry[0] === "NullProto" && typeof entry[1] === "number") {
-        return resolveDevalueNode(table, entry[1], depth + 1);
-      }
-      return undefined;
-    }
-    return entry.map((item) =>
-      typeof item === "number" ? resolveDevalueNode(table, item, depth + 1) : item,
-    );
-  }
-  if (isObject(entry)) {
-    const resolved: Record<string, unknown> = {};
-    for (const [key, ref] of Object.entries(entry)) {
-      const child = typeof ref === "number" ? resolveDevalueNode(table, ref, depth + 1) : ref;
-      if (child !== undefined) resolved[key] = child;
-    }
-    return resolved;
-  }
-  return entry;
-}
-
-function decodeDevalueBytes(bytes: Uint8Array): unknown {
-  if (!hasAsciiPrefix(bytes, "devl") || bytes.byteLength < 5) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(text.decode(bytes.subarray(4)));
-    if (!Array.isArray(parsed) || parsed.length === 0) return undefined;
-    return resolveDevalueNode(parsed, 0);
-  } catch {
-    return undefined;
-  }
-}
-
-function userPartsOfMessage(message: MessageContent): UserPart[] {
-  if (typeof message === "string") return [{ kind: "text", text: message }];
-  const parts: UserPart[] = [];
-  for (const part of message) {
-    if (part.type === "text") {
-      parts.push({ kind: "text", text: part.text });
-    } else {
-      parts.push({
-        kind: "file",
-        mediaType: part.mediaType,
-        ...(part.filename !== undefined && { filename: part.filename }),
-      });
-    }
-  }
-  return parts;
-}
-
-function deliveryIdForPayload(
-  metadata: readonly unknown[] | undefined,
-  index: number,
-): string | undefined {
-  if (metadata === undefined) return undefined;
-  for (const entry of metadata) {
-    if (
-      isObject(entry) &&
-      entry.payloadIndex === index &&
-      typeof entry.deliveryId === "string" &&
-      entry.deliveryId.length > 0
-    ) {
-      return entry.deliveryId;
-    }
-  }
-  const positional = metadata[index];
-  if (
-    isObject(positional) &&
-    (positional.payloadIndex === undefined || positional.payloadIndex === index) &&
-    typeof positional.deliveryId === "string" &&
-    positional.deliveryId.length > 0
-  ) {
-    return positional.deliveryId;
-  }
-  return undefined;
-}
-
-function buildInboxInputEntry(
-  body: DeliverPayload,
-  envelope: InboxInputEnvelope,
-  deliveryId: string,
-  idempotencyKey?: string,
-): AddressedMailboxEntry {
-  const answers: SubmittedAnswer[] | undefined =
-    body.answers !== undefined && body.answers.length > 0
-      ? body.answers.map((answer, answerIndex) => ({
-          deliveryId,
-          interactionId: answer.interactionId,
-          ...(answer.optionId !== undefined && { optionId: answer.optionId }),
-          responder: envelope.auth ?? body.auth ?? null,
-          responseId: `r_${deliveryId}_${answerIndex}`,
-          ...(answer.text !== undefined && { text: answer.text }),
-        }))
-      : undefined;
-  const effectiveAuth = envelope.auth !== undefined ? envelope.auth : body.auth;
-  const parts = body.message !== undefined ? userPartsOfMessage(body.message) : [];
-  const stepInput: HarnessStepInput = {
-    ...(answers !== undefined && { answers }),
-    ...(effectiveAuth !== undefined && { auth: effectiveAuth }),
-    ...(body.context !== undefined && body.context.length > 0 && { context: body.context }),
-    deliveries: [{ deliveryId, parts, ...(envelope.reply === true && { reply: true }) }],
-    ...(body.history !== undefined && body.history.length > 0 && { history: body.history }),
-    ...(body.message !== undefined && { message: body.message }),
-    ...(isObject(body.metadata) && { metadata: body.metadata as JsonObject }),
-    ...(body.outputSchema !== undefined && { outputSchema: body.outputSchema }),
-    ...(envelope.preserveAuthAttributes !== undefined && {
-      preserveAuthAttributes: envelope.preserveAuthAttributes,
-    }),
-    ...(envelope.principalPolicy !== undefined && { principalPolicy: envelope.principalPolicy }),
-    ...(envelope.steeredBy !== undefined &&
-      envelope.steeredBy.length > 0 && { steeredBy: envelope.steeredBy }),
-    ...(envelope.turnPolicy !== undefined && { turnPolicy: envelope.turnPolicy }),
-  };
-  const pending = toPendingDelivery(stepInput);
-  return {
-    entry: {
-      input: idempotencyKey !== undefined ? { ...pending, idempotencyKey } : pending,
-      kind: "input",
-    },
-    resumeId: deliveryId,
-  };
-}
-
-export function translateInboxPayloadsToMailbox(
-  payloads: readonly unknown[],
-  nextFallbackId: () => string,
-): readonly AddressedMailboxEntry[] {
-  const entries: AddressedMailboxEntry[] = [];
-  for (const raw of payloads) {
-    if (!isObject(raw) || typeof raw.kind !== "string") continue;
-    if (raw.kind === "cancel") {
-      const id = nextFallbackId();
-      entries.push({
-        entry: {
-          kind: "cancel",
-          ...(typeof raw.turnId === "string" && { turnId: raw.turnId }),
-        },
-        resumeId: id,
-      });
-    } else if (raw.kind === "clear") {
-      const controlId = nextFallbackId();
-      entries.push({
-        entry: { control: "clear", controlId, kind: "control" },
-        resumeId: controlId,
-      });
-    } else if (raw.kind === "compact") {
-      const controlId = nextFallbackId();
-      entries.push({
-        entry: { control: "compact", controlId, kind: "control" },
-        resumeId: controlId,
-      });
-    } else if (raw.kind === "reset") {
-      const controlId = nextFallbackId();
-      entries.push({
-        entry: {
-          control: {
-            kind: "end",
-            ...(typeof raw.reason === "string" && { reason: raw.reason }),
-          },
-          controlId,
-          kind: "control",
-        },
-        resumeId: controlId,
-      });
-    } else if (raw.kind === "send" && isObject(raw.payload)) {
-      const envelope = raw as InboxInputEnvelope;
-      const deliveryMeta = isObject(raw.delivery) ? raw.delivery : undefined;
-      const deliveryId =
-        typeof deliveryMeta?.deliveryId === "string" && deliveryMeta.deliveryId.length > 0
-          ? deliveryMeta.deliveryId
-          : nextFallbackId();
-      const idempotencyKey =
-        typeof envelope.idempotencyKey === "string" && envelope.idempotencyKey.length > 0
-          ? envelope.idempotencyKey
-          : undefined;
-      entries.push(
-        buildInboxInputEntry(raw.payload as DeliverPayload, envelope, deliveryId, idempotencyKey),
-      );
-    } else if (raw.kind === "deliver" && Array.isArray(raw.payloads)) {
-      const envelope = raw as InboxInputEnvelope;
-      const metadata = Array.isArray(raw.deliveryMetadata) ? raw.deliveryMetadata : undefined;
-      for (let i = 0; i < raw.payloads.length; i += 1) {
-        const body = raw.payloads[i];
-        if (!isObject(body)) continue;
-        const deliveryId = deliveryIdForPayload(metadata, i) ?? nextFallbackId();
-        const idempotencyKey =
-          typeof envelope.idempotencyKey === "string" && envelope.idempotencyKey.length > 0
-            ? i === 0
-              ? envelope.idempotencyKey
-              : `${envelope.idempotencyKey}:${i}`
-            : undefined;
-        entries.push(
-          buildInboxInputEntry(body as DeliverPayload, envelope, deliveryId, idempotencyKey),
-        );
-      }
-    }
-  }
-  return entries;
-}
-
-function extractLegacySessionIdFromEvent(
-  token: unknown,
-  attemptKey: unknown,
-  fallbackSessionId: string,
-): string {
-  if (typeof token === "string") {
-    const logical = logicalSessionInboxToken(token);
-    if (
-      logical !== undefined &&
-      logical.startsWith(TOKEN_PREFIX) &&
-      logical.endsWith(":inbox") &&
-      logical.length > TOKEN_PREFIX.length + ":inbox".length
-    ) {
-      return logical.slice(TOKEN_PREFIX.length, -":inbox".length);
-    }
-  }
-  if (typeof attemptKey === "string") {
-    const colon = attemptKey.lastIndexOf(":");
-    if (colon > 0) return attemptKey.slice(0, colon);
-  }
-  return fallbackSessionId;
-}
 
 function extractAliasSessionId(metadata: unknown): string | undefined {
   if (metadata === undefined || metadata === null) return undefined;
@@ -1186,64 +928,83 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return foreign;
   };
 
-  const createInBandAliasEvent = async (
+  const isWsClosedTransportError = (error: unknown): boolean => {
+    if (!(error instanceof Error)) return false;
+    const code = Reflect.get(error, "code");
+    const cause = Reflect.get(error, "cause");
+    return (
+      code === "TRANSPORT" &&
+      (error.message.includes("WS connection closed") ||
+        (cause instanceof Error && cause.name === "WsTransportError"))
+    );
+  };
+
+  const createInBandWithReconcile = async (
     handle: RunHandle,
     cursor: Cursor,
-    correlationId: string,
-    aliasToken: string,
-    metadata: Uint8Array,
-  ) => {
-    const eventPayload = {
-      correlationId,
-      eventData: { metadata, token: aliasToken },
-      eventType: "hook_created" as const,
-      specVersion,
-    };
+    eventPayload: WorldEventCreate,
+    options: {
+      readonly matches: (event: WorldEvent) => boolean;
+      readonly reconcileOtherErrors?: boolean;
+      readonly resolveData: "all" | "none";
+    },
+  ): Promise<Awaited<ReturnType<WorldPort["events"]["create"]>>> => {
     const eventParams = {
       eventCount: cursor.knownSeq,
       expectedSeqInBand: cursor.seqInBand,
       inBand: true,
     };
-    const reconcileAliasTail = async () => {
+    const reconcileTail = async () => {
       const tail = await world.events
         .list({
           pagination: { limit: FIRST_PAGE, sortOrder: "desc" },
-          resolveData: "all",
+          resolveData: options.resolveData,
           runId: handle.runId,
           specVersion,
         })
         .catch(() => undefined);
-      const event = tail?.data.find(
-        (candidate) =>
-          (candidate.eventType === "hook_created" || candidate.eventType === "hook_conflict") &&
-          candidate.correlationId === correlationId,
-      );
+      const event = tail?.data.find(options.matches);
       if (event === undefined || slotOf(event) <= cursor.knownSeq) return undefined;
       return { event, events: [] as readonly WorldEvent[], hasMore: false };
+    };
+    const reconcileOrThrow = async (error: unknown) => {
+      if (!options.reconcileOtherErrors || isSuperseded(error)) throw error;
+      const status =
+        error &&
+        typeof error === "object" &&
+        ("status" in error ? error.status : "statusCode" in error ? error.statusCode : undefined);
+      if (typeof status === "number" && status >= 400 && status < 500 && status !== 408) {
+        throw error;
+      }
+      const reconciled = await reconcileTail();
+      if (reconciled !== undefined) return reconciled;
+      throw error;
     };
     try {
       return await world.events.create(handle.runId, eventPayload, eventParams);
     } catch (error) {
-      if (!isWsClosedTransportError(error)) throw error;
-      const reconciled = await reconcileAliasTail();
+      if (!isWsClosedTransportError(error)) return await reconcileOrThrow(error);
+      const reconciled = await reconcileTail();
       if (reconciled !== undefined) return reconciled;
       try {
         return await world.events.create(handle.runId, eventPayload, eventParams);
       } catch (retryError) {
         if (isSuperseded(retryError)) {
-          const afterRetry = await reconcileAliasTail();
+          const afterRetry = await reconcileTail();
           if (afterRetry !== undefined) return afterRetry;
+          throw retryError;
         }
-        throw retryError;
+        return await reconcileOrThrow(retryError);
       }
     }
   };
 
-  const bindContinuationAliasOwned = async (
+  const bindContinuationAliasAttempt = async (
     handle: RunHandle,
     cursor: Cursor,
-    record: WorldSessionRecord,
+    record: WorldSessionRecord | undefined,
     token: string,
+    correlationId = `hook_${ulid()}`,
   ): Promise<
     | {
         readonly conflict?: ContinuationAliasConflictError;
@@ -1253,15 +1014,23 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     | undefined
   > => {
     const aliasToken = `${ALIAS_TOKEN_PREFIX}${token}`;
-    const correlationId = `hook_${ulid()}`;
     const metadata = utf8.encode(JSON.stringify({ sessionId: handle.sessionId }));
     try {
-      const result = await createInBandAliasEvent(
+      const result = await createInBandWithReconcile(
         handle,
         cursor,
-        correlationId,
-        aliasToken,
-        metadata,
+        {
+          correlationId,
+          eventData: { metadata, token: aliasToken },
+          eventType: "hook_created",
+          specVersion,
+        },
+        {
+          matches: (candidate) =>
+            (candidate.eventType === "hook_created" || candidate.eventType === "hook_conflict") &&
+            candidate.correlationId === correlationId,
+          resolveData: "all",
+        },
       );
       const conflictError =
         result.event?.eventType === "hook_conflict" &&
@@ -1284,9 +1053,15 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         knownSeq: slot,
         seqInBand: cursor.seqInBand + 1,
       };
+      const baseRecord =
+        record ??
+        (foreign.length > 0 ? createInitialSessionRecord(handle.sessionId, Date.now()) : undefined);
       const cached = views.get(handle.runId);
       if (cached === undefined || cached.cursor.knownSeq <= next.knownSeq) {
-        remember(views, handle.runId, { cursor: next, record: absorb(record, foreign) });
+        remember(views, handle.runId, {
+          cursor: next,
+          record: baseRecord === undefined ? undefined : absorb(baseRecord, foreign),
+        });
       }
       return {
         ...(conflictError !== undefined && { conflict: conflictError }),
@@ -1307,6 +1082,13 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     }
   };
 
+  const bindContinuationAliasOwned = (
+    handle: RunHandle,
+    cursor: Cursor,
+    record: WorldSessionRecord,
+    token: string,
+  ) => bindContinuationAliasAttempt(handle, cursor, record, token);
+
   const bindContinuationAlias = async (
     sessionId: string,
     token: string,
@@ -1318,60 +1100,23 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         `WorldActor could not open session "${sessionId}" to bind continuation alias.`,
       );
     }
-    const aliasToken = `${ALIAS_TOKEN_PREFIX}${token}`;
     const correlationId = `hook_${ulid()}`;
-    const metadata = utf8.encode(JSON.stringify({ sessionId }));
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const view = await load(handle);
       try {
-        const result = await createInBandAliasEvent(
+        const outcome = await bindContinuationAliasAttempt(
           handle,
           view.cursor,
+          view.record,
+          token,
           correlationId,
-          aliasToken,
-          metadata,
         );
-        const slot = validSlotOf(result.event, view.cursor.knownSeq + 1);
-        if (slot !== undefined) {
-          const foreign = await collectForeignBetween(handle, view.cursor.knownSeq, slot, result);
-          const nextCursor: Cursor = {
-            ...view.cursor,
-            knownSeq: slot,
-            seqInBand: view.cursor.seqInBand + 1,
-          };
-          const baseRecord =
-            view.record ??
-            (foreign.length > 0
-              ? createInitialSessionRecord(handle.sessionId, Date.now())
-              : undefined);
-          const nextRecord = baseRecord === undefined ? undefined : absorb(baseRecord, foreign);
-          const cached = views.get(handle.runId);
-          if (cached === undefined || cached.cursor.knownSeq <= slot) {
-            remember(views, handle.runId, { cursor: nextCursor, record: nextRecord });
-          }
-        }
-        if (result.event?.eventType === "hook_conflict") {
-          const conflicting = result.event.eventData?.conflictingRunId;
-          if (conflicting === handle.runId) return;
-          throw new ContinuationAliasConflictError(
-            token,
-            typeof conflicting === "string" ? conflicting : undefined,
-          );
-        }
+        if (outcome?.conflict !== undefined) throw outcome.conflict;
         return;
       } catch (error) {
         if (isSuperseded(error)) {
           views.delete(handle.runId);
           continue;
-        }
-        if (errorNamed(error, "EntityConflictError")) return;
-        if (errorNamed(error, "HookConflictError")) {
-          const conflicting = (error as { readonly conflictingRunId?: unknown }).conflictingRunId;
-          if (conflicting === handle.runId) return;
-          throw new ContinuationAliasConflictError(
-            token,
-            typeof conflicting === "string" ? conflicting : undefined,
-          );
         }
         throw error;
       }
@@ -1404,143 +1149,22 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const adopt = (sessionId: string, run: WorldRun) =>
     handles.get(sessionId) ?? cache(sessionId, handleFor(sessionId, run.runId, run));
 
-  const decryptExternalEncr = async (
-    handle: RunHandle,
-    bytes: Uint8Array,
-  ): Promise<Uint8Array | undefined> => {
-    if (
-      bytes.byteLength >
-        EXTERNAL_ENCR_PREFIX_BYTES + EXTERNAL_AES_GCM_NONCE_BYTES + EXTERNAL_AES_GCM_TAG_BITS / 8 &&
-      encryption.keyOf !== undefined
-    ) {
-      try {
-        const run = await world.runs
-          .get(handle.runId, { resolveData: "none" })
-          .catch(() => undefined);
-        const rawKey = await encryption.keyOf(
-          handle.runId,
-          run?.deploymentId === undefined ? undefined : { deploymentId: run.deploymentId },
-        );
-        if (rawKey !== undefined && rawKey.byteLength === 32) {
-          const aesKey = await crypto.subtle.importKey(
-            "raw",
-            new Uint8Array(rawKey),
-            "AES-GCM",
-            false,
-            ["decrypt"],
-          );
-          const plain = await crypto.subtle.decrypt(
-            {
-              iv: new Uint8Array(
-                bytes.subarray(
-                  EXTERNAL_ENCR_PREFIX_BYTES,
-                  EXTERNAL_ENCR_PREFIX_BYTES + EXTERNAL_AES_GCM_NONCE_BYTES,
-                ),
-              ),
-              name: "AES-GCM",
-              tagLength: EXTERNAL_AES_GCM_TAG_BITS,
-            },
-            aesKey,
-            new Uint8Array(
-              bytes.subarray(EXTERNAL_ENCR_PREFIX_BYTES + EXTERNAL_AES_GCM_NONCE_BYTES),
-            ),
-          );
-          return new Uint8Array(plain);
-        }
-      } catch {}
-    }
-    try {
-      return await handle.cipher.open(bytes, "mailbox");
-    } catch {
-      return undefined;
-    }
-  };
-
-  const decodeExternalHookPayload = async (
-    handle: RunHandle,
-    payload: unknown,
-  ): Promise<unknown> => {
-    if (payload === undefined || payload === null) return undefined;
-    if (payload instanceof Uint8Array) {
-      const bytes = hasAsciiPrefix(payload, "encr")
-        ? await decryptExternalEncr(handle, payload)
-        : payload;
-      if (bytes === undefined) return undefined;
-      const devl = decodeDevalueBytes(bytes);
-      if (devl !== undefined) return devl;
-      try {
-        return JSON.parse(text.decode(bytes));
-      } catch {
-        return undefined;
-      }
-    }
-    if (typeof payload === "string") {
-      try {
-        return JSON.parse(payload);
-      } catch {
-        return undefined;
-      }
-    }
-    return payload;
-  };
-
   const mailboxOf = async (
     handle: RunHandle,
     event: WorldEvent,
-  ): Promise<DecodedMailboxEvent | undefined> => {
+  ): Promise<ExternalHookDecodeResult | undefined> => {
     if (event.eventType !== "hook_received") return undefined;
     if (event.correlationId === handle.hookId) {
       return { entries: [await open<MailboxEntry>(handle, event.eventData?.payload, "mailbox")] };
     }
-    const decoded = await decodeExternalHookPayload(handle, event.eventData?.payload);
-    if (!isObject(decoded)) return undefined;
-    if (
-      decoded.kind === "handover" &&
-      typeof decoded.index === "number" &&
-      Number.isSafeInteger(decoded.index) &&
-      decoded.index >= 0 &&
-      Array.isArray(decoded.payloads)
-    ) {
-      const sourceSessionId = extractLegacySessionIdFromEvent(
-        event.eventData?.token,
-        decoded.attemptKey,
-        handle.sessionId,
-      );
-      const partIndex = decoded.index;
-      let entryIndex = 0;
-      const entries = translateInboxPayloadsToMailbox(decoded.payloads, () => {
-        const id = `handover:${sourceSessionId}:part:${partIndex}:${entryIndex}`;
-        entryIndex += 1;
-        return id;
-      }).map((item) => item.entry);
-      const disposeHookId =
-        decoded.final === true && typeof event.correlationId === "string"
-          ? event.correlationId
-          : undefined;
-      return {
-        ...(disposeHookId !== undefined && { disposeHookId }),
-        entries,
-      };
-    }
-    if (
-      typeof event.eventData?.token === "string" &&
-      isSessionInboxHookToken(event.eventData.token)
-    ) {
-      const sourceSessionId = extractLegacySessionIdFromEvent(
-        event.eventData.token,
-        undefined,
-        handle.sessionId,
-      );
-      const eventSlot = slotOf(event);
-      let entryIndex = 0;
-      const entries = translateInboxPayloadsToMailbox([decoded], () => {
-        const id = `handover:${sourceSessionId}:slot:${eventSlot}:${entryIndex}`;
-        entryIndex += 1;
-        return id;
-      }).map((item) => item.entry);
-      return entries.length > 0 ? { entries } : undefined;
-    }
-    return undefined;
+    if (config.decodeExternalHookPayload === undefined) return undefined;
+    return await config.decodeExternalHookPayload({
+      event,
+      fallbackDecrypt: (bytes) => handle.cipher.open(bytes, "mailbox").catch(() => undefined),
+      runId: handle.runId,
+      sessionId: handle.sessionId,
+      slot: slotOf(event),
+    });
   };
 
   const load = async (handle: RunHandle): Promise<View> => {
@@ -1670,17 +1294,6 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     }
   };
 
-  const isWsClosedTransportError = (error: unknown): boolean => {
-    if (!(error instanceof Error)) return false;
-    const code = Reflect.get(error, "code");
-    const cause = Reflect.get(error, "cause");
-    return (
-      code === "TRANSPORT" &&
-      (error.message.includes("WS connection closed") ||
-        (cause instanceof Error && cause.name === "WsTransportError"))
-    );
-  };
-
   const createWorldEvent: WorldPort["events"]["create"] = async (runId, data, params) => {
     try {
       return await world.events.create(runId, data, params);
@@ -1727,67 +1340,12 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       eventType: "step_started",
       specVersion,
     };
-    const eventParams = {
-      eventCount: cursor.knownSeq,
-      expectedSeqInBand: cursor.seqInBand,
-      inBand: true,
-    };
-    const reconcileWriteTail = async () => {
-      const tail = await world.events
-        .list({
-          pagination: { limit: FIRST_PAGE, sortOrder: "desc" },
-          resolveData: "none",
-          runId: handle.runId,
-          specVersion,
-        })
-        .catch(() => undefined);
-      const event = tail?.data.find(
-        (candidate) =>
-          candidate.eventType === "step_started" && candidate.correlationId === correlationId,
-      );
-      if (event === undefined || slotOf(event) <= cursor.knownSeq) return undefined;
-      return { event, events: [] as readonly WorldEvent[], hasMore: false };
-    };
-    const reconcileOrThrow = async (error: unknown) => {
-      if (isSuperseded(error)) throw error;
-      const status =
-        error &&
-        typeof error === "object" &&
-        ("status" in error ? error.status : "statusCode" in error ? error.statusCode : undefined);
-      if (typeof status === "number" && status >= 400 && status < 500 && status !== 408)
-        throw error;
-      const reconciled = await reconcileWriteTail();
-      if (reconciled !== undefined) return reconciled;
-      throw error;
-    };
-    let result: Awaited<ReturnType<WorldPort["events"]["create"]>>;
-    try {
-      result = await world.events.create(handle.runId, eventPayload, eventParams);
-    } catch (error) {
-      if (isWsClosedTransportError(error)) {
-        const reconciled = await reconcileWriteTail();
-        if (reconciled !== undefined) {
-          result = reconciled;
-        } else {
-          try {
-            result = await world.events.create(handle.runId, eventPayload, eventParams);
-          } catch (retryError) {
-            if (isSuperseded(retryError)) {
-              const afterRetry = await reconcileWriteTail();
-              if (afterRetry !== undefined) {
-                result = afterRetry;
-              } else {
-                throw retryError;
-              }
-            } else {
-              result = await reconcileOrThrow(retryError);
-            }
-          }
-        }
-      } else {
-        result = await reconcileOrThrow(error);
-      }
-    }
+    const result = await createInBandWithReconcile(handle, cursor, eventPayload, {
+      matches: (candidate) =>
+        candidate.eventType === "step_started" && candidate.correlationId === correlationId,
+      reconcileOtherErrors: true,
+      resolveData: "none",
+    });
     const slot = slotOf(result.event!);
     const foreign: MailboxEntry[] = [
       ...(await collectForeignBetween(handle, cursor.knownSeq, slot, result)),

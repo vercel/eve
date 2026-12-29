@@ -5,6 +5,8 @@ import {
   toCrossChannelTargets,
   type CrossChannelToFn,
 } from "#channel/cross-channel-receive.js";
+import { buildChannelInstrumentationProjection } from "#channel/instrumentation.js";
+import { withLiveChannelState, type LiveChannelStateHandle } from "#channel/live-channel-state.js";
 import type {
   ChannelInstrumentationProjection,
   Runtime,
@@ -43,6 +45,7 @@ import {
   restoreStack,
   runEffects,
 } from "#definitions/cached-slot.js";
+import { channelOf } from "#definitions/frame.js";
 import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
 import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
 import { LiveStepScopeKey } from "#execution/core/step-session.js";
@@ -69,6 +72,7 @@ import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/too
 import { toolStubPlayback, type ToolStubHost } from "#execution/tool-stub-host.js";
 import { eventsOf } from "#harness/publication.js";
 import { currentProjection } from "#harness/session-machine/current.js";
+import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
 import type {
   AuthorizationCallbackInput,
   SessionStateMap,
@@ -96,8 +100,6 @@ import {
   markSandboxRunning,
   type SandboxState,
 } from "#sandbox/state.js";
-import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
-import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
 import { definedFields } from "#shared/objects.js";
 import { observeToolOutput } from "#tool-stubs/execute.js";
 import {
@@ -184,8 +186,10 @@ export interface RuntimeStepLifecycleOptions {
     sessionId: string,
     callback: AuthorizationCallbackInput,
   ) => Promise<void>;
+  readonly persistChannelState?: (sessionId: string, state: Record<string, unknown>) => void;
   readonly resolveChannelAdapter?: (
     sessionId: string,
+    options?: { readonly startingNewTurn?: boolean },
   ) => Promise<ChannelAdapter | undefined> | ChannelAdapter | undefined;
   readonly resolveChannelRuntime?: () => Runtime | undefined;
   readonly sandbox?: {
@@ -591,25 +595,6 @@ export function createRuntimeStepLifecycle(
       }
     }
 
-    if (ctx.get(ToolChannelKey) === undefined) {
-      const nodeChannels = resources?.channels;
-      if (nodeChannels !== undefined && nodeChannels.length > 0) {
-        const projection = ctx.get(ChannelInstrumentationKey);
-        const channel: InstrumentationChannel = {
-          kind: normalizeInstrumentationChannelKind(projection?.kind),
-          metadata: projection?.metadata ?? {},
-        };
-        const delegated =
-          ctx.get(ParentSessionKey) !== undefined ||
-          (activeSessionId !== undefined && activeSessionId.includes(SUBAGENT_SESSION_MARKER));
-        const to: CrossChannelToFn = createInlineToolChannelTo({
-          channels: nodeChannels,
-          delegated,
-          resolveRuntime: options.resolveChannelRuntime,
-        });
-        ctx.setVirtualContext(ToolChannelKey, { channel, to });
-      }
-    }
     if (options.deliverAuthorizationCallback) {
       ctx.setVirtualContext(ResumeSignInKey, async (token, payload) => {
         const targetSessionId = extractSessionIdFromAuthHookToken(token);
@@ -713,12 +698,65 @@ export function createRuntimeStepLifecycle(
       }
     }
 
+    const syncChannelInstrumentation = (adapter: ChannelAdapter): void => {
+      const existing = ctx.get(ChannelInstrumentationKey);
+      const projection = buildChannelInstrumentationProjection({
+        adapter,
+        existingKind: existing?.kind,
+      });
+      ctx.set(ChannelInstrumentationKey, {
+        ...projection,
+        metadata:
+          adapter.instrumentation?.metadata === undefined && existing !== undefined
+            ? existing.metadata
+            : projection.metadata,
+      });
+    };
+
+    const startingNewTurn =
+      stepInput !== undefined && isBetweenTurns(storedProjection(hydratedSession.state));
     const resolvedChannelAdapter =
       activeSessionId !== undefined && options.resolveChannelAdapter !== undefined
-        ? await options.resolveChannelAdapter(activeSessionId)
+        ? await options.resolveChannelAdapter(activeSessionId, { startingNewTurn })
         : undefined;
     if (resolvedChannelAdapter !== undefined) {
       ctx.setVirtualContext(ChannelKey, resolvedChannelAdapter);
+      syncChannelInstrumentation(resolvedChannelAdapter);
+    }
+
+    if (ctx.get(ToolChannelKey) === undefined) {
+      const nodeChannels = resources?.channels;
+      if (nodeChannels !== undefined && nodeChannels.length > 0) {
+        const delegated =
+          ctx.get(ParentSessionKey) !== undefined ||
+          (activeSessionId !== undefined && activeSessionId.includes(SUBAGENT_SESSION_MARKER));
+        const to: CrossChannelToFn = createInlineToolChannelTo({
+          channels: nodeChannels,
+          delegated,
+          resolveRuntime: options.resolveChannelRuntime,
+        });
+        const liveStateHandle: LiveChannelStateHandle | undefined =
+          resolvedChannelAdapter !== undefined && activeSessionId !== undefined
+            ? {
+                getState: () => resolvedChannelAdapter.state,
+                persist: () => {
+                  if (resolvedChannelAdapter.state !== undefined) {
+                    options.persistChannelState?.(activeSessionId, resolvedChannelAdapter.state);
+                    syncChannelInstrumentation(resolvedChannelAdapter);
+                  }
+                },
+              }
+            : undefined;
+        ctx.setVirtualContext(ToolChannelKey, {
+          get channel() {
+            const base = channelOf(ctx);
+            return liveStateHandle === undefined
+              ? base
+              : withLiveChannelState(base, liveStateHandle);
+          },
+          to,
+        });
+      }
     }
 
     const sandboxSource =
@@ -901,29 +939,18 @@ export function createRuntimeStepLifecycle(
             }
           }
         }
+        const stateUpdates: Record<string, unknown> = {};
         if (
           callbackBaseUrl !== undefined &&
           readPersistedCallbackBaseUrl(committed.state) !== callbackBaseUrl
         ) {
-          committed = {
-            ...committed,
-            state: {
-              ...committed.state,
-              [CALLBACK_BASE_URL_STATE_KEY]: callbackBaseUrl,
-            },
-          };
+          stateUpdates[CALLBACK_BASE_URL_STATE_KEY] = callbackBaseUrl;
         }
         if (
           parentSession !== undefined &&
           readPersistedParentSession(committed.state) === undefined
         ) {
-          committed = {
-            ...committed,
-            state: {
-              ...committed.state,
-              [PARENT_SESSION_STATE_KEY]: parentSession,
-            },
-          };
+          stateUpdates[PARENT_SESSION_STATE_KEY] = parentSession;
         }
         if (
           channelMetadata !== undefined &&
@@ -931,13 +958,10 @@ export function createRuntimeStepLifecycle(
             Object.keys(channelMetadata.metadata).length > 0) &&
           readPersistedChannelMetadata(committed.state) === undefined
         ) {
-          committed = {
-            ...committed,
-            state: {
-              ...committed.state,
-              [CHANNEL_INSTRUMENTATION_STATE_KEY]: channelMetadata,
-            },
-          };
+          stateUpdates[CHANNEL_INSTRUMENTATION_STATE_KEY] = channelMetadata;
+        }
+        if (Object.keys(stateUpdates).length > 0) {
+          committed = { ...committed, state: { ...committed.state, ...stateUpdates } };
         }
         return committed;
       },
@@ -1039,7 +1063,12 @@ export function createRuntimeStepLifecycle(
   };
 
   const prewarmSandbox = async (input: PrewarmSandboxInput): Promise<void> => {
-    if (closed || sessionSandboxCommitted.has(input.sessionId)) return;
+    const isPrewarmObsolete = () => closed || sessionSandboxCommitted.has(input.sessionId);
+    const canStopIdlePrewarm = () =>
+      !isPrewarmObsolete() && (activeSteps.get(input.sessionId) ?? 0) === 0;
+    const isStillIdleForPrewarm = async () =>
+      canStopIdlePrewarm() && (await input.isSessionIdle()) && canStopIdlePrewarm();
+    if (isPrewarmObsolete()) return;
     const bound =
       (input.nodeId !== undefined ? boundNodeResources.get(input.nodeId) : undefined) ??
       primaryNodeResources;
@@ -1054,7 +1083,7 @@ export function createRuntimeStepLifecycle(
     if (sandboxSource === undefined) return;
     const stopping = pendingIdleStops.get(input.sessionId);
     if (stopping !== undefined) await stopping;
-    if (closed || sessionSandboxCommitted.has(input.sessionId)) return;
+    if (isPrewarmObsolete()) return;
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, input.sessionId);
     ctx.set(AuthKey, input.auth);
@@ -1071,7 +1100,7 @@ export function createRuntimeStepLifecycle(
     if (resolvedChannel !== undefined) {
       ctx.setVirtualContext(ChannelKey, resolvedChannel);
     }
-    if (closed || sessionSandboxCommitted.has(input.sessionId)) return;
+    if (isPrewarmObsolete()) return;
     await contextStorage.run(ctx, async () => {
       const created = await createStepSandboxAccess(ctx, baseSession, sandboxSource);
       if (created === undefined) return;
@@ -1084,20 +1113,21 @@ export function createRuntimeStepLifecycle(
         const state = await created.value.captureState();
         await created.value.release().catch(() => undefined);
         released = true;
-        if (closed) {
+        const endIfFresh = async () => {
           if (existingState === undefined) {
             await created.value.end("completed").catch(() => undefined);
           }
+        };
+        if (closed) {
+          await endIfFresh();
           return;
         }
         if (!(await input.isSessionLive())) {
           await created.value.end("completed").catch(() => undefined);
           return;
         }
-        if (closed || sessionSandboxCommitted.has(input.sessionId)) {
-          if (existingState === undefined) {
-            await created.value.end("completed").catch(() => undefined);
-          }
+        if (isPrewarmObsolete()) {
+          await endIfFresh();
           return;
         }
         setBounded(prewarmedSandboxStates, input.sessionId, state);
@@ -1110,34 +1140,12 @@ export function createRuntimeStepLifecycle(
         );
         const idleTimeoutMs = created.value.idleTimeoutMs;
         if (!state.running || idleTimeoutMs === undefined || idleTimeoutMs <= 0) return;
-        if ((activeSteps.get(input.sessionId) ?? 0) > 0) return;
-        if (!(await input.isSessionIdle())) return;
-        if (
-          closed ||
-          sessionSandboxCommitted.has(input.sessionId) ||
-          (activeSteps.get(input.sessionId) ?? 0) > 0
-        ) {
-          return;
-        }
+        if (!(await isStillIdleForPrewarm())) return;
         clearIdleTimer(key);
         const timer = setTimeout(() => {
           idleSandboxTimers.delete(key);
           void contextStorage.run(ctx, async () => {
-            if (
-              closed ||
-              sessionSandboxCommitted.has(input.sessionId) ||
-              (activeSteps.get(input.sessionId) ?? 0) > 0
-            ) {
-              return;
-            }
-            if (!(await input.isSessionIdle())) return;
-            if (
-              closed ||
-              sessionSandboxCommitted.has(input.sessionId) ||
-              (activeSteps.get(input.sessionId) ?? 0) > 0
-            ) {
-              return;
-            }
+            if (!(await isStillIdleForPrewarm())) return;
             const current = prewarmedSandboxStates.get(input.sessionId);
             if (current !== undefined) {
               const cleared = clearSandboxRunning(current);

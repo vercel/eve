@@ -2015,6 +2015,22 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         if (claim === undefined) return undefined;
         const { record } = claim;
         const ts = now();
+        const handoverDrainDelay = (
+          drainUntil: number | undefined,
+          at: number,
+          handle: RunHandle | undefined,
+          wakeDelay: number | undefined,
+        ): number | undefined => {
+          if (
+            drainUntil === undefined ||
+            drainUntil <= at ||
+            (handle !== undefined && io.isHandoverFinalized(handle))
+          ) {
+            return undefined;
+          }
+          const drainDelay = Math.min(HANDOVER_DRAIN_POLL_SECONDS, delayUntil(drainUntil, at));
+          return wakeDelay !== undefined ? Math.min(drainDelay, wakeDelay) : drainDelay;
+        };
         if (!claim.acquired) {
           if (claim.ended === true) return undefined;
           if (isSessionLeaseActive(record, ts)) {
@@ -2024,21 +2040,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             record.wakeAt !== undefined && record.wakeAt > ts
               ? delayUntil(record.wakeAt, ts)
               : undefined;
-          if (
-            input.reason === "handover" &&
-            record.handoverDrainUntil !== undefined &&
-            record.handoverDrainUntil > ts &&
-            !(claim.handle !== undefined && io.isHandoverFinalized(claim.handle))
-          ) {
-            const drainDelay = Math.min(
-              HANDOVER_DRAIN_POLL_SECONDS,
-              delayUntil(record.handoverDrainUntil, ts),
-            );
-            return {
-              timeoutSeconds:
-                wakeDelay !== undefined ? Math.min(drainDelay, wakeDelay) : drainDelay,
-            };
-          }
+          const drainDelay =
+            input.reason === "handover"
+              ? handoverDrainDelay(record.handoverDrainUntil, ts, claim.handle, wakeDelay)
+              : undefined;
+          if (drainDelay !== undefined) return { timeoutSeconds: drainDelay };
           if (wakeDelay !== undefined) {
             return { timeoutSeconds: wakeDelay };
           }
@@ -2066,20 +2072,13 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             if (io.hasPendingFinalHooks(claim.handle)) {
               return { timeoutSeconds: 0 };
             }
-            if (
-              latest.handoverDrainUntil !== undefined &&
-              latest.handoverDrainUntil > finishedAt &&
-              !io.isHandoverFinalized(claim.handle)
-            ) {
-              const drainDelay = Math.min(
-                HANDOVER_DRAIN_POLL_SECONDS,
-                delayUntil(latest.handoverDrainUntil, finishedAt),
-              );
-              return {
-                timeoutSeconds:
-                  wakeDelay !== undefined ? Math.min(drainDelay, wakeDelay) : drainDelay,
-              };
-            }
+            const drainDelay = handoverDrainDelay(
+              latest.handoverDrainUntil,
+              finishedAt,
+              claim.handle,
+              wakeDelay,
+            );
+            if (drainDelay !== undefined) return { timeoutSeconds: drainDelay };
           }
         }
         return wakeDelay !== undefined ? { timeoutSeconds: wakeDelay } : undefined;
@@ -2589,11 +2588,8 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       }),
     settleRelayed: (sessionId, options) =>
       controls.runControl(sessionId, {
-        ...(options.answered !== undefined && { answered: options.answered }),
-        ...(options.delivery !== undefined && { delivery: options.delivery }),
+        ...options,
         kind: "settle-relayed",
-        ...(options.supersedeTasks !== undefined && { supersedeTasks: options.supersedeTasks }),
-        ...(options.withdrawn !== undefined && { withdrawn: options.withdrawn }),
       }),
 
     getRecord: readRecord,

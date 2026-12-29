@@ -2,6 +2,7 @@ import {
   createLegacyPrewarmPayload,
   isLegacyPre31Metadata,
 } from "#backcompat/v30-handoff/index.js";
+import { decodeWorldHookPayload } from "./wire-codec.js";
 import type {
   DispatchContinuationInput,
   DispatchSessionInput,
@@ -45,10 +46,6 @@ import {
 import { describeStrandedSession, SessionStrandedError } from "#shared/session-stranded-error.js";
 
 const LEGACY_OWNER_CACHE_LIMIT = 4_096;
-const ENCR_PREFIX_BYTES = 4;
-const AES_GCM_NONCE_BYTES = 12;
-const AES_GCM_TAG_BITS = 128;
-const text = new TextDecoder();
 
 export interface LegacyWorkflowDrainOptions {
   readonly resumeHook?: (token: string, payload: unknown) => Promise<unknown>;
@@ -98,102 +95,14 @@ function isStrandedOwnerError(error: unknown): error is StrandedOwnerLikeError {
   return isObject(candidate.ownerRun) && typeof candidate.ownerRun.runId === "string";
 }
 
-function hasAsciiPrefix(bytes: Uint8Array, prefix: string): boolean {
-  if (bytes.byteLength < prefix.length) return false;
-  for (let i = 0; i < prefix.length; i += 1) {
-    if (bytes[i] !== prefix.charCodeAt(i)) return false;
-  }
-  return true;
-}
-
-function resolveDevalueNode(table: readonly unknown[], value: unknown, depth = 0): unknown {
-  if (depth > 8 || typeof value !== "number") return value;
-  if (value < 0 || value >= table.length) return undefined;
-  const entry = table[value];
-  if (Array.isArray(entry)) {
-    return entry.map((item) => resolveDevalueNode(table, item, depth + 1));
-  }
-  if (isObject(entry)) {
-    const resolved: Record<string, unknown> = {};
-    for (const [key, ref] of Object.entries(entry)) {
-      resolved[key] = resolveDevalueNode(table, ref, depth + 1);
-    }
-    return resolved;
-  }
-  return entry;
-}
-
-function decodeDevlMetadata(bytes: Uint8Array): unknown {
-  if (!hasAsciiPrefix(bytes, "devl") || bytes.byteLength < 5) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(text.decode(bytes.subarray(4)));
-    if (!Array.isArray(parsed) || parsed.length === 0) return undefined;
-    return resolveDevalueNode(parsed, 0);
-  } catch {
-    return undefined;
-  }
-}
-
-async function decryptEncrMetadata(
-  world: WorldPort,
-  hook: ResolvedHookRecord,
-  bytes: Uint8Array,
-): Promise<Uint8Array | undefined> {
-  if (
-    bytes.byteLength <= ENCR_PREFIX_BYTES + AES_GCM_NONCE_BYTES + AES_GCM_TAG_BITS / 8 ||
-    world.getEncryptionKeyForRun === undefined
-  ) {
-    return undefined;
-  }
-  const deploymentId =
-    hook.resumeContext?.deploymentId ??
-    (await world.runs.get(hook.runId, { resolveData: "none" }).catch(() => undefined))
-      ?.deploymentId;
-  const rawKey = await world.getEncryptionKeyForRun(hook.runId, {
-    ...(deploymentId !== undefined && { deploymentId }),
-  });
-  if (rawKey === undefined || rawKey.byteLength !== 32) return undefined;
-  const aesKey = await crypto.subtle.importKey("raw", new Uint8Array(rawKey), "AES-GCM", false, [
-    "decrypt",
-  ]);
-  const plain = await crypto.subtle.decrypt(
-    {
-      iv: new Uint8Array(
-        bytes.subarray(ENCR_PREFIX_BYTES, ENCR_PREFIX_BYTES + AES_GCM_NONCE_BYTES),
-      ),
-      name: "AES-GCM",
-      tagLength: AES_GCM_TAG_BITS,
-    },
-    aesKey,
-    new Uint8Array(bytes.subarray(ENCR_PREFIX_BYTES + AES_GCM_NONCE_BYTES)),
-  );
-  return new Uint8Array(plain);
-}
-
 async function decodeHookMetadata(world: WorldPort, hook: ResolvedHookRecord): Promise<unknown> {
-  const raw = await Promise.resolve(hook.metadata);
-  if (raw === undefined || raw === null) return undefined;
-  if (raw instanceof Uint8Array) {
-    const payload = hasAsciiPrefix(raw, "encr")
-      ? await decryptEncrMetadata(world, hook, raw).catch(() => undefined)
-      : raw;
-    if (payload === undefined) return undefined;
-    const devl = decodeDevlMetadata(payload);
-    if (devl !== undefined) return devl;
-    try {
-      return JSON.parse(text.decode(payload));
-    } catch {
-      return undefined;
-    }
-  }
-  if (typeof raw === "string") {
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return undefined;
-    }
-  }
-  return raw;
+  return await decodeWorldHookPayload(world, {
+    ...(hook.resumeContext?.deploymentId !== undefined && {
+      deploymentId: hook.resumeContext.deploymentId,
+    }),
+    raw: hook.metadata,
+    runId: hook.runId,
+  });
 }
 
 function extractSessionId(metadata: unknown, fallbackRunId: string): string {

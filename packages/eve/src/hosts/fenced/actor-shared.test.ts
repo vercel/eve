@@ -154,4 +154,39 @@ describe("actor-shared queued message coalescing", () => {
     expect(withSchema.state.taken?.deliveryId).toBe("d-1");
     expect(withSchema.state.taken?.deliveries?.map((entry) => entry.deliveryId)).toEqual(["d-1"]);
   });
+
+  it("composes deleted userState keys across coalesced deliveries without clobbering earlier deletions or resurrected keys", () => {
+    const DELETED = "eve.runtime.deletedUserStateKeys";
+    const msg = (
+      id: string,
+      userStatePatch: Readonly<Record<string, unknown>>,
+    ): PendingDelivery => ({
+      auth: ALICE,
+      deliveries: [{ deliveryId: id, parts: [{ kind: "text", text: id }] }],
+      deliveryId: id,
+      message: id,
+      userStatePatch,
+    });
+
+    const unionCase = makeState([
+      msg("d-del-a", { [DELETED]: ["a"] }),
+      msg("d-del-b", { [DELETED]: ["b"] }),
+    ]);
+    planActorSlice(unionCase.state, unionCase.session, 10);
+    expect(unionCase.state.taken?.userStatePatch).toEqual({ [DELETED]: ["a", "b"] });
+
+    const resurrectCase = makeState([
+      msg("d-del-a", { [DELETED]: ["a"] }),
+      msg("d-set-a", { a: 2 }),
+    ]);
+    planActorSlice(resurrectCase.state, resurrectCase.session, 10);
+    expect(resurrectCase.state.taken?.userStatePatch).toEqual({ a: 2 });
+
+    const overwriteWithDeleteCase = makeState([
+      msg("d-set-a", { a: 1 }),
+      msg("d-del-a", { [DELETED]: ["a"] }),
+    ]);
+    planActorSlice(overwriteWithDeleteCase.state, overwriteWithDeleteCase.session, 10);
+    expect(overwriteWithDeleteCase.state.taken?.userStatePatch).toEqual({ [DELETED]: ["a"] });
+  });
 });
