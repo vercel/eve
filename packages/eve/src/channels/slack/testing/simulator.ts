@@ -1434,6 +1434,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
       if (outcome instanceof Response) {
         const cloned = outcome.clone();
         const parsed = await cloned.json().catch(() => ({ ok: outcome.ok }));
+        if (generation !== resetGeneration) return outcome;
         recordCall(
           method,
           normalized,
