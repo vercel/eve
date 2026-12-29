@@ -2195,8 +2195,8 @@ importers:
   packages/eve-board:
     dependencies:
       '@vercel/board':
-        specifier: ^0.87.1
-        version: 0.87.1(@chat-adapter/slack@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@3.0.1)(@vercel/queue@0.12.1(@opentelemetry/api@1.9.1))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))
+        specifier: ^0.89.0
+        version: 0.89.0(@chat-adapter/slack@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@3.0.1)(@vercel/queue@0.12.1(@opentelemetry/api@1.9.1))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -9644,8 +9644,8 @@ packages:
     resolution: {integrity: sha512-UbVK+kefM/ViozGFO1KKEDmICC/6o/LNTYdS+yIbf3sM/S39Z54idEmqt7wgd58qXaIhbABha8T5b0y8hsSjyA==}
     engines: {node: '>=22.0.0'}
 
-  '@vercel/board@0.87.1':
-    resolution: {integrity: sha512-wM2jvWco5j85qWLjTgWYBEHWWCSbB84X68UOXf/FTA5pOpG/7ZOIZQIR4FzWEE/RI4M/O0OZAliz8RIzjYgnkg==}
+  '@vercel/board@0.89.0':
+    resolution: {integrity: sha512-zRrL7Sq7n8PzF+OBbPjtwb6rrZYc83OYmq3O+VciObqLFzxVFKkg7BUcSlQNRoV/Npoy3Q/XXPISfcn3IbHdAA==}
     engines: {node: '>=22.18'}
     hasBin: true
     peerDependencies:
@@ -25782,7 +25782,7 @@ snapshots:
     dependencies:
       '@vercel/oidc': 6.0.8
 
-  '@vercel/board@0.87.1(@chat-adapter/slack@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@3.0.1)(@vercel/queue@0.12.1(@opentelemetry/api@1.9.1))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))':
+  '@vercel/board@0.89.0(@chat-adapter/slack@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@3.0.1)(@vercel/queue@0.12.1(@opentelemetry/api@1.9.1))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))':
     dependencies:
       '@vercel/oidc': 6.0.8
       jose: 6.2.17
