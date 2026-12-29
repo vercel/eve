@@ -112,7 +112,10 @@ export interface SlackSimulatedFileInput {
   readonly name: string;
   /** Display title; defaults to `name`. */
   readonly title?: string;
-  /** MIME media type; defaults to `application/octet-stream`. */
+  /**
+   * MIME media type. When omitted, inferred from `name`'s file extension when recognized, falling
+   * back to `application/octet-stream`.
+   */
   readonly mediaType?: string;
   /** Raw bytes or UTF-8 string contents (use `bytesBase64` over JSON control routes). */
   readonly bytes?: Uint8Array | string;
