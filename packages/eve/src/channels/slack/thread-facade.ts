@@ -65,9 +65,10 @@ export interface SlackThreadDeliverInput {
   readonly attachments?: readonly FileUpload[];
   /**
    * When set, posts an ephemeral message visible only to this Slack user id.
-   * Slack does not support file attachments on ephemeral messages, and plain
-   * ephemeral Markdown is capped at {@link SLACK_MARKDOWN_TEXT_MAX_LENGTH}
-   * characters (12,000) without snippet fallback.
+   * Slack does not support file attachments on ephemeral messages, and ephemeral
+   * Markdown text (both plain and interactive prompts) is capped at
+   * {@link SLACK_MARKDOWN_TEXT_MAX_LENGTH} characters (12,000) after entity-id
+   * linking without snippet fallback.
    */
   readonly ephemeralUserId?: string;
 }
@@ -156,8 +157,9 @@ export interface SlackThreadFacade extends SlackContext {
 
   /**
    * Deliver a reply to the bound thread, composing `renderInteractionBlocks`,
-   * `postCompletedSlackReply` (native `markdown_text` + `eve-response.md`
-   * snippet fallback above 12k characters), and `files.uploadV2` attachments.
+   * `postCompletedSlackReply` (native `markdown_text` plus `eve-response.md`
+   * snippet fallback above 12k characters for ordinary non-interactive replies),
+   * and `files.uploadV2` attachments.
    */
   deliver(input: SlackThreadDeliverInput): Promise<SlackThreadDeliverResult>;
 
@@ -197,7 +199,7 @@ function buildInteractionBlocks(
 ): { readonly blocks: BlockKitBlock[]; readonly fallbackText: string } {
   const blocks: BlockKitBlock[] = [];
   if (text.trim().length > 0) {
-    const linked = text.length <= SLACK_MARKDOWN_TEXT_MAX_LENGTH ? linkSlackEntityIds(text) : text;
+    const linked = linkAndAssertMarkdownLength(text, "Slack markdown block text");
     blocks.push({ type: "markdown", text: linked });
   }
   for (const interaction of interactions) {
@@ -231,6 +233,10 @@ function linkAndAssertMarkdownLength(text: string, contextLabel: string): string
 function hasValidUserId(payload: Record<string, unknown>): boolean {
   const user = payload.user;
   return isObject(user) && typeof user.id === "string" && user.id.length > 0;
+}
+
+function hasValidActions(payload: Record<string, unknown>): boolean {
+  return Array.isArray(payload.actions) && payload.actions.every((entry) => isObject(entry));
 }
 
 /**
@@ -277,6 +283,27 @@ export function createSlackThreadFacade(options: SlackThreadFacadeOptions): Slac
 
   const { thread, slack } = binding;
   slackRef = slack;
+  const hasExplicitCodeChannelThread = slack.codeChannel && suppliedThreadTs.length > 0;
+
+  async function isTargetedRootGone(): Promise<boolean> {
+    if (hasExplicitCodeChannelThread) {
+      return await checkThreadRootGone({
+        slack: { ...slack, codeChannel: false, threadTs: suppliedThreadTs },
+        state,
+      });
+    }
+    return await checkThreadRootGone({ slack, state });
+  }
+
+  function defaultEphemeralRoute(): SlackHitlRoute | undefined {
+    if (slack.codeChannel) {
+      return { channelId: slack.channelId, codeChannel: true };
+    }
+    if (slack.threadTs.length > 0) {
+      return { channelId: slack.channelId, threadTs: slack.threadTs };
+    }
+    return undefined;
+  }
 
   return {
     thread,
@@ -292,7 +319,12 @@ export function createSlackThreadFacade(options: SlackThreadFacadeOptions): Slac
           throw new Error("Slack ephemeral messages do not support file attachments.");
         }
         if (hasInteractions) {
-          const { blocks, fallbackText } = buildInteractionBlocks(text, interactions, route);
+          const effectiveRoute = route ?? defaultEphemeralRoute();
+          const { blocks, fallbackText } = buildInteractionBlocks(
+            text,
+            interactions,
+            effectiveRoute,
+          );
           const posted = await thread.postEphemeral(ephemeralUserId, {
             blocks,
             text: fallbackText,
@@ -310,6 +342,9 @@ export function createSlackThreadFacade(options: SlackThreadFacadeOptions): Slac
 
       if (hasInteractions) {
         const { blocks, fallbackText } = buildInteractionBlocks(text, interactions, route);
+        if (hasExplicitCodeChannelThread && (await isTargetedRootGone())) {
+          return { kind: "dropped", fileIds: [] };
+        }
         const posted = await thread.post({ blocks, text: fallbackText });
         if (posted.id === "" && posted.raw.error === "message_not_found") {
           return { kind: "dropped", fileIds: [] };
@@ -320,7 +355,7 @@ export function createSlackThreadFacade(options: SlackThreadFacadeOptions): Slac
 
       if (text.length > 0) {
         const delivered = await deliverCompletedSlackReply(binding, text, {
-          rootGone: checkThreadRootGone({ slack, state }),
+          rootGone: isTargetedRootGone(),
         });
         if (delivered.kind === "dropped") {
           return { kind: "dropped", fileIds: [] };
@@ -336,6 +371,9 @@ export function createSlackThreadFacade(options: SlackThreadFacadeOptions): Slac
         return { kind: "message", ts: delivered.ts, fileIds: extraFileIds };
       }
 
+      if (hasExplicitCodeChannelThread && (await isTargetedRootGone())) {
+        return { kind: "dropped", fileIds: [] };
+      }
       const uploaded = await slack.uploadFiles(attachments ?? []);
       if (uploaded.fileIds.length === 0 && uploaded.raw.error === "message_not_found") {
         return { kind: "dropped", fileIds: [] };
@@ -392,7 +430,12 @@ export function createSlackThreadFacade(options: SlackThreadFacadeOptions): Slac
     },
 
     parseAction(payload) {
-      if (!isObject(payload) || payload.type !== "block_actions" || !hasValidUserId(payload)) {
+      if (
+        !isObject(payload) ||
+        payload.type !== "block_actions" ||
+        !hasValidUserId(payload) ||
+        !hasValidActions(payload)
+      ) {
         return null;
       }
       const parsed = parseBlockActionsPayload(payload);

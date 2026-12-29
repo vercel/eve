@@ -329,6 +329,38 @@ describe("createSlackThreadFacade", () => {
     });
     expect(droppedFiles).toEqual({ kind: "dropped", fileIds: [] });
     expect(filesOnlyFake.calls.map((call) => call.method)).toEqual(["chat.getPermalink"]);
+
+    for (const input of [
+      { text: "Code channel threaded reply" },
+      { text: "Code channel prompt", interactions: [makeInteraction()] },
+      { text: "", attachments: [makeAttachment()] },
+    ]) {
+      const codeThreadFake = createFakeSlackFetch(rootGoneOverrides);
+      const codeThreadFacade = createSlackThreadFacade({
+        botToken: "xoxb-test",
+        channelId: "C123",
+        threadTs: "1700000000.000001",
+        codeChannel: true,
+        teamId: "T123",
+        api: { fetch: codeThreadFake.fetch },
+      });
+
+      const dropped = await codeThreadFacade.deliver(input);
+      expect(dropped).toEqual({ kind: "dropped", fileIds: [] });
+      expect(codeThreadFake.calls.map((call) => call.method)).toEqual(["chat.getPermalink"]);
+    }
+
+    const untargetedCodeFake = createFakeSlackFetch(rootGoneOverrides);
+    const untargetedCodeFacade = createSlackThreadFacade({
+      botToken: "xoxb-test",
+      channelId: "C123",
+      codeChannel: true,
+      teamId: "T123",
+      api: { fetch: untargetedCodeFake.fetch },
+    });
+    const untargetedResult = await untargetedCodeFacade.deliver({ text: "Channel-wide post" });
+    expect(untargetedResult).toEqual({ kind: "message", ts: "1700000000.000100", fileIds: [] });
+    expect(untargetedCodeFake.calls.map((call) => call.method)).toEqual(["chat.postMessage"]);
   });
 
   it("delivers ephemeral messages with distinct result, respects threadHasReplies, and rejects invalid inputs", async () => {
@@ -369,12 +401,45 @@ describe("createSlackThreadFacade", () => {
       api: { fetch: freshRootFake.fetch },
     });
 
-    await freshRootFacade.deliver({
+    const freshEphemeralResult = await freshRootFacade.deliver({
       text: "Fresh root ephemeral.",
       ephemeralUserId: "U_ALICE",
+      interactions: [makeInteraction()],
+    });
+    expect(freshEphemeralResult).toEqual({
+      kind: "ephemeral",
+      ephemeralTs: "1700000000.000200",
+      fileIds: [],
     });
     const freshEphemeral = freshRootFake.calls.find((call) => call.method === "chat.postEphemeral");
     expect(freshEphemeral?.body.thread_ts).toBeUndefined();
+    const freshActionId = /"action_id":"(eve_input:[^"]+)"/u.exec(
+      String(freshEphemeral?.body.blocks),
+    )?.[1];
+    expect(freshActionId).toBeDefined();
+
+    const freshParsed = freshRootFacade.parseAction({
+      type: "block_actions",
+      team: { id: "T123" },
+      channel: { id: "C123" },
+      user: { id: "U_ALICE", username: "alice" },
+      message: { ts: "1700000000.000200" },
+      actions: [{ action_id: freshActionId, type: "button", value: "approve" }],
+    });
+    expect(freshParsed).not.toBeNull();
+    expect(freshParsed?.answer.response).toEqual({
+      interactionId: "req_1",
+      optionId: "approve",
+    });
+    expect(freshParsed?.answer.route).toEqual({
+      channelId: "C123",
+      threadTs: "1700000000.000001",
+    });
+    expect(freshParsed?.auth?.attributes).toMatchObject({
+      channel_id: "C123",
+      thread_ts: "1700000000.000001",
+      user_id: "U_ALICE",
+    });
 
     const invalidFake = createFakeSlackFetch();
     const invalidFacade = createSlackThreadFacade({
@@ -397,6 +462,14 @@ describe("createSlackThreadFacade", () => {
       invalidFacade.deliver({
         text: "a".repeat(SLACK_MARKDOWN_TEXT_MAX_LENGTH + 1),
         ephemeralUserId: "U_ALICE",
+      }),
+    ).rejects.toThrow(/12000/);
+
+    await expect(
+      invalidFacade.deliver({
+        text: "a".repeat(SLACK_MARKDOWN_TEXT_MAX_LENGTH + 1),
+        ephemeralUserId: "U_ALICE",
+        interactions: [makeInteraction()],
       }),
     ).rejects.toThrow(/12000/);
 
@@ -649,6 +722,17 @@ describe("createSlackThreadFacade", () => {
         user: { id: "U_ALICE" },
         message: { ts: "1700000000.000100", thread_ts: "1700000000.000001" },
         actions: [{ action_id: "eve_input:req_1:button:0", type: "button", value: "approve" }],
+      }),
+    ).toBeNull();
+
+    expect(
+      facade.parseAction({
+        type: "block_actions",
+        team: { id: "T123" },
+        channel: { id: "C123" },
+        user: { id: "U_ALICE" },
+        message: { ts: "1700000000.000100", thread_ts: "1700000000.000001" },
+        actions: [null],
       }),
     ).toBeNull();
 
