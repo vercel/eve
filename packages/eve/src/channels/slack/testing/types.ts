@@ -539,6 +539,8 @@ export interface SlackWaitForCallOptions {
   readonly since?: number;
   /** Maximum wait duration in milliseconds; defaults to `5_000`. */
   readonly timeoutMs?: number;
+  /** Optional abort signal to cancel the wait early. */
+  readonly signal?: AbortSignal;
 }
 
 /** Credentials and transport options ready to spread into `slackChannel(...)`. */

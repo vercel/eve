@@ -8,6 +8,7 @@ import { createChannelOperations } from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
 import { slackAttachFilesTool } from "#channels/slack/attach-files.js";
+import { defaultSlackAuth } from "#channels/slack/defaults.js";
 import {
   slackChannel,
   type SlackChannel,
@@ -239,7 +240,16 @@ describe("createSlackSimulator with slackChannel", () => {
         const clickRes = await deliver(sim.actionRequest({ action: approve! }));
         expect(clickRes.status).toBe(200);
         expect(executed).toEqual(["staging"]);
-        expect(sim.calls.some((call) => call.method === "response_url")).toBe(true);
+        const responseUrlCalls = sim.calls.filter((call) => call.method === "response_url");
+        expect(responseUrlCalls).toHaveLength(1);
+        expect(responseUrlCalls[0]?.response.ok).toBe(true);
+        expect(
+          sim.findActions({
+            channelId: "C0SIMCHAN1",
+            label: /Approve/iu,
+            threadTs: "1798000000.000010",
+          }),
+        ).toEqual([]);
         expect(sim.latestReply("C0SIMCHAN1", "1798000000.000010")).toBe("Deployed staging.");
       },
     );
@@ -329,9 +339,16 @@ describe("createSlackSimulator with slackChannel", () => {
   });
 
   it("exercises conversations.info privacy lookup for private-channel mentions and serves code channels", async () => {
+    const observedPrivateFlags: boolean[] = [];
     await runWithSimulatedSlack(
       {
-        channelConfig: { codeChannels: true },
+        channelConfig: {
+          codeChannels: true,
+          onAppMention: async (ctx, message) => {
+            observedPrivateFlags.push(await ctx.isDMOrPrivateChannel());
+            return { auth: defaultSlackAuth(message, ctx) };
+          },
+        },
         doStream: async () => textStreamResult("Handled cleanly."),
         name: "slack-sim-private-and-code",
         setup: (sim) => {
@@ -348,6 +365,7 @@ describe("createSlackSimulator with slackChannel", () => {
         );
         expect(privRes.status).toBe(200);
         expect(sim.calls.some((call) => call.method === "conversations.info")).toBe(true);
+        expect(observedPrivateFlags).toEqual([true]);
         expect(sim.latestReply("G0PRIV0001", "1798000000.000020")).toBe("Handled cleanly.");
 
         const codeRes = await deliver(

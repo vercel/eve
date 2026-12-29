@@ -355,12 +355,42 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
   const actionCapabilities = new Map<string, ActionCapability>();
 
   let nextCallIndex = 0;
+  let resetGeneration = 0;
   let lastTsSeconds = 0;
   let lastTsMicros = 0;
   let codeChannelSeq = 2;
   let dmChannelSeq = 2;
   let fileSeq = 1;
   let viewSeq = 1;
+
+  function allocateFileId(): string {
+    for (;;) {
+      const candidate = `F0SIMFILE${fileSeq++}`;
+      if (!filesById.has(candidate) && !pendingUploadsById.has(candidate)) return candidate;
+    }
+  }
+
+  function allocateViewId(): string {
+    for (;;) {
+      const candidate = `V0SIMVIEW${viewSeq++}`;
+      if (!viewsById.has(candidate)) return candidate;
+    }
+  }
+
+  function allocateCodeChannelId(): { readonly id: string; readonly seq: number } {
+    for (;;) {
+      const seq = codeChannelSeq++;
+      const id = `C0SIMCODE${seq}`;
+      if (!channels.has(id)) return { id, seq };
+    }
+  }
+
+  function allocateDmChannelId(): string {
+    for (;;) {
+      const id = `D0SIMDM${String(dmChannelSeq++).padStart(3, "0")}`;
+      if (!channels.has(id)) return id;
+    }
+  }
 
   function observeTs(ts: string): void {
     const parsed = parseSlackTs(ts);
@@ -533,7 +563,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     if (existing !== undefined) return { alreadyOpen: true, channel: existing };
     const created = upsertChannel({
       dmUserId,
-      id: `D0SIMDM${String(dmChannelSeq++).padStart(3, "0")}`,
+      id: allocateDmChannelId(),
       kind: "im",
     });
     return { alreadyOpen: false, channel: created };
@@ -638,7 +668,11 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     if (entry.userId !== undefined) wire.user = entry.userId;
     if (entry.botId !== undefined) {
       wire.bot_id = entry.botId;
-      wire.bot_profile = { name: entry.username ?? botName };
+      const profileName = entry.username ?? (entry.botId === botId ? botName : undefined);
+      wire.bot_profile = {
+        id: entry.botId,
+        ...(profileName !== undefined && { name: profileName }),
+      };
     }
     if (entry.username !== undefined) wire.username = entry.username;
     if (entry.blocks !== undefined) wire.blocks = entry.blocks;
@@ -658,7 +692,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
   }
 
   function storeFileEntry(input: SlackSimulatedFileInput): StoredFileEntry {
-    const id = input.id ?? `F0SIMFILE${fileSeq++}`;
+    const id = input.id ?? allocateFileId();
     const bytes = decodeFileBytes(input);
     const entry: StoredFileEntry = {
       ...(input.altText !== undefined && { altText: input.altText }),
@@ -933,6 +967,8 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     }
     if (body.markdown_text !== undefined) {
       existing.markdownText = readNonEmptyString(body.markdown_text);
+    } else if (body.text !== undefined) {
+      existing.markdownText = undefined;
     }
     if (hasBlocks) {
       existing.blocks = readBlocks(body.blocks);
@@ -1104,7 +1140,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
   ): SlackApiResponse {
     const view = readJsonObject(body.view);
     if (view === undefined) return { error: "invalid_arguments", ok: false };
-    const id = readNonEmptyString(body.view_id) ?? `V0SIMVIEW${viewSeq++}`;
+    const id = readNonEmptyString(body.view_id) ?? allocateViewId();
     const storedView: Record<string, unknown> = { ...view, id };
     const record: SlackSimulatedView = {
       id,
@@ -1262,8 +1298,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     [
       "agents.conversations.create",
       (body) => {
-        const seq = codeChannelSeq++;
-        const channelId = `C0SIMCODE${seq}`;
+        const { id: channelId, seq } = allocateCodeChannelId();
         const name = readNonEmptyString(body.name) ?? `sim-code-${seq}`;
         const isPrivate = body.is_private === true || body.is_private === "true";
         upsertChannel({
@@ -1310,7 +1345,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
             pendingUploadsByToken.delete(oldest.token);
           }
         }
-        const id = `F0SIMFILE${fileSeq++}`;
+        const id = allocateFileId();
         const token = randomBytes(24).toString("hex");
         const altText = readNonEmptyString(body.alt_txt);
         const pending: PendingUploadEntry = {
@@ -1370,7 +1405,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
       response,
     };
     calls.push(entry);
-    for (const waiter of [...callWaiters]) waiter.onCall(entry);
+    for (const waiter of Array.from(callWaiters)) waiter.onCall(entry);
     return response;
   }
 
@@ -1379,14 +1414,23 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     rawBody: Record<string, unknown>,
     origin: string,
   ): Promise<Response> {
+    const generation = resetGeneration;
     const normalized = normalizeBody(rawBody);
     const override = Object.hasOwn(methodOverrides, method) ? methodOverrides[method] : undefined;
     if (override !== undefined) {
       const outcome = await override({
         body: normalized,
         method,
-        next: () => runBuiltinHandler(method, normalized, origin),
+        next: () => {
+          if (generation !== resetGeneration) {
+            return { error: "simulator_reset", ok: false };
+          }
+          return runBuiltinHandler(method, normalized, origin);
+        },
       });
+      if (generation !== resetGeneration) {
+        return outcome instanceof Response ? outcome : Response.json(outcome);
+      }
       if (outcome instanceof Response) {
         const cloned = outcome.clone();
         const parsed = await cloned.json().catch(() => ({ ok: outcome.ok }));
@@ -1657,20 +1701,28 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
     const userId = requestOptions.userId ?? DEFAULT_USER_ID;
     const explicitCodeChannel = requestOptions.codeChannel === true;
     const explicitDm = requestOptions.dm === true && !explicitCodeChannel;
-    const channelId =
-      requestOptions.channelId ??
-      (explicitDm
-        ? DEFAULT_DM_CHANNEL_ID
-        : explicitCodeChannel
-          ? DEFAULT_CODE_CHANNEL_ID
-          : DEFAULT_CHANNEL_ID);
     const shouldSeed = requestOptions.seed !== false;
+
+    requireOrSeedUser(userId, shouldSeed);
+    let channelId: string;
+    if (requestOptions.channelId !== undefined) {
+      channelId = requestOptions.channelId;
+    } else if (explicitDm) {
+      const dmChannel = openOrCreateDm(userId)?.channel;
+      if (dmChannel === undefined) {
+        throw new Error(
+          `Strict mode: Slack DM for user "${userId}" is not seeded in the simulator.`,
+        );
+      }
+      channelId = dmChannel.id;
+    } else {
+      channelId = explicitCodeChannel ? DEFAULT_CODE_CHANNEL_ID : DEFAULT_CHANNEL_ID;
+    }
 
     const existingChannel = channels.get(channelId);
     if (strict && existingChannel === undefined) {
       throw new Error(`Strict mode: Slack channel "${channelId}" is not seeded in the simulator.`);
     }
-    requireOrSeedUser(userId, shouldSeed);
 
     const channelKind: SlackSimulatedChannelKind =
       existingChannel?.kind ?? (explicitDm ? "im" : inferChannelKind({ id: channelId }));
@@ -1906,16 +1958,16 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
   }
 
   function latestReply(channelId: string, threadTs?: string): string | undefined {
-    const items = listMessages(channelId, threadTs);
-    for (let index = items.length - 1; index >= 0; index -= 1) {
-      const message = items[index];
-      if (message === undefined) continue;
-      if (message.userId !== botUserId && message.botId !== botId) continue;
-      if (message.ephemeralUserId !== undefined) continue;
-      if (isInteractivePromptOrPlan(message)) continue;
-      if (message.text.trim().length > 0) return message.text;
-    }
-    return undefined;
+    const items = listMessages(channelId, threadTs)
+      .filter(
+        (message) =>
+          (message.userId === botUserId || message.botId === botId) &&
+          message.ephemeralUserId === undefined &&
+          !isInteractivePromptOrPlan(message) &&
+          message.text.trim().length > 0,
+      )
+      .sort((left, right) => compareSlackTs(left.ts, right.ts));
+    return items.at(-1)?.text;
   }
 
   function findActions(query: SlackFindActionsOptions): SlackSimulatedAction[] {
@@ -1949,33 +2001,60 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
   ): Promise<SlackRecordedApiCall> {
     const since = waitOptions.since ?? 0;
     const timeoutMs = waitOptions.timeoutMs ?? 5_000;
-    const existing = calls.find((entry) => entry.index >= since && predicate(entry));
-    if (existing !== undefined) return Promise.resolve(existing);
+    const signal = waitOptions.signal;
+    if (signal?.aborted) {
+      return Promise.reject(
+        signal.reason instanceof Error ? signal.reason : new Error("Wait aborted."),
+      );
+    }
+
+    try {
+      const existing = calls.find((entry) => entry.index >= since && predicate(entry));
+      if (existing !== undefined) return Promise.resolve(existing);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
 
     return new Promise<SlackRecordedApiCall>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const cleanup = () => {
+        clearTimeout(timer);
         callWaiters.delete(waiter);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(signal?.reason instanceof Error ? signal.reason : new Error("Wait aborted."));
+      };
+      const timer = setTimeout(() => {
+        cleanup();
         reject(new Error(`Timed out after ${timeoutMs}ms waiting for a matching Slack call.`));
       }, timeoutMs);
       const waiter: CallWaiter = {
         onCall(entry) {
-          if (entry.index < since || !predicate(entry)) return;
-          clearTimeout(timer);
-          callWaiters.delete(waiter);
+          if (entry.index < since) return;
+          try {
+            if (!predicate(entry)) return;
+          } catch (error) {
+            cleanup();
+            reject(error instanceof Error ? error : new Error(String(error)));
+            return;
+          }
+          cleanup();
           resolve(entry);
         },
         onReset() {
-          clearTimeout(timer);
-          callWaiters.delete(waiter);
+          cleanup();
           reject(new Error("Slack simulator was reset while waiting for a call."));
         },
       };
+      signal?.addEventListener("abort", onAbort, { once: true });
       callWaiters.add(waiter);
     });
   }
 
   function reset(): void {
-    for (const waiter of [...callWaiters]) waiter.onReset();
+    resetGeneration += 1;
+    for (const waiter of Array.from(callWaiters)) waiter.onReset();
     callWaiters.clear();
     calls.length = 0;
     users.clear();
