@@ -6,7 +6,9 @@ import { defineEval } from "eve/evals";
 
 import {
   ANNOUNCEMENT_SPLICE_CASE,
+  ANNOUNCEMENT_SPLICE_FILENAME,
   ANNOUNCEMENT_SPLICE_PRESERVED_MARKER,
+  ANNOUNCEMENT_SPLICE_TURN1_ACK,
   ANNOUNCEMENT_SPLICE_TURN1_MARKER,
   ANNOUNCEMENT_SPLICE_TURN2_MARKER,
 } from "../constants";
@@ -23,7 +25,7 @@ export default defineEval({
     "Mid-turn compaction on a hydrated attachment turn re-announces before the waking user message without splitting assistant tool calls from tool results.",
   async test(t) {
     const tempDir = mkdtempSync(join(tmpdir(), "eve-compaction-splice-"));
-    const pngPath = join(tempDir, "release-diagram.png");
+    const pngPath = join(tempDir, ANNOUNCEMENT_SPLICE_FILENAME);
     writeFileSync(pngPath, Buffer.from(TINY_PNG_BASE64, "base64"));
 
     try {
@@ -72,6 +74,8 @@ export default defineEval({
         data: { kind: "compaction", outcome: "completed" },
       });
       t.noFailedCalls();
+      t.notEvent("model.settled", { data: { outcome: "failed" } });
+      t.messageIncludes(ANNOUNCEMENT_SPLICE_TURN1_ACK);
       t.messageIncludes(ANNOUNCEMENT_SPLICE_PRESERVED_MARKER);
       t.messageIncludes(EXPECTED_POST_COMPACTION_SHAPE);
     } finally {

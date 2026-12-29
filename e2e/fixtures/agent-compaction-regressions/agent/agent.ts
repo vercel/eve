@@ -6,8 +6,10 @@ import { defineDynamic } from "eve/models";
 
 import {
   ANNOUNCEMENT_SPLICE_CASE,
+  ANNOUNCEMENT_SPLICE_FILENAME,
   ANNOUNCEMENT_SPLICE_PRESERVED_MARKER,
   ANNOUNCEMENT_SPLICE_TEXT,
+  ANNOUNCEMENT_SPLICE_TURN1_ACK,
   ANNOUNCEMENT_SPLICE_TURN1_MARKER,
   ANNOUNCEMENT_SPLICE_TURN2_MARKER,
   COMPACTION_CHECKPOINT_TEXT,
@@ -85,7 +87,12 @@ function renderHistoryShape(request: MockModelRequest): string {
       if (message.text.startsWith(COMPACTION_CHECKPOINT_TEXT)) return "user:checkpoint";
       if (message.text === ANNOUNCEMENT_SPLICE_TEXT) return "user:announcement";
       if (message.text.includes(ANNOUNCEMENT_SPLICE_TURN1_MARKER)) return "user:splice-turn1";
-      if (message.text.includes(ANNOUNCEMENT_SPLICE_TURN2_MARKER)) return "user:splice-turn2";
+      if (message.text.includes(ANNOUNCEMENT_SPLICE_TURN2_MARKER)) {
+        const hydrated =
+          message.text.includes("Attached file ") &&
+          message.text.includes(`${ANNOUNCEMENT_SPLICE_FILENAME} (image/png)`);
+        return hydrated ? "user:splice-turn2" : "user:splice-turn2(unhydrated)";
+      }
       if (message.text.includes("[case: content-output-file-stub]")) return "user:task";
       if (message.text === "Continue.") return "user:resume";
       return `user:other(${message.text.replace(/\s+/g, " ").slice(0, 32)})`;
@@ -132,9 +139,18 @@ function createTaskModel(sessionId: string) {
           text.includes(ANNOUNCEMENT_SPLICE_TURN2_MARKER),
         );
         if (!hasTurn2) {
+          const sawAnnouncement = request.messages.some(
+            (message) => message.role === "user" && message.text === ANNOUNCEMENT_SPLICE_TEXT,
+          );
+          if (!sawAnnouncement) {
+            return {
+              text: "Turn 1 missing initial announcement: ANNOUNCEMENT_SPLICE_TURN1_MISSING",
+              usage: { inputTokens: TEST_REQUEST_ENVELOPE_TOKENS + 100 },
+            };
+          }
           return {
             text:
-              "Turn 1 release checklist acknowledged.\n" +
+              `${ANNOUNCEMENT_SPLICE_TURN1_ACK}\n` +
               "Checklist item verified for release handoff.\n".repeat(260),
             usage: { inputTokens: TEST_REQUEST_ENVELOPE_TOKENS + 100 },
           };

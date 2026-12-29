@@ -44,6 +44,12 @@ export const ANNOUNCEMENT_SPLICE_TURN1_MARKER = "[splice-turn-1]";
 /** Marker identifying the waking attachment turn of the announcement-splice regression case. */
 export const ANNOUNCEMENT_SPLICE_TURN2_MARKER = "[splice-turn-2]";
 
+/** Filename of the real PNG attachment sent on turn 2 of the announcement-splice case. */
+export const ANNOUNCEMENT_SPLICE_FILENAME = "release-diagram.png";
+
+/** Turn-1 acknowledgement emitted only when the initial announcement reached turn 1. */
+export const ANNOUNCEMENT_SPLICE_TURN1_ACK = "Turn 1 release checklist acknowledged.";
+
 /** Deterministic announcement text announced on turn 1 and re-announced after compaction. */
 export const ANNOUNCEMENT_SPLICE_TEXT = "Available workflow guidance: release-checklist-v1";
 
