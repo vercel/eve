@@ -5,6 +5,10 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { createLocalGoalsHost } from "../extension/lib/default-host.ts";
 import { createGoalHook, crossedSpendThresholds } from "../extension/lib/goal-hook.ts";
+import {
+  CreateGoalInputSchema,
+  StopGoalOperationInputSchema,
+} from "../extension/lib/goal-operation-schemas.ts";
 import type { GoalEnforcement, GoalStore } from "../extension/lib/host.ts";
 import { DatabaseSync } from "node:sqlite";
 import { createFileGoalStore } from "../extension/lib/stores/file.ts";
@@ -1927,5 +1931,397 @@ describe("createGoalHook", () => {
     const stopped = await sharedStore.get("goal-alice-owned");
     assert.equal(stopped?.state, "canceled");
     assert.equal(stopped?.budgetUsdMicros, 8_000_000);
+  });
+
+  it("charges unregistered child subagent spend once via parent binding and retires child on halt", async () => {
+    const store = createMemoryGoalStore();
+    const host = createLocalGoalsHost({ store });
+    const hook = createGoalHook(() => host.enforcement);
+    const onUsage = hook.events["usage.recorded"]!;
+    const onModel = hook.events["model.requested"]!;
+
+    await host.runOperation(
+      "goal.create",
+      { goal: "Unregistered subagent", budgetUsd: 1, startKey: "goal-unreg-sub" },
+      { sessionId: "creator-root" } as never,
+    );
+
+    await onUsage(
+      {
+        type: "usage.recorded",
+        data: {
+          kind: "model",
+          owner: { runId: "sub-run-1" },
+          usage: { inputTokens: 100, outputTokens: 50, costUsd: 0.6 },
+        },
+      } as never,
+      {
+        parentSessionId: "creator-root",
+        session: { id: "creator-root::sub::call-1", parent: { sessionId: "creator-root" } },
+        occurrence: { idempotencyKey: "occ-unreg-child-1" },
+        cancel() {},
+      } as never,
+    );
+
+    await onUsage(
+      {
+        type: "usage.recorded",
+        data: {
+          kind: "model",
+          owner: { callId: "call-1" },
+          usage: { inputTokens: 100, outputTokens: 50, costUsd: 0.6 },
+        },
+      } as never,
+      {
+        session: { id: "creator-root" },
+        occurrence: { idempotencyKey: "occ-parent-rollup-1" },
+        cancel() {},
+      } as never,
+    );
+    await onUsage(
+      {
+        type: "usage.recorded",
+        data: {
+          kind: "delegated-late",
+          usage: { inputTokens: 100, outputTokens: 50, costUsd: 0.6 },
+        },
+      } as never,
+      {
+        session: { id: "creator-root" },
+        occurrence: { idempotencyKey: "occ-parent-late-1" },
+        cancel() {},
+      } as never,
+    );
+
+    const afterChild = await store.get("goal-unreg-sub");
+    assert.equal(afterChild?.spentUsdMicros, 600_000);
+    assert.equal(afterChild?.state, "running");
+
+    await store.halt("goal-unreg-sub", "canceled", "user_stopped");
+    const subCancelled: string[] = [];
+    const subEnded: string[] = [];
+    await onModel(
+      { scope: { turnId: "t-sub-stop" } } as never,
+      {
+        parentSessionId: "creator-root",
+        session: { id: "creator-root::sub::call-1" },
+        cancel(reason: string) {
+          subCancelled.push(reason);
+        },
+        end(reason: string) {
+          subEnded.push(reason);
+        },
+      } as never,
+    );
+    assert.deepEqual(subCancelled, ["goal_halted"]);
+    assert.deepEqual(subEnded, ["goal_halted"]);
+
+    const creatorCancelled: string[] = [];
+    const creatorEnded: string[] = [];
+    await onModel(
+      { scope: { turnId: "t-creator-release" } } as never,
+      {
+        session: { id: "creator-root" },
+        cancel(reason: string) {
+          creatorCancelled.push(reason);
+        },
+        end(reason: string) {
+          creatorEnded.push(reason);
+        },
+      } as never,
+    );
+    assert.deepEqual(creatorCancelled, []);
+    assert.deepEqual(creatorEnded, []);
+
+    const postReleaseSubCancelled: string[] = [];
+    await onModel(
+      { scope: { turnId: "t-post-release-sub" } } as never,
+      {
+        parentSessionId: "creator-root",
+        session: { id: "creator-root::sub::call-2" },
+        cancel(reason: string) {
+          postReleaseSubCancelled.push(reason);
+        },
+      } as never,
+    );
+    assert.deepEqual(postReleaseSubCancelled, []);
+  });
+
+  it("cancels only the turn without ending the session when creator lookup fails", async () => {
+    const baseStore = createMemoryGoalStore();
+    let failEvents = false;
+    const store: GoalStore = {
+      ...baseStore,
+      async listEvents(slug: string) {
+        if (failEvents) throw new Error("Transient listEvents outage");
+        return baseStore.listEvents(slug);
+      },
+    };
+    const host = createLocalGoalsHost({ store });
+    const hook = createGoalHook(() => host.enforcement);
+    const onModel = hook.events["model.requested"]!;
+
+    await host.runOperation(
+      "goal.create",
+      { goal: "Lookup outage", budgetUsd: 5, startKey: "goal-lookup-fail" },
+      { sessionId: "creator-s" } as never,
+    );
+    await baseStore.halt("goal-lookup-fail", "canceled", "user_stopped");
+
+    failEvents = true;
+    const cancelled: string[] = [];
+    const ended: string[] = [];
+    await onModel(
+      { scope: { turnId: "t-lookup-fail" } } as never,
+      {
+        session: { id: "creator-s" },
+        cancel(reason: string) {
+          cancelled.push(reason);
+        },
+        end(reason: string) {
+          ended.push(reason);
+        },
+      } as never,
+    );
+    assert.deepEqual(cancelled, ["goal_halted"]);
+    assert.deepEqual(ended, []);
+
+    failEvents = false;
+    const recoveredCancelled: string[] = [];
+    const recoveredEnded: string[] = [];
+    await onModel(
+      { scope: { turnId: "t-lookup-ok" } } as never,
+      {
+        session: { id: "creator-s" },
+        cancel(reason: string) {
+          recoveredCancelled.push(reason);
+        },
+        end(reason: string) {
+          recoveredEnded.push(reason);
+        },
+      } as never,
+    );
+    assert.deepEqual(recoveredCancelled, []);
+    assert.deepEqual(recoveredEnded, []);
+  });
+
+  it("keeps durable halt-failed marker across turn.settled and reopened SQLite host for worker, creator, and attribute-only worker", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "eve-goals-durable-fence-"));
+    try {
+      const scenarios = [
+        { name: "canceled-worker", mode: "worker" as const },
+        { name: "creator-completed", mode: "creator" as const },
+        { name: "attribute-only-worker", mode: "attr" as const },
+      ];
+
+      for (const scenario of scenarios) {
+        const dbPath = join(dir, `${scenario.name}.sqlite`);
+        let clockMs = Date.parse("2026-01-01T00:00:00.000Z");
+        const store1 = createFileGoalStore(dbPath, () => new Date(clockMs));
+        let haltOutage = true;
+        let recordOutage = scenario.mode !== "creator";
+        const flakyStore: GoalStore = {
+          ...store1,
+          async recordUsage(input) {
+            if (recordOutage) throw new Error("Simulated ledger outage");
+            return store1.recordUsage(input);
+          },
+          async halt(slug, terminal, reason) {
+            if (haltOutage) throw new Error("Simulated halt outage");
+            return store1.halt(slug, terminal, reason);
+          },
+        };
+        const host1 = createLocalGoalsHost({ store: flakyStore, now: () => new Date(clockMs) });
+        const hook1 = createGoalHook(() => host1.enforcement);
+
+        const slug = `goal-${scenario.name}`;
+        await host1.runOperation(
+          "goal.create",
+          { goal: scenario.name, budgetUsd: 5, startKey: slug },
+          { sessionId: `creator-${scenario.name}` } as never,
+        );
+        const sessionId =
+          scenario.mode === "creator" ? `creator-${scenario.name}` : `worker-${scenario.name}`;
+        if (scenario.mode === "worker") {
+          await store1.registerSession(sessionId, slug);
+        }
+
+        const makeCtx = (sid: string, withAttr = false) => {
+          const cancelled: string[] = [];
+          const ended: string[] = [];
+          const session: { id: string; auth?: { current: { attributes: { goalSlug: string } } } } =
+            { id: sid };
+          if (withAttr) {
+            session.auth = { current: { attributes: { goalSlug: slug } } };
+          }
+          return {
+            cancelled,
+            ended,
+            ctx: {
+              session,
+              cancel(reason: string) {
+                cancelled.push(reason);
+              },
+              end(reason: string) {
+                ended.push(reason);
+              },
+            },
+          };
+        };
+
+        const first = makeCtx(sessionId, scenario.mode === "attr");
+        await hook1.events["model.requested"]!(
+          { scope: { turnId: "t-1" } } as never,
+          first.ctx as never,
+        );
+        assert.deepEqual(first.cancelled, []);
+
+        await hook1.events["usage.recorded"]!(
+          {
+            type: "usage.recorded",
+            data: {
+              kind: "model",
+              owner: { runId: "r-1" },
+              usage:
+                scenario.mode === "creator"
+                  ? { inputTokens: 100, outputTokens: 50 }
+                  : { inputTokens: 100, outputTokens: 50, costUsd: 0.25 },
+            },
+          } as never,
+          { ...first.ctx, occurrence: { idempotencyKey: `occ-${scenario.name}` } } as never,
+        );
+
+        await hook1.events["turn.settled"]!(
+          {
+            type: "turn.settled",
+            data: { outcome: scenario.mode === "creator" ? "completed" : "canceled" },
+          } as never,
+          first.ctx as never,
+        );
+
+        clockMs += 11 * 60_000;
+        haltOutage = false;
+        recordOutage = false;
+        const store2 = createFileGoalStore(dbPath, () => new Date(clockMs));
+        const host2 = createLocalGoalsHost({ store: store2, now: () => new Date(clockMs) });
+        const hook2 = createGoalHook(() => host2.enforcement);
+        await store2.registerSession(`fresh-worker-${scenario.name}`, slug);
+
+        const fresh = makeCtx(`fresh-worker-${scenario.name}`);
+        await hook2.events["model.requested"]!(
+          { scope: { turnId: "t-2" } } as never,
+          fresh.ctx as never,
+        );
+        assert.deepEqual(fresh.cancelled, ["usage_accounting_failed"]);
+        assert.deepEqual(fresh.ended, ["usage_accounting_failed"]);
+        assert.equal((await store2.get(slug))?.state, "failed");
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves cancel/end commands when settleSession fails and fails closed on enforcement read errors", async () => {
+    let clockMs = Date.parse("2026-01-01T00:00:00.000Z");
+    const baseStore = createMemoryGoalStore(() => new Date(clockMs));
+    let failSettle = false;
+    let failRead = false;
+    const store: GoalStore = {
+      ...baseStore,
+      async isHalted(slug: string) {
+        if (failRead) throw new Error("Simulated read outage");
+        return baseStore.isHalted(slug);
+      },
+      async settleSession(sessionId: string, outcome: string) {
+        if (failSettle) throw new Error("Simulated settleSession outage");
+        return baseStore.settleSession(sessionId, outcome);
+      },
+    };
+    const host = createLocalGoalsHost({ store, now: () => new Date(clockMs) });
+    const hook = createGoalHook(() => host.enforcement);
+    const onModel = hook.events["model.requested"]!;
+
+    await host.runOperation(
+      "goal.create",
+      { goal: "Settle resilience", budgetUsd: 1, startKey: "goal-settle-err", timeoutSec: 60 },
+      { sessionId: "creator-settle" } as never,
+    );
+    await baseStore.registerSession("worker-settle", "goal-settle-err");
+
+    failRead = true;
+    const readErrCancelled: string[] = [];
+    const readErrEnded: string[] = [];
+    await onModel(
+      { scope: { turnId: "t-read-err" } } as never,
+      {
+        session: { id: "worker-settle" },
+        cancel(reason: string) {
+          readErrCancelled.push(reason);
+        },
+        end(reason: string) {
+          readErrEnded.push(reason);
+        },
+      } as never,
+    );
+    assert.deepEqual(readErrCancelled, ["goal_enforcement_failed"]);
+    assert.deepEqual(readErrEnded, []);
+    failRead = false;
+
+    failSettle = true;
+    clockMs += 120_000;
+    const deadlineCancelled: string[] = [];
+    const deadlineEnded: string[] = [];
+    await onModel(
+      { scope: { turnId: "t-deadline" } } as never,
+      {
+        session: { id: "worker-settle" },
+        cancel(reason: string) {
+          deadlineCancelled.push(reason);
+        },
+        end(reason: string) {
+          deadlineEnded.push(reason);
+        },
+      } as never,
+    );
+    assert.deepEqual(deadlineCancelled, ["timeout"]);
+    assert.deepEqual(deadlineEnded, ["timeout"]);
+
+    const haltedCancelled: string[] = [];
+    const haltedEnded: string[] = [];
+    await onModel(
+      { scope: { turnId: "t-halted" } } as never,
+      {
+        session: { id: "worker-settle" },
+        cancel(reason: string) {
+          haltedCancelled.push(reason);
+        },
+        end(reason: string) {
+          haltedEnded.push(reason);
+        },
+      } as never,
+    );
+    assert.deepEqual(haltedCancelled, ["goal_halted"]);
+    assert.deepEqual(haltedEnded, ["goal_halted"]);
+  });
+
+  it("normalizes surrounding whitespace in startKey so stop succeeds on the returned slug", async () => {
+    const store = createMemoryGoalStore();
+    const host = createLocalGoalsHost({ store });
+    const parsedCreate = CreateGoalInputSchema.parse({
+      goal: "Trimmed slug goal",
+      budgetUsd: 2,
+      startKey: " sales ",
+    });
+    assert.equal(parsedCreate.startKey, "sales");
+    const created = (await host.runOperation("goal.create", parsedCreate, {
+      sessionId: "creator-trim",
+    } as never)) as { slug: string };
+    assert.equal(created.slug, "sales");
+
+    const parsedStop = StopGoalOperationInputSchema.parse({ slug: created.slug });
+    const stopped = (await host.runOperation("goal.stop", parsedStop, {
+      sessionId: "creator-trim",
+    } as never)) as { state: string };
+    assert.equal(stopped.state, "canceled");
   });
 });

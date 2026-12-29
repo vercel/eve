@@ -1,5 +1,11 @@
 {
   "title": "Extensions",
   "defaultOpen": true,
-  "pages": ["../code-extension", "self-improvement", "video", "../guides/self-modification"]
+  "pages": [
+    "../code-extension",
+    "goals",
+    "self-improvement",
+    "video",
+    "../guides/self-modification"
+  ]
 }

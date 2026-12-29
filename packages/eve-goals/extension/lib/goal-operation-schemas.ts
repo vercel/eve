@@ -7,7 +7,7 @@ export const MAX_GOAL_TIMEOUT_SEC = 1_209_600;
 export const CreateGoalInputSchema = z.object({
   goal: z.string().min(1),
   budgetUsd: z.number().positive(),
-  startKey: z.string().min(1),
+  startKey: z.string().trim().min(1),
   timeoutSec: z
     .number()
     .int()

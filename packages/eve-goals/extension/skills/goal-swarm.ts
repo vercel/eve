@@ -14,7 +14,7 @@ Load this skill whenever orchestrating, building, or verifying an active (\`runn
 
 ## 2. Parallel Non-Overlapping Experiments
 - Spawn parallel workers only on non-overlapping hypotheses or files, each branching from the current incumbent commit SHA.
-- Respect remaining budget (\`MAX_OPEN_HOLDS = 16\` hard rail) and stop launching new waves when remaining time before \`deadlineAt\` or remaining budget cannot cover another full measurement cycle.
+- Respect remaining budget and stop launching new waves when remaining time before \`deadlineAt\` or remaining budget cannot cover another full measurement cycle.
 
 ## 3. Independent Verification (No Self-Grading)
 - Run \`metricCmd\` in its own process on the candidate SHA and verify protected paths are untouched (\`git diff --name-only <base>..<head>\`).
