@@ -932,10 +932,40 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
     expect(pendingAfterChurn).toHaveLength(1);
     expect(pendingAfterChurn[0]?.sessionId).toBe(grandchildId);
 
-    for (let i = 1; i <= 40; i++) {
+    const pinnedWorker = session.runtime.subagent?.(
+      "worker",
+      { reasoning: "high" },
+      "grandchild-parent::sub::worker",
+    );
+    const grandchildRt = pinnedWorker?.subagent?.("leaf", undefined, grandchildId);
+    expect(grandchildRt).toBeDefined();
+    const originalCancel = grandchildRt!.cancel;
+    grandchildRt!.cancel = async () => ({
+      cancelApplied: false,
+      fence: 1,
+      openInteractionIds: [],
+      queuedOnly: false,
+      sessionId: grandchildId,
+      status: "running",
+    });
+    expect(await session.runtime.stopTasks("grandchild-parent")).toBe(false);
+    grandchildRt!.cancel = originalCancel;
+
+    for (let i = 41; i <= 80; i++) {
+      session.runtime.subagent?.(
+        "worker",
+        { model: `openai/gpt-5.4-stable-${i}`, reasoning: "high" },
+        `churn-${i}::sub::worker`,
+      );
+    }
+    const pendingAfterIncompleteStop = await session.runtime.pending("grandchild-parent");
+    expect(pendingAfterIncompleteStop).toHaveLength(1);
+    expect(pendingAfterIncompleteStop[0]?.sessionId).toBe(grandchildId);
+
+    for (let i = 1; i <= 80; i++) {
       await session.runtime.stopTasks(`churn-${i}`);
     }
-    await session.runtime.stopTasks("grandchild-parent");
+    expect(await session.runtime.stopTasks("grandchild-parent")).toBe(true);
     expect(await session.runtime.pending("grandchild-parent")).toEqual([]);
   });
 });

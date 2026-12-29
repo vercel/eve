@@ -633,12 +633,9 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
     },
     async stopTasks(sid) {
       let ok = true;
-      try {
-        for (const { child, childSessionId } of await options.tasksOf(sid))
-          if (!(await stopChild(child, childSessionId))) ok = false;
-      } finally {
-        options.onTasksStopped?.(sid);
-      }
+      for (const { child, childSessionId } of await options.tasksOf(sid))
+        if (!(await stopChild(child, childSessionId))) ok = false;
+      if (ok) options.onTasksStopped?.(sid);
       return ok;
     },
     async wake(sid, opts) {
