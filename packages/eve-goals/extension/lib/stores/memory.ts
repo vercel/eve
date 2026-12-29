@@ -80,9 +80,14 @@ export function createMemoryGoalStore(now: () => Date = () => new Date()): GoalS
       return !entry || HALTED_GOAL_STATES.has(entry.record.state);
     },
 
-    async findSession(sessionId: string): Promise<{ goalSlug: string } | null> {
+    async findSession(
+      sessionId: string,
+    ): Promise<{ goalSlug: string; outcome?: string | null } | null> {
       const entry = sessions.get(sessionId);
-      return entry ? { goalSlug: entry.goalSlug } : null;
+      if (!entry) return null;
+      return entry.settled
+        ? { goalSlug: entry.goalSlug, outcome: entry.settled }
+        : { goalSlug: entry.goalSlug };
     },
 
     async registerSession(sessionId: string, goalSlug: string): Promise<void> {

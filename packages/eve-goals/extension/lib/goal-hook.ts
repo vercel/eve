@@ -34,6 +34,7 @@ async function resolveGoalSlug(
   if (fromAttr) return fromAttr;
   if (!sessionId) return undefined;
   const row = await ledger.findSession(sessionId);
+  if (row?.outcome === "controller_halted") return undefined;
   return row?.goalSlug;
 }
 export function createGoalHook(getEnforcement: () => GoalEnforcement) {
@@ -51,6 +52,10 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
           log("goal.hook.model_cancelled", { goalSlug, sessionId, reason: "goal_halted" });
           ctx.cancel("goal_halted");
           ctx.end?.("goal_halted");
+          await Promise.allSettled([
+            enforcement.halt(goalSlug, "failed", "usage_accounting_failed", sessionId),
+            sessionId ? enforcement.ledger.settleSession(sessionId, "canceled") : Promise.resolve(),
+          ]);
           return;
         }
 

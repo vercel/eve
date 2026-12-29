@@ -363,14 +363,19 @@ export function createLibsqlGoalStore(
       });
     },
 
-    async findSession(sessionId: string): Promise<{ goalSlug: string } | null> {
+    async findSession(
+      sessionId: string,
+    ): Promise<{ goalSlug: string; outcome?: string | null } | null> {
       await ensureSchema();
       const res = await client.execute({
-        sql: "SELECT goal_slug FROM goal_sessions WHERE session_id = ?",
+        sql: "SELECT goal_slug, outcome FROM goal_sessions WHERE session_id = ?",
         args: [sessionId],
       });
       const row = res.rows[0];
-      return row ? { goalSlug: String(row.goal_slug) } : null;
+      if (!row) return null;
+      return typeof row.outcome === "string"
+        ? { goalSlug: String(row.goal_slug), outcome: row.outcome }
+        : { goalSlug: String(row.goal_slug) };
     },
 
     async settleSession(sessionId: string, outcome: string): Promise<void> {

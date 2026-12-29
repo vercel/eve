@@ -386,11 +386,16 @@ export function createFileGoalStore(dir: string, now: () => Date = () => new Dat
       });
     },
 
-    async findSession(sessionId: string): Promise<{ goalSlug: string } | null> {
+    async findSession(
+      sessionId: string,
+    ): Promise<{ goalSlug: string; outcome?: string | null } | null> {
       const row = db
-        .prepare("SELECT goal_slug FROM goal_sessions WHERE session_id = ?")
-        .get(sessionId) as { goal_slug: string } | undefined;
-      return row ? { goalSlug: row.goal_slug } : null;
+        .prepare("SELECT goal_slug, outcome FROM goal_sessions WHERE session_id = ?")
+        .get(sessionId) as { goal_slug: string; outcome?: string | null } | undefined;
+      if (!row) return null;
+      return typeof row.outcome === "string"
+        ? { goalSlug: row.goal_slug, outcome: row.outcome }
+        : { goalSlug: row.goal_slug };
     },
 
     async settleSession(sessionId: string, outcome: string): Promise<void> {

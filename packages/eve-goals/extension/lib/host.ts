@@ -45,7 +45,7 @@ export interface GoalUsageResult {
 export interface GoalLedger {
   get(slug: string): Promise<GoalRecord | null>;
   isHalted(slug: string): Promise<boolean>;
-  findSession(sessionId: string): Promise<{ goalSlug: string } | null>;
+  findSession(sessionId: string): Promise<{ goalSlug: string; outcome?: string | null } | null>;
   settleSession(sessionId: string, outcome: string): Promise<void>;
   recordUsage(input: GoalUsage): Promise<GoalUsageResult>;
 }

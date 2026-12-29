@@ -97,6 +97,14 @@ function readDefaultUsage(data: unknown, ctx: { readonly session: unknown }, eve
   };
 }
 
+function sessionIdOf(ctx: unknown): string | undefined {
+  if (!ctx || typeof ctx !== "object") return undefined;
+  const raw = ctx as { sessionId?: unknown; session?: { id?: unknown } };
+  if (typeof raw.sessionId === "string" && raw.sessionId.length > 0) return raw.sessionId;
+  if (typeof raw.session?.id === "string" && raw.session.id.length > 0) return raw.session.id;
+  return undefined;
+}
+
 /** Create a GoalsHost using Board for coordination/visibility and libSQL/SQLite for atomic spend and stop accounting. */
 export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): GoalsHost {
   const now = options.now ?? (() => new Date());
@@ -182,14 +190,7 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
             await store.setKickoffThread(created.slug, confirmedId);
           }
         }
-        const ctxSessionId =
-          ctx && typeof ctx === "object"
-            ? typeof (ctx as { sessionId?: unknown }).sessionId === "string"
-              ? (ctx as { sessionId: string }).sessionId
-              : typeof (ctx as { session?: { id?: unknown } }).session?.id === "string"
-                ? (ctx as { session: { id: string } }).session.id
-                : undefined
-            : undefined;
+        const ctxSessionId = sessionIdOf(ctx);
         if (ctxSessionId) {
           await store.registerSession(ctxSessionId, created.slug);
         }
@@ -201,6 +202,13 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         if (!halted) {
           throw new GoalInputError(`Goal "${slug}" was not found.`, 404, "goal_not_found");
         }
+        const ctxSessionId = sessionIdOf(ctx);
+        if (ctxSessionId) {
+          const bound = await store.findSession(ctxSessionId);
+          if (bound?.goalSlug === halted.slug) {
+            await store.settleSession(ctxSessionId, "controller_halted");
+          }
+        }
         await publishUpdate(halted.slug, halted.kickoffThread, `Stopped goal ${halted.slug}.`, {
           "goal.slug": halted.slug,
           "goal.state": halted.state,
@@ -211,6 +219,13 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         const halted = await store.halt(slug, "completed", "Completed via goal.complete");
         if (!halted) {
           throw new GoalInputError(`Goal "${slug}" was not found.`, 404, "goal_not_found");
+        }
+        const ctxSessionId = sessionIdOf(ctx);
+        if (ctxSessionId) {
+          const bound = await store.findSession(ctxSessionId);
+          if (bound?.goalSlug === halted.slug) {
+            await store.settleSession(ctxSessionId, "controller_halted");
+          }
         }
         await publishUpdate(halted.slug, halted.kickoffThread, `Completed goal ${halted.slug}.`, {
           "goal.slug": halted.slug,
