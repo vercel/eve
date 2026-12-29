@@ -1,11 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
-import {
-  type AgentExperimentalDefinition,
-  resolveAgentRuntimeMode,
-} from "#shared/agent-definition.js";
 import {
   createEveVercelOptions,
   EVE_WORKFLOW_FLOW_ROUTE_PATH,
@@ -268,10 +264,6 @@ describe("createEveVercelOptions", () => {
 });
 
 describe("world-actor runtime config and Nitro queue wiring", () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
   it("derives isolated WorldActor queue namespace, prefix, topic, and trigger", () => {
     expect(deriveEveWorldActorQueueNamespace("test-agent")).toBe("eveactor746573742d6167656e74");
     expect(deriveEveWorldActorQueuePrefix("test-agent")).toBe(
@@ -289,33 +281,12 @@ describe("world-actor runtime config and Nitro queue wiring", () => {
     });
   });
 
-  it("resolves agent runtime mode from EVE_RUNTIME with fallback to experimental.runtime", () => {
-    expect(resolveAgentRuntimeMode()).toBe("workflow");
-    expect(resolveAgentRuntimeMode({ runtime: "world-actor" })).toBe("world-actor");
-
-    vi.stubEnv("EVE_RUNTIME", "world-actor");
-    expect(resolveAgentRuntimeMode({ runtime: "workflow" })).toBe("world-actor");
-
-    vi.stubEnv("EVE_RUNTIME", "workflow");
-    expect(resolveAgentRuntimeMode({ runtime: "world-actor" })).toBe("workflow");
-  });
-
-  it("mounts world-actor-queue only in production when world-actor runtime is active", () => {
+  it("unconditionally mounts world-actor-queue in production and omits it in development", () => {
     const channelRoutes = { effective: [], preflight: [], shadowed: [] };
-    const worldActorExperimental: AgentExperimentalDefinition = { runtime: "world-actor" };
     const baseAgent = { model: "openai/gpt-5.4", name: "test-agent" };
 
-    const defaultRoutes = createHostRouteTable({
-      agentConfig: baseAgent,
-      channelRoutes,
-      mode: "production",
-      scheduleRegistrations: [],
-      vercel: false,
-    }).routes;
-    expect(defaultRoutes.some((route) => route.kind === "world-actor-queue")).toBe(false);
-
     const devRoutes = createHostRouteTable({
-      agentConfig: { ...baseAgent, experimental: worldActorExperimental },
+      agentConfig: baseAgent,
       channelRoutes,
       mode: "development",
       scheduleRegistrations: [],
@@ -324,7 +295,7 @@ describe("world-actor runtime config and Nitro queue wiring", () => {
     expect(devRoutes.some((route) => route.kind === "world-actor-queue")).toBe(false);
 
     const selfHosted = createHostRouteTable({
-      agentConfig: { ...baseAgent, experimental: worldActorExperimental },
+      agentConfig: baseAgent,
       channelRoutes,
       mode: "production",
       scheduleRegistrations: [],
@@ -340,7 +311,7 @@ describe("world-actor runtime config and Nitro queue wiring", () => {
     expect(selfHosted.at(-1)?.kind).toBe("workflow");
 
     const onVercel = createHostRouteTable({
-      agentConfig: { ...baseAgent, experimental: worldActorExperimental },
+      agentConfig: baseAgent,
       channelRoutes,
       mode: "production",
       scheduleRegistrations: [],
@@ -352,16 +323,7 @@ describe("world-actor runtime config and Nitro queue wiring", () => {
       path: "/eve/v1/world-actor/queue",
       vercelFunction: "world-actor-queue",
     });
-
-    vi.stubEnv("EVE_RUNTIME", "world-actor");
-    const viaEnv = createHostRouteTable({
-      agentConfig: baseAgent,
-      channelRoutes,
-      mode: "production",
-      scheduleRegistrations: [],
-      vercel: true,
-    }).routes;
-    expect(viaEnv.some((route) => route.kind === "world-actor-queue")).toBe(true);
+    expect(onVercel.at(-1)?.kind).toBe("workflow");
   });
 
   it("rejects non-POST requests with 405 and returns 503/false when bundled artifacts are unavailable", async () => {

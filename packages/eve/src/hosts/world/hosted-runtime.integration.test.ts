@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { adoptLegacyV30SessionIntoWorldActorStep } from "#backcompat/v30-handoff/adopt-world-actor.js";
 import { createSession } from "#channel/session.js";
 import type { Runtime, SessionAuthContext } from "#channel/types.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
+import { createDurableSessionState } from "#execution/durable-session-store.js";
 import {
   EVE_STREAM_VERSION_ATTRIBUTE,
   EVE_TYPE_ATTRIBUTE,
@@ -13,6 +15,7 @@ import {
   readSessionMembers,
   SESSION_ADDRESS_ATTRIBUTE,
   SESSION_MEMBERS_ATTRIBUTE,
+  sessionMembersAttribute,
 } from "#execution/session-members.js";
 import {
   createMemoryRuntimeCompiledArtifactsSource,
@@ -637,5 +640,98 @@ describe("Hosted WorldActor runtime on @workflow/world-local", () => {
         expect(replyTexts(events)).toEqual(["Processed via HTTP queue wake."]);
       },
     );
+  });
+
+  it("transparently redirects an adopted 1.30 session to WorldActor on the same warm createDualHostedRuntime with IDOR parity", async () => {
+    const { world } = openInstalledLocalWorld();
+    const agentName = "hosted-adopt-agent";
+    const { source } = await createMemorySource({
+      id: "hosted-adopt-test",
+      model: createScriptedModel(["Adopted WorldActor reply."]).model,
+      name: agentName,
+    });
+
+    const oldRunId = mintWorldRunId(world);
+    const channelToken = "slack:C999:T888";
+    const readersAttr = sessionMembersAttribute({
+      auth: aliceAuth,
+    });
+
+    await world.events.create(oldRunId, {
+      eventData: {
+        allowReservedAttributes: true,
+        attributes: {
+          [SESSION_ADDRESS_ATTRIBUTE]: channelToken,
+          [SESSION_MEMBERS_ATTRIBUTE]: readersAttr,
+        },
+        deploymentId: "dpl_130",
+        executionContext: {},
+        input: new TextEncoder().encode("{}"),
+        startHook: { token: `eve:legacy:${oldRunId}` },
+        workflowName: "workflow//eve//workflowEntry",
+      },
+      eventType: "run_created",
+      specVersion: 9,
+    });
+
+    const dual = createDualHostedRuntime({
+      compiledArtifactsSource: source,
+      world,
+    });
+    cleanups.push(() => dual.close());
+
+    expect(await dual.hasRunnableOwner!(oldRunId)).toBe(false);
+
+    const adopted = await adoptLegacyV30SessionIntoWorldActorStep(
+      {
+        activationToken: `${oldRunId}:handoff:0`,
+        checkpoint: {
+          admittedDeliveryKeys: [],
+          history: [{ content: "Prior 1.30 turn", role: "user" }],
+          serializedContext: { "eve.auth": aliceAuth, "eve.initiatorAuth": aliceAuth },
+          sessionState: createDurableSessionState({
+            session: {
+              compaction: {},
+              continuationToken: channelToken,
+              sessionId: oldRunId,
+              state: {},
+            },
+          }),
+          version: 21,
+        },
+        hookTokens: [sessionCommandHookToken(oldRunId), channelToken],
+        kind: "handoff",
+        sessionId: oldRunId,
+      },
+      {
+        agentKey: agentName,
+        resumeHook: async () => {},
+        world,
+      },
+    );
+    expect(adopted.adopted).toBe(true);
+    if (!adopted.adopted) throw new Error("Expected adoption");
+
+    const members = await readSessionMembers(adopted.runId);
+    expect(members.kind).toBe("members");
+    if (members.kind === "members") {
+      expect(members.includes(aliceAuth)).toBe(true);
+      expect(members.includes(bobAuth)).toBe(false);
+    }
+
+    const sent = await dual.dispatchSession({
+      command: {
+        auth: aliceAuth,
+        kind: "send",
+        payload: { message: "After adoption" },
+      },
+      sessionId: oldRunId,
+    });
+    expect(sent.status).toBe("accepted");
+    if (sent.status !== "accepted") throw new Error("Expected accepted send after adoption");
+    expect(sent.sessionId).toBe(adopted.runId);
+
+    const events = await waitForDeliverySettled(dual, oldRunId, sent.deliveryId!);
+    expect(replyTexts(events)).toEqual(["Adopted WorldActor reply."]);
   });
 });

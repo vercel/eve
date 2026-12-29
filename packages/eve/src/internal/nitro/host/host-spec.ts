@@ -141,10 +141,7 @@ export function createHostSpec(
     runtime: {
       lazyWorkflowWorld: preset === "vercel",
       workflowSandbox: hasWorkflowProgram(agentConfig),
-      ...(preset !== "vercel" &&
-        routes.routes.some((route) => route.kind === "world-actor-queue") && {
-          worldActorQueue: true,
-        }),
+      worldActorQueue: preset !== "vercel",
     },
     runtimePlugins,
     skills: skillNames,

@@ -160,7 +160,6 @@ export type InlineAgentFields = {
     readonly eagerToolExecution?: boolean;
     /** Optional harness mounted on this agent. */
     readonly harness?: HarnessMount;
-    readonly runtime?: "workflow" | "world-actor";
     readonly workflow?: {
       readonly modelCallsPerStep?: number;
       readonly retention?: AgentWorkflowRetentionDefinition;

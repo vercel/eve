@@ -1,10 +1,7 @@
 import type { RemoteAgentStreamHeadersResolver } from "#channel/route-context.js";
 import type { Runtime } from "#channel/types.js";
 import type { ResolvedChannelDefinition } from "#compiler/types.js";
-import {
-  cachedHostedWorldActorRuntime,
-  resolveCompiledRuntimeMode,
-} from "#execution/default-session-runtime.js";
+import { cachedHostedWorldActorRuntime } from "#execution/default-session-runtime.js";
 import { bindRequestToAgent, servedAgentId } from "#execution/request-agent.js";
 import {
   readBundledCompiledArtifacts,
@@ -13,7 +10,7 @@ import {
   type RuntimeCompiledArtifactsSource,
 } from "#execution/session/runtime-artifacts-source.js";
 import type { SessionAgent } from "#execution/session/session-agent.js";
-import { createWorkflowRuntime, installWorkflowHost } from "#hosts/workflow/runtime.js";
+import { installWorkflowHost } from "#hosts/workflow/runtime.js";
 import { createDualHostedRuntime, type DualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import {
   type NitroArtifactsConfig,
@@ -33,12 +30,8 @@ export function resolveHostedWorldActorRuntimeForSource(
 
 export function resolveHostedNitroRuntime(
   compiledArtifactsSource: RuntimeCompiledArtifactsSource,
-  loadedAgent?: SessionAgent,
-): Runtime {
-  if (resolveCompiledRuntimeMode(compiledArtifactsSource, loadedAgent) === "world-actor") {
-    return resolveHostedWorldActorRuntimeForSource(compiledArtifactsSource);
-  }
-  return createWorkflowRuntime({ compiledArtifactsSource });
+): DualHostedRuntime {
+  return resolveHostedWorldActorRuntimeForSource(compiledArtifactsSource);
 }
 
 interface NitroChannelRuntimeBundle {
@@ -122,7 +115,7 @@ export async function resolveNitroChannelRuntimeBundle(
   }
   const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
   const effectiveSource = agent.source ?? compiledArtifactsSource;
-  const runtime = resolveHostedNitroRuntime(effectiveSource, agent);
+  const runtime = resolveHostedNitroRuntime(effectiveSource);
   if (request !== undefined) bindRequestToAgent(request, agentScope);
   return {
     agentName: agent.name ?? agent.id ?? "eve",

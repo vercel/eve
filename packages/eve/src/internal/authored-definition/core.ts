@@ -320,7 +320,7 @@ function normalizeAgentExperimentalDefinition(
   message: string,
 ): NonNullable<NormalizedAgentDefinition["experimental"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["eagerToolExecution", "harness", "runtime", "workflow"], message);
+  expectOnlyKnownKeys(record, ["eagerToolExecution", "harness", "workflow"], message);
   const normalizedDefinition: Mutable<NonNullable<NormalizedAgentDefinition["experimental"]>> = {};
 
   if (record.eagerToolExecution !== undefined) {
@@ -329,13 +329,6 @@ function normalizeAgentExperimentalDefinition(
 
   if (record.harness !== undefined) {
     normalizedDefinition.harness = normalizeHarnessMount(record.harness, message);
-  }
-
-  if (record.runtime !== undefined) {
-    if (record.runtime !== "workflow" && record.runtime !== "world-actor") {
-      throw new Error(`${message} "experimental.runtime" must be "workflow" or "world-actor".`);
-    }
-    normalizedDefinition.runtime = record.runtime;
   }
 
   if (record.workflow !== undefined) {

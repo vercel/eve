@@ -103,6 +103,7 @@ import {
   type Plan,
   type RunHandle,
   type RunIo,
+  type SeedSessionOptions,
   type StreamSeek,
   type WakeInput,
   type WorldIoConfig,
@@ -193,6 +194,11 @@ export interface WorldActorRuntime extends FencedActorRuntime {
     createOptions?: CreateSessionOptions,
   ): Promise<void>;
   openSession(sessionId: string, createOptions?: CreateSessionOptions): Promise<string>;
+  seedSession(
+    sessionId: string,
+    record: WorldSessionRecord,
+    options?: SeedSessionOptions,
+  ): Promise<string>;
   resolveContinuationAlias(token: string): Promise<string | undefined>;
   getStreamTailInfo(
     sessionId: string,
@@ -2251,6 +2257,14 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       if (handle === undefined) {
         throw new Error(`WorldActor could not open session "${sessionId}".`);
       }
+      return handle.runId;
+    },
+
+    async seedSession(sessionId, record, seedOptions) {
+      const seeded =
+        agentKey !== undefined && record.agentKey === undefined ? { ...record, agentKey } : record;
+      assertAgentKey(seeded);
+      const handle = await io.seedSession(sessionId, seeded, seedOptions);
       return handle.runId;
     },
 

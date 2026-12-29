@@ -10,7 +10,6 @@ import type {
   CompiledModuleBinding,
 } from "#shared/agent-source.js";
 import type {
-  AgentRuntimeMode,
   AgentWorkflowVmDefinition,
   AgentWorkflowWorldDefinition,
   ModelRouting,
@@ -123,7 +122,6 @@ export interface HostBuildMetadata {
   readonly extensionMounts: readonly ExtensionMountMetadata[];
   readonly externalDependencies: readonly string[];
   readonly nodes: Readonly<Record<string, HostNodeMetadata>>;
-  readonly runtime?: AgentRuntimeMode;
   readonly subagents: readonly HostSubagentMetadata[];
   readonly workflowVm?: AgentWorkflowVmDefinition;
   readonly workflowWorld?: AgentWorkflowWorldDefinition;

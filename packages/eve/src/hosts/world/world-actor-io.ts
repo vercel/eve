@@ -32,7 +32,9 @@ import {
   createInitialSessionRecord,
   deliveryIdOf,
   activeTurnOf,
+  HISTORY_CHUNK_SIZE,
   mergeCancelRequested,
+  saveHistoryChunks,
   type PendingDelivery,
   type SessionRecord,
 } from "#hosts/fenced/session-record.js";
@@ -197,6 +199,11 @@ export interface CreateSessionOptions {
   readonly attributes?: Readonly<Record<string, unknown>>;
   readonly fresh?: true;
   readonly runId?: string;
+}
+
+export interface SeedSessionOptions {
+  readonly createOptions?: CreateSessionOptions;
+  readonly history?: readonly HarnessModelMessage[];
 }
 
 export interface WorldIoConfig {
@@ -1107,6 +1114,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     status: "completed" | "failed",
     error?: unknown,
   ): Promise<void> => {
+    if (!isDirectWorldRunId(handle.sessionId)) return;
     if (status === "failed") {
       const payload =
         error instanceof Error
@@ -1167,6 +1175,51 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     throw new Error(
       `Failed to commit WorldActor state for session "${handle.sessionId}" after ${MAX_CAS_RETRIES} in-band fence retries.`,
     );
+  };
+
+  const seedSession = async (
+    sessionId: string,
+    record: WorldSessionRecord,
+    options: SeedSessionOptions = {},
+  ): Promise<RunHandle> => {
+    const handle = await openHandle(sessionId, true, options.createOptions);
+    if (handle === undefined) {
+      throw new Error(`WorldActor could not open session "${sessionId}" to seed state.`);
+    }
+    const history = options.history ?? [];
+    const sealed = history.length - (history.length % HISTORY_CHUNK_SIZE);
+    const historyChunkIds =
+      sealed > 0
+        ? await saveHistoryChunks(
+            handle.chunks,
+            sessionId,
+            history.slice(0, sealed),
+            record.historyChunkIds,
+          )
+        : record.historyChunkIds;
+    const historyTail =
+      sealed < history.length
+        ? history.slice(sealed)
+        : history.length === 0
+          ? record.historyTail
+          : undefined;
+    const { historyTail: _previousTail, ...baseRecord } = record;
+    const seededRecord: WorldSessionRecord = assertSessionRecordV1({
+      ...baseRecord,
+      historyChunkIds,
+      ...(historyTail !== undefined && { historyTail }),
+      sessionId,
+    });
+    const outcome = await cas<boolean>(handle, (existing) => {
+      if (existing !== undefined) return { kind: "done", result: false };
+      return { kind: "write", record: seededRecord, result: true };
+    });
+    if (!outcome.result) {
+      throw new Error(
+        `WorldActor session "${sessionId}" already has state; refusing to overwrite.`,
+      );
+    }
+    return handle;
   };
 
   const encodeEntry = (entry: StreamEntry): string =>
@@ -1790,6 +1843,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     publishedThrough,
     readStream,
     resolveContinuationAlias,
+    seedSession,
     topic,
     write,
     writeDirectLine,

@@ -1781,7 +1781,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       },
       { world: spiedWorld },
     );
-    await rt.deliver("sess-complete", { message: "hi" });
+    await rt.deliver("wrun_sess_complete", { message: "hi" });
     expect(createdRuns[0]).toEqual({
       deploymentId: "dpl_from_world",
       executionContext: {
@@ -1793,12 +1793,12 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     expect(queueOpts.length).toBeGreaterThan(0);
     expect(queueOpts.every((opt) => opt.routing === "follow")).toBe(true);
 
-    await rt.end("sess-complete");
+    await rt.end("wrun_sess_complete");
     expect(terminalEvents.map((e) => e.eventType)).toEqual(["run_completed"]);
 
     failNextRunCompleted = true;
-    await rt.deliver("sess-best-effort", { message: "hi" });
-    await expect(rt.end("sess-best-effort")).resolves.toBeDefined();
+    await rt.deliver("wrun_sess_best_effort", { message: "hi" });
+    await expect(rt.end("wrun_sess_best_effort")).resolves.toBeDefined();
 
     const key = new Uint8Array(32).fill(5);
     const budgetRt = createWorldAgentRuntime(
@@ -1821,7 +1821,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
         world: spiedWorld,
       },
     );
-    await budgetRt.deliver("sess-failed-run", { message: "over budget" });
+    await budgetRt.deliver("wrun_sess_failed", { message: "over budget" });
     const failedEvent = terminalEvents.find((e) => e.eventType === "run_failed");
     expect(failedEvent).toBeDefined();
     expect(failedEvent!.error).toBeInstanceOf(Uint8Array);
@@ -2358,14 +2358,14 @@ describe("WorldActor Milestone 2A hosted capabilities", () => {
     );
 
     try {
-      await runtime.deliver("s-timeout", { message: "Turn 1" });
-      const afterFirst = await runtime.getRecord("s-timeout");
+      await runtime.deliver("wrun_s_timeout", { message: "Turn 1" });
+      const afterFirst = await runtime.getRecord("wrun_s_timeout");
       expect(afterFirst?.idleTimeoutAt).toBe(160_000);
       expect(afterFirst?.wakeAt).toBe(160_000);
 
       clock = 130_000;
-      await runtime.deliver("s-timeout", { message: "Turn 2" });
-      const afterSecond = await runtime.getRecord("s-timeout");
+      await runtime.deliver("wrun_s_timeout", { message: "Turn 2" });
+      const afterSecond = await runtime.getRecord("wrun_s_timeout");
       expect(afterSecond?.idleTimeoutAt).toBe(190_000);
       expect(afterSecond?.wakeAt).toBe(190_000);
 
@@ -2374,12 +2374,12 @@ describe("WorldActor Milestone 2A hosted capabilities", () => {
       expect(cleanupReasons).toEqual([]);
 
       clock = 190_000;
-      await runtime.wake("s-timeout");
+      await runtime.wake("wrun_s_timeout");
       expect(cleanupReasons).toEqual(["completed"]);
       expect(createdEvents.some((event) => event.eventType === "run_completed")).toBe(true);
 
       const events: string[] = [];
-      for await (const event of runtime.stream("s-timeout", { follow: false })) {
+      for await (const event of runtime.stream("wrun_s_timeout", { follow: false })) {
         if (event.type === "session.ended") events.push(`${event.type}:${event.data.outcome}`);
       }
       expect(events).toContain("session.ended:completed");

@@ -48,7 +48,6 @@ import {
   EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH,
 } from "#hosts/world/queue-namespace.js";
 import { createLogger } from "#context/logging.js";
-import { resolveAgentRuntimeMode } from "#shared/agent-definition.js";
 import { WORKFLOW_BACKLOG_PATH, WORLD_POSTGRES_PACKAGE } from "#shared/postgres-chart.js";
 
 const backlogLog = createLogger("build.workflow-backlog");
@@ -203,7 +202,7 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
   if (servesWorkflowBacklog(input)) {
     routes.push({ kind: "workflow-backlog", method: "GET", path: `${WORKFLOW_BACKLOG_PATH}/**` });
   }
-  if (!development && resolveAgentRuntimeMode(flatConfig.experimental) === "world-actor") {
+  if (!development) {
     routes.push({
       kind: "world-actor-queue",
       method: "POST",

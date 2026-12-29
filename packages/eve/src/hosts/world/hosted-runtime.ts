@@ -1,3 +1,4 @@
+import { legacySessionAliasToken } from "#backcompat/v30-handoff/adopt-world-actor.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { CHANNEL_SENTINEL, type CompiledChannel } from "#channel/compiled-channel.js";
 import type {
@@ -25,7 +26,7 @@ import {
   EVE_VERSION_ATTRIBUTE,
   readParentLineage,
 } from "#execution/eve-workflow-attributes.js";
-import { activeSessionRuntime, registerHost, type HostedRoute } from "#execution/hosts.js";
+import { registerHost, type HostedRoute } from "#execution/hosts.js";
 import { prepareInitialEntry, type SessionRuntimeConfig } from "#execution/initial-entry.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
 import {
@@ -455,9 +456,20 @@ function buildSendStepInput(
   );
 }
 
+interface HostedWorldActorRuntimeInternal {
+  readonly resolveAdoptedSessionId: (sessionId: string) => Promise<string | undefined>;
+  readonly runtime: HostedWorldActorRuntime;
+}
+
 export function createHostedWorldActorRuntime(
   options: HostedWorldActorRuntimeOptions = {},
 ): HostedWorldActorRuntime {
+  return createHostedWorldActorRuntimeInternal(options).runtime;
+}
+
+function createHostedWorldActorRuntimeInternal(
+  options: HostedWorldActorRuntimeOptions = {},
+): HostedWorldActorRuntimeInternal {
   const now = options.now ?? Date.now;
   const servedAgent = options.compiledArtifactsSource?.agentId;
   const codeRevision = options.codeRevision ?? resolveProcessCodeRevision();
@@ -465,6 +477,16 @@ export function createHostedWorldActorRuntime(
   const inflight = createInflightTracker((promise) => {
     (externalWaitUntil ?? readVercelRequestWaitUntil())?.(promise);
   });
+  const adoptedSessions = new Map<string, string>();
+  const rememberAdopted = (oldSessionId: string, adoptedSessionId: string): string => {
+    adoptedSessions.delete(oldSessionId);
+    adoptedSessions.set(oldSessionId, adoptedSessionId);
+    if (adoptedSessions.size > MAX_SESSION_OWNER_CACHE) {
+      const oldest = adoptedSessions.keys().next().value;
+      if (oldest !== undefined) adoptedSessions.delete(oldest);
+    }
+    return adoptedSessionId;
+  };
 
   let readyPromise: Promise<InitializedHostedActor> | undefined;
   let closed = false;
@@ -613,8 +635,9 @@ export function createHostedWorldActorRuntime(
         return await inboxRoute.deliver(token, payload);
       }
       if (!isSignInCallbackToken(token)) return undefined;
-      const sessionId = extractSessionIdFromAuthHookToken(token);
-      if (sessionId === undefined) return undefined;
+      const rawSessionId = extractSessionIdFromAuthHookToken(token);
+      if (rawSessionId === undefined) return undefined;
+      const sessionId = await resolveSessionId(rawSessionId);
       const { deliverAuthCallback, io } = await ensureReady();
       const handle = await io.open(sessionId, false);
       if (handle === undefined) return undefined;
@@ -628,6 +651,23 @@ export function createHostedWorldActorRuntime(
     runEnded: () => undefined,
   };
   const unregisterHostRoute = registerHost(hostedRoute);
+
+  const resolveAdoptedSessionId = async (sessionId: string): Promise<string | undefined> => {
+    const cached = adoptedSessions.get(sessionId);
+    if (cached !== undefined) return rememberAdopted(sessionId, cached);
+    const { actor } = await ensureReady();
+    const adopted = await actor.resolveContinuationAlias(legacySessionAliasToken(sessionId));
+    return adopted === undefined ? undefined : rememberAdopted(sessionId, adopted);
+  };
+
+  const resolveSessionId = async (sessionId: string): Promise<string> => {
+    const cached = adoptedSessions.get(sessionId);
+    if (cached !== undefined) return rememberAdopted(sessionId, cached);
+    const { actor } = await ensureReady();
+    if ((await actor.runIdOf(sessionId)) !== undefined) return sessionId;
+    const adopted = await actor.resolveContinuationAlias(legacySessionAliasToken(sessionId));
+    return adopted === undefined ? sessionId : rememberAdopted(sessionId, adopted);
+  };
 
   const sessionHandle = (
     sessionId: string,
@@ -661,7 +701,7 @@ export function createHostedWorldActorRuntime(
   const dispatchSessionImpl = async <TCommand extends SessionCommand>(
     input: DispatchSessionInput<TCommand>,
   ): Promise<SessionCommandResult<TCommand>> => {
-    const { sessionId } = input;
+    const sessionId = await resolveSessionId(input.sessionId);
     const command = identifyCommand(input.command);
     const { actor, lifecycle } = await ensureReady();
     if (command.kind !== "send" && !(await readLiveSession(actor, sessionId)).live) {
@@ -874,9 +914,10 @@ export function createHostedWorldActorRuntime(
     dispatchSession: dispatchSessionImpl,
 
     async getEventStream(
-      sessionId: string,
+      rawSessionId: string,
       streamOptions?: SessionStreamOptions,
     ): Promise<ReadableStream<SessionStreamEvent>> {
+      const sessionId = await resolveSessionId(rawSessionId);
       const { actor } = await ensureReady();
       const follow = streamOptions?.follow !== false;
       return toAbortableReadable(
@@ -893,9 +934,10 @@ export function createHostedWorldActorRuntime(
     },
 
     async getLineStream(
-      sessionId: string,
+      rawSessionId: string,
       streamOptions?: LineStreamOptions,
     ): Promise<ReadableStream<unknown>> {
+      const sessionId = await resolveSessionId(rawSessionId);
       const { actor } = await ensureReady();
       const follow = streamOptions?.follow !== false;
       const tailIndexPromise = follow ? undefined : streamOptions?.tailIndex;
@@ -919,12 +961,14 @@ export function createHostedWorldActorRuntime(
       );
     },
 
-    async getStreamTailIndex(sessionId: string): Promise<number> {
+    async getStreamTailIndex(rawSessionId: string): Promise<number> {
+      const sessionId = await resolveSessionId(rawSessionId);
       const { actor } = await ensureReady();
       return (await actor.getStreamTailInfo(sessionId)).tailIndex;
     },
 
-    async getStreamTailInfo(sessionId: string): Promise<SessionStreamTailInfo> {
+    async getStreamTailInfo(rawSessionId: string): Promise<SessionStreamTailInfo> {
+      const sessionId = await resolveSessionId(rawSessionId);
       const { actor } = await ensureReady();
       const info = await actor.getStreamTailInfo(sessionId);
       return {
@@ -933,23 +977,27 @@ export function createHostedWorldActorRuntime(
       };
     },
 
-    async getStreamVersion(sessionId: string): Promise<string | undefined> {
+    async getStreamVersion(rawSessionId: string): Promise<string | undefined> {
+      const sessionId = await resolveSessionId(rawSessionId);
       const { actor } = await ensureReady();
       const runId = await actor.runIdOf(sessionId);
       return runId === undefined ? undefined : EVE_MESSAGE_STREAM_VERSION;
     },
 
-    async getTurnState(sessionId: string) {
+    async getTurnState(rawSessionId: string) {
+      const sessionId = await resolveSessionId(rawSessionId);
       const { actor } = await ensureReady();
       return await actor.getTurnState(sessionId);
     },
 
-    async hasRunnableOwner(sessionId: string): Promise<boolean> {
+    async hasRunnableOwner(rawSessionId: string): Promise<boolean> {
+      const sessionId = await resolveSessionId(rawSessionId);
       const { actor } = await ensureReady();
       return (await readLiveSession(actor, sessionId)).live;
     },
 
-    async prewarmSession(sessionId: string): Promise<PrewarmSessionResult> {
+    async prewarmSession(rawSessionId: string): Promise<PrewarmSessionResult> {
+      const sessionId = await resolveSessionId(rawSessionId);
       const { actor, agent } = await ensureReady();
       const live = await readLiveSession(actor, sessionId);
       if (!live.live) return { status: "no_active_session" };
@@ -976,7 +1024,8 @@ export function createHostedWorldActorRuntime(
       return { status: "ready" };
     },
 
-    async readChildBinding(sessionId: string, childSessionId: string) {
+    async readChildBinding(rawSessionId: string, childSessionId: string) {
+      const sessionId = await resolveSessionId(rawSessionId);
       const { actor } = await ensureReady();
       return await actor.readChildBinding(sessionId, childSessionId);
     },
@@ -1005,7 +1054,8 @@ export function createHostedWorldActorRuntime(
         await initialized.releaseWorld?.();
       }
     },
-    async deliverAuthorizationCallback(sessionId, callback) {
+    async deliverAuthorizationCallback(rawSessionId, callback) {
+      const sessionId = await resolveSessionId(rawSessionId);
       return await (await ensureReady()).deliverAuthCallback(sessionId, callback);
     },
     async handleQueueRequest(request: Request): Promise<Response> {
@@ -1020,7 +1070,7 @@ export function createHostedWorldActorRuntime(
     },
   };
 
-  return exposedRuntime;
+  return { resolveAdoptedSessionId, runtime: exposedRuntime };
 }
 
 function createRuntimeSessionHandle(
@@ -1057,17 +1107,19 @@ function createRuntimeSessionHandle(
 }
 
 export function createDualHostedRuntime(options: DualHostedRuntimeOptions = {}): DualHostedRuntime {
-  const worldActor = createHostedWorldActorRuntime(options);
+  const { resolveAdoptedSessionId, runtime: worldActor } =
+    createHostedWorldActorRuntimeInternal(options);
   let fallbackPromise: Promise<Runtime> | undefined;
-  const sessionOwners = new Map<string, "world-actor" | "workflow">();
+  const actorSessions = new Map<string, string>();
 
-  const rememberOwner = (sessionId: string, owner: "world-actor" | "workflow") => {
-    sessionOwners.delete(sessionId);
-    sessionOwners.set(sessionId, owner);
-    if (sessionOwners.size > MAX_SESSION_OWNER_CACHE) {
-      const oldest = sessionOwners.keys().next().value;
-      if (oldest !== undefined) sessionOwners.delete(oldest);
+  const rememberActorTarget = (sessionId: string, targetSessionId: string): string => {
+    actorSessions.delete(sessionId);
+    actorSessions.set(sessionId, targetSessionId);
+    if (actorSessions.size > MAX_SESSION_OWNER_CACHE) {
+      const oldest = actorSessions.keys().next().value;
+      if (oldest !== undefined) actorSessions.delete(oldest);
     }
+    return targetSessionId;
   };
 
   const getFallback = (): Promise<Runtime> => {
@@ -1077,27 +1129,32 @@ export function createDualHostedRuntime(options: DualHostedRuntimeOptions = {}):
           ? options.fallbackRuntime()
           : options.fallbackRuntime;
       }
-      const createWorkflowRuntime = await workflowRuns.loadCreateRuntime();
-      const fallbackSource =
-        options.compiledArtifactsSource ??
-        (readBundledCompiledArtifacts() !== null
-          ? createBundledRuntimeCompiledArtifactsSource()
-          : undefined);
-      return fallbackSource !== undefined
-        ? createWorkflowRuntime({
-            compiledArtifactsSource: fallbackSource,
-            ...(options.nodeId !== undefined && { nodeId: options.nodeId }),
-          })
-        : activeSessionRuntime();
+      const { createLegacyWorkflowDrainRuntime } =
+        await import("#backcompat/v30-handoff/legacy-drain.js");
+      return createLegacyWorkflowDrainRuntime({
+        ...(options.compiledArtifactsSource?.agentId !== undefined && {
+          servedAgent: options.compiledArtifactsSource.agentId,
+        }),
+        ...(options.world !== undefined && { world: options.world }),
+      });
     })();
     return fallbackPromise;
   };
 
-  const classifySession = async (sessionId: string): Promise<"world-actor" | "workflow"> => {
-    const cached = sessionOwners.get(sessionId);
-    if (cached !== undefined) {
-      rememberOwner(sessionId, cached);
-      return cached;
+  const resolveTarget = async (
+    sessionId: string,
+  ): Promise<
+    | {
+        readonly owner: "world-actor";
+        readonly runtime: HostedWorldActorRuntime;
+        readonly sessionId: string;
+      }
+    | { readonly owner: "workflow"; readonly runtime: Runtime; readonly sessionId: string }
+  > => {
+    const cachedActorTarget = actorSessions.get(sessionId);
+    if (cachedActorTarget !== undefined) {
+      rememberActorTarget(sessionId, cachedActorTarget);
+      return { owner: "world-actor", runtime: worldActor, sessionId: cachedActorTarget };
     }
     const resolvedWorld = await resolveInstalledOrDefaultWorld(options.world).catch(
       () => undefined,
@@ -1109,25 +1166,33 @@ export function createDualHostedRuntime(options: DualHostedRuntimeOptions = {}):
           .catch(() => undefined);
         if (run !== undefined) {
           const workflowName = (run as { readonly workflowName?: string }).workflowName;
-          const owner: "world-actor" | "workflow" =
-            workflowName === WORKFLOW_NAME ? "world-actor" : "workflow";
-          rememberOwner(sessionId, owner);
-          return owner;
+          if (workflowName === WORKFLOW_NAME) {
+            rememberActorTarget(sessionId, sessionId);
+            return { owner: "world-actor", runtime: worldActor, sessionId };
+          }
+          const adopted = await resolveAdoptedSessionId(sessionId).catch(() => undefined);
+          if (adopted !== undefined) {
+            rememberActorTarget(sessionId, adopted);
+            return { owner: "world-actor", runtime: worldActor, sessionId: adopted };
+          }
+          return { owner: "workflow", runtime: await getFallback(), sessionId };
         }
       } finally {
         await resolvedWorld.release?.();
       }
     }
+    const adopted = await resolveAdoptedSessionId(sessionId).catch(() => undefined);
+    if (adopted !== undefined) {
+      rememberActorTarget(sessionId, adopted);
+      return { owner: "world-actor", runtime: worldActor, sessionId: adopted };
+    }
     const actorVersion = await worldActor.getStreamVersion!(sessionId).catch(() => undefined);
     if (actorVersion !== undefined) {
-      rememberOwner(sessionId, "world-actor");
-      return "world-actor";
+      rememberActorTarget(sessionId, sessionId);
+      return { owner: "world-actor", runtime: worldActor, sessionId };
     }
-    return "workflow";
+    return { owner: "workflow", runtime: await getFallback(), sessionId };
   };
-
-  const targetOf = async (sessionId: string): Promise<Runtime> =>
-    (await classifySession(sessionId)) === "world-actor" ? worldActor : await getFallback();
 
   return {
     close: () => worldActor.close(),
@@ -1140,7 +1205,6 @@ export function createDualHostedRuntime(options: DualHostedRuntimeOptions = {}):
           const fallback = await getFallback();
           const legacyOwner = await fallback.resolveContinuation(continuationToken);
           if (legacyOwner !== undefined) {
-            rememberOwner(legacyOwner.sessionId, "workflow");
             let ownerSessionId: string | undefined = legacyOwner.sessionId;
             let acceptedDeliveryId: string | undefined;
             if (input.continuationConflictCommand !== undefined) {
@@ -1157,7 +1221,6 @@ export function createDualHostedRuntime(options: DualHostedRuntimeOptions = {}):
               }
             }
             if (ownerSessionId !== undefined) {
-              rememberOwner(ownerSessionId, "workflow");
               return createRuntimeSessionHandle(
                 fallback,
                 ownerSessionId,
@@ -1169,15 +1232,16 @@ export function createDualHostedRuntime(options: DualHostedRuntimeOptions = {}):
         }
       }
       const handle = await worldActor.createSession(input);
-      rememberOwner(handle.sessionId, "world-actor");
+      rememberActorTarget(handle.sessionId, handle.sessionId);
       return handle;
     },
 
     async deliverAuthorizationCallback(sessionId, callback): Promise<boolean> {
-      if ((await classifySession(sessionId)) === "world-actor") {
-        return await worldActor.deliverAuthorizationCallback(sessionId, callback);
+      const target = await resolveTarget(sessionId);
+      if (target.owner === "world-actor") {
+        return await target.runtime.deliverAuthorizationCallback(target.sessionId, callback);
       }
-      const fallback = await getFallback();
+      const fallback = target.runtime;
       const direct = (
         fallback as Partial<Pick<HostedWorldActorRuntime, "deliverAuthorizationCallback">>
       ).deliverAuthorizationCallback;
@@ -1211,51 +1275,67 @@ export function createDualHostedRuntime(options: DualHostedRuntimeOptions = {}):
     ): Promise<SessionCommandResult<TCommand>> {
       const actorOwner = await worldActor.resolveContinuation(input.continuationToken);
       if (actorOwner !== undefined) {
-        rememberOwner(actorOwner.sessionId, "world-actor");
+        rememberActorTarget(actorOwner.sessionId, actorOwner.sessionId);
         return await worldActor.dispatchContinuation(input);
       }
       return await (await getFallback()).dispatchContinuation(input);
     },
 
-    dispatchSession: async (input) =>
-      await (await targetOf(input.sessionId)).dispatchSession(input),
-
-    getEventStream: async (sessionId, streamOptions) =>
-      await (await targetOf(sessionId)).getEventStream(sessionId, streamOptions),
-
-    getLineStream: async (sessionId, streamOptions) =>
-      await (await targetOf(sessionId)).getLineStream(sessionId, streamOptions),
-
-    getStreamTailIndex: async (sessionId) =>
-      await (await targetOf(sessionId)).getStreamTailIndex(sessionId),
-
-    async getStreamTailInfo(sessionId: string): Promise<SessionStreamTailInfo> {
-      const target = await targetOf(sessionId);
-      return target.getStreamTailInfo !== undefined
-        ? await target.getStreamTailInfo(sessionId)
-        : { tailIndex: await target.getStreamTailIndex(sessionId) };
+    async dispatchSession(input) {
+      const target = await resolveTarget(input.sessionId);
+      return await target.runtime.dispatchSession({ ...input, sessionId: target.sessionId });
     },
 
-    getStreamVersion: async (sessionId) =>
-      await (await targetOf(sessionId)).getStreamVersion?.(sessionId),
+    async getEventStream(sessionId, streamOptions) {
+      const target = await resolveTarget(sessionId);
+      return await target.runtime.getEventStream(target.sessionId, streamOptions);
+    },
+
+    async getLineStream(sessionId, streamOptions) {
+      const target = await resolveTarget(sessionId);
+      return await target.runtime.getLineStream(target.sessionId, streamOptions);
+    },
+
+    async getStreamTailIndex(sessionId) {
+      const target = await resolveTarget(sessionId);
+      return await target.runtime.getStreamTailIndex(target.sessionId);
+    },
+
+    async getStreamTailInfo(sessionId: string): Promise<SessionStreamTailInfo> {
+      const target = await resolveTarget(sessionId);
+      return target.runtime.getStreamTailInfo !== undefined
+        ? await target.runtime.getStreamTailInfo(target.sessionId)
+        : { tailIndex: await target.runtime.getStreamTailIndex(target.sessionId) };
+    },
+
+    async getStreamVersion(sessionId) {
+      const target = await resolveTarget(sessionId);
+      return await target.runtime.getStreamVersion?.(target.sessionId);
+    },
 
     async getTurnState(sessionId: string) {
-      const target = await targetOf(sessionId);
-      return target.getTurnState !== undefined
-        ? await target.getTurnState(sessionId)
+      const target = await resolveTarget(sessionId);
+      return target.runtime.getTurnState !== undefined
+        ? await target.runtime.getTurnState(target.sessionId)
         : { caller: null, status: "idle" as const };
     },
 
     handleQueueRequest: (request) => worldActor.handleQueueRequest(request),
 
-    hasRunnableOwner: async (sessionId) =>
-      (await (await targetOf(sessionId)).hasRunnableOwner?.(sessionId)) ?? false,
+    async hasRunnableOwner(sessionId) {
+      const target = await resolveTarget(sessionId);
+      return (await target.runtime.hasRunnableOwner?.(target.sessionId)) ?? false;
+    },
 
-    prewarmSession: async (sessionId) =>
-      (await (await targetOf(sessionId)).prewarmSession?.(sessionId)) ?? { status: "unsupported" },
+    async prewarmSession(sessionId) {
+      const target = await resolveTarget(sessionId);
+      return (await target.runtime.prewarmSession?.(target.sessionId)) ?? { status: "unsupported" };
+    },
 
-    readChildBinding: async (sessionId, childSessionId) =>
-      await (await targetOf(sessionId)).readChildBinding?.(sessionId, childSessionId),
+    async readChildBinding(sessionId, childSessionId) {
+      const target = await resolveTarget(sessionId);
+      return await target.runtime.readChildBinding?.(target.sessionId, childSessionId);
+    },
 
     registerQueueHandler: () => worldActor.registerQueueHandler(),
 
@@ -1265,16 +1345,10 @@ export function createDualHostedRuntime(options: DualHostedRuntimeOptions = {}):
     ) {
       const actorOwner = await worldActor.resolveContinuation(continuationToken, resolveOptions);
       if (actorOwner !== undefined) {
-        rememberOwner(actorOwner.sessionId, "world-actor");
+        rememberActorTarget(actorOwner.sessionId, actorOwner.sessionId);
         return actorOwner;
       }
-      const legacyOwner = await (
-        await getFallback()
-      ).resolveContinuation(continuationToken, resolveOptions);
-      if (legacyOwner !== undefined) {
-        rememberOwner(legacyOwner.sessionId, "workflow");
-      }
-      return legacyOwner;
+      return await (await getFallback()).resolveContinuation(continuationToken, resolveOptions);
     },
   };
 }

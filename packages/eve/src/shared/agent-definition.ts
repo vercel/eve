@@ -300,32 +300,9 @@ export interface AgentExperimentalDefinition {
    */
   readonly harness?: HarnessMount;
   /**
-   * Experimental durable session runtime backend.
-   *
-   * `"workflow"` runs sessions on the Workflow SDK runtime (default).
-   * `"world-actor"` runs sessions directly on the WorldActor single-orchestrator
-   * runtime backed by a Spec 9 World. Override with `EVE_RUNTIME=world-actor`
-   * or `EVE_RUNTIME=workflow`.
-   *
-   * @default "workflow"
-   */
-  readonly runtime?: "workflow" | "world-actor";
-  /**
    * Durable Workflow runtime configuration.
    */
   readonly workflow?: AgentWorkflowDefinition;
-}
-
-export type AgentRuntimeMode = "workflow" | "world-actor";
-
-export function resolveAgentRuntimeMode(
-  experimental?: AgentExperimentalDefinition,
-): AgentRuntimeMode {
-  const envRuntime = typeof process === "undefined" ? undefined : process.env.EVE_RUNTIME;
-  if (envRuntime === "world-actor" || envRuntime === "workflow") {
-    return envRuntime;
-  }
-  return experimental?.runtime ?? "workflow";
 }
 
 /**

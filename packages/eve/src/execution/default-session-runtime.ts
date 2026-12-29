@@ -7,7 +7,6 @@ import {
 } from "#execution/session/runtime-artifacts-source.js";
 import type { SessionAgent } from "#execution/session/session-agent.js";
 import { workflowRuns } from "#hosts/runtime/workflow-host.js";
-import { resolveAgentRuntimeMode, type AgentRuntimeMode } from "#shared/agent-definition.js";
 import { eveGlobal } from "#shared/eve-global.js";
 
 const MAX_HOSTED_WORLD_ACTOR_RUNTIMES = 64;
@@ -17,49 +16,26 @@ const hostedWorldActorRuntimes = () =>
 
 export function compiledArtifactsRuntimeCacheKey(
   source: RuntimeCompiledArtifactsSource | undefined,
+  nodeId?: string,
 ): string {
-  if (source === undefined) return "env";
+  const nodeSuffix = nodeId !== undefined ? `:${nodeId}` : "";
+  if (source === undefined) return `env${nodeSuffix}`;
   const scope = source.agentId ?? "";
   if (source.kind === "bundled") {
     const bundled = readBundledCompiledArtifacts();
-    return `bundled:${scope}:${bundled?.hostMetadata?.agentName ?? ""}:${bundled?.hostMetadata?.appRoot ?? ""}`;
+    return `bundled:${scope}:${bundled?.hostMetadata?.agentName ?? ""}:${bundled?.hostMetadata?.appRoot ?? ""}${nodeSuffix}`;
   }
-  if (source.kind === "disk") return `disk:${scope}:${source.appRoot}`;
-  return `memory:${scope}:${source.id}`;
-}
-
-export function resolveCompiledRuntimeMode(
-  compiledArtifactsSource?: RuntimeCompiledArtifactsSource,
-  loadedAgent?: SessionAgent,
-): AgentRuntimeMode {
-  if (loadedAgent?.config !== undefined) {
-    return resolveAgentRuntimeMode(loadedAgent.config.experimental);
-  }
-  if (compiledArtifactsSource === undefined || compiledArtifactsSource.kind === "bundled") {
-    const bundled = readBundledCompiledArtifacts();
-    return resolveAgentRuntimeMode(
-      bundled?.hostMetadata?.runtime !== undefined
-        ? { runtime: bundled.hostMetadata.runtime }
-        : undefined,
-    );
-  }
-  if (compiledArtifactsSource.kind === "memory") {
-    return resolveAgentRuntimeMode(
-      compiledArtifactsSource.agentConfig.experimental ??
-        (compiledArtifactsSource.hostMetadata?.runtime !== undefined
-          ? { runtime: compiledArtifactsSource.hostMetadata.runtime }
-          : undefined),
-    );
-  }
-  return resolveAgentRuntimeMode();
+  if (source.kind === "disk") return `disk:${scope}:${source.appRoot}${nodeSuffix}`;
+  return `memory:${scope}:${source.id}${nodeSuffix}`;
 }
 
 export function cachedHostedWorldActorRuntime<T extends Runtime>(
   compiledArtifactsSource: RuntimeCompiledArtifactsSource | undefined,
   create: () => T,
+  nodeId?: string,
 ): T {
   const cache = hostedWorldActorRuntimes();
-  const key = compiledArtifactsRuntimeCacheKey(compiledArtifactsSource);
+  const key = compiledArtifactsRuntimeCacheKey(compiledArtifactsSource, nodeId);
   const existing = cache.get(key);
   if (existing !== undefined) {
     cache.delete(key);
@@ -91,10 +67,10 @@ export async function activeServerSessionRuntime(
   const compiledArtifactsSource =
     options?.compiledArtifactsSource ??
     (bundled !== null ? createBundledRuntimeCompiledArtifactsSource() : undefined);
-  const mode = resolveCompiledRuntimeMode(compiledArtifactsSource, options?.loadedAgent);
-  if (mode === "world-actor") {
-    const createDualHostedRuntime = await workflowRuns.loadCreateDualHostedRuntime();
-    return cachedHostedWorldActorRuntime(compiledArtifactsSource, () =>
+  const createDualHostedRuntime = await workflowRuns.loadCreateDualHostedRuntime();
+  return cachedHostedWorldActorRuntime(
+    compiledArtifactsSource,
+    () =>
       createDualHostedRuntime(
         compiledArtifactsSource === undefined
           ? {}
@@ -103,14 +79,6 @@ export async function activeServerSessionRuntime(
               ...(options?.nodeId !== undefined && { nodeId: options.nodeId }),
             },
       ),
-    );
-  }
-  const createRuntime = await workflowRuns.loadCreateRuntime();
-  return options?.compiledArtifactsSource !== undefined
-    ? activeSessionRuntime({
-        compiledArtifactsSource: options.compiledArtifactsSource,
-        createRuntime,
-        ...(options.nodeId !== undefined && { nodeId: options.nodeId }),
-      })
-    : activeSessionRuntime();
+    options?.nodeId,
+  );
 }

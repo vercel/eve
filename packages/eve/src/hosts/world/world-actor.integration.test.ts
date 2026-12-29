@@ -6,6 +6,7 @@ import { defineState } from "#definitions/authoring/state.js";
 import { mockModel } from "#evals/mock-model.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import type { WorldActorRuntime } from "#hosts/world/world-actor.js";
+import { mintWorldRunId } from "#hosts/world/world-actor-io.js";
 import { createWorldAgentRuntime } from "#hosts/world/world-subagents.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import {
@@ -482,9 +483,10 @@ function backendSuite(name: string, open: () => Promise<TestWorldBackend>) {
         },
         { world: backend.world },
       );
-      const sessionId = sid("lifecycle");
+      const sessionId = mintWorldRunId(backend.world);
       await runtime.deliver(sessionId, { message: "Hi" });
       const runId = (await runtime.runIdOf(sessionId))!;
+      expect(runId).toBe(sessionId);
       const runBeforeEnd = await backend.world.runs.get(runId, { resolveData: "none" });
       expect(runBeforeEnd.deploymentId).toBe(await backend.world.getDeploymentId());
       expect(runBeforeEnd.executionContext).toMatchObject({
@@ -495,6 +497,19 @@ function backendSuite(name: string, open: () => Promise<TestWorldBackend>) {
       await runtime.end(sessionId);
       const runAfterEnd = await backend.world.runs.get(runId, { resolveData: "none" });
       expect(runAfterEnd.status).toBe("completed");
+      const recordAfterEnd = await runtime.getRecord(sessionId);
+      expect(recordAfterEnd?.sessionId).toBe(sessionId);
+
+      const coldRuntime = createWorldAgentRuntime(
+        {
+          instructions: "Echo.",
+          model: createScriptedModel([]).model,
+          modelContextWindowTokens: 128_000,
+          name: "world-lifecycle",
+        },
+        { world: backend.world },
+      );
+      expect((await coldRuntime.getRecord(sessionId))?.sessionId).toBe(sessionId);
     });
   });
 }
