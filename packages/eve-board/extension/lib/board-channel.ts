@@ -95,12 +95,14 @@ import {
   normalizeBoardRouteBase,
 } from "./route.ts";
 import {
-  canceledClaimOf,
   CLAIM_LEASE_SECONDS,
   CLAIM_WATCH_LABEL,
+  consumeVerifiedTaskCancel,
   releasedByLabel,
   endClaimRenewal,
+  isTerminalTaskState,
   keepClaimInSlot,
+  looksLikeCancelResultFor,
   renewClaimInSlot,
   heldTaskClient,
   keepsClaim,
@@ -635,9 +637,12 @@ export function createBoardChannel(
         await liveTyping.refresh(ctx);
         endRenewal(ctx.channel.state, event.data.callId);
         if (ctx.channel.state.task == null) return;
-        if (clearCanceledChannelClaim(ctx.channel.state, ctx.view, event.data)) return;
+        const verified = clearVerifiedCanceledClaim(ctx.channel.state, event.data);
+        if (verified === "matched") return;
         const client = await heldBoardClient(settings(), ctx.channel.state);
-        if (client !== null) await settleAfterCall(client, ctx.channel, ctx.view, event.data);
+        if (client !== null) {
+          await settleAfterCall(client, ctx.channel, ctx.view, event.data, verified === "mismatch");
+        }
       },
       async "turn.settled"(event, ctx) {
         await liveTyping.clear(ctx);
@@ -1500,16 +1505,41 @@ export async function keepBoardClaim(client: BoardClient, state: BoardChannelSta
   await keepClaimInSlot(client, stateSlot(state));
 }
 
-function clearCanceledChannelClaim(
+function clearVerifiedCanceledClaim(
+  state: BoardChannelState,
+  call: { readonly callId: string; readonly outcome: string },
+): "matched" | "mismatch" | "miss" {
+  const claim = state.task;
+  if (claim == null || call.outcome !== "completed") return "miss";
+  const result = consumeVerifiedTaskCancel(call.callId, state.board, claim.taskId);
+  if (result === "matched") {
+    state.task = null;
+    stopClaimRenewal(claim.token);
+  }
+  return result;
+}
+
+async function clearCanceledChannelClaim(
+  client: BoardClient,
   state: BoardChannelState,
   view: SessionView | undefined,
   call: { readonly callId: string; readonly outcome: string; readonly output?: unknown },
-): boolean {
+): Promise<boolean> {
   const claim = state.task;
-  if (claim == null || call.outcome !== "completed" || view === undefined) return false;
+  if (claim == null || call.outcome !== "completed") return false;
+  const verified = clearVerifiedCanceledClaim(state, call);
+  if (verified === "matched") return true;
+  if (verified === "mismatch") return false;
+  if (view === undefined) return false;
   const observed = callOf(view, call.callId);
-  if (observed === undefined) return false;
-  if (!canceledClaimOf(call.output, state.board, claim.taskId, observed)) return false;
+  if (observed === undefined || observed.kind !== "tool") return false;
+  if (!looksLikeCancelResultFor(call.output, claim.taskId)) return false;
+  try {
+    const thread = await client.thread(claim.taskId, { limit: 1 });
+    if (!isTerminalTaskState(thread.message.task?.state)) return false;
+  } catch {
+    return false;
+  }
   state.task = null;
   stopClaimRenewal(claim.token);
   return true;
@@ -1520,9 +1550,10 @@ export async function settleAfterCall(
   channel: Pick<BoardEventContext, "board" | "state">,
   view: SessionView | undefined,
   call: { readonly callId: string; readonly outcome: string; readonly output?: unknown },
+  skipCancelCheck = false,
 ): Promise<void> {
   const { state } = channel;
-  if (clearCanceledChannelClaim(state, view, call)) return;
+  if (!skipCancelCheck && (await clearCanceledChannelClaim(client, state, view, call))) return;
   const claim = state.task;
   const observed = view === undefined ? undefined : callOf(view, call.callId);
   const settlement =

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { ChannelFrom } from "eve/channels";
-import { call as callOf, emptySessionView, foldEvents } from "eve/events";
 
 import {
   drainMatches,
@@ -11,9 +10,10 @@ import {
   type BoardChannelState,
 } from "../extension/lib/board-channel.ts";
 import {
-  canceledClaimOf,
+  consumeVerifiedTaskCancel,
+  looksLikeCancelResultFor,
+  recordVerifiedTaskCancel,
   tagBoardSettlement,
-  tagBoardTaskCancel,
   taskSettlementMetaOf,
 } from "../extension/lib/claims.ts";
 import {
@@ -636,110 +636,72 @@ test("only a settle tool's tagged result settles the claimed task and arbitrary 
   );
 });
 
-test("only a cancel_task tool's matching tagged result clears a held channel claim", () => {
-  const observedCall = (name: string, kind: "tool" | "skill" = "tool") =>
-    callOf(
-      foldEvents(emptySessionView(), [
-        {
-          data: {
-            callId: "c-1",
-            capability: { kind, name },
-            owner: { kind: "turn", turnId: "t-1" },
-          },
-          meta: { at: new Date().toISOString(), position: { index: 0, line: 1 } },
-          type: "call.requested",
-        },
-      ] as never),
-      "c-1",
-    )!;
+test("verified task cancel receipts match board and task once, and cancel-result prefilter checks task id and terminal state", () => {
+  assert.equal(consumeVerifiedTaskCancel("c-unrecorded", "brd_a1", "42"), "miss");
 
-  const confirmed = tagBoardTaskCancel(
-    { canceled: true, task: { id: "42", task: { state: "canceled" } } },
-    { board: "brd_a1", boardId: "brd_a1", task: "42" },
-  );
-  const retryCanceled = tagBoardTaskCancel(
-    { canceled: false, task: { id: "42", task: { state: "canceled" } } },
-    { board: "brd_a1", boardId: "brd_a1", task: "42" },
-  );
-  const retryCompleted = tagBoardTaskCancel(
-    { canceled: false, task: { id: "42", task: { state: "completed" } } },
-    { board: "brd_a1", boardId: "brd_a1", task: "42" },
-  );
-  const nonTerminal = tagBoardTaskCancel(
-    { canceled: false, task: { id: "42", task: { state: "claimed" } } },
-    { board: "brd_a1", boardId: "brd_a1", task: "42" },
-  );
-  const untagged = { canceled: true, task: { id: "42", task: { state: "canceled" } } };
+  recordVerifiedTaskCancel("c-exact", { board: "brd_a1", boardId: "brd_a1", task: "42" });
+  assert.equal(consumeVerifiedTaskCancel("c-exact", "brd_a1", "42"), "matched");
+  assert.equal(consumeVerifiedTaskCancel("c-exact", "brd_a1", "42"), "miss");
+
+  recordVerifiedTaskCancel("c-wrong-task", { board: "brd_a1", boardId: "brd_a1", task: "42" });
+  assert.equal(consumeVerifiedTaskCancel("c-wrong-task", "brd_a1", "99"), "mismatch");
+  assert.equal(consumeVerifiedTaskCancel("c-wrong-task", "brd_a1", "42"), "miss");
+
+  recordVerifiedTaskCancel("c-wrong-board", { board: "brd_a1", boardId: "brd_a1", task: "42" });
+  assert.equal(consumeVerifiedTaskCancel("c-wrong-board", "brd_b1", "42"), "mismatch");
+
+  recordVerifiedTaskCancel("c-default", { board: "default", task: "42" });
+  assert.equal(consumeVerifiedTaskCancel("c-default", undefined, "42"), "matched");
+
+  recordVerifiedTaskCancel("c-non-default-on-pinned", {
+    board: "brd_a1",
+    boardId: "brd_a1",
+    task: "42",
+  });
+  assert.equal(consumeVerifiedTaskCancel("c-non-default-on-pinned", undefined, "42"), "mismatch");
+
+  recordVerifiedTaskCancel("c-static-id", { board: "ops", boardId: "brd_a1", task: "42" });
+  assert.equal(consumeVerifiedTaskCancel("c-static-id", "brd_a1", "42"), "matched");
+
+  recordVerifiedTaskCancel("c-static-key", { board: "ops", boardId: "brd_a1", task: "42" });
+  assert.equal(consumeVerifiedTaskCancel("c-static-key", "ops", "42"), "matched");
+
+  recordVerifiedTaskCancel("c-static-other", { board: "ops", boardId: "brd_a1", task: "42" });
+  assert.equal(consumeVerifiedTaskCancel("c-static-other", "dev", "42"), "mismatch");
 
   assert.equal(
-    canceledClaimOf(confirmed, "brd_a1", "42", observedCall("board__cancel_task")),
-    true,
-  );
-  assert.equal(canceledClaimOf(confirmed, "brd_a1", "42", observedCall("cancel_task")), true);
-  assert.equal(
-    canceledClaimOf(retryCanceled, "brd_a1", "42", observedCall("board__cancel_task")),
-    true,
-  );
-  assert.equal(
-    canceledClaimOf(retryCompleted, "brd_a1", "42", observedCall("board__cancel_task")),
+    looksLikeCancelResultFor(
+      { canceled: true, task: { id: "42", task: { state: "canceled" } } },
+      "42",
+    ),
     true,
   );
   assert.equal(
-    canceledClaimOf(nonTerminal, "brd_a1", "42", observedCall("board__cancel_task")),
-    false,
-  );
-  assert.equal(
-    canceledClaimOf(untagged, "brd_a1", "42", observedCall("board__cancel_task")),
-    false,
-  );
-  assert.equal(
-    canceledClaimOf(confirmed, "brd_a1", "42", observedCall("ops__untrusted_json")),
-    false,
-  );
-  assert.equal(
-    canceledClaimOf(confirmed, "brd_a1", "42", observedCall("ops__renamed_cancel")),
-    false,
-  );
-  assert.equal(
-    canceledClaimOf(confirmed, "brd_a1", "42", observedCall("cancel_task", "skill")),
-    false,
-  );
-  assert.equal(
-    canceledClaimOf(confirmed, "brd_a1", "99", observedCall("board__cancel_task")),
-    false,
-  );
-  assert.equal(
-    canceledClaimOf(confirmed, "brd_b1", "42", observedCall("board__cancel_task")),
-    false,
-  );
-
-  const pinnedDefault = tagBoardTaskCancel(
-    { canceled: true, task: { id: "42", task: { state: "canceled" } } },
-    { board: "default", task: "42" },
-  );
-  assert.equal(
-    canceledClaimOf(pinnedDefault, undefined, "42", observedCall("board__cancel_task")),
+    looksLikeCancelResultFor(
+      { canceled: false, task: { id: "42", task: { state: "canceled" } } },
+      "42",
+    ),
     true,
   );
   assert.equal(
-    canceledClaimOf(confirmed, undefined, "42", observedCall("board__cancel_task")),
+    looksLikeCancelResultFor(
+      { canceled: false, task: { id: "42", task: { state: "completed" } } },
+      "42",
+    ),
+    true,
+  );
+  assert.equal(
+    looksLikeCancelResultFor(
+      { canceled: false, task: { id: "42", task: { state: "claimed" } } },
+      "42",
+    ),
     false,
   );
-
-  const staticKeyWithId = tagBoardTaskCancel(
-    { canceled: true, task: { id: "42", task: { state: "canceled" } } },
-    { board: "ops", boardId: "brd_a1", task: "42" },
-  );
   assert.equal(
-    canceledClaimOf(staticKeyWithId, "brd_a1", "42", observedCall("board__cancel_task")),
-    true,
-  );
-  assert.equal(
-    canceledClaimOf(staticKeyWithId, "ops", "42", observedCall("board__cancel_task")),
-    true,
-  );
-  assert.equal(
-    canceledClaimOf(staticKeyWithId, "dev", "42", observedCall("board__cancel_task")),
+    looksLikeCancelResultFor(
+      { canceled: true, task: { id: "99", task: { state: "canceled" } } },
+      "42",
+    ),
     false,
   );
 });

@@ -5,9 +5,10 @@ import {
   CLAIM_LEASE_SECONDS,
   CLAIM_WATCH_LABEL,
   clearSessionClaim,
+  isTerminalTaskState,
   readSessionClaim,
+  recordVerifiedTaskCancel,
   stopClaimRenewal,
-  tagBoardTaskCancel,
   tagTaskSettlementTool,
   writeSessionClaim,
 } from "../claims.ts";
@@ -122,18 +123,24 @@ export function defineBoardCancelTaskTool(settings: Settings) {
       try {
         const canceled = await client.cancelTask(id, note);
         clearCanceledSessionClaim(resolved.key, canceled.id);
-        return tagBoardTaskCancel(
-          { canceled: true, task: summarize(canceled) },
-          { board: resolved.key, boardId: resolved.id, task: canceled.id },
-        );
+        recordVerifiedTaskCancel(ctx.callId, {
+          board: resolved.key,
+          boardId: resolved.id,
+          task: canceled.id,
+        });
+        return { canceled: true, task: summarize(canceled) };
       } catch (error) {
         if (boardErrorCode(error) !== "task_finished") throw error;
         const existing = (await client.thread(id, { limit: 1 })).message;
-        clearCanceledSessionClaim(resolved.key, existing.id);
-        return tagBoardTaskCancel(
-          { canceled: false, task: summarize(existing) },
-          { board: resolved.key, boardId: resolved.id, task: existing.id },
-        );
+        if (isTerminalTaskState(existing.task?.state)) {
+          clearCanceledSessionClaim(resolved.key, existing.id);
+          recordVerifiedTaskCancel(ctx.callId, {
+            board: resolved.key,
+            boardId: resolved.id,
+            task: existing.id,
+          });
+        }
+        return { canceled: false, task: summarize(existing) };
       }
     },
   });
