@@ -1,6 +1,7 @@
 import type { AlsContext } from "#context/container.js";
 import {
   ChannelInstrumentationKey,
+  OccurrenceIdKey,
   ParentSessionKey,
   ParentTraceContextKey,
   AuthKey,
@@ -54,6 +55,7 @@ export function readInstrumentationSessionContext(context: AlsContext) {
     parentTraceContext: context.get(ParentTraceContextKey),
     principals: readInstrumentationPrincipals(context, conversation, traceSeed?.decision),
     scheduleId: context.get(ScheduleIdKey),
+    scheduleOccurrenceId: context.get(OccurrenceIdKey),
     title: context.get(SessionTitleKey),
     traceSeed,
   };

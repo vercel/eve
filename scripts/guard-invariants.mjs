@@ -334,6 +334,10 @@
  *             boundary `#hosts/runtime/workflow-host.js` (backed by
  *             `hosts/workflow/host-facade.ts`), which itself may import only
  *             `#hosts/workflow/host-facade.js`.
+ *   rule 98 — No private `prepare*` pre-start hooks on `HarnessLayer` (zero
+ *             baseline): keep built-in layers composable through `defineHarness()`
+ *             and demand-driven async context getters rather than private
+ *             pre-execution side channels.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file

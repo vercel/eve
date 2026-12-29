@@ -205,11 +205,11 @@ describe("workspace working directory instruction", () => {
       workspaceSpec: { rootEntries: ["GUIDE.md"] },
     });
     const layer = harness.layers[0]!.instructions as (
-      ctx: { readonly tools: Readonly<Record<string, unknown>> },
+      ctx: { readonly getTools: () => Promise<Readonly<Record<string, unknown>>> },
       below: () => Promise<readonly { readonly text: string }[]>,
     ) => Promise<readonly { readonly text: string }[]>;
     const blocks = await layer(
-      { tools: { bash: { description: "Run shell.", name: "bash" } } },
+      { getTools: async () => ({ bash: { description: "Run shell.", name: "bash" } }) },
       async () => [{ text: "Base prompt." }],
     );
     expect(blocks).toHaveLength(1);

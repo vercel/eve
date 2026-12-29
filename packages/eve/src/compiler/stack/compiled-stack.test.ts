@@ -12,7 +12,7 @@ import {
 import { instructionsLayerFor } from "#execution/instructions/layer.js";
 import { skillsLayerFor } from "#execution/skills/layer.js";
 import { staticToolsLayer } from "./tools.js";
-import { harnessContext, toPublicTools } from "#definitions/harness/context.js";
+import { harnessObserverContext, toPublicTools } from "#definitions/harness/context.js";
 import {
   harnessStepDraft,
   runRequestStage,
@@ -439,15 +439,15 @@ describe("buildAgentStack", () => {
       const shaped = await runRequestStage(
         stack,
         () => ({
-          ...harnessContext(container, { history: [], instructions: [], tools }),
+          ...harnessObserverContext(container, { history: [] }),
           announce: (entry) => {
             pending.push(entry);
           },
           attempt: 1,
+          getToolDirectory: async () => catalog.directory,
           model: { id: "test-model" },
           purpose: "turn",
           step: 0,
-          toolDirectory: catalog.directory,
         }),
         async () => baseRequest,
       );

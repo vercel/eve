@@ -1,5 +1,30 @@
 # eve
 
+## 1.30.0
+
+Released 2026-12-28 · [Compare with 1.29.0](https://github.com/vercel/eve/compare/eve%401.29.0...eve%401.30.0)
+
+### Features
+
+- Switch experimental harness context snapshots (`getHistory`, `getTasks`, `getModel`, `getTools`, `getNamespaces`, `getToolDirectory`, `getInstructions`, `getPromptMessages`, and `getEstimatedInputTokens`) to lazy async getters, narrow `HarnessTurnContext` and `HarnessRequestContext` to their minimal inputs, and evaluate model selection, tools, instructions, announcements, and turn context concurrently from step start. ([#8332](https://github.com/vercel/eve/pull/8332))
+- Reduce per-step CPU overhead for agents with many dynamic tools and instructions by batching dynamic slot state updates, reusing per-step frame and digest caches, and eliminating quadratic collection copying. ([#8378](https://github.com/vercel/eve/pull/8378))
+- Reduce turn and tool-discovery latency by running catalog search sources, inbound history and message attachment staging, and denied-approval output projection concurrently, and by coalescing background tool detachment into a single session commit. ([#8333](https://github.com/vercel/eve/pull/8333))
+- Eliminate redundant harness tool, instruction, and request preparation passes per model step, overlap model credential resolution with step evaluation, unify intra-stage concurrency with step-level abort propagation, and cache per-message codec conversions. ([#8331](https://github.com/vercel/eve/pull/8331))
+- Reduce cold session restore, hook installation, and post-commit observer latency by running independent definition restores, install hooks, and read-only event observers concurrently. ([#8334](https://github.com/vercel/eve/pull/8334))
+
+## 1.29.0
+
+Released 2026-12-27 · [Compare with 1.28.0](https://github.com/vercel/eve/compare/eve%401.28.0...eve%401.29.0)
+
+### Features
+
+- Include `scheduleOccurrenceId` on instrumentation `turn.settled` events for root turns started by a dynamic schedule firing, so instrumentation providers can match turn completion to the schedule occurrence. ([#8361](https://github.com/vercel/eve/pull/8361))
+
+### Bug Fixes
+
+- Preserve the original `provider/model` ID without a duplicate `gateway/` prefix on compaction model events and telemetry when using resolved AI Gateway models. ([#8340](https://github.com/vercel/eve/pull/8340))
+- Fix `eve__search` rejecting queries written only in non-Latin scripts (Korean, Japanese, Cyrillic, ...); words in those scripts now count for queries and tool descriptions. ([#8330](https://github.com/vercel/eve/pull/8330))
+
 ## 1.28.0
 
 Released 2026-12-25 · [Compare with 1.27.0](https://github.com/vercel/eve/compare/eve%401.27.0...eve%401.28.0)

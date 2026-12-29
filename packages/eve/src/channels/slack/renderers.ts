@@ -5,6 +5,7 @@ import type { ChannelAudience } from "#shared/channel-audience.js";
 import { assertKnownEventKey } from "#definitions/authoring/removed-event-keys.js";
 import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
+import type { SlackHitlRoute } from "#channels/slack/hitl.js";
 import type { SlackMessage } from "#channels/slack/inbound.js";
 import type { SlackSessionStatus } from "#channels/slack/session-status.js";
 import type {
@@ -107,6 +108,11 @@ export interface SlackInteractionCard {
   readonly answeredBy?: string;
   /** Session snapshot, for the `eve/events` selectors. */
   readonly view: SessionView;
+  /**
+   * Slack return route encoded into eve's control action IDs for direct-message,
+   * ephemeral, code-channel, or custom-keyed sessions.
+   */
+  readonly route?: SlackHitlRoute;
 }
 
 /** The messages of one input request. */
