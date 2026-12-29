@@ -1102,6 +1102,55 @@ describe("createGoalHook", () => {
       );
       assert.equal((await failStore.get("goal-fail-closed"))?.spentUsdMicros, 250_000);
 
+      const secondHost = createLocalGoalsHost({
+        store: throwingStore,
+        now: () => new Date(clockMs),
+      });
+      const secondHook = createGoalHook(() => secondHost.enforcement);
+      const secondOnModel = secondHook.events["model.requested"];
+      const secondOnUsage = secondHook.events["usage.recorded"];
+      const secondOnSettled = secondHook.events["turn.settled"];
+      assert.ok(secondOnModel && secondOnUsage && secondOnSettled);
+
+      await failStore.registerSession("worker-xproc", "goal-fail-closed");
+      const xprocStart = mkCtx("worker-xproc");
+      await onModel({ scope: { runId: "run-xproc" } } as never, xprocStart.ctx as never);
+      assert.deepEqual(xprocStart.cancelled, []);
+      await secondOnUsage(
+        {
+          type: "usage.recorded",
+          scope: { runId: "run-xproc" },
+          data: {
+            kind: "model",
+            usage: {
+              inputTokens: 10,
+              outputTokens: 10,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              costUsd: 0.05,
+            },
+          },
+        } as never,
+        { ...xprocStart.ctx, occurrence: { idempotencyKey: "xproc-1" } } as never,
+      );
+      const xprocNext = mkCtx("worker-xproc");
+      await secondOnModel({ scope: { runId: "run-xproc-2" } } as never, xprocNext.ctx as never);
+      assert.deepEqual(xprocNext.cancelled, []);
+      await secondOnSettled(
+        { scope: { runId: "run-xproc-2" }, data: { outcome: "failed" } } as never,
+        xprocNext.ctx as never,
+      );
+      const xprocAfterNoUsage = mkCtx("worker-xproc");
+      await secondOnModel(
+        { scope: { runId: "run-xproc-3" } } as never,
+        xprocAfterNoUsage.ctx as never,
+      );
+      assert.deepEqual(xprocAfterNoUsage.cancelled, []);
+      await secondOnSettled(
+        { scope: { runId: "run-xproc-3" }, data: { outcome: "completed" } } as never,
+        xprocAfterNoUsage.ctx as never,
+      );
+
       const dispatchedTurn = mkCtx("worker-err");
       await onModel({} as never, dispatchedTurn.ctx as never);
       assert.deepEqual(dispatchedTurn.cancelled, []);
@@ -1127,17 +1176,9 @@ describe("createGoalHook", () => {
       assert.deepEqual(errTurn.cancelled, ["usage_accounting_failed"]);
 
       outage = false;
-      clockMs += 11 * 60_000;
-      const secondHost = createLocalGoalsHost({
-        store: throwingStore,
-        now: () => new Date(clockMs),
-      });
-      const secondHook = createGoalHook(() => secondHost.enforcement);
-      const secondOnModel = secondHook.events["model.requested"];
-      assert.ok(secondOnModel);
-      const blockedWorkerB = mkCtx("worker-b");
-      await secondOnModel({} as never, blockedWorkerB.ctx as never);
-      assert.deepEqual(blockedWorkerB.cancelled, ["usage_accounting_failed"]);
+      const immediateRestart = mkCtx("worker-err");
+      await secondOnModel({} as never, immediateRestart.ctx as never);
+      assert.deepEqual(immediateRestart.cancelled, ["usage_accounting_failed"]);
       assert.equal((await failStore.get("goal-fail-closed"))?.state, "failed");
 
       const ctrlStore = createMemoryGoalStore();
