@@ -18,7 +18,7 @@ import { COMPACTION_STRATEGIES as BENCH_COMPACTION_STRATEGIES } from "../../apps
 const models = {
   anthropic: "anthropic/claude-sonnet-5.5",
   openai: "openai/gpt-6.2-sol",
-  google: "google/gemini-4-neon",
+  google: "google/gemini-helium",
   "anthropic-low": "anthropic/claude-haiku-5.5",
 };
 const anthropic = { family: "anthropic", model: models.anthropic };

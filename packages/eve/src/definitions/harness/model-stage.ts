@@ -301,7 +301,7 @@ async function layerModel(
         if (live !== undefined) live = choice;
       }
     }
-    if (purpose === "turn") {
+    if (purpose === "turn" && !run.where.signal?.aborted) {
       (run.container as ContextContainer).set(ModelCacheKey, {
         ...run.container.get(ModelCacheKey),
         [id]: definedFields({
@@ -358,10 +358,20 @@ export async function chooseModel(
     fns,
     undefined,
     (fn, _, below) =>
-      fn({ ...input, model: undefined, system: [], tools: EMPTY_TOOLS }, () => below()),
+      fn(
+        {
+          ...input,
+          getModel: async () => undefined,
+          getTools: async () => ({}),
+          model: undefined,
+          system: [],
+          tools: EMPTY_TOOLS,
+        },
+        () => below(),
+      ),
     () => undefined,
   );
-  if (choice && (input.where.model?.purpose ?? "turn") === "turn")
+  if (choice && (input.where.model?.purpose ?? "turn") === "turn" && !input.where.signal?.aborted)
     ctx.set(ChosenModelKey, { reference: choice.reference });
   return choice;
 }

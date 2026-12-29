@@ -175,6 +175,7 @@ export default slackChannel({ renderers: [deferredStop] });
 | `audience`    | Who reads the message. An ephemeral or direct-message request is always `private`; a thread request has the thread's audience.                                                                                              |
 | `answeredBy`  | The Slack user ID whose answer stands or decided the request, when known.                                                                                                                                                   |
 | `view`        | The session snapshot, for the selectors from `eve/events`.                                                                                                                                                                  |
+| `route`       | The Slack return route encoded into eve's control action IDs for direct-message, ephemeral, code-channel, or custom-keyed sessions, when set.                                                                               |
 
 It returns `controls`, the message with eve's buttons or select, and an optional `details` message that eve posts before the controls. Each is a `SlackCardMessage` with `blocks` and `text`, the shape `taskCard` returns. Slack sends the whole controls message back with every click, so put long content in `details`. eve's default approval card keeps the tool input it shows short: up to 10 top-level fields sharing a 3,000-character fair-share budget (no fixed per-value cap). Requests asked together share one details message, which eve deletes once its last open request ends. This renderer shows a `plan-create` tool's steps as the approval's details:
 
@@ -201,7 +202,20 @@ export default slackChannel({ renderers: [plan] });
 
 eve calls `interactionCard` when a request opens, when an answer is accepted or refused, and when the request ends. It updates the Slack message only when its blocks changed. Pass `next` a changed card, such as one with a shorter `interaction.request.prompt`, to have eve's default render it.
 
-eve still routes, groups, and posts the messages, and owns the controls' action IDs, so clicks keep reaching the session. You can relabel, reorder, or nest eve's controls within these rules:
+eve still routes, groups, and posts the messages, and owns the controls' action IDs, so clicks keep reaching the session. Call `renderInteractionControls(card, options?)` to embed eve's `actions` block in your own layout without walking `next(card).controls.blocks`. It preserves `card.route`, returns `null` once the request is answered or ended, and accepts `options` (per-option `label`, `description`, `style`), `freeform` (`label`, `style`), and `placeholder`:
+
+```ts
+import { renderInteractionControls } from "eve/channels/slack";
+
+const actions = renderInteractionControls(card, {
+  options: {
+    approve: { label: "Publish", style: "primary" },
+    deny: { label: "Cancel", style: "danger" },
+  },
+});
+```
+
+You can also relabel, reorder, or nest eve's controls within these rules:
 
 - While the request is open and unanswered, `controls` holds exactly the controls `next` renders, each once, with the same values. Every eve control's `action_id` starts with `eve_input:` or `eve_input_freeform:`.
 - Once the request is answered or ended, `controls` holds no eve controls.
@@ -279,26 +293,20 @@ export default slackChannel({ renderers: [plan] });
 
 ### Render and decode HITL controls yourself
 
-`renderInteractionBlocks(request, route?)` returns eve's Block Kit blocks for one request (`Interaction`). `answerFromSlackAction(action)` decodes a click on them into `{ response, kind?, route? }`, where `response` is the eve `Answer`. It returns `null` for any other action. Every eve control's `action_id` starts with `ANSWER_ACTION_PREFIX` (`"eve_input:"`), so give your own buttons a different prefix to route them to `onInteraction`.
+`renderInteractionControls(request, options?)` returns eve's Block Kit `actions` block for an open request (`Interaction`), or `null` once answered or ended; pass `options.route` for direct-message, ephemeral, or code-channel targets. `renderInteractionBlocks(request, route?)` returns eve's full default card blocks. `answerFromSlackAction(action)` decodes a click on them into `{ response, kind?, route? }`, where `response` is the eve `Answer`, or returns `null` for any other action. Every eve control's `action_id` starts with `ANSWER_ACTION_PREFIX` (`"eve_input:"`), so give your own buttons a different prefix to route them to `onInteraction`.
 
 ```ts
-import { answerFromSlackAction, renderInteractionBlocks } from "eve/channels/slack";
+import { answerFromSlackAction, renderInteractionControls } from "eve/channels/slack";
 
-type Button = { action_id: string; value: string };
-type Block = { actions?: Button[]; child_blocks?: Block[]; elements?: Button[]; type: string };
+const actions = renderInteractionControls(request);
+const button = actions?.elements.find(
+  (element) => element.type === "button" && element.value === "approve",
+);
 
-// Buttons sit in a `card`'s `actions`, or, for an approval with tool input, in an
-// `actions` block inside one `container`'s `child_blocks`.
-const buttonsOf = (block: Block): Button[] => [
-  ...(block.actions ?? []),
-  ...(block.type === "actions" ? (block.elements ?? []) : []),
-  ...(block.child_blocks ?? []).flatMap(buttonsOf),
-];
-const buttons = renderInteractionBlocks(request).flatMap((block) => buttonsOf(block as Block));
-const button = buttons.find((candidate) => candidate.value === "approve")!;
-
-answerFromSlackAction({ actionId: button.action_id, value: button.value });
-// { response: { optionId: "approve", interactionId: request.interactionId } }
+if (button?.type === "button") {
+  answerFromSlackAction({ actionId: button.action_id, value: button.value });
+  // { response: { optionId: "approve", interactionId: request.interactionId } }
+}
 ```
 
 Use them to test a custom renderer against eve's Slack payloads, or to post eve's controls from your own renderer. To restyle the cards eve posts, use [`interactionCard`](#restyle-approval-and-question-cards) instead, which keeps eve's batching and card updates.

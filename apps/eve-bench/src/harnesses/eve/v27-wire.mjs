@@ -58,12 +58,14 @@ export function v27Usage(events) {
   let count = 0;
   let priced = 0;
   let costUsd = 0;
-  const runs = new Set();
+  const completedRuns = new Set();
   const usedRuns = new Set();
   for (const event of events) {
     if (event.type === "model.started" || event.type === "model.settled") {
       if (typeof event.data?.runId !== "string" || !event.data.runId) return undefined;
-      runs.add(event.data.runId);
+      if (event.type === "model.settled" && event.data.outcome === "completed") {
+        completedRuns.add(event.data.runId);
+      }
     }
     if (
       event.type !== "usage.recorded" ||
@@ -91,7 +93,7 @@ export function v27Usage(events) {
       costUsd += u.costUsd;
     }
   }
-  if (!count || [...runs].some((id) => !usedRuns.has(id))) return undefined;
+  if (!count || [...completedRuns].some((id) => !usedRuns.has(id))) return undefined;
   return priced === count ? { ...usage, costUsd } : usage;
 }
 

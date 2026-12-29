@@ -14,8 +14,9 @@ import {
   registrationOf,
   TOOL_REGISTRATION,
 } from "#execution/core/tool-registration.js";
-import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
+import { fromAiSdkMessage, fromAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { renderFinalOutputWhileWorkingError } from "#execution/tasks/render.js";
+import { AUTHOR_KIND_KEY } from "#harness/messages.js";
 import { taskRequestKindsFor } from "#protocol/session-projection/task-requests.js";
 import { isRootOnlyTool, startsTasks, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import { appliedSession, currentView, enteredView } from "#harness/session-machine/current.js";
@@ -33,7 +34,6 @@ import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.j
 import {
   isBrandedTool,
   normalizeInstructionsInput,
-  type HarnessContext,
   type HarnessModelSnapshot,
   type HarnessObserverContext,
   type HarnessTaskEntry,
@@ -164,6 +164,19 @@ export function tasksSnapshotOf(
   };
 }
 
+export function tryPromise<T>(fn: () => T | Promise<T>): Promise<T> {
+  try {
+    return Promise.resolve(fn());
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
+export function once<T>(fn: () => T | Promise<T>): () => Promise<T> {
+  let made: Promise<T> | undefined;
+  return () => (made ??= tryPromise(fn));
+}
+
 export function harnessObserverContext(
   container: ContextReader,
   where: Pick<
@@ -177,43 +190,43 @@ export function harnessObserverContext(
     sessionId: where.sessionId,
     view,
   });
-  const history: readonly EveModelMessage[] = fromAiSdkMessages(where.history);
   const turnId = frame.turn?.status === "settled" ? undefined : frame.turn?.id;
-  const userMsgs =
+  const rawUserMsgs =
     turnId === undefined
       ? []
-      : history.filter(
-          (m) => m.role === "user" && m.kind === "user" && m.metadata?.["eve.turn"] === turnId,
-        );
+      : where.history.filter((m) => {
+          if (m.role !== "user") return false;
+          const raw = m as {
+            readonly kind?: unknown;
+            readonly metadata?: Readonly<Record<string, unknown>>;
+          };
+          const authorKind = raw.metadata?.[AUTHOR_KIND_KEY];
+          const kind = typeof authorKind === "string" ? authorKind : raw.kind;
+          return kind === "user" && raw.metadata?.["eve.turn"] === turnId;
+        });
   const input =
     turnId === undefined
       ? ""
-      : userMsgs.length > 0
-        ? userMsgs.map(eveModelMessageText).join("\n")
+      : rawUserMsgs.length > 0
+        ? rawUserMsgs.map((m) => eveModelMessageText(fromAiSdkMessage(m))).join("\n")
         : (frame.turn?.input ?? [])
             .flatMap((p) => (p.kind === "text" ? [p.text ?? ""] : []))
             .join("\n");
-  const tasks =
-    where.tasks ??
-    tasksSnapshotOf(container, {
-      finalReplyOnly: where.finalReplyOnly,
-      session: where.session,
-      view,
-    });
+  const getHistory = once((): readonly EveModelMessage[] => fromAiSdkMessages(where.history));
+  const getTasks = once(
+    () =>
+      where.tasks ??
+      tasksSnapshotOf(container, {
+        finalReplyOnly: where.finalReplyOnly,
+        session: where.session,
+        view,
+      }),
+  );
   return {
     ...frame,
-    history,
+    getHistory,
+    getTasks,
     input,
-    ...(tasks !== undefined && { tasks }),
-  };
-}
-
-export function harnessContext(container: ContextReader, where: HarnessWhere): HarnessContext {
-  return {
-    ...harnessObserverContext(container, where),
-    instructions: where.instructions ?? [],
-    model: where.model,
-    tools: where.tools ?? {},
   };
 }
 

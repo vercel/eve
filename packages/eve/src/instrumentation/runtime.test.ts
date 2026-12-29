@@ -6,6 +6,7 @@ import {
   ChannelInstrumentationKey,
   ConversationIdKey,
   InitiatorAuthKey,
+  OccurrenceIdKey,
   OtelTraceEnabledKey,
   ParentTraceContextKey,
   ParentSessionKey,
@@ -15,6 +16,8 @@ import {
   TraceRootKey,
 } from "#context/keys.js";
 import { setChannelContext } from "#execution/channel-context.js";
+import { commitOf } from "#harness/session-machine/commit.js";
+import { enterSessionProjectionAt } from "#harness/session-machine/current.js";
 import {
   createInstrumentationHooks,
   type InstrumentationHooks,
@@ -646,6 +649,48 @@ describe("bindInstrumentationRuntime", () => {
     expect(prepareSessionTrace.mock.invocationCallOrder[0]).toBeLessThan(
       prepareTurnTrace.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it("propagates scheduleOccurrenceId from session context onto turn.settled", async () => {
+    const publish = vi.fn();
+    const ctx = createContext("private");
+    enterSessionProjectionAt(ctx, undefined);
+    ctx.set(ScheduleIdKey, "daily-report");
+    ctx.set(OccurrenceIdKey, "exec-42");
+    const instrumentation = bindInstrumentationRuntime(
+      createRuntime({ capturesContent: false, publish }),
+      ctx,
+      boundSession,
+    );
+    const settled = commitOf([
+      { data: { outcome: "completed", turnId: "turn_0" }, type: "turn.settled" },
+    ]);
+
+    const direct = instrumentation?.createHandleEvent({ handleEvent: async () => undefined });
+    await contextStorage.run(ctx, () => direct!(settled));
+
+    await instrumentation?.prepareExecution().runStep(
+      {
+        environment: "test",
+        eveVersion: "0.0.0",
+        hasInput: false,
+        session: { sessionId: "session-1" },
+      },
+      async (scope) => {
+        const handle = scope.createHandleEvent({ handleEvent: async () => undefined });
+        await contextStorage.run(ctx, () => handle!(settled));
+      },
+    );
+
+    expect(publish).toHaveBeenCalledTimes(2);
+    for (const [event] of publish.mock.calls) {
+      expect(event).toMatchObject({
+        outcome: "completed",
+        scheduleOccurrenceId: "exec-42",
+        turnId: "turn_0",
+        type: "turn.settled",
+      });
+    }
   });
 
   it("keeps the step-entry audience for the rest of the step", async () => {

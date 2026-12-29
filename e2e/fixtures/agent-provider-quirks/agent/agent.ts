@@ -67,7 +67,7 @@ const mediaCompaction = createCompactionHarness({
 
 const providerQuirksHarness = defineHarness({
   model: async (ctx, below) => {
-    const mode = resolveMode(ctx.session.id, ctx.input, ctx.history);
+    const mode = resolveMode(ctx.session.id, ctx.input, await ctx.getHistory());
     if (ctx.purpose === "turn" && mode === "cross-provider") {
       if (ctx.input.includes(RELAY_TURN_2_MARKER)) {
         return { model: relayModels[1], reasoning: "medium" };
@@ -80,7 +80,7 @@ const providerQuirksHarness = defineHarness({
   },
   request: async (ctx, below) => {
     const req = await below();
-    const mode = resolveMode(ctx.session.id, ctx.input, ctx.history);
+    const mode = resolveMode(ctx.session.id, ctx.input, await ctx.getHistory());
     if (ctx.purpose === "turn" && mode === "length-continuation") {
       return {
         ...req,
@@ -98,12 +98,12 @@ const providerQuirksHarness = defineHarness({
       modelId: ctx.model.id,
       contextWindowTokens: ctx.model.contextWindowTokens,
       maxOutputTokens: ctx.model.maxOutputTokens,
-      estimatedInputTokens: ctx.estimatedInputTokens,
+      estimatedInputTokens: await ctx.getEstimatedInputTokens(),
     });
     return await below();
   },
   compact: async (ctx, below) => {
-    const mode = resolveMode(ctx.session.id, ctx.input, ctx.history);
+    const mode = resolveMode(ctx.session.id, ctx.input, await ctx.getHistory());
     if (mode === "media-compaction") {
       return await mediaCompaction(ctx, below);
     }

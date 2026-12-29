@@ -7,32 +7,19 @@ import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { emptySessionView } from "#protocol/session-projection/public-view.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
-import type { HarnessCompactContext, HarnessContext } from "#shared/harness-definition.js";
+import type { HarnessCompactContext, HarnessObserverContext } from "#shared/harness-definition.js";
 
 const history: HarnessModelMessage[] = [{ content: "hello", kind: "user", role: "user" }];
 const eveHistory: EveModelMessage[] = [{ content: "hello", kind: "user", role: "user" }];
 
-function baseContext(overrides: Partial<HarnessContext> = {}): HarnessContext {
+function baseContext(overrides: Partial<HarnessObserverContext> = {}): HarnessObserverContext {
   return {
     channel: { kind: "unknown", metadata: {} },
-    history: eveHistory,
+    getHistory: async () => eveHistory,
+    getTasks: async () => undefined,
     input: "hello",
-    instructions: [{ text: "Be concise." }],
-    model: {
-      contextWindowTokens: 200_000,
-      id: "gpt-5",
-      maxOutputTokens: 8_000,
-      reasoning: "medium",
-    },
     now: new Date("2026-01-01T00:00:00.000Z"),
     session: { auth: { current: null, initiator: null }, id: "s" },
-    tools: {
-      lookup: {
-        description: "Find sources.",
-        name: "lookup",
-        visibility: "direct",
-      },
-    },
     turn: { id: "turn_0", input: [{ kind: "text", text: "hello" }], status: "running" },
     view: emptySessionView(),
     ...overrides,
@@ -42,10 +29,18 @@ function baseContext(overrides: Partial<HarnessContext> = {}): HarnessContext {
 function run(overrides: Partial<StrategyRun> = {}): StrategyRun {
   return {
     abortSignal: new AbortController().signal,
-    base: async () => baseContext(),
+    base: () => baseContext(),
     call: () => Promise.reject(new Error("unused")),
     estimateRatio: 1.3,
     fixedTokens: 650,
+    getInstructions: async () => [{ text: "Be concise." }],
+    getTools: async () => ({
+      lookup: {
+        description: "Find sources.",
+        name: "lookup",
+        visibility: "direct",
+      },
+    }),
     identity: () => Promise.resolve({ modelId: "gpt-5", provider: "openai.responses" }),
     model: { contextWindowTokens: 200_000, maxOutputTokens: 8_000, reasoning: "medium" },
     overflow: false,
@@ -57,15 +52,13 @@ function run(overrides: Partial<StrategyRun> = {}): StrategyRun {
 }
 
 describe("compactionContext", () => {
-  it("builds unified HarnessCompactContext with SessionFrame, snapshots, tokens, and model identity", async () => {
+  it("builds unified HarnessCompactContext with SessionFrame, async getters, tokens, and model identity", async () => {
     const ctx = await compactionContext(run(), { history, tokens: 1_234 });
 
     expect(ctx).toMatchObject({
       channel: { kind: "unknown", metadata: {} },
       fixedTokens: 650,
-      history: eveHistory,
       input: "hello",
-      instructions: [{ text: "Be concise." }],
       model: {
         contextWindowTokens: 200_000,
         id: "gpt-5",
@@ -77,10 +70,12 @@ describe("compactionContext", () => {
       requested: false,
       session: { auth: { current: null, initiator: null }, id: "s" },
       tokens: 1_234,
-      tools: {
-        lookup: { description: "Find sources.", name: "lookup", visibility: "direct" },
-      },
       turn: { id: "turn_0", status: "running" },
+    });
+    expect(await ctx.getHistory()).toEqual(eveHistory);
+    expect(await ctx.getInstructions()).toEqual([{ text: "Be concise." }]);
+    expect(await ctx.getTools()).toEqual({
+      lookup: { description: "Find sources.", name: "lookup", visibility: "direct" },
     });
     expect(Object.keys(ctx)).not.toContain("estimateRatio");
     expect(Object.keys(ctx)).not.toContain("recompacting");
@@ -106,7 +101,7 @@ describe("compactionContext", () => {
 
     expect(reads).toBe(0);
     expect(unified.tuning?.recompacting).toBe(true);
-    expect(unified.history).toEqual([{ content: "hello", kind: "user", role: "user" }]);
+    expect(await unified.getHistory()).toEqual([{ content: "hello", kind: "user", role: "user" }]);
     expect(reads).toBe(1);
   });
 
@@ -160,9 +155,9 @@ describe("compactionContext", () => {
     const ctx = await compactionContext(run(), { history: original, tokens: 1 });
     expect(reads).toBe(0);
 
-    const first = ctx.history;
+    const first = await ctx.getHistory();
     expect(reads).toBe(1);
-    expect(ctx.history).toBe(first);
+    expect(await ctx.getHistory()).toBe(first);
     expect(reads).toBe(1);
   });
 
@@ -172,7 +167,7 @@ describe("compactionContext", () => {
     ];
 
     const ctx = await compactionContext(run(), { history: original, tokens: 1 });
-    const first = ctx.history[0];
+    const first = (await ctx.getHistory())[0];
     if (Array.isArray(first?.content)) (first.content[0] as { text: string }).text = "edited";
 
     expect(original[0]?.content).toEqual([{ text: "hello", type: "text" }]);
@@ -194,7 +189,9 @@ describe("compactionContext", () => {
       },
     ];
 
-    const { history: seen } = await compactionContext(run(), { history: original, tokens: 1 });
+    const seen = await (
+      await compactionContext(run(), { history: original, tokens: 1 })
+    ).getHistory();
 
     expect(seen).toEqual([
       {
@@ -323,7 +320,8 @@ describe("compactionContext", () => {
       summaryRatio: 1.1,
     });
 
-    const clonedCtx = { ...baseCtx, history: [...baseCtx.history] };
+    const baseHistory = await baseCtx.getHistory();
+    const clonedCtx = { ...baseCtx, getHistory: async () => [...baseHistory] };
     const compactLayer = defaultCompactionHarness.layers[0]!.compact!;
     const compacted = await compactLayer(clonedCtx, async () => undefined);
     expect(compacted).toBeDefined();
@@ -351,7 +349,7 @@ describe("compactionContext", () => {
     });
 
     expect(reads).toBe(0);
-    const seen = ctx.promptMessages;
+    const seen = await ctx.getPromptMessages();
     expect(reads).toBe(1);
     expect(seen).toEqual([
       { content: "Client context:\nPage: /home", kind: "context.instruction", role: "user" },

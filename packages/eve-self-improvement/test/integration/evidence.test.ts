@@ -1,6 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { describeFinding, rankFindings, summarizeUsage } from "../../extension/lib/analyze.js";
+import {
+  describeFinding,
+  isFindingCooledDown,
+  overview,
+  rankFindings,
+  summarizeUsage,
+} from "../../extension/lib/analyze.js";
 import { compareMetrics } from "../../extension/lib/gates.js";
 import { readAgentRuns, minimizeRun, sourceCursor } from "../../extension/lib/agent-runs.js";
 import {
@@ -14,7 +20,7 @@ import {
 } from "../../extension/lib/config.js";
 import { pseudonym, fingerprint } from "../../extension/lib/observe.js";
 import { authorizeCycle, windowSeconds } from "../../extension/lib/controller.js";
-import { config, cohort, observation, evidence, requestFixture } from "./fixtures.js";
+import { config, cohort, experiment, observation, evidence, requestFixture } from "./fixtures.js";
 
 test("quality gains can justify higher spend; savings alone cannot qualify", () => {
   assert.equal(
@@ -800,4 +806,627 @@ test("learn a code association on prior roots and test it on fresh roots without
   assert.notEqual(nextFamily[0].id, gap.id);
   const mixed = evidence([...unknown.slice(0, 4), sample(15, undefined, "SECOND_CODE")]);
   assert.ok(!rankFindings(mixed).some((f) => f.metric === "classification"));
+});
+
+test("repeatedly rejected findings cool down across bases unless they materially worsen", () => {
+  const day = 86_400_000;
+  const now = 20 * day;
+  const finding = {
+    id: "agent-correction",
+    target: "agent",
+    metric: "correction" as const,
+    count: 25,
+    samples: 1000,
+    principals: 10,
+    summary: "25/1000 corrected",
+  };
+  const rejected = (daysAgo: number, base: string, count = 25, samples = 1000) => ({
+    ...experiment(),
+    id: `rej-${daysAgo}-${base}`,
+    base,
+    status: "rejected" as const,
+    createdAt: now - daysAgo * day,
+    updatedAt: now - daysAgo * day,
+    finding: { ...finding, count, samples },
+  });
+
+  assert.equal(
+    isFindingCooledDown(finding, [rejected(10, "base-1")], "base-1", now),
+    true,
+    "same base always stays skipped",
+  );
+  assert.equal(
+    isFindingCooledDown(finding, [rejected(1, "base-1")], "base-2", now),
+    true,
+    "single rejection cools down for 2 days",
+  );
+  assert.equal(
+    isFindingCooledDown(finding, [rejected(2, "base-1")], "base-2", now),
+    false,
+    "single rejection expires after 2 days",
+  );
+  assert.equal(
+    isFindingCooledDown(finding, [rejected(3, "base-2"), rejected(5, "base-1")], "base-3", now),
+    true,
+    "two consecutive rejections cool down for 4 days",
+  );
+  assert.equal(
+    isFindingCooledDown(finding, [rejected(4, "base-2"), rejected(6, "base-1")], "base-3", now),
+    false,
+    "two consecutive rejections expire after 4 days",
+  );
+  assert.equal(
+    isFindingCooledDown(
+      finding,
+      [rejected(6, "base-3"), rejected(8, "base-2"), rejected(10, "base-1")],
+      "base-4",
+      now,
+    ),
+    true,
+    "three or more consecutive rejections cap cooldown at 7 days",
+  );
+  assert.equal(
+    isFindingCooledDown(
+      finding,
+      [rejected(7, "base-3"), rejected(9, "base-2"), rejected(11, "base-1")],
+      "base-4",
+      now,
+    ),
+    false,
+  );
+  assert.equal(
+    isFindingCooledDown(
+      finding,
+      [{ ...rejected(1, "base-2"), status: "shipped" }, rejected(2, "base-1")],
+      "base-3",
+      now,
+    ),
+    false,
+    "a newer non-rejected outcome clears rejection cooldown",
+  );
+  assert.equal(
+    isFindingCooledDown(
+      { ...finding, count: 38, samples: 1000 },
+      [rejected(1, "base-1", 25, 1000)],
+      "base-2",
+      now,
+    ),
+    false,
+    "1.5x rate jump with 3+ more events breaks out early",
+  );
+  assert.equal(
+    isFindingCooledDown(
+      { ...finding, count: 50, samples: 2000 },
+      [rejected(1, "base-1", 25, 1000)],
+      "base-2",
+      now,
+    ),
+    true,
+    "higher traffic at the same rate stays in cooldown",
+  );
+  assert.equal(
+    isFindingCooledDown(
+      { ...finding, count: 5, samples: 100 },
+      [rejected(1, "base-1", 3, 100)],
+      "base-2",
+      now,
+    ),
+    true,
+    "fewer than 3 additional events stays in cooldown",
+  );
+  assert.equal(
+    isFindingCooledDown(
+      { ...finding, metric: "latency", count: 500, samples: 500 },
+      [rejected(1, "base-1", 100, 100)],
+      "base-2",
+      now,
+    ),
+    true,
+    "latency count changes never bypass cooldown",
+  );
+  const investigation = {
+    findingId: finding.id,
+    target: "agent",
+    metric: "correction" as const,
+    lastCheckedAt: now - 3 * day,
+    lastBase: "base-2",
+    lastOutcome: "no-action" as const,
+    consecutiveRejections: 2,
+    totalInvestigations: 2,
+    lastFinding: { count: 25, samples: 1000, principals: 10 },
+  };
+  assert.equal(
+    isFindingCooledDown(finding, [], "base-3", now, [investigation]),
+    true,
+    "durable investigation record enforces cooldown even when experiment history rolled over",
+  );
+  assert.equal(
+    isFindingCooledDown(finding, [], "base-3", now, [{ ...investigation, lastOutcome: "merged" }]),
+    false,
+    "merged investigation record does not stay in rejection cooldown",
+  );
+});
+
+test("rankFindings builds a diversified top-10 queue weighted by principals and splits named failure signatures", () => {
+  const frictionPatterns = [
+    "missed_intent",
+    "incomplete_action",
+    "excessive_detail",
+    "ignored_constraint",
+    "unnecessary_clarification",
+  ].map((label, i) => ({
+    id: `friction-${label}`,
+    target: `transcript:${label}`,
+    metric: "friction" as const,
+    count: 25 - i,
+    samples: 100,
+    principals: 15 - i,
+    summary: `Possible ${label}`,
+  }));
+  const observations = [
+    ...Array.from({ length: 5 }, (_, i) =>
+      observation(i, {
+        target: "slack",
+        session: `s-cls-${i}`,
+        turn: `t-cls-${i}`,
+        principal: `p-${i}`,
+        outcome: "failed",
+        error: { code: "CALL_FAILED" },
+        attributes: { errorShape: "unexplained-shape" },
+      }),
+    ),
+    ...Array.from({ length: 6 }, (_, i) =>
+      observation(100 + i, {
+        target: "git__gh",
+        session: `s-gh-${i}`,
+        turn: `t-gh-${i}`,
+        principal: `p-gh-${i}`,
+        outcome: "failed",
+        attributes: { failure: "gh api:jq_parse", errorCategory: "jq_parse" },
+      }),
+    ),
+    ...Array.from({ length: 12 }, (_, i) =>
+      observation(200 + i, {
+        target: "noisy_single",
+        session: "s-noisy",
+        turn: `t-noisy-${i}`,
+        principal: "p-only-one",
+        outcome: "failed",
+        error: { code: "TIMEOUT" },
+      }),
+    ),
+    ...[0, 1, 2].map((i) =>
+      observation(300 + i, {
+        target: "search",
+        session: "s-dup",
+        turn: "t-dup",
+        principal: `p-dup-${i}`,
+        fingerprint: "same-input",
+      }),
+    ),
+  ];
+  const ranked = rankFindings(evidence(observations), undefined, frictionPatterns);
+  assert.ok(ranked.length <= 10 && ranked.length >= 7);
+  assert.equal(ranked[0].metric, "friction");
+  assert.equal(ranked[1].metric, "classification");
+  assert.equal(ranked[2].metric, "failure");
+  assert.equal(
+    ranked[2].target,
+    "git__gh",
+    "widespread failure across 6 principals outranks 12 failures from 1 principal",
+  );
+  assert.equal(ranked[3].metric, "redundancy");
+  assert.ok(
+    ranked.some((f) => f.metric === "failure" && f.summary.includes("gh api:jq_parse")),
+    "recurring named failure signature becomes its own Sentry issue",
+  );
+});
+
+test("split signatures are excluded from the remaining coarse failure finding", () => {
+  const observations = [
+    ...Array.from({ length: 3 }, (_, i) =>
+      observation(i, {
+        target: "git__gh",
+        session: `s-sig-${i}`,
+        turn: `t-sig-${i}`,
+        principal: `p-sig-${i}`,
+        outcome: "failed",
+        attributes: { failure: "gh api:jq_parse", errorCategory: "jq_parse" },
+      }),
+    ),
+    ...Array.from({ length: 2 }, (_, i) =>
+      observation(10 + i, {
+        target: "git__gh",
+        session: `s-other-${i}`,
+        turn: `t-other-${i}`,
+        principal: `p-other-${i}`,
+        outcome: "failed",
+        error: { code: "TIMEOUT" },
+      }),
+    ),
+  ];
+  const failureFindings = rankFindings(evidence(observations)).filter(
+    (f) => f.metric === "failure",
+  );
+  assert.equal(failureFindings.length, 2);
+  const signature = failureFindings.find((f) => f.summary.includes("gh api:jq_parse"));
+  const coarse = failureFindings.find((f) => f.summary.includes("remaining observed executions"));
+  assert.deepEqual(
+    [signature?.count, signature?.samples, signature?.principals],
+    [3, 5, 3],
+    "signature finding keeps its own count and principals",
+  );
+  assert.deepEqual(
+    [coarse?.count, coarse?.samples, coarse?.principals],
+    [2, 5, 2],
+    "remaining coarse finding excludes the 3 emitted signature failures",
+  );
+
+  const singlePrincipalSameEvents = [
+    ...Array.from({ length: 3 }, (_, i) =>
+      observation(i, {
+        target: "git__gh",
+        session: `s-sig-${i}`,
+        turn: `t-sig-${i}`,
+        principal: "p-only-one",
+        outcome: "failed",
+        attributes: { failure: "gh api:jq_parse", errorCategory: "jq_parse" },
+      }),
+    ),
+    ...Array.from({ length: 2 }, (_, i) =>
+      observation(10 + i, {
+        target: "git__gh",
+        session: `s-other-${i}`,
+        turn: `t-other-${i}`,
+        principal: `p-other-${i}`,
+        outcome: "failed",
+        error: { code: "TIMEOUT" },
+      }),
+    ),
+  ];
+  const singleCoarse = rankFindings(evidence(singlePrincipalSameEvents)).find(
+    (f) => f.metric === "failure" && f.summary.includes("remaining observed executions"),
+  );
+  assert.deepEqual(
+    [singleCoarse?.count, singleCoarse?.samples],
+    [2, 5],
+    "coarse failure count stays invariant when the named signature comes from one principal",
+  );
+  const now = 10 * 86_400_000;
+  assert.equal(
+    isFindingCooledDown(
+      singleCoarse!,
+      [
+        {
+          ...experiment(),
+          base: "base-1",
+          status: "rejected",
+          createdAt: now - 86_400_000,
+          updatedAt: now - 86_400_000,
+          finding: coarse!,
+        },
+      ],
+      "base-2",
+      now,
+    ),
+    true,
+    "principal change on a named signature cannot falsely reopen the coarse finding",
+  );
+});
+
+test("isFindingCooledDown reconciles stale proposed records against terminal history and triage entries", () => {
+  const day = 86_400_000;
+  const now = 20 * day;
+  const finding = {
+    id: "search-failure",
+    target: "search",
+    metric: "failure" as const,
+    count: 4,
+    samples: 100,
+    principals: 2,
+    summary: "Four failures",
+  };
+  const staleProposed = {
+    findingId: finding.id,
+    target: "search",
+    metric: "failure" as const,
+    createdAt: now - 3 * day,
+    updatedAt: now - 3 * day,
+    lastCheckedAt: now - 3 * day,
+    lastBase: "base-2",
+    lastOutcome: "proposed" as const,
+    consecutiveRejections: 1,
+    totalInvestigations: 2,
+    lastFinding: { count: 4, samples: 100, principals: 2 },
+  };
+  const rejectedOnSameBase = {
+    ...experiment(),
+    id: "exp-base-2",
+    base: "base-2",
+    status: "rejected" as const,
+    createdAt: now - 3 * day,
+    updatedAt: now - 3 * day,
+    finding,
+  };
+  assert.equal(
+    isFindingCooledDown(finding, [rejectedOnSameBase], "base-3", now, [staleProposed]),
+    true,
+    "terminal rejected experiment supersedes stale proposed record and advances streak to 4-day cooldown",
+  );
+  const triagedOnly = {
+    ...experiment(),
+    id: "successor-exp",
+    base: "base-2",
+    status: "coding" as const,
+    createdAt: now - day,
+    updatedAt: now - day,
+    finding: { ...finding, id: "other-finding" },
+    triage: [{ finding, outcome: "no-action" as const, reason: "Skipped earlier in cycle" }],
+  };
+  assert.equal(
+    isFindingCooledDown(finding, [triagedOnly], "base-3", now, []),
+    true,
+    "triage entry keeps a declined finding cooled down even if its own writes failed",
+  );
+
+  const thirdRejectionRecord = {
+    findingId: finding.id,
+    target: "search",
+    metric: "failure" as const,
+    createdAt: now - 10 * day,
+    updatedAt: now - 3 * day,
+    lastCheckedAt: now - 3 * day,
+    lastBase: "base-2",
+    lastOutcome: "no-action" as const,
+    consecutiveRejections: 3,
+    totalInvestigations: 3,
+    lastFinding: { count: 4, samples: 100, principals: 2 },
+  };
+  const laterSuccessorSave = {
+    ...experiment(),
+    id: "successor-same-base",
+    base: "base-2",
+    status: "review" as const,
+    createdAt: now - 3 * day,
+    updatedAt: now - 3 * day + 60_000,
+    finding: { ...finding, id: "other-finding" },
+    triage: [{ finding, outcome: "no-action" as const, reason: "Declined on base-2" }],
+  };
+  assert.equal(
+    isFindingCooledDown(finding, [laterSuccessorSave], "base-3", now, [thirdRejectionRecord]),
+    true,
+    "newer successor save on the same base preserves the recorded 7-day backoff instead of flattening to 2 days",
+  );
+});
+
+test("singleton named failure signatures stay represented in the coarse failure finding", () => {
+  const fiveSingletons = ["auth", "timeout", "conflict", "rate_limit", "not_found"].map((cat, i) =>
+    observation(i, {
+      target: "git__gh",
+      session: `s-${i}`,
+      turn: `t-${i}`,
+      principal: `p-${i}`,
+      outcome: "failed",
+      attributes: { failure: `gh api:${cat}`, errorCategory: cat },
+    }),
+  );
+  const failures = rankFindings(evidence(fiveSingletons)).filter((f) => f.metric === "failure");
+  assert.equal(failures.length, 1);
+  assert.deepEqual([failures[0]?.count, failures[0]?.samples, failures[0]?.principals], [5, 5, 5]);
+});
+
+test("overview rolls up categorized cross-tool failureThemes without generic or uncategorized noise", () => {
+  const data = evidence([
+    observation(1, {
+      target: "git__gh",
+      principal: "p1",
+      outcome: "failed",
+      attributes: { errorCategory: "permission" },
+    }),
+    observation(2, {
+      target: "call_kit_service",
+      principal: "p2",
+      outcome: "failed",
+      attributes: { errorCategory: "permission" },
+    }),
+    observation(3, {
+      target: "call_kit_service",
+      principal: "p3",
+      outcome: "failed",
+      attributes: { errorCategory: "permission" },
+    }),
+    observation(4, {
+      target: "bash",
+      principal: "p1",
+      outcome: "failed",
+      error: { code: "TIMEOUT" },
+    }),
+    observation(5, {
+      target: "slack",
+      principal: "p1",
+      outcome: "failed",
+      error: { code: "CALL_FAILED" },
+      attributes: { errorCategory: "other" },
+    }),
+    observation(6, {
+      target: "git__gh",
+      principal: "p4",
+      outcome: "failed",
+      repeatBlocked: true,
+      attributes: { errorCategory: "permission" },
+    }),
+  ]);
+  const summary = overview(data);
+  assert.deepEqual(summary.failureThemes, [
+    {
+      theme: "permission",
+      failures: 3,
+      tools: 2,
+      principals: 3,
+      topTools: ["call_kit_service", "git__gh"],
+    },
+    {
+      theme: "TIMEOUT",
+      failures: 1,
+      tools: 1,
+      principals: 1,
+      topTools: ["bash"],
+    },
+  ]);
+});
+
+test("tool correction findings use distinct turns as samples for cooldown rate comparisons", () => {
+  const priorTurns = Array.from({ length: 40 }, (_, i) =>
+    observation(i, {
+      target: "search",
+      session: `ps-${i}`,
+      turn: `pt-${i}`,
+      principal: `pp-${i % 4}`,
+    }),
+  );
+  const priorFeedback = Array.from({ length: 4 }, (_, i) =>
+    observation(100 + i, {
+      kind: "feedback",
+      target: "search",
+      session: `ps-${i}`,
+      turn: `pt-${i}`,
+      principal: `pp-${i % 4}`,
+      feedback: "correction",
+      confidence: 1,
+    }),
+  );
+  const [priorCorrection] = rankFindings(evidence([...priorTurns, ...priorFeedback])).filter(
+    (f) => f.metric === "correction",
+  );
+  assert.deepEqual([priorCorrection?.count, priorCorrection?.samples], [4, 40]);
+
+  const currentCalls = Array.from({ length: 40 }, (_, i) =>
+    Array.from({ length: 4 }, (_, j) =>
+      observation(200 + i * 4 + j, {
+        target: "search",
+        session: `cs-${i}`,
+        turn: `ct-${i}`,
+        principal: `cp-${i % 4}`,
+      }),
+    ),
+  ).flat();
+  const currentFeedback = Array.from({ length: 8 }, (_, i) =>
+    observation(500 + i, {
+      kind: "feedback",
+      target: "search",
+      session: `cs-${i}`,
+      turn: `ct-${i}`,
+      principal: `cp-${i % 4}`,
+      feedback: "correction",
+      confidence: 1,
+    }),
+  );
+  const [currentCorrection] = rankFindings(evidence([...currentCalls, ...currentFeedback])).filter(
+    (f) => f.metric === "correction",
+  );
+  assert.deepEqual([currentCorrection?.count, currentCorrection?.samples], [8, 40]);
+  const day = 86_400_000;
+  const now = 10 * day;
+  assert.equal(
+    isFindingCooledDown(
+      currentCorrection!,
+      [
+        {
+          ...experiment(),
+          base: "base-1",
+          status: "rejected",
+          createdAt: now - day,
+          updatedAt: now - day,
+          finding: priorCorrection!,
+        },
+      ],
+      "base-2",
+      now,
+    ),
+    false,
+    "doubled per-turn correction rate breaks out even with 4x more calls per turn",
+  );
+});
+
+test("latency and redundancy rank by observed callers rather than feedback authors", () => {
+  const widespreadSlow = Array.from({ length: 10 }, (_, i) =>
+    observation(i, {
+      target: "wide_tool",
+      session: `ws-${i}`,
+      turn: `wt-${i}`,
+      principal: `wp-${i}`,
+      durationMs: 5000,
+    }),
+  );
+  const narrowSlow = Array.from({ length: 5 }, (_, i) =>
+    observation(100 + i, {
+      target: "narrow_tool",
+      session: `ns-${i}`,
+      turn: `nt-${i}`,
+      principal: "np-0",
+      durationMs: 5000,
+    }),
+  );
+  const narrowFeedback = observation(150, {
+    kind: "feedback",
+    target: "narrow_tool",
+    session: "ns-0",
+    turn: "nt-0",
+    principal: "np-0",
+    feedback: "correction",
+    confidence: 1,
+  });
+  const prior = evidence([
+    observation(900, { target: "narrow_tool", session: "old", turn: "old", principal: "np-0" }),
+    observation(901, {
+      kind: "feedback",
+      target: "narrow_tool",
+      session: "old",
+      turn: "old",
+      principal: "np-0",
+      feedback: "correction",
+      confidence: 1,
+    }),
+  ]);
+  const latency = rankFindings(
+    evidence([...widespreadSlow, ...narrowSlow, narrowFeedback]),
+    prior,
+  ).filter((f) => f.metric === "latency");
+  assert.equal(latency[0]?.target, "wide_tool");
+  assert.equal(latency[0]?.principals, 10);
+  assert.equal(latency[1]?.target, "narrow_tool");
+  assert.equal(latency[1]?.principals, 1);
+
+  const wideRepeat = Array.from({ length: 3 }, (_, i) => [
+    observation(200 + i * 2, {
+      target: "wide_repeat",
+      session: `wr-${i}`,
+      turn: `wrt-${i}`,
+      principal: `wrp-${i}`,
+      fingerprint: "dup",
+    }),
+    observation(201 + i * 2, {
+      target: "wide_repeat",
+      session: `wr-${i}`,
+      turn: `wrt-${i}`,
+      principal: `wrp-${i}`,
+      fingerprint: "dup",
+    }),
+  ]).flat();
+  const narrowRepeat = Array.from({ length: 5 }, (_, i) =>
+    observation(300 + i, {
+      target: "narrow_repeat",
+      session: "nr-0",
+      turn: "nrt-0",
+      principal: "nrp-0",
+      fingerprint: "dup",
+    }),
+  );
+  const redundancy = rankFindings(evidence([...wideRepeat, ...narrowRepeat])).filter(
+    (f) => f.metric === "redundancy",
+  );
+  assert.equal(redundancy[0]?.target, "wide_repeat");
+  assert.equal(redundancy[0]?.principals, 3);
+  assert.equal(redundancy[1]?.target, "narrow_repeat");
+  assert.equal(redundancy[1]?.principals, 1);
 });

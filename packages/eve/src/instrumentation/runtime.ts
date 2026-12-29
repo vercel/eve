@@ -349,6 +349,7 @@ export function bindInstrumentationRuntime(
                 parentLineage: sessionContext.parentLineage,
                 parentTraceContext: sessionContext.parentTraceContext,
                 scheduleId: sessionContext.scheduleId,
+                scheduleOccurrenceId: sessionContext.scheduleOccurrenceId,
                 title: sessionContext.title,
               }),
             prepareAttempt: (attemptInput) => {
@@ -459,6 +460,7 @@ export function bindInstrumentationRuntime(
         parentLineage: sessionContext.parentLineage,
         parentTraceContext: sessionContext.parentTraceContext,
         scheduleId: sessionContext.scheduleId,
+        scheduleOccurrenceId: sessionContext.scheduleOccurrenceId,
         sessionId: boundSession.sessionId,
         title: sessionContext.title,
       });

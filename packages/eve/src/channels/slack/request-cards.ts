@@ -17,6 +17,7 @@ import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
 import { slackUserIdForPrincipal, slackUserIdFromAuthContext } from "#channels/slack/auth.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
+import type { SlackHitlRoute } from "#channels/slack/hitl.js";
 import { SLACK_MAX_BLOCKS_PER_MESSAGE, truncateMessageText } from "#channels/slack/limits.js";
 import {
   deliverEphemeralInteraction,
@@ -177,7 +178,7 @@ async function postThreadCards(
   const route = routeForChannel(channel, requests, false);
   const entries = requests.map((request): CardEntry => ({
     interactionId: request.interactionId,
-    ...renderRequestCard(chain, cardOf(request, "thread", ctx), route),
+    ...renderRequestCard(chain, cardOf(request, "thread", ctx, route)),
   }));
   const post = async (message: SlackCardMessage) =>
     (await channel.thread.post({ blocks: [...message.blocks], text: message.text })).id;
@@ -281,7 +282,7 @@ async function postPrivateCard(
     return;
   }
   const route = routeForChannel(channel, [request], true)!;
-  const card = renderRequestCard(chain, cardOf(request, destination, ctx), route);
+  const card = renderRequestCard(chain, cardOf(request, destination, ctx, route));
   let announcementTs: string | undefined;
   let delivery: PrivateInteractionDelivery;
   if (destination === "ephemeral") {
@@ -354,10 +355,10 @@ async function repostEphemeralCard(
   const interaction = interactionOf(sessionTables(ctx.view), interactionId);
   const reviewer = reviewerOf(ctx);
   if (interaction === undefined || !reviewer) return record;
-  const card = cardOf(interaction, "ephemeral", ctx);
+  const card = cardOf(interaction, "ephemeral", ctx, record.route);
   if (card.interaction.answer !== undefined) return record;
   const delivery = await deliverEphemeralInteraction({
-    card: renderRequestCard(chain, card, record.route),
+    card: renderRequestCard(chain, card),
     channelId: record.channelId,
     reviewer,
     thread: ctx.channel.thread,
@@ -451,8 +452,7 @@ async function writeRequests(
     if (interaction === undefined) return [];
     const card = renderRequestCard(
       chain,
-      cardOf(interaction, record.destination, ctx),
-      record.route,
+      cardOf(interaction, record.destination, ctx, record.route),
     );
     const fallback = card.fallback.controls;
     return [
@@ -552,6 +552,7 @@ function cardOf(
   interaction: Interaction,
   destination: SlackApprovalChannel,
   ctx: RequestCardContext,
+  route?: SlackHitlRoute,
 ): SlackInteractionCard {
   const tables = sessionTables(ctx.view);
   const standing = standingOf(tables, interaction);
@@ -567,6 +568,7 @@ function cardOf(
       ? undefined
       : slackUserIdForPrincipal(ctx.channel.state, responderOf(tables, standing.responseId)?.id);
   if (answeredBy !== undefined) card.answeredBy = answeredBy;
+  if (route !== undefined) card.route = route;
   return card;
 }
 

@@ -14,7 +14,9 @@ import {
   sessionEndedFacts,
   turnSettled,
 } from "#harness/facts.js";
-import { closeUnder } from "#harness/session-machine/cascade.js";
+import { cascade, closeUnder } from "#harness/session-machine/cascade.js";
+import { advanceProjection } from "#kernel/projection.js";
+import { linesOf } from "#protocol/session-lines.js";
 import {
   interruptedAttemptNote,
   interruptedCallResult,
@@ -556,6 +558,34 @@ export function saveContinuations(
   return transition({
     events,
     turn: { ...view.turn, batches, detached: detached?.length ? detached : undefined },
+  });
+}
+
+export function detachContinuation(
+  view: SessionView,
+  input: {
+    readonly continuation: ToolContinuation;
+    readonly receipt: CallReceipt;
+  },
+  continuations?: readonly ContinuationTransitionHooks[],
+): Transition {
+  const saved = saveContinuations(view, [input.continuation]);
+  let projection = view.projection;
+  if (saved.events.length > 0) {
+    for (const line of linesOf(cascade(projection.view, saved.events), "")) {
+      const position = projection.view.position;
+      const lineEvents = "facts" in line ? line.facts : [line.progress];
+      projection = advanceProjection(projection, line, position, lineEvents);
+    }
+  }
+  const settled = settle(
+    { ...view, projection, turn: saved.turn },
+    { results: [input.receipt] },
+    continuations,
+  );
+  return transition({
+    ...settled,
+    events: [...saved.events, ...settled.events],
   });
 }
 
