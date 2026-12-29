@@ -60,7 +60,7 @@ export const TASK_INDEX_LABEL_COLUMNS = [
   "goal.slug",
 ] as const;
 
-const TASK_INDEX_TITLE_LIMIT = 120;
+const TASK_INDEX_TITLE_LIMIT = 35;
 const TASK_INDEX_REASON_LIMIT = 160;
 const HELD_FOR_PREFIX = "[waiting on ";
 const ACTOR_ID_PATTERN = /^[\w.-]+(:[\w.-]+)+(\+[\w./-]+)?$/u;
@@ -166,12 +166,18 @@ export function summarizeTaskIndexPage(
   const channelTable = new Map<string, number>();
   const actorTable = new Map<string, number>();
   const stringTable = new Map<string, number>();
+  const rowIndexById = new Map<string, number>();
+  summaries.forEach((summary, index) => {
+    rowIndexById.set(summary.message.id, index);
+  });
   const needTable = new Map<string, number>();
   const needsList: TaskIndexNeed[] = [];
   const internNeed = (id: string): number => {
+    const onPage = rowIndexById.get(id);
+    if (onPage !== undefined) return onPage;
     const existing = needTable.get(id);
     if (existing !== undefined) return existing;
-    const index = needsList.length;
+    const index = summaries.length + needsList.length;
     needTable.set(id, index);
     needsList.push([id, needStates.get(id) ?? "unknown"]);
     return index;

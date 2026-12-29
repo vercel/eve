@@ -213,9 +213,14 @@ test("tasks lists a queue's tasks oldest first with owner, assignee, dependencie
   assert.equal(indexed.tasks[0][2], "ready");
   assert.equal(indexed.tasks[0][3], "Fix the limiter.");
   assert.deepEqual(
-    indexed.tasks[1][6].map((idx: number) => indexed.needs[idx]),
+    indexed.tasks[1][6].map((idx: number) =>
+      idx < indexed.tasks.length
+        ? [indexed.tasks[idx][0], indexed.tasks[idx][2]]
+        : indexed.needs[idx - indexed.tasks.length],
+    ),
     [[first.id, "ready"]],
   );
+  assert.equal(indexed.needs.length, 0);
   assert.equal(indexed.tasks[1][2], "waiting");
   assert.equal(indexed.actors[indexed.tasks[2][4]], "vercel:user:alice+pi");
 
@@ -1511,7 +1516,11 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
   assert.equal(waitingRow[2], "waiting");
   assert.equal(waitingRow[3], "Implement Board schedule mutex");
   assert.deepEqual(
-    waitingRow[6].map((idx: number) => page.needs[idx]),
+    waitingRow[6].map((idx: number) =>
+      idx < page.tasks.length
+        ? [page.tasks[idx][0], page.tasks[idx][2]]
+        : page.needs[idx - page.tasks.length],
+    ),
     [
       [failedPrereq.id, "failed"],
       [oobPrereq.id, "unknown"],
@@ -1566,7 +1575,11 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
   assert.equal(benchPage.truncatedNeeds, undefined);
   for (let i = 0; i < 120; i += 1) {
     assert.deepEqual(
-      benchPage.tasks[i][6].map((idx: number) => benchPage.needs[idx]),
+      benchPage.tasks[i][6].map((idx: number) =>
+        idx < benchPage.tasks.length
+          ? [benchPage.tasks[idx][0], benchPage.tasks[idx][2]]
+          : benchPage.needs[idx - benchPage.tasks.length],
+      ),
       [[prereqIds[i], "failed"]],
     );
   }
@@ -1586,12 +1599,17 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
     "ship board search and compact task index",
   ];
   const hostedNeedStates = new Map<string, string>();
-  const distinctPrereqs = Array.from({ length: 35 }, (_, idx) => {
+  const onPagePrereqs = [
+    ...Array.from({ length: 36 }, (_, idx) => hostedId(idx)),
+    ...Array.from({ length: 4 }, (_, idx) => hostedId(87 + idx)),
+  ];
+  const offPagePrereqs = Array.from({ length: 24 }, (_, idx) => {
     const id = hostedId(2000 + idx);
     hostedNeedStates.set(id, "failed");
     return id;
   });
-  const longHoldReason = `[waiting on tenant:user:0000000000000001] ${"PR ready for merge review after green CI checks and owner sign-off on deployment rollout! ".padEnd(92, ".")}`;
+  const distinctPrereqs = [...onPagePrereqs, ...offPagePrereqs];
+  const longHoldReason = `[waiting on tenant:user:0000000000000001] ${"PR ready for merge review after green CI checks, reviewer ship verdict, and owner sign-off on deployment rollout across all regions. ".padEnd(135, ".")}`;
   const hostedSummaries: BoardThreadSummary[] = [];
   for (let i = 0; i < 120; i += 1) {
     const isHeld = i < 36;
@@ -1600,13 +1618,13 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
     const waitIdx = i - 36;
     const taskNeeds = isWaiting
       ? waitIdx < 36
-        ? [distinctPrereqs[waitIdx % 35]!, distinctPrereqs[(waitIdx + 7) % 35]!]
-        : [distinctPrereqs[waitIdx % 35]!]
+        ? [distinctPrereqs[waitIdx % 64]!, distinctPrereqs[(waitIdx + 36) % 64]!]
+        : [distinctPrereqs[waitIdx % 64]!]
       : [];
     const labels: Record<string, string> = {
       "ade.title": `Implement feature slice #${i + 1} for compact board queue`,
       "intent.parent": hostedIntents[i % hostedIntents.length]!,
-      "origin.thread": hostedId(1000 + (i % 12)),
+      "origin.thread": hostedId(1000 + (i % 57)),
     };
     if (i % 2 === 0) labels["ade.pr"] = `https://github.com/acme/repo/pull/${8300 + i}`;
     if (i % 3 === 0) labels["ade.verdict"] = i % 6 === 0 ? "ship" : "fix-first";
@@ -1653,7 +1671,9 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
     false,
   );
   assert.ok(hostedPage.strings.includes(hostedIntents[0]!));
-  assert.equal(hostedPage.needs.length, 35);
+  assert.equal(hostedPage.needs.length, 24);
+  assert.equal(String(hostedPage.tasks[0][3]).length, 35);
+  assert.equal(String((hostedPage.tasks[0][7] as readonly unknown[])[2]).length, 135);
   const hostedBytes = Buffer.byteLength(JSON.stringify(hostedPage), "utf8");
   assert.ok(
     hostedBytes < 32_768,
