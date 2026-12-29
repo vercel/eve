@@ -15,29 +15,6 @@ export function isVercelWorld(world: WorldPort): boolean {
   );
 }
 
-async function loadVercelEventsChannel(): Promise<OpenEventsChannel | undefined> {
-  const candidates = [
-    new URL("../../../vendor/workflow-world-vercel.js", import.meta.url).href,
-    ["@workflow", "world-vercel"].join("/"),
-  ];
-  for (const specifier of candidates) {
-    try {
-      const mod = (await import(specifier)) as { readonly openEventsChannel?: unknown };
-      if (typeof mod.openEventsChannel === "function") {
-        const opener = mod.openEventsChannel as (
-          runId: string,
-          config?: undefined,
-          options?: { readonly workflowName?: string },
-        ) => (() => void) | undefined;
-        return (runId: string) => opener(runId, undefined, { workflowName: "eve/session" });
-      }
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
-}
-
 export async function resolveOpenEventsChannel(
   world: WorldPort,
   explicit?: OpenEventsChannel,
@@ -48,8 +25,7 @@ export async function resolveOpenEventsChannel(
     const opener = attached as OpenEventsChannel;
     return (runId: string) => opener(runId);
   }
-  if (!isVercelWorld(world)) return undefined;
-  return await loadVercelEventsChannel();
+  return undefined;
 }
 
 export async function resolveInstalledOrDefaultWorld(
