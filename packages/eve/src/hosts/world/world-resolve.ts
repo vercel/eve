@@ -24,8 +24,12 @@ async function loadVercelEventsChannel(): Promise<OpenEventsChannel | undefined>
     try {
       const mod = (await import(specifier)) as { readonly openEventsChannel?: unknown };
       if (typeof mod.openEventsChannel === "function") {
-        const opener = mod.openEventsChannel as OpenEventsChannel;
-        return (runId: string) => opener(runId);
+        const opener = mod.openEventsChannel as (
+          runId: string,
+          config?: undefined,
+          options?: { readonly workflowName?: string },
+        ) => (() => void) | undefined;
+        return (runId: string) => opener(runId, undefined, { workflowName: "eve/session" });
       }
     } catch {
       continue;

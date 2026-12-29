@@ -1763,7 +1763,12 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     if (handle === undefined || signal?.aborted) return;
     let startIndex = options.startIndex ?? 0;
     let loadedRecord: WorldSessionRecord | undefined;
-    if (!verifiedRunIds.has(handle.runId) || startIndex < 0) {
+    const needsSeekRefresh =
+      follow &&
+      startIndex > 0 &&
+      !io.hasLocalFeed(handle, startIndex) &&
+      (io.knownSeek(handle)?.seq ?? 0) < startIndex;
+    if (!verifiedRunIds.has(handle.runId) || startIndex < 0 || needsSeekRefresh) {
       const pause = () =>
         new Promise<void>((resolve) => {
           const finish = () => {

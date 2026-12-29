@@ -310,6 +310,9 @@ export function createLineFilter(
   let next = initial.next;
   let epoch = initial.epoch;
   return {
+    get epoch() {
+      return epoch;
+    },
     get next() {
       return next;
     },
@@ -499,6 +502,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const handles = new Map<string, Promise<RunHandle | undefined>>();
   const views = new Map<string, View>();
   const confirmed = new Map<string, StreamSeek>();
+  const observedSeeks = new Map<string, StreamSeek>();
   const feeds = new Map<string, LocalLineFeed>();
   const chunkValues = new Map<string, string>();
   const wakeFeed = (feed: LocalLineFeed) => {
@@ -1465,7 +1469,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     follow: boolean,
     startChunk: number,
     signal?: AbortSignal,
-  ): AsyncGenerator<StreamEntry> {
+  ): AsyncGenerator<{ readonly chunkIndex: number; readonly entry: StreamEntry }> {
     if (!follow) {
       const info = await world.streams
         .getInfo(handle.runId, handle.streamName)
@@ -1480,8 +1484,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         });
         for (const chunk of page.data) {
           if (read > info.tailIndex || signal?.aborted) return;
+          const chunkIndex = read;
           read += 1;
-          yield await decodeEntry(handle, unwrapSingleFrame(chunk.data));
+          yield { chunkIndex, entry: await decodeEntry(handle, unwrapSingleFrame(chunk.data)) };
         }
         if (!page.hasMore || page.cursor === null) return;
         cursor = page.cursor;
@@ -1492,6 +1497,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     const cancel = () => void reader.cancel(signal?.reason).catch(() => undefined);
     signal?.addEventListener("abort", cancel, { once: true });
     let pending: Uint8Array = new Uint8Array(0);
+    let nextChunkIndex = startChunk;
     try {
       while (!signal?.aborted) {
         const { done, value } = await reader.read();
@@ -1503,13 +1509,17 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           if (frameLen === 0 || frameLen > 16 * 1024 * 1024) {
             const raw = pending;
             pending = new Uint8Array(0);
-            yield await decodeEntry(handle, raw);
+            const chunkIndex = nextChunkIndex;
+            nextChunkIndex += 1;
+            yield { chunkIndex, entry: await decodeEntry(handle, raw) };
             break;
           }
           if (pending.byteLength < 4 + frameLen) break;
           const payload = pending.subarray(4, 4 + frameLen);
           pending = pending.subarray(4 + frameLen);
-          yield await decodeEntry(handle, payload);
+          const chunkIndex = nextChunkIndex;
+          nextChunkIndex += 1;
+          yield { chunkIndex, entry: await decodeEntry(handle, payload) };
         }
       }
     } finally {
@@ -1583,19 +1593,47 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         if (signal?.aborted) return;
       }
     }
-    const seek = views.get(handle.runId)?.record?.streamSeek ?? fallbackSeek;
+    const pickSeek = (candidates: readonly (StreamSeek | undefined)[]): StreamSeek | undefined => {
+      let best: StreamSeek | undefined;
+      for (const candidate of candidates) {
+        if (candidate === undefined || candidate.seq > cursor) continue;
+        if (best === undefined || candidate.seq > best.seq) best = candidate;
+      }
+      return best;
+    };
+    const seek = pickSeek([
+      views.get(handle.runId)?.record?.streamSeek,
+      observedSeeks.get(handle.runId),
+      fallbackSeek,
+    ]);
     const canSeek = follow && seek !== undefined && cursor >= seek.seq;
     const filter = createLineFilter(
       handle.sessionId,
       canSeek ? { epoch: seek.epoch, next: seek.seq } : undefined,
     );
-    for await (const entry of readRawStream(
+    for await (const { chunkIndex, entry } of readRawStream(
       handle,
       follow,
       canSeek ? seek.chunkIndex : 0,
       signal,
     )) {
-      if (!filter.accept(entry)) continue;
+      const prevNext = filter.next;
+      const accepted = filter.accept(entry);
+      if (filter.next > prevNext && filter.epoch >= 0) {
+        const currentObserved = observedSeeks.get(handle.runId);
+        if (
+          currentObserved === undefined ||
+          filter.next > currentObserved.seq ||
+          (filter.next === currentObserved.seq && filter.epoch >= currentObserved.epoch)
+        ) {
+          remember(observedSeeks, handle.runId, {
+            chunkIndex: chunkIndex + 1,
+            epoch: filter.epoch,
+            seq: filter.next,
+          });
+        }
+      }
+      if (!accepted) continue;
       if (entry.kind === "progress" || entry.kind === "oob") {
         if (filter.next >= cursor) {
           yield { epoch: entry.epoch, json: entry.json, seq: Math.max(0, filter.next - 1) };
@@ -1681,7 +1719,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       .catch(() => undefined);
     if (info === undefined || info.tailIndex < next - 1) return undefined;
     const signal = AbortSignal.timeout(5_000);
-    for await (const tail of readRawStream(handle, true, info.tailIndex, signal)) {
+    for await (const { entry: tail } of readRawStream(handle, true, info.tailIndex, signal)) {
       if (tail.epoch === fence && tail.kind === "line" && tail.seq + 1 === next) {
         return { chunkIndex: info.tailIndex + 1, epoch: fence, seq: next };
       }
@@ -1696,6 +1734,23 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return mark?.epoch === epoch ? mark : undefined;
   };
 
+  const knownSeek = (handle: RunHandle): StreamSeek | undefined => {
+    const viewSeek = views.get(handle.runId)?.record?.streamSeek;
+    const observed = observedSeeks.get(handle.runId);
+    if (viewSeek === undefined) return observed;
+    if (observed === undefined) return viewSeek;
+    return observed.seq >= viewSeek.seq ? observed : viewSeek;
+  };
+
+  const hasLocalFeed = (handle: RunHandle, startIndex: number): boolean => {
+    const feed = feeds.get(handle.runId);
+    return (
+      feed !== undefined &&
+      startIndex >= feed.firstSeq &&
+      (feed.active || feed.closed || startIndex < feed.nextSeq)
+    );
+  };
+
   return {
     adopt,
     beginLocalFeed,
@@ -1707,7 +1762,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     endLocalFeed,
     enqueue,
     fenceStream,
+    hasLocalFeed,
     invalidateLocalFeed,
+    knownSeek,
     load,
     open: openHandle,
     post,

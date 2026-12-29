@@ -945,9 +945,7 @@ export function createHostedWorldActorRuntime(
     async getStreamVersion(sessionId: string): Promise<string | undefined> {
       const { actor } = await ensureReady();
       const runId = await actor.runIdOf(sessionId);
-      if (runId === undefined) return undefined;
-      const info = await actor.getStreamTailInfo(sessionId);
-      return info.version ?? EVE_MESSAGE_STREAM_VERSION;
+      return runId === undefined ? undefined : EVE_MESSAGE_STREAM_VERSION;
     },
 
     async getTurnState(sessionId: string) {
