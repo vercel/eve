@@ -109,6 +109,13 @@ export const STANDARD_METRICS = Object.freeze({
   "overhead.turn_ms": framework("ms", "lower", { per: "turn", pooled: true }),
   "overhead.tool_call_ms": framework("ms", "lower", { per: "batch", pooled: true }),
   "overhead.slack_new_thread_ms": framework("ms", "lower", { per: "session", pooled: true }),
+  "harness.phase_ms.model": framework("ms", "lower", { per: "turn", pooled: true }),
+  "harness.phase_ms.tools": framework("ms", "lower", { per: "turn", pooled: true }),
+  "harness.phase_ms.instructions": framework("ms", "lower", { per: "turn", pooled: true }),
+  "harness.phase_ms.turn_context": framework("ms", "lower", { per: "turn", pooled: true }),
+  "harness.phase_ms.request": framework("ms", "lower", { per: "turn", pooled: true }),
+  "harness.phase_ms.compact": framework("ms", "lower", { per: "turn", pooled: true }),
+  "harness.phase_ms.call": framework("ms", "lower", { per: "turn", pooled: true }),
   "session.not_ready_ms": framework("ms", "lower", { per: "send", pooled: true }),
   "session.create_ms": framework("ms", "lower", { per: "session", pooled: true }),
   "durability.workflow_steps_per_turn": framework("ratio", "lower", { pooled: true }),
@@ -142,8 +149,9 @@ const TOOL_CAPABILITIES = new Set(["tool", "control"]);
  */
 export function deriveAttemptMetrics(evalArtifact, { world } = {}) {
   const logged = slackNewThread(evalArtifact);
+  const phases = productionStressPhases(evalArtifact);
   const derived = deriveSessionMetrics(evalArtifact, { world });
-  return { ...derived, metrics: { ...derived.metrics, ...logged } };
+  return { ...derived, metrics: { ...derived.metrics, ...logged, ...phases } };
 }
 
 function deriveSessionMetrics(evalArtifact, { world }) {
@@ -243,6 +251,58 @@ function slackNewThread(evalArtifact) {
   if (!Number.isInteger(logged.trials) || samples.length < logged.trials)
     return { [key]: unavailable("incomplete-slack-new-thread-trials") };
   return { [key]: { status: "measured", value: median(samples), count: samples.length, samples } };
+}
+
+/** The prefix agent-production-stress logs per-turn harness phase durations under (schemaVersion 2). */
+const PRODUCTION_STRESS_LOG_PREFIX = "EVE_WORKFLOW_STRESS_METRIC=";
+const PRODUCTION_STRESS_PHASES = Object.freeze([
+  ["model", "harness.phase_ms.model"],
+  ["tools", "harness.phase_ms.tools"],
+  ["instructions", "harness.phase_ms.instructions"],
+  ["turnContext", "harness.phase_ms.turn_context"],
+  ["request", "harness.phase_ms.request"],
+  ["compact", "harness.phase_ms.compact"],
+  ["call", "harness.phase_ms.call"],
+]);
+
+/**
+ * `harness.phase_ms.*`: per-turn harness stage durations logged by
+ * `agent-production-stress` (schemaVersion 2). Schema v1 (`agent-workflow-stress`)
+ * and evals without phase logs return `not-applicable`.
+ */
+function productionStressPhases(evalArtifact) {
+  const all = (measurement) =>
+    Object.fromEntries(PRODUCTION_STRESS_PHASES.map(([, metricKey]) => [metricKey, measurement]));
+  const logs = Array.isArray(evalArtifact?.result?.logs) ? evalArtifact.result.logs : [];
+  const line = logs.findLast(
+    (log) => typeof log === "string" && log.includes(PRODUCTION_STRESS_LOG_PREFIX),
+  );
+  if (line === undefined) return all(notApplicable("no-production-stress-phases"));
+  let logged;
+  try {
+    logged = JSON.parse(
+      line.slice(
+        line.indexOf(PRODUCTION_STRESS_LOG_PREFIX) + PRODUCTION_STRESS_LOG_PREFIX.length,
+      ),
+    );
+  } catch {
+    return all(unavailable("invalid-production-stress-log"));
+  }
+  if (logged?.schemaVersion !== 2) return all(notApplicable("no-production-stress-phases"));
+  if (!Array.isArray(logged.samples) || logged.samples.length === 0)
+    return all(unavailable("no-production-stress-samples"));
+
+  const out = {};
+  for (const [phaseName, metricKey] of PRODUCTION_STRESS_PHASES) {
+    const samples = logged.samples
+      .map((sample) => sample?.phases?.[phaseName])
+      .filter((value) => typeof value === "number" && Number.isFinite(value) && value >= 0);
+    out[metricKey] =
+      samples.length === 0
+        ? notApplicable("phase-not-measured")
+        : { status: "measured", value: median(samples), count: samples.length, samples };
+  }
+  return out;
 }
 
 function everyMetric(measurement) {
