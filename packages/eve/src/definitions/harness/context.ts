@@ -75,7 +75,7 @@ export function structuredReplyTool(
     readonly session?: Pick<HarnessSession, "state">;
   },
 ): ToolDefinition<any, any> {
-  const toolSchema = defineJsonSchema(schema);
+  const toolSchema = defineJsonSchema(schema, undefined, { failClosed: true });
   const tool = {
     [TOOL_BRAND]: true as const,
     description: REPLY_TOOL_DESCRIPTION,

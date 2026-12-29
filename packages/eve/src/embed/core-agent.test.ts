@@ -4,6 +4,7 @@ import { z } from "zod";
 import { buildDirectoryHarness } from "#execution/catalog/floor-layer.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
+import { structuredReplyTool } from "#definitions/harness/context.js";
 import { hasStage, stackOf } from "#definitions/harness/stack.js";
 import { assembleCoreAgent, createBareCoreAgent } from "#embed/bare-core-agent.js";
 import { createCoreAgent, defineTool as defineCoreTool } from "#embed/core-agent.js";
@@ -688,6 +689,174 @@ describe("createStructuredOutputHarness", () => {
     expect(failed.status).toBe("idle");
     expect(failed.settledTurn?.isError).toBe(true);
     expect(stubborn.callCount()).toBe(3);
+  });
+
+  it.each([
+    [
+      "invalid type with enum",
+      {
+        properties: {
+          channel: { enum: ["a", "b"], type: "str" },
+          openTasks: { items: { type: "string" }, type: "array" },
+        },
+        required: ["channel", "openTasks"],
+        type: "object",
+      },
+      "unsupported type",
+    ],
+    [
+      "non-array required",
+      {
+        properties: {
+          channel: { required: true, type: "string" },
+          openTasks: { items: { type: "string" }, type: "array" },
+        },
+        type: "object",
+      },
+      "invalid required",
+    ],
+    [
+      "dangling #/$defs/Channel reference",
+      {
+        properties: {
+          channel: { $ref: "#/$defs/Channel" },
+          openTasks: { items: { type: "string" }, type: "array" },
+        },
+        type: "object",
+      },
+      "unresolvable $ref",
+    ],
+    [
+      "subschema with $id referencing root-only #/$defs/Channel",
+      {
+        $defs: { Channel: { type: "string" } },
+        properties: {
+          channel: { $id: "https://example.com/channel", $ref: "#/$defs/Channel" },
+          openTasks: { items: { type: "string" }, type: "array" },
+        },
+        type: "object",
+      },
+      "unresolvable $ref",
+    ],
+  ])(
+    "fails closed on malformed outputSchema (%s) instead of accepting wrong types",
+    async (_label, badSchema, expectedReason) => {
+      const badPayload = { channel: false, openTasks: "not an array" };
+      const tool = structuredReplyTool(badSchema);
+      const checked = await (
+        tool.inputSchema as { "~standard": { validate: (v: unknown) => unknown } }
+      )["~standard"].validate(badPayload);
+      expect(checked).toEqual({ issues: [{ message: expectedReason }] });
+
+      const scripted = createScriptedModel([
+        { toolCall: { id: "bad-1", input: badPayload, name: "structured_reply" } },
+        "Cannot satisfy schema.",
+        "Still cannot satisfy schema.",
+        "Giving up.",
+      ]);
+      const session = createCoreSession({
+        agent: {
+          harness: createStructuredOutputHarness(badSchema),
+          model: scripted.model,
+          name: "structured-fail-closed",
+        },
+        storage: memory(),
+      });
+      const settled = await session.send("Return sitrep");
+      expect(settled.status).toBe("idle");
+      expect(settled.settledTurn?.isError).toBe(true);
+      expect(settled.settledTurn?.output).not.toEqual(badPayload);
+      session.close();
+    },
+  );
+
+  it("preserves valid if/then conditional and $anchor structured reply schemas", async () => {
+    const conditionalSchema = {
+      if: { properties: { status: { const: "archived" } }, required: ["status"] },
+      properties: {
+        openTasks: { items: { type: "string" }, type: "array" },
+        status: { enum: ["active", "archived"], type: "string" },
+      },
+      required: ["status", "openTasks"],
+      // eslint-disable-next-line unicorn/no-thenable -- JSON Schema keyword
+      then: { properties: { openTasks: { maxItems: 0 } } },
+      type: "object",
+    };
+    const conditionalModel = createScriptedModel([
+      {
+        toolCall: {
+          id: "cond-bad",
+          input: { openTasks: ["t1"], status: "archived" },
+          name: "structured_reply",
+        },
+      },
+      {
+        toolCall: {
+          id: "cond-good",
+          input: { openTasks: [], status: "archived" },
+          name: "structured_reply",
+        },
+      },
+    ]);
+    const conditionalSession = createCoreSession({
+      agent: {
+        harness: createStructuredOutputHarness(conditionalSchema),
+        model: conditionalModel.model,
+        name: "structured-conditional",
+      },
+      storage: memory(),
+    });
+    const conditionalSettled = await conditionalSession.send("Archive sitrep");
+    expect(conditionalSettled.status).toBe("idle");
+    expect(conditionalSettled.settledTurn?.isError).not.toBe(true);
+    expect(conditionalSettled.settledTurn?.output).toEqual({ openTasks: [], status: "archived" });
+    expect(conditionalModel.callCount()).toBe(2);
+    conditionalSession.close();
+
+    const anchorSchema = {
+      $defs: {
+        Channel: { $anchor: "channel", type: "string" },
+      },
+      properties: {
+        channel: { $ref: "#channel" },
+        openTasks: { items: { type: "string" }, type: "array" },
+      },
+      required: ["channel", "openTasks"],
+      type: "object",
+    };
+    const anchorModel = createScriptedModel([
+      {
+        toolCall: {
+          id: "anchor-bad",
+          input: { channel: false, openTasks: "not an array" },
+          name: "structured_reply",
+        },
+      },
+      {
+        toolCall: {
+          id: "anchor-good",
+          input: { channel: "rconti/eve/journal", openTasks: ["t1"] },
+          name: "structured_reply",
+        },
+      },
+    ]);
+    const anchorSession = createCoreSession({
+      agent: {
+        harness: createStructuredOutputHarness(anchorSchema),
+        model: anchorModel.model,
+        name: "structured-anchor",
+      },
+      storage: memory(),
+    });
+    const anchorSettled = await anchorSession.send("Channel sitrep");
+    expect(anchorSettled.status).toBe("idle");
+    expect(anchorSettled.settledTurn?.isError).not.toBe(true);
+    expect(anchorSettled.settledTurn?.output).toEqual({
+      channel: "rconti/eve/journal",
+      openTasks: ["t1"],
+    });
+    expect(anchorModel.callCount()).toBe(2);
+    anchorSession.close();
   });
 
   it("enforces agent-wide denial and human approval with toolCatalogHarness for direct and deferred tools", async () => {
