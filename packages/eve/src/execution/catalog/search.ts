@@ -8,6 +8,7 @@ import {
   SKILL_TOOL_NAME,
   SUBSCRIBE_TOOL,
 } from "#protocol/catalog-tools.js";
+import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import { readEventCatalog } from "#execution/subscriptions/event-definitions.js";
 import type { ChannelEventDefinition } from "#shared/channel-subscriptions.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
@@ -183,7 +184,10 @@ export async function searchDirectoryCatalog(input: {
       `${searchToolName} needs at least one word in query, such as a capability ("list open issues") or a name or connection prefix ("linear__").`,
     );
   }
-  const namespace = parseNamespace(query);
+  const { namespace, remainder, word } = parseNamespaceQuery(query);
+  if (namespace !== undefined && eveNamespaceReservation(namespace) !== undefined) {
+    throw new Error(reservedEveNamespaceMessage(word, remainder, searchToolName));
+  }
   const inScope = (name: string) =>
     !exclude?.has(name) && (namespace === undefined || inNamespace(name, namespace));
 
@@ -374,10 +378,34 @@ function unknownNamespaceMessage(
   return `No entries are named "${namespace}__…". ${hint}`;
 }
 
-function parseNamespace(query: string): string | undefined {
-  const word = (query.trim().split(/\s+/u)[0] ?? "").replace(/^[^A-Za-z0-9_-]+/u, "");
+function reservedEveNamespaceMessage(
+  word: string,
+  remainder: string,
+  searchToolName: string,
+): string {
+  const target = word.endsWith("__") ? "them directly if they are" : `"${word}" directly if it is`;
+  const ignored =
+    remainder === "" ? "" : ` Your other terms (${JSON.stringify(remainder)}) were not searched.`;
+  const retry =
+    remainder === ""
+      ? `call ${searchToolName} with plain words`
+      : `call ${searchToolName}({ query: ${JSON.stringify(remainder)} })`;
+  return `"eve__…" names are built-in framework tools, not searchable catalog entries.${ignored} Call ${target} in your tool list, or ${retry}.`;
+}
+
+function parseNamespaceQuery(query: string): {
+  readonly namespace: string | undefined;
+  readonly remainder: string;
+  readonly word: string;
+} {
+  const parts = query.trim().split(/\s+/u);
+  const word = (parts[0] ?? "").replace(/^[^A-Za-z0-9_-]+/u, "");
   const namespace = word.slice(0, Math.max(0, word.lastIndexOf("__"))).replace(/_+$/u, "");
-  return namespace === "" ? undefined : namespace;
+  return {
+    namespace: namespace === "" ? undefined : namespace,
+    remainder: parts.slice(1).join(" "),
+    word,
+  };
 }
 
 function inNamespace(name: string, namespace: string): boolean {
