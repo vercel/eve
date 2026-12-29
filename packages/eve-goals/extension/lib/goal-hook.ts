@@ -190,7 +190,13 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         if (sessionRow.outcome !== "controller_halted") {
           await enforcement.ledger.settleSession(sessionId, outcome);
         }
-        if (!fencedGoals.has(sessionRow.goalSlug) && enforcement.ledger.appendEvent) {
+        const outcomeStr = String(outcome);
+        const confirmedNoUsage = outcomeStr !== "canceled" && outcomeStr !== "cancelled";
+        if (
+          confirmedNoUsage &&
+          !fencedGoals.has(sessionRow.goalSlug) &&
+          enforcement.ledger.appendEvent
+        ) {
           await enforcement.ledger.appendEvent(sessionRow.goalSlug, {
             type: "usage_settled",
             data: { sessionId },

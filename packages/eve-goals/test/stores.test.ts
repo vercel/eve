@@ -1173,6 +1173,11 @@ describe("createGoalHook", () => {
       assert.deepEqual(errTurn.cancelled, ["usage_accounting_failed"]);
 
       outage = false;
+      const errTurnCtx = mkCtx("worker-err");
+      await secondOnSettled(
+        { data: { outcome: "canceled", reason: "usage_accounting_failed" } } as never,
+        errTurnCtx.ctx as never,
+      );
       const immediateRestart = mkCtx("worker-err");
       await secondOnModel({} as never, immediateRestart.ctx as never);
       assert.deepEqual(immediateRestart.cancelled, ["usage_accounting_failed"]);
