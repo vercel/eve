@@ -3,7 +3,7 @@ set -uo pipefail
 
 mkdir -p /logs/verifier
 
-out="$(cd /app && CARGO_NET_OFFLINE=true /app/target/release/prop-amm run programs/starter/src/lib.rs 2>&1)"
+out="$(cd /app && CARGO_NET_OFFLINE=true /app/target/release/prop-amm run programs/starter/src/lib.rs --bpf --simulations 100 2>&1)"
 rc=$?
 echo "$out"
 

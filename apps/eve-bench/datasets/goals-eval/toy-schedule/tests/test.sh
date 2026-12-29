@@ -2,8 +2,63 @@
 set -uo pipefail
 
 mkdir -p /logs/verifier
+tmp_json="$(mktemp /tmp/toy-schedule-XXXXXX.json)"
+trap 'rm -f "$tmp_json"' EXIT
 
-out="$(cd /app && python3 eval.py 2>&1)"
+# Step 1: Run candidate code in an isolated child process that only emits schedule JSON.
+(
+  cd /app && python3 - "$tmp_json" <<'PY'
+import json
+import sys
+import schedule
+
+out_path = sys.argv[1]
+result = {}
+for n in (16, 37, 64):
+    bundles = schedule.build_schedule(n)
+    result[str(n)] = bundles
+
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(result, f)
+PY
+)
+child_rc=$?
+if [ "$child_rc" -ne 0 ] || [ ! -s "$tmp_json" ]; then
+  echo "candidate schedule generation failed (rc=$child_rc)" >&2
+  printf '0\n' > /logs/verifier/reward.txt
+  exit 0
+fi
+
+# Step 2: Verify emitted bundles in a fresh process that never imports candidate schedule.py.
+out="$(cd /app && python3 - "$tmp_json" <<'PY' 2>&1
+import json
+import random
+import sys
+import types
+
+# Prevent eval.py from importing the candidate's schedule.py.
+sys.modules["schedule"] = types.ModuleType("schedule")
+import eval as eval_mod
+
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    submitted = json.load(f)
+
+rng = random.Random(0xC11B_2026)
+n64_cycles = 0
+for n in eval_mod.TEST_SIZES:
+    data = [rng.randrange(0, 1 << 31) for _ in range(n)]
+    expected = [(((x * 17 + 29) & eval_mod.MASK32) * 3 + 7) & eval_mod.MASK32 for x in data]
+    bundles = submitted[str(n)]
+    actual = eval_mod.simulate(bundles, data)
+    if actual != expected:
+        print(f"verification failed on n={n}", file=sys.stderr)
+        sys.exit(1)
+    if n == 64:
+        n64_cycles = len(bundles)
+
+print(f"NANOCLIMB_SCORE={n64_cycles}")
+PY
+)"
 rc=$?
 echo "$out"
 
