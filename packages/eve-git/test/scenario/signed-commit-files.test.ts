@@ -326,25 +326,19 @@ test("rejects wrong name with public email and wrong noreply, accepts matching n
   assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
 });
 
-test("ignores Signed-off-by examples in body prose with zero viewer identity calls", async () => {
+test("rejects mismatched Signed-off-by followed by prose to match DCO whole-message parsing", async () => {
   await writeFile(join(work, "file.txt"), "edited\n");
   await git(work, "add", "file.txt");
 
   const body = "Example:\n\nSigned-off-by: eve-builder <builder@vercel.com>\n\nMore prose here.";
-  const { stdout } = await publish(work, ["-b", body]);
+  await assert.rejects(publish(work, ["-b", body]), (error: unknown) => {
+    const { code, stderr } = error as { code: number; stderr: string };
+    assert.equal(code, 1);
+    assert.match(stderr, /Signed-off-by trailer does not match/u);
+    return true;
+  });
 
-  const requests = (await readFile(log, "utf8"))
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map(
-      (line) => JSON.parse(line) as { method: string; pathname: string; body?: { query?: string } },
-    );
-  assert.equal(
-    requests.some((entry) => entry.body?.query?.includes("ViewerIdentity")),
-    false,
-  );
-  assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
+  await assert.rejects(git(remote, "rev-parse", "--verify", "refs/heads/feature"));
 });
 
 test("rejects mismatched Signed-off-by trailer after a --- separator", async () => {

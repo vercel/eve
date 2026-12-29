@@ -106,7 +106,6 @@ async function publishServerMerge(inRepo) {
       ["diff", "--cached", "--quiet"],
       "staged changes would be overwritten; commit or unstage them before running --merge",
     );
-  await ensureMatchingSignOff(options.message, options.body);
   const head = await branchHead(options.branch);
   if (head === null) throw new Error("branch not found: " + options.branch);
   const localHead = inRepo ? tryRevParse("HEAD") : null;
@@ -146,7 +145,6 @@ async function publishLocalMerge(mergeHead) {
   if (options.merge && tryRevParse(options.merge + "^{commit}") !== mergeHead) {
     throw new Error("--merge " + options.merge + " does not match active MERGE_HEAD " + mergeHead);
   }
-  await ensureMatchingSignOff(options.message, options.body);
   const head = git("rev-parse", "HEAD").toString().trim();
   const remoteHead = await branchHead(options.branch);
   if (remoteHead !== head) {
@@ -204,7 +202,12 @@ async function publishLocalMerge(mergeHead) {
       "cannot publish this merge with signed commits: GitHub's merge would still conflict after restoring the overlapping paths. Ask a person to push the merge with a signing key. Your staged resolution is preserved.",
     );
   }
-  stagedChanges(expectedTree);
+  const resolvePreview = stagedChanges(expectedTree);
+  const hasResolveCommit =
+    resolvePreview.additions.length > 0 || resolvePreview.deletions.length > 0;
+  if (restore.length > 0 || hasResolveCommit) {
+    await ensureMatchingSignOff(hasResolveCommit ? headline : undefined, options.body);
+  }
 
   const temp = "gh-signed-commit/" + mergeHead.slice(0, 12) + "-" + Date.now().toString(36);
   let created = false;
@@ -413,14 +416,11 @@ async function ensureMatchingSignOff(headline, body) {
 function parseSignedOffBy(headline, body) {
   const text = [headline, body].filter(Boolean).join("\n\n");
   if (!text) return [];
-  const output = execFileSync("git", ["interpret-trailers", "--parse", "--no-divider"], {
-    input: text + "\n",
-    stdio: ["pipe", "pipe", "ignore"],
-  }).toString();
   const trailers = [];
-  for (const line of output.split(/\r?\n/)) {
-    const match = /^Signed-off-by:\s*(.+?)\s*<([^<>\s]+)>\s*$/i.exec(line.trim());
-    if (match) trailers.push({ name: match[1].trim(), email: match[2].trim() });
+  const pattern = /^Signed-off-by:\s*(.+?)\s*<([^<>\s]+)>\s*$/gim;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    trailers.push({ name: match[1].trim(), email: match[2].trim() });
   }
   return trailers;
 }
