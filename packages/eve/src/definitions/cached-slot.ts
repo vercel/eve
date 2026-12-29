@@ -274,7 +274,7 @@ type PreparedDynamic<TRaw> =
       readonly mode: "evaluate" | "read";
       readonly modelId?: string;
       readonly prev?: DynamicRecord;
-      readonly prevLive?: unknown;
+      readonly hadPrevLive: boolean;
       readonly raw: TRaw;
     }
   | {
@@ -445,7 +445,7 @@ function prepareDynamic<TRaw>(
         mode: effectiveMode,
         ...(readModelId !== undefined && { modelId: readModelId }),
         prev,
-        prevLive,
+        hadPrevLive: prevLive !== undefined,
         raw,
       };
     } catch (error) {
@@ -510,7 +510,7 @@ export function evaluateDynamic<TRaw>(
     }
     const prev = prepared.prev;
     const unchanged = prev?.digest === digest;
-    const hadLive = hasLive && prev !== undefined && prepared.prevLive !== undefined;
+    const hadLive = hasLive && prev !== undefined && prepared.hadPrevLive;
     const cur = readDefinitionsState(ctx);
     const discarded = cur.discarded ?? [];
     const since = unchanged ? prev!.since : (cur.latest["*"] ?? (prev?.since ?? 0) + 1);
