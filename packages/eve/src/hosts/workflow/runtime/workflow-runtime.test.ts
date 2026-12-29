@@ -574,6 +574,12 @@ describe("createWorkflowRuntime#resolveContinuation", () => {
       },
     });
     expect(await sales.resolveContinuation(token)).toBeUndefined();
+    getRunRecordMock.mockResolvedValue({
+      attributes: { "$eve.version": "1.27.0", "$eve.type": "session" },
+    });
+    vi.stubEnv("EVE_LEGACY_SESSION_OWNERS", "{");
+    expect(await scoped("route:/sales").resolveContinuation(token)).toBeUndefined();
+    vi.stubEnv("EVE_LEGACY_SESSION_OWNERS", JSON.stringify({ old: "route:/sales" }));
     getHookByTokenMock.mockResolvedValue(currentSessionHook("scoped", "new"));
     expect(await sales.resolveContinuation(token)).toEqual({ sessionId: "new" });
   });
