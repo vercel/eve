@@ -27,8 +27,8 @@ import { toModelSchema } from "#tools/schema.js";
 
 import {
   materializeAttempt,
-  prepareAndMaterializeShapedAttempt,
   prepareNativeRequest,
+  prepareShapedAttempt,
   runShapedRequest,
   stripWebSearchInclude,
   type ResolvedTurnTarget,
@@ -69,8 +69,7 @@ export async function shapeAttemptRequest(
   const nativeCompaction = runtime.hostPorts.provider.nativeCompaction;
   let catalog = activeCatalog;
   let instructions = prepared.instructions;
-  let messages: ModelMessage[] | undefined;
-  let preHydrationMessages: readonly ModelMessage[] | undefined;
+  let messages: ModelMessage[] = prepared.messages;
   let tools = prepared.tools;
   let excludedTools: ReadonlySet<string> | undefined;
   let requestHeaders: Readonly<Record<string, string>> | undefined;
@@ -127,20 +126,16 @@ export async function shapeAttemptRequest(
     renderAttachment = renderer;
     if (shaped !== baseRequest || shaped.promptCache !== undefined) {
       requestShaped = true;
-      const shapedMessages =
-        shaped.messages === initialMessages
-          ? request.nonSystemMessages
-          : toAiSdkMessages(shaped.messages);
-      preHydrationMessages = shapedMessages;
       [profile, disablePromptCaching, instructions, messages, providerOptions] =
-        await prepareAndMaterializeShapedAttempt(
+        prepareShapedAttempt(
           runtime,
           active,
           shaped.instructions,
-          shapedMessages,
+          shaped.messages === initialMessages
+            ? request.nonSystemMessages
+            : toAiSdkMessages(shaped.messages),
           shaped.promptCache,
           shaped.providerOptions,
-          renderAttachment,
         );
       tools = narrowRequestTools(prepared.tools, shaped.tools);
       reasoning = shaped.reasoning;
@@ -150,16 +145,6 @@ export async function shapeAttemptRequest(
       timeout = shaped.timeout;
       allowEmptyStop = shaped.allowEmptyStop;
     }
-  }
-  if (!messages) {
-    preHydrationMessages = prepared.messages;
-    messages = await materializeAttempt(
-      prepared.messages,
-      profile,
-      runtime.ctx,
-      runtime.hostPorts.host.attachments,
-      renderAttachment,
-    );
   }
 
   const removed = new Set(
@@ -209,18 +194,9 @@ export async function shapeAttemptRequest(
         });
         if (before.length || after.length) {
           const out = [...messages];
-          const preHydration =
-            preHydrationMessages !== undefined &&
-            (preHydrationMessages.length === out.length ||
-              (preHydrationMessages.length + 1 === out.length &&
-                (out.at(-1) as { readonly kind?: string } | undefined)?.kind ===
-                  "execution.continuation")) &&
-            preHydrationMessages.every((m, i) => out[i]!.role === m.role)
-              ? preHydrationMessages
-              : undefined;
-          const findIn = (source: readonly ModelMessage[], t: HarnessModelMessage) => {
+          const findTurn = (t: HarnessModelMessage) => {
             const text = messageTextOf(t.content);
-            return source.findLastIndex(
+            return out.findLastIndex(
               (m) =>
                 m.role === t.role &&
                 (m.content === t.content ||
@@ -228,13 +204,6 @@ export async function shapeAttemptRequest(
                     ? messageTextOf(m.content) === text
                     : deepEqual(m.content, t.content))),
             );
-          };
-          const findTurn = (t: HarnessModelMessage) => {
-            if (preHydration !== undefined) {
-              const idx = findIn(preHydration, t);
-              if (idx !== -1) return idx;
-            }
-            return findIn(out, t);
           };
           let firstIdx = -1;
           let lastIdx = -1;
@@ -247,9 +216,7 @@ export async function shapeAttemptRequest(
           let minAt = 0;
           while (minAt < out.length && out[minAt]!.role === "system") minAt += 1;
           if (after.length) {
-            let afterAt = lastIdx === -1 ? out.length : lastIdx + 1;
-            while (afterAt < out.length && out[afterAt]!.role === "tool") afterAt += 1;
-            out.splice(afterAt, 0, ...after);
+            out.splice(lastIdx === -1 ? out.length : lastIdx + 1, 0, ...after);
           }
           if (before.length) {
             let at = out.length - after.length;
@@ -257,15 +224,8 @@ export async function shapeAttemptRequest(
               if (firstIdx !== -1) {
                 at = Math.max(minAt, firstIdx);
               } else {
-                let stepped = 0;
-                while (
-                  at > minAt &&
-                  stepped < turnMessages.length &&
-                  out[at - 1]!.role === "user"
-                ) {
-                  at -= 1;
-                  stepped += 1;
-                }
+                const floor = Math.max(minAt, at - turnMessages.length);
+                while (at > floor && out[at - 1]!.role === "user") at -= 1;
               }
             }
             const persistedInstructions = new Set<string>();
@@ -296,7 +256,6 @@ export async function shapeAttemptRequest(
               }
               at -= 1;
             }
-            while (at < out.length && out[at]!.role === "tool") at += 1;
             out.splice(at, 0, ...before);
           }
           messages = prepareNativeRequest(nativeCompaction, profile, out, providerOptions).messages;
@@ -305,6 +264,14 @@ export async function shapeAttemptRequest(
       }
     }
   }
+
+  messages = await materializeAttempt(
+    messages,
+    profile,
+    runtime.ctx,
+    runtime.hostPorts.host.attachments,
+    renderAttachment,
+  );
 
   const toolMessages = messages;
   messages = foldCompactionSummaryMessages(messages);

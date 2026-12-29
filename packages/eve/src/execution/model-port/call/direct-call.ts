@@ -37,9 +37,10 @@ import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
 
 import {
+  materializeAttempt,
   mergeRequestHeaders,
   modelAttempts,
-  prepareAndMaterializeShapedAttempt,
+  prepareShapedAttempt,
   refreshSwitchedRequest,
   resolveAttemptAttribution,
   resolveAttemptModel,
@@ -234,18 +235,29 @@ export async function createDirectModelCaller(
           }) as Record<string, JsonObject> | undefined,
           droppedWebSearch,
         );
-        const [preparedProfile, disableProviderCaching, system, messages, nextProviderOptions] =
-          await prepareAndMaterializeShapedAttempt(
-            runtime,
-            active,
-            shaped.instructions,
-            shaped.messages === initialMessages
-              ? initialAiMessages
-              : toAiSdkMessages(shaped.messages),
-            disableCache ? { mode: "off" } : shaped.promptCache,
-            resolvedOpts,
-            renderAttachment,
-          );
+        const [
+          preparedProfile,
+          disableProviderCaching,
+          system,
+          nativeMessages,
+          nextProviderOptions,
+        ] = prepareShapedAttempt(
+          runtime,
+          active,
+          shaped.instructions,
+          shaped.messages === initialMessages
+            ? initialAiMessages
+            : toAiSdkMessages(shaped.messages),
+          disableCache ? { mode: "off" } : shaped.promptCache,
+          resolvedOpts,
+        );
+        const messages = await materializeAttempt(
+          nativeMessages,
+          preparedProfile,
+          runtime.ctx,
+          runtime.hostPorts.host.attachments,
+          renderAttachment,
+        );
         if (effectiveTools !== undefined) {
           const uncached = stripToolCacheBreakpoints(effectiveTools);
           effectiveTools =
