@@ -1025,48 +1025,42 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     const full =
       delta === undefined || JSON.stringify(delta).length >= JSON.stringify(record).length;
     const correlationId = `step_${ulid()}`;
-    const result = await world.events
-      .create(
-        handle.runId,
-        {
-          correlationId,
-          eventData: {
-            attempt: 1,
-            inline: true,
-            input: full
-              ? await seal(
-                  handle,
-                  { inputsThrough, record, v: 1 } satisfies Checkpoint,
-                  "checkpoint",
-                )
-              : await seal(handle, { delta: delta!, inputsThrough, v: 1 } satisfies Delta, "delta"),
-            stepName: full ? CHECKPOINT_STEP : DELTA_STEP,
-          },
-          eventType: "step_started",
-          specVersion,
+    const result = await createWorldEvent(
+      handle.runId,
+      {
+        correlationId,
+        eventData: {
+          attempt: 1,
+          inline: true,
+          input: full
+            ? await seal(handle, { inputsThrough, record, v: 1 } satisfies Checkpoint, "checkpoint")
+            : await seal(handle, { delta: delta!, inputsThrough, v: 1 } satisfies Delta, "delta"),
+          stepName: full ? CHECKPOINT_STEP : DELTA_STEP,
         },
-        { eventCount: cursor.knownSeq, expectedSeqInBand: cursor.seqInBand, inBand: true },
-      )
-      .catch(async (error: unknown) => {
-        if (isSuperseded(error)) throw error;
-        const status =
-          error &&
-          typeof error === "object" &&
-          ("status" in error ? error.status : "statusCode" in error ? error.statusCode : undefined);
-        if (typeof status === "number" && status >= 400 && status < 500 && status !== 408)
-          throw error;
-        const tail = await world.events
-          .list({
-            pagination: { limit: FIRST_PAGE, sortOrder: "desc" },
-            resolveData: "none",
-            runId: handle.runId,
-            specVersion,
-          })
-          .catch(() => undefined);
-        const event = tail?.data.find((candidate) => candidate.eventType === "step_started");
-        if (event?.correlationId !== correlationId || slotOf(event) <= cursor.knownSeq) throw error;
-        return { event, events: [], hasMore: false };
-      });
+        eventType: "step_started",
+        specVersion,
+      },
+      { eventCount: cursor.knownSeq, expectedSeqInBand: cursor.seqInBand, inBand: true },
+    ).catch(async (error: unknown) => {
+      if (isSuperseded(error)) throw error;
+      const status =
+        error &&
+        typeof error === "object" &&
+        ("status" in error ? error.status : "statusCode" in error ? error.statusCode : undefined);
+      if (typeof status === "number" && status >= 400 && status < 500 && status !== 408)
+        throw error;
+      const tail = await world.events
+        .list({
+          pagination: { limit: FIRST_PAGE, sortOrder: "desc" },
+          resolveData: "none",
+          runId: handle.runId,
+          specVersion,
+        })
+        .catch(() => undefined);
+      const event = tail?.data.find((candidate) => candidate.eventType === "step_started");
+      if (event?.correlationId !== correlationId || slotOf(event) <= cursor.knownSeq) throw error;
+      return { event, events: [], hasMore: false };
+    });
     const slot = slotOf(result.event!);
     const between: WorldEvent[] =
       result.hasMore === true || (result.events?.length ?? 0) < slot - cursor.knownSeq - 1

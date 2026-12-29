@@ -196,19 +196,6 @@ async function readLiveSession(
   }
 }
 
-async function resolveStreamFollow(
-  actor: WorldAgentRuntime,
-  sessionId: string,
-  follow: boolean | undefined,
-): Promise<boolean> {
-  if (follow === false) return false;
-  const record = await actor.getRecord(sessionId).catch((error: unknown) => {
-    if (isRunTargetGone(error)) return undefined;
-    throw error;
-  });
-  return record === undefined || !isSessionEnded(record);
-}
-
 const VERCEL_REQUEST_CONTEXT = Symbol.for("@vercel/request-context");
 
 function readVercelRequestWaitUntil(): WaitUntilFn | undefined {
@@ -887,7 +874,7 @@ export function createHostedWorldActorRuntime(
       streamOptions?: SessionStreamOptions,
     ): Promise<ReadableStream<SessionStreamEvent>> {
       const { actor } = await ensureReady();
-      const follow = await resolveStreamFollow(actor, sessionId, streamOptions?.follow);
+      const follow = streamOptions?.follow !== false;
       return toAbortableReadable(
         (signal) =>
           actor.stream(sessionId, {
@@ -906,7 +893,7 @@ export function createHostedWorldActorRuntime(
       streamOptions?: LineStreamOptions,
     ): Promise<ReadableStream<unknown>> {
       const { actor } = await ensureReady();
-      const follow = await resolveStreamFollow(actor, sessionId, streamOptions?.follow);
+      const follow = streamOptions?.follow !== false;
       const tailIndexPromise = follow ? undefined : streamOptions?.tailIndex;
       return toAbortableReadable(
         (signal) => ({
