@@ -3,7 +3,7 @@ set -uo pipefail
 
 mkdir -p /logs/verifier
 
-out="$(cd /app && python3 -I eval.py 2>&1)"
+out="$(cd /app && python3 eval.py 2>&1)"
 rc=$?
 echo "$out"
 
