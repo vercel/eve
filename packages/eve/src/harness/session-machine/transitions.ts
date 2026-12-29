@@ -513,6 +513,7 @@ export function saveContinuations(
   view: SessionView,
   continuations: readonly ToolContinuation[],
 ): Transition {
+  const existingDetachedIds = new Set((view.turn.detached ?? []).map((entry) => entry.callId));
   const foreground = new Map<string, Omit<ToolContinuation, "callId">>();
   const detachedUpdates = new Map<string, ToolContinuation>();
   for (const entry of continuations) {
@@ -520,7 +521,7 @@ export function saveContinuations(
       foreground.delete(entry.callId);
       detachedUpdates.delete(entry.callId);
       detachedUpdates.set(entry.callId, entry);
-    } else {
+    } else if (!existingDetachedIds.has(entry.callId)) {
       detachedUpdates.delete(entry.callId);
       const { callId, ...driver } = entry;
       foreground.set(callId, driver);
@@ -549,7 +550,6 @@ export function saveContinuations(
       });
     }
   }
-  const activatedForeground = new Set<string>();
   const batches =
     foreground.size || detachedUpdates.size
       ? view.turn.batches.map((batch) => {
@@ -559,9 +559,6 @@ export function saveContinuations(
               next = setWorkPhase(next, callId, (work) =>
                 reduceWorkPhase(work.phase, { driver, type: "start_driver" }),
               );
-              if (inWorkPhase(next.work[callId], "running_driver")) {
-                activatedForeground.add(callId);
-              }
             }
           }
           for (const callId of detachedUpdates.keys()) {
@@ -574,41 +571,6 @@ export function saveContinuations(
           return next;
         })
       : view.turn.batches;
-  if (activatedForeground.size > 0 && detached !== undefined) {
-    const remaining: ToolContinuation[] = [];
-    for (const entry of detached) {
-      if (!activatedForeground.has(entry.callId)) {
-        remaining.push(entry);
-        continue;
-      }
-      const taskId = entry.task?.taskId ?? entry.callId;
-      if (
-        entry.task?.keepTaskOpen !== true &&
-        view.projection.view.tasks[taskId]?.status === "running"
-      ) {
-        const recordedCall = view.projection.view.calls[entry.callId];
-        if (
-          recordedCall !== undefined &&
-          recordedCall.status !== "settled" &&
-          recordedCall.taskId === taskId
-        ) {
-          events.push(
-            fact("call.settled", {
-              callId: entry.callId,
-              outcome: "interrupted",
-              reason: "reattached",
-            }),
-          );
-        }
-        events.push({
-          data: { outcome: "cancelled", reason: "reattached", taskId },
-          ...(turnId !== undefined && { scope: { turnId } }),
-          type: "task.ended",
-        });
-      }
-    }
-    detached = remaining;
-  }
   return transition({
     events,
     turn: { ...view.turn, batches, detached: detached?.length ? detached : undefined },
