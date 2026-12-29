@@ -51,6 +51,7 @@ import { createUlid } from "#shared/ulid.js";
 export const LEGACY_SESSION_ALIAS_PREFIX = "legacy-session:";
 
 const HANDOFF_LEASE_PREFIX = "eve:handoff:lease:";
+const HANDOFF_BOOT_DEADLINE_MS = 60_000;
 const HANDOVER_DRAIN_WAKE_DELAY_SECONDS = 2;
 const utf8 = new TextEncoder();
 
@@ -175,6 +176,18 @@ function normalizeAdoptedHistory(
   });
 }
 
+function importedDeliveredIds(keys: readonly string[]): readonly string[] {
+  const seen = new Set<string>();
+  for (const key of keys) {
+    if (key.length === 0) continue;
+    seen.add(key);
+    if (!key.startsWith("ik:")) {
+      seen.add(`ik:${key}`);
+    }
+  }
+  return [...seen];
+}
+
 function collectMailboxEntries(
   sessionId: string,
   rawBuffered: unknown,
@@ -260,7 +273,13 @@ async function claimHandoffLease(
     eventType: "hook_created",
     specVersion,
   });
-  return outcome.ok;
+  if (outcome.ok) return true;
+  if (outcome.conflictRunId !== undefined) return outcome.conflictRunId === handle.runId;
+  const holder = await world.hooks.getByToken(leaseToken).catch((error: unknown) => {
+    if (isHookNotFound(error)) return undefined;
+    throw error;
+  });
+  return holder?.runId === handle.runId;
 }
 
 async function takeoverLegacyInboxHooks(
@@ -432,6 +451,7 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
             ? ts + parsed.timeoutMs
             : undefined;
       seededIdleTimeoutAt = idleTimeoutAt;
+      const deliveredIds = importedDeliveredIds(parsed.admittedDeliveryKeys);
       const record: WorldSessionRecord = {
         ...createInitialSessionRecord(newRunId, ts, {
           ...(durableSession.rootSessionId !== undefined && {
@@ -443,9 +463,7 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
         ...(channel !== undefined && { channel }),
         compaction: durableSession.compaction ?? {},
         continuationToken,
-        ...(parsed.admittedDeliveryKeys.length > 0 && {
-          deliveredIds: [...parsed.admittedDeliveryKeys],
-        }),
+        ...(deliveredIds.length > 0 && { deliveredIds }),
         ...(idleTimeoutAt !== undefined && { idleTimeoutAt, wakeAt: idleTimeoutAt }),
         ...(durableSession.outputSchema !== undefined && {
           outputSchema: durableSession.outputSchema,
@@ -462,6 +480,20 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
         history: normalizeAdoptedHistory(parsed.history),
       });
 
+      if (parsed.attemptKey !== undefined) {
+        const leaseClaimed = await claimHandoffLease(
+          world,
+          io,
+          candidateHandle,
+          parsed.attemptKey,
+          specVersion,
+        );
+        if (!leaseClaimed) {
+          await io.completeRun(candidateHandle, "completed").catch(() => undefined);
+          return { adopted: false, reason: "attempt-fenced" };
+        }
+      }
+
       try {
         await io.bindContinuationAlias(newRunId, legacyAlias);
         adoptedRunId = newRunId;
@@ -476,6 +508,18 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
             if (winnerHandle === undefined) {
               throw new Error(`Adopted WorldActor run "${winner}" could not be opened.`);
             }
+            if (parsed.attemptKey !== undefined) {
+              const winnerLease = await claimHandoffLease(
+                world,
+                io,
+                winnerHandle,
+                parsed.attemptKey,
+                specVersion,
+              );
+              if (!winnerLease) {
+                return { adopted: false, reason: "attempt-fenced" };
+              }
+            }
             handle = winnerHandle;
             seededIdleTimeoutAt = undefined;
           } else {
@@ -489,6 +533,18 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
       const existingHandle = await io.open(adoptedRunId, false);
       if (existingHandle === undefined) {
         throw new Error(`Adopted WorldActor run "${adoptedRunId}" could not be opened.`);
+      }
+      if (parsed.attemptKey !== undefined) {
+        const leaseClaimed = await claimHandoffLease(
+          world,
+          io,
+          existingHandle,
+          parsed.attemptKey,
+          specVersion,
+        );
+        if (!leaseClaimed) {
+          return { adopted: false, reason: "attempt-fenced" };
+        }
       }
       handle = existingHandle;
     }
@@ -544,34 +600,43 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
       }
     }
 
-    const leaseOwned =
-      parsed.attemptKey === undefined
-        ? true
-        : await claimHandoffLease(world, io, handle, parsed.attemptKey, specVersion);
-    if (leaseOwned) {
-      const claimedStableHook = await takeoverLegacyInboxHooks(
-        world,
-        io,
+    const claimedStableHook = await takeoverLegacyInboxHooks(
+      world,
+      io,
+      handle,
+      parsed.sessionId,
+      parsed.hookTokens,
+      specVersion,
+    );
+    if (claimedStableHook) {
+      const drainUntil = Date.now() + HANDOFF_BOOT_DEADLINE_MS;
+      await io.cas(handle, (existing) => {
+        if (
+          existing === undefined ||
+          existing.handoverDrainUntil !== undefined ||
+          io.isHandoverFinalized(handle)
+        ) {
+          return { kind: "done", result: undefined };
+        }
+        return {
+          kind: "write",
+          record: { ...existing, handoverDrainUntil: drainUntil },
+          result: undefined,
+        };
+      });
+      await io.enqueue(
         handle,
-        parsed.sessionId,
-        parsed.hookTokens,
-        specVersion,
+        {
+          ...(agentKey !== undefined && { agentKey }),
+          eve: 1,
+          reason: "handover",
+          sessionId: adoptedRunId,
+        },
+        {
+          delaySeconds: HANDOVER_DRAIN_WAKE_DELAY_SECONDS,
+          idempotencyKey: `handover-drain:${handle.runId}:${parsed.sessionId}`,
+        },
       );
-      if (claimedStableHook) {
-        await io.enqueue(
-          handle,
-          {
-            ...(agentKey !== undefined && { agentKey }),
-            eve: 1,
-            reason: "handover",
-            sessionId: adoptedRunId,
-          },
-          {
-            delaySeconds: HANDOVER_DRAIN_WAKE_DELAY_SECONDS,
-            idempotencyKey: `handover-drain:${handle.runId}:${parsed.sessionId}`,
-          },
-        );
-      }
     }
 
     return { adopted: true, runId: adoptedRunId, sessionId: adoptedRunId };

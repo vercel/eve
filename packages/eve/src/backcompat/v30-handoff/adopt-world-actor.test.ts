@@ -6,6 +6,7 @@ import {
   legacySessionAliasToken,
 } from "#backcompat/v30-handoff/adopt-world-actor.js";
 import type { Runtime, SessionAuthContext } from "#channel/types.js";
+import { createCoreAgent } from "#embed/core-agent.js";
 import { createDurableSessionState } from "#execution/durable-session-store.js";
 import {
   EVE_DIRECT_REPLY_ATTRIBUTE,
@@ -24,6 +25,7 @@ import {
 } from "#execution/session/runtime-artifacts-source.js";
 import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import { createMemoryWorld } from "#hosts/world/memory-world.js";
+import { createWorldActorRuntime } from "#hosts/world/world-actor.js";
 import {
   ALIAS_TOKEN_PREFIX,
   createRunIo,
@@ -254,7 +256,7 @@ describe("1.30 -> WorldActor handoff adoption", () => {
     const seededHandle = await io.open(adopted.runId, false);
     expect(seededHandle).toBeDefined();
     const seededView = await io.load(seededHandle!);
-    expect(seededView.record?.deliveredIds).toEqual(["d-130-done"]);
+    expect(seededView.record?.deliveredIds).toEqual(["d-130-done", "ik:d-130-done"]);
     expect(seededView.record?.auth?.current).toEqual(aliceAuth);
     expect(seededView.record?.userState).toEqual({ customNote: "carried-over" });
     expect(seededView.record?.harnessState?.["eve.capabilities"]).toEqual({ requestInput: true });
@@ -985,5 +987,482 @@ describe("1.30 -> WorldActor handoff adoption", () => {
     expect(replyTexts(events).length).toBeGreaterThanOrEqual(1);
     expect(legacyHooks.has(stablePhysical)).toBe(false);
     expect(disposedIds).toContain(claimedStable!.hookId);
+  });
+
+  it("fences out a losing successor before exposing aliases, posting buffered payloads, or enqueueing wakes when claimHandoffLease loses a race", async () => {
+    const base = createMemoryWorld();
+    cleanups.push(() => base.close());
+    const oldSessionId = mintWorldRunId(base);
+    const channelToken = "slack:C950:T960";
+    const attemptKey = `${oldSessionId}:race-0`;
+    const leaseToken = `eve:handoff:lease:${attemptKey}`;
+
+    const competingRunId = mintWorldRunId(base);
+    await base.events.create(competingRunId, {
+      eventData: {
+        deploymentId: "dpl_130",
+        executionContext: {},
+        input: new TextEncoder().encode("{}"),
+        startHook: { token: `eve:legacy:${competingRunId}` },
+        workflowName: "workflow//eve//workflowEntry",
+      },
+      eventType: "run_created",
+      specVersion: 9,
+    });
+
+    let injectedLeaseRace = false;
+    const queued: { readonly message: unknown; readonly options?: WorldQueueOptions }[] = [];
+    const postedMail: string[] = [];
+
+    const world: WorldPort = {
+      ...base,
+      events: {
+        ...base.events,
+        async create(runId, data, params) {
+          if (
+            !injectedLeaseRace &&
+            data.eventType === "hook_created" &&
+            data.eventData.token === leaseToken &&
+            runId !== competingRunId
+          ) {
+            injectedLeaseRace = true;
+            await base.events.create(competingRunId, {
+              correlationId: "hook_competing_lease",
+              eventData: { token: leaseToken },
+              eventType: "hook_created",
+              specVersion: 9,
+            });
+          }
+          if (data.eventType === "hook_received") {
+            postedMail.push(runId);
+          }
+          return await base.events.create(runId, data, params);
+        },
+      },
+      async queue(topic, message, options) {
+        queued.push({ message, options });
+        return await base.queue(topic, message, options);
+      },
+    };
+
+    const result = await adoptLegacyV30SessionIntoWorldActorStep(
+      {
+        activationToken: `${oldSessionId}:handoff:0`,
+        attemptKey,
+        bufferedPayloads: {
+          attemptKey,
+          final: true,
+          index: 0,
+          kind: "handover",
+          payloads: [{ kind: "send", payload: { message: "Should not be posted" } }],
+        },
+        checkpoint: makeV21Checkpoint(oldSessionId, channelToken),
+        delivery: {
+          auth: aliceAuth,
+          kind: "deliver",
+          payloads: [{ message: "Should not be posted either" }],
+        },
+        hookTokens: [sessionCommandHookToken(oldSessionId), channelToken],
+        kind: "handoff",
+        sessionId: oldSessionId,
+      },
+      { agentKey: "lease-race-agent", world },
+    );
+
+    expect(injectedLeaseRace).toBe(true);
+    expect(result).toEqual({ adopted: false, reason: "attempt-fenced" });
+    expect(base.listActiveRunIds()).toEqual([competingRunId]);
+    expect(base.hasHook(`${ALIAS_TOKEN_PREFIX}${legacySessionAliasToken(oldSessionId)}`)).toBe(
+      false,
+    );
+    expect(base.hasHook(`${ALIAS_TOKEN_PREFIX}${channelToken}`)).toBe(false);
+    expect(postedMail).toEqual([]);
+    expect(queued).toEqual([]);
+  });
+
+  it("preserves deliveryMetadata deliveryIds and keeps multi-payload deliver envelopes with a shared idempotencyKey intact", async () => {
+    const world = createMemoryWorld();
+    cleanups.push(() => world.close());
+    const oldSessionId = mintWorldRunId(world);
+    const channelToken = "slack:C960:T970";
+
+    const adopted = await adoptLegacyV30SessionIntoWorldActorStep(
+      {
+        activationToken: `${oldSessionId}:handoff:0`,
+        bufferedPayloads: {
+          attemptKey: `${oldSessionId}:0`,
+          final: true,
+          index: 0,
+          kind: "handover",
+          payloads: [
+            {
+              auth: aliceAuth,
+              idempotencyKey: "batch-idem-2",
+              kind: "deliver",
+              payloads: [{ message: "Third payload" }, { message: "Fourth payload" }],
+            },
+          ],
+        },
+        checkpoint: makeV21Checkpoint(oldSessionId, channelToken),
+        delivery: {
+          auth: aliceAuth,
+          deliveryMetadata: [
+            {
+              channelKind: "slack",
+              channelName: "slack",
+              deliveryId: "orig-del-0",
+              payloadIndex: 0,
+            },
+            {
+              channelKind: "slack",
+              channelName: "slack",
+              deliveryId: "orig-del-1",
+              payloadIndex: 1,
+            },
+          ],
+          idempotencyKey: "batch-idem-1",
+          kind: "deliver",
+          payloads: [{ message: "First payload" }, { message: "Second payload" }],
+        },
+        hookTokens: [sessionCommandHookToken(oldSessionId), channelToken],
+        kind: "handoff",
+        sessionId: oldSessionId,
+      },
+      { agentKey: "multi-deliver-agent", world },
+    );
+
+    expect(adopted.adopted).toBe(true);
+    if (!adopted.adopted) throw new Error("Expected adoption to succeed");
+
+    const io = createRunIo({ world }, 9);
+    const handle = (await io.open(adopted.runId, false))!;
+    const loaded = await io.load(handle);
+    expect(loaded.record?.pendingInputs.map((entry) => entry.deliveryId)).toEqual([
+      "orig-del-0",
+      "orig-del-1",
+      `handover:${oldSessionId}:0`,
+      `handover:${oldSessionId}:1`,
+    ]);
+    expect(loaded.record?.pendingInputs.map((entry) => entry.idempotencyKey)).toEqual([
+      "batch-idem-1",
+      "batch-idem-1:1",
+      "batch-idem-2",
+      "batch-idem-2:1",
+    ]);
+    expect(loaded.record?.pendingInputs.map((entry) => entry.message)).toEqual([
+      "First payload",
+      "Second payload",
+      "Third payload",
+      "Fourth payload",
+    ]);
+  });
+
+  it("deduplicates retries of already-admitted 1.30 delivery keys via ik:<key> idempotency lookup", async () => {
+    const world = createMemoryWorld();
+    cleanups.push(() => world.close());
+    const oldSessionId = mintWorldRunId(world);
+    const channelToken = "slack:C970:T980";
+    const agentName = "idem-dedupe-agent";
+
+    const adopted = await adoptLegacyV30SessionIntoWorldActorStep(
+      {
+        activationToken: `${oldSessionId}:handoff:0`,
+        checkpoint: makeV21Checkpoint(oldSessionId, channelToken, {
+          admittedDeliveryKeys: ["idem-130-done"],
+        }),
+        hookTokens: [sessionCommandHookToken(oldSessionId), channelToken],
+        kind: "handoff",
+        sessionId: oldSessionId,
+      },
+      { agentKey: agentName, world },
+    );
+    expect(adopted.adopted).toBe(true);
+    if (!adopted.adopted) throw new Error("Expected adoption to succeed");
+
+    const seenPrompts: string[] = [];
+    const scripted = createScriptedModel((call) => {
+      seenPrompts.push(JSON.stringify(call.prompt));
+      return "Fresh turn reply.";
+    });
+    const source = await createMemoryAgentSource(agentName, scripted.model);
+    const dual = createDualHostedRuntime({ compiledArtifactsSource: source, world });
+    cleanups.push(() => dual.close());
+
+    await dual.dispatchSession({
+      command: {
+        auth: aliceAuth,
+        delivery: {
+          channelKind: "channel:eve",
+          channelName: "eve",
+          deliveryId: "retry-new-delivery-id",
+        },
+        idempotencyKey: "idem-130-done",
+        kind: "send",
+        payload: { message: "Duplicate retry from 1.30" },
+      },
+      sessionId: oldSessionId,
+    });
+
+    const fresh = await dual.dispatchSession({
+      command: {
+        auth: aliceAuth,
+        idempotencyKey: "idem-new-turn",
+        kind: "send",
+        payload: { message: "Fresh turn after upgrade" },
+      },
+      sessionId: oldSessionId,
+    });
+    expect(fresh.status).toBe("accepted");
+    if (fresh.status !== "accepted") throw new Error("Expected accepted fresh turn");
+
+    const events = await waitForSettled(dual, oldSessionId, fresh.deliveryId!);
+    expect(replyTexts(events)).toEqual(["Fresh turn reply."]);
+    expect(seenPrompts).toHaveLength(1);
+    expect(seenPrompts[0]).toContain("Fresh turn after upgrade");
+    expect(seenPrompts[0]).not.toContain("Duplicate retry from 1.30");
+  });
+
+  it("re-arms handover drain wakes until final arrives when post-takeover parts arrive after the first drain wake fires, then stops polling", async () => {
+    let clock = Date.now();
+    const base = createMemoryWorld({ now: () => clock });
+    cleanups.push(() => base.close());
+    const oldSessionId = mintWorldRunId(base);
+    const channelToken = "slack:C980:T990";
+    const stablePhysical = sessionInboxHookToken(sessionCommandHookToken(oldSessionId));
+    const legacyHooks = new Map<string, { readonly hookId: string; readonly runId: string }>([
+      [stablePhysical, { hookId: "hook_legacy_stable_late", runId: oldSessionId }],
+    ]);
+    const disposedIds: string[] = [];
+    const deferredWakes: {
+      readonly message: unknown;
+      readonly options?: WorldQueueOptions;
+      readonly topic: string;
+    }[] = [];
+
+    const world: WorldPort = {
+      ...base,
+      capabilities: {
+        ...base.capabilities,
+        hookForceClaim: true,
+      } as WorldPort["capabilities"],
+      events: {
+        ...base.events,
+        async create(runId, data, params) {
+          const raw = data as {
+            readonly correlationId?: string;
+            readonly eventData?: {
+              readonly force?: boolean;
+              readonly metadata?: Uint8Array;
+              readonly token?: string;
+            };
+            readonly eventType: string;
+            readonly specVersion: number;
+          };
+          if (raw.eventType === "hook_created" && raw.eventData?.force === true) {
+            const token = raw.eventData.token!;
+            const hookId = raw.correlationId!;
+            legacyHooks.set(token, { hookId, runId });
+            return await base.events.create(
+              runId,
+              {
+                correlationId: hookId,
+                eventData: {
+                  ...(raw.eventData.metadata !== undefined && {
+                    metadata: raw.eventData.metadata,
+                  }),
+                  token,
+                },
+                eventType: "hook_created",
+                specVersion: raw.specVersion,
+              },
+              params,
+            );
+          }
+          if (raw.eventType === "hook_disposed") {
+            disposedIds.push(raw.correlationId!);
+            for (const [token, entry] of legacyHooks) {
+              if (entry.hookId === raw.correlationId) legacyHooks.delete(token);
+            }
+            return await base.events.create(runId, data, params);
+          }
+          return await base.events.create(runId, data, params);
+        },
+      },
+      hooks: {
+        async getByToken(token) {
+          const legacy = legacyHooks.get(token);
+          if (legacy !== undefined) return { ...legacy, token };
+          return await base.hooks.getByToken(token);
+        },
+      },
+      async queue(topic, message, options) {
+        if ((options?.delaySeconds ?? 0) > 0) {
+          deferredWakes.push({ message, options, topic });
+          return {};
+        }
+        return await base.queue(topic, message, options);
+      },
+    };
+
+    const agentName = "late-drain-agent";
+    const attemptKey = `${oldSessionId}:0`;
+    const adopted = await adoptLegacyV30SessionIntoWorldActorStep(
+      {
+        activationToken: `${oldSessionId}:handoff:0`,
+        attemptKey,
+        checkpoint: makeV21Checkpoint(oldSessionId, channelToken),
+        hookTokens: [sessionCommandHookToken(oldSessionId), channelToken],
+        kind: "handoff",
+        reason: "prewarm",
+        sessionId: oldSessionId,
+      },
+      { agentKey: agentName, world },
+    );
+    expect(adopted.adopted).toBe(true);
+    if (!adopted.adopted) throw new Error("Expected adoption to succeed");
+    expect(deferredWakes).toHaveLength(1);
+
+    const seenPrompts: string[] = [];
+    const core = createCoreAgent({
+      model: createScriptedModel((call) => {
+        seenPrompts.push(JSON.stringify(call.prompt));
+        return `Handled late batch ${seenPrompts.length}.`;
+      }).model,
+      modelContextWindowTokens: 128_000,
+      name: agentName,
+    });
+    const actor = createWorldActorRuntime({
+      ...core,
+      agentKey: agentName,
+      now: () => clock,
+      world,
+    });
+
+    const drainWake = deferredWakes[0]!;
+    clock += 2_000;
+    const beforeParts = await actor.handleQueueMessage(drainWake.message);
+    expect(beforeParts).toEqual({ timeoutSeconds: 2 });
+    expect(seenPrompts).toHaveLength(0);
+    expect(legacyHooks.has(stablePhysical)).toBe(true);
+
+    const utf8 = new TextEncoder();
+    const resolvedStable = await world.hooks.getByToken(stablePhysical);
+    await world.events.create(
+      resolvedStable.runId,
+      {
+        correlationId: resolvedStable.hookId!,
+        eventData: {
+          payload: utf8.encode(
+            JSON.stringify({
+              attemptKey,
+              index: 0,
+              kind: "handover",
+              payloads: [
+                { auth: aliceAuth, kind: "send", payload: { message: "Late part 0 arrival" } },
+              ],
+            }),
+          ),
+          token: stablePhysical,
+        },
+        eventType: "hook_received",
+        specVersion: 9,
+      },
+      { inBand: false },
+    );
+
+    clock += 2_000;
+    const afterPart0 = await actor.handleQueueMessage(drainWake.message);
+    expect(afterPart0).toEqual({ timeoutSeconds: 2 });
+    expect(seenPrompts).toHaveLength(1);
+    expect(seenPrompts[0]).toContain("Late part 0 arrival");
+    expect(legacyHooks.has(stablePhysical)).toBe(true);
+
+    await world.events.create(
+      resolvedStable.runId,
+      {
+        correlationId: resolvedStable.hookId!,
+        eventData: {
+          payload: utf8.encode(
+            JSON.stringify({
+              attemptKey,
+              final: true,
+              index: 1,
+              kind: "handover",
+              payloads: [
+                { auth: aliceAuth, kind: "send", payload: { message: "Late part 1 final" } },
+              ],
+            }),
+          ),
+          token: stablePhysical,
+        },
+        eventType: "hook_received",
+        specVersion: 9,
+      },
+      { inBand: false },
+    );
+
+    clock += 2_000;
+    const afterFinal = await actor.handleQueueMessage(drainWake.message);
+    expect(afterFinal).toBeUndefined();
+    expect(seenPrompts).toHaveLength(2);
+    expect(seenPrompts[1]).toContain("Late part 1 final");
+    expect(legacyHooks.has(stablePhysical)).toBe(false);
+    expect(disposedIds).toContain(resolvedStable.hookId);
+
+    const finalRecord = await actor.getRecord(adopted.runId);
+    expect(finalRecord?.handoverDrainUntil).toBeUndefined();
+
+    const emptyOldId = mintWorldRunId(base);
+    const emptyStablePhysical = sessionInboxHookToken(sessionCommandHookToken(emptyOldId));
+    legacyHooks.set(emptyStablePhysical, {
+      hookId: "hook_legacy_stable_empty",
+      runId: emptyOldId,
+    });
+    const emptyAdopted = await adoptLegacyV30SessionIntoWorldActorStep(
+      {
+        activationToken: `${emptyOldId}:handoff:0`,
+        attemptKey: `${emptyOldId}:0`,
+        checkpoint: makeV21Checkpoint(emptyOldId, "slack:C981:T991"),
+        hookTokens: [sessionCommandHookToken(emptyOldId)],
+        kind: "handoff",
+        reason: "prewarm",
+        sessionId: emptyOldId,
+      },
+      { agentKey: agentName, world },
+    );
+    expect(emptyAdopted.adopted).toBe(true);
+    if (!emptyAdopted.adopted) throw new Error("Expected empty adoption to succeed");
+    const emptyWake = deferredWakes[1]!;
+
+    clock += 2_000;
+    expect(await actor.handleQueueMessage(emptyWake.message)).toEqual({ timeoutSeconds: 2 });
+
+    const resolvedEmpty = await world.hooks.getByToken(emptyStablePhysical);
+    await world.events.create(
+      resolvedEmpty.runId,
+      {
+        correlationId: resolvedEmpty.hookId!,
+        eventData: {
+          payload: utf8.encode(
+            JSON.stringify({
+              attemptKey: `${emptyOldId}:0`,
+              final: true,
+              index: 0,
+              kind: "handover",
+              payloads: [],
+            }),
+          ),
+          token: emptyStablePhysical,
+        },
+        eventType: "hook_received",
+        specVersion: 9,
+      },
+      { inBand: false },
+    );
+
+    clock += 2_000;
+    expect(await actor.handleQueueMessage(emptyWake.message)).toBeUndefined();
+    expect(legacyHooks.has(emptyStablePhysical)).toBe(false);
+    expect((await actor.getRecord(emptyAdopted.runId))?.handoverDrainUntil).toBeUndefined();
   });
 });

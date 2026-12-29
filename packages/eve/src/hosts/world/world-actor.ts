@@ -119,6 +119,7 @@ import type { WorldPort, WorldQueueOptions, WorldQueueResult } from "./world-por
 const log = createLogger("execution.world-actor");
 
 const DEFAULT_HANDOVER_RESERVE_MS = 30_000;
+const HANDOVER_DRAIN_POLL_SECONDS = 2;
 const MAX_CONSECUTIVE_CUTOFFS = 3;
 const MAX_QUEUE_DELAY_SECONDS = 23 * 60 * 60;
 const MAX_CAS_RETRIES = 16;
@@ -708,6 +709,15 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             (!current.linesDirty &&
               (await io.publishedThrough(handle, current.fence, current.nextLineSeq ?? 0))))
         ) {
+          if (io.hasPendingFinalHooks(handle)) {
+            const { handoverDrainUntil: _cleared, ...cleared } = current;
+            const nextRecord: WorldSessionRecord = { ...cleared, updatedAt: ts };
+            return {
+              kind: "write",
+              record: nextRecord,
+              result: { acquired: false, record: nextRecord },
+            };
+          }
           return done({ acquired: false, record: current });
         }
         const record = leaseFor(handle, { ...current, pendingInputs }, ts);
@@ -943,7 +953,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       try {
         const written = await io.write(handle, run.cursor, next);
         run.cursor = written.cursor;
-        return absorbEntries(sessionId, next, written.foreign);
+        return absorbEntries(sessionId, written.cursor.stored ?? next, written.foreign);
       } catch (error) {
         if (!isSuperseded(error)) throw error;
         run.leaseLost.abort();
@@ -1383,10 +1393,18 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
                 : latest.idleTimeoutAt
               : undefined;
           const nextWakeAt = sessionEnded ? undefined : earliest(checkpoint.wakeAt, idleTimeoutAt);
+          const handoverDrainUntil =
+            !sessionEnded &&
+            latest.handoverDrainUntil !== undefined &&
+            latest.handoverDrainUntil > ts &&
+            !io.isHandoverFinalized(handle)
+              ? latest.handoverDrainUntil
+              : undefined;
           const next: WorldSessionRecord = {
             ...checkpoint,
             agentKey: latest.agentKey,
             consecutiveCutoffs: sliceEnd ? undefined : latest.consecutiveCutoffs,
+            handoverDrainUntil,
             historyTail: sealed < history.length ? history.slice(sealed) : undefined,
             idleTimeoutAt,
             nextLineSeq: throughSeq + 1,
@@ -2002,8 +2020,27 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           if (isSessionLeaseActive(record, ts)) {
             return { timeoutSeconds: delayUntil(record.leaseExpiresAt!, ts) };
           }
-          if (record.wakeAt !== undefined && record.wakeAt > ts) {
-            return { timeoutSeconds: delayUntil(record.wakeAt, ts) };
+          const wakeDelay =
+            record.wakeAt !== undefined && record.wakeAt > ts
+              ? delayUntil(record.wakeAt, ts)
+              : undefined;
+          if (
+            input.reason === "handover" &&
+            record.handoverDrainUntil !== undefined &&
+            record.handoverDrainUntil > ts &&
+            !(claim.handle !== undefined && io.isHandoverFinalized(claim.handle))
+          ) {
+            const drainDelay = Math.min(
+              HANDOVER_DRAIN_POLL_SECONDS,
+              delayUntil(record.handoverDrainUntil, ts),
+            );
+            return {
+              timeoutSeconds:
+                wakeDelay !== undefined ? Math.min(drainDelay, wakeDelay) : drainDelay,
+            };
+          }
+          if (wakeDelay !== undefined) {
+            return { timeoutSeconds: wakeDelay };
           }
           return undefined;
         }
@@ -2013,9 +2050,39 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           priority: "background",
         });
         if (result.handover === true) return { timeoutSeconds: 0 };
-        return result.wakeAt !== undefined && result.status === "parked"
-          ? { timeoutSeconds: delayUntil(result.wakeAt, now()) }
-          : undefined;
+        const finishedAt = now();
+        const wakeDelay =
+          result.wakeAt !== undefined && result.status === "parked"
+            ? delayUntil(result.wakeAt, finishedAt)
+            : undefined;
+        if (
+          input.reason === "handover" &&
+          result.exit?.kind !== "ended" &&
+          record.handoverDrainUntil !== undefined &&
+          claim.handle !== undefined
+        ) {
+          const latest = (await io.load(claim.handle).catch(() => undefined))?.record;
+          if (latest !== undefined && !isSessionEnded(latest)) {
+            if (io.hasPendingFinalHooks(claim.handle)) {
+              return { timeoutSeconds: 0 };
+            }
+            if (
+              latest.handoverDrainUntil !== undefined &&
+              latest.handoverDrainUntil > finishedAt &&
+              !io.isHandoverFinalized(claim.handle)
+            ) {
+              const drainDelay = Math.min(
+                HANDOVER_DRAIN_POLL_SECONDS,
+                delayUntil(latest.handoverDrainUntil, finishedAt),
+              );
+              return {
+                timeoutSeconds:
+                  wakeDelay !== undefined ? Math.min(drainDelay, wakeDelay) : drainDelay,
+              };
+            }
+          }
+        }
+        return wakeDelay !== undefined ? { timeoutSeconds: wakeDelay } : undefined;
       });
     });
   }

@@ -121,6 +121,7 @@ export interface WorldSessionRecord extends Omit<
 > {
   readonly agentKey?: string;
   readonly consecutiveCutoffs?: number;
+  readonly handoverDrainUntil?: number;
   readonly idleTimeoutAt?: number;
   readonly linesDirty?: true;
   readonly historyTail?: readonly HarnessModelMessage[];
@@ -634,12 +635,39 @@ function userPartsOfMessage(message: MessageContent): UserPart[] {
   return parts;
 }
 
+function deliveryIdForPayload(
+  metadata: readonly unknown[] | undefined,
+  index: number,
+): string | undefined {
+  if (metadata === undefined) return undefined;
+  for (const entry of metadata) {
+    if (
+      isObject(entry) &&
+      entry.payloadIndex === index &&
+      typeof entry.deliveryId === "string" &&
+      entry.deliveryId.length > 0
+    ) {
+      return entry.deliveryId;
+    }
+  }
+  const positional = metadata[index];
+  if (
+    isObject(positional) &&
+    (positional.payloadIndex === undefined || positional.payloadIndex === index) &&
+    typeof positional.deliveryId === "string" &&
+    positional.deliveryId.length > 0
+  ) {
+    return positional.deliveryId;
+  }
+  return undefined;
+}
+
 function buildInboxInputEntry(
   body: DeliverPayload,
   envelope: InboxInputEnvelope,
-  fallbackDeliveryId: string,
+  deliveryId: string,
+  idempotencyKey?: string,
 ): AddressedMailboxEntry {
-  const deliveryId = envelope.idempotencyKey ?? fallbackDeliveryId;
   const answers: SubmittedAnswer[] | undefined =
     body.answers !== undefined && body.answers.length > 0
       ? body.answers.map((answer, answerIndex) => ({
@@ -670,8 +698,12 @@ function buildInboxInputEntry(
       envelope.steeredBy.length > 0 && { steeredBy: envelope.steeredBy }),
     ...(envelope.turnPolicy !== undefined && { turnPolicy: envelope.turnPolicy }),
   };
+  const pending = toPendingDelivery(stepInput);
   return {
-    entry: { input: toPendingDelivery(stepInput), kind: "input" },
+    entry: {
+      input: idempotencyKey !== undefined ? { ...pending, idempotencyKey } : pending,
+      kind: "input",
+    },
     resumeId: deliveryId,
   };
 }
@@ -718,17 +750,35 @@ export function translateInboxPayloadsToMailbox(
         resumeId: controlId,
       });
     } else if (raw.kind === "send" && isObject(raw.payload)) {
+      const envelope = raw as InboxInputEnvelope;
       const deliveryMeta = isObject(raw.delivery) ? raw.delivery : undefined;
-      const fallbackId =
-        typeof deliveryMeta?.deliveryId === "string" ? deliveryMeta.deliveryId : nextFallbackId();
+      const deliveryId =
+        typeof deliveryMeta?.deliveryId === "string" && deliveryMeta.deliveryId.length > 0
+          ? deliveryMeta.deliveryId
+          : nextFallbackId();
+      const idempotencyKey =
+        typeof envelope.idempotencyKey === "string" && envelope.idempotencyKey.length > 0
+          ? envelope.idempotencyKey
+          : undefined;
       entries.push(
-        buildInboxInputEntry(raw.payload as DeliverPayload, raw as InboxInputEnvelope, fallbackId),
+        buildInboxInputEntry(raw.payload as DeliverPayload, envelope, deliveryId, idempotencyKey),
       );
     } else if (raw.kind === "deliver" && Array.isArray(raw.payloads)) {
       const envelope = raw as InboxInputEnvelope;
-      for (const body of raw.payloads) {
+      const metadata = Array.isArray(raw.deliveryMetadata) ? raw.deliveryMetadata : undefined;
+      for (let i = 0; i < raw.payloads.length; i += 1) {
+        const body = raw.payloads[i];
         if (!isObject(body)) continue;
-        entries.push(buildInboxInputEntry(body as DeliverPayload, envelope, nextFallbackId()));
+        const deliveryId = deliveryIdForPayload(metadata, i) ?? nextFallbackId();
+        const idempotencyKey =
+          typeof envelope.idempotencyKey === "string" && envelope.idempotencyKey.length > 0
+            ? i === 0
+              ? envelope.idempotencyKey
+              : `${envelope.idempotencyKey}:${i}`
+            : undefined;
+        entries.push(
+          buildInboxInputEntry(body as DeliverPayload, envelope, deliveryId, idempotencyKey),
+        );
       }
     }
   }
@@ -784,6 +834,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const feeds = new Map<string, LocalLineFeed>();
   const chunkValues = new Map<string, string>();
   const pendingFinalHooks = new Map<string, Set<string>>();
+  const finalizedHandover = new Map<string, true>();
   const recordPendingFinalHook = (runId: string, hookId: string): void => {
     let hooks = pendingFinalHooks.get(runId);
     if (hooks === undefined) {
@@ -1128,6 +1179,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         foreign.push(...received.entries);
         if (received.disposeHookId !== undefined) {
           recordPendingFinalHook(handle.runId, received.disposeHookId);
+          remember(finalizedHandover, handle.runId, true, WARM_RUNS);
         }
       }
     }
@@ -1497,6 +1549,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       const deltas: Delta[] = [];
       const disposedHooks = new Set<string>();
       const finalHooks = new Set<string>();
+      let sawFinalHandover = false;
       let checkpoint: Checkpoint | undefined;
       let inputsThrough: number | undefined;
       let snapshot: { readonly seq: number; readonly seqInBand: number } | undefined;
@@ -1521,11 +1574,11 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           const received = await mailboxOf(handle, event);
           if (received !== undefined) {
             if (received.entries.length > 0) mail.push({ entries: received.entries, slot });
-            if (
-              received.disposeHookId !== undefined &&
-              !disposedHooks.has(received.disposeHookId)
-            ) {
-              finalHooks.add(received.disposeHookId);
+            if (received.disposeHookId !== undefined) {
+              sawFinalHandover = true;
+              if (!disposedHooks.has(received.disposeHookId)) {
+                finalHooks.add(received.disposeHookId);
+              }
             }
           } else if (checkpoint === undefined && event.eventType === "step_started") {
             const { input, stepName } = event.eventData ?? {};
@@ -1570,6 +1623,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       }
       for (const hookId of disposedHooks) clearPendingFinalHook(handle.runId, hookId);
       for (const hookId of finalHooks) recordPendingFinalHook(handle.runId, hookId);
+      if (sawFinalHandover) {
+        remember(finalizedHandover, handle.runId, true, WARM_RUNS);
+      }
       const stored = deltas.reduceRight<WorldSessionRecord | undefined>(
         (record, { delta }) => applyRecordDelta(record!, delta),
         checkpoint?.record,
@@ -1639,13 +1695,20 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     cursor: Cursor,
     record: WorldSessionRecord,
   ): Promise<{ readonly cursor: Cursor; readonly foreign: readonly MailboxEntry[] }> => {
+    const hasFinal =
+      finalizedHandover.has(handle.runId) || (pendingFinalHooks.get(handle.runId)?.size ?? 0) > 0;
+    let committedRecord = record;
+    if (hasFinal && committedRecord.handoverDrainUntil !== undefined) {
+      const { handoverDrainUntil: _cleared, ...withoutDrain } = committedRecord;
+      committedRecord = withoutDrain;
+    }
     const inputsThrough = cursor.knownSeq;
     const delta =
       cursor.stored === undefined || cursor.chain >= MAX_DELTA_CHAIN
         ? undefined
-        : diffRecord(cursor.stored, record);
+        : diffRecord(cursor.stored, committedRecord);
     const full =
-      delta === undefined || JSON.stringify(delta).length >= JSON.stringify(record).length;
+      delta === undefined || JSON.stringify(delta).length >= JSON.stringify(committedRecord).length;
     const correlationId = `step_${ulid()}`;
     const eventPayload: WorldEventCreate = {
       correlationId,
@@ -1653,7 +1716,11 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         attempt: 1,
         inline: true,
         input: full
-          ? await seal(handle, { inputsThrough, record, v: 1 } satisfies Checkpoint, "checkpoint")
+          ? await seal(
+              handle,
+              { inputsThrough, record: committedRecord, v: 1 } satisfies Checkpoint,
+              "checkpoint",
+            )
           : await seal(handle, { delta: delta!, inputsThrough, v: 1 } satisfies Delta, "delta"),
         stepName: full ? CHECKPOINT_STEP : DELTA_STEP,
       },
@@ -1729,7 +1796,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       chain: full ? 0 : cursor.chain + 1,
       knownSeq: slot,
       seqInBand: cursor.seqInBand + 1,
-      stored: record,
+      stored: committedRecord,
     };
     const hooksToDispose = pendingFinalHooks.get(handle.runId);
     if (hooksToDispose !== undefined && hooksToDispose.size > 0) {
@@ -1773,9 +1840,15 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         }
       }
     }
+    if (
+      committedRecord.handoverDrainUntil === undefined &&
+      (pendingFinalHooks.get(handle.runId)?.size ?? 0) === 0
+    ) {
+      finalizedHandover.delete(handle.runId);
+    }
     const cached = views.get(handle.runId);
     if (cached === undefined || cached.cursor.knownSeq <= next.knownSeq) {
-      remember(views, handle.runId, { cursor: next, record: absorb(record, foreign) });
+      remember(views, handle.runId, { cursor: next, record: absorb(committedRecord, foreign) });
     }
     return { cursor: next, foreign };
   };
@@ -1873,7 +1946,10 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         const written = await write(handle, view.cursor, step.record);
         return {
           result: step.result,
-          written: { cursor: written.cursor, record: absorb(step.record, written.foreign) },
+          written: {
+            cursor: written.cursor,
+            record: absorb(written.cursor.stored ?? step.record, written.foreign),
+          },
         };
       } catch (error) {
         if (!isSuperseded(error)) throw error;
@@ -2477,6 +2553,14 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   ): Promise<string | undefined> => {
     if (options.deploymentId !== undefined) return options.deploymentId;
     const currentDeploymentId = globalThis.process?.env?.VERCEL_DEPLOYMENT_ID;
+    const vercelEnv = globalThis.process?.env?.VERCEL_ENV;
+    if (
+      currentDeploymentId !== undefined &&
+      vercelEnv !== undefined &&
+      vercelEnv !== "production"
+    ) {
+      return currentDeploymentId;
+    }
     const needsLatest =
       preferLatest ||
       currentDeploymentId === undefined ||
@@ -2567,6 +2651,12 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     );
   };
 
+  const hasPendingFinalHooks = (handle: RunHandle): boolean =>
+    (pendingFinalHooks.get(handle.runId)?.size ?? 0) > 0;
+
+  const isHandoverFinalized = (handle: RunHandle): boolean =>
+    finalizedHandover.has(handle.runId) || hasPendingFinalHooks(handle);
+
   return {
     adopt,
     beginLocalFeed,
@@ -2580,7 +2670,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     enqueue,
     fenceStream,
     hasLocalFeed,
+    hasPendingFinalHooks,
     invalidateLocalFeed,
+    isHandoverFinalized,
     knownSeek,
     load,
     open: openHandle,

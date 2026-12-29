@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { adoptLegacyV30SessionIntoWorldActorStep } from "#backcompat/v30-handoff/adopt-world-actor.js";
+import { createChannelOperations } from "#channel/channel-operations.js";
 import { createSession } from "#channel/session.js";
 import type { Runtime, SessionAuthContext } from "#channel/types.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
@@ -1483,5 +1484,290 @@ describe("Hosted WorldActor runtime on @workflow/world-local", () => {
       const turnState = await runtime.getTurnState!(parentSessionId);
       return turnState.status === "idle" ? true : undefined;
     }, "parent turn to be cancelled after relayed budget denial");
+  });
+
+  it("preserves follow-up history across a channel adapter with fetchFile/deliver", async () => {
+    const { world } = openInstalledLocalWorld();
+    const seededChannel = defineChannel({
+      async fetchFile() {
+        return null;
+      },
+      routes: [POST("/seeded", async () => new Response("ok"))],
+    });
+    const scripted = createScriptedModel(["heron", "egret"]);
+    const compiled = await compileFromMemory({
+      instructions: "Respond concisely.",
+      model: "openai/gpt-5.4",
+      name: "hosted-seeded-history-agent",
+    });
+    const agentConfig = {
+      ...compiled.agentConfig,
+      channels: { seeded: seededChannel },
+      experimental: { workflow: { retention: "default" as const } },
+      model: scripted.model,
+      modelContextWindowTokens: 128_000,
+    };
+    const source = createMemoryRuntimeCompiledArtifactsSource({
+      agentConfig,
+      appRoot: compiled.hostMetadata.appRoot,
+      hostMetadata: compiled.hostMetadata,
+      id: "hosted-seeded-history-test",
+      metadata: null,
+      modelMetadata: EMPTY_MODEL_METADATA,
+    });
+    const runtime = createHostedWorldActorRuntime({ compiledArtifactsSource: source, world });
+    cleanups.push(() => runtime.close());
+
+    const address = createChannelOperations({
+      adapter: { kind: "channel:seeded" },
+      channelName: "seeded",
+      runtime,
+    }).from(`seeded:${crypto.randomUUID()}`);
+
+    const created = await address.create({
+      auth: aliceAuth,
+      history: [
+        { id: "alice-1", role: "user", text: "What code word should we use?" },
+        { id: "agent-1", role: "assistant", text: "The code word is heron." },
+      ],
+    });
+    expect(created.created).toBe(true);
+
+    const first = await address.send("What was the code word earlier?", { auth: aliceAuth });
+    const firstEvents = await waitForDeliverySettled(runtime, first.sessionId, first.deliveryId);
+    const firstConsumed = firstEvents.find(
+      (event) => event.type === "delivery.consumed" && event.data.deliveryId === first.deliveryId,
+    );
+    expect(firstConsumed?.type === "delivery.consumed" ? firstConsumed.data.history : []).toEqual([
+      expect.objectContaining({ id: "alice-1", role: "user" }),
+      expect.objectContaining({ id: "agent-1", role: "assistant" }),
+    ]);
+
+    const second = await address.send("What is the code word now?", {
+      auth: aliceAuth,
+      history: [
+        { id: "bob-1", role: "user", text: "Please rotate the code word." },
+        { id: "agent-2", role: "assistant", text: "The code word is now egret." },
+      ],
+    });
+    const secondEvents = await waitForDeliverySettled(runtime, second.sessionId, second.deliveryId);
+    const secondConsumed = secondEvents.find(
+      (event) => event.type === "delivery.consumed" && event.data.deliveryId === second.deliveryId,
+    );
+    expect(secondConsumed?.type === "delivery.consumed" ? secondConsumed.data.history : []).toEqual(
+      [
+        expect.objectContaining({ id: "bob-1", role: "user" }),
+        expect.objectContaining({ id: "agent-2", role: "assistant" }),
+      ],
+    );
+    expect(JSON.stringify(scripted.calls[1])).toContain("egret");
+  });
+
+  it("keeps line stream startIndex aligned across concurrent and replayed idempotencyKey retries", async () => {
+    const { world } = openInstalledLocalWorld();
+    const { source } = await createMemorySource({
+      id: "hosted-idempotency-line-alignment-test",
+      model: createScriptedModel(["Ack 1.", "Ack 2.", "Ack 3."]).model,
+      name: "hosted-idempotency-line-alignment-agent",
+    });
+    const runtime = createHostedWorldActorRuntime({ compiledArtifactsSource: source, world });
+    cleanups.push(() => runtime.close());
+
+    const address = createChannelOperations({
+      adapter: { kind: "http" },
+      channelName: "target",
+      runtime,
+    }).from(`deliveries:${crypto.randomUUID()}`);
+
+    const sendKeyed = (message: string, idempotencyKey?: string) =>
+      address.send(message, { auth: null, idempotencyKey, turnPolicy: "queue" });
+
+    const [firstA, firstB] = await Promise.all([
+      sendKeyed("Turn one", "key-one"),
+      sendKeyed("Turn one", "key-one"),
+    ]);
+    expect(firstB.sessionId).toBe(firstA.sessionId);
+    await Promise.all([
+      waitForDeliverySettled(runtime, firstA.sessionId, firstA.deliveryId),
+      waitForDeliverySettled(runtime, firstB.sessionId, firstB.deliveryId),
+    ]);
+
+    const [replayFirst, secondA, secondB] = await Promise.all([
+      sendKeyed("Turn one", "key-one"),
+      sendKeyed("Turn two", "key-two"),
+      sendKeyed("Turn two", "key-two"),
+    ]);
+    await Promise.all([
+      waitForDeliverySettled(runtime, replayFirst.sessionId, replayFirst.deliveryId),
+      waitForDeliverySettled(runtime, secondA.sessionId, secondA.deliveryId),
+      waitForDeliverySettled(runtime, secondB.sessionId, secondB.deliveryId),
+    ]);
+
+    const tailBeforeThird = await runtime.getStreamTailInfo!(firstA.sessionId);
+    const storedLines: unknown[] = [];
+    const reader = (
+      await runtime.getLineStream(firstA.sessionId, { follow: false, startIndex: 0 })
+    ).getReader();
+    try {
+      while (true) {
+        const next = await reader.read();
+        if (next.done) break;
+        storedLines.push(next.value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    expect(storedLines.length).toBe(tailBeforeThird.tailIndex + 1);
+
+    const third = await sendKeyed("Turn three");
+    await waitForDeliverySettled(runtime, third.sessionId, third.deliveryId);
+    const thirdSlice = await readAllEvents(runtime, third.sessionId, {
+      follow: false,
+      startIndex: storedLines.length,
+    });
+    expect(
+      thirdSlice.some(
+        (event) =>
+          event.type === "delivery.consumed" &&
+          event.data.parts.some((part) => part.kind === "text" && part.text === "Turn three"),
+      ),
+    ).toBe(true);
+  });
+
+  it("routes subagent follow-up dispatchSession and queue wakes through a cold root runtime to the subagent model", async () => {
+    const { world } = openInstalledLocalWorld();
+    const rootScripted = createScriptedModel(["ROOT_MODEL_WRONG", "ROOT_MODEL_WRONG"]);
+    const workerScripted = createScriptedModel([
+      "WORKER_TURN_1",
+      "WORKER_TURN_2",
+      "WORKER_QUEUED_TURN_3",
+    ]);
+    const compiled = await compileFromMemory({
+      instructions: "Respond concisely.",
+      model: "openai/gpt-5.4",
+      name: "root-delegates-subagent-routing-agent",
+      subagents: {
+        worker: {
+          description: "Worker",
+          instructions: "Do worker tasks.",
+          model: "openai/gpt-5.4",
+        },
+      },
+    });
+    const rawWorker = compiled.agentConfig.subagents?.worker as Record<string, unknown>;
+    const agentConfig = {
+      ...compiled.agentConfig,
+      experimental: { workflow: { retention: "default" as const } },
+      model: rootScripted.model,
+      modelContextWindowTokens: 128_000,
+      subagents: {
+        worker: {
+          ...rawWorker,
+          model: workerScripted.model,
+          modelContextWindowTokens: 128_000,
+        },
+      },
+    };
+    const source = createMemoryRuntimeCompiledArtifactsSource({
+      agentConfig,
+      appRoot: compiled.hostMetadata.appRoot,
+      hostMetadata: compiled.hostMetadata,
+      id: "root-delegates-subagent-routing",
+      metadata: null,
+      modelMetadata: EMPTY_MODEL_METADATA,
+    });
+
+    const starterWorkerRuntime = createHostedWorldActorRuntime({
+      compiledArtifactsSource: source,
+      nodeId: "subagents/worker",
+      world,
+    });
+    cleanups.push(() => starterWorkerRuntime.close());
+
+    const childHandle = await starterWorkerRuntime.createSession({
+      adapter: { kind: "http" },
+      auth: aliceAuth,
+      delivery: { channelKind: "subagent", channelName: "subagent", deliveryId: "sub-turn-1" },
+      input: { message: "Start worker" },
+    });
+    const turn1Events = await waitForDeliverySettled(
+      starterWorkerRuntime,
+      childHandle.sessionId,
+      "sub-turn-1",
+    );
+    expect(replyTexts(turn1Events)).toEqual(["WORKER_TURN_1"]);
+
+    const coldRootRuntime = createHostedWorldActorRuntime({
+      compiledArtifactsSource: source,
+      world,
+    });
+    cleanups.push(() => coldRootRuntime.close());
+
+    const turn2Dispatch = await coldRootRuntime.dispatchSession({
+      command: {
+        auth: aliceAuth,
+        delivery: { channelKind: "subagent", channelName: "subagent", deliveryId: "sub-turn-2" },
+        kind: "send",
+        payload: { message: "Check worker" },
+      },
+      sessionId: childHandle.sessionId,
+    });
+    expect(turn2Dispatch.status).toBe("accepted");
+    const turn2Events = await waitForDeliverySettled(
+      coldRootRuntime,
+      childHandle.sessionId,
+      "sub-turn-2",
+    );
+    expect(replyTexts(turn2Events)).toEqual(["WORKER_TURN_1", "WORKER_TURN_2"]);
+
+    const baseWorld: WorldPort = world;
+    const queuedMessages: unknown[] = [];
+    const queueInterceptWorld: WorldPort = {
+      ...baseWorld,
+      async queue(queueName, message, opts) {
+        queuedMessages.push(message);
+        return await baseWorld.queue(queueName, message, opts);
+      },
+    };
+    const producerRoot = createHostedWorldActorRuntime({
+      autoRegisterQueueHandler: false,
+      compiledArtifactsSource: source,
+      runInRequest: false,
+      world: queueInterceptWorld,
+    });
+    const consumerRoot = createHostedWorldActorRuntime({
+      autoRegisterQueueHandler: false,
+      compiledArtifactsSource: source,
+      world,
+    });
+    cleanups.push(
+      () => producerRoot.close(),
+      () => consumerRoot.close(),
+    );
+
+    const turn3Dispatch = await producerRoot.dispatchSession({
+      command: {
+        auth: aliceAuth,
+        delivery: { channelKind: "subagent", channelName: "subagent", deliveryId: "sub-turn-3" },
+        kind: "send",
+        payload: { message: "Queued wake worker" },
+      },
+      sessionId: childHandle.sessionId,
+    });
+    expect(turn3Dispatch.status).toBe("accepted");
+    expect(queuedMessages.length).toBeGreaterThan(0);
+    await consumerRoot.handleQueueMessage(queuedMessages.at(-1));
+
+    const turn3Events = await waitForDeliverySettled(
+      consumerRoot,
+      childHandle.sessionId,
+      "sub-turn-3",
+    );
+    expect(replyTexts(turn3Events)).toEqual([
+      "WORKER_TURN_1",
+      "WORKER_TURN_2",
+      "WORKER_QUEUED_TURN_3",
+    ]);
+    expect(rootScripted.calls).toHaveLength(0);
   });
 });

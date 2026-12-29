@@ -112,6 +112,8 @@ import { extractSessionIdFromAuthHookToken } from "./oauth-callback.js";
 export const CALLBACK_BASE_URL_STATE_KEY = "eve.runtime.callbackBaseUrl";
 export const DEFERRED_PREWARM_DATA_KEY = "eve.runtime.deferredPrewarmData";
 export const DELETED_USER_STATE_KEYS_STATE_KEY = "eve.runtime.deletedUserStateKeys";
+export const INITIAL_HISTORY_STATE_KEY = "eve.runtime.initialHistory";
+export const SUBAGENT_RUNTIME_TARGET_STATE_KEY = "eve.runtime.subagentTarget";
 export type DeferredCustomDataPayload = ReturnType<typeof validateCustomDataPayload>;
 export const DeferredPrewarmDataKey = new ContextKey<readonly DeferredCustomDataPayload[]>(
   DEFERRED_PREWARM_DATA_KEY,
@@ -119,6 +121,8 @@ export const DeferredPrewarmDataKey = new ContextKey<readonly DeferredCustomData
 const DeletedUserStateKeysKey = new ContextKey<readonly string[]>(
   DELETED_USER_STATE_KEYS_STATE_KEY,
 );
+const InitialHistoryKey = new ContextKey<unknown>(INITIAL_HISTORY_STATE_KEY);
+new ContextKey<unknown>(SUBAGENT_RUNTIME_TARGET_STATE_KEY);
 
 export function resolveInstalledEveVersion(): string | undefined {
   const ua = createEveCoreHost().telemetry?.packageUserAgent?.();
@@ -446,6 +450,9 @@ export function createRuntimeStepLifecycle(
     releaseActiveStep: () => void,
   ): Promise<StepLifecycleScope> => {
     const stepNow = now ?? (() => Date.now());
+    if (ctx.has(InitialHistoryKey)) {
+      ctx.delete(InitialHistoryKey);
+    }
     const deletedUserStateKeys = ctx.get(DeletedUserStateKeysKey);
     if (deletedUserStateKeys !== undefined) {
       ctx.delete(DeletedUserStateKeysKey);

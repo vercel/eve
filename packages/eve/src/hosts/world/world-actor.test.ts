@@ -3236,6 +3236,74 @@ describe("WorldActor Milestone 2A hosted capabilities", () => {
     }
   });
 
+  it("pins preview Vercel deployments to VERCEL_DEPLOYMENT_ID without calling resolveLatestDeploymentId", async () => {
+    const prevDeploymentId = process.env.VERCEL_DEPLOYMENT_ID;
+    const prevVercelEnv = process.env.VERCEL_ENV;
+    const baseWorld = createMemoryWorld({ now: () => 985_000 });
+    const calls: WorldQueueOptions[] = [];
+    let latestLookups = 0;
+
+    const world: WorldPort = {
+      ...baseWorld,
+      capabilities: { ...baseWorld.capabilities, queueFollowRouting: false },
+      async resolveLatestDeploymentId() {
+        latestLookups += 1;
+        return "dpl_latest_prod";
+      },
+      async queue(topic, message, options) {
+        if (options !== undefined) calls.push(options);
+        return await baseWorld.queue(topic, message, options);
+      },
+    };
+
+    try {
+      process.env.VERCEL_ENV = "preview";
+      process.env.VERCEL_DEPLOYMENT_ID = "dpl_preview_123";
+      const io = createRunIo({ world }, 9);
+      const handle = (await io.open("s-preview-pin", true))!;
+
+      await io.enqueue(
+        handle,
+        { eve: 1, reason: "drive", sessionId: "s-preview-pin" },
+        { routing: "follow" },
+      );
+      await io.enqueue(
+        handle,
+        { eve: 1, reason: "alarm", sessionId: "s-preview-pin" },
+        { delaySeconds: 30 },
+      );
+      await io.enqueue(
+        handle,
+        { eve: 1, reason: "drive", sessionId: "s-preview-pin" },
+        { deploymentId: "dpl_explicit_pin" },
+      );
+
+      expect(calls.map((c) => c.deploymentId)).toEqual([
+        "dpl_preview_123",
+        "dpl_preview_123",
+        "dpl_explicit_pin",
+      ]);
+      expect(latestLookups).toBe(0);
+
+      process.env.VERCEL_ENV = "production";
+      const prodIo = createRunIo({ world }, 9);
+      const prodHandle = (await prodIo.open("s-preview-pin", false))!;
+      await prodIo.enqueue(
+        prodHandle,
+        { eve: 1, reason: "drive", sessionId: "s-preview-pin" },
+        { routing: "follow" },
+      );
+      expect(calls.at(-1)?.deploymentId).toBe("dpl_latest_prod");
+      expect(latestLookups).toBe(1);
+    } finally {
+      if (prevDeploymentId === undefined) delete process.env.VERCEL_DEPLOYMENT_ID;
+      else process.env.VERCEL_DEPLOYMENT_ID = prevDeploymentId;
+      if (prevVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = prevVercelEnv;
+      await baseWorld.close();
+    }
+  });
+
   it("hydrates JSON-round-tripped eve-sandbox: file and image parts inside tool result outputs", async () => {
     const files = new Map<string, Uint8Array>();
     const png = Buffer.from(
