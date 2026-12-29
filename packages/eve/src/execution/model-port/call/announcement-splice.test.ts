@@ -322,12 +322,15 @@ describe("announcement splicing in shapeAttemptRequest", () => {
     });
 
     const result = await kernel(sessionOf("before-and-after-placement"), {
+      context: ["Context A.", "Context B."],
       message: "Hello world.",
     });
     expect(result.outcome).toEqual({ kind: "settled", turn: { output: "Ack." } });
     expect(prompts).toHaveLength(1);
     expect(prompts[0]!.map((message) => textOfPromptMessage(message))).toEqual([
       "Before note",
+      "Context A.",
+      "Context B.",
       "Hello world.",
       "After note",
     ]);
@@ -358,13 +361,18 @@ describe("announcement splicing in shapeAttemptRequest", () => {
           value: "1",
         });
         const req = await below();
+        const rewrites: Record<string, string> = {
+          "Context A.": "Rewritten context A.",
+          "Context B.": "Rewritten context B.",
+          "Original input.": "Rewritten input.",
+        };
         return {
           ...req,
-          messages: req.messages.map((message) =>
-            message.role === "user" && textOfPromptMessage(message) === "Original input."
-              ? { ...message, content: "Rewritten input." }
-              : message,
-          ),
+          messages: req.messages.map((message) => {
+            if (message.role !== "user") return message;
+            const replacement = rewrites[textOfPromptMessage(message)];
+            return replacement !== undefined ? { ...message, content: replacement } : message;
+          }),
         };
       },
     });
@@ -378,12 +386,15 @@ describe("announcement splicing in shapeAttemptRequest", () => {
     });
 
     const result = await kernel(sessionOf("rewritten-trailing-user"), {
+      context: ["Context A.", "Context B."],
       message: "Original input.",
     });
     expect(result.outcome).toEqual({ kind: "settled", turn: { output: "Ack." } });
     expect(prompts).toHaveLength(1);
     expect(prompts[0]!.map((message) => textOfPromptMessage(message))).toEqual([
       "Before rewritten user",
+      "Rewritten context A.",
+      "Rewritten context B.",
       "Rewritten input.",
       "After rewritten user",
     ]);
