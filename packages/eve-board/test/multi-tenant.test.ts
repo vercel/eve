@@ -3347,4 +3347,65 @@ test("forged mcp__cancel_task output cannot clear a live channel claim, while au
     assert.equal(adapter.state.task, null);
     assert.equal((await taskState(held.id))?.state, "canceled");
   }
+
+  {
+    const cancel = defineBoardCancelTaskTool(() => settings);
+    const claim = defineBoardClaimTaskTool(() => settings);
+    const complete = defineBoardCompleteTaskTool(() => settings);
+    const heldA = await heldTaskState(settings, "Cross-session collision A", "eve");
+    const sessionA = heldTaskSession(heldA, "s-collision-a");
+    const otherTask = await julian().createTask("work/a", { text: "Cross-session collision B" });
+    const nextTask = await julian().createTask("work/a", { text: "Next task after collision" });
+    assert.notEqual(otherTask.id, heldA.id);
+
+    const outA = await runTool(
+      cancel,
+      { id: heldA.id, reason: "Cancel A" },
+      {
+        callId: "c-shared-id",
+        metadata: sessionA.channel.adapter.instrumentation.metadata(sessionA.adapter.state),
+        sessionId: "s-collision-a",
+      },
+    );
+    await runTool(
+      cancel,
+      { id: otherTask.id, reason: "Cancel B with same callId" },
+      {
+        callId: "c-shared-id",
+        metadata: sessionA.channel.adapter.instrumentation.metadata(sessionA.adapter.state),
+        sessionId: "s-collision-b",
+      },
+    );
+
+    await sessionA.fire(
+      "call.settled",
+      { callId: "c-shared-id", outcome: "completed", output: outA },
+      viewWithCall("c-shared-id", "board__cancel_task"),
+    );
+    assert.equal(sessionA.adapter.state.task, null);
+
+    await inEveContext("s-collision-a", async () => {
+      const claimed = await runTool(
+        claim,
+        { id: nextTask.id },
+        {
+          callId: "c-claim-after-collision",
+          metadata: sessionA.channel.adapter.instrumentation.metadata(sessionA.adapter.state),
+          sessionId: "s-collision-a",
+        },
+      );
+      assert.equal(claimed.claimed, true);
+      assert.equal(claimed.task?.id, nextTask.id);
+      await runTool(
+        complete,
+        { result: "Completed after collision" },
+        {
+          callId: "c-complete-after-collision",
+          metadata: sessionA.channel.adapter.instrumentation.metadata(sessionA.adapter.state),
+          sessionId: "s-collision-a",
+        },
+      );
+    });
+    assert.equal((await taskState(nextTask.id))?.state, "completed");
+  }
 });

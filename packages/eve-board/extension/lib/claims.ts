@@ -169,14 +169,14 @@ export function consumeVerifiedTaskCancel(
   callId: string,
   heldBoard: string | null | undefined,
   taskId: string,
-): "matched" | "mismatch" | "miss" {
+): boolean {
   const cancel = verifiedTaskCancels.get(callId);
-  if (cancel === undefined) return "miss";
-  verifiedTaskCancels.delete(callId);
+  if (cancel === undefined) return false;
   if (cancel.task !== taskId || !sameBoardRef(heldBoard, cancel.board, cancel.boardId)) {
-    return "mismatch";
+    return false;
   }
-  return "matched";
+  verifiedTaskCancels.delete(callId);
+  return true;
 }
 
 export function looksLikeCancelResultFor(output: unknown, taskId: string): boolean {

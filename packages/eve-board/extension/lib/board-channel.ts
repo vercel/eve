@@ -637,12 +637,9 @@ export function createBoardChannel(
         await liveTyping.refresh(ctx);
         endRenewal(ctx.channel.state, event.data.callId);
         if (ctx.channel.state.task == null) return;
-        const verified = clearVerifiedCanceledClaim(ctx.channel.state, event.data);
-        if (verified === "matched") return;
+        if (clearVerifiedCanceledClaim(ctx.channel.state, event.data)) return;
         const client = await heldBoardClient(settings(), ctx.channel.state);
-        if (client !== null) {
-          await settleAfterCall(client, ctx.channel, ctx.view, event.data, verified === "mismatch");
-        }
+        if (client !== null) await settleAfterCall(client, ctx.channel, ctx.view, event.data);
       },
       async "turn.settled"(event, ctx) {
         await liveTyping.clear(ctx);
@@ -1508,15 +1505,13 @@ export async function keepBoardClaim(client: BoardClient, state: BoardChannelSta
 function clearVerifiedCanceledClaim(
   state: BoardChannelState,
   call: { readonly callId: string; readonly outcome: string },
-): "matched" | "mismatch" | "miss" {
+): boolean {
   const claim = state.task;
-  if (claim == null || call.outcome !== "completed") return "miss";
-  const result = consumeVerifiedTaskCancel(call.callId, state.board, claim.taskId);
-  if (result === "matched") {
-    state.task = null;
-    stopClaimRenewal(claim.token);
-  }
-  return result;
+  if (claim == null || call.outcome !== "completed") return false;
+  if (!consumeVerifiedTaskCancel(call.callId, state.board, claim.taskId)) return false;
+  state.task = null;
+  stopClaimRenewal(claim.token);
+  return true;
 }
 
 async function clearCanceledChannelClaim(
@@ -1527,9 +1522,7 @@ async function clearCanceledChannelClaim(
 ): Promise<boolean> {
   const claim = state.task;
   if (claim == null || call.outcome !== "completed") return false;
-  const verified = clearVerifiedCanceledClaim(state, call);
-  if (verified === "matched") return true;
-  if (verified === "mismatch") return false;
+  if (clearVerifiedCanceledClaim(state, call)) return true;
   if (view === undefined) return false;
   const observed = callOf(view, call.callId);
   if (observed === undefined || observed.kind !== "tool") return false;
@@ -1550,10 +1543,9 @@ export async function settleAfterCall(
   channel: Pick<BoardEventContext, "board" | "state">,
   view: SessionView | undefined,
   call: { readonly callId: string; readonly outcome: string; readonly output?: unknown },
-  skipCancelCheck = false,
 ): Promise<void> {
   const { state } = channel;
-  if (!skipCancelCheck && (await clearCanceledChannelClaim(client, state, view, call))) return;
+  if (await clearCanceledChannelClaim(client, state, view, call)) return;
   const claim = state.task;
   const observed = view === undefined ? undefined : callOf(view, call.callId);
   const settlement =
