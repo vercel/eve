@@ -61,6 +61,7 @@ import { credentialedModelOf } from "./credentialed-model.js";
 import { credentialErrorIn, rejectsCredential, toModelCallError } from "./errors.js";
 import { buildGatewayAttributionHeaders, gatewayAgentTag } from "./model.js";
 import { modelInstructions, withTrailingUserNote } from "./request.js";
+import { withGeminiToolSchemas } from "./tools.js";
 
 const MODEL_FIRST_CHUNK_TIMEOUT_MS = 4 * 60_000;
 const MODEL_OUTPUT_TIMEOUT_MS = 6 * 60_000;
@@ -125,6 +126,7 @@ export function streamModelAttempt(
   const totalMs = override.timeout?.totalMs;
   return streamText({
     ...options,
+    model: options.tools ? withGeminiToolSchemas(options.model) : options.model,
     ...(toolChoice !== undefined && { toolChoice }),
     maxRetries: 0,
     reasoning: override.reasoning ?? options.reasoning,
