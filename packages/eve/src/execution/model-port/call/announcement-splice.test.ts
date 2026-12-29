@@ -399,4 +399,145 @@ describe("announcement splicing in shapeAttemptRequest", () => {
       "After rewritten user",
     ]);
   });
+
+  it("does not split imported assistant->tool when before-announcement partially matches at the tool result", async () => {
+    const prompts: Array<readonly { readonly content: unknown; readonly role: string }[]> = [];
+    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async (options) => {
+      prompts.push(
+        options.prompt
+          .filter((message) => message.role !== "system")
+          .map((message) => ({ content: message.content, role: message.role })),
+      );
+      return textStreamResult("Imported before ok.", smallUsage);
+    });
+
+    const stripNarrationAndAnnounce = defineHarness({
+      request: async (ctx, below) => {
+        ctx.announce({
+          key: "before-note",
+          render: () => "Before imported turn",
+          value: "1",
+        });
+        const req = await below();
+        return {
+          ...req,
+          messages: req.messages.map((message) =>
+            message.role === "assistant" && Array.isArray(message.content)
+              ? {
+                  ...message,
+                  content: message.content.filter((part) => part.type !== "text"),
+                }
+              : message,
+          ),
+        };
+      },
+    });
+
+    const kernel = createBareStepRunner({
+      agent: { model: { id: "anthropic/claude-sonnet-4" } },
+      handleEvent: async () => {},
+      harness: [stripNarrationAndAnnounce],
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
+      tools: lookupTool(),
+    });
+
+    const result = await runTurn(kernel, sessionOf("imported-partial-before"), {
+      history: [
+        {
+          parts: [
+            { text: "Checking now.", type: "text" },
+            { input: {}, name: "lookup", output: "found", type: "tool" },
+          ],
+          role: "assistant",
+        },
+      ],
+      message: "Follow up.",
+    });
+
+    expect(result.outcome).toEqual({ kind: "settled", turn: { output: "Imported before ok." } });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]!.map((message) => message.role)).toEqual([
+      "assistant",
+      "tool",
+      "user",
+      "user",
+    ]);
+    expect(textOfPromptMessage(prompts[0]![2]!)).toBe("Before imported turn");
+    expect(textOfPromptMessage(prompts[0]![3]!)).toBe("Follow up.");
+  });
+
+  it("does not split imported assistant->tool when after_input partially matches at the assistant call", async () => {
+    const prompts: Array<readonly { readonly content: unknown; readonly role: string }[]> = [];
+    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async (options) => {
+      prompts.push(
+        options.prompt
+          .filter((message) => message.role !== "system")
+          .map((message) => ({ content: message.content, role: message.role })),
+      );
+      return textStreamResult("Imported after ok.", smallUsage);
+    });
+
+    const rewriteResultAndAnnounce = defineHarness({
+      request: async (ctx, below) => {
+        ctx.announce({
+          key: "after-note",
+          placement: "after_input",
+          render: () => "After imported turn",
+          value: "1",
+        });
+        const req = await below();
+        return {
+          ...req,
+          messages: req.messages.map((message) => {
+            if (message.role === "tool" && Array.isArray(message.content)) {
+              return {
+                ...message,
+                content: message.content.map((part) =>
+                  part.type === "tool-result"
+                    ? { ...part, output: { type: "text" as const, value: "rewritten" } }
+                    : part,
+                ),
+              };
+            }
+            if (message.role === "user" && textOfPromptMessage(message) === "Follow up.") {
+              return { ...message, content: "Rewritten follow up." };
+            }
+            return message;
+          }),
+        };
+      },
+    });
+
+    const kernel = createBareStepRunner({
+      agent: { model: { id: "anthropic/claude-sonnet-4" } },
+      handleEvent: async () => {},
+      harness: [rewriteResultAndAnnounce],
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
+      tools: lookupTool(),
+    });
+
+    const result = await runTurn(kernel, sessionOf("imported-partial-after"), {
+      history: [
+        {
+          parts: [
+            { text: "Checking now.", type: "text" },
+            { input: {}, name: "lookup", output: "found", type: "tool" },
+          ],
+          role: "assistant",
+        },
+      ],
+      message: "Follow up.",
+    });
+
+    expect(result.outcome).toEqual({ kind: "settled", turn: { output: "Imported after ok." } });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]!.map((message) => message.role)).toEqual([
+      "assistant",
+      "tool",
+      "user",
+      "user",
+    ]);
+    expect(textOfPromptMessage(prompts[0]![2]!)).toBe("Rewritten follow up.");
+    expect(textOfPromptMessage(prompts[0]![3]!)).toBe("After imported turn");
+  });
 });

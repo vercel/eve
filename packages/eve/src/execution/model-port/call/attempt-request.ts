@@ -213,6 +213,13 @@ export async function shapeAttemptRequest(
             if (firstIdx === -1 || idx < firstIdx) firstIdx = idx;
             if (idx > lastIdx) lastIdx = idx;
           }
+          if (
+            out[firstIdx]?.role === "tool" ||
+            (lastIdx !== -1 && out[lastIdx + 1]?.role === "tool")
+          ) {
+            firstIdx = -1;
+            lastIdx = -1;
+          }
           let minAt = 0;
           while (minAt < out.length && out[minAt]!.role === "system") minAt += 1;
           if (after.length) {
