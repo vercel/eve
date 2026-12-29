@@ -920,40 +920,18 @@ export async function drainMatches(
       if (boardErrorCode(error) === "no_registration") return [];
       throw error;
     });
-  const { firstPull, self, watchGrants } = await traceBoardSpan(
+  const [watchGrants, self] = await Promise.all([
+    session !== undefined && resolve === undefined
+      ? traceBoardSpan("board.wake.grants", { "board.key": target.key, "board.targets": 1 }, () =>
+          sessionFor({ profile: watchProfile, can: target.can }),
+        )
+      : Promise.resolve(undefined),
+    deployment.me(),
+  ]);
+  const firstPull = await traceBoardSpan(
     "board.wake.pull",
     { "board.key": target.key },
-    async () => {
-      const [grantsResult, selfResult, pullResult] = await Promise.allSettled([
-        session !== undefined && resolve === undefined
-          ? traceBoardSpan(
-              "board.wake.grants",
-              { "board.key": target.key, "board.targets": 1 },
-              () => sessionFor({ profile: watchProfile, can: target.can }),
-            )
-          : Promise.resolve(undefined),
-        deployment.me(),
-        pullMatches(),
-      ]);
-      if (grantsResult.status === "rejected") {
-        if (pullResult.status === "fulfilled" && pullResult.value.length > 0) {
-          await releasePulledMatches(deployment, pullResult.value, grantsResult.reason);
-        }
-        throw grantsResult.reason;
-      }
-      if (selfResult.status === "rejected") {
-        if (pullResult.status === "fulfilled" && pullResult.value.length > 0) {
-          await releasePulledMatches(deployment, pullResult.value, selfResult.reason);
-        }
-        throw selfResult.reason;
-      }
-      if (pullResult.status === "rejected") throw pullResult.reason;
-      return {
-        firstPull: pullResult.value,
-        self: selfResult.value,
-        watchGrants: grantsResult.value,
-      };
-    },
+    pullMatches,
   );
   const records = new Map<string, Promise<BoardWatchRecord>>();
   const wake: Wake = {
@@ -1004,19 +982,30 @@ export async function drainMatches(
   return dispatched;
 }
 
-async function releasePulledMatches(
-  deployment: BoardClient,
-  matches: readonly BoardMatch[],
-  error: unknown,
-): Promise<void> {
-  await Promise.all(
-    matches.map((match) => {
-      const errorId = logError("board match failed", error, { match: match.id });
-      return deployment
-        .ack(match, { error: `eve couldn't dispatch this match (error id ${errorId})` })
-        .catch((ackError) => logError("board ack failed", ackError, { match: match.id }));
-    }),
-  );
+const MAX_CONCURRENT_GRANT_CHECKS = 8;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = Array.from<R>({ length: items.length });
+  let next = 0;
+  let failed = false;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (!failed && next < items.length) {
+      const index = next;
+      next += 1;
+      try {
+        results[index] = await fn(items[index]!);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  });
+  await Promise.all(workers);
+  return results;
 }
 
 async function handleMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
@@ -1208,12 +1197,10 @@ async function resolvedDeliveries(
       "board.targets": eligible.length,
     },
     () =>
-      Promise.all(
-        eligible.map(async (target) => ({
-          grants: await wake.sessionFor(target),
-          target,
-        })),
-      ),
+      mapWithConcurrency(eligible, MAX_CONCURRENT_GRANT_CHECKS, async (target) => ({
+        grants: await wake.sessionFor(target),
+        target,
+      })),
   );
   const deliveries: Delivery[] = [];
   for (const { grants, target } of resolved) {

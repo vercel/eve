@@ -337,6 +337,56 @@ test("a wake shows Thinking... for 8 seconds before the turn is dispatched", asy
   assert.ok("send" in (events[1] as object));
 });
 
+test("a wake that cannot learn who the agent is leases no matches", async () => {
+  await startBoard();
+  const requested: string[] = [];
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const { pathname } = new URL(request.url);
+    requested.push(pathname);
+    if (pathname.endsWith("/me")) return new Response("{}", { status: 500 });
+    return await inner(request);
+  };
+
+  await assert.rejects(
+    drainMatches({ from: fakeFrom(() => undefined), settings: { profile: "wake-me-down" } }),
+  );
+
+  assert.equal(
+    requested.some((path) => path.endsWith("/watchers/matches")),
+    false,
+  );
+});
+
+test("a wake asks who the agent is before it pulls its matches", async () => {
+  await startBoard();
+  const order: string[] = [];
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const { pathname } = new URL(request.url);
+    const step = pathname.endsWith("/me")
+      ? "me"
+      : pathname.endsWith("/watchers/matches")
+        ? "matches"
+        : undefined;
+    if (step === undefined) return await inner(request);
+    order.push(`${step} started`);
+    if (step === "me") await new Promise((resolve) => setImmediate(resolve));
+    const response = await inner(request);
+    if (step === "me") order.push("me answered");
+    return response;
+  };
+
+  await drainMatches({
+    from: fakeFrom(() => undefined),
+    settings: { profile: "wake-order" },
+  });
+
+  assert.deepEqual(order, ["me started", "me answered", "matches started"]);
+});
+
 test("a match that delivers nothing shows no status", async () => {
   const { events } = await wakeEvents({ "public/": ["read", "post"] });
 

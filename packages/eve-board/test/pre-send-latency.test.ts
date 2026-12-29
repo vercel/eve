@@ -38,7 +38,7 @@ interface AdapterChannel {
 const adapterOf = (channel: unknown) => channel as AdapterChannel;
 const fromOf = (value: unknown) => value as ReturnType<typeof fakeFrom>;
 
-test("drainMatches overlaps deployment.me() with deployment.matches()", async () => {
+test("drainMatches overlaps initial watch grants with deployment.me() before pulling matches", async () => {
   await startBoard();
   const events: string[] = [];
   let inFlight = 0;
@@ -47,65 +47,126 @@ test("drainMatches overlaps deployment.me() with deployment.matches()", async ()
   globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const { pathname } = new URL(request.url);
-    const step = pathname.endsWith("/me")
-      ? "me"
-      : pathname.endsWith("/watchers/matches")
-        ? "matches"
-        : undefined;
-    if (step === undefined) return await inner(request);
+    if (pathname.endsWith("/watchers/matches")) {
+      events.push("matches:start");
+      return await inner(request);
+    }
+    if (!pathname.endsWith("/me")) return await inner(request);
     inFlight += 1;
     maxConcurrent = Math.max(maxConcurrent, inFlight);
-    events.push(`${step}:start`);
+    events.push("me:start");
     await new Promise((resolve) => setTimeout(resolve, 40));
     const response = await inner(request);
-    events.push(`${step}:end`);
+    events.push("me:end");
     inFlight -= 1;
     return response;
   };
 
   await drainMatches({
     from: fakeFrom(() => undefined),
-    settings: { profile: "overlap-test" },
+    session: async ({ profile }) => {
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      events.push("grants:start");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      events.push("grants:end");
+      inFlight -= 1;
+      return { can: "all", profile };
+    },
+    settings: { profile: "overlap-prereqs-test" },
   });
 
   assert.equal(maxConcurrent, 2);
-  assert.ok(events.indexOf("matches:start") < events.indexOf("me:end"));
+  assert.ok(events.indexOf("me:start") < events.indexOf("grants:end"));
+  assert.ok(events.indexOf("grants:start") < events.indexOf("me:end"));
+  assert.ok(events.indexOf("me:end") < events.indexOf("matches:start"));
+  assert.ok(events.indexOf("grants:end") < events.indexOf("matches:start"));
 });
 
-test("drainMatches acks leased matches with an error when deployment.me() fails", async () => {
+test("drainMatches leases no matches and preserves delivery after repeated grant or identity failures", async () => {
   const { as } = await startBoard();
   await runTool(
     defineBoardWatchTool(settings),
     { channel: "work", instructions: "Handle it." },
     { callId: "w1" },
   );
-  await as("alice", "/messages", { channel: "work", text: "Lease me." });
+  await as("alice", "/messages", { channel: "work", text: "Do not drop me (grants)." });
 
-  const acks: { readonly body: Record<string, unknown>; readonly path: string }[] = [];
+  let failGrants = true;
+  let pullRequests = 0;
+  let ackRequests = 0;
   const inner = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const { pathname } = new URL(request.url);
-    if (pathname.endsWith("/me")) return new Response("{}", { status: 500 });
-    if (pathname.endsWith("/ack")) {
-      acks.push({
-        body: (await request.clone().json()) as Record<string, unknown>,
-        path: pathname,
-      });
-    }
+    if (pathname.endsWith("/watchers/matches")) pullRequests += 1;
+    if (pathname.endsWith("/ack")) ackRequests += 1;
     return await inner(request);
   };
 
-  await assert.rejects(
+  const sent: string[] = [];
+  const runGrantDrain = () =>
     drainMatches({
-      from: fakeFrom(() => undefined),
-      settings: { profile: "helper-me-down" },
+      from: fakeFrom((address) => void sent.push(address)),
+      session: async ({ profile }) => {
+        if (failGrants) throw new Error("grants backend down");
+        return { can: "all", profile };
+      },
+      settings: settings(),
       wait: 25,
-    }),
-  );
+    });
 
-  assert.equal(acks.length, 1);
-  assert.equal(typeof acks[0]!.body.error, "string");
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await assert.rejects(runGrantDrain());
+  }
+  assert.equal(pullRequests, 0);
+  assert.equal(ackRequests, 0);
+  assert.equal(sent.length, 0);
+
+  failGrants = false;
+  assert.equal(await runGrantDrain(), 1);
+  assert.equal(sent.length, 1);
+  assert.equal(ackRequests, 1);
+
+  await as("alice", "/messages", { channel: "work", text: "Do not drop me (me)." });
+  let failMe = true;
+  let meRequests = 0;
+  pullRequests = 0;
+  ackRequests = 0;
+  sent.length = 0;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const { pathname } = new URL(request.url);
+    if (pathname.endsWith("/me")) {
+      meRequests += 1;
+      if (failMe) return new Response("{}", { status: 500 });
+    }
+    if (pathname.endsWith("/watchers/matches")) pullRequests += 1;
+    if (pathname.endsWith("/ack")) ackRequests += 1;
+    return await inner(request);
+  };
+
+  const runMeDrain = () =>
+    drainMatches({
+      from: fakeFrom((address) => void sent.push(address)),
+      resolve: () => [{ can: "all", profile: "alpha", sessionAddress: "alpha:t1" }],
+      session: async ({ profile }) => ({ can: "all", profile }),
+      settings: { profile: "helper-me-recovery" },
+      wait: 25,
+    });
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await assert.rejects(runMeDrain());
+  }
+  assert.equal(meRequests, 5);
+  assert.equal(pullRequests, 0);
+  assert.equal(ackRequests, 0);
+  assert.equal(sent.length, 0);
+
+  failMe = false;
+  assert.equal(await runMeDrain(), 1);
+  assert.equal(sent.length, 1);
+  assert.equal(ackRequests, 1);
 });
 
 test("wake typing overlaps with wakeContext(), finishes before send(), and typing failure does not fail delivery", async () => {
@@ -270,6 +331,48 @@ test("multi-tenant resolvedDeliveries overlaps fresh session grant checks while 
   assert.match(sent[1]!, /\/beta:t1$/u);
 });
 
+test("multi-tenant resolvedDeliveries bounds concurrent grant checks to 8 while preserving order", async () => {
+  const { as } = await startBoard();
+  await runTool(
+    defineBoardWatchTool(settings),
+    { channel: "work", instructions: "Handle it." },
+    { callId: "w1" },
+  );
+  await as("alice", "/messages", { channel: "work", text: "Fan out." });
+
+  const totalTargets = 24;
+  const targets = Array.from({ length: totalTargets }, (_, index) => ({
+    can: "all" as const,
+    profile: `agent-${String(index).padStart(2, "0")}`,
+    sessionAddress: `agent-${String(index).padStart(2, "0")}:t1`,
+  }));
+
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const sent: string[] = [];
+
+  const dispatched = await drainMatches({
+    from: fakeFrom((address) => void sent.push(address)),
+    resolve: () => targets,
+    session: async ({ profile }) => {
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      return { can: "all", profile };
+    },
+    settings: settings(),
+    wait: 25,
+  });
+
+  assert.equal(dispatched, 1);
+  assert.equal(maxConcurrent, 8);
+  assert.equal(sent.length, totalTargets);
+  for (let index = 0; index < totalTargets; index += 1) {
+    assert.match(sent[index]!, new RegExp(`/agent-${String(index).padStart(2, "0")}:t1$`, "u"));
+  }
+});
+
 test("wake and deliver record distinct pre-send and send OpenTelemetry spans", async () => {
   const recorded: { readonly name: string; readonly attributes: Record<string, unknown> }[] = [];
   const tracer = {
@@ -432,20 +535,29 @@ test("stranded-session recovery records sendStartedAt and sendMs from the succes
     await as("alice", "/messages", { channel: "work", text: "Recover me." });
 
     let attempts = 0;
+    let firstSendPerfStart = 0;
+    let endFinishedAt = 0;
     let retryStartedAt = 0;
+    let retryDurationMs = 0;
+    let totalDurationMs = 0;
     const from = fromOf(() => ({
       end: async () => {
         await new Promise((resolve) => setTimeout(resolve, 60));
+        endFinishedAt = Date.now();
       },
       respond: async () => undefined,
       send: async () => {
         attempts += 1;
         if (attempts === 1) {
+          firstSendPerfStart = performance.now();
           await new Promise((resolve) => setTimeout(resolve, 50));
           throw new SessionStrandedError({});
         }
         retryStartedAt = Date.now();
+        const retryPerfStart = performance.now();
         await new Promise((resolve) => setTimeout(resolve, 25));
+        retryDurationMs = performance.now() - retryPerfStart;
+        totalDurationMs = performance.now() - firstSendPerfStart;
       },
     }));
 
@@ -458,10 +570,13 @@ test("stranded-session recovery records sendStartedAt and sendMs from the succes
     const sendStartedAt = record.fields?.sendStartedAt as number;
     const sendMs = record.fields?.sendMs as number;
     assert.ok(
-      Math.abs(sendStartedAt - retryStartedAt) < 25,
-      `expected sendStartedAt (${sendStartedAt}) near retryStartedAt (${retryStartedAt})`,
+      sendStartedAt >= endFinishedAt && sendStartedAt <= retryStartedAt,
+      `expected sendStartedAt (${sendStartedAt}) between endFinishedAt (${endFinishedAt}) and retryStartedAt (${retryStartedAt})`,
     );
-    assert.ok(sendMs >= 20 && sendMs < 60, `expected retry sendMs in [20, 60), got ${sendMs}`);
+    assert.ok(
+      sendMs >= Math.floor(retryDurationMs) - 1 && sendMs < totalDurationMs - 50,
+      `expected retry sendMs (${sendMs}) to match retry (${Math.round(retryDurationMs)}ms) and exclude failed attempt + recovery (${Math.round(totalDurationMs)}ms)`,
+    );
   } finally {
     setLogRecordSubscriber(undefined);
     if (prevLevel === undefined) delete process.env.EVE_LOG_LEVEL;
