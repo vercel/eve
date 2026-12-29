@@ -32,7 +32,11 @@ import {
   enterSessionProjectionAt,
 } from "#harness/session-machine/current.js";
 import { captureLogRecords } from "#testing/log-records.js";
-import { extractCausalDag, VirtualClock } from "#testing/perf-invariants.js";
+import {
+  assertFailFastCancellation,
+  extractCausalDag,
+  VirtualClock,
+} from "#testing/perf-invariants.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { foldLine } from "#protocol/session-projection/fold.js";
 import type { HookContext } from "#definitions/authoring/hook.js";
@@ -1864,39 +1868,51 @@ describe("live caching and metadataOnly", () => {
   });
 
   it("aborts sibling restoreStack stages on failure and settles all installStack hooks before rethrowing in registration order", async () => {
-    const restoreCtx = new ContextContainer();
-    restoreCtx.set(SessionIdKey, `restore-abort-${Math.random()}`);
-    let siblingSignal: AbortSignal | undefined;
-    const siblingGate = Promise.withResolvers<void>();
-    const restoreHarness: HarnessStack = {
-      activeStages: 0,
-      layers: [
-        {
-          id: "failing-tools",
-          label: "failing-tools",
-          resolveTools: async () => {
-            throw new Error("restore-tools-boom");
-          },
-        },
-        {
-          id: "slow-instr",
-          label: "slow-instr",
-          resolveSystem: async (run, below) => {
-            siblingSignal = run.where.signal;
-            await siblingGate.promise;
-            return await below();
-          },
-        },
-      ],
-      naked: false,
-    };
-    await expect(
-      contextStorage.run(restoreCtx, () =>
-        restoreDefinitions(restoreCtx, { harness: restoreHarness }),
-      ),
-    ).rejects.toThrow("restore-tools-boom");
-    expect(siblingSignal?.aborted).toBe(true);
-    siblingGate.resolve();
+    await assertFailFastCancellation(
+      ["restore:tool", "restore:instr", "restore:ann"],
+      async (enter) => {
+        const restoreCtx = new ContextContainer();
+        restoreCtx.set(SessionIdKey, `restore-abort-${Math.random()}`);
+        restoreCtx.set(SessionKey, {
+          auth: { current: null, initiator: null },
+          sessionId: restoreCtx.get(SessionIdKey),
+        } as never);
+        enterSessionProjection(restoreCtx, undefined);
+        const restoreHarness: HarnessStack = {
+          activeStages: 0,
+          layers: [
+            {
+              id: "restore:tool",
+              label: "restore:tool",
+              resolveTools: async (run, below) => {
+                await enter("restore:tool", run.where.signal);
+                return await below();
+              },
+            },
+            {
+              id: "restore:instr",
+              label: "restore:instr",
+              resolveSystem: async (run, below) => {
+                await enter("restore:instr", run.where.signal);
+                return await below();
+              },
+            },
+            {
+              id: "restore:ann",
+              label: "restore:ann",
+              resolveAnnouncements: async (run, below) => {
+                await enter("restore:ann", run.where.signal);
+                return await below();
+              },
+            },
+          ],
+          naked: false,
+        };
+        await contextStorage.run(restoreCtx, () =>
+          restoreDefinitions(restoreCtx, { harness: restoreHarness }),
+        );
+      },
+    );
 
     const slowDone = Promise.withResolvers<void>();
     let slowFinished = false;
