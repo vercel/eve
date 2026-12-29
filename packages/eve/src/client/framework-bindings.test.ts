@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
-import { createElement } from "react";
+import { Activity, createElement } from "react";
 import { act, create as createRenderer } from "react-test-renderer";
 import { createEffect, createRoot, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -602,6 +602,101 @@ describe("the React binding", () => {
       await act(async () => renderer?.unmount());
     }
   });
+
+  it("retries initial mount resume when a React Activity hides during catch-up and reveals", async () => {
+    vi.useFakeTimers();
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const at = "2026-10-10T00:00:00.000Z";
+    const savedLines = linesOf(
+      testTurnFacts(0, "Restored after Activity reveal.", ["d_saved"]),
+      at,
+    );
+    const encoder = new TextEncoder();
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const request = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      signals.push(init?.signal);
+      const attempt = signals.length;
+      if (attempt === 1) {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              init?.signal?.addEventListener("abort", () => {
+                controller.error(init.signal?.reason);
+              });
+            },
+          }),
+          {
+            headers: {
+              [EVE_STREAM_TAIL_INDEX_HEADER]: String(savedLines.length - 1),
+              [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+            },
+          },
+        );
+      }
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(savedLines.map((line) => `${JSON.stringify(line)}\n`).join("")),
+            );
+            init?.signal?.addEventListener("abort", () => {
+              controller.error(init.signal?.reason);
+            });
+          },
+        }),
+        {
+          headers: {
+            [EVE_STREAM_TAIL_INDEX_HEADER]: String(savedLines.length - 1),
+            [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+          },
+        },
+      );
+    });
+
+    let helpers: UseEveAgentReturn | undefined;
+    function Probe() {
+      helpers = useReactAgent({
+        baseUrl: "https://eve.test",
+        initialSession: { sessionId: "session_1", streamIndex: 0 },
+        followWhile: () => false,
+        resume: true,
+      });
+      return null;
+    }
+
+    let renderer: ReturnType<typeof createRenderer> | undefined;
+    try {
+      await act(async () => {
+        renderer = createRenderer(
+          createElement(Activity, { mode: "visible", children: createElement(Probe) }),
+        );
+      });
+      await flushMount();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(helpers?.status).toBe("resuming");
+      expect(helpers?.messages).toEqual([]);
+
+      await act(async () => {
+        renderer?.update(
+          createElement(Activity, { mode: "hidden", children: createElement(Probe) }),
+        );
+      });
+      await flushMount();
+      expect(signals[0]?.aborted).toBe(true);
+
+      await act(async () => {
+        renderer?.update(
+          createElement(Activity, { mode: "visible", children: createElement(Probe) }),
+        );
+      });
+      await flushMount();
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(helpers?.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+      expect(helpers?.status).toBe("idle");
+    } finally {
+      await act(async () => renderer?.unmount());
+    }
+  });
 });
 
 describe("the Solid binding", () => {
@@ -935,7 +1030,9 @@ describe("the Vue binding", () => {
         resume: true,
       }),
     )!;
+    expect(resetBinding.status.value).toBe("resuming");
     resetBinding.newSession();
+    expect(resetBinding.status.value).toBe("idle");
     await Promise.resolve();
     expect(fetch).not.toHaveBeenCalled();
     resetScope.stop();
@@ -952,12 +1049,14 @@ describe("the Vue binding", () => {
         resume: true,
       }),
     )!;
+    expect(replacedBinding.status.value).toBe("resuming");
     await replacedBinding.replaceSession({
       session: { sessionId: "session_2", streamIndex: events.length },
       events,
     });
     expect(fetch).not.toHaveBeenCalled();
     expect(replacedBinding.session.value?.sessionId).toBe("session_2");
+    expect(replacedBinding.status.value).toBe("idle");
     replacedScope.stop();
   });
 
@@ -975,5 +1074,37 @@ describe("the Vue binding", () => {
     await vi.waitFor(() => expect(server.reading).toBe(1));
     scope.stop();
     await vi.waitFor(() => expect(server.reading).toBe(0));
+  });
+
+  it("reports resuming and blocks synchronous submissions until deferred mount resume catches up", async () => {
+    vi.stubGlobal("window", {});
+    const server = agent();
+    server.append(testTurnFacts(0, "Saved reply.", ["d_saved"]));
+    const prepareSend = vi.fn((input) => input);
+    const scope = effectScope();
+    try {
+      const binding = scope.run(() =>
+        useVueAgent({
+          baseUrl: "https://eve.test",
+          initialSession: { sessionId: "session_1", streamIndex: 0 },
+          resume: true,
+          prepareSend,
+        }),
+      )!;
+      expect(binding.status.value).toBe("resuming");
+      const earlySend = binding.send("Too early");
+      const earlyRespond = binding.respond([{ interactionId: "i_1", text: "Early answer" }]);
+      await expect(earlySend).rejects.toThrow("eve session is resuming.");
+      await expect(earlyRespond).rejects.toThrow("eve session is resuming.");
+      expect(prepareSend).not.toHaveBeenCalled();
+
+      await vi.waitFor(() => expect(binding.messages.value).toHaveLength(2));
+      expect(binding.status.value).toBe("idle");
+
+      await binding.send("After catch-up");
+      expect(prepareSend).toHaveBeenCalledTimes(1);
+    } finally {
+      scope.stop();
+    }
   });
 });

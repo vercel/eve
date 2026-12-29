@@ -1,9 +1,11 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { AppDataMap } from "#protocol/session-projection/public-view.js";
+import type { MessageContent } from "#shared/message-content.js";
 import { shallowRef, computed, onScopeDispose, type ComputedRef } from "vue";
 
+import type { ClientSession } from "#client/session.js";
 import type { SessionStoreSnapshot } from "#client/session-store.js";
-import type { ClientSessionState } from "#client/types.js";
+import type { ClientSessionState, RespondTurnOptions, SendTurnOptions } from "#client/types.js";
 import type {
   EveAgentBindingOptions,
   EveAgentCommands,
@@ -89,6 +91,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
 ): UseEveAgentReturn<TData> {
   const controller = createEveAgentController<TData>(options, { prewarmInStore: true });
   const snapshot = shallowRef<SessionStoreSnapshot<TData>>(controller.snapshot());
+  const deferredResume = shallowRef("window" in globalThis && options.resume === true);
 
   if ("window" in globalThis) {
     let disposed = false;
@@ -99,10 +102,12 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
       if (disposed) return;
       controller.start();
       if (options.resume) void controller.resumeOnMount().catch(() => {});
+      deferredResume.value = false;
     });
 
     onScopeDispose(() => {
       disposed = true;
+      deferredResume.value = false;
       controller.cancelMountResume();
       unsubscribe();
       controller.stop();
@@ -111,12 +116,32 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
 
   return {
     ...controller.commands,
+    newSession: () => {
+      deferredResume.value = false;
+      controller.commands.newSession();
+    },
+    replaceSession: (nextSnapshot, replaceOptions) => {
+      const result = controller.commands.replaceSession(nextSnapshot, replaceOptions);
+      if (!controller.mountResumePending) deferredResume.value = false;
+      return result;
+    },
+    send: <TOutput = unknown>(message: MessageContent, sendOptions?: SendTurnOptions<TOutput>) =>
+      deferredResume.value
+        ? Promise.reject(new Error("eve session is resuming."))
+        : controller.commands.send(message, sendOptions),
+    respond: <TOutput = unknown>(
+      answers: Parameters<ClientSession["respond"]>[0],
+      respondOptions?: RespondTurnOptions<TOutput>,
+    ) =>
+      deferredResume.value
+        ? Promise.reject(new Error("eve session is resuming."))
+        : controller.commands.respond(answers, respondOptions),
     messages: computed(() => snapshot.value.messages),
     agents: computed(() => snapshot.value.agents),
     view: computed(() => snapshot.value.view),
     error: computed(() => snapshot.value.error),
     events: computed(() => snapshot.value.events),
     session: computed(() => snapshot.value.session),
-    status: computed(() => snapshot.value.status),
+    status: computed(() => (deferredResume.value ? "resuming" : snapshot.value.status)),
   };
 }

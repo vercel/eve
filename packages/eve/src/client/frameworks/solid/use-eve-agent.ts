@@ -105,6 +105,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
   const unsubscribe = controller.subscribe(() => setSnapshot(controller.snapshot()));
 
   onCleanup(() => {
+    controller.cancelMountResume();
     unsubscribe();
     controller.stop();
   });

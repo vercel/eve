@@ -6,6 +6,7 @@ import {
   type SessionStoreSnapshot,
 } from "#client/session-store.js";
 import { resolveEveAgentBaseUrl } from "#client/agent-base-url.js";
+import { isAbortError } from "#client/session-store-helpers.js";
 import type { SessionSnapshot } from "#client/types.js";
 import type {
   EveAgentBindingOptions,
@@ -47,6 +48,8 @@ export function createEveAgentController<TData extends AppDataMap = AppDataMap>(
   const prewarmInStore = policy.prewarmInStore !== false;
   let current = initial;
   let mountResumePending = initial.resume === true;
+  let activeMountResume: Promise<void> | undefined;
+  let stopGeneration = 0;
 
   const store = new SessionStore<TData>({
     auth: initial.auth,
@@ -86,6 +89,7 @@ export function createEveAgentController<TData extends AppDataMap = AppDataMap>(
 
   const cancelMountResume = (): void => {
     mountResumePending = false;
+    activeMountResume = undefined;
   };
 
   const commands: EveAgentCommands = {
@@ -120,12 +124,32 @@ export function createEveAgentController<TData extends AppDataMap = AppDataMap>(
       applyCallbacks(next);
     },
     start: () => attachSessionStore(store),
-    stop: () => detachSessionStore(store),
+    stop: () => {
+      stopGeneration += 1;
+      detachSessionStore(store);
+    },
     resumeOnMount: () => {
       if (!mountResumePending || initial.resume !== true) return Promise.resolve();
-      return store.resume().finally(() => {
-        mountResumePending = false;
-      });
+      const generation = stopGeneration;
+      const promise = store.resume();
+      activeMountResume = promise;
+      return promise.then(
+        () => {
+          if (activeMountResume === promise) {
+            activeMountResume = undefined;
+            mountResumePending = false;
+          }
+        },
+        (error: unknown) => {
+          if (activeMountResume === promise) {
+            activeMountResume = undefined;
+            if (stopGeneration === generation && !isAbortError(error)) {
+              mountResumePending = false;
+            }
+          }
+          throw error;
+        },
+      );
     },
     cancelMountResume,
     get mountResumePending() {
