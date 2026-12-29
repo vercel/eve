@@ -378,6 +378,7 @@ async function ensureMatchingSignOff(headline, body) {
   if (trailers.length === 0) return;
   const viewer = await fetchViewerIdentity();
   const login = viewer.login.toLowerCase();
+  if (login.endsWith("[bot]")) return;
   const allowedEmails = new Set([login + "@users.noreply.github.com"]);
   if (viewer.databaseId) {
     allowedEmails.add(String(viewer.databaseId) + "+" + login + "@users.noreply.github.com");

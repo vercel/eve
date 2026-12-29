@@ -416,3 +416,27 @@ test("fails closed before writes when viewer identity lookup errors", async () =
   assert.equal(await git(work, "rev-parse", "HEAD"), before.head);
   await assert.rejects(git(remote, "rev-parse", "--verify", "refs/heads/feature"));
 });
+
+test("skips DCO sign-off mismatch rejection for GitHub App bot viewers while still rejecting humans", async () => {
+  const botViewer = JSON.stringify({
+    login: "roboeve[bot]",
+    name: null,
+    email: "",
+    databaseId: 311457182,
+  });
+  const mismatch = "Signed-off-by: eve-builder <builder@vercel.com>";
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+
+  await assert.rejects(publish(work, ["-b", mismatch]), (error: unknown) => {
+    const { code, stderr } = error as { code: number; stderr: string };
+    assert.equal(code, 1);
+    assert.match(stderr, /Signed-off-by trailer does not match/u);
+    return true;
+  });
+
+  const { stdout } = await publish(work, ["-b", mismatch], {
+    FAKE_VIEWER: botViewer,
+  });
+  assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
+});
