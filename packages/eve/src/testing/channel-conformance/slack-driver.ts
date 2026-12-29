@@ -35,7 +35,6 @@ interface ResponseUrlBody {
 
 interface SlackMessageBody {
   readonly blocks?: readonly BlockKitBlock[];
-  readonly chunks?: readonly { readonly text?: string }[];
   readonly markdown_text?: string;
   readonly text?: string;
   readonly ts?: string;
@@ -97,8 +96,8 @@ export function slackDriver(
   function extractCallOptions(call: PlatformCall, prompt?: string): RenderedOption[] {
     const body = call.body as SlackMessageBody;
     const blocks = body.blocks;
-    if (blocks === undefined || blocks.length === 0) return [];
     const messageTs = messageTsOf(call);
+    if (blocks === undefined || blocks.length === 0 || messageTs === undefined) return [];
     const actions = extractMessageActions({
       blocks,
       channelId: CHANNEL,
@@ -202,12 +201,14 @@ export function slackDriver(
       });
     },
     findOptions(call, prompt) {
+      if (!isOkResponse(call)) return undefined;
       const body = call.body as SlackMessageBody;
       if (!isMessageWrite(call) || body.blocks === undefined) return undefined;
       if (!JSON.stringify(body.blocks).includes(prompt)) return undefined;
       return extractCallOptions(call, prompt);
     },
     shownMessage(call) {
+      if (!isOkResponse(call)) return undefined;
       const responded = call.body as ResponseUrlBody;
       if (call.method === "response_url" && responded.delete_original === true) {
         return { id: responded.message_ts, options: [], removed: true, text: "" };
@@ -215,6 +216,7 @@ export function slackDriver(
       if (!isMessageWrite(call)) return undefined;
       const body = call.body as SlackMessageBody;
       const id = messageTsOf(call);
+      if (id === undefined) return undefined;
       return {
         id,
         links: linkTargets(body.blocks ?? []),
@@ -230,11 +232,9 @@ export function slackDriver(
         userId: PEOPLE[person].id,
       }),
     postedText(call: PlatformCall) {
-      if (!call.method.startsWith("chat.")) return undefined;
+      if (!isOkResponse(call) || !call.method.startsWith("chat.")) return undefined;
       const body = call.body as SlackMessageBody;
-      return (
-        body.markdown_text ?? body.text ?? body.chunks?.map((chunk) => chunk.text ?? "").join("")
-      );
+      return body.markdown_text ?? body.text;
     },
   };
 }
@@ -247,10 +247,20 @@ function isMessageWrite(call: PlatformCall): boolean {
   );
 }
 
-function messageTsOf(call: PlatformCall): string {
-  if (call.method === "chat.update") return (call.body as SlackMessageBody).ts!;
+function isOkResponse(call: PlatformCall): boolean {
+  const response = call.response;
+  return (
+    typeof response === "object" &&
+    response !== null &&
+    "ok" in response &&
+    (response as { readonly ok?: unknown }).ok === true
+  );
+}
+
+function messageTsOf(call: PlatformCall): string | undefined {
+  if (call.method === "chat.update") return (call.body as SlackMessageBody).ts;
   const response = call.response as { readonly message_ts?: string; readonly ts?: string };
-  return response.ts ?? response.message_ts!;
+  return response.ts ?? response.message_ts;
 }
 
 function blockTexts(value: unknown): string[] {

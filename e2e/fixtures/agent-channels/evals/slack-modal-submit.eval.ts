@@ -1,6 +1,9 @@
 import { defineEval } from "eve/evals";
 import { equals } from "eve/evals/expect";
-import { createSlackSimulator } from "eve/experimental/channels/slack/testing";
+import {
+  createSlackSimulator,
+  type SlackViewSubmissionRequestOptions,
+} from "eve/experimental/channels/slack/testing";
 
 const SIGNING_SECRET = "e2e-slack-signing-secret";
 
@@ -13,7 +16,7 @@ export default defineEval({
     });
 
     const submit = async (
-      stateValues: Readonly<Record<string, Readonly<Record<string, Record<string, unknown>>>>>,
+      stateValues: NonNullable<SlackViewSubmissionRequestOptions["stateValues"]>,
     ) => {
       const request = sim.viewSubmissionRequest({
         callbackId: "sales_review",

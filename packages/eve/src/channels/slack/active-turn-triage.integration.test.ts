@@ -115,7 +115,7 @@ describe("Slack onMessage Option A triage via ctx.activeTurn()", () => {
         waitUntil: (promise) => void pending.push(promise),
       });
       expect(response.status).toBe(200);
-      await Promise.allSettled(pending);
+      await Promise.all(pending);
     };
 
     try {
@@ -130,7 +130,9 @@ describe("Slack onMessage Option A triage via ctx.activeTurn()", () => {
         }),
       );
 
-      await waitFor(() => (seenPrompts.length >= 1 ? true : undefined));
+      await sim.waitForCall(
+        (call) => call.method === "chat.postMessage" && call.body.channel === "C01",
+      );
 
       await postSlack(
         sim.messageRequest({

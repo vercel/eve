@@ -1,5 +1,4 @@
 // @linux-only: Slack stop protocol
-import { createHmac } from "node:crypto";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
@@ -7,22 +6,21 @@ import { describe, expect, it, vi } from "vitest";
 import { createChannelOperations } from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
+import { slackChannel, type SlackChannelConfig } from "#channels/slack/slackChannel.js";
+import { createSlackSimulator } from "#channels/slack/testing/index.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { markMockModel } from "#internal/mock-model-identity.js";
 import {
   createBundledRuntimeCompiledArtifactsSource,
   resolveSessionAgentFromSource,
 } from "#execution/session/runtime-artifacts-source.js";
-import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult } from "#testing/scripted-model.js";
-import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
-import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { slackChannel, type SlackChannelConfig } from "#channels/slack/slackChannel.js";
+import { markMockModel } from "#internal/mock-model-identity.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 
-const SECRET = "slack-stop-integration-secret";
 const CHANNEL_ID = "C_STOP_INT";
 const THREAD_TS = "1700000000.000001";
 const TEAM_ID = "T_INT";
@@ -53,29 +51,6 @@ async function waitForReleaseOrAbort(
   return textStreamResult(input.text);
 }
 
-function signedEventRequest(event: Record<string, unknown>, eventId: string): Request {
-  const body = JSON.stringify({
-    api_app_id: "A_INT",
-    authorizations: [{ is_bot: true, team_id: TEAM_ID, user_id: BOT_ID }],
-    event,
-    event_id: eventId,
-    event_time: 1_783_536_983,
-    team_id: TEAM_ID,
-    type: "event_callback",
-  });
-  const ts = String(Math.floor(Date.now() / 1000));
-  const sig = `v0=${createHmac("sha256", SECRET).update(`v0:${ts}:${body}`).digest("hex")}`;
-  return new Request("https://agent.example.com/eve/v1/slack", {
-    body,
-    headers: {
-      "content-type": "application/json",
-      "x-slack-request-timestamp": ts,
-      "x-slack-signature": sig,
-    },
-    method: "POST",
-  });
-}
-
 async function runWithSlackRuntime(
   input: {
     readonly doStream: MockLanguageModelV4["doStream"];
@@ -91,19 +66,12 @@ async function runWithSlackRuntime(
     readonly stop: (user: string, eventId: string) => Promise<void>;
   }) => Promise<void>,
 ): Promise<void> {
-  const calls: Array<{ readonly body: Record<string, unknown>; readonly method: string }> = [];
-  const settledOutcomes: string[] = [];
-  const slackFetch = vi.fn(async (request: string | URL | Request, init?: RequestInit) => {
-    const req = request instanceof Request ? request : new Request(request, init);
-    calls.push({
-      body: decodeSlackApiBody(await req.text(), req.headers.get("content-type")) as Record<
-        string,
-        unknown
-      >,
-      method: new URL(req.url).pathname.split("/").at(-1)!,
-    });
-    return Response.json({ ok: true, ts: `1700000001.00000${calls.length}` });
+  const sim = createSlackSimulator({
+    botUserId: BOT_ID,
+    channels: [{ id: CHANNEL_ID, kind: "public", name: "stop-int" }],
+    teamId: TEAM_ID,
   });
+  const settledOutcomes: string[] = [];
   const model = markMockModel(
     new MockLanguageModelV4({
       doStream: input.doStream,
@@ -112,8 +80,7 @@ async function runWithSlackRuntime(
     }),
   );
   const channel = slackChannel({
-    api: { fetch: slackFetch },
-    credentials: { botToken: "xoxb-int", signingSecret: SECRET },
+    ...sim.channelOptions(),
     ...(input.onStop !== undefined && { onStop: input.onStop }),
   });
   const app = await createTestRuntime({
@@ -144,9 +111,9 @@ async function runWithSlackRuntime(
       const route = channel.routes.find((candidate) => candidate.method === "POST");
       if (!route || !isHttpRouteDefinition(route)) throw new Error("Expected POST route");
       const operations = createChannelOperations({ adapter, channelName: "slack", runtime });
-      const post = async (event: Record<string, unknown>, eventId: string) => {
+      const post = async (request: Request) => {
         const pending: Promise<unknown>[] = [];
-        const response = await route.handler(signedEventRequest(event, eventId), {
+        const response = await route.handler(request, {
           ...mockAgentRouteArgs(),
           ...operations,
           attachSession: vi.fn() as never,
@@ -158,22 +125,20 @@ async function runWithSlackRuntime(
         expect(response.status).toBe(200);
         await Promise.all(pending);
       };
-      const methods = (name: string) => calls.filter((call) => call.method === name);
+      const methods = (name: string) => sim.calls.filter((call) => call.method === name);
 
       await body({
         mention: (text, eventId, ts = THREAD_TS) =>
           post(
-            {
-              channel: CHANNEL_ID,
-              channel_type: "channel",
-              event_ts: ts,
-              text: `<@${BOT_ID}> ${text}`,
-              ...(ts !== THREAD_TS && { thread_ts: THREAD_TS }),
+            sim.messageRequest({
+              channelId: CHANNEL_ID,
+              eventId,
+              mention: true,
+              text,
+              ...(ts !== THREAD_TS && { threadTs: THREAD_TS }),
               ts,
-              type: "app_mention",
-              user: "U_ALICE",
-            },
-            eventId,
+              userId: "U_ALICE",
+            }),
           ),
         postedReplies: () => methods("chat.postMessage").map((call) => call.body.markdown_text),
         runtime,
@@ -181,15 +146,13 @@ async function runWithSlackRuntime(
         settledOutcomes,
         stop: (user, eventId) =>
           post(
-            {
-              channel: CHANNEL_ID,
-              event_ts: "1700000000.500000",
-              streaming_message_ts: [],
-              thread_ts: THREAD_TS,
-              type: "agent_session_stopped",
-              user,
-            },
-            eventId,
+            sim.stopRequest({
+              channelId: CHANNEL_ID,
+              eventId,
+              streamingMessageTs: [],
+              threadTs: THREAD_TS,
+              userId: user,
+            }),
           ),
       });
     } finally {
