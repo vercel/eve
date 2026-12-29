@@ -250,7 +250,11 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
     const legacyAlias = legacySessionAliasToken(parsed.sessionId);
     const existingAdopted = await io.resolveContinuationAlias(legacyAlias);
     if (existingAdopted !== undefined) {
-      await resumeConfirmHook(parsed.confirmToken, { ok: true }, options.resumeHook);
+      await resumeConfirmHook(
+        parsed.confirmToken,
+        { kind: "activated", ok: true, successorRunId: existingAdopted },
+        options.resumeHook,
+      );
       return { adopted: true, runId: existingAdopted, sessionId: existingAdopted };
     }
 
@@ -323,7 +327,11 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
       if (error instanceof ContinuationAliasConflictError) {
         const winner = await io.resolveContinuationAlias(legacyAlias);
         if (winner !== undefined) {
-          await resumeConfirmHook(parsed.confirmToken, { ok: true }, options.resumeHook);
+          await resumeConfirmHook(
+            parsed.confirmToken,
+            { kind: "activated", ok: true, successorRunId: winner },
+            options.resumeHook,
+          );
           return { adopted: true, runId: winner, sessionId: winner };
         }
       }
@@ -334,7 +342,11 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
       await io.bindContinuationAlias(newRunId, token);
     }
 
-    await resumeConfirmHook(parsed.confirmToken, { ok: true }, options.resumeHook);
+    await resumeConfirmHook(
+      parsed.confirmToken,
+      { kind: "activated", ok: true, successorRunId: newRunId },
+      options.resumeHook,
+    );
 
     const buffered = collectBufferedPayloads(parsed.bufferedPayloads, parsed.delivery);
     let posted = 0;

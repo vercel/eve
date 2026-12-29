@@ -100,30 +100,32 @@ export function createLegacyWorkflowDrainRuntime(
     await workflowCallbacks.resumeRunnableHook(token, payload);
   };
 
-  const triggerLegacyPrewarm = (
+  const triggerLegacyPrewarm = async (
     ownerRunId: string,
     sessionId: string,
     metadata: unknown,
     targetDeploymentId: string,
-  ): void => {
-    if (metadata === undefined || nativeUpgradeOwners.has(ownerRunId)) return;
-    if (!isLegacyPre31Metadata(metadata)) {
+  ): Promise<void> => {
+    if (nativeUpgradeOwners.has(ownerRunId)) return;
+    if (metadata !== undefined && !isLegacyPre31Metadata(metadata)) {
       if (nativeUpgradeOwners.size >= LEGACY_OWNER_CACHE_LIMIT) nativeUpgradeOwners.clear();
       nativeUpgradeOwners.add(ownerRunId);
       return;
     }
-    void withWorld(async (world) => {
-      const ownerRun = await world.runs
-        .get(ownerRunId, { resolveData: "none" })
-        .catch(() => undefined);
-      if (ownerRun?.deploymentId === undefined || ownerRun.deploymentId === targetDeploymentId) {
-        return;
-      }
-      await resumeHookTarget(
-        sessionInboxHookToken(sessionCommandHookToken(sessionId)),
-        createLegacyPrewarmPayload(ownerRunId, targetDeploymentId),
-      );
-    }).catch(() => undefined);
+    try {
+      await withWorld(async (world) => {
+        const ownerRun = await world.runs
+          .get(ownerRunId, { resolveData: "none" })
+          .catch(() => undefined);
+        if (ownerRun?.deploymentId === undefined || ownerRun.deploymentId === targetDeploymentId) {
+          return;
+        }
+        await resumeHookTarget(
+          sessionInboxHookToken(sessionCommandHookToken(sessionId)),
+          createLegacyPrewarmPayload(ownerRunId, targetDeploymentId),
+        );
+      });
+    } catch {}
   };
 
   const dispatchToToken = async <TCommand extends SessionCommand>(
@@ -181,7 +183,7 @@ export function createLegacyWorkflowDrainRuntime(
     }
 
     if (command.kind === "send" && observedRevision !== undefined) {
-      triggerLegacyPrewarm(hook.runId, sessionId, metadata, observedRevision);
+      await triggerLegacyPrewarm(hook.runId, sessionId, metadata, observedRevision);
     }
 
     return activeCommandResult(command, sessionId);

@@ -300,7 +300,12 @@ describe("1.30 -> WorldActor handoff adoption and legacy drain", () => {
     if (!adopted.adopted) throw new Error("Expected adoption to succeed");
     expect(adopted.runId.startsWith("wrun_")).toBe(true);
     expect(adopted.runId).not.toBe(oldSessionId);
-    expect(confirmations).toEqual([{ payload: { ok: true }, token: confirmToken }]);
+    expect(confirmations).toEqual([
+      {
+        payload: { kind: "activated", ok: true, successorRunId: adopted.runId },
+        token: confirmToken,
+      },
+    ]);
 
     const newRun = await world.runs.get(adopted.runId, { resolveData: "none" });
     expect((newRun as { readonly workflowName?: string }).workflowName).toBe(WORKFLOW_NAME);
