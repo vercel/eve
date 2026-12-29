@@ -360,7 +360,6 @@ test("preserves DCO whitespace matching rules across single and multiple sign-of
   await writeFile(join(work, "file.txt"), "edited\n");
   await git(work, "add", "file.txt");
 
-  // Extra space after colon makes DCO see name " Alice" instead of "Alice"
   await assert.rejects(
     publish(work, ["-b", "Signed-off-by:  Alice <alice@example.test>"]),
     (error: unknown) => {
@@ -371,7 +370,6 @@ test("preserves DCO whitespace matching rules across single and multiple sign-of
     },
   );
 
-  // Missing space before < is ignored by DCO, leaving only the wrong sign-off
   await assert.rejects(
     publish(work, [
       "-b",
@@ -385,7 +383,6 @@ test("preserves DCO whitespace matching rules across single and multiple sign-of
     },
   );
 
-  // Valid multiple-signature control: DCO accepts when any matching sign-off is present
   const { stdout } = await publish(work, [
     "-b",
     "Signed-off-by: Wrong <bad@example.test>\nSigned-off-by: Alice <alice@example.test>",
