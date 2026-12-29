@@ -1,0 +1,321 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+
+import {
+  createBoardChannel,
+  drainMatches,
+  type BoardChannelState,
+} from "../extension/lib/board-channel.ts";
+
+const otelApi = createRequire(import.meta.url)("../../eve/node_modules/@opentelemetry/api") as {
+  readonly trace: {
+    disable(): void;
+    setGlobalTracerProvider(provider: unknown): void;
+  };
+};
+import { createBoardClient } from "../extension/lib/client.ts";
+import { defineBoardWatchTool } from "../extension/lib/tools.ts";
+import { fakeFrom, runTool, startBoard } from "./helpers.ts";
+
+const settings = () => ({ profile: "helper" });
+
+interface AdapterChannel {
+  readonly adapter: {
+    createAdapterContext(base: { state: BoardChannelState; session: unknown }): unknown;
+    deliver(
+      payload: unknown,
+      ctx: unknown,
+    ): Promise<{ readonly context?: readonly string[]; readonly message?: unknown } | undefined>;
+  };
+}
+
+const adapterOf = (channel: unknown) => channel as AdapterChannel;
+
+test("drainMatches overlaps deployment.me() with deployment.matches()", async () => {
+  await startBoard();
+  const events: string[] = [];
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const { pathname } = new URL(request.url);
+    const step = pathname.endsWith("/me")
+      ? "me"
+      : pathname.endsWith("/watchers/matches")
+        ? "matches"
+        : undefined;
+    if (step === undefined) return await inner(request);
+    inFlight += 1;
+    maxConcurrent = Math.max(maxConcurrent, inFlight);
+    events.push(`${step}:start`);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const response = await inner(request);
+    events.push(`${step}:end`);
+    inFlight -= 1;
+    return response;
+  };
+
+  await drainMatches({
+    from: fakeFrom(() => undefined),
+    settings: { profile: "overlap-test" },
+  });
+
+  assert.equal(maxConcurrent, 2);
+  assert.ok(events.indexOf("matches:start") < events.indexOf("me:end"));
+});
+
+test("drainMatches acks leased matches with an error when deployment.me() fails", async () => {
+  const { as } = await startBoard();
+  await runTool(
+    defineBoardWatchTool(settings),
+    { channel: "work", instructions: "Handle it." },
+    { callId: "w1" },
+  );
+  await as("alice", "/messages", { channel: "work", text: "Lease me." });
+
+  const acks: { readonly body: Record<string, unknown>; readonly path: string }[] = [];
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const { pathname } = new URL(request.url);
+    if (pathname.endsWith("/me")) return new Response("{}", { status: 500 });
+    if (pathname.endsWith("/ack")) {
+      acks.push({
+        body: (await request.clone().json()) as Record<string, unknown>,
+        path: pathname,
+      });
+    }
+    return await inner(request);
+  };
+
+  await assert.rejects(
+    drainMatches({
+      from: fakeFrom(() => undefined),
+      settings: { profile: "helper-me-down" },
+      wait: 25,
+    }),
+  );
+
+  assert.equal(acks.length, 1);
+  assert.equal(typeof acks[0]!.body.error, "string");
+});
+
+test("wake typing runs concurrently without blocking send(), and typing failure does not fail delivery", async () => {
+  const { as } = await startBoard();
+  await runTool(
+    defineBoardWatchTool(settings),
+    { channel: "work", instructions: "Handle it." },
+    { callId: "w1" },
+  );
+  await as("alice", "/messages", { channel: "work", text: "Ping." });
+
+  let releaseTyping!: () => void;
+  const typingGate = new Promise<void>((resolve) => {
+    releaseTyping = resolve;
+  });
+  let typingStarted = false;
+  let sendCalledBeforeTypingFinished = false;
+  let typingFinished = false;
+
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url.includes("/typing")) {
+      typingStarted = true;
+      await typingGate;
+      typingFinished = true;
+      return new Response("{}", { status: 500 });
+    }
+    return await inner(request);
+  };
+
+  const sent: string[] = [];
+  const from = fakeFrom((address) => {
+    sent.push(address);
+    if (!typingFinished) {
+      sendCalledBeforeTypingFinished = true;
+      releaseTyping();
+    }
+  });
+
+  const dispatched = await drainMatches({ from, settings: settings(), wait: 25 });
+
+  assert.equal(dispatched, 1);
+  assert.equal(sent.length, 1);
+  assert.equal(typingStarted, true);
+  assert.equal(sendCalledBeforeTypingFinished, true);
+  assert.equal(typingFinished, true);
+});
+
+test("deliver hook skips client.me() on first wake and overlaps client.me() with thread read on resumed wake", async () => {
+  const { as } = await startBoard();
+  const root = (await as("alice", "/messages", { channel: "dev", text: "post 1" })).message;
+  const reply1 = (await as("alice", "/messages", { re: root.id, text: "post 2" })).message;
+  const trigger1 = (await as("alice", "/messages", { re: root.id, text: "post 3" })).message;
+
+  const channel = adapterOf(createBoardChannel(settings));
+  const state: BoardChannelState = { channel: "dev", threadId: root.id };
+
+  const firstWakePaths: string[] = [];
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    firstWakePaths.push(new URL(request.url).pathname);
+    return await inner(request);
+  };
+
+  const first = await channel.adapter.deliver(
+    { message: "wake", state: { incomingMessageId: trigger1.id } },
+    channel.adapter.createAdapterContext({ session: { id: "s" }, state }),
+  );
+  globalThis.fetch = inner;
+
+  assert.equal(
+    firstWakePaths.some((path) => path.endsWith("/me")),
+    false,
+  );
+  assert.match(first?.context?.join("\n") ?? "", /post 1/u);
+  assert.match(first?.context?.join("\n") ?? "", /post 2/u);
+  assert.equal(state.lastDeliveredMessageId, trigger1.id);
+
+  await createBoardClient(settings()).reply(root.id, { text: "post 4 (mine)" });
+  await as("bob", "/messages", { re: root.id, text: "post 5 (bob)" });
+  const trigger2 = (await as("alice", "/messages", { re: root.id, text: "post 6" })).message;
+
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const { pathname } = new URL(request.url);
+    const tracked = pathname.endsWith("/me") || pathname.endsWith(`/messages/${root.id}`);
+    if (!tracked) return await inner(request);
+    inFlight += 1;
+    maxConcurrent = Math.max(maxConcurrent, inFlight);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const response = await inner(request);
+    inFlight -= 1;
+    return response;
+  };
+
+  const resumed = await channel.adapter.deliver(
+    { message: "wake", state: { incomingMessageId: trigger2.id } },
+    channel.adapter.createAdapterContext({ session: { id: "s" }, state }),
+  );
+
+  assert.equal(maxConcurrent, 2);
+  assert.match(resumed?.context?.join("\n") ?? "", /post 5 \(bob\)/u);
+  assert.doesNotMatch(resumed?.context?.join("\n") ?? "", /post 4 \(mine\)/u);
+  assert.equal(state.lastDeliveredMessageId, trigger2.id);
+  assert.ok(reply1.id);
+});
+
+test("multi-tenant resolvedDeliveries overlaps fresh session grant checks while preserving order and revocations", async () => {
+  const { as } = await startBoard();
+  await runTool(
+    defineBoardWatchTool(settings),
+    { channel: "work", instructions: "Handle it." },
+    { callId: "w1" },
+  );
+  await as("alice", "/messages", { channel: "work", text: "Hello team." });
+
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const sent: string[] = [];
+
+  const dispatched = await drainMatches({
+    from: fakeFrom((address) => void sent.push(address)),
+    resolve: () => [
+      { can: "all", profile: "alpha", sessionAddress: "alpha:t1" },
+      { can: "all", profile: "revoked", sessionAddress: "revoked:t1" },
+      { can: "all", profile: "beta", sessionAddress: "beta:t1" },
+    ],
+    session: async ({ profile }) => {
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      inFlight -= 1;
+      if (profile === "revoked") return null;
+      return { can: "all", profile };
+    },
+    settings: settings(),
+    wait: 25,
+  });
+
+  assert.equal(dispatched, 1);
+  assert.equal(maxConcurrent, 3);
+  assert.equal(sent.length, 2);
+  assert.match(sent[0]!, /\/alpha:t1$/u);
+  assert.match(sent[1]!, /\/beta:t1$/u);
+});
+
+test("wake and deliver record distinct pre-send and send OpenTelemetry spans", async () => {
+  const recorded: { readonly name: string; readonly attributes: Record<string, unknown> }[] = [];
+  const tracer = {
+    startActiveSpan(name: string, options: unknown, fn?: unknown) {
+      const callback = (typeof options === "function" ? options : fn) as (span: unknown) => unknown;
+      const opts = typeof options === "object" && options !== null ? options : {};
+      recorded.push({
+        attributes: { ...(opts as { attributes?: Record<string, unknown> }).attributes },
+        name,
+      });
+      const span = {
+        end() {},
+        setStatus() {
+          return span;
+        },
+      };
+      return callback(span);
+    },
+    startSpan() {
+      throw new Error("unused");
+    },
+  };
+  otelApi.trace.setGlobalTracerProvider({ getTracer: () => tracer });
+
+  try {
+    const { as } = await startBoard();
+    await runTool(
+      defineBoardWatchTool(settings),
+      { channel: "work", instructions: "Handle it." },
+      { callId: "w1" },
+    );
+    const posted = (await as("alice", "/messages", { channel: "work", text: "Trace me." })).message;
+
+    await drainMatches({
+      from: fakeFrom(() => undefined),
+      resolve: () => [{ can: "all", profile: "alpha", sessionAddress: "alpha:t1" }],
+      session: async ({ profile }) => ({ can: "all", profile }),
+      settings: settings(),
+      wait: 25,
+      wakeContext: async () => "extra context",
+    });
+
+    const channel = adapterOf(createBoardChannel(settings));
+    const state: BoardChannelState = { channel: "work", threadId: posted.id };
+    await channel.adapter.deliver(
+      { message: "wake", state: { incomingMessageId: posted.id } },
+      channel.adapter.createAdapterContext({ session: { id: "s" }, state }),
+    );
+
+    const names = recorded.map((span) => span.name);
+    for (const expected of [
+      "board.wake.pull",
+      "board.wake.grants",
+      "board.wake.typing",
+      "board.wake.context",
+      "board.wake.send",
+      "board.deliver.context",
+    ]) {
+      assert.ok(names.includes(expected), `expected span ${expected} in [${names.join(", ")}]`);
+    }
+    const sendSpan = recorded.find((span) => span.name === "board.wake.send");
+    assert.equal(sendSpan?.attributes["board.message_id"], posted.id);
+    assert.equal(sendSpan?.attributes["board.thread_id"], posted.id);
+    const deliverSpan = recorded.find((span) => span.name === "board.deliver.context");
+    assert.equal(deliverSpan?.attributes["board.resumed"], false);
+  } finally {
+    otelApi.trace.disable();
+  }
+});

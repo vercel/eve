@@ -325,41 +325,55 @@ async function wakeEvents(can?: Record<string, readonly ("read" | "post")[]>) {
   return { events, posted };
 }
 
-test("a wake shows Thinking... for 8 seconds before the turn is dispatched", async () => {
+test("a wake shows Thinking... for 8 seconds alongside dispatching the turn", async () => {
   const { events, posted } = await wakeEvents();
 
   assert.equal(events.length, 2);
-  assert.deepEqual((events[0] as { typing: unknown }).typing, {
+  const typing = events.find((event) => "typing" in (event as object)) as
+    | { typing: unknown; url: string }
+    | undefined;
+  const sent = events.find((event) => "send" in (event as object));
+  assert.deepEqual(typing?.typing, {
     lease: 8,
     status: "Thinking...",
   });
-  assert.match((events[0] as { url: string }).url, new RegExp(posted.id, "u"));
-  assert.ok("send" in (events[1] as object));
+  assert.match(typing?.url ?? "", new RegExp(posted.id, "u"));
+  assert.ok(sent !== undefined);
 });
 
-test("a wake that cannot learn who the agent is leases no matches", async () => {
-  await startBoard();
-  const requested: string[] = [];
+test("a wake that cannot learn who the agent is releases any leased matches with an error", async () => {
+  const { as } = await startBoard();
+  await runTool(
+    defineBoardWatchTool(settings),
+    { instructions: "Summarize it.", channel: "work" },
+    { callId: "c1" },
+  );
+  await as("alice", "/messages", { channel: "work", text: "Checkout is down." });
+  const acks: Record<string, unknown>[] = [];
   const inner = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const { pathname } = new URL(request.url);
-    requested.push(pathname);
     if (pathname.endsWith("/me")) return new Response("{}", { status: 500 });
+    if (pathname.endsWith("/ack")) {
+      acks.push((await request.clone().json()) as Record<string, unknown>);
+    }
     return await inner(request);
   };
 
   await assert.rejects(
-    drainMatches({ from: fakeFrom(() => undefined), settings: { profile: "wake-me-down" } }),
+    drainMatches({
+      from: fakeFrom(() => undefined),
+      settings: { profile: "wake-me-down" },
+      wait: 25,
+    }),
   );
 
-  assert.equal(
-    requested.some((path) => path.endsWith("/watchers/matches")),
-    false,
-  );
+  assert.equal(acks.length, 1);
+  assert.equal(typeof acks[0]!.error, "string");
 });
 
-test("a wake asks who the agent is before it pulls its matches", async () => {
+test("a wake overlaps learning who the agent is with pulling its matches", async () => {
   await startBoard();
   const order: string[] = [];
   const inner = globalThis.fetch;
@@ -384,7 +398,7 @@ test("a wake asks who the agent is before it pulls its matches", async () => {
     settings: { profile: "wake-order" },
   });
 
-  assert.deepEqual(order, ["me started", "me answered", "matches started"]);
+  assert.deepEqual(order, ["me started", "matches started", "me answered"]);
 });
 
 test("a match that delivers nothing shows no status", async () => {
