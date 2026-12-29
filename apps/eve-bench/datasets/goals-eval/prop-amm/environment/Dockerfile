@@ -8,9 +8,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     && rm -rf /var/lib/apt/lists/*
 
-# Agave v4.4.2 bundles cargo-build-sbf with Rust 1.89+ platform-tools (edition2024)
-# so the agent can validate with the same --bpf mode used during grading.
-RUN curl -sSfL https://release.anza.xyz/v4.4.2/install | sh
+# Agave v3.1.14 bundles cargo-build-sbf with platform-tools v1.52 (Rust 1.89.0,
+# edition2024, solana_rbpf 0.8.5 compatible) so the agent validates in --bpf mode.
+RUN curl -sSfL https://release.anza.xyz/v3.1.14/install | sh
 ENV PATH="/root/.local/share/solana/install/active_release/bin:${PATH}"
 
 WORKDIR /app
