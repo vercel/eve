@@ -247,7 +247,7 @@ export function createWorldAgentRuntime(
     tasksOf,
   });
   stopIfEnded = async (sessionId) => {
-    const record = await base.getRecord(sessionId);
+    const record = await base.getRecord(sessionId).catch(() => undefined);
     if (isEnded(record) && Object.keys(readChildSessionsState(record?.state)).length > 0) {
       await wrapped.stopTasks(sessionId);
     }

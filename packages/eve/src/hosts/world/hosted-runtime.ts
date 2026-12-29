@@ -1248,6 +1248,8 @@ export function createHostedWorldActorRuntimeInternal(
   const isRootCompiledRuntime = options.agent === undefined && ownSubagentTarget === undefined;
   const inFlightIdempotencyKeys = new Map<string, Promise<boolean>>();
   const childRuntimes = new Map<string, HostedWorldActorRuntime>();
+  const retiringChildRuntimes = new Set<HostedWorldActorRuntime>();
+  const activeQueueCalls = new Set<Promise<unknown>>();
   const sessionSubagentTargets = new Map<string, string | null>();
 
   const getOrCreateChildRuntime = (
@@ -1295,7 +1297,18 @@ export function createHostedWorldActorRuntimeInternal(
     if (childRuntimes.size > MAX_CHILD_RUNTIMES) {
       const oldest = childRuntimes.keys().next().value;
       if (oldest !== undefined) {
+        const evicted = childRuntimes.get(oldest);
         childRuntimes.delete(oldest);
+        if (evicted !== undefined) {
+          retiringChildRuntimes.add(evicted);
+          void evicted
+            .idle()
+            .catch(() => undefined)
+            .then(() => evicted.close().catch(() => undefined))
+            .finally(() => {
+              retiringChildRuntimes.delete(evicted);
+            });
+        }
       }
     }
     return created;
@@ -1610,7 +1623,7 @@ export function createHostedWorldActorRuntimeInternal(
               }
               return {
                 timeoutSeconds: Math.min(
-                  MAX_QUEUE_DELAY_SECONDS,
+                  3600,
                   Math.max(1, Math.ceil((record.idleTimeoutAt - currentNow) / 1000)),
                 ),
               };
@@ -3010,8 +3023,9 @@ export function createHostedWorldActorRuntimeInternal(
       unregisterHostRoute();
       inFlightIdempotencyKeys.clear();
       sessionSubagentTargets.clear();
-      const children = [...childRuntimes.values()];
+      const children = [...childRuntimes.values(), ...retiringChildRuntimes];
       childRuntimes.clear();
+      retiringChildRuntimes.clear();
       await Promise.all([
         inflight.allSettled(),
         ...children.map((child) => child.close().catch(() => undefined)),
@@ -3039,7 +3053,13 @@ export function createHostedWorldActorRuntimeInternal(
     },
     async handleQueueMessage(message, meta) {
       const { handleQueueMessage } = await ensureReady();
-      return await handleQueueMessage(message, meta);
+      const pending = handleQueueMessage(message, meta);
+      activeQueueCalls.add(pending);
+      try {
+        return await pending;
+      } finally {
+        activeQueueCalls.delete(pending);
+      }
     },
     async handleQueueRequest(request: Request): Promise<Response> {
       const { queueHandler } = await ensureReady();
@@ -3048,7 +3068,8 @@ export function createHostedWorldActorRuntimeInternal(
     idle: async () => {
       await Promise.all([
         inflight.allSettled(),
-        ...[...childRuntimes.values()].map((child) => child.idle()),
+        ...[...activeQueueCalls].map((call) => call.catch(() => undefined)),
+        ...[...childRuntimes.values(), ...retiringChildRuntimes].map((child) => child.idle()),
       ]);
     },
     async registerQueueHandler(): Promise<boolean> {
@@ -3058,6 +3079,9 @@ export function createHostedWorldActorRuntimeInternal(
     stepsRunning: (sessionId) => {
       let running = initializedActor?.stepsRunning(sessionId) ?? 0;
       for (const child of childRuntimes.values()) {
+        running += child.stepsRunning(sessionId);
+      }
+      for (const child of retiringChildRuntimes) {
         running += child.stepsRunning(sessionId);
       }
       return running;

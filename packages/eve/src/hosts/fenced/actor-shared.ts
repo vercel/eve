@@ -688,7 +688,13 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
   const projection = storedProjection(session.state);
   const ended = projection.view.session.status === "ended";
   const id = deliveryIdOf(taken);
-  const ik = taken?.idempotencyKey !== undefined ? `ik:${taken.idempotencyKey}` : undefined;
+  const ikOf = (entry: PendingDelivery | undefined): string | undefined => {
+    if (entry?.idempotencyKey === undefined) return undefined;
+    return entry.idempotencyBatchIndex !== undefined
+      ? `ik:${entry.idempotencyKey}#${entry.idempotencyBatchIndex}`
+      : `ik:${entry.idempotencyKey}`;
+  };
+  const ik = ikOf(taken);
   const takenIds = takenDeliveryIds(taken);
   const consumedPending =
     taken === undefined
@@ -699,9 +705,10 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
             const entryId = deliveryIdOf(entry);
             return entryId !== undefined && takenIds.has(entryId);
           });
-  const coalescedIdempotencyKeys = consumedPending.flatMap((entry) =>
-    entry.idempotencyKey !== undefined ? [`ik:${entry.idempotencyKey}`] : [],
-  );
+  const coalescedIdempotencyKeys = consumedPending.flatMap((entry) => {
+    const key = ikOf(entry);
+    return key !== undefined ? [key] : [];
+  });
   let pendingInputs = ended ? [] : withoutTakenDelivery(latest.pendingInputs, taken);
   const recordedIds = [
     ...new Set([

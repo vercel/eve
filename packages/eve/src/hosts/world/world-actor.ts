@@ -445,8 +445,13 @@ export class WorldAgentKeyMismatchError extends Error {
   }
 }
 
+const MAX_VISIBILITY_TIMEOUT_SECONDS = 3600;
+
 const delayUntil = (at: number, from: number) =>
   Math.min(MAX_QUEUE_DELAY_SECONDS, Math.max(1, Math.ceil((at - from) / 1000)));
+
+const visibilityDelayUntil = (at: number, from: number) =>
+  Math.min(MAX_VISIBILITY_TIMEOUT_SECONDS, delayUntil(at, from));
 
 interface WorldAlarmEntry {
   readonly agentKey?: string;
@@ -2036,7 +2041,8 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       }
       const runtime = await runtimeDeadline();
       return claimed(sessionId, async (local) => {
-        if (local.driving > 0) return { timeoutSeconds: delayUntil(now() + leaseMs, now()) };
+        if (local.driving > 0)
+          return { timeoutSeconds: visibilityDelayUntil(now() + leaseMs, now()) };
         const claim = await acquireOrEnqueue(sessionId, undefined, undefined, false, true).catch(
           (error: unknown) => {
             if (!(error instanceof WorldAgentKeyMismatchError)) throw error;
@@ -2068,11 +2074,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         if (!claim.acquired) {
           if (claim.ended === true) return undefined;
           if (isSessionLeaseActive(record, ts)) {
-            return { timeoutSeconds: delayUntil(record.leaseExpiresAt!, ts) };
+            return { timeoutSeconds: visibilityDelayUntil(record.leaseExpiresAt!, ts) };
           }
           const wakeDelay =
             record.wakeAt !== undefined && record.wakeAt > ts
-              ? delayUntil(record.wakeAt, ts)
+              ? visibilityDelayUntil(record.wakeAt, ts)
               : undefined;
           const drainDelay =
             input.reason === "handover"
@@ -2093,7 +2099,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         const finishedAt = now();
         const wakeDelay =
           result.wakeAt !== undefined && result.status === "parked"
-            ? delayUntil(result.wakeAt, finishedAt)
+            ? visibilityDelayUntil(result.wakeAt, finishedAt)
             : undefined;
         if (
           input.reason === "handover" &&

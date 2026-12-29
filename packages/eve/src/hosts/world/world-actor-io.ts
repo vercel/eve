@@ -310,9 +310,14 @@ export function absorb(
       id !== undefined &&
       (record.deliveredIds?.includes(id) === true ||
         pendingInputs.some((pending) => deliveryIdOf(pending) === id));
+    const batchIk =
+      ik !== undefined && entry.input.idempotencyBatchIndex !== undefined
+        ? `${ik}#${entry.input.idempotencyBatchIndex}`
+        : undefined;
     const sameKey =
       ik !== undefined &&
       (record.deliveredIds?.includes(ik) === true ||
+        (batchIk !== undefined && record.deliveredIds?.includes(batchIk) === true) ||
         pendingInputs.some(
           (pending) =>
             pending.idempotencyKey !== undefined &&
