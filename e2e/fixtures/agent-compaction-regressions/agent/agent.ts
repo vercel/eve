@@ -1,9 +1,15 @@
 import { e2eAgentConfig, e2eModel } from "@eve-e2e/config";
 import { defineAgent, type DefinedAgent } from "eve";
 import { mockModel, type MockModelRequest, type MockModelResponder } from "eve/evals";
+import { defineHarness, type EveModelMessage } from "eve/experimental/harness";
 import { defineDynamic } from "eve/models";
 
 import {
+  ANNOUNCEMENT_SPLICE_CASE,
+  ANNOUNCEMENT_SPLICE_PRESERVED_MARKER,
+  ANNOUNCEMENT_SPLICE_TEXT,
+  ANNOUNCEMENT_SPLICE_TURN1_MARKER,
+  ANNOUNCEMENT_SPLICE_TURN2_MARKER,
   COMPACTION_CHECKPOINT_TEXT,
   CONTENT_OUTPUT_COMPACTION_MARKER,
   CONTENT_OUTPUT_FILENAME,
@@ -32,7 +38,11 @@ const COMPACTION_PRESSURE_USAGE = {
 };
 const MAX_TOOL_CALLS = 10;
 
-type RegressionCase = "content-output-file-stub" | "redundant-tool-calls" | "task-survival";
+type RegressionCase =
+  | "compaction-announcement-splice"
+  | "content-output-file-stub"
+  | "redundant-tool-calls"
+  | "task-survival";
 
 interface SessionCaseState {
   regressionCase: RegressionCase | undefined;
@@ -73,6 +83,9 @@ function renderHistoryShape(request: MockModelRequest): string {
         return message.text.trim().length === 0 ? "assistant:tool-call" : "assistant:text";
       }
       if (message.text.startsWith(COMPACTION_CHECKPOINT_TEXT)) return "user:checkpoint";
+      if (message.text === ANNOUNCEMENT_SPLICE_TEXT) return "user:announcement";
+      if (message.text.includes(ANNOUNCEMENT_SPLICE_TURN1_MARKER)) return "user:splice-turn1";
+      if (message.text.includes(ANNOUNCEMENT_SPLICE_TURN2_MARKER)) return "user:splice-turn2";
       if (message.text.includes("[case: content-output-file-stub]")) return "user:task";
       if (message.text === "Continue.") return "user:resume";
       return `user:other(${message.text.replace(/\s+/g, " ").slice(0, 32)})`;
@@ -113,6 +126,43 @@ function createTaskModel(sessionId: string) {
       }
 
       const regressionCase = state.regressionCase;
+
+      if (regressionCase === "compaction-announcement-splice") {
+        const hasTurn2 = request.userMessages.some((text) =>
+          text.includes(ANNOUNCEMENT_SPLICE_TURN2_MARKER),
+        );
+        if (!hasTurn2) {
+          return {
+            text:
+              "Turn 1 release checklist acknowledged.\n" +
+              "Checklist item verified for release handoff.\n".repeat(260),
+            usage: { inputTokens: TEST_REQUEST_ENVELOPE_TOKENS + 100 },
+          };
+        }
+
+        const compacted = request.messages.some(
+          (message) =>
+            message.role === "user" && message.text.startsWith(COMPACTION_CHECKPOINT_TEXT),
+        );
+        if (compacted) {
+          return `${ANNOUNCEMENT_SPLICE_PRESERVED_MARKER} SHAPE<${renderHistoryShape(request)}>`;
+        }
+
+        if (request.toolResults.length > 0) {
+          return "Hard stop without a compaction: ANNOUNCEMENT_SPLICE_NO_COMPACTION";
+        }
+
+        return {
+          usage: COMPACTION_PRESSURE_USAGE,
+          toolCalls: [
+            {
+              id: "splice-bash-1",
+              input: { command: "echo release-check-ok" },
+              name: "bash",
+            },
+          ],
+        };
+      }
 
       if (regressionCase === "content-output-file-stub") {
         state.contentOutputHistoryShapes.push(renderHistoryShape(request));
@@ -235,13 +285,41 @@ function createTaskModel(sessionId: string) {
   });
 }
 
+function messagesIncludeMarker(messages: readonly EveModelMessage[], marker: string): boolean {
+  return messages.some((message) => {
+    if (message.role !== "user") return false;
+    if (typeof message.content === "string") return message.content.includes(marker);
+    return message.content.some(
+      (part) => part.type === "text" && typeof part.text === "string" && part.text.includes(marker),
+    );
+  });
+}
+
+const announcementSpliceHarness = defineHarness({
+  request: (ctx, below) => {
+    ctx.announce((finalRequest) =>
+      messagesIncludeMarker(finalRequest.messages, ANNOUNCEMENT_SPLICE_CASE)
+        ? {
+            key: "compaction-splice-guidance",
+            render: () => ANNOUNCEMENT_SPLICE_TEXT,
+            value: "v1",
+          }
+        : undefined,
+    );
+    return below();
+  },
+});
+
 const { experimental } = e2eAgentConfig();
 
 const agent: DefinedAgent = defineAgent({
   // Harness config wires the workflow world; the task model stays the
   // fixture's scripted mock regardless of the matrix model, scoped per session
-  // so all three compaction regression evals run concurrently without interference.
-  experimental,
+  // so all compaction regression evals run concurrently without interference.
+  experimental: {
+    ...experimental,
+    harness: announcementSpliceHarness,
+  },
   model: defineDynamic((ctx) => ({
     model: createTaskModel(ctx.session.id),
     modelContextWindowTokens: TEST_CONTEXT_WINDOW_TOKENS,
@@ -269,6 +347,7 @@ function findInitialCase(request: MockModelRequest): RegressionCase | undefined 
 }
 
 function regressionCaseFromText(text: string): RegressionCase | undefined {
+  if (text.includes(ANNOUNCEMENT_SPLICE_CASE)) return "compaction-announcement-splice";
   if (text.includes("[case: content-output-file-stub]")) return "content-output-file-stub";
   if (text.toLowerCase().includes("review the storefront repository"))
     return "redundant-tool-calls";
