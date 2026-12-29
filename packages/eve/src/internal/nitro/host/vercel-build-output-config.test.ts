@@ -5,10 +5,23 @@ import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import {
   createEveVercelOptions,
   EVE_WORKFLOW_FLOW_ROUTE_PATH,
+  EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH,
   VERCEL_SCHEDULES_FUNCTION_ROUTE,
 } from "#internal/nitro/host/vercel-build-output-config.js";
+import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
+import { isForwardedVercelServiceRoute } from "#internal/nitro/host/vercel-output.js";
+import {
+  handleWorldActorQueueRequest,
+  registerWorldActorQueueRoute,
+} from "#internal/nitro/routes/world-actor-queue.js";
 import { WORKFLOW_FLOW_ASSETS_DIR } from "#internal/workflow-build/builder-support.js";
 import { deriveEveWorkflowQueueTopic } from "#hosts/workflow/runtime/queue-namespace.js";
+import {
+  createEveWorldActorQueueTrigger,
+  deriveEveWorldActorQueueNamespace,
+  deriveEveWorldActorQueuePrefix,
+  deriveEveWorldActorQueueTopic,
+} from "#hosts/world/queue-namespace.js";
 import { EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH } from "#schedules/internal/consumer-route.js";
 import { deriveEveScheduleQueueTopic } from "#schedules/runtime/queue-namespace.js";
 
@@ -17,6 +30,12 @@ const FLOW_ROUTE = {
   method: "ALL",
   path: EVE_WORKFLOW_FLOW_ROUTE_PATH,
   vercelFunction: "workflow-queue",
+} as const;
+const WORLD_ACTOR_QUEUE_ROUTE = {
+  kind: "world-actor-queue",
+  method: "POST",
+  path: EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH,
+  vercelFunction: "world-actor-queue",
 } as const;
 const CONSUMER_ROUTE = {
   kind: "schedule-consumer",
@@ -218,5 +237,110 @@ describe("createEveVercelOptions", () => {
       routeTable: { routes: [CONSUMER_ROUTE], scheduleTasks: [] },
     });
     expect(withoutFlowRule?.functions).toBeUndefined();
+  });
+
+  it("declares an isolated queue-triggered Vercel function for world-actor-queue routes", () => {
+    const options = createEveVercelOptions({
+      agentName: "test-agent",
+      enabled: true,
+      routeTable: { routes: [WORLD_ACTOR_QUEUE_ROUTE, FLOW_ROUTE], scheduleTasks: [] },
+    });
+
+    expect(options?.functionRules[EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH]).toEqual({
+      maxDuration: "max",
+      experimentalTriggers: [
+        {
+          type: "queue/v2beta",
+          topic: "__eveactor746573742d6167656e74_wkf_workflow_session",
+          consumer: "default",
+          retryAfterSeconds: 5,
+          initialDelaySeconds: 0,
+        },
+      ],
+      environment: { WORKFLOW_PRECONDITION_GUARD: "1" },
+    });
+    expect(isForwardedVercelServiceRoute(EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH)).toBe(true);
+  });
+});
+
+describe("world-actor runtime config and Nitro queue wiring", () => {
+  it("derives isolated WorldActor queue namespace, prefix, topic, and trigger", () => {
+    expect(deriveEveWorldActorQueueNamespace("test-agent")).toBe("eveactor746573742d6167656e74");
+    expect(deriveEveWorldActorQueuePrefix("test-agent")).toBe(
+      "__eveactor746573742d6167656e74_wkf_workflow_",
+    );
+    expect(deriveEveWorldActorQueueTopic("test-agent")).toBe(
+      "__eveactor746573742d6167656e74_wkf_workflow_session",
+    );
+    expect(createEveWorldActorQueueTrigger("test-agent")).toEqual({
+      type: "queue/v2beta",
+      topic: "__eveactor746573742d6167656e74_wkf_workflow_session",
+      consumer: "default",
+      retryAfterSeconds: 5,
+      initialDelaySeconds: 0,
+    });
+  });
+
+  it("unconditionally mounts world-actor-queue in production and omits it in development", () => {
+    const channelRoutes = { effective: [], preflight: [], shadowed: [] };
+    const baseAgent = { model: "openai/gpt-5.4", name: "test-agent" };
+
+    const devRoutes = createHostRouteTable({
+      agentConfig: baseAgent,
+      channelRoutes,
+      mode: "development",
+      scheduleRegistrations: [],
+      vercel: false,
+    }).routes;
+    expect(devRoutes.some((route) => route.kind === "world-actor-queue")).toBe(false);
+
+    const selfHosted = createHostRouteTable({
+      agentConfig: baseAgent,
+      channelRoutes,
+      mode: "production",
+      scheduleRegistrations: [],
+      vercel: false,
+    }).routes;
+    expect(selfHosted.find((route) => route.kind === "world-actor-queue")).toEqual({
+      kind: "world-actor-queue",
+      method: "POST",
+      path: "/eve/v1/world-actor/queue",
+      directQueuePrefix: "__eveactor746573742d6167656e74_wkf_workflow_",
+      vercelFunction: "world-actor-queue",
+    });
+    expect(selfHosted.at(-1)?.kind).toBe("workflow");
+
+    const onVercel = createHostRouteTable({
+      agentConfig: baseAgent,
+      channelRoutes,
+      mode: "production",
+      scheduleRegistrations: [],
+      vercel: true,
+    }).routes;
+    expect(onVercel.find((route) => route.kind === "world-actor-queue")).toEqual({
+      kind: "world-actor-queue",
+      method: "POST",
+      path: "/eve/v1/world-actor/queue",
+      vercelFunction: "world-actor-queue",
+    });
+    expect(onVercel.at(-1)?.kind).toBe("workflow");
+  });
+
+  it("rejects non-POST requests with 405 and returns 503/false when bundled artifacts are unavailable", async () => {
+    const config = { kind: "production" as const, sandboxScope: "scope" };
+
+    const getRes = await handleWorldActorQueueRequest(
+      config,
+      new Request("https://agent.example/eve/v1/world-actor/queue", { method: "GET" }),
+    );
+    expect(getRes.status).toBe(405);
+
+    const unready = await handleWorldActorQueueRequest(
+      config,
+      new Request("https://agent.example/eve/v1/world-actor/queue", { method: "POST" }),
+    );
+    expect(unready.status).toBe(503);
+    expect(unready.headers.get("Retry-After")).toBe("5");
+    expect(await registerWorldActorQueueRoute(config)).toBe(false);
   });
 });

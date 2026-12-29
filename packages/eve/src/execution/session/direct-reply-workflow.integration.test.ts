@@ -9,7 +9,7 @@ import type { Runtime } from "#channel/types.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
@@ -92,36 +92,40 @@ describe("Session.reply() on Workflow runtime", () => {
       },
     });
     await test.run(async () => {
-      const runtime = createWorkflowRuntime({
+      const runtime = createDualHostedRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
-      const alice = createChannelAddress({
-        adapter: { kind: "http" },
-        channelName: "http",
-        continuationToken: "alice-reply-workflow",
-        runtime,
-      });
-      const asked = await (
-        await alice.send("Alice asks where her refund is.", { auth: null })
-      ).result();
-      const replied = await (
-        await createSession(asked.sessionId, runtime).reply(REPLY, { auth: null })
-      ).result();
-      const callsAfterReply = prompts.length;
-      const followUp = await (await alice.send("Alice thanks Bob.", { auth: null })).result();
+      try {
+        const alice = createChannelAddress({
+          adapter: { kind: "http" },
+          channelName: "http",
+          continuationToken: "alice-reply-workflow",
+          runtime,
+        });
+        const asked = await (
+          await alice.send("Alice asks where her refund is.", { auth: null })
+        ).result();
+        const replied = await (
+          await createSession(asked.sessionId, runtime).reply(REPLY, { auth: null })
+        ).result();
+        const callsAfterReply = prompts.length;
+        const followUp = await (await alice.send("Alice thanks Bob.", { auth: null })).result();
 
-      expect(replied).toMatchObject({ reply: REPLY, status: "completed" });
-      expect(callsAfterReply).toBe(1);
-      expect(followUp.status).toBe("completed");
-      expect(posted).toEqual(["The model answers.", REPLY, "The model answers."]);
-      expect(assistantTexts(prompts[1]!)).toContain(REPLY);
-      expect(replyTurns).toEqual([false, true, false]);
-      expect(replyDeliveries).toEqual([false, true, false]);
-      const events = await recorded(runtime, asked.sessionId);
-      expect(
-        events.filter((event) => event.type === "delivery.admitted" && event.data.reply),
-      ).toHaveLength(1);
-      expect(await violations(runtime, asked.sessionId)).toEqual([]);
+        expect(replied).toMatchObject({ reply: REPLY, status: "completed" });
+        expect(callsAfterReply).toBe(1);
+        expect(followUp.status).toBe("completed");
+        expect(posted).toEqual(["The model answers.", REPLY, "The model answers."]);
+        expect(assistantTexts(prompts[1]!)).toContain(REPLY);
+        expect(replyTurns).toEqual([false, true, false]);
+        expect(replyDeliveries).toEqual([false, true, false]);
+        const events = await recorded(runtime, asked.sessionId);
+        expect(
+          events.filter((event) => event.type === "delivery.admitted" && event.data.reply),
+        ).toHaveLength(1);
+        expect(await violations(runtime, asked.sessionId)).toEqual([]);
+      } finally {
+        await runtime.close();
+      }
     });
   });
 });

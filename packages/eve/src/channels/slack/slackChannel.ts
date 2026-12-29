@@ -223,6 +223,8 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     },
     fetchFile: slackFetchFile,
     metadata(state): SlackInstrumentationMetadata {
+      const replyThreadTs =
+        state.pendingReplyThreadTs !== undefined ? state.pendingReplyThreadTs : state.replyThreadTs;
       return {
         ...(state.appId && { appId: state.appId }),
         channelId: state.channelId,
@@ -233,8 +235,8 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
         triggeringMessageTs: state.triggeringMessageTs ?? null,
         ...(state.codeChannel === true && { codeChannel: true }),
         ...(state.codeChannel === true &&
-          typeof state.replyThreadTs === "string" &&
-          state.replyThreadTs !== "" && { replyThreadTs: state.replyThreadTs }),
+          typeof replyThreadTs === "string" &&
+          replyThreadTs !== "" && { replyThreadTs }),
         ...(state.postedInThread === true && { postedInThread: true }),
       };
     },

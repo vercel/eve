@@ -1,5 +1,18 @@
+import { relayEvent } from "#channel/relay-event.js";
+import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import type { WorkflowRunAddress } from "#context/core-host.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
+import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
+import {
+  callsBackFor,
+  ownCallbacks,
+  ResumeSignInKey,
+  settleSignIns,
+  signInsAnswered,
+  signInsEnded,
+  type SignInAnswer,
+  type SignInEnding,
+} from "#execution/hitl/sign-in-callbacks.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
 import { callsEndTurn, settleTurn } from "#execution/step/after-model.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
@@ -38,9 +51,10 @@ import {
 } from "#execution/tools/workflow/continuation-output.js";
 import {
   generateTaskId,
+  isActiveWorkflowTaskRun,
   isAgentModelsWorkflowId,
   packJsonRecord,
-  parseWorkflowToolWake,
+  parseWorkflowToolInboxWake,
   readWorkflowToolContinuations,
   readWorkflowToolState,
   splitTaskIdInput,
@@ -51,13 +65,24 @@ import {
   type WorkflowToolStartingState,
   type WorkflowToolWakeMessage,
 } from "#execution/tools/workflow/continuation-state.js";
+import type {
+  WorkflowToolAskRequest,
+  WorkflowToolRunMessage,
+  WorkflowToolRunRequestMessage,
+} from "#execution/tools/workflow/messages.js";
 import {
   workflowToolRunFailureMessage,
   workflowToolRunOutcomeToToolResult,
 } from "#execution/tools/workflow/outcome.js";
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
+import { callProgress } from "#harness/call-facts.js";
+import { readHitlState } from "#harness/hitl/index.js";
 import {
   endTask,
+  openChild,
+  recordChildSent,
+  relay,
+  relayedMirror,
   settleTask,
   startTask,
   type TaskCallOutcome,
@@ -72,9 +97,205 @@ import {
 import type { StepResult } from "#harness/types.js";
 import { earliestWakeAt, type ContinuationSummary } from "#kernel/continuation.js";
 import { nextTaskHold } from "#kernel/session-state.js";
+import {
+  createEveSessionStreamRoutePath,
+  createEveSubagentStreamRoutePath,
+} from "#protocol/routes.js";
+import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
+import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { resolveToolCallInputObject } from "#shared/tool-call-input.js";
+
+function relayedSignInAnswers(
+  tables: SessionView,
+  payload: SubagentInteractionHookPayload,
+): readonly SignInAnswer[] {
+  return payload.events.flatMap((event) => {
+    if (event.type !== "interaction.settled") return [];
+    const { interactionId, outcome } = event.data;
+    if (outcome !== "accepted" && outcome !== "declined") return [];
+    const answered = relayedMirror(tables, payload, interactionId);
+    const signIn = answered?.request.signIn;
+    if (answered?.status !== "open" || signIn === undefined) return [];
+    return [{ interactionId, outcome, signIn }];
+  });
+}
+
+function relayedSignInEndings(
+  tables: SessionView,
+  payload: SubagentInteractionHookPayload,
+): readonly SignInEnding[] {
+  return payload.events.flatMap((event) => {
+    if (event.type !== "interaction.settled") return [];
+    const { interactionId, outcome } = event.data;
+    if (outcome === "accepted" || outcome === "declined") return [];
+    const ended = relayedMirror(tables, payload, interactionId);
+    if (ended?.status !== "open" || ended.request.signIn === undefined) return [];
+    return [{ interactionId, reason: event.data.reason ?? outcome }];
+  });
+}
+
+function workflowAskHookPayload(
+  message: WorkflowToolRunRequestMessage & { readonly request: WorkflowToolAskRequest },
+): SubagentInteractionHookPayload {
+  const { from, replyTo } = message;
+  const authored = message.request.request;
+  if (typeof authored.prompt !== "string" || authored.prompt.length === 0) {
+    throw new TypeError("A workflow tool run request needs a non-empty `prompt`.");
+  }
+  const request: { -readonly [K in keyof InteractionRequest]: InteractionRequest[K] } = {
+    kind: "question",
+    prompt: authored.prompt,
+  };
+  if (authored.allowFreeform !== undefined) request.allowFreeform = authored.allowFreeform;
+  if (authored.display !== undefined) request.display = authored.display;
+  if (authored.title !== undefined) request.title = authored.title;
+  if (authored.options !== undefined) request.options = [...authored.options];
+  if (authored.initialOptionId !== undefined) request.initialOptionId = authored.initialOptionId;
+  return {
+    callId: from.callId,
+    childSessionId: from.runId,
+    events: [
+      relayEvent("interaction.opened", {
+        interactionId: replyTo,
+        origin: {
+          call: { callId: from.callId, input: from.input, name: from.toolName },
+          interactionId: replyTo,
+          sessionId: from.runId,
+        },
+        request,
+        subject: { callId: from.callId },
+      }),
+    ],
+    kind: "subagent-interaction",
+    route: { childContinuationToken: replyTo },
+    subagentName: from.toolName,
+  };
+}
+
+async function handleAuxiliaryMessage(
+  runtime: StepRuntime,
+  store: SessionStore,
+  message: Exclude<WorkflowToolRunMessage, WorkflowToolWakeMessage>,
+): Promise<void> {
+  const { runId, taskId } = message.from;
+  if (taskId !== undefined && !isActiveWorkflowTaskRun(store.session().state, taskId, runId)) {
+    return;
+  }
+  if (message.kind === "report") {
+    const call = store.view().projection.view.calls[message.from.callId];
+    if (call !== undefined && call.status !== "settled") {
+      await store.publish(callProgress(message.from.callId, message.update));
+    }
+    return;
+  }
+  if (message.kind === "agent-started") {
+    const parentSessionId = store.session().sessionId;
+    const stream =
+      message.session.kind === "remote"
+        ? createEveSubagentStreamRoutePath({
+            callId: message.from.callId,
+            childSessionId: message.session.sessionId,
+            parentSessionId,
+          })
+        : createEveSessionStreamRoutePath(message.session.sessionId);
+    if (message.session.kind === "remote") {
+      const binding: Record<string, import("#shared/json.js").JsonValue> = {
+        callId: message.from.callId,
+        childSessionId: message.session.sessionId,
+        name: message.session.name,
+        streamPath: stream,
+        url: message.session.url,
+      };
+      if (message.session.resolverId !== undefined) binding.resolverId = message.session.resolverId;
+      if (message.session.dynamicBinding !== undefined) {
+        binding.dynamicBinding = JSON.parse(
+          JSON.stringify(message.session.dynamicBinding),
+        ) as import("#shared/json.js").JsonValue;
+      }
+      if (message.session.earlierProtocol !== undefined) {
+        binding.earlierProtocol = message.session.earlierProtocol;
+      }
+      await runtime.hostPorts.host.workflowRuns?.recordRemoteBinding?.(parentSessionId, binding);
+    }
+    await store.apply(
+      openChild(
+        {
+          name: message.session.name,
+          owner: { callId: message.from.callId },
+          sessionId: message.session.sessionId,
+          stream,
+        },
+        { taskId: message.from.taskId, turnId: message.from.turnId },
+      ),
+    );
+    return;
+  }
+  if (message.kind === "agent-sent") {
+    await store.apply(
+      recordChildSent(
+        {
+          callId: message.from.callId,
+          childDeliveryId: message.deliveryId,
+          sessionId: message.sessionId,
+        },
+        { taskId: message.from.taskId, turnId: message.from.turnId },
+      ),
+    );
+    return;
+  }
+  if (message.kind === "withdraw") {
+    const requestIds = [...readHitlState(store.session().state).relays]
+      .filter(
+        ([requestId, route]) =>
+          requestId === message.replyTo && route.workflowAsk !== undefined && route.runId === runId,
+      )
+      .map(([requestId]) => requestId);
+    if (requestIds.length > 0) {
+      await store.apply(finishRun(store.view(), { requestIds }));
+    }
+    return;
+  }
+  const { request } = message;
+  const sessionId = store.session().sessionId;
+  const baseUrl = runtime.ctx?.get(CallbackBaseUrlKey);
+  const resumeSignIn = runtime.ctx?.get(ResumeSignInKey);
+  const own = baseUrl === undefined ? undefined : ownCallbacks(sessionId, baseUrl);
+  if (request.kind === "relay") {
+    if (resumeSignIn !== undefined && own !== undefined) {
+      const tables = store.view().projection.view;
+      const toSettle = [
+        ...relayedSignInAnswers(tables, request.event).flatMap((answer) =>
+          signInsAnswered(tables, answer, own),
+        ),
+        ...relayedSignInEndings(tables, request.event).flatMap((ending) =>
+          signInsEnded(tables, ending, own),
+        ),
+      ];
+      if (toSettle.length > 0) {
+        await settleSignIns(resumeSignIn, toSettle);
+      }
+    }
+    await store.apply(
+      relay(store.view(), {
+        callsBack: own === undefined ? undefined : callsBackFor(own),
+        payload: request.event,
+        relays: readHitlState(store.session().state).relays,
+        runId,
+      }),
+    );
+    return;
+  }
+  await store.apply(
+    relay(store.view(), {
+      payload: workflowAskHookPayload({ ...message, request }),
+      relays: readHitlState(store.session().state).relays,
+      runId,
+      workflowAsk: { control: request.control },
+    }),
+  );
+}
 
 async function handleForegroundWake(
   runtime: StepRuntime,
@@ -418,7 +639,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
 
   inspect(runtime, store) {
     const wakes = peekContinuationWakes(runtime).flatMap((wake) => {
-      const parsed = parseWorkflowToolWake(wake);
+      const parsed = parseWorkflowToolInboxWake(wake);
       return parsed === undefined ? [] : [parsed];
     });
     const { detached, foreground } = readWorkflowToolContinuations(store.session().state);
@@ -431,14 +652,13 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
         summaries.push(summary);
         continue;
       }
-      const hasOutcome = wakes.some(
+      const hasWake = wakes.some(
         (m) =>
           m.from.taskId === undefined &&
-          m.kind === "outcome" &&
           m.from.callId === state.callId &&
           m.from.runId === state.runId,
       );
-      if (hasOutcome) {
+      if (hasWake) {
         const { canBackground: _bg, waiting: _waiting, ...runnable } = summary;
         summaries.push({ ...runnable, onSteer: "keep", woken: true });
       } else if (
@@ -478,14 +698,24 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
 
     const wakes = consumeContinuationWakes(
       runtime,
-      (wake) => parseWorkflowToolWake(wake) !== undefined,
+      (wake) => parseWorkflowToolInboxWake(wake) !== undefined,
     ).flatMap((wake) => {
-      const parsed = parseWorkflowToolWake(wake);
+      const parsed = parseWorkflowToolInboxWake(wake);
       return parsed === undefined ? [] : [parsed];
     });
 
     let endedTurn = false;
     for (const message of wakes) {
+      if (
+        message.kind === "request" ||
+        message.kind === "withdraw" ||
+        message.kind === "report" ||
+        message.kind === "agent-started" ||
+        message.kind === "agent-sent"
+      ) {
+        await handleAuxiliaryMessage(runtime, store, message);
+        continue;
+      }
       if (message.from.taskId === undefined) {
         const handledForeground =
           message.kind === "outcome" &&
@@ -705,7 +935,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     }
   },
 
-  async terminate(runtime, store, callId): Promise<boolean> {
+  async terminate(runtime, store, callId, options): Promise<boolean> {
     const port = runtime.hostPorts.host.workflowRuns;
     if (port === undefined) return false;
     const { detached } = readWorkflowToolContinuations(store.session().state);
@@ -714,14 +944,33 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     );
     if (found === undefined) return true;
     const { continuation, state } = found;
+    if (options?.reason === "code-upgrade" && state.taskKind === "agent") return false;
     const address: WorkflowRunAddress = { hookToken: state.hookToken, runId: state.runId };
-    const outcome: TaskCallOutcome = { reason: "turn-cancelled", status: "cancelled" };
+    const outcome: TaskCallOutcome = {
+      reason: options?.reason ?? "turn-cancelled",
+      status: "cancelled",
+    };
     const wasWorkingOrCancelled = state.activeCalls.length > 0 || state.cancelled === true;
+    const requestIds = runRequestIds(store.session(), state.runId);
+    if (requestIds.length > 0) {
+      await store.apply(
+        finishRun(store.view(), {
+          ...(options?.reason === "superseded-by-message" && {
+            reason: "superseded-by-message" as const,
+          }),
+          requestIds,
+          taskId: state.taskId,
+        }),
+      );
+    }
     if (state.activeCalls.length > 0) {
       await store.apply(settleTask(store.view(), { calls: state.activeCalls, outcome }));
     }
     if (!state.cancelled) {
       await store.apply(endTask(store.view(), { outcome, taskId: state.taskId }));
+    }
+    if (options?.reason === "superseded-by-message") {
+      await wakeTaskWaiterOrDeliverResult(store);
     }
     const outright = await port.stop(
       [{ address, ends: true }],

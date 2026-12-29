@@ -3,7 +3,6 @@ import { DURABLE_SESSION_VERSION } from "#execution/durable-session-read.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
 import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 
@@ -14,6 +13,7 @@ const LEGACY_V30_CHECKPOINT_VERSION = 21;
 export interface LegacyV30HandoffInput {
   readonly activationToken: string;
   readonly attemptKey?: string;
+  readonly bufferedPayloads?: unknown;
   readonly checkpoint?: unknown;
   readonly delivery?: DeliverHookPayload;
   readonly hookTokens?: readonly string[];
@@ -21,21 +21,22 @@ export interface LegacyV30HandoffInput {
   readonly reason?: "compaction" | "prewarm";
   readonly sessionId: string;
   readonly sessionTimeoutDeadline?: Date | string;
-  readonly sessionWritable: WritableStream<Uint8Array>;
+  readonly sessionWritable?: WritableStream<Uint8Array>;
+  readonly sourceRunId?: string;
 }
 
 export interface ParsedLegacyV30Handoff {
   readonly admittedDeliveryKeys: readonly string[];
-  readonly anchorToken: string;
+  readonly attemptKey?: string;
+  readonly bufferedPayloads?: unknown;
   readonly capabilities?: SessionCapabilities;
+  readonly continuationTokens: readonly string[];
   readonly delivery?: DeliverHookPayload;
   readonly history: HarnessModelMessage[];
   readonly hookTokens: readonly string[];
-  readonly retention?: AgentWorkflowRetentionDefinition;
   readonly serializedContext: Record<string, unknown>;
   readonly sessionId: string;
   readonly sessionState: DurableSessionState;
-  readonly sessionWritable: WritableStream<Uint8Array>;
   readonly timeoutDeadline?: Date;
   readonly timeoutMs?: number | false;
 }
@@ -104,14 +105,25 @@ export function parseLegacyV30Handoff(
     ? checkpoint.admittedDeliveryKeys.filter((k): k is string => typeof k === "string")
     : [];
   const stableToken = sessionCommandHookToken(input.sessionId);
-  const hookTokens = Array.isArray(input.hookTokens)
-    ? [
-        ...input.hookTokens.filter(
-          (t): t is string => typeof t === "string" && t.length > 0 && t !== stableToken,
-        ),
-        stableToken,
-      ]
-    : [stableToken];
+  const continuationTokenSet = new Set<string>();
+  if (Array.isArray(input.hookTokens)) {
+    for (const token of input.hookTokens) {
+      if (typeof token === "string" && token.length > 0 && token !== stableToken) {
+        continuationTokenSet.add(token);
+      }
+    }
+  }
+  const stateToken = sessionState.continuationToken;
+  if (
+    typeof stateToken === "string" &&
+    stateToken.length > 0 &&
+    stateToken !== stableToken &&
+    !stateToken.startsWith("actor:")
+  ) {
+    continuationTokenSet.add(stateToken);
+  }
+  const continuationTokens = [...continuationTokenSet];
+  const hookTokens = [...continuationTokens, stableToken];
   const timeoutMs =
     checkpoint.sessionTimeoutMs === false || typeof checkpoint.sessionTimeoutMs === "number"
       ? checkpoint.sessionTimeoutMs
@@ -122,22 +134,24 @@ export function parseLegacyV30Handoff(
     parsedDeadline !== undefined && Number.isFinite(parsedDeadline.getTime())
       ? parsedDeadline
       : undefined;
+  const attemptKey =
+    typeof input.attemptKey === "string" && input.attemptKey.length > 0
+      ? input.attemptKey
+      : undefined;
   return {
     admittedDeliveryKeys,
-    anchorToken: `${input.sessionId}:anchor`,
+    ...(attemptKey !== undefined && { attemptKey }),
+    ...(input.bufferedPayloads !== undefined && { bufferedPayloads: input.bufferedPayloads }),
     ...(isObject(checkpoint.capabilities) && {
       capabilities: checkpoint.capabilities as SessionCapabilities,
     }),
+    continuationTokens,
     ...(input.delivery !== undefined && { delivery: input.delivery }),
     history: checkpoint.history as HarnessModelMessage[],
     hookTokens,
-    ...(checkpoint.retention !== undefined && {
-      retention: checkpoint.retention as AgentWorkflowRetentionDefinition,
-    }),
     serializedContext: checkpoint.serializedContext as Record<string, unknown>,
     sessionId: input.sessionId,
     sessionState,
-    sessionWritable: input.sessionWritable,
     ...(timeoutDeadline !== undefined && { timeoutDeadline }),
     ...(timeoutMs !== undefined && { timeoutMs }),
   };

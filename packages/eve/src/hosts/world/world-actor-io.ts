@@ -1,6 +1,8 @@
+import type { CoreControl } from "#execution/core/core-step.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { eveGlobal } from "#shared/eve-global.js";
+import { truncateForTag } from "#shared/normalize-attributes.js";
 import { createUlid as ulid } from "#shared/ulid.js";
 import {
   concatBytes,
@@ -20,6 +22,7 @@ import {
 import { applyRecordDelta, diffRecord, type RecordDelta } from "#hosts/storage/record-delta.js";
 import type {
   WorldEvent,
+  WorldEventCreate,
   WorldPort,
   WorldQueueOptions,
   WorldQueueResult,
@@ -30,7 +33,9 @@ import {
   createInitialSessionRecord,
   deliveryIdOf,
   activeTurnOf,
+  HISTORY_CHUNK_SIZE,
   mergeCancelRequested,
+  saveHistoryChunks,
   type PendingDelivery,
   type SessionRecord,
 } from "#hosts/fenced/session-record.js";
@@ -38,6 +43,7 @@ import type { SessionStorage } from "#hosts/fenced/storage.js";
 
 export const WORKFLOW_NAME = "eve/session";
 export const TOKEN_PREFIX = "eve:session:";
+export const ALIAS_TOKEN_PREFIX = "eve:actor:alias:";
 const SUBAGENT_MARKER = "::sub::";
 const DEFAULT_INLINE_PAYLOAD_LIMIT_BYTES = 256 * 1024;
 const DEFAULT_QUEUE_NAMESPACE = "eve";
@@ -53,12 +59,20 @@ const STREAM_PAGE = 1000;
 const MAX_FEED_LINES = 128;
 const BLOB_TAG = 0;
 const STREAM_WRITE_ATTEMPTS = 3;
+const COMPLETE_RUN_ATTEMPTS = 3;
+const LATEST_DEPLOYMENT_TIMEOUT_MS = 2_000;
 const utf8 = new TextEncoder();
 const text = new TextDecoder();
 
+export interface PendingControl {
+  readonly control: CoreControl;
+  readonly id?: string;
+}
+
 export type MailboxEntry =
   | { readonly kind: "input"; readonly input: PendingDelivery }
-  | { readonly kind: "cancel"; readonly turnId?: string };
+  | { readonly kind: "cancel"; readonly turnId?: string }
+  | { readonly kind: "control"; readonly control: CoreControl; readonly controlId?: string };
 
 export interface StreamSeek {
   readonly seq: number;
@@ -72,13 +86,23 @@ interface ConfirmedLine {
   readonly seq: number;
 }
 
+interface EphemeralProgress {
+  readonly afterSeq: number;
+  readonly epoch: number;
+  readonly json: string;
+}
+
 interface LocalLineFeed {
   epoch: number;
   firstSeq: number;
   nextSeq: number;
   active: boolean;
   closed: boolean;
+  hasOob?: true;
   readonly lines: Map<number, ConfirmedLine>;
+  readonly oobSubscribers: Set<(entry: EphemeralProgress) => void>;
+  readonly progressHistory: EphemeralProgress[];
+  readonly progressSubscribers: Set<(entry: EphemeralProgress) => void>;
   readonly waiters: Set<() => void>;
 }
 
@@ -88,8 +112,11 @@ export interface WorldSessionRecord extends Omit<
 > {
   readonly agentKey?: string;
   readonly consecutiveCutoffs?: number;
+  readonly handoverDrainUntil?: number;
+  readonly idleTimeoutAt?: number;
   readonly linesDirty?: true;
   readonly historyTail?: readonly HarnessModelMessage[];
+  readonly pendingControls?: readonly PendingControl[];
   readonly stagedLines?: readonly { readonly seq: number; readonly line: StoredLine }[];
   readonly streamSeek?: StreamSeek;
 }
@@ -112,6 +139,7 @@ export interface RunHandle {
   readonly token: string;
   readonly sessionId: string;
   readonly cipher: WorldCipher;
+  readonly created?: true;
   readonly streamName: string;
   readonly chunks: SessionStorage;
 }
@@ -135,7 +163,9 @@ export type Plan<T> =
 export type StreamEntry =
   | { readonly kind: "line"; readonly seq: number; readonly epoch: number; readonly json: string }
   | { readonly kind: "skip"; readonly seq: number; readonly epoch: number }
-  | { readonly kind: "mark"; readonly epoch: number; readonly nonce: string };
+  | { readonly kind: "mark"; readonly epoch: number; readonly nonce: string }
+  | { readonly kind: "progress"; readonly epoch: number; readonly json: string }
+  | { readonly kind: "oob"; readonly epoch: number; readonly json: string };
 
 export interface WakeInput {
   readonly eve: 1;
@@ -143,14 +173,80 @@ export interface WakeInput {
   readonly reason: "alarm" | "backstop" | "handover" | "drive";
   readonly agentKey?: string;
   readonly route?: readonly string[];
+  readonly traceCarrier?: Readonly<Record<string, string>>;
   readonly wakeAt?: number;
 }
+
+export class ContinuationAliasConflictError extends Error {
+  override readonly name = "ContinuationAliasConflictError";
+  readonly conflictingRunId?: string;
+  constructor(token: string, conflictingRunId?: string) {
+    super(`Continuation alias "${token}" is already bound to another session run.`);
+    if (conflictingRunId !== undefined) this.conflictingRunId = conflictingRunId;
+  }
+}
+
+const DIRECT_WORLD_RUN_ID = /^wrun_[A-Za-z0-9_-]+$/;
+
+function isDirectWorldRunId(sessionId: string): boolean {
+  return DIRECT_WORLD_RUN_ID.test(sessionId);
+}
+
+export function eveStreamName(runId: string): string {
+  return `strm_${runId.slice("wrun_".length)}_eve`;
+}
+
+export function mintWorldRunId(world: Pick<WorldPort, "createRunId">): string {
+  const minted = world.createRunId?.();
+  return minted === undefined
+    ? `wrun_${ulid()}`
+    : minted.startsWith("wrun_")
+      ? minted
+      : `wrun_${minted}`;
+}
+
+export interface CreateSessionOptions {
+  readonly attributes?: Readonly<Record<string, unknown>>;
+  readonly fresh?: true;
+  readonly initialContext?: Readonly<Record<string, unknown>>;
+  readonly rootSessionId?: string;
+  readonly runId?: string;
+}
+
+export interface SeedSessionOptions {
+  readonly createOptions?: CreateSessionOptions;
+  readonly history?: readonly HarnessModelMessage[];
+}
+
+export interface ExternalHookDecodeInput {
+  readonly event: WorldEvent;
+  readonly fallbackDecrypt: (bytes: Uint8Array) => Promise<Uint8Array | undefined>;
+  readonly runId: string;
+  readonly sessionId: string;
+  readonly slot: number;
+}
+
+export interface ExternalHookDecodeResult {
+  readonly disposeHookId?: string;
+  readonly entries: readonly MailboxEntry[];
+}
+
+export type ExternalHookPayloadDecoder = (
+  input: ExternalHookDecodeInput,
+) => Promise<ExternalHookDecodeResult | undefined>;
 
 export interface WorldIoConfig {
   readonly world: WorldPort;
   readonly blobStore?: BlobStore;
+  readonly createSessionOptions?:
+    | CreateSessionOptions
+    | ((sessionId: string) => CreateSessionOptions | undefined);
+  readonly decodeExternalHookPayload?: ExternalHookPayloadDecoder;
   readonly encryption?: WorldEncryption;
-  readonly getEncryptionKeyForRun?: (runId: string) => Promise<Uint8Array | undefined>;
+  readonly getEncryptionKeyForRun?: (
+    runId: string,
+    context?: { readonly deploymentId?: string },
+  ) => Promise<Uint8Array | undefined>;
   readonly requireEncryption?: boolean;
   readonly bindRunId?: boolean;
   readonly deploymentId?: string;
@@ -160,7 +256,7 @@ export interface WorldIoConfig {
 }
 
 export interface LineWriter {
-  put(seq: number, json: string | undefined, committed?: boolean): void;
+  put(seq: number, json: string | undefined, durable?: boolean): void;
   flush(): Promise<void>;
   confirmed(): number;
   confirmedSeek(): StreamSeek | undefined;
@@ -182,8 +278,9 @@ function parentSessionOf(sessionId: string): string | undefined {
 export function absorb(
   record: WorldSessionRecord,
   entries: readonly MailboxEntry[],
+  onIgnoredDuplicate?: (deliveryId: string) => void,
 ): WorldSessionRecord {
-  let { pendingInputs, cancelRequested } = record;
+  let { pendingInputs, cancelRequested, pendingControls } = record;
   for (const entry of entries) {
     if (entry.kind === "cancel") {
       cancelRequested = mergeCancelRequested(
@@ -193,19 +290,56 @@ export function absorb(
       );
       continue;
     }
+    if (entry.kind === "control") {
+      if (
+        entry.controlId !== undefined &&
+        pendingControls?.some((pending) => pending.id === entry.controlId) === true
+      ) {
+        continue;
+      }
+      pendingControls = [
+        ...(pendingControls ?? []),
+        { control: entry.control, ...(entry.controlId !== undefined && { id: entry.controlId }) },
+      ];
+      continue;
+    }
     const id = deliveryIdOf(entry.input);
-    if (
+    const ik =
+      entry.input.idempotencyKey !== undefined ? `ik:${entry.input.idempotencyKey}` : undefined;
+    const sameId =
       id !== undefined &&
       (record.deliveredIds?.includes(id) === true ||
-        pendingInputs.some((pending) => deliveryIdOf(pending) === id))
-    ) {
+        pendingInputs.some((pending) => deliveryIdOf(pending) === id));
+    const batchIk =
+      ik !== undefined && entry.input.idempotencyBatchIndex !== undefined
+        ? `${ik}#${entry.input.idempotencyBatchIndex}`
+        : undefined;
+    const sameKey =
+      ik !== undefined &&
+      (record.deliveredIds?.includes(ik) === true ||
+        (batchIk !== undefined && record.deliveredIds?.includes(batchIk) === true) ||
+        pendingInputs.some(
+          (pending) =>
+            pending.idempotencyKey !== undefined &&
+            `ik:${pending.idempotencyKey}` === ik &&
+            pending.idempotencyBatchIndex === entry.input.idempotencyBatchIndex,
+        ));
+    if (sameId || sameKey) {
+      if (!sameId && sameKey && id !== undefined) onIgnoredDuplicate?.(id);
       continue;
     }
     pendingInputs = [...pendingInputs, entry.input];
   }
-  return pendingInputs === record.pendingInputs && cancelRequested === record.cancelRequested
+  return pendingInputs === record.pendingInputs &&
+    cancelRequested === record.cancelRequested &&
+    pendingControls === record.pendingControls
     ? record
-    : { ...record, cancelRequested, pendingInputs };
+    : {
+        ...record,
+        cancelRequested,
+        pendingInputs,
+        ...(pendingControls !== undefined && { pendingControls }),
+      };
 }
 
 const WORLD_UPGRADE =
@@ -233,13 +367,18 @@ export function createLineFilter(
   let next = initial.next;
   let epoch = initial.epoch;
   return {
+    get epoch() {
+      return epoch;
+    },
     get next() {
       return next;
     },
     accept(entry: StreamEntry): boolean {
+      if (entry.kind === "oob") return true;
       if (entry.epoch < epoch) return false;
       epoch = entry.epoch;
       if (entry.kind === "mark") return false;
+      if (entry.kind === "progress") return true;
       if (entry.seq < next) return false;
       if (entry.seq > next) {
         throw new Error(`Session "${sessionId}" stream skipped from line ${next} to ${entry.seq}.`);
@@ -280,13 +419,186 @@ function remember<V>(map: Map<string, V>, key: string, value: V, limit = WARM_RU
   return value;
 }
 
+function normalizeRunAttributes(
+  raw: Readonly<Record<string, unknown>> | undefined,
+): Record<string, string> | undefined {
+  if (raw === undefined) return undefined;
+  const normalized: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined || value === null) continue;
+    const stringValue =
+      typeof value === "string"
+        ? value
+        : typeof value === "number" || typeof value === "boolean"
+          ? String(value)
+          : JSON.stringify(value);
+    if (stringValue !== undefined) {
+      normalized[key] = truncateForTag(stringValue);
+    }
+  }
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
+function mergeSessionAttributes(
+  configured: WorldIoConfig["createSessionOptions"],
+  override: CreateSessionOptions | undefined,
+  sessionId: string,
+): Readonly<Record<string, unknown>> | undefined {
+  const base = typeof configured === "function" ? configured(sessionId) : configured;
+  if (base?.attributes === undefined) return override?.attributes;
+  if (override?.attributes === undefined) return base.attributes;
+  return { ...base.attributes, ...override.attributes };
+}
+
+const parseNonNegativeInt = (value: string): number | undefined => {
+  if (value.length === 0) return undefined;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 48 || code > 57) return undefined;
+  }
+  const num = Number(value);
+  return Number.isSafeInteger(num) ? num : undefined;
+};
+
+export function unwrapSingleFrame(chunk: Uint8Array): Uint8Array {
+  if (chunk.byteLength >= 4) {
+    const len = new DataView(chunk.buffer, chunk.byteOffset, 4).getUint32(0, false);
+    if (len === chunk.byteLength - 4) return chunk.subarray(4);
+  }
+  return chunk;
+}
+
+export function parseStreamEntry(raw: string): StreamEntry | undefined {
+  const line = raw.trimEnd();
+  if (line.length === 0 || line.startsWith("{")) return undefined;
+  const first = line.indexOf(" ");
+  if (first <= 0) return undefined;
+  const second = line.indexOf(" ", first + 1);
+  if (second <= first + 1) return undefined;
+  const head = line.slice(0, first);
+  if (head === "L") {
+    const third = line.indexOf(" ", second + 1);
+    if (third <= second + 1) return undefined;
+    const seq = parseNonNegativeInt(line.slice(first + 1, second));
+    const epoch = parseNonNegativeInt(line.slice(second + 1, third));
+    const json = line.slice(third + 1);
+    if (seq === undefined || epoch === undefined || json.length === 0) return undefined;
+    return { epoch, json, kind: "line", seq };
+  }
+  if (head === "M") {
+    const epoch = parseNonNegativeInt(line.slice(first + 1, second));
+    if (epoch === undefined) return undefined;
+    return { epoch, kind: "mark", nonce: line.slice(second + 1) };
+  }
+  if (head === "S") {
+    const seq = parseNonNegativeInt(line.slice(first + 1, second));
+    const epoch = parseNonNegativeInt(line.slice(second + 1));
+    if (seq === undefined || epoch === undefined) return undefined;
+    return { epoch, kind: "skip", seq };
+  }
+  if (head === "P" || head === "O") {
+    const epoch = parseNonNegativeInt(line.slice(first + 1, second));
+    const json = line.slice(second + 1);
+    if (epoch === undefined || json.length === 0) return undefined;
+    return { epoch, json, kind: head === "P" ? "progress" : "oob" };
+  }
+  const seq = parseNonNegativeInt(head);
+  const epoch = parseNonNegativeInt(line.slice(first + 1, second));
+  const json = line.slice(second + 1);
+  if (seq === undefined || epoch === undefined || json.length === 0) return undefined;
+  return { epoch, json, kind: "line", seq };
+}
+
+function* drainEphemeral(
+  pendingOob: EphemeralProgress[],
+  pendingProgress: EphemeralProgress[],
+  cursor: number,
+  minProgressSeq: number,
+  includeLeadingProgress: boolean,
+  signal?: AbortSignal,
+): Generator<ConfirmedLine> {
+  while (pendingOob.length > 0 && pendingOob[0]!.afterSeq <= cursor) {
+    const nextOob = pendingOob.shift()!;
+    yield {
+      epoch: nextOob.epoch,
+      json: nextOob.json,
+      seq: Math.max(0, nextOob.afterSeq - 1),
+    };
+    if (signal?.aborted) return;
+  }
+  while (pendingProgress.length > 0 && pendingProgress[0]!.afterSeq <= cursor) {
+    const nextProgress = pendingProgress.shift()!;
+    if (
+      includeLeadingProgress
+        ? nextProgress.afterSeq < minProgressSeq
+        : nextProgress.afterSeq <= minProgressSeq
+    ) {
+      continue;
+    }
+    yield {
+      epoch: nextProgress.epoch,
+      json: nextProgress.json,
+      seq: Math.max(0, nextProgress.afterSeq - 1),
+    };
+    if (signal?.aborted) return;
+  }
+}
+
+type HookDisposeEvent =
+  | WorldEventCreate
+  | {
+      readonly correlationId: string;
+      readonly eventType: "hook_disposed";
+      readonly specVersion: number;
+    };
+
+type HookDisposeEventCreator = (
+  runId: string,
+  data: HookDisposeEvent,
+  params?: Parameters<WorldPort["events"]["create"]>[2],
+) => ReturnType<WorldPort["events"]["create"]>;
+
+function extractAliasSessionId(metadata: unknown): string | undefined {
+  if (metadata === undefined || metadata === null) return undefined;
+  let value: unknown = metadata;
+  if (value instanceof Uint8Array || typeof value === "string") {
+    try {
+      value = JSON.parse(value instanceof Uint8Array ? text.decode(value) : value);
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof value === "object" && value !== null) {
+    const candidate = (value as { readonly sessionId?: unknown }).sessionId;
+    return typeof candidate === "string" && candidate.length > 0 ? candidate : undefined;
+  }
+  return undefined;
+}
+
 export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const { world } = config;
   const handles = new Map<string, Promise<RunHandle | undefined>>();
   const views = new Map<string, View>();
   const confirmed = new Map<string, StreamSeek>();
+  const observedSeeks = new Map<string, StreamSeek>();
   const feeds = new Map<string, LocalLineFeed>();
   const chunkValues = new Map<string, string>();
+  const pendingFinalHooks = new Map<string, Set<string>>();
+  const finalizedHandover = new Map<string, true>();
+  const recordPendingFinalHook = (runId: string, hookId: string): void => {
+    let hooks = pendingFinalHooks.get(runId);
+    if (hooks === undefined) {
+      hooks = new Set<string>();
+      remember(pendingFinalHooks, runId, hooks, WARM_RUNS);
+    }
+    hooks.add(hookId);
+  };
+  const clearPendingFinalHook = (runId: string, hookId: string): void => {
+    const hooks = pendingFinalHooks.get(runId);
+    if (hooks === undefined) return;
+    hooks.delete(hookId);
+    if (hooks.size === 0) pendingFinalHooks.delete(runId);
+  };
   const wakeFeed = (feed: LocalLineFeed) => {
     for (const wake of feed.waiters) wake();
     feed.waiters.clear();
@@ -297,6 +609,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       if (oldest === undefined) break;
       feed.lines.delete(oldest);
       if (oldest + 1 > feed.firstSeq) feed.firstSeq = oldest + 1;
+    }
+    while (feed.progressHistory.length > 0 && feed.progressHistory[0]!.afterSeq < feed.firstSeq) {
+      feed.progressHistory.shift();
     }
   };
   const rememberFeed = (runId: string, feed: LocalLineFeed): void => {
@@ -393,12 +708,23 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return parent?.cipher.encrypted === true;
   };
 
+  const resolveDeploymentId = async (): Promise<string> =>
+    config.deploymentId ??
+    globalThis.process?.env?.VERCEL_DEPLOYMENT_ID ??
+    (await world.getDeploymentId?.().catch(() => undefined)) ??
+    "eve";
+
   const handleFor = async (
     sessionId: string,
     runId: string,
-    run: Pick<WorldRun, "encryptionPublicKey" | "executionContext"> | undefined,
+    run: Pick<WorldRun, "deploymentId" | "encryptionPublicKey" | "executionContext"> | undefined,
+    creationDeploymentId?: string,
   ): Promise<RunHandle> => {
-    const key = await encryption.keyOf?.(runId);
+    const deploymentId = run?.deploymentId ?? creationDeploymentId;
+    const key = await encryption.keyOf?.(
+      runId,
+      deploymentId === undefined ? undefined : { deploymentId },
+    );
     const cipher = await resolveWorldCipher({
       bindRunId: config.bindRunId,
       key,
@@ -415,35 +741,74 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       hookId: `hook_${runId.slice("wrun_".length)}`,
       runId,
       sessionId,
-      streamName: `strm_${runId.slice("wrun_".length)}_eve`,
+      streamName: eveStreamName(runId),
       token: `${TOKEN_PREFIX}${sessionId}`,
     };
     return handle;
   };
 
-  const resolve = async (sessionId: string, create: boolean): Promise<RunHandle | undefined> => {
+  const resolve = async (
+    sessionId: string,
+    create: boolean,
+    createOptions?: CreateSessionOptions,
+  ): Promise<RunHandle | undefined> => {
     const token = `${TOKEN_PREFIX}${sessionId}`;
-    const hook = await world.hooks.getByToken(token).catch((error: unknown) => {
-      if (errorNamed(error, "HookNotFoundError")) return undefined;
-      throw error;
-    });
+    const skipLookup = create && createOptions?.fresh === true;
+    const hook = skipLookup
+      ? undefined
+      : await world.hooks.getByToken(token).catch((error: unknown) => {
+          if (errorNamed(error, "HookNotFoundError")) return undefined;
+          throw error;
+        });
     let runId = hook?.runId;
+    let existingRun: WorldRun | undefined;
+    if (!skipLookup && runId === undefined && isDirectWorldRunId(sessionId)) {
+      const candidate = await world.runs
+        .get(sessionId, { resolveData: "none" })
+        .catch((error: unknown) => {
+          if (
+            errorNamed(error, "WorkflowRunNotFoundError") ||
+            errorNamed(error, "RunExpiredError") ||
+            errorNamed(error, "UnsafeEntityIdError")
+          ) {
+            return undefined;
+          }
+          throw error;
+        });
+      const candidateWorkflow = (
+        candidate as (WorldRun & { readonly workflowName?: string }) | undefined
+      )?.workflowName;
+      if (
+        candidate !== undefined &&
+        candidateWorkflow === WORKFLOW_NAME &&
+        (candidate.startHook?.token === undefined || candidate.startHook.token === token)
+      ) {
+        runId = candidate.runId;
+        existingRun = candidate;
+      }
+    }
     if (runId === undefined) {
       if (!create) return undefined;
-      const minted = world.createRunId?.();
       runId =
-        minted === undefined
-          ? `wrun_${ulid()}`
-          : minted.startsWith("wrun_")
-            ? minted
-            : `wrun_${minted}`;
-      const handle = await handleFor(sessionId, runId, undefined);
+        createOptions?.runId ?? (isDirectWorldRunId(sessionId) ? sessionId : mintWorldRunId(world));
+      const deploymentId = await resolveDeploymentId();
+      const handle = await handleFor(sessionId, runId, undefined, deploymentId);
+      const attributes = normalizeRunAttributes(
+        mergeSessionAttributes(config.createSessionOptions, createOptions, sessionId),
+      );
       try {
         const created = await world.events.create(runId, {
           eventData: {
-            deploymentId:
-              config.deploymentId ?? globalThis.process?.env?.VERCEL_DEPLOYMENT_ID ?? "eve",
-            executionContext: { eveEncryption: handle.cipher.encrypted ? "aes-256-gcm" : "none" },
+            ...(attributes !== undefined && {
+              allowReservedAttributes: true as const,
+              attributes,
+            }),
+            deploymentId,
+            executionContext: {
+              eveEncryption: handle.cipher.encrypted ? "aes-256-gcm" : "none",
+              eventLimitExempt: true,
+              skipStartupRecovery: true,
+            },
             input: await handle.cipher.seal(utf8.encode(JSON.stringify({ v: 1 }))),
             startHook: { token },
             workflowName: WORKFLOW_NAME,
@@ -472,14 +837,14 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         } catch (startError) {
           if (!isSuperseded(startError)) throw startError;
         }
-        return handle;
+        return { ...handle, created: true as const };
       } catch (error) {
         const winner = (error as { conflictingRunId?: unknown }).conflictingRunId;
         if (!errorNamed(error, "HookConflictError") || typeof winner !== "string") throw error;
         runId = winner;
       }
     }
-    const existingRun = await world.runs.get(runId, { resolveData: "none" });
+    existingRun ??= await world.runs.get(runId, { resolveData: "none" });
     if (create && existingRun?.status === "pending") {
       try {
         await world.events.create(
@@ -521,7 +886,11 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return tracked;
   };
 
-  const openHandle = async (sessionId: string, create: boolean): Promise<RunHandle | undefined> => {
+  const openHandle = async (
+    sessionId: string,
+    create: boolean,
+    createOptions?: CreateSessionOptions,
+  ): Promise<RunHandle | undefined> => {
     const existing = handles.get(sessionId);
     if (existing !== undefined) {
       handles.delete(sessionId);
@@ -530,7 +899,262 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     const cached = await existing;
     if (cached !== undefined || !create)
       return cached ?? cache(sessionId, resolve(sessionId, false));
-    return cache(sessionId, resolve(sessionId, true));
+    return cache(sessionId, resolve(sessionId, true, createOptions));
+  };
+
+  const validSlotOf = (
+    event: Pick<WorldEvent, "eventId"> | undefined,
+    fallbackSeq: number,
+  ): number | undefined => {
+    if (event === undefined) return fallbackSeq;
+    const parsed = slotOf(event);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+  };
+
+  const collectForeignBetween = async (
+    handle: RunHandle,
+    afterSeq: number,
+    beforeSeq: number,
+    result: { readonly events?: readonly WorldEvent[]; readonly hasMore?: boolean },
+  ): Promise<readonly MailboxEntry[]> => {
+    const between: WorldEvent[] =
+      result.hasMore === true || (result.events?.length ?? 0) < beforeSeq - afterSeq - 1
+        ? await eventsBetween(handle, afterSeq, beforeSeq)
+        : [...(result.events ?? [])];
+    const foreign: MailboxEntry[] = [];
+    for (const event of between) {
+      if (event.eventType === "hook_disposed" && typeof event.correlationId === "string") {
+        clearPendingFinalHook(handle.runId, event.correlationId);
+        continue;
+      }
+      const received = await mailboxOf(handle, event);
+      if (received !== undefined) {
+        foreign.push(...received.entries);
+        if (received.disposeHookId !== undefined) {
+          recordPendingFinalHook(handle.runId, received.disposeHookId);
+          remember(finalizedHandover, handle.runId, true, WARM_RUNS);
+        }
+      }
+    }
+    return foreign;
+  };
+
+  const isWsClosedTransportError = (error: unknown): boolean => {
+    if (!(error instanceof Error)) return false;
+    const code = Reflect.get(error, "code");
+    const cause = Reflect.get(error, "cause");
+    return (
+      code === "TRANSPORT" &&
+      (error.message.includes("WS connection closed") ||
+        (cause instanceof Error && cause.name === "WsTransportError"))
+    );
+  };
+
+  const createInBandWithReconcile = async (
+    handle: RunHandle,
+    cursor: Cursor,
+    eventPayload: WorldEventCreate,
+    options: {
+      readonly matches: (event: WorldEvent) => boolean;
+      readonly reconcileOtherErrors?: boolean;
+      readonly resolveData: "all" | "none";
+    },
+  ): Promise<Awaited<ReturnType<WorldPort["events"]["create"]>>> => {
+    const eventParams = {
+      eventCount: cursor.knownSeq,
+      expectedSeqInBand: cursor.seqInBand,
+      inBand: true,
+    };
+    const reconcileTail = async () => {
+      const tail = await world.events
+        .list({
+          pagination: { limit: FIRST_PAGE, sortOrder: "desc" },
+          resolveData: options.resolveData,
+          runId: handle.runId,
+          specVersion,
+        })
+        .catch(() => undefined);
+      const event = tail?.data.find(options.matches);
+      if (event === undefined || slotOf(event) <= cursor.knownSeq) return undefined;
+      return { event, events: [] as readonly WorldEvent[], hasMore: false };
+    };
+    const reconcileOrThrow = async (error: unknown) => {
+      if (!options.reconcileOtherErrors || isSuperseded(error)) throw error;
+      const status =
+        error &&
+        typeof error === "object" &&
+        ("status" in error ? error.status : "statusCode" in error ? error.statusCode : undefined);
+      if (typeof status === "number" && status >= 400 && status < 500 && status !== 408) {
+        throw error;
+      }
+      const reconciled = await reconcileTail();
+      if (reconciled !== undefined) return reconciled;
+      throw error;
+    };
+    try {
+      return await world.events.create(handle.runId, eventPayload, eventParams);
+    } catch (error) {
+      if (!isWsClosedTransportError(error)) return await reconcileOrThrow(error);
+      const reconciled = await reconcileTail();
+      if (reconciled !== undefined) return reconciled;
+      try {
+        return await world.events.create(handle.runId, eventPayload, eventParams);
+      } catch (retryError) {
+        if (isSuperseded(retryError)) {
+          const afterRetry = await reconcileTail();
+          if (afterRetry !== undefined) return afterRetry;
+          throw retryError;
+        }
+        return await reconcileOrThrow(retryError);
+      }
+    }
+  };
+
+  const bindContinuationAliasAttempt = async (
+    handle: RunHandle,
+    cursor: Cursor,
+    record: WorldSessionRecord | undefined,
+    token: string,
+    correlationId = `hook_${ulid()}`,
+  ): Promise<
+    | {
+        readonly conflict?: ContinuationAliasConflictError;
+        readonly cursor: Cursor;
+        readonly foreign: readonly MailboxEntry[];
+      }
+    | undefined
+  > => {
+    const aliasToken = `${ALIAS_TOKEN_PREFIX}${token}`;
+    const metadata = utf8.encode(JSON.stringify({ sessionId: handle.sessionId }));
+    try {
+      const result = await createInBandWithReconcile(
+        handle,
+        cursor,
+        {
+          correlationId,
+          eventData: { metadata, token: aliasToken },
+          eventType: "hook_created",
+          specVersion,
+        },
+        {
+          matches: (candidate) =>
+            (candidate.eventType === "hook_created" || candidate.eventType === "hook_conflict") &&
+            candidate.correlationId === correlationId,
+          resolveData: "all",
+        },
+      );
+      const conflictError =
+        result.event?.eventType === "hook_conflict" &&
+        result.event.eventData?.conflictingRunId !== handle.runId
+          ? new ContinuationAliasConflictError(
+              token,
+              typeof result.event.eventData?.conflictingRunId === "string"
+                ? result.event.eventData.conflictingRunId
+                : undefined,
+            )
+          : undefined;
+      const slot = validSlotOf(result.event, cursor.knownSeq + 1);
+      if (slot === undefined) {
+        if (conflictError !== undefined) throw conflictError;
+        return undefined;
+      }
+      const foreign = await collectForeignBetween(handle, cursor.knownSeq, slot, result);
+      const next: Cursor = {
+        ...cursor,
+        knownSeq: slot,
+        seqInBand: cursor.seqInBand + 1,
+      };
+      const baseRecord =
+        record ??
+        (foreign.length > 0 ? createInitialSessionRecord(handle.sessionId, Date.now()) : undefined);
+      const cached = views.get(handle.runId);
+      if (cached === undefined || cached.cursor.knownSeq <= next.knownSeq) {
+        remember(views, handle.runId, {
+          cursor: next,
+          record: baseRecord === undefined ? undefined : absorb(baseRecord, foreign),
+        });
+      }
+      return {
+        ...(conflictError !== undefined && { conflict: conflictError }),
+        cursor: next,
+        foreign,
+      };
+    } catch (error) {
+      if (errorNamed(error, "EntityConflictError")) return undefined;
+      if (errorNamed(error, "HookConflictError")) {
+        const conflicting = (error as { readonly conflictingRunId?: unknown }).conflictingRunId;
+        if (conflicting === handle.runId) return undefined;
+        throw new ContinuationAliasConflictError(
+          token,
+          typeof conflicting === "string" ? conflicting : undefined,
+        );
+      }
+      throw error;
+    }
+  };
+
+  const bindContinuationAliasOwned = (
+    handle: RunHandle,
+    cursor: Cursor,
+    record: WorldSessionRecord,
+    token: string,
+  ) => bindContinuationAliasAttempt(handle, cursor, record, token);
+
+  const bindContinuationAlias = async (
+    sessionId: string,
+    token: string,
+    createOptions?: CreateSessionOptions,
+  ): Promise<void> => {
+    const handle = await openHandle(sessionId, true, createOptions);
+    if (handle === undefined) {
+      throw new Error(
+        `WorldActor could not open session "${sessionId}" to bind continuation alias.`,
+      );
+    }
+    const correlationId = `hook_${ulid()}`;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const view = await load(handle);
+      try {
+        const outcome = await bindContinuationAliasAttempt(
+          handle,
+          view.cursor,
+          view.record,
+          token,
+          correlationId,
+        );
+        if (outcome?.conflict !== undefined) throw outcome.conflict;
+        return;
+      } catch (error) {
+        if (isSuperseded(error)) {
+          views.delete(handle.runId);
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw new Error(`WorldActor could not bind continuation alias "${token}" after retries.`);
+  };
+
+  const resolveContinuationAlias = async (token: string): Promise<string | undefined> => {
+    const aliasToken = `${ALIAS_TOKEN_PREFIX}${token}`;
+    const hook = await world.hooks.getByToken(aliasToken).catch((error: unknown) => {
+      if (errorNamed(error, "HookNotFoundError")) return undefined;
+      throw error;
+    });
+    if (hook === undefined) return undefined;
+    const fromMetadata = extractAliasSessionId(hook.metadata);
+    if (fromMetadata !== undefined) return fromMetadata;
+    const run = await world.runs
+      .get(hook.runId, { resolveData: "none" })
+      .catch((error: unknown) => {
+        if (errorNamed(error, "WorkflowRunNotFoundError")) return undefined;
+        throw error;
+      });
+    const startToken = run?.startHook?.token;
+    if (startToken !== undefined && startToken.startsWith(TOKEN_PREFIX)) {
+      return startToken.slice(TOKEN_PREFIX.length);
+    }
+    return undefined;
   };
 
   const adopt = (sessionId: string, run: WorldRun) =>
@@ -539,17 +1163,28 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const mailboxOf = async (
     handle: RunHandle,
     event: WorldEvent,
-  ): Promise<MailboxEntry | undefined> => {
-    if (event.eventType !== "hook_received" || event.correlationId !== handle.hookId) {
-      return undefined;
+  ): Promise<ExternalHookDecodeResult | undefined> => {
+    if (event.eventType !== "hook_received") return undefined;
+    if (event.correlationId === handle.hookId) {
+      return { entries: [await open<MailboxEntry>(handle, event.eventData?.payload, "mailbox")] };
     }
-    return open<MailboxEntry>(handle, event.eventData?.payload, "mailbox");
+    if (config.decodeExternalHookPayload === undefined) return undefined;
+    return await config.decodeExternalHookPayload({
+      event,
+      fallbackDecrypt: (bytes) => handle.cipher.open(bytes, "mailbox").catch(() => undefined),
+      runId: handle.runId,
+      sessionId: handle.sessionId,
+      slot: slotOf(event),
+    });
   };
 
   const load = async (handle: RunHandle): Promise<View> => {
     for (let attempt = 1; attempt <= MAX_CAS_RETRIES; attempt += 1) {
-      const mail: { readonly slot: number; readonly entry: MailboxEntry }[] = [];
+      const mail: { readonly entries: readonly MailboxEntry[]; readonly slot: number }[] = [];
       const deltas: Delta[] = [];
+      const disposedHooks = new Set<string>();
+      const finalHooks = new Set<string>();
+      let sawFinalHandover = false;
       let checkpoint: Checkpoint | undefined;
       let inputsThrough: number | undefined;
       let snapshot: { readonly seq: number; readonly seqInBand: number } | undefined;
@@ -567,9 +1202,20 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           const slot = slotOf(event);
           knownSeq = Math.max(knownSeq, slot);
           if (checkpoint !== undefined && slot <= checkpoint.inputsThrough) break scan;
-          const entry = await mailboxOf(handle, event);
-          if (entry !== undefined) mail.push({ entry, slot });
-          else if (checkpoint === undefined && event.eventType === "step_started") {
+          if (event.eventType === "hook_disposed" && typeof event.correlationId === "string") {
+            disposedHooks.add(event.correlationId);
+            continue;
+          }
+          const received = await mailboxOf(handle, event);
+          if (received !== undefined) {
+            if (received.entries.length > 0) mail.push({ entries: received.entries, slot });
+            if (received.disposeHookId !== undefined) {
+              sawFinalHandover = true;
+              if (!disposedHooks.has(received.disposeHookId)) {
+                finalHooks.add(received.disposeHookId);
+              }
+            }
+          } else if (checkpoint === undefined && event.eventType === "step_started") {
             const { input, stepName } = event.eventData ?? {};
             if (stepName === DELTA_STEP) {
               const delta = await open<Delta>(handle, input, "delta");
@@ -610,6 +1256,11 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           `Run "${handle.runId}" has ${deltas.length} WorldActor record deltas but no base checkpoint; refusing to rebuild session "${handle.sessionId}" from a partial log.`,
         );
       }
+      for (const hookId of disposedHooks) clearPendingFinalHook(handle.runId, hookId);
+      for (const hookId of finalHooks) recordPendingFinalHook(handle.runId, hookId);
+      if (sawFinalHandover) {
+        remember(finalizedHandover, handle.runId, true, WARM_RUNS);
+      }
       const stored = deltas.reduceRight<WorldSessionRecord | undefined>(
         (record, { delta }) => applyRecordDelta(record!, delta),
         checkpoint?.record,
@@ -617,7 +1268,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       const foreign = mail
         .filter(({ slot }) => inputsThrough === undefined || slot > inputsThrough)
         .reverse()
-        .map(({ entry }) => entry);
+        .flatMap(({ entries }) => entries);
       const base =
         stored ??
         (foreign.length > 0 ? createInitialSessionRecord(handle.sessionId, Date.now()) : undefined);
@@ -654,86 +1305,131 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     }
   };
 
+  const createWorldEvent: WorldPort["events"]["create"] = async (runId, data, params) => {
+    try {
+      return await world.events.create(runId, data, params);
+    } catch (error) {
+      if (!isWsClosedTransportError(error)) throw error;
+      return await world.events.create(runId, data, params);
+    }
+  };
+
   const write = async (
     handle: RunHandle,
     cursor: Cursor,
     record: WorldSessionRecord,
   ): Promise<{ readonly cursor: Cursor; readonly foreign: readonly MailboxEntry[] }> => {
+    const hasFinal =
+      finalizedHandover.has(handle.runId) || (pendingFinalHooks.get(handle.runId)?.size ?? 0) > 0;
+    let committedRecord = record;
+    if (hasFinal && committedRecord.handoverDrainUntil !== undefined) {
+      const { handoverDrainUntil: _cleared, ...withoutDrain } = committedRecord;
+      committedRecord = withoutDrain;
+    }
     const inputsThrough = cursor.knownSeq;
     const delta =
       cursor.stored === undefined || cursor.chain >= MAX_DELTA_CHAIN
         ? undefined
-        : diffRecord(cursor.stored, record);
+        : diffRecord(cursor.stored, committedRecord);
     const full =
-      delta === undefined || JSON.stringify(delta).length >= JSON.stringify(record).length;
+      delta === undefined || JSON.stringify(delta).length >= JSON.stringify(committedRecord).length;
     const correlationId = `step_${ulid()}`;
-    const result = await world.events
-      .create(
-        handle.runId,
-        {
-          correlationId,
-          eventData: {
-            attempt: 1,
-            inline: true,
-            input: full
-              ? await seal(
-                  handle,
-                  { inputsThrough, record, v: 1 } satisfies Checkpoint,
-                  "checkpoint",
-                )
-              : await seal(handle, { delta: delta!, inputsThrough, v: 1 } satisfies Delta, "delta"),
-            stepName: full ? CHECKPOINT_STEP : DELTA_STEP,
-          },
-          eventType: "step_started",
-          specVersion,
-        },
-        { eventCount: cursor.knownSeq, expectedSeqInBand: cursor.seqInBand, inBand: true },
-      )
-      .catch(async (error: unknown) => {
-        if (isSuperseded(error)) throw error;
-        const status =
-          error &&
-          typeof error === "object" &&
-          ("status" in error ? error.status : "statusCode" in error ? error.statusCode : undefined);
-        if (typeof status === "number" && status >= 400 && status < 500 && status !== 408)
-          throw error;
-        const tail = await world.events
-          .list({
-            pagination: { limit: FIRST_PAGE, sortOrder: "desc" },
-            resolveData: "none",
-            runId: handle.runId,
-            specVersion,
-          })
-          .catch(() => undefined);
-        const event = tail?.data.find((candidate) => candidate.eventType === "step_started");
-        if (event?.correlationId !== correlationId || slotOf(event) <= cursor.knownSeq) throw error;
-        return { event, events: [], hasMore: false };
-      });
+    const eventPayload: WorldEventCreate = {
+      correlationId,
+      eventData: {
+        attempt: 1,
+        inline: true,
+        input: full
+          ? await seal(
+              handle,
+              { inputsThrough, record: committedRecord, v: 1 } satisfies Checkpoint,
+              "checkpoint",
+            )
+          : await seal(handle, { delta: delta!, inputsThrough, v: 1 } satisfies Delta, "delta"),
+        stepName: full ? CHECKPOINT_STEP : DELTA_STEP,
+      },
+      eventType: "step_started",
+      specVersion,
+    };
+    const result = await createInBandWithReconcile(handle, cursor, eventPayload, {
+      matches: (candidate) =>
+        candidate.eventType === "step_started" && candidate.correlationId === correlationId,
+      reconcileOtherErrors: true,
+      resolveData: "none",
+    });
     const slot = slotOf(result.event!);
-    const between: WorldEvent[] =
-      result.hasMore === true || (result.events?.length ?? 0) < slot - cursor.knownSeq - 1
-        ? await eventsBetween(handle, cursor.knownSeq, slot)
-        : [...(result.events ?? [])];
-    const foreign: MailboxEntry[] = [];
-    for (const event of between) {
-      const entry = await mailboxOf(handle, event);
-      if (entry !== undefined) foreign.push(entry);
-    }
-    const next: Cursor = {
+    const foreign: MailboxEntry[] = [
+      ...(await collectForeignBetween(handle, cursor.knownSeq, slot, result)),
+    ];
+    let next: Cursor = {
       chain: full ? 0 : cursor.chain + 1,
       knownSeq: slot,
       seqInBand: cursor.seqInBand + 1,
-      stored: record,
+      stored: committedRecord,
     };
+    const hooksToDispose = pendingFinalHooks.get(handle.runId);
+    if (hooksToDispose !== undefined && hooksToDispose.size > 0) {
+      const createDispose = world.events.create as HookDisposeEventCreator;
+      for (const hookId of Array.from(hooksToDispose)) {
+        try {
+          const disposed = await createDispose(
+            handle.runId,
+            {
+              correlationId: hookId,
+              eventType: "hook_disposed",
+              specVersion,
+            },
+            {
+              eventCount: next.knownSeq,
+              expectedSeqInBand: next.seqInBand,
+              inBand: true,
+            },
+          );
+          clearPendingFinalHook(handle.runId, hookId);
+          const disposedSlot = validSlotOf(disposed.event, next.knownSeq + 1);
+          if (disposedSlot !== undefined) {
+            foreign.push(
+              ...(await collectForeignBetween(handle, next.knownSeq, disposedSlot, disposed)),
+            );
+            next = {
+              ...next,
+              knownSeq: disposedSlot,
+              seqInBand: next.seqInBand + 1,
+            };
+          }
+        } catch (disposeError) {
+          if (
+            errorNamed(disposeError, "EntityConflictError") ||
+            errorNamed(disposeError, "HookNotFoundError")
+          ) {
+            clearPendingFinalHook(handle.runId, hookId);
+            continue;
+          }
+          if (isSuperseded(disposeError)) break;
+        }
+      }
+    }
+    if (
+      committedRecord.handoverDrainUntil === undefined &&
+      (pendingFinalHooks.get(handle.runId)?.size ?? 0) === 0
+    ) {
+      finalizedHandover.delete(handle.runId);
+    }
     const cached = views.get(handle.runId);
     if (cached === undefined || cached.cursor.knownSeq <= next.knownSeq) {
-      remember(views, handle.runId, { cursor: next, record: absorb(record, foreign) });
+      remember(views, handle.runId, { cursor: next, record: absorb(committedRecord, foreign) });
     }
     return { cursor: next, foreign };
   };
 
+  const fitResumeId = async (resumeId: string): Promise<string> => {
+    const encoded = utf8.encode(resumeId);
+    return encoded.byteLength <= 64 ? resumeId : await sha256Hex(encoded);
+  };
+
   const post = async (handle: RunHandle, entry: MailboxEntry, resumeId?: string) => {
-    await world.events.create(
+    const normalizedResumeId = resumeId === undefined ? undefined : await fitResumeId(resumeId);
+    await createWorldEvent(
       handle.runId,
       {
         correlationId: handle.hookId,
@@ -741,8 +1437,68 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         eventType: "hook_received",
         specVersion,
       },
-      { inBand: false, ...(resumeId !== undefined && { resumeId }) },
+      { inBand: false, ...(normalizedResumeId !== undefined && { resumeId: normalizedResumeId }) },
     );
+  };
+
+  const completeRun = async (
+    handle: RunHandle,
+    status: "completed" | "failed",
+    error?: unknown,
+  ): Promise<void> => {
+    if (!isDirectWorldRunId(handle.sessionId)) return;
+    const eventData: WorldEventCreate =
+      status === "failed"
+        ? {
+            eventData: {
+              error: await handle.cipher.seal(
+                utf8.encode(
+                  JSON.stringify(
+                    error instanceof Error
+                      ? { message: error.message, name: error.name }
+                      : typeof error === "object" && error !== null
+                        ? error
+                        : { message: typeof error === "string" ? error : "Session failed" },
+                  ),
+                ),
+                "run_failed",
+              ),
+            },
+            eventType: "run_failed",
+            specVersion,
+          }
+        : {
+            eventData: {},
+            eventType: "run_completed",
+            specVersion,
+          };
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await createWorldEvent(handle.runId, eventData, { inBand: false });
+        return;
+      } catch (writeError) {
+        if (attempt > 1 && errorNamed(writeError, "EntityConflictError")) return;
+        const statusCode =
+          writeError &&
+          typeof writeError === "object" &&
+          ("status" in writeError
+            ? writeError.status
+            : "statusCode" in writeError
+              ? writeError.statusCode
+              : undefined);
+        if (
+          attempt >= COMPLETE_RUN_ATTEMPTS ||
+          (typeof statusCode === "number" &&
+            statusCode >= 400 &&
+            statusCode < 500 &&
+            statusCode !== 408 &&
+            statusCode !== 429)
+        ) {
+          throw writeError;
+        }
+        await pause(attempt * 50);
+      }
+    }
   };
 
   const cas = async <T>(
@@ -765,7 +1521,10 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         const written = await write(handle, view.cursor, step.record);
         return {
           result: step.result,
-          written: { cursor: written.cursor, record: absorb(step.record, written.foreign) },
+          written: {
+            cursor: written.cursor,
+            record: absorb(written.cursor.stored ?? step.record, written.foreign),
+          },
         };
       } catch (error) {
         if (!isSuperseded(error)) throw error;
@@ -776,38 +1535,69 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     );
   };
 
+  const seedSession = async (
+    sessionId: string,
+    record: WorldSessionRecord,
+    options: SeedSessionOptions = {},
+  ): Promise<RunHandle> => {
+    const handle = await openHandle(sessionId, true, options.createOptions);
+    if (handle === undefined) {
+      throw new Error(`WorldActor could not open session "${sessionId}" to seed state.`);
+    }
+    const history = options.history ?? [];
+    const sealed = history.length - (history.length % HISTORY_CHUNK_SIZE);
+    const historyChunkIds =
+      sealed > 0
+        ? await saveHistoryChunks(
+            handle.chunks,
+            sessionId,
+            history.slice(0, sealed),
+            record.historyChunkIds,
+          )
+        : record.historyChunkIds;
+    const historyTail =
+      sealed < history.length
+        ? history.slice(sealed)
+        : history.length === 0
+          ? record.historyTail
+          : undefined;
+    const { historyTail: _previousTail, ...baseRecord } = record;
+    const seededRecord: WorldSessionRecord = assertSessionRecordV1({
+      ...baseRecord,
+      historyChunkIds,
+      ...(historyTail !== undefined && { historyTail }),
+      sessionId,
+    });
+    const outcome = await cas<boolean>(handle, (existing) => {
+      if (existing !== undefined) return { kind: "done", result: false };
+      return { kind: "write", record: seededRecord, result: true };
+    });
+    if (!outcome.result) {
+      throw new Error(
+        `WorldActor session "${sessionId}" already has state; refusing to overwrite.`,
+      );
+    }
+    return handle;
+  };
+
   const encodeEntry = (entry: StreamEntry): string =>
     entry.kind === "mark"
       ? `M ${entry.epoch} ${entry.nonce}`
       : entry.kind === "skip"
         ? `S ${entry.seq} ${entry.epoch}`
-        : `${entry.seq} ${entry.epoch} ${entry.json}`;
+        : entry.kind === "progress"
+          ? `P ${entry.epoch} ${entry.json}`
+          : entry.kind === "oob"
+            ? `O ${entry.epoch} ${entry.json}`
+            : `${entry.seq} ${entry.epoch} ${entry.json}`;
 
   const decodeEntry = async (handle: RunHandle, chunk: Uint8Array): Promise<StreamEntry> => {
     const raw = text.decode(await handle.cipher.open(chunk, handle.streamName));
-    const first = raw.indexOf(" ");
-    const second = raw.indexOf(" ", first + 1);
-    const head = raw.slice(0, first);
-    if (head === "M") {
-      return {
-        epoch: Number(raw.slice(first + 1, second)),
-        kind: "mark",
-        nonce: raw.slice(second + 1),
-      };
+    const parsed = parseStreamEntry(raw);
+    if (parsed === undefined) {
+      throw new Error(`Invalid WorldActor stream entry for session "${handle.sessionId}".`);
     }
-    if (head === "S") {
-      return {
-        epoch: Number(raw.slice(second + 1)),
-        kind: "skip",
-        seq: Number(raw.slice(first + 1, second)),
-      };
-    }
-    return {
-      epoch: Number(raw.slice(first + 1, second)),
-      json: raw.slice(second + 1),
-      kind: "line",
-      seq: Number(head),
-    };
+    return parsed;
   };
 
   const frameChunk = (bytes: Uint8Array): Uint8Array => {
@@ -815,14 +1605,6 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     new DataView(out.buffer, out.byteOffset, 4).setUint32(0, bytes.byteLength, false);
     out.set(bytes, 4);
     return out;
-  };
-
-  const unwrapSingleFrame = (chunk: Uint8Array): Uint8Array => {
-    if (chunk.byteLength >= 4) {
-      const len = new DataView(chunk.buffer, chunk.byteOffset, 4).getUint32(0, false);
-      if (len === chunk.byteLength - 4) return chunk.subarray(4);
-    }
-    return chunk;
   };
 
   const sealEntry = async (handle: RunHandle, entry: StreamEntry) =>
@@ -887,6 +1669,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       firstSeq: expectedSeq,
       lines: new Map(),
       nextSeq: expectedSeq,
+      oobSubscribers: new Set(),
+      progressHistory: [],
+      progressSubscribers: new Set(),
       waiters: new Set(),
     });
   };
@@ -915,10 +1700,12 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     options: {
       readonly flushMs?: number;
       readonly initialSeek?: StreamSeek;
+      readonly isLeaseExpired?: () => boolean;
     } = {},
   ): LineWriter => {
     const flushMs = options.flushMs ?? 0;
     const queued = new Map<number, string | undefined>();
+    const progressAt = new Map<number, string[]>();
     let next = start;
     let chunkIndex = startChunkIndex;
     let lastSeek: StreamSeek | undefined = options.initialSeek;
@@ -928,14 +1715,38 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     let stopped = false;
     const pump = async () => {
       scheduled = false;
-      while (!stopped && failure === undefined && queued.has(next)) {
-        const batch: StreamEntry[] = [];
-        while (queued.has(next + batch.length)) {
-          const seq = next + batch.length;
-          const json = queued.get(seq);
+      while (!stopped && failure === undefined && (queued.has(next) || progressAt.has(next))) {
+        const batch: (
+          | {
+              readonly kind: "line";
+              readonly seq: number;
+              readonly epoch: number;
+              readonly json: string;
+            }
+          | { readonly kind: "skip"; readonly seq: number; readonly epoch: number }
+          | {
+              readonly kind: "progress";
+              readonly afterSeq: number;
+              readonly epoch: number;
+              readonly json: string;
+            }
+        )[] = [];
+        let cursor = next;
+        while (queued.has(cursor) || progressAt.has(cursor)) {
+          const progressList = progressAt.get(cursor);
+          if (progressList !== undefined) {
+            for (const json of progressList) {
+              batch.push({ afterSeq: cursor, epoch, json, kind: "progress" });
+            }
+          }
+          if (!queued.has(cursor)) break;
+          const json = queued.get(cursor);
           batch.push(
-            json === undefined ? { epoch, kind: "skip", seq } : { epoch, json, kind: "line", seq },
+            json === undefined
+              ? { epoch, kind: "skip", seq: cursor }
+              : { epoch, json, kind: "line", seq: cursor },
           );
+          cursor += 1;
         }
         const chunks = await Promise.all(batch.map((entry) => sealEntry(handle, entry)));
         for (let attempt = 1; ; attempt += 1) {
@@ -951,18 +1762,52 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           }
         }
         if (stopped) return;
-        for (let index = 0; index < batch.length; index += 1) queued.delete(next + index);
-        next += batch.length;
+        let durableCount = 0;
+        const sentProgressCounts = new Map<number, number>();
+        for (const entry of batch) {
+          if (entry.kind === "progress") {
+            sentProgressCounts.set(
+              entry.afterSeq,
+              (sentProgressCounts.get(entry.afterSeq) ?? 0) + 1,
+            );
+          } else {
+            queued.delete(entry.seq);
+            durableCount += 1;
+          }
+        }
+        for (const [seq, count] of sentProgressCounts) {
+          const current = progressAt.get(seq);
+          if (current !== undefined) {
+            if (count >= current.length) progressAt.delete(seq);
+            else current.splice(0, count);
+          }
+        }
+        next += durableCount;
         chunkIndex += batch.length;
         lastSeek = { chunkIndex, epoch, seq: next };
         if ((confirmed.get(handle.runId)?.epoch ?? -1) <= epoch) {
           remember(confirmed, handle.runId, lastSeek);
+        }
+        if (sentProgressCounts.size > 0 && options.isLeaseExpired?.() === true) {
+          invalidateLocalFeed(handle);
+          continue;
         }
         const feed = feeds.get(handle.runId);
         if (feed !== undefined && feed.epoch === epoch) {
           for (const entry of batch) {
             if (entry.kind === "line" && entry.seq >= feed.firstSeq) {
               feed.lines.set(entry.seq, { epoch, json: entry.json, seq: entry.seq });
+            } else if (entry.kind === "progress") {
+              const progressEntry = { afterSeq: entry.afterSeq, epoch, json: entry.json };
+              if (entry.afterSeq >= feed.firstSeq) {
+                feed.progressHistory.push(progressEntry);
+                if (feed.progressHistory.length > MAX_FEED_LINES * 4) {
+                  feed.progressHistory.shift();
+                }
+              }
+              for (const notify of feed.progressSubscribers) {
+                notify(progressEntry);
+              }
             }
           }
           if (next > feed.nextSeq) feed.nextSeq = next;
@@ -989,9 +1834,16 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           );
         }
       },
-      put(seq, json, committed = true) {
-        if (seq < next || stopped) return;
-        if (!committed) invalidateLocalFeed(handle);
+      put(seq, json, durable = true) {
+        if (stopped || seq < next) return;
+        if (!durable) {
+          if (json === undefined) return;
+          const list = progressAt.get(seq);
+          if (list === undefined) progressAt.set(seq, [json]);
+          else list.push(json);
+          if (seq === next) kick();
+          return;
+        }
         queued.set(seq, json);
         if (queued.has(next)) kick();
       },
@@ -1002,12 +1854,61 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     };
   };
 
+  const writeDirectLine = async (
+    handle: RunHandle,
+    epoch: number,
+    seq: number,
+    json: string,
+  ): Promise<void> => {
+    const chunk = await sealEntry(handle, { epoch, json, kind: "line", seq });
+    await writeChunks(world, handle.runId, handle.streamName, [chunk]);
+    const info = await world.streams
+      .getInfo(handle.runId, handle.streamName)
+      .catch(() => undefined);
+    if (
+      info !== undefined &&
+      info.tailIndex >= 0 &&
+      (confirmed.get(handle.runId)?.epoch ?? -1) <= epoch
+    ) {
+      remember(confirmed, handle.runId, { chunkIndex: info.tailIndex + 1, epoch, seq: seq + 1 });
+    }
+    const feed = feeds.get(handle.runId);
+    if (feed !== undefined) {
+      if (!feed.closed && feed.epoch <= epoch && feed.nextSeq === seq && seq >= feed.firstSeq) {
+        feed.epoch = epoch;
+        feed.lines.set(seq, { epoch, json, seq });
+        feed.nextSeq = seq + 1;
+        trimFeed(feed);
+        wakeFeed(feed);
+      } else {
+        invalidateLocalFeed(handle);
+      }
+    }
+  };
+
+  const writeOutOfBandLine = async (
+    handle: RunHandle,
+    epoch: number,
+    json: string,
+  ): Promise<void> => {
+    const chunk = await sealEntry(handle, { epoch, json, kind: "oob" });
+    await writeChunks(world, handle.runId, handle.streamName, [chunk]);
+    const feed = feeds.get(handle.runId);
+    if (feed !== undefined && !feed.closed) {
+      feed.hasOob = true;
+      for (const notify of feed.oobSubscribers) {
+        notify({ afterSeq: feed.nextSeq, epoch, json });
+      }
+      wakeFeed(feed);
+    }
+  };
+
   async function* readRawStream(
     handle: RunHandle,
     follow: boolean,
     startChunk: number,
     signal?: AbortSignal,
-  ): AsyncGenerator<StreamEntry> {
+  ): AsyncGenerator<{ readonly chunkIndex: number; readonly entry: StreamEntry }> {
     if (!follow) {
       const info = await world.streams
         .getInfo(handle.runId, handle.streamName)
@@ -1022,8 +1923,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         });
         for (const chunk of page.data) {
           if (read > info.tailIndex || signal?.aborted) return;
+          const chunkIndex = read;
           read += 1;
-          yield await decodeEntry(handle, unwrapSingleFrame(chunk.data));
+          yield { chunkIndex, entry: await decodeEntry(handle, unwrapSingleFrame(chunk.data)) };
         }
         if (!page.hasMore || page.cursor === null) return;
         cursor = page.cursor;
@@ -1034,6 +1936,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     const cancel = () => void reader.cancel(signal?.reason).catch(() => undefined);
     signal?.addEventListener("abort", cancel, { once: true });
     let pending: Uint8Array = new Uint8Array(0);
+    let nextChunkIndex = startChunk;
     try {
       while (!signal?.aborted) {
         const { done, value } = await reader.read();
@@ -1045,13 +1948,17 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           if (frameLen === 0 || frameLen > 16 * 1024 * 1024) {
             const raw = pending;
             pending = new Uint8Array(0);
-            yield await decodeEntry(handle, raw);
+            const chunkIndex = nextChunkIndex;
+            nextChunkIndex += 1;
+            yield { chunkIndex, entry: await decodeEntry(handle, raw) };
             break;
           }
           if (pending.byteLength < 4 + frameLen) break;
           const payload = pending.subarray(4, 4 + frameLen);
           pending = pending.subarray(4 + frameLen);
-          yield await decodeEntry(handle, payload);
+          const chunkIndex = nextChunkIndex;
+          nextChunkIndex += 1;
+          yield { chunkIndex, entry: await decodeEntry(handle, payload) };
         }
       }
     } finally {
@@ -1065,6 +1972,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     handle: RunHandle,
     options: {
       readonly fallbackSeek?: StreamSeek;
+      readonly includeLeadingProgress?: boolean;
       readonly requireThrough?: number;
       readonly follow: boolean;
       readonly signal?: AbortSignal;
@@ -1072,61 +1980,218 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     },
   ): AsyncGenerator<ConfirmedLine> {
     const { fallbackSeek, follow, signal } = options;
+    const includeLeadingProgress = options.includeLeadingProgress === true;
     let cursor = options.startIndex;
     if (follow) {
       const feed = feeds.get(handle.runId);
       const canUseFeed =
         feed !== undefined &&
+        feed.hasOob !== true &&
         cursor >= feed.firstSeq &&
         (feed.active ||
           (feed.nextSeq > cursor && views.get(handle.runId)?.record?.fence === feed.epoch));
       if (canUseFeed) {
-        feedLoop: while (!signal?.aborted) {
-          while (cursor < feed.nextSeq) {
-            if (cursor < feed.firstSeq) break feedLoop;
-            const entry = feed.lines.get(cursor);
-            cursor += 1;
-            if (entry === undefined) continue;
-            yield entry;
+        const pendingProgress: EphemeralProgress[] = feed.progressHistory.filter((entry) =>
+          includeLeadingProgress ? entry.afterSeq >= cursor : entry.afterSeq > cursor,
+        );
+        const pendingOob: EphemeralProgress[] = [];
+        const onProgress = (entry: EphemeralProgress) => {
+          pendingProgress.push(entry);
+          if (pendingProgress.length > MAX_FEED_LINES) pendingProgress.shift();
+        };
+        const onOob = (entry: EphemeralProgress) => {
+          pendingOob.push(entry);
+          if (pendingOob.length > MAX_FEED_LINES) pendingOob.shift();
+        };
+        feed.progressSubscribers.add(onProgress);
+        feed.oobSubscribers.add(onOob);
+        try {
+          feedLoop: while (!signal?.aborted) {
+            while (cursor < feed.nextSeq) {
+              if (cursor < feed.firstSeq) break feedLoop;
+              yield* drainEphemeral(
+                pendingOob,
+                pendingProgress,
+                cursor,
+                options.startIndex,
+                includeLeadingProgress,
+                signal,
+              );
+              if (signal?.aborted) return;
+              const entry = feed.lines.get(cursor);
+              cursor += 1;
+              if (entry === undefined) continue;
+              yield entry;
+              if (signal?.aborted) return;
+            }
+            yield* drainEphemeral(
+              pendingOob,
+              pendingProgress,
+              cursor,
+              options.startIndex,
+              includeLeadingProgress,
+              signal,
+            );
             if (signal?.aborted) return;
+            if (cursor < feed.firstSeq) break;
+            if (feed.closed) return;
+            if (!feed.active) break;
+            await waitForLocalFeed(feed, signal);
           }
-          if (cursor < feed.firstSeq) break;
-          if (feed.closed) return;
-          if (!feed.active) break;
-          await waitForLocalFeed(feed, signal);
+        } finally {
+          feed.progressSubscribers.delete(onProgress);
+          feed.oobSubscribers.delete(onOob);
         }
         if (signal?.aborted) return;
       }
     }
-    const seek = views.get(handle.runId)?.record?.streamSeek ?? fallbackSeek;
+    const pickSeek = (candidates: readonly (StreamSeek | undefined)[]): StreamSeek | undefined => {
+      let best: StreamSeek | undefined;
+      for (const candidate of candidates) {
+        if (candidate === undefined || candidate.seq > cursor) continue;
+        if (best === undefined || candidate.seq > best.seq) best = candidate;
+      }
+      return best;
+    };
+    const seek = pickSeek([
+      views.get(handle.runId)?.record?.streamSeek,
+      observedSeeks.get(handle.runId),
+      fallbackSeek,
+    ]);
     const canSeek = follow && seek !== undefined && cursor >= seek.seq;
     const filter = createLineFilter(
       handle.sessionId,
       canSeek ? { epoch: seek.epoch, next: seek.seq } : undefined,
     );
-    for await (const entry of readRawStream(
+    for await (const { chunkIndex, entry } of readRawStream(
       handle,
       follow,
       canSeek ? seek.chunkIndex : 0,
       signal,
     )) {
-      if (!filter.accept(entry) || entry.kind !== "line" || entry.seq < cursor) continue;
+      const prevNext = filter.next;
+      const accepted = filter.accept(entry);
+      if (filter.next > prevNext && filter.epoch >= 0) {
+        const currentObserved = observedSeeks.get(handle.runId);
+        if (
+          currentObserved === undefined ||
+          filter.next > currentObserved.seq ||
+          (filter.next === currentObserved.seq && filter.epoch >= currentObserved.epoch)
+        ) {
+          remember(observedSeeks, handle.runId, {
+            chunkIndex: chunkIndex + 1,
+            epoch: filter.epoch,
+            seq: filter.next,
+          });
+        }
+      }
+      if (!accepted) continue;
+      if (entry.kind === "progress") {
+        if (includeLeadingProgress ? filter.next >= cursor : filter.next > cursor) {
+          yield { epoch: entry.epoch, json: entry.json, seq: Math.max(0, filter.next - 1) };
+        }
+        continue;
+      }
+      if (entry.kind === "oob") {
+        if (filter.next >= cursor) {
+          yield { epoch: entry.epoch, json: entry.json, seq: Math.max(0, filter.next - 1) };
+        }
+        continue;
+      }
+      if (entry.kind !== "line" || entry.seq < cursor) continue;
       yield { epoch: entry.epoch, json: entry.json, seq: entry.seq };
     }
     if (options.requireThrough !== undefined && filter.next < options.requireThrough)
       throw new Error("Incomplete World stream");
   }
 
-  const enqueue = (
+  let followRoutingAllowed = world.capabilities?.queueFollowRouting === true;
+  let cachedLatestDeployment: { readonly id: string; readonly expiresAt: number } | undefined;
+  const LATEST_DEPLOYMENT_TTL_MS = 30_000;
+
+  const isFollowRoutingRejected = (error: unknown): boolean => {
+    if (error instanceof Error) {
+      return error.name === "ForbiddenError" || error.message.includes("Vqs-Routing: follow");
+    }
+    return false;
+  };
+
+  const resolveLatestWithTimeout = async (): Promise<string | undefined> => {
+    if (world.resolveLatestDeploymentId === undefined) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        world.resolveLatestDeploymentId().catch(() => undefined),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => resolve(undefined), LATEST_DEPLOYMENT_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+
+  const resolvePinnedDeploymentId = async (
+    options: WorldQueueOptions,
+    preferLatest: boolean,
+  ): Promise<string | undefined> => {
+    if (options.deploymentId !== undefined) return options.deploymentId;
+    const currentDeploymentId = globalThis.process?.env?.VERCEL_DEPLOYMENT_ID;
+    const vercelEnv = globalThis.process?.env?.VERCEL_ENV;
+    if (
+      currentDeploymentId !== undefined &&
+      vercelEnv !== undefined &&
+      vercelEnv !== "production"
+    ) {
+      return currentDeploymentId;
+    }
+    const needsLatest =
+      preferLatest ||
+      currentDeploymentId === undefined ||
+      (options.delaySeconds !== undefined && options.delaySeconds > 0);
+    if (!needsLatest) return currentDeploymentId;
+    const ts = Date.now();
+    if (cachedLatestDeployment !== undefined && cachedLatestDeployment.expiresAt > ts) {
+      return cachedLatestDeployment.id;
+    }
+    const resolved = await resolveLatestWithTimeout();
+    if (resolved !== undefined) {
+      cachedLatestDeployment = { expiresAt: Date.now() + LATEST_DEPLOYMENT_TTL_MS, id: resolved };
+      return resolved;
+    }
+    return currentDeploymentId;
+  };
+
+  const enqueue = async (
     handle: RunHandle,
     input: WakeInput,
     options: WorldQueueOptions = {},
-  ): Promise<WorldQueueResult> =>
-    world.queue(
-      topic,
-      { input, runId: handle.runId, runSpecVersion: specVersion },
-      { specVersion, ...options },
-    );
+  ): Promise<WorldQueueResult> => {
+    const payload = { input, runId: handle.runId, runSpecVersion: specVersion };
+    const wantsFollow =
+      options.routing === "follow" ||
+      (options.routing === undefined && options.deploymentId === undefined);
+    if (wantsFollow && followRoutingAllowed) {
+      try {
+        return await world.queue(topic, payload, {
+          ...options,
+          routing: "follow",
+          specVersion,
+        });
+      } catch (error) {
+        if (!isFollowRoutingRejected(error)) throw error;
+        followRoutingAllowed = false;
+      }
+    }
+    const { routing: _ignoredRouting, ...pinnedOptions } = options;
+    const deploymentId = await resolvePinnedDeploymentId(pinnedOptions, wantsFollow);
+    return await world.queue(topic, payload, {
+      ...pinnedOptions,
+      ...(deploymentId !== undefined && { deploymentId }),
+      specVersion,
+    });
+  };
 
   const publishedThrough = async (
     handle: RunHandle,
@@ -1139,7 +2204,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       .catch(() => undefined);
     if (info === undefined || info.tailIndex < next - 1) return undefined;
     const signal = AbortSignal.timeout(5_000);
-    for await (const tail of readRawStream(handle, true, info.tailIndex, signal)) {
+    for await (const { entry: tail } of readRawStream(handle, true, info.tailIndex, signal)) {
       if (tail.epoch === fence && tail.kind === "line" && tail.seq + 1 === next) {
         return { chunkIndex: info.tailIndex + 1, epoch: fence, seq: next };
       }
@@ -1154,23 +2219,57 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return mark?.epoch === epoch ? mark : undefined;
   };
 
+  const knownSeek = (handle: RunHandle): StreamSeek | undefined => {
+    const viewSeek = views.get(handle.runId)?.record?.streamSeek;
+    const observed = observedSeeks.get(handle.runId);
+    if (viewSeek === undefined) return observed;
+    if (observed === undefined) return viewSeek;
+    return observed.seq >= viewSeek.seq ? observed : viewSeek;
+  };
+
+  const hasLocalFeed = (handle: RunHandle, startIndex: number): boolean => {
+    const feed = feeds.get(handle.runId);
+    return (
+      feed !== undefined &&
+      startIndex >= feed.firstSeq &&
+      (feed.active || feed.closed || startIndex < feed.nextSeq)
+    );
+  };
+
+  const hasPendingFinalHooks = (handle: RunHandle): boolean =>
+    (pendingFinalHooks.get(handle.runId)?.size ?? 0) > 0;
+
+  const isHandoverFinalized = (handle: RunHandle): boolean =>
+    finalizedHandover.has(handle.runId) || hasPendingFinalHooks(handle);
+
   return {
     adopt,
     beginLocalFeed,
+    bindContinuationAlias,
+    bindContinuationAliasOwned,
     cas,
+    completeRun,
     confirmedSeek,
     createLineWriter,
     endLocalFeed,
     enqueue,
     fenceStream,
+    hasLocalFeed,
+    hasPendingFinalHooks,
     invalidateLocalFeed,
+    isHandoverFinalized,
+    knownSeek,
     load,
     open: openHandle,
     post,
     publishedThrough,
     readStream,
+    resolveContinuationAlias,
+    seedSession,
     topic,
     write,
+    writeDirectLine,
+    writeOutOfBandLine,
   };
 }
 

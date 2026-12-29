@@ -1,15 +1,15 @@
 import { ScheduleDispatcher } from "#channel/schedule.js";
 import { createLogger } from "#context/logging.js";
-import { activeSessionRuntime, installedInProcessRuntime } from "#execution/hosts.js";
+import { installedInProcessRuntime } from "#execution/hosts.js";
 import {
   resolveSessionAgentFromSource,
   type RuntimeCompiledArtifactsSource,
 } from "#execution/session/runtime-artifacts-source.js";
-import { workflowRuns } from "#hosts/runtime/workflow-host.js";
 import {
   resolveNitroCompiledArtifactsSource,
   type NitroArtifactsConfig,
 } from "#internal/nitro/routes/runtime-artifacts.js";
+import { resolveHostedNitroRuntime } from "#internal/nitro/routes/runtime-stack.js";
 import { schedulesDisabledReason } from "#schedules/internal/disabled.js";
 import { loadResolvedCompiledScheduleByTaskName } from "#schedules/runtime/resolve-schedule.js";
 
@@ -49,12 +49,7 @@ export async function dispatchScheduleTaskFromArtifacts(
   });
 
   const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
-  const createRuntime =
-    installedInProcessRuntime() === undefined ? await workflowRuns.loadCreateRuntime() : undefined;
-  const runtime = activeSessionRuntime({
-    compiledArtifactsSource,
-    createRuntime,
-  });
+  const runtime = installedInProcessRuntime() ?? resolveHostedNitroRuntime(compiledArtifactsSource);
   const dispatcher = new ScheduleDispatcher({
     runtime,
     channels: agent.channels?.() ?? [],

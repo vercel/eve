@@ -35,6 +35,12 @@ export interface ActorChannelHost {
   ): Promise<ChannelBindingRecord>;
   dispatchProgress(input: ActorChannelProgressInput): Promise<void>;
   dispatchCommitted(input: ActorChannelDispatchInput): Promise<ChannelBindingRecord>;
+  refreshStatus?(input: {
+    readonly binding: ChannelBindingRecord;
+    readonly now: number;
+    readonly sessionId: string;
+    readonly view: SessionView;
+  }): Promise<ChannelBindingRecord>;
 }
 
 export type ChannelBatchItem =

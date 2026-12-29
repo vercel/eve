@@ -11,18 +11,21 @@ import { defineHook } from "#definitions/authoring/hook.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { resumeRoutedHook, sessionLineStore } from "#execution/hosts.js";
+import { resumeRoutedHook } from "#execution/hosts.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { calls, deliveries } from "#protocol/session-projection/public-view.js";
 import { defineMemory } from "#public/memory/index.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { SessionCapabilities } from "#shared/session-types.js";
 import { attachClientContext } from "#shared/client-context.js";
 import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { ALICE } from "#testing/core-session.js";
-import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#testing/events.js";
+import { withTimeout } from "#testing/entry-test-helpers.js";
+import { captureSessionEvents } from "#testing/events.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
@@ -122,33 +125,36 @@ async function withLocalDynamicSession(
     readonly input: Record<string, unknown>;
   },
   body: (session: {
+    readonly events: ReadableStream<SessionStreamEvent>;
     readonly inbox: string;
-    readonly readable: ReadableStream<Uint8Array>;
     readonly send: (message: string) => Promise<void>;
   }) => Promise<void>,
 ): Promise<void> {
   const test = await createTestRuntime(descriptor);
   options.beforeStart?.();
   await test.run(async () => {
+    const overrides = options.extraContext?.["eve.agentSessionRuntimeOverrides"] as
+      | AgentSessionRuntimeOverrides
+      | undefined;
+    const capabilities = options.extraContext?.["eve.capabilities"] as
+      | SessionCapabilities
+      | undefined;
     const local = createLocalRuntime({
+      ...(overrides !== undefined && { agentSessionRuntimeOverrides: overrides }),
       compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
     });
     try {
-      const { sessionId } = await local.startEntry({
+      const handle = await local.createSession({
+        adapter: { kind: "http" },
+        auth: { ...ALICE },
+        ...(capabilities !== undefined && { capabilities }),
+        continuationToken: options.continuationToken,
         input: options.input as never,
-        serializedContext: {
-          ...buildSerializedContext({
-            auth: { ...ALICE },
-            channelKind: "http",
-            continuationToken: options.continuationToken,
-          }),
-          ...options.extraContext,
-        },
       });
       const inbox = sessionInboxHookToken(options.continuationToken);
       await body({
+        events: handle.events,
         inbox,
-        readable: sessionLineStore(sessionId).readable(sessionId),
         send: (message) =>
           resumeRoutedHook(inbox, {
             auth: ALICE,
@@ -761,8 +767,8 @@ describe("reactions", () => {
           extraContext: { "eve.capabilities": { requestInput: true } },
           input: { message: "Alice asks for a summary." },
         },
-        async ({ inbox, readable, send }) => {
-          const stream = captureTurnEvents({ cancel: async () => {}, readable });
+        async ({ events: eventStream, inbox, send }) => {
+          const stream = captureSessionEvents(eventStream);
           try {
             await withTimeout(stream.nextTurn(), "first turn");
             const first = built;

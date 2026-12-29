@@ -6,12 +6,8 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineHook, type HookDefinition } from "#definitions/authoring/hook.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createDurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import { applyValueDelta } from "#execution/session/value-delta.js";
-import type { HarnessSession } from "#harness/types.js";
-import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { createTestRuntime } from "#testing/app-harness.js";
@@ -22,26 +18,8 @@ import { startInProcessEntry, type StepFaults } from "#testing/session-host/in-p
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
-const stopStep = vi.hoisted(() => ({ calls: 0, rejects: false }));
-
-vi.mock("#hosts/workflow/session/idle-sandbox-step.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("#hosts/workflow/session/idle-sandbox-step.js")>();
-  return {
-    ...actual,
-    stopIdleSessionSandboxStep: async (
-      input: Parameters<typeof actual.stopIdleSessionSandboxStep>[0],
-    ) => {
-      stopStep.calls += 1;
-      if (stopStep.rejects) throw new Error("The idle stop step failed.");
-      return await actual.stopIdleSessionSandboxStep(input);
-    },
-  };
-});
-
 afterEach(() => {
   vi.useRealTimers();
-  stopStep.rejects = false;
 });
 
 type TestAppDescriptor = NonNullable<Parameters<typeof createTestRuntime>[0]>;
@@ -504,74 +482,6 @@ describe("idle sandbox stop on the in-process host", () => {
         await session.answer(opened.data.interactionId);
         await session.nextUntil((event) => event.type === "turn.settled");
         await vi.waitFor(() => expect(session.events()).toEqual(["definition", "start", "idle"]));
-      },
-    );
-  });
-});
-
-describe("idle sandbox stop step", () => {
-  it("aborts the provider call, returns, and clears the marker when the provider never finishes stopping", async () => {
-    const called = Promise.withResolvers<AbortSignal | undefined>();
-    const runtime = await createTestRuntime({
-      sandboxIdle: {
-        idleTimeoutMs: 0,
-        onSessionIdle: async (_sessionId, signal) => {
-          called.resolve(signal);
-          await new Promise<never>(() => {});
-        },
-      },
-    });
-    await runtime.run(async () => {
-      const serializedContext = {
-        ...buildSerializedContext({ channelKind: "http" }),
-        "eve.sessionId": "idle-stop-hung-provider",
-      };
-      const checkpoint: HarnessSession = {
-        compaction: {},
-        continuationToken: "idle-stop-hung-provider",
-        history: [],
-        sandboxState: { running: { idleTimeoutMs: 0 }, session: null },
-        sessionId: serializedContext["eve.sessionId"],
-      };
-      const sessionState = createDurableSessionState({ session: checkpoint });
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-
-      const step = stopIdleSessionSandboxStep({ serializedContext, sessionState });
-      const signal = await called.promise;
-      expect(signal?.aborted).toBe(false);
-      await vi.advanceTimersByTimeAsync(120_000);
-      const { stateDelta } = await step;
-
-      expect(signal?.aborted).toBe(true);
-      const next = applyValueDelta(sessionState, stateDelta.sessionState);
-      expect(readDurableSession(next).sandboxState).not.toHaveProperty("running");
-      expect(runtime.sandboxEvents).toEqual([`idle:${checkpoint.sessionId}`]);
-    });
-  });
-
-  it("keeps the session running when the step rejects, and tries again only after the next turn", async () => {
-    stopStep.calls = 0;
-    stopStep.rejects = true;
-    await withSession(
-      {
-        input: { message: "Alice opens the project notes." },
-        hooks: { sandbox: sandboxOnTurns((turn) => turn === 1) },
-        name: "idle-stop-rejected",
-        sandboxIdle: { idleTimeoutMs: 0 },
-      },
-      async (session) => {
-        await session.nextTurn();
-        await vi.waitFor(() => expect(stopStep.calls).toBe(1));
-
-        await session.cancel();
-        await settle();
-        expect(stopStep.calls).toBe(1);
-
-        stopStep.rejects = false;
-        await session.send("Alice asks for a short greeting.");
-        await session.nextTurn();
-        await vi.waitFor(() => expect(session.events()).toEqual(["definition", "start", "idle"]));
-        expect(stopStep.calls).toBe(2);
       },
     );
   });

@@ -1,17 +1,14 @@
-// @linux-only: session reset semantics on Workflow
-import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
+// @linux-only: session reset semantics on WorldActor
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
 import { ensureSandboxAccess } from "#sandbox/ensure.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
-import { sessionCommandInboxWorkflow } from "#testing/session-inbox-workflow.js";
-import { waitForHook, startSessionOwner } from "#testing/workflow-test-helpers.js";
+import { createTestRuntime } from "#testing/app-harness.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
-import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
 
@@ -24,52 +21,65 @@ import { defineSandbox } from "#definitions/authoring/sandbox.js";
 describe("session reset integration", () => {
   it("releases a parked continuation token and initializes a fresh sandbox", async () => {
     const continuationToken = "http:session-reset-immediate-reuse";
-    const runtime = createWorkflowRuntime({
-      compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+    const app = await createTestRuntime({
+      agent: { name: "session-reset-test", limits: { sessionTimeoutMs: false } },
     });
-    const sandboxes = createSessionSandboxHarness();
-    const first = await startSessionOwner(sessionCommandInboxWorkflow, [
-      { token: continuationToken },
-    ]);
+    await app.run(async () => {
+      const runtime = createDualHostedRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
+      const sandboxes = createSessionSandboxHarness();
+      const first = await runtime.createSession({
+        adapter: { kind: "http" },
+        auth: null,
+        continuationToken,
+        input: {},
+      });
 
-    try {
-      await waitForHook(first, { token: sessionInboxHookToken(continuationToken) });
-      await expect(sandboxes.open(first.runId)).resolves.toBeTruthy();
-
-      await expect(
-        runtime.dispatchContinuation({
-          command: { deliveryId: "reset-delivery", kind: "reset", reason: "User requested /new" },
-          continuationToken,
-        }),
-      ).resolves.toEqual({ previousSessionId: first.runId, status: "reset" });
-
-      await expect(first.returnValue).resolves.toBeUndefined();
-      await expect(runtime.resolveContinuation(continuationToken)).resolves.toBeUndefined();
-
-      const second = await startSessionOwner(sessionCommandInboxWorkflow, [
-        { token: continuationToken },
-      ]);
       try {
-        await expect(
-          waitForHook(second, { token: sessionInboxHookToken(continuationToken) }),
-        ).resolves.toMatchObject({
-          runId: second.runId,
-        });
         await expect(runtime.resolveContinuation(continuationToken)).resolves.toEqual({
-          sessionId: second.runId,
+          sessionId: first.sessionId,
         });
-        await expect(sandboxes.open(second.runId)).resolves.toBeTruthy();
-        expect(sandboxes.initializedSessionIds).toEqual([first.runId, second.runId]);
-        expect(sandboxes.sessionKeys).toHaveLength(2);
-        expect(sandboxes.sessionKeys[0]).not.toBe(sandboxes.sessionKeys[1]);
+        await expect(sandboxes.open(first.sessionId)).resolves.toBeTruthy();
+
+        await expect(
+          runtime.dispatchContinuation({
+            command: {
+              deliveryId: "reset-delivery",
+              kind: "reset",
+              reason: "User requested /new",
+            },
+            continuationToken,
+          }),
+        ).resolves.toEqual({ previousSessionId: first.sessionId, status: "reset" });
+
+        await expect(runtime.resolveContinuation(continuationToken)).resolves.toBeUndefined();
+
+        const second = await runtime.createSession({
+          adapter: { kind: "http" },
+          auth: null,
+          continuationToken,
+          input: {},
+        });
+        try {
+          await expect(runtime.resolveContinuation(continuationToken)).resolves.toEqual({
+            sessionId: second.sessionId,
+          });
+          await expect(sandboxes.open(second.sessionId)).resolves.toBeTruthy();
+          expect(sandboxes.initializedSessionIds).toEqual([first.sessionId, second.sessionId]);
+          expect(sandboxes.sessionKeys).toHaveLength(2);
+          expect(sandboxes.sessionKeys[0]).not.toBe(sandboxes.sessionKeys[1]);
+        } finally {
+          await runtime.dispatchSession({
+            command: { deliveryId: "reset-second", kind: "reset" },
+            sessionId: second.sessionId,
+          });
+        }
       } finally {
-        await second.cancel();
+        await runtime.close();
+        await shutdownActiveSandboxConnections();
       }
-    } finally {
-      const status = await first.status;
-      if (status === "pending" || status === "running") await first.cancel();
-      await shutdownActiveSandboxConnections();
-    }
+    });
   });
 });
 

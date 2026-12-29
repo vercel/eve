@@ -272,6 +272,20 @@ export default {
       issue: "https://github.com/vercel/eve/issues/7292",
       sunset: "when @workflow/core accepts loadAsset in createPrebuiltQuickJSBaseline",
     },
+    {
+      package: "@workflow/world@5.5.3",
+      path: "patches/@workflow__world@5.5.3.patch",
+      issue: "https://github.com/vercel/eve/issues/8394",
+      sunset:
+        "when @workflow/world ships vercel/workflow#6271 (QueueRouting follow), #6272 (eventLimitExempt), and #6274 (skipStartupRecovery)",
+    },
+    {
+      package: "@workflow/world-vercel@5.13.2",
+      path: "patches/@workflow__world-vercel@5.13.2.patch",
+      issue: "https://github.com/vercel/eve/issues/8389",
+      sunset:
+        "when @workflow/world-vercel ships vercel/workflow#6271 (QueueOptions.routing follow) and #6273 (APIConfig.getEncryptionKeyForRun)",
+    },
   ],
   licenses: [
     "0BSD",

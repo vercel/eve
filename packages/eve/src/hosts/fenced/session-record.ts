@@ -332,6 +332,11 @@ export interface ChannelDeliveryMeta {
   readonly statePatch?: JsonObject;
 }
 
+export interface ChannelStatusKeepaliveSchedule {
+  readonly nextRefreshAt: number;
+  readonly refreshesLeft: number;
+}
+
 export interface ChannelBindingRecord {
   readonly channelKey: string;
   readonly continuationToken?: string;
@@ -340,19 +345,24 @@ export interface ChannelBindingRecord {
   readonly turnId?: string;
   readonly dispatchedSeq: number;
   readonly retired?: true;
+  readonly statusKeepalive?: ChannelStatusKeepaliveSchedule;
 }
 
 export interface PendingDelivery extends HarnessStepInput {
   readonly deliveryId?: string;
+  readonly idempotencyBatchIndex?: number;
+  readonly idempotencyKey?: string;
   readonly inputText?: string;
   readonly clientContext?: readonly string[];
   readonly channelMeta?: ChannelDeliveryMeta;
   readonly observedRevision?: string;
+  readonly userStatePatch?: Readonly<Record<string, unknown>>;
 }
 
 const EPHEMERAL_CONTEXT_KEYS: ReadonlySet<string> = new Set([
   SESSION_AGENT_CONTEXT_KEY_NAME,
   BUNDLE_CONTEXT_KEY_NAME,
+  "eve.channel",
   "eve.stateLayout",
   "eve.uploadPolicy",
 ]);
@@ -384,10 +394,20 @@ export function toPendingDelivery(input: HarnessStepInput | PendingDelivery): Pe
   const out: Record<string, unknown> = {};
   const deliveryId = deliveryIdOf(input);
   if (deliveryId !== undefined) out.deliveryId = deliveryId;
+  if ("idempotencyBatchIndex" in input && typeof input.idempotencyBatchIndex === "number")
+    out.idempotencyBatchIndex = input.idempotencyBatchIndex;
+  if ("idempotencyKey" in input && typeof input.idempotencyKey === "string")
+    out.idempotencyKey = input.idempotencyKey;
   if ("channelMeta" in input && input.channelMeta !== undefined)
     out.channelMeta = input.channelMeta;
   if ("observedRevision" in input && typeof input.observedRevision === "string")
     out.observedRevision = input.observedRevision;
+  if (
+    "userStatePatch" in input &&
+    typeof input.userStatePatch === "object" &&
+    input.userStatePatch !== null
+  )
+    out.userStatePatch = input.userStatePatch;
   const inputText =
     readInputText(input) ??
     ("inputText" in input && typeof input.inputText === "string" ? input.inputText : undefined);
@@ -427,8 +447,11 @@ export function fromPendingDelivery(
     channelMeta: _channelMeta,
     clientContext,
     deliveryId: _deliveryId,
+    idempotencyBatchIndex: _idempotencyBatchIndex,
+    idempotencyKey: _idempotencyKey,
     inputText,
     observedRevision: _observedRevision,
+    userStatePatch: _userStatePatch,
     ...rest
   } = pending;
   return attachClientContext(attachInputText({ ...rest }, inputText), clientContext);
@@ -560,6 +583,61 @@ export interface SessionRecord extends SessionContextSlice {
   readonly turnSteps?: { readonly turnId: string; readonly steps: number };
   readonly channel?: ChannelBindingRecord;
   readonly updatedAt: number;
+}
+
+const KNOWN_SESSION_RECORD_KEY_MAP: Record<keyof SessionRecord, true> = {
+  activeUploadPolicy: true,
+  actorName: true,
+  auth: true,
+  cancelRequested: true,
+  channel: true,
+  compaction: true,
+  continuationToken: true,
+  deliveredIds: true,
+  fence: true,
+  harnessState: true,
+  hasRunnableWork: true,
+  historyChunkIds: true,
+  leaseExpiresAt: true,
+  linesClosed: true,
+  nextLineSeq: true,
+  outputSchema: true,
+  ownerId: true,
+  pendingInputs: true,
+  pendingLines: true,
+  reactions: true,
+  retiredChunkIds: true,
+  rootSessionId: true,
+  schemaVersion: true,
+  sessionId: true,
+  state: true,
+  turnSteps: true,
+  updatedAt: true,
+  userState: true,
+  wakeAt: true,
+};
+
+const KNOWN_HOST_RECORD_KEYS = new Set<string>([
+  ...Object.keys(KNOWN_SESSION_RECORD_KEY_MAP),
+  "agentKey",
+  "consecutiveCutoffs",
+  "historyTail",
+  "idleTimeoutAt",
+  "linesDirty",
+  "pendingControls",
+  "serializedContext",
+  "stagedLines",
+  "streamSeek",
+]);
+
+export function unknownSessionRecordFields(record: SessionRecord): Record<string, unknown> {
+  const extra: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (value !== undefined && key !== "__proto__" && !KNOWN_HOST_RECORD_KEYS.has(key)) {
+      extra[key] = value;
+    }
+  }
+  return extra;
 }
 
 export function hasUndispatchedChannelLines(

@@ -26,15 +26,16 @@ import {
   toPendingDelivery,
   type ChannelDeliveryMeta,
   type PendingDelivery,
-  type SessionAuthRecord,
   splitSessionContext,
   type SessionRecord,
+  unknownSessionRecordFields,
 } from "./session-record.js";
 
 export const DEFAULT_LEASE_MS = 30_000;
 export const DEFAULT_MAX_STEPS_PER_SLICE = 1;
 export const DEFAULT_MAX_STEPS_PER_TURN = 500;
 export const DELIVERED_ID_LIMIT = 256;
+const DELETED_USER_STATE_KEYS_STATE_KEY = "eve.runtime.deletedUserStateKeys";
 
 export type ActorOutcome = Pick<
   ActorDeliverResult,
@@ -127,7 +128,6 @@ export const textPartsOf = (message: HarnessStepInput["message"]): UserPart[] =>
 
 function continuationToStepInput(
   continuation: PendingContinuationDelivery,
-  recordAuth: SessionAuthRecord | undefined,
 ): PendingDelivery | undefined {
   if (continuation.payloads.length === 0) return undefined;
   const rawMessages = continuation.payloads
@@ -151,11 +151,43 @@ function continuationToStepInput(
     continuation.deliveryMetadata?.[0]?.deliveryId ??
     `continue_${crypto.randomUUID()}`;
   const auth: SessionAuthContext | null =
-    continuation.auth !== undefined ? continuation.auth : (recordAuth?.current ?? null);
+    continuation.auth ??
+    continuation.payloads.find((payload) => payload.auth !== undefined)?.auth ??
+    null;
+  const principal =
+    auth === null
+      ? undefined
+      : {
+          authenticator: auth.authenticator,
+          id: auth.principalId,
+          type: auth.principalType,
+        };
+  const parts = textPartsOf(message);
+  const deliveries =
+    continuation.deliveryMetadata !== undefined && continuation.deliveryMetadata.length > 0
+      ? continuation.deliveryMetadata.map((meta, index) => ({
+          deliveryId: meta.deliveryId ?? (index === 0 ? deliveryId : `${deliveryId}_${index}`),
+          parts: index === 0 ? parts : [],
+          ...(principal !== undefined && { principal }),
+          ...(meta.channelKind !== undefined && {
+            source: {
+              channel: meta.channelKind,
+              ...(meta.channelName !== undefined && { channelName: meta.channelName }),
+              ...(meta.hook !== undefined && { hook: meta.hook }),
+            },
+          }),
+        }))
+      : [
+          {
+            deliveryId,
+            parts,
+            ...(principal !== undefined && { principal }),
+          },
+        ];
   return definedFields({
     auth,
     context: contexts.length ? contexts : undefined,
-    deliveries: [{ deliveryId, parts: textPartsOf(message) }],
+    deliveries,
     deliveryId,
     message,
     principalPolicy: continuation.principalPolicy,
@@ -212,12 +244,12 @@ export function buildActorReport(
 }
 
 export const reportUnacquiredClaim = (
-  claim: { readonly record: SessionRecord; readonly ended?: true },
+  claim: { readonly record: SessionRecord; readonly ended?: true; readonly queued?: true },
   nowMs: number,
 ): ActorDeliverResult =>
   buildActorReport(
     claim.record,
-    false,
+    claim.queued === true,
     nowMs,
     claim.ended === true ? { exit: { kind: "ended", output: undefined } } : undefined,
   );
@@ -328,27 +360,179 @@ export function observeMailboxForSlice(
   }
 }
 
+export function isNonInterruptingControl(control: CoreControl | undefined): boolean {
+  if (control === undefined) return false;
+  if (typeof control === "string") return control === "compact";
+  return (
+    control.kind === "compact" ||
+    control.kind === "settle-control" ||
+    control.kind === "settle-relayed"
+  );
+}
+
+function isCoalescableQueuedMessage(entry: PendingDelivery): boolean {
+  return (
+    entry.message !== undefined &&
+    entry.outputSchema === undefined &&
+    entry.answers === undefined &&
+    entry.authorizationCallbacks === undefined &&
+    entry.continuationWakes === undefined &&
+    entry.runtimeActionResults === undefined &&
+    entry.auth != null &&
+    typeof entry.auth.principalId === "string" &&
+    entry.auth.principalId.length > 0
+  );
+}
+
+function sameAuthenticatedPrincipal(
+  a: PendingDelivery["auth"],
+  b: PendingDelivery["auth"],
+): boolean {
+  return (
+    a != null &&
+    b != null &&
+    a.principalType === b.principalType &&
+    a.principalId === b.principalId &&
+    a.issuer === b.issuer
+  );
+}
+
+function mergeChannelMeta(
+  current: ChannelDeliveryMeta | undefined,
+  next: ChannelDeliveryMeta | undefined,
+): ChannelDeliveryMeta | undefined {
+  if (next === undefined) return current;
+  if (current === undefined) return next;
+  const continuationToken = next.continuationToken ?? current.continuationToken;
+  const hasStatePatch = current.statePatch !== undefined || next.statePatch !== undefined;
+  return {
+    channelKey: current.channelKey,
+    ...(continuationToken !== undefined && { continuationToken }),
+    ...(hasStatePatch && {
+      statePatch: {
+        ...current.statePatch,
+        ...next.statePatch,
+      },
+    }),
+  };
+}
+
+function mergeUserStatePatches(
+  batch: readonly PendingDelivery[],
+): Record<string, unknown> | undefined {
+  let merged: Record<string, unknown> | undefined;
+  let deleted: Set<string> | undefined;
+  for (const entry of batch) {
+    const patch = entry.userStatePatch;
+    if (patch === undefined) continue;
+    merged ??= {};
+    for (const [key, value] of Object.entries(patch)) {
+      if (key === DELETED_USER_STATE_KEYS_STATE_KEY) continue;
+      deleted?.delete(key);
+      merged[key] = value;
+    }
+    const rawDeleted = patch[DELETED_USER_STATE_KEYS_STATE_KEY];
+    if (Array.isArray(rawDeleted)) {
+      deleted ??= new Set<string>();
+      for (const key of rawDeleted) {
+        if (typeof key !== "string" || key.length === 0) continue;
+        delete merged[key];
+        deleted.add(key);
+      }
+    }
+  }
+  if (merged === undefined) return undefined;
+  if (deleted !== undefined && deleted.size > 0) {
+    merged[DELETED_USER_STATE_KEYS_STATE_KEY] = [...deleted];
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+function coalesceQueuedBatch(pending: readonly PendingDelivery[]): PendingDelivery | undefined {
+  const first = pending[0];
+  if (first === undefined || pending.length < 2 || !isCoalescableQueuedMessage(first)) {
+    return first;
+  }
+  const batch: PendingDelivery[] = [first];
+  let channelKey = first.channelMeta?.channelKey;
+  for (let i = 1; i < pending.length; i += 1) {
+    const next = pending[i]!;
+    if (!isCoalescableQueuedMessage(next) || !sameAuthenticatedPrincipal(first.auth, next.auth)) {
+      break;
+    }
+    if (
+      next.channelMeta !== undefined &&
+      channelKey !== undefined &&
+      next.channelMeta.channelKey !== channelKey
+    ) {
+      break;
+    }
+    channelKey ??= next.channelMeta?.channelKey;
+    batch.push(next);
+  }
+  if (batch.length === 1) return first;
+  const deliveries = batch.flatMap((entry) =>
+    entry.deliveries !== undefined && entry.deliveries.length > 0
+      ? entry.deliveries
+      : entry.deliveryId !== undefined
+        ? [{ deliveryId: entry.deliveryId, parts: [] }]
+        : [],
+  );
+  const context = batch.flatMap((entry) => entry.context ?? []);
+  const clientContext = batch.flatMap((entry) => entry.clientContext ?? []);
+  const inputTexts = batch.flatMap((entry) =>
+    typeof entry.inputText === "string" && entry.inputText.length > 0 ? [entry.inputText] : [],
+  );
+  const mergedUserStatePatch = mergeUserStatePatches(batch);
+  let mergedChannelMeta: ChannelDeliveryMeta | undefined;
+  for (const entry of batch) {
+    mergedChannelMeta = mergeChannelMeta(mergedChannelMeta, entry.channelMeta);
+  }
+  const allStrings = batch.every((entry) => typeof entry.message === "string");
+  const mergedMessage = allStrings
+    ? batch.map((entry) => entry.message as string).join("\n\n")
+    : batch.flatMap((entry) =>
+        typeof entry.message === "string"
+          ? [{ text: entry.message, type: "text" as const }]
+          : Array.isArray(entry.message)
+            ? entry.message
+            : [],
+      );
+  return {
+    ...first,
+    ...(mergedChannelMeta !== undefined && { channelMeta: mergedChannelMeta }),
+    ...(clientContext.length > 0 && { clientContext }),
+    ...(context.length > 0 && { context }),
+    ...(inputTexts.length > 0 && { inputText: inputTexts.join("\n\n") }),
+    ...(mergedUserStatePatch !== undefined && { userStatePatch: mergedUserStatePatch }),
+    deliveries,
+    message: mergedMessage,
+  };
+}
+
 export function planActorSlice<TResult extends ActorDeliverResult>(
   state: ActorDriveState<SessionRecord, TResult, any>,
   session: HarnessSession,
   maxStepsPerTurn: number,
   overrideStop?: CoreStop,
+  overrideControl?: CoreControl,
 ): ActorSlicePlan {
   const { local, record } = state;
   state.activeControl = local.controls.shift();
   const hookEnd =
-    state.activeControl === undefined && !isSessionEnded(record)
+    state.activeControl === undefined && overrideControl === undefined && !isSessionEnded(record)
       ? record.reactions?.sessionEnd
       : undefined;
   const control: CoreControl | undefined =
     state.activeControl?.control ??
+    overrideControl ??
     (hookEnd !== undefined ? { kind: "end", reason: `hook:${hookEnd.hook}` } : undefined);
   const turnId = activeTurnOf(session.state);
   local.activeTurnId = turnId;
   const counted = record.turnSteps;
   const steps = counted !== undefined && counted.turnId === turnId ? counted.steps : 0;
   if (
-    (control !== undefined && control !== "compact") ||
+    (control !== undefined && !isNonInterruptingControl(control)) ||
     (local.cancelling.kind === "turn" && local.cancelling.turnId !== turnId)
   ) {
     local.cancelling = NO_CANCEL;
@@ -378,7 +562,7 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
     if (stop === undefined) {
       taken =
         turnId === undefined
-          ? record.pendingInputs[0]
+          ? coalesceQueuedBatch(record.pendingInputs)
           : record.pendingInputs.find((entry) =>
               canAdmitDuringActiveTurn(record.state, entry, local.activeTurnAuth, record.auth),
             );
@@ -394,6 +578,9 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
   }
   const takenId = deliveryIdOf(state.taken);
   if (takenId !== undefined) state.takenIds.add(takenId);
+  for (const d of state.taken?.deliveries ?? []) {
+    state.takenIds.add(d.deliveryId);
+  }
   state.knownInputs = new Set(record.pendingInputs.map(deliveryIdOf));
   return { control, steps, stop, takenId, turnId };
 }
@@ -419,14 +606,26 @@ export function collectSliceAbortSignal(
   );
 }
 
+function takenDeliveryIds(taken: PendingDelivery | undefined): Set<string> {
+  const ids = new Set<string>();
+  if (taken === undefined) return ids;
+  const primary = deliveryIdOf(taken);
+  if (primary !== undefined) ids.add(primary);
+  for (const d of taken.deliveries ?? []) ids.add(d.deliveryId);
+  return ids;
+}
+
 export function withoutTakenDelivery(
   pending: readonly PendingDelivery[],
   taken: PendingDelivery | undefined,
 ): readonly PendingDelivery[] {
   if (taken === undefined) return pending;
-  const id = deliveryIdOf(taken);
-  const index = id === undefined ? 0 : pending.findIndex((entry) => deliveryIdOf(entry) === id);
-  return index < 0 ? pending : [...pending.slice(0, index), ...pending.slice(index + 1)];
+  const ids = takenDeliveryIds(taken);
+  if (ids.size === 0) return pending.slice(1);
+  return pending.filter((entry) => {
+    const id = deliveryIdOf(entry);
+    return id === undefined || !ids.has(id);
+  });
 }
 
 interface ActorCommit {
@@ -489,11 +688,40 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
   const projection = storedProjection(session.state);
   const ended = projection.view.session.status === "ended";
   const id = deliveryIdOf(taken);
+  const ikOf = (entry: PendingDelivery | undefined): string | undefined => {
+    if (entry?.idempotencyKey === undefined) return undefined;
+    return entry.idempotencyBatchIndex !== undefined
+      ? `ik:${entry.idempotencyKey}#${entry.idempotencyBatchIndex}`
+      : `ik:${entry.idempotencyKey}`;
+  };
+  const ik = ikOf(taken);
+  const takenIds = takenDeliveryIds(taken);
+  const consumedPending =
+    taken === undefined
+      ? []
+      : takenIds.size === 0
+        ? latest.pendingInputs.slice(0, 1)
+        : latest.pendingInputs.filter((entry) => {
+            const entryId = deliveryIdOf(entry);
+            return entryId !== undefined && takenIds.has(entryId);
+          });
+  const coalescedIdempotencyKeys = consumedPending.flatMap((entry) => {
+    const key = ikOf(entry);
+    return key !== undefined ? [key] : [];
+  });
   let pendingInputs = ended ? [] : withoutTakenDelivery(latest.pendingInputs, taken);
+  const recordedIds = [
+    ...new Set([
+      ...(id !== undefined ? [id] : []),
+      ...(taken?.deliveries ?? []).map((entry) => entry.deliveryId),
+      ...(ik !== undefined ? [ik] : []),
+      ...coalescedIdempotencyKeys,
+    ]),
+  ];
   const deliveredIds =
-    id === undefined
+    recordedIds.length === 0
       ? latest.deliveredIds
-      : [...(latest.deliveredIds ?? []), id].slice(-DELIVERED_ID_LIMIT);
+      : [...(latest.deliveredIds ?? []), ...recordedIds].slice(-DELIVERED_ID_LIMIT);
   const activeTurn = activeTurnIdOf(projection);
   const hookEnd = !ended ? context.reactions?.sessionEnd : undefined;
   if (!ended && hookEnd === undefined && activeTurn === undefined && pendingInputs.length === 0) {
@@ -506,7 +734,7 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
       const key = continuation.idempotencyKey;
       const alreadyDelivered = key !== undefined && (deliveredIds ?? []).includes(key);
       if (!alreadyDelivered) {
-        const nextInput = continuationToStepInput(continuation, context.auth);
+        const nextInput = continuationToStepInput(continuation);
         if (nextInput !== undefined) {
           pendingInputs = [...pendingInputs, nextInput];
         }
@@ -540,6 +768,7 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
       { forceRelease, hasControls },
     );
   return {
+    ...unknownSessionRecordFields(latest),
     ...context,
     ...(channel !== undefined && { channel }),
     cancelRequested,
@@ -695,13 +924,14 @@ export function createActorControls<
   TClaim extends {
     readonly acquired: boolean;
     readonly ended?: true;
+    readonly queued?: true;
     readonly record: SessionRecord;
   },
 >(
   claimed: <T>(sessionId: string, run: (local: TLocal) => Promise<T>) => Promise<T>,
   forget: (sessionId: string, local: TLocal) => void,
   now: () => number,
-  acquireForControl: (sessionId: string) => Promise<TClaim>,
+  acquireForControl: (sessionId: string, control?: CoreControl) => Promise<TClaim>,
   acquireForCancel: (sessionId: string, turnId?: string) => Promise<TClaim | undefined>,
   drive: (sessionId: string, claim: TClaim, local: TLocal) => Promise<ActorDeliverResult>,
 ) {
@@ -741,7 +971,7 @@ export function createActorControls<
         local.driving -= 1;
         forget(sessionId, local);
       };
-      void acquireForControl(sessionId).then(
+      void acquireForControl(sessionId, local.controls[0]?.control).then(
         (next) => {
           if (next.acquired) {
             local.driving -= 1;
@@ -765,13 +995,13 @@ export function createActorControls<
           });
         if (local.driving > 0) {
           const pending = enqueue();
-          if (control !== "compact") {
+          if (!isNonInterruptingControl(control)) {
             local.cancelling = CANCEL_ANY;
             local.slice?.abort();
           }
           return await pending;
         }
-        const claim = await acquireForControl(sessionId);
+        const claim = await acquireForControl(sessionId, control);
         if (!claim.acquired) return reportUnacquiredClaim(claim, now());
         const pending = enqueue();
         drive(sessionId, claim, local).catch(() => undefined);

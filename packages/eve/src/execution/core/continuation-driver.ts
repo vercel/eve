@@ -136,7 +136,12 @@ export interface ContinuationDriver extends ContinuationTransitionHooks {
   resume(runtime: StepRuntime, store: SessionStore, callId: string): Promise<StepResult>;
   cancel(runtime: StepRuntime, store: SessionStore, callId: string): Promise<void>;
   detach?(runtime: StepRuntime, store: SessionStore, callId: string): Promise<void>;
-  terminate?(runtime: StepRuntime, store: SessionStore, callId: string): Promise<boolean>;
+  terminate?(
+    runtime: StepRuntime,
+    store: SessionStore,
+    callId: string,
+    options?: { readonly reason?: "code-upgrade" | "superseded-by-message" | "turn-cancelled" },
+  ): Promise<boolean>;
 }
 
 export function inspectContinuations(

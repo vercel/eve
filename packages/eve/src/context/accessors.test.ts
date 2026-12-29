@@ -9,6 +9,7 @@ import {
   AuthKey,
   OccurrenceIdKey,
   SandboxKey,
+  SandboxTerminalCleanupKey,
   ScheduleIdKey,
   ScheduleInstanceKey,
   type SessionParent,
@@ -19,10 +20,8 @@ import {
   type RuntimeSandboxSession,
   type SandboxSession,
 } from "#definitions/authoring/sandbox.js";
-import { createDurableSessionState } from "#execution/durable-session-store.js";
 import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import type { HarnessSession } from "#harness/types.js";
-import { endSessionSandboxStep } from "#hosts/workflow/session/end-sandbox-step.js";
 import { VercelSandbox } from "#public/sandbox/vercel.js";
 import { createRuntimeAdapterRegistry } from "#channel/registry.js";
 import { createRuntimeSandboxRegistry } from "#sandbox/registry.js";
@@ -418,10 +417,10 @@ describe("sandbox terminal cleanup after a failed scope", () => {
         expect(checkpoint.sandboxState).toBeUndefined();
         expect(cleanups).toEqual([]);
 
-        await endSessionSandboxStep({
-          reason,
-          serializedContext,
-          sessionState: createDurableSessionState({ session: checkpoint }),
+        const cleanupCtx = await deserializeContext(serializedContext);
+        await withContextScope(cleanupCtx, checkpoint, async (session) => {
+          await cleanupCtx.get(SandboxTerminalCleanupKey)?.(reason);
+          return { result: undefined, session };
         });
 
         expect(cleanups).toEqual([checkpoint.sessionId]);

@@ -15,10 +15,11 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";
 import { filterEventsByType } from "#testing/events.js";
-import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { extractSessionIdFromAuthHookToken } from "#hosts/runtime/oauth-callback.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import { startInProcessEntry } from "#testing/session-host/in-process-host.js";
 import type { TestHostKind } from "#testing/test-host-kind.js";
-import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
@@ -575,8 +576,13 @@ async function failOnce(token: string) {
   let thrown = 0;
   const world = await getWorld();
   const original = world.hooks.getByToken;
+  const sessionId = extractSessionIdFromAuthHookToken(token);
+  const actorToken = sessionId === undefined ? undefined : `eve:session:${sessionId}`;
   world.hooks.getByToken = async (...args) => {
-    if (args[0] === token && thrown === 0) {
+    if (
+      (args[0] === token || (actorToken !== undefined && args[0] === actorToken)) &&
+      thrown === 0
+    ) {
       thrown += 1;
       throw new Error("The session store is unavailable.");
     }
@@ -849,6 +855,41 @@ async function createApp(
 }
 
 async function startParent(name: string, host: TestHostKind = "in-process") {
+  if (host === "workflow") {
+    const hosted = createDualHostedRuntime({
+      callbackBaseUrl: "http://localhost:3000",
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+    });
+    const handle = await hosted.createSession({
+      adapter: { kind: "http" },
+      auth: ALICE,
+      capabilities: { requestInput: true },
+      continuationToken: `http:${name}`,
+      input: { message: "Ask three helpers for the weather in Lisbon." },
+    });
+    const lineStream = await hosted.getLineStream(handle.sessionId, { follow: true });
+    const encoder = new TextEncoder();
+    const readable = lineStream.pipeThrough(
+      new TransformStream<unknown, Uint8Array>({
+        transform(line, controller) {
+          controller.enqueue(encoder.encode(`${JSON.stringify(line)}\n`));
+        },
+      }),
+    );
+    return {
+      cancel: async () => {
+        await hosted
+          .dispatchSession({
+            command: { deliveryId: "cleanup", kind: "reset" },
+            sessionId: handle.sessionId,
+          })
+          .catch(() => {});
+        await hosted.close();
+      },
+      readable,
+      runId: handle.sessionId,
+    };
+  }
   const entry = {
     input: { message: "Ask three helpers for the weather in Lisbon." },
     serializedContext: {
@@ -860,9 +901,7 @@ async function startParent(name: string, host: TestHostKind = "in-process") {
       "eve.capabilities": { requestInput: true },
     },
   };
-  return host === "workflow"
-    ? await startSessionOwner(workflowEntry, [entry])
-    : await startInProcessEntry(entry);
+  return await startInProcessEntry(entry);
 }
 
 async function completeSignIn(

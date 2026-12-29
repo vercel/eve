@@ -5,7 +5,6 @@ import { HookNotFoundError } from "@workflow/errors";
 import type { World } from "@workflow/world";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import {
-  SESSION_TIMEOUT_WORKFLOW_NAME,
   SUBSCRIPTION_DELIVERY_WORKFLOW_NAME,
   SUBSCRIPTION_KEY_WORKFLOW_NAME,
   SUBSCRIPTION_WORKFLOW_NAME,
@@ -185,11 +184,6 @@ describe("guardStrandedSessionReplay", () => {
   it.each([
     { case: "a runnable session run", eveVersion: currentEveVersion, queue: SESSION_QUEUE },
     { case: "a runnable workflow tool run", eveVersion: currentEveVersion, queue: TOOL_QUEUE },
-    {
-      case: "an older session timeout run",
-      eveVersion: "0.0.1",
-      queue: queueOf(SESSION_TIMEOUT_WORKFLOW_NAME),
-    },
     {
       case: "an older subscription delivery run",
       eveVersion: "0.0.1",

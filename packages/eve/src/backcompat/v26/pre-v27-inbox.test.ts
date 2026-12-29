@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import { withPreV27Answers } from "#backcompat/v26/pre-v27-inbox.js";
-import { decodeSessionInboxPayload } from "#execution/session-inbox/protocol.js";
 
 describe("answers for pre-v27 owners", () => {
   const answers = [
@@ -30,15 +29,5 @@ describe("answers for pre-v27 owners", () => {
     });
     const cancel = { kind: "cancel" };
     expect(withPreV27Answers(cancel)).toBe(cancel);
-  });
-
-  it("keeps the alias from v27 owners", () => {
-    const deliver = withPreV27Answers({ kind: "deliver", payloads: [{ answers }] });
-    expect(decodeSessionInboxPayload(deliver)).toEqual({
-      kind: "deliver",
-      payloads: [{ answers }],
-    });
-    const send = withPreV27Answers({ kind: "send", payload: { answers } });
-    expect(decodeSessionInboxPayload(send)).toMatchObject({ payloads: [{ answers }] });
   });
 });

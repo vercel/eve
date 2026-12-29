@@ -21,7 +21,13 @@ import type {
   TurnMode,
 } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { AuthKey, ContinuationTokenKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import {
+  AuthKey,
+  ContinuationHookTokensKey,
+  ContinuationTokenKey,
+  SessionIdKey,
+  SessionKey,
+} from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { defineChannel, type ChannelDefinition } from "#definitions/authoring/channel.js";
 import type { ActorChannelHost, ChannelBatchItem } from "#hosts/fenced/actor-channel.js";
@@ -35,6 +41,8 @@ import {
   foldReceivedEvent,
 } from "#protocol/session-projection/fold.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
+import { activeTurn } from "#protocol/session-projection/selectors.js";
+import { openRequests } from "#protocol/session-projection/reader.js";
 import type { Delivery } from "#shared/delivery.js";
 import { checkJsonBounds } from "#shared/json-bounds.js";
 import type { JsonObject } from "#shared/json.js";
@@ -338,8 +346,21 @@ export async function capAdapterWait<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorChannelHost {
+export interface ActorChannelHostOptions {
+  readonly bindContinuationAlias?: (sessionId: string, token: string) => Promise<void>;
+}
+
+export interface RuntimeActorChannelHost extends ActorChannelHost {
+  readStagedLiveState(sessionId: string): JsonObject | undefined;
+  stageLiveState(sessionId: string, state: JsonObject): void;
+}
+
+export function createActorChannelHost(
+  registry: RuntimeChannelRegistry,
+  options?: ActorChannelHostOptions,
+): RuntimeActorChannelHost {
   const liveSlices = new WeakMap<object, LiveSliceState>();
+  const stagedLiveStates = new Map<string, JsonObject>();
 
   const requireAdapter = (
     binding: ChannelBindingRecord,
@@ -397,6 +418,18 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
           });
           await contextStorage.run(container, () => callAdapterEventHandler(adapter, event, ctx));
           live.state = ctx.state;
+          const claimedTokens = container.get(ContinuationHookTokensKey);
+          if (claimedTokens !== undefined && claimedTokens.length > 0) {
+            const latestToken = container.get(ContinuationTokenKey) ?? claimedTokens.at(-1);
+            for (const token of claimedTokens) {
+              if (token !== live.binding.continuationToken) {
+                await options?.bindContinuationAlias?.(sessionId, token);
+              }
+            }
+            if (latestToken !== undefined && latestToken !== live.binding.continuationToken) {
+              live.binding = { ...live.binding, continuationToken: latestToken };
+            }
+          }
         },
         onSettle: () => adapter.settle?.(live.state),
         onClose: () => adapter.close?.(live.state),
@@ -467,6 +500,15 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
         };
       }
       const live = ensureLiveSlice(drive, adapter, binding, sessionId);
+      const staged = stagedLiveStates.get(sessionId);
+      if (staged !== undefined) {
+        stagedLiveStates.delete(sessionId);
+        if (live.state !== undefined) {
+          Object.assign(live.state, staged);
+        } else {
+          live.state = seedChannelState(adapter.state, staged);
+        }
+      }
       const view = copyView(beforeView);
       const reader = createEventReader();
       let sawEnded = ended;
@@ -486,10 +528,14 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
         const { line, seq } = item;
         if (!("facts" in line) || seq <= binding.dispatchedSeq) continue;
         const lineItems: AdapterEventDispatchItem[] = [];
+        const foldLineSeq = Math.max(view.position, seq);
         for (const streamEvent of reader.read(line, seq)) {
           const { meta, ...rawEvent } = streamEvent;
           if (rawEvent.type === "content.delta" || rawEvent.type === "call.progress") continue;
-          foldReceivedEvent(view, streamEvent);
+          foldReceivedEvent(view, {
+            ...streamEvent,
+            meta: { ...meta, position: { ...meta.position, line: foldLineSeq } },
+          });
           if (rawEvent.type === "session.ended") sawEnded = true;
           lineItems.push({ event: rawEvent, position: meta.position, progress: false, view });
         }
@@ -507,10 +553,26 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
         }
       }
 
+      const { statusKeepalive: _prevKeepalive, ...bindingWithoutKeepalive } = live.binding;
+      const runningTurn = sliceEnd && !sawEnded ? activeTurn(view) : undefined;
+      const keepalive = adapter.statusKeepalive;
+      const nextKeepalive =
+        runningTurn !== undefined &&
+        openRequests(view).length === 0 &&
+        keepalive !== undefined &&
+        keepalive.maxRefreshes > 0 &&
+        (keepalive.shouldRefresh?.(live.state) ?? true)
+          ? {
+              nextRefreshAt:
+                Date.now() + (keepalive.firstRefreshMs?.(live.state) ?? keepalive.intervalMs),
+              refreshesLeft: keepalive.maxRefreshes,
+            }
+          : undefined;
       const baseBinding: ChannelBindingRecord = {
-        ...binding,
+        ...bindingWithoutKeepalive,
         dispatchedSeq: nextDispatchedSeq,
         ...(sawEnded && { retired: true as const }),
+        ...(nextKeepalive !== undefined && { statusKeepalive: nextKeepalive }),
       };
       try {
         const nextBinding: ChannelBindingRecord = {
@@ -528,6 +590,81 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
         if (!sliceEnd) live.state = seedChannelState(adapter.state, binding.state);
         return baseBinding;
       }
+    },
+    async refreshStatus({ binding, now, sessionId, view }) {
+      const { statusKeepalive, ...bindingWithoutKeepalive } = binding;
+      const adapter = requireAdapter(binding, sessionId);
+      const keepalive = adapter?.statusKeepalive;
+      const turn = activeTurn(view);
+      if (
+        adapter === undefined ||
+        keepalive === undefined ||
+        statusKeepalive === undefined ||
+        statusKeepalive.refreshesLeft <= 0 ||
+        turn === undefined ||
+        openRequests(view).length > 0
+      ) {
+        return bindingWithoutKeepalive;
+      }
+      const state = seedChannelState(adapter.state, binding.state);
+      const { container, ctx } = buildChannelAdapterCtx({
+        adapter,
+        auth: binding.auth,
+        continuationToken: binding.continuationToken,
+        scope: { turnId: turn.turnId },
+        sessionId,
+        state,
+        turnId: turn.turnId,
+        view,
+      });
+      let active = false;
+      try {
+        active = await contextStorage.run(container, () =>
+          keepalive.refresh(ctx, { turnId: turn.turnId, view }),
+        );
+      } catch (error) {
+        log.warn("failed to refresh channel status while turn was suspended", {
+          channelKey: binding.channelKey,
+          error,
+          sessionId,
+        });
+        return bindingWithoutKeepalive;
+      }
+      const remaining = statusKeepalive.refreshesLeft - 1;
+      const nextKeepalive =
+        active && remaining > 0
+          ? { nextRefreshAt: now + keepalive.intervalMs, refreshesLeft: remaining }
+          : undefined;
+      const baseBinding: ChannelBindingRecord = {
+        ...bindingWithoutKeepalive,
+        ...(nextKeepalive !== undefined && { statusKeepalive: nextKeepalive }),
+      };
+      try {
+        const nextBinding: ChannelBindingRecord = {
+          ...baseBinding,
+          state: JSON.parse(JSON.stringify(ctx.state)) as JsonObject,
+        };
+        assertChannelMetaBounds(nextBinding, "saved channel state");
+        return nextBinding;
+      } catch (error) {
+        log.warn("dropped invalid or oversized channel state update; keeping previous state", {
+          channelKey: binding.channelKey,
+          error,
+          sessionId,
+        });
+        return baseBinding;
+      }
+    },
+    readStagedLiveState(sessionId: string) {
+      return stagedLiveStates.get(sessionId);
+    },
+    stageLiveState(sessionId: string, state: JsonObject) {
+      if (stagedLiveStates.size >= 2048 && !stagedLiveStates.has(sessionId)) {
+        const oldest = stagedLiveStates.keys().next().value;
+        if (oldest !== undefined) stagedLiveStates.delete(oldest);
+      }
+      const existing = stagedLiveStates.get(sessionId);
+      stagedLiveStates.set(sessionId, existing === undefined ? state : { ...existing, ...state });
     },
   };
 }

@@ -39,6 +39,24 @@ const ZERO_TOKEN_USAGE: TokenUsage = {
   outputTokens: 0,
 };
 
+export async function deliverTurnCallerReply(input: {
+  readonly caller: TurnCaller | undefined;
+  readonly lifecycle: AgentTurnOutcome["kind"];
+  readonly sessionId: string;
+  readonly settled: SettledTurnNotification;
+}): Promise<void> {
+  await notifyTurnCallerStep(input);
+}
+
+export async function deliverCancelledTaskCallerReply(input: {
+  readonly caller: TurnCaller;
+  readonly lifecycle?: AgentTurnOutcome["kind"];
+  readonly sessionId: string;
+  readonly usage?: TokenUsage;
+}): Promise<void> {
+  await notifyCancelledTaskCallerStep(input);
+}
+
 export async function notifyTurnCallerStep(input: {
   readonly caller: TurnCaller | undefined;
   readonly lifecycle: AgentTurnOutcome["kind"];

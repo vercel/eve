@@ -5,7 +5,7 @@ import type {
   WorkflowToolRunInput,
 } from "#execution/tools/workflow/types.js";
 import { getHookByToken } from "#hosts/workflow/runtime/runtime.js";
-import { startWorkflowOnCurrentDeployment } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { startWorkflowOnCurrentDeployment } from "#hosts/workflow/runtime/start-workflow.js";
 import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
 

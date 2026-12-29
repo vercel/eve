@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 
-import { resolveTextInput, resolveTypedApproval, typedResponseId } from "#harness/hitl/delivery.js";
-import { withoutSettledInput } from "#hosts/workflow/session/interrupted-step.js";
+import { resolveTextInput, resolveTypedApproval } from "#harness/hitl/delivery.js";
 import { emptySessionView, foldLines } from "#protocol/session-projection/fold.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 
@@ -101,85 +100,6 @@ it("drops the history a typed answer brought, from its input and its deliveries"
   expect(result?.deliveries).toEqual([
     { deliveryId: "incoming", parts: [{ kind: "text", text: "approve" }] },
   ]);
-});
-
-it("withoutSettledInput ignores earlier checkpointed typed responses and strips coalesced queued approvals", () => {
-  const tables = emptySessionView();
-  foldLines(
-    tables,
-    [
-      {
-        at: "2026-10-15T00:00:00Z",
-        facts: [
-          {
-            type: "interaction.opened",
-            data: {
-              interactionId: "ask-prior",
-              subject: { turnId: "turn_0" },
-              request: { kind: "approval", prompt: "Deploy?" },
-            },
-          },
-          {
-            type: "response.submitted",
-            data: {
-              deliveryId: "del-prior",
-              interactionId: "ask-prior",
-              responseId: typedResponseId("del-prior", 0),
-              value: { optionId: "approve" },
-            },
-          },
-        ],
-      },
-      {
-        at: "2026-10-15T00:00:01Z",
-        facts: [
-          {
-            type: "interaction.opened",
-            data: {
-              interactionId: "ask-now",
-              subject: { turnId: "turn_0" },
-              request: { kind: "approval", prompt: "Notify?" },
-            },
-          },
-          {
-            type: "response.submitted",
-            data: {
-              deliveryId: "del-answer",
-              interactionId: "ask-now",
-              responseId: typedResponseId("del-answer", 0),
-              value: { optionId: "approve" },
-            },
-          },
-        ],
-      },
-    ],
-    0,
-  );
-
-  const coalescedMessage = {
-    deliveries: [
-      { deliveryId: "del-prior", parts: [] },
-      { deliveryId: "del-later", parts: [] },
-    ],
-    message: "Please also check staging.",
-  };
-  expect(withoutSettledInput(tables, new Set(["ask-prior"]), coalescedMessage, { since: 1 })).toBe(
-    coalescedMessage,
-  );
-
-  const queuedApproval = {
-    deliveries: [{ deliveryId: "del-queued", parts: [] }],
-    message: "approve",
-  };
-  expect(
-    withoutSettledInput(tables, new Set(["ask-now"]), queuedApproval, {
-      coalescedDeliveryId: "del-answer",
-      since: 1,
-    }),
-  ).toMatchObject({
-    deliveries: [{ deliveryId: "del-queued", parts: [] }],
-    message: undefined,
-  });
 });
 
 it("resolveTypedApproval skips older detached background approvals so a foreground approval still resolves", () => {

@@ -3,6 +3,7 @@ import type { ModelMessage } from "ai";
 import type { AgentIdentity } from "#context/keys.js";
 import type { SessionCapabilities } from "#shared/session-types.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
+import type { SettleRelayedOptions } from "#execution/core/core-step.js";
 import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import type { HostPorts } from "#context/core-host.js";
 import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
@@ -103,6 +104,8 @@ export interface FencedActorConfig {
   readonly agentIdentity?: AgentIdentity;
   readonly cacheScope?: string;
   readonly codeRevision?: string;
+  readonly observedRevision?: () => string | undefined;
+  readonly onCodeUpgraded?: (sessionId: string, targetRevision: string) => void;
   readonly defaultSettings?: KernelConfig["defaultSettings"];
   readonly eagerToolExecution?: boolean;
   readonly resolveModel: KernelConfig["resolveModel"];
@@ -181,12 +184,26 @@ export interface FencedActorRuntime {
     sessionId: string,
     options?: ActorInterruptOptions,
   ): Promise<ActorDeliverResult | undefined>;
-  clear(sessionId: string): Promise<ActorDeliverResult>;
+  clear(sessionId: string, options?: { readonly deliveryId?: string }): Promise<ActorDeliverResult>;
   compact(
     sessionId: string,
-    options?: { readonly abortSignal?: AbortSignal },
+    options?: { readonly abortSignal?: AbortSignal; readonly deliveryId?: string },
   ): Promise<ActorDeliverResult>;
-  end(sessionId: string, reason?: string): Promise<ActorDeliverResult>;
+  end(
+    sessionId: string,
+    reason?: string,
+    options?: { readonly deliveryId?: string },
+  ): Promise<ActorDeliverResult>;
+  settleControl?(
+    sessionId: string,
+    options: {
+      readonly deliveryId: string;
+      readonly outcome: "applied" | "ignored" | "failed";
+      readonly reason?: string;
+      readonly source: string;
+    },
+  ): Promise<ActorDeliverResult>;
+  settleRelayed?(sessionId: string, options: SettleRelayedOptions): Promise<ActorDeliverResult>;
   scanDueAlarms(at?: number): Promise<readonly string[]>;
   getRecord(sessionId: string): Promise<SessionRecord | undefined>;
   getTurnState(sessionId: string): Promise<ActiveTurnSnapshot>;
@@ -905,8 +922,21 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
 
   return {
     cancel: controls.cancel,
-    clear: (sessionId) => controls.runControl(sessionId, "clear"),
-    compact: (sessionId, options) => controls.runControl(sessionId, "compact", options),
+    clear: (sessionId, options) =>
+      controls.runControl(
+        sessionId,
+        options?.deliveryId !== undefined
+          ? { delivery: { deliveryId: options.deliveryId }, kind: "clear" }
+          : "clear",
+      ),
+    compact: (sessionId, options) =>
+      controls.runControl(
+        sessionId,
+        options?.deliveryId !== undefined
+          ? { delivery: { deliveryId: options.deliveryId }, kind: "compact" }
+          : "compact",
+        options,
+      ),
 
     deliver: (sessionId, input, options) =>
       claimed(sessionId, async (local) => {
@@ -974,7 +1004,27 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         return await pending!.outcome.catch(attachDeliveryIdOnError(deliveryId));
       }),
 
-    end: (sessionId, reason) => controls.runControl(sessionId, { kind: "end", reason }),
+    end: (sessionId, reason, options) =>
+      controls.runControl(sessionId, {
+        ...(options?.deliveryId !== undefined && {
+          delivery: { deliveryId: options.deliveryId },
+        }),
+        kind: "end",
+        reason,
+      }),
+    settleControl: (sessionId, options) =>
+      controls.runControl(sessionId, {
+        delivery: { deliveryId: options.deliveryId },
+        kind: "settle-control",
+        outcome: options.outcome,
+        ...(options.reason !== undefined && { reason: options.reason }),
+        source: options.source,
+      }),
+    settleRelayed: (sessionId, options) =>
+      controls.runControl(sessionId, {
+        ...options,
+        kind: "settle-relayed",
+      }),
     getRecord: readRecord,
     getTurnState: async (sessionId) =>
       projectActiveTurnFromRecord(await readRecord(sessionId), now()),

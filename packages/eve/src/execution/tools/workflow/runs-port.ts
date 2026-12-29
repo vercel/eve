@@ -1,4 +1,4 @@
-import type { ContextContainer } from "#context/container.js";
+import { ContextContainer, type AlsContext } from "#context/container.js";
 import type {
   WorkflowRunAddress,
   WorkflowRunsPort,
@@ -43,16 +43,42 @@ function isGoneTarget(error: unknown): boolean {
   return status === 404 || status === 409 || status === 410;
 }
 
+export type CaptureWorkflowAgentSessionContext = (input: {
+  readonly callId: string;
+  readonly ctx: AlsContext;
+  readonly sequence: number;
+  readonly session: HarnessSessionBase;
+  readonly turnId: string;
+}) => AgentSessionContext;
+
 export function createSessionWorkflowRunsPort(input: {
-  readonly ctx: ContextContainer;
-  readonly onRunActivity?: () => void;
+  readonly captureContext?: CaptureWorkflowAgentSessionContext;
+  readonly ctx: AlsContext;
+  readonly onRunActivity?: (sessionId?: string) => void;
+  readonly ownerOf?: (sessionId: string) => WorkflowToolRunOwner;
+  readonly recordRemoteBinding?: (parentSessionId: string, binding: JsonObject) => Promise<void>;
   readonly session: () => HarnessSessionBase;
   readonly startRun: StartWorkflowToolRun;
 }): WorkflowRunsPort {
   const { ctx, onRunActivity, startRun } = input;
-  const ownerOf = (sessionId: string): WorkflowToolRunOwner => ({
-    inbox: sessionInboxHookToken(sessionCommandHookToken(sessionId)),
-  });
+  const ownerOf =
+    input.ownerOf ??
+    ((sessionId: string): WorkflowToolRunOwner => ({
+      inbox: sessionInboxHookToken(sessionCommandHookToken(sessionId)),
+    }));
+  const captureContext: CaptureWorkflowAgentSessionContext =
+    input.captureContext ??
+    ((args) => {
+      if (!(args.ctx instanceof ContextContainer)) {
+        throw new Error(
+          `Workflow start request "${args.callId}" requires a ContextContainer or custom captureContext.`,
+        );
+      }
+      return captureAgentSessionContextFromContainer({
+        ...args,
+        ctx: args.ctx,
+      });
+    });
 
   return {
     async start(request: WorkflowRunStartRequest): Promise<WorkflowRunAddress> {
@@ -63,7 +89,7 @@ export function createSessionWorkflowRunsPort(input: {
           `Workflow start request "${request.callId}" is missing its captured authorization snapshot.`,
         );
       }
-      const agentContext = captureAgentSessionContextFromContainer({
+      const agentContext = captureContext({
         callId: request.callId,
         ctx,
         sequence: request.sequence,
@@ -88,7 +114,7 @@ export function createSessionWorkflowRunsPort(input: {
         toolName: request.toolName,
         workflowId: request.workflowId,
       });
-      onRunActivity?.();
+      onRunActivity?.(session.sessionId);
       return address;
     },
 
@@ -101,15 +127,24 @@ export function createSessionWorkflowRunsPort(input: {
             `Workflow call command "${command.callId}" is missing its captured authorization snapshot.`,
           );
         }
-        const agentContext = readSavedAgentContext(command.agentContext);
-        if (agentContext === undefined) {
+        const sequence = typeof command.sequence === "number" ? command.sequence : 0;
+        const stepIndex = typeof command.stepIndex === "number" ? command.stepIndex : 0;
+        const turnId = typeof command.turnId === "string" ? command.turnId : "";
+        const savedAgentContext = readSavedAgentContext(command.agentContext);
+        if (savedAgentContext === undefined && input.captureContext === undefined) {
           throw new Error(
             `Workflow call command "${command.callId}" is missing its captured agent session context.`,
           );
         }
-        const sequence = typeof command.sequence === "number" ? command.sequence : 0;
-        const stepIndex = typeof command.stepIndex === "number" ? command.stepIndex : 0;
-        const turnId = typeof command.turnId === "string" ? command.turnId : "";
+        const agentContext =
+          savedAgentContext ??
+          captureContext({
+            callId: command.callId,
+            ctx,
+            sequence,
+            session: input.session(),
+            turnId,
+          });
         wire = {
           call: {
             agentContext,
@@ -134,7 +169,7 @@ export function createSessionWorkflowRunsPort(input: {
       }
       try {
         await resumeRoutedHook(address.hookToken, wire);
-        if (wire.kind === "call") onRunActivity?.();
+        if (wire.kind === "call") onRunActivity?.(input.session().sessionId);
         return true;
       } catch (error) {
         if (isGoneTarget(error)) return false;
@@ -153,5 +188,9 @@ export function createSessionWorkflowRunsPort(input: {
         options,
       );
     },
+
+    ...(input.recordRemoteBinding !== undefined && {
+      recordRemoteBinding: input.recordRemoteBinding,
+    }),
   };
 }

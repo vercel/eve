@@ -165,6 +165,7 @@ interface RunnableToolCallInput {
   readonly trackExecution?: (execution: Promise<unknown>) => void;
   readonly approvalMemory?: ApprovalMemory;
   readonly beforeToolStart?: () => Promise<void>;
+  readonly onSettled?: () => Promise<void>;
   readonly ctx: AlsContext;
   readonly definition: RunnableTool;
   readonly excludedTools?: readonly string[];
@@ -193,6 +194,7 @@ export async function executeToolCall(
     readonly abortSignal: AbortSignal | undefined;
     readonly approvalMemory?: ApprovalMemory;
     readonly beforeToolStart?: () => Promise<void>;
+    readonly onSettled?: () => Promise<void>;
     readonly continuations?: readonly ContinuationDriver[];
     readonly trackExecution?: (execution: Promise<unknown>) => void;
     readonly ctx: AlsContext;
@@ -608,6 +610,7 @@ export async function runClearedToolCall(
         },
       ),
     );
+    await input.onSettled?.();
     return {
       ...(inlineContinuation && { clearance, continuation: inlineContinuation }),
       settled,
@@ -912,6 +915,18 @@ export async function executeCalls(
     const remove = () => pendingExecutions.delete(execution);
     void execution.then(remove, remove);
   };
+  const onSettled =
+    calls.length > 1 && options.beforeToolStart !== undefined
+      ? async () => {
+          if (pendingExecutions.size > 0 && effectiveAbortSignal?.aborted !== true) {
+            queueMicrotask(() => {
+              if (pendingExecutions.size > 0 && effectiveAbortSignal?.aborted !== true) {
+                void options.beforeToolStart?.().catch(() => undefined);
+              }
+            });
+          }
+        }
+      : undefined;
   const startedContinuations: {
     readonly continuation: ToolContinuation;
     readonly definition: HarnessToolDefinition;
@@ -999,6 +1014,7 @@ export async function executeCalls(
               ...definedFields({
                 beforeResult: call.beforeResult,
                 definition,
+                onSettled,
                 responder: call.responder,
                 searchable,
                 toolDirectory,

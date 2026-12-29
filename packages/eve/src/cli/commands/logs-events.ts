@@ -1,8 +1,10 @@
 import { createLogger } from "#context/logging.js";
 import { resolveLocalWorkflowWorldDataDirectory } from "#hosts/workflow/world-dir.js";
-import { isStoredLine } from "#protocol/session-events/envelope.js";
+import { parseStreamEntry, unwrapSingleFrame } from "#hosts/world/world-actor-io.js";
+import { classifyRecord } from "#protocol/session-events/envelope.js";
 
 const RUNS_PAGE_LIMIT = 100;
+const STREAM_PAGE_LIMIT = 1_000;
 const STREAM_IDLE_TIMEOUT_MS = 1_000;
 
 const log = createLogger("cli.logs");
@@ -90,51 +92,117 @@ async function drainRunStream(
   world: LocalWorld,
   runId: string,
 ): Promise<string> {
-  let text = "";
-  const decoder = new TextDecoder();
   try {
     const streams = await runtime.listStreams(world, runId);
-    if (!streams.some((name) => name === "user" || name.endsWith("_user"))) return "";
-    const reader = runtime
-      .getRun(runId)
-      .getReadable<string | Uint8Array>({ startIndex: 0 })
-      .getReader();
-    for (;;) {
-      const winner = await Promise.race([
-        reader.read(),
-        new Promise<"idle">((resolve) => {
-          setTimeout(() => resolve("idle"), STREAM_IDLE_TIMEOUT_MS);
-        }),
-      ]);
-      if (winner === "idle") {
-        await reader.cancel();
-        break;
-      }
-      if (winner.done) break;
-      text +=
-        typeof winner.value === "string"
-          ? winner.value
-          : decoder.decode(winner.value, { stream: true });
+    if (streams.some((name) => name === "user" || name.endsWith("_user"))) {
+      return await drainWorkflowUserStream(runtime, runId);
     }
+    const worldActorStream = streams.find((name) => name.endsWith("_eve"));
+    if (worldActorStream !== undefined) {
+      return await drainWorldActorStream(world, runId, worldActorStream);
+    }
+    return "";
   } catch {
     return "";
+  }
+}
+
+async function drainWorkflowUserStream(runtime: WorkflowRuntime, runId: string): Promise<string> {
+  let text = "";
+  const decoder = new TextDecoder();
+  const reader = runtime
+    .getRun(runId)
+    .getReadable<string | Uint8Array>({ startIndex: 0 })
+    .getReader();
+  for (;;) {
+    const winner = await Promise.race([
+      reader.read(),
+      new Promise<"idle">((resolve) => {
+        setTimeout(() => resolve("idle"), STREAM_IDLE_TIMEOUT_MS);
+      }),
+    ]);
+    if (winner === "idle") {
+      await reader.cancel();
+      break;
+    }
+    if (winner.done) break;
+    text +=
+      typeof winner.value === "string"
+        ? winner.value
+        : decoder.decode(winner.value, { stream: true });
   }
   return text;
 }
 
-function parseSessionEventLines(
+export { unwrapSingleFrame as unwrapWorldActorFrame };
+
+async function drainWorldActorStream(
+  world: LocalWorld,
+  runId: string,
+  streamName: string,
+): Promise<string> {
+  const decoder = new TextDecoder();
+  const lines: string[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await world.streams.getChunks(runId, streamName, {
+      ...(cursor !== undefined && { cursor }),
+      limit: STREAM_PAGE_LIMIT,
+    });
+    for (const chunk of page.data) {
+      const decoded = decoder.decode(unwrapSingleFrame(chunk.data)).trimEnd();
+      if (decoded.length > 0) lines.push(decoded);
+    }
+    if (!page.hasMore || page.cursor === null) break;
+    cursor = page.cursor;
+  }
+  return lines.join("\n");
+}
+
+export function parseSessionEventLines(
   text: string,
-  run: RunSummary,
+  run: Pick<RunSummary, "runId" | "createdAt">,
   window: DevSessionEventWindow,
 ): DevSessionEventLine[] | undefined {
   const lines: DevSessionEventLine[] = [];
   let lastAt = run.createdAt.toISOString();
+  let maxEpoch = -1;
+  let nextSeq = 0;
   for (const raw of text.split("\n")) {
-    const parsed = parseJsonLine(raw);
+    const frame = parseStreamEntry(raw);
+    let jsonRaw = raw;
+    if (frame !== undefined) {
+      if (frame.kind === "oob") {
+        jsonRaw = frame.json;
+      } else {
+        if (frame.epoch < maxEpoch) continue;
+        maxEpoch = frame.epoch;
+        if (frame.kind === "mark") continue;
+        if (frame.kind === "skip") {
+          if (frame.seq >= nextSeq) nextSeq = frame.seq + 1;
+          continue;
+        }
+        if (frame.kind === "line") {
+          if (frame.seq < nextSeq) continue;
+          nextSeq = frame.seq + 1;
+        }
+        jsonRaw = frame.json;
+      }
+    }
+    const parsed = parseJsonLine(jsonRaw);
     if (isPreV27Line(parsed)) return undefined;
-    if (!isStoredLine(parsed)) continue;
-    if ("facts" in parsed) lastAt = parsed.at;
-    const records: readonly unknown[] = "facts" in parsed ? parsed.facts : [parsed.progress];
+    const classified = classifyRecord(parsed);
+    let records: readonly unknown[];
+    if (classified.kind === "commit") {
+      lastAt = classified.line.at;
+      records = classified.line.facts;
+    } else if (classified.kind === "progress") {
+      records = [classified.line.progress];
+    } else if (classified.kind === "transport" && classified.record.$eve === "progress") {
+      records = [classified.record.progress];
+    } else {
+      continue;
+    }
     for (const value of records) {
       const record = readRecord(value);
       if (record === undefined) continue;

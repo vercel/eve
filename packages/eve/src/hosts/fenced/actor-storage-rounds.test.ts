@@ -60,3 +60,59 @@ it.each([
     }
   },
 );
+
+it("coalesces beforeToolStart checkpoints across parallel inline tool calls without relaxing intent-before-effect", async () => {
+  const { storage, tracker } = countRounds();
+  const order: string[] = [];
+  let executions = 0;
+  const session = createCoreSession({
+    storage: {
+      ...storage,
+      async cas(key, version, value) {
+        if (key.startsWith("session:")) order.push("cas:session");
+        return await storage.cas(key, version, value);
+      },
+    },
+    agent: {
+      model: createScriptedModel(
+        [
+          {
+            toolCalls: [
+              { id: "c1", input: { value: 1 }, name: "echo" },
+              { id: "c2", input: { value: 2 }, name: "echo" },
+              { id: "c3", input: { value: 3 }, name: "echo" },
+            ],
+          },
+          "done",
+        ],
+        { chunkDelayInMs: null },
+      ).model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        echo: defineTool({
+          description: "Echo a value.",
+          inputSchema: z.object({ value: z.number() }),
+          execute(input) {
+            executions++;
+            order.push(`exec:${input.value}`);
+            return input.value;
+          },
+        }),
+      },
+    },
+  });
+  try {
+    expect((await session.send("run 3")).settledTurn?.output).toBe("done");
+    expect(executions).toBe(3);
+    const firstExec = order.findIndex((e) => e.startsWith("exec:"));
+    const sessionCasBeforeExec = order.slice(0, firstExec).filter((e) => e === "cas:session");
+    const sessionCasBetweenExecs = order
+      .slice(firstExec, order.findLastIndex((e) => e.startsWith("exec:")) + 1)
+      .filter((e) => e === "cas:session");
+    expect(sessionCasBeforeExec.length).toBeGreaterThanOrEqual(2);
+    expect(sessionCasBetweenExecs).toEqual([]);
+    expect(tracker.waves.length, tracker.formatTrace()).toBeLessThanOrEqual(20);
+  } finally {
+    session.close();
+  }
+});

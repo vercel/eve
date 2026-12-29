@@ -500,32 +500,54 @@ export function createFetchHandler(
     let bufferedTail: TailLine[] | undefined;
     let tailCount = 0;
     if (wantsTail) {
-      bufferedTail = startIndex < -MAX_BUFFERED_TAIL_LINES ? undefined : [];
-      let bufferedBytes = 0;
-      for await (const { line, seq } of backend.streamLines(targetSessionId, {
-        follow: false,
-        signal: request.signal,
-        startIndex: 0,
-      })) {
-        tailCount = Math.max(tailCount, seq + 1);
-        if (bufferedTail === undefined || seq < startIndex) continue;
-        const transformed = transformLine(line);
-        if (transformed === null) continue;
-        const bytes = emitNdjsonFrame(transformed);
-        bufferedTail.push({ bytes, seq });
-        bufferedBytes += bytes.byteLength;
-        if (startIndex < 0 && bufferedTail.length > -startIndex) {
-          bufferedBytes -= bufferedTail.shift()!.bytes.byteLength;
+      const record = await backend.readRecord(targetSessionId);
+      const knownNextLineSeq = record?.nextLineSeq;
+      if (knownNextLineSeq !== undefined) {
+        tailCount = knownNextLineSeq;
+        if (startIndex < 0) effectiveStartIndex = Math.max(0, tailCount + startIndex);
+        if (!follow && tailCount <= effectiveStartIndex) bufferedTail = [];
+      }
+      const shouldScan =
+        knownNextLineSeq === undefined ||
+        (!follow &&
+          tailCount > effectiveStartIndex &&
+          tailCount - effectiveStartIndex <= MAX_BUFFERED_TAIL_LINES);
+      if (shouldScan) {
+        const scanStart = knownNextLineSeq !== undefined ? effectiveStartIndex : 0;
+        const keepWindow =
+          knownNextLineSeq === undefined && startIndex < 0 ? -startIndex : undefined;
+        bufferedTail =
+          keepWindow !== undefined && keepWindow > MAX_BUFFERED_TAIL_LINES ? undefined : [];
+        let bufferedBytes = 0;
+        for await (const { line, seq } of backend.streamLines(targetSessionId, {
+          follow: false,
+          signal: request.signal,
+          startIndex: scanStart,
+        })) {
+          if (isLiveProgress(line)) continue;
+          tailCount = Math.max(tailCount, seq + 1);
+          if (bufferedTail === undefined || seq < scanStart) continue;
+          if (knownNextLineSeq === undefined && seq < startIndex) continue;
+          const transformed = transformLine(line);
+          if (transformed === null) continue;
+          const bytes = emitNdjsonFrame(transformed);
+          bufferedTail.push({ bytes, seq });
+          bufferedBytes += bytes.byteLength;
+          if (keepWindow !== undefined && bufferedTail.length > keepWindow) {
+            bufferedBytes -= bufferedTail.shift()!.bytes.byteLength;
+          }
+          if (
+            bufferedTail.length > MAX_BUFFERED_TAIL_LINES ||
+            bufferedBytes > MAX_BUFFERED_TAIL_BYTES
+          ) {
+            bufferedTail = undefined;
+          }
         }
-        if (
-          bufferedTail.length > MAX_BUFFERED_TAIL_LINES ||
-          bufferedBytes > MAX_BUFFERED_TAIL_BYTES
-        ) {
-          bufferedTail = undefined;
+        if (knownNextLineSeq === undefined && startIndex < 0) {
+          effectiveStartIndex = Math.max(0, tailCount + startIndex);
         }
       }
       headers[EVE_STREAM_TAIL_INDEX_HEADER] = String(tailCount - 1);
-      if (startIndex < 0) effectiveStartIndex = Math.max(0, tailCount + startIndex);
     }
 
     const abort = new AbortController();

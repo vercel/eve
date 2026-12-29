@@ -2,6 +2,10 @@ import { EVE_INTERNAL_AGENT_WORKSPACE_MEMBER_ENV } from "#internal/application/b
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import { createEveWorkflowQueueTrigger } from "#hosts/workflow/queue.js";
+import {
+  createEveWorldActorQueueTrigger,
+  EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH,
+} from "#hosts/world/queue-namespace.js";
 import type { HostRouteTable, HostRouteVercelFunction } from "#internal/nitro/host/host-routes.js";
 import { createEveScheduleQueueTrigger } from "#schedules/internal/consumer-route.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
@@ -11,7 +15,7 @@ import {
   normalizePublicRoutePrefix,
 } from "#shared/public-route-prefix.js";
 
-export { EVE_WORKFLOW_FLOW_ROUTE_PATH };
+export { EVE_WORKFLOW_FLOW_ROUTE_PATH, EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH };
 
 type FunctionRule = {
   environment: Record<string, string>;
@@ -24,6 +28,7 @@ export const VERCEL_SCHEDULES_FUNCTION_ROUTE = "/_vercel/tasks";
 
 const QUEUE_TRIGGERS = {
   "workflow-queue": createEveWorkflowQueueTrigger,
+  "world-actor-queue": createEveWorldActorQueueTrigger,
   "schedule-queue": createEveScheduleQueueTrigger,
 } satisfies Record<HostRouteVercelFunction, (agentName: string) => object>;
 

@@ -61,6 +61,72 @@ export function captureTurnEvents(
   };
 }
 
+export function captureSessionEvents(
+  events: ReadableStream<SessionStreamEvent>,
+): CapturedTurnStream {
+  const reader = events.getReader();
+  let disposed = false;
+  const readUntil = async (
+    matches: (event: SessionStreamEvent) => boolean,
+    timeoutMs?: number,
+  ): Promise<SessionStreamEvent[]> => {
+    if (disposed) {
+      throw new Error("CapturedTurnStream: stream already disposed.");
+    }
+    const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
+    const captured: SessionStreamEvent[] = [];
+    while (true) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const next =
+          deadline === undefined
+            ? await reader.read()
+            : await Promise.race([
+                reader.read(),
+                new Promise<never>((_resolve, reject) => {
+                  timer = setTimeout(
+                    () =>
+                      reject(
+                        new Error(
+                          `CapturedTurnStream: timed out waiting for event (saw: ${captured.map((e) => e.type).join(", ") || "none"}).`,
+                        ),
+                      ),
+                    Math.max(1, deadline - Date.now()),
+                  );
+                }),
+              ]);
+        if (next.done) {
+          throw new Error(
+            `CapturedTurnStream: stream ended before condition matched (saw: ${captured.map((e) => e.type).join(", ") || "none"}).`,
+          );
+        }
+        captured.push(next.value);
+        if (matches(next.value)) return captured;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    }
+  };
+
+  return {
+    async nextTurn() {
+      const segment = new ResponseSegment();
+      return await readUntil((event) => segment.observe(event));
+    },
+    async nextUntil(matches, nextOptions = {}) {
+      return await readUntil(matches, nextOptions.timeoutMs ?? DEFAULT_NEXT_UNTIL_TIMEOUT_MS);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      void reader.cancel().catch(() => {});
+      try {
+        reader.releaseLock();
+      } catch {}
+    },
+  };
+}
+
 export async function readFirstTurnReply(run: WorkflowRunHandle): Promise<string | null> {
   const stream = captureTurnEvents(run);
   try {

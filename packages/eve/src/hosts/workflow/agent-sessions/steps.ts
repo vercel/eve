@@ -19,30 +19,57 @@ import { resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { HookNotFoundError } from "@workflow/errors";
 import { resumeSessionStartHook } from "#hosts/workflow/session-inbox/resume.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
-import {
-  createWorkflowRuntime,
-  dispatchWorkflowSessionCommand,
-  resolveContinuation,
-} from "#hosts/workflow/runtime/workflow-runtime.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 
 const WORKFLOW_LOCAL_SESSIONS: LocalAgentSessions = {
   async start(prepared, { context }) {
-    const childRuntime = createWorkflowRuntime(prepared.runtime);
-    const started = await contextStorage.run(
-      new ContextContainer({ localDevRequest: context.localDevRequest }),
-      () => childRuntime.createSession(prepared.runInput),
-    );
-    return { address: prepared.address(started.sessionId), deliveryId: prepared.deliveryId };
+    let callbackBaseUrl: string | undefined;
+    try {
+      const { url } = getWorkflowMetadata();
+      if (typeof url === "string") callbackBaseUrl = resolveWorkflowCallbackBaseUrl(url);
+    } catch {}
+    const childRuntime = createDualHostedRuntime({
+      ...prepared.runtime,
+      ...(callbackBaseUrl !== undefined && { callbackBaseUrl }),
+      runInRequest: false,
+    });
+    try {
+      const started = await contextStorage.run(
+        new ContextContainer({ localDevRequest: context.localDevRequest }),
+        () => childRuntime.createSession(prepared.runInput),
+      );
+      return { address: prepared.address(started.sessionId), deliveryId: prepared.deliveryId };
+    } finally {
+      await childRuntime.close().catch(() => undefined);
+    }
   },
   async command(opened, command) {
     const { continuationToken, sessionId } = opened.address;
-    const result = await dispatchWorkflowSessionCommand({ command, sessionId });
-    if (result.status === "accepted" || result.status === "reset") return result;
-    const current = (await resolveContinuation(continuationToken))?.sessionId;
-    if (current === undefined || current === sessionId) return result;
-    return await dispatchWorkflowSessionCommand({ command, sessionId: current });
+    const runtime = createDualHostedRuntime({
+      ...(opened.context.bundle !== undefined && {
+        compiledArtifactsSource: opened.context.bundle.source,
+      }),
+      runInRequest: false,
+    });
+    try {
+      const result = await runtime.dispatchSession({ command, sessionId });
+      if (result.status === "accepted" || result.status === "reset") return result;
+      const current = (await runtime.resolveContinuation(continuationToken))?.sessionId;
+      if (current === undefined || current === sessionId) return result;
+      return await runtime.dispatchSession({ command, sessionId: current });
+    } finally {
+      await runtime.close().catch(() => undefined);
+    }
   },
   async commandLate(sessionId, command) {
+    const runtime = createDualHostedRuntime({ runInRequest: false });
+    let result: Awaited<ReturnType<typeof runtime.dispatchSession>>;
+    try {
+      result = await runtime.dispatchSession({ command, sessionId });
+    } finally {
+      await runtime.close().catch(() => undefined);
+    }
+    if (result.status === "accepted" || result.status === "reset") return;
     try {
       await resumeHook(sessionInboxHookToken(sessionCommandHookToken(sessionId)), command);
     } catch (error) {

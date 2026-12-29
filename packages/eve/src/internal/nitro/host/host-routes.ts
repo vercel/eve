@@ -43,12 +43,16 @@ import {
 import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
 import { deriveEveWorkflowQueuePrefix } from "#hosts/workflow/queue.js";
+import {
+  deriveEveWorldActorQueuePrefix,
+  EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH,
+} from "#hosts/world/queue-namespace.js";
 import { createLogger } from "#context/logging.js";
 import { WORKFLOW_BACKLOG_PATH, WORLD_POSTGRES_PACKAGE } from "#shared/postgres-chart.js";
 
 const backlogLog = createLogger("build.workflow-backlog");
 
-export type HostRouteVercelFunction = "schedule-queue" | "workflow-queue";
+export type HostRouteVercelFunction = "schedule-queue" | "workflow-queue" | "world-actor-queue";
 
 type HostRoute =
   | {
@@ -78,6 +82,13 @@ type HostRoute =
       readonly vercelFunction: "schedule-queue";
     }
   | { readonly kind: "workflow-backlog"; readonly method: "GET"; readonly path: string }
+  | {
+      readonly kind: "world-actor-queue";
+      readonly method: "POST";
+      readonly path: string;
+      readonly directQueuePrefix?: string;
+      readonly vercelFunction: "world-actor-queue";
+    }
   | {
       readonly kind: "workflow";
       readonly method: "ALL";
@@ -190,6 +201,17 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
   }
   if (servesWorkflowBacklog(input)) {
     routes.push({ kind: "workflow-backlog", method: "GET", path: `${WORKFLOW_BACKLOG_PATH}/**` });
+  }
+  if (!development) {
+    routes.push({
+      kind: "world-actor-queue",
+      method: "POST",
+      path: staticVercelFunctionPath(EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH),
+      vercelFunction: "world-actor-queue",
+      ...(!input.vercel && {
+        directQueuePrefix: deriveEveWorldActorQueuePrefix(agentName),
+      }),
+    });
   }
   routes.push({
     kind: "workflow",
@@ -356,6 +378,16 @@ export async function renderHostRoutes(
         );
         break;
       }
+      case "world-actor-queue":
+        addVirtualHandler(
+          `route${route.path}`,
+          renderHostHandler({
+            handlerExport: "handleWorldActorQueueRequest",
+            modulePath: "src/internal/nitro/routes/world-actor-queue.ts",
+          }),
+          { method: route.method, route: route.path },
+        );
+        break;
       case "workflow":
         handlers.push({
           handler: await writeWorkflowFileHandler(route, input),

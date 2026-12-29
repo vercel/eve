@@ -3,8 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveRuntimeCompilerArtifactPaths as resolveCompilerArtifactPaths } from "#execution/session/runtime-artifacts-source.js";
 import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import { createHostSpec, type HostMode } from "#internal/nitro/host/host-spec.js";
+import { createRuntimePluginSource } from "#internal/nitro/host/runtime-plugin.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
-import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/nitro/host/vercel-build-output-config.js";
+import {
+  EVE_WORKFLOW_FLOW_ROUTE_PATH,
+  EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH,
+} from "#internal/nitro/host/vercel-build-output-config.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { defineChannel, WS } from "#definitions/authoring/channel.js";
@@ -297,18 +301,38 @@ describe("createHostSpec", () => {
     expect(spec(await compileAgent({ websocket: true }), VERCEL).websocket).toBe(true);
   });
 
-  it("enables lazy workflow world installation only for Vercel builds", async () => {
+  it("enables lazy workflow world installation only for Vercel builds and registers WorldActor queue boot only off Vercel", async () => {
     const manifest = await compileAgent();
-    expect(spec(manifest, VERCEL).runtime.lazyWorkflowWorld).toBe(true);
-    expect(spec(manifest, PRODUCTION).runtime.lazyWorkflowWorld).toBe(false);
+    const vercel = spec(manifest, VERCEL);
+    const production = spec(manifest, PRODUCTION);
+
+    expect(vercel.runtime.lazyWorkflowWorld).toBe(true);
+    expect(vercel.runtime.worldActorQueue).toBe(false);
+    expect(production.runtime.lazyWorkflowWorld).toBe(false);
+    expect(production.runtime.worldActorQueue).toBe(true);
+
+    const productionPlugin = createRuntimePluginSource(
+      production.runtime,
+      production.locations.compiledArtifacts,
+    );
+    const vercelPlugin = createRuntimePluginSource(
+      vercel.runtime,
+      vercel.locations.compiledArtifacts,
+    );
+    expect(productionPlugin).toContain("registerWorldActorQueueRoute(routeConfig)");
+    expect(vercelPlugin).not.toContain("registerWorldActorQueueRoute");
   });
 
-  it("configures Vercel build output, including the queue-triggered flow function, only on Vercel", async () => {
+  it("configures Vercel build output, including the queue-triggered flow and WorldActor functions, only on Vercel", async () => {
     const manifest = await compileAgent();
     const vercel = spec(manifest, VERCEL);
 
     expect(vercel.preset).toBe("vercel");
     expect(vercel.vercel?.functionRules[EVE_WORKFLOW_FLOW_ROUTE_PATH]).toMatchObject({
+      experimentalTriggers: [expect.objectContaining({ type: "queue/v2beta" })],
+      maxDuration: "max",
+    });
+    expect(vercel.vercel?.functionRules[EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH]).toMatchObject({
       experimentalTriggers: [expect.objectContaining({ type: "queue/v2beta" })],
       maxDuration: "max",
     });

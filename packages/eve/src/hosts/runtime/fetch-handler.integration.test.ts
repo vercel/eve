@@ -8,13 +8,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { Client, SessionStore } from "#client/index.js";
-import { memory } from "#hosts/runtime/fenced-strategy.js";
+import { createMemoryStorage } from "#hosts/fenced/storage.js";
+import { memory, storage } from "#hosts/runtime/fenced-strategy.js";
 import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";
+import { getRuntimeBackend } from "#hosts/runtime/internal.js";
 import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
 import { createWorldAgentRuntime } from "#hosts/world/world-subagents.js";
+import { EVE_STREAM_TAIL_INDEX_HEADER } from "#protocol/session-http.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { createSimulatedWorld } from "#testing/simulated-world.js";
 import { defineTool } from "#tools/definition.js";
@@ -679,6 +682,127 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
     } finally {
       nowSpy.mockRestore();
       await Promise.all([runtime.close(), coldQueueRuntime.close(), wakerRuntime.close()]);
+    }
+  });
+
+  it("seeks O(1) to the stream tail for negative startIndex and includeTailIndex without scanning from seq 0", async () => {
+    const inner = createMemoryStorage();
+    const readLineSeqs: number[] = [];
+    const tracked = {
+      ...inner,
+      async get(key: string) {
+        const match = /\/c\/(\d+)$/.exec(key);
+        if (match !== null) readLineSeqs.push(Number(match[1]));
+        return await inner.get(key);
+      },
+    };
+    const writer = createAgent(
+      {
+        instructions: "Reply.",
+        model: createScriptedModel(["Reply 1", "Reply 2", "Reply 3"]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      { storage: storage(inner) },
+    );
+    const reader = createAgent(
+      {
+        instructions: "Reply.",
+        model: createScriptedModel([]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      { storage: storage(tracked) },
+    );
+    const handle = createFetchHandler(reader, { public: true });
+    try {
+      const sessionId = "sess-tail-o1";
+      await writer.run("First", { sessionId });
+      await writer.run("Second", { sessionId });
+      await writer.run("Third", { sessionId });
+
+      const record = await getRuntimeBackend(reader).readRecord(sessionId);
+      const total = record?.nextLineSeq ?? 0;
+      expect(total).toBeGreaterThan(6);
+
+      readLineSeqs.length = 0;
+      const tailRes = await handle(
+        new Request(
+          `https://eve.local/eve/v1/session/${sessionId}/stream?follow=false&startIndex=-2`,
+        ),
+      );
+      expect(tailRes.status).toBe(200);
+      expect(tailRes.headers.get(EVE_STREAM_TAIL_INDEX_HEADER)).toBe(String(total - 1));
+      const tailBody = await tailRes.text();
+      expect(tailBody).toContain("turn_2");
+      expect(tailBody).not.toContain("Reply 1");
+      expect(readLineSeqs).toEqual([total - 2, total - 1]);
+
+      readLineSeqs.length = 0;
+      const atTailSnapshot = await handle(
+        new Request(
+          `https://eve.local/eve/v1/session/${sessionId}/stream?follow=false&startIndex=${String(total)}`,
+        ),
+      );
+      expect(atTailSnapshot.status).toBe(200);
+      expect(atTailSnapshot.headers.get(EVE_STREAM_TAIL_INDEX_HEADER)).toBe(String(total - 1));
+      expect(await atTailSnapshot.text()).toContain("stream.ended");
+      expect(readLineSeqs).toEqual([]);
+
+      readLineSeqs.length = 0;
+      const abort = new AbortController();
+      const followAtTail = await handle(
+        new Request(
+          `https://eve.local/eve/v1/session/${sessionId}/stream?follow=true&includeTailIndex=1&startIndex=${String(total)}`,
+          { signal: abort.signal },
+        ),
+      );
+      expect(followAtTail.status).toBe(200);
+      expect(followAtTail.headers.get(EVE_STREAM_TAIL_INDEX_HEADER)).toBe(String(total - 1));
+      abort.abort();
+      await followAtTail.body?.cancel().catch(() => undefined);
+      expect(readLineSeqs).toEqual([]);
+    } finally {
+      await Promise.all([writer.close(), reader.close()]);
+    }
+  });
+
+  it("defaults vercel() queueConsumerGroup to default without queueRoute and wires openEventsChannel", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now(), queueHold: true });
+    const baseWorld: WorldPort = world;
+    const seenHolds: unknown[] = [];
+    const spyingWorld: WorldPort = {
+      ...baseWorld,
+      async queue(queueName, message, opts) {
+        seenHolds.push(opts?.experimental_hold);
+        return await baseWorld.queue(queueName, message, opts);
+      },
+    };
+    const channelEvents: string[] = [];
+    const runtime = createAgent(
+      {
+        instructions: "Reply.",
+        model: createScriptedModel(["Default group ok."]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      {
+        storage: vercel({
+          openEventsChannel: (runId) => {
+            channelEvents.push(`open:${runId}`);
+            return () => {
+              channelEvents.push(`close:${runId}`);
+            };
+          },
+          world: spyingWorld,
+        }),
+      },
+    );
+    try {
+      const done = await (await runtime.session("sess-default-cg").send("Ping")).result();
+      expect(done.status).toBe("completed");
+      expect(seenHolds).toContainEqual({ consumerGroup: "default" });
+      expect(channelEvents.some((entry) => entry.startsWith("open:"))).toBe(true);
+      expect(channelEvents.some((entry) => entry.startsWith("close:"))).toBe(true);
+    } finally {
+      await runtime.close();
     }
   });
 });

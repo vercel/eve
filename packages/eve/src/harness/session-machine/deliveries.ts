@@ -8,6 +8,7 @@ import {
 } from "#harness/facts.js";
 import type { Commit, ControlDelivery } from "#harness/types.js";
 import type { SessionProjection } from "#protocol/session-projection.js";
+import type { UserPart } from "#protocol/session-events/envelope.js";
 import type { DeliveryAdmittedData } from "#protocol/session-events/families/delivery.js";
 import type { SessionStartedData } from "#protocol/session-events/families/session.js";
 import { commitOf } from "./commit.js";
@@ -67,6 +68,14 @@ export function failInterruptedControl(
       reason: `${control}-interrupted`,
     }),
   ]);
+}
+
+export function consumeDelivery(
+  deliveryId: string,
+  turnId: string,
+  parts: readonly UserPart[] = [],
+): Commit {
+  return commitOf([fact("delivery.consumed", { deliveryId, parts, turnId })]);
 }
 
 export function settleDelivery(

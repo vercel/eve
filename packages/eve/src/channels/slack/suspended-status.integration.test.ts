@@ -1,18 +1,18 @@
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { defineSlackRenderer } from "#channels/slack/renderers.js";
 import { slackChannel } from "#channels/slack/slackChannel.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import { calls } from "#protocol/session-projection/public-view.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 import { ALICE, scriptedEdgeModel } from "#testing/core-session.js";
-import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#testing/events.js";
-import { startSessionOwner } from "#testing/workflow-test-helpers.js";
+import { captureSessionEvents } from "#testing/events.js";
 import { holdUntilAbortedWorkflow } from "#testing/workflow-tool-fixtures.js";
 import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
@@ -77,23 +77,26 @@ it("shows a waiting label and re-runs the status hook after the turn suspends", 
   });
 
   await runtime.run(async () => {
-    const run = await startSessionOwner(workflowEntry, [
-      {
-        input: { message: "Prepare the deploy." },
-        serializedContext: buildSerializedContext({
-          auth: { ...ALICE },
-          channelKind: "channel:slack",
-          channelState: {
-            audience: "private",
-            channelId: "C01",
-            teamId: "T01",
-            threadTs: "1700000000.000001",
-          },
-          continuationToken: "slack:suspended-status",
-        }),
+    const hosted = createDualHostedRuntime({
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+    });
+    if (!isCompiledChannel(channel)) throw new Error("Expected compiled Slack channel.");
+    const handle = await hosted.createSession({
+      adapter: channel.adapter,
+      auth: { ...ALICE },
+      channelName: "slack",
+      continuationToken: "slack:suspended-status",
+      input: {
+        message: "Prepare the deploy.",
+        state: {
+          audience: "private",
+          channelId: "C01",
+          teamId: "T01",
+          threadTs: "1700000000.000001",
+        },
       },
-    ]);
-    const stream = captureTurnEvents(run);
+    });
+    const stream = captureSessionEvents(handle.events);
     try {
       await stream.nextUntil(
         (event) => event.type === "call.started" && event.data.callId === "call_prepare",
@@ -104,7 +107,11 @@ it("shows a waiting label and re-runs the status hook after the turn suspends", 
       expect(hookRuns.at(-1)).toEqual({ running: ["prepare"], turnId: "turn_0" });
     } finally {
       stream.dispose();
-      await run.cancel().catch(() => {});
+      await hosted.dispatchSession({
+        command: { deliveryId: "reset-1", kind: "reset" },
+        sessionId: handle.sessionId,
+      });
+      await hosted.close();
     }
   });
 }, 60_000);

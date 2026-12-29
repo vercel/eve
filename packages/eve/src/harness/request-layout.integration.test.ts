@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult, usage } from "#testing/scripted-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
@@ -127,11 +127,14 @@ async function golden(name: string, value: unknown): Promise<void> {
 }
 
 async function onWorkflow<T>(fn: (runtime: Runtime) => Promise<T>): Promise<T> {
-  return await fn(
-    createWorkflowRuntime({
-      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-    }),
-  );
+  const runtime = createDualHostedRuntime({
+    compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+  });
+  try {
+    return await fn(runtime);
+  } finally {
+    await runtime.close();
+  }
 }
 
 describe("what eve sends the model", () => {
@@ -479,13 +482,17 @@ describe("what eve sends the model", () => {
         },
       });
       await test.run(async () => {
-        const runtime = createWorkflowRuntime({
+        const runtime = createDualHostedRuntime({
           compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
         });
-        const alice = address(runtime, name);
-        await (await alice.send("Did QA pass?", { auth: null })).result();
-        if (failEvaluation) {
-          await (await alice.send("Please share the QA result.", { auth: null })).result();
+        try {
+          const alice = address(runtime, name);
+          await (await alice.send("Did QA pass?", { auth: null })).result();
+          if (failEvaluation) {
+            await (await alice.send("Please share the QA result.", { auth: null })).result();
+          }
+        } finally {
+          await runtime.close();
         }
       });
       expect(

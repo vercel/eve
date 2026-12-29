@@ -108,6 +108,38 @@ async function collectWorkspaceSeedFiles(
   return files;
 }
 
+function resolveDeploymentSandboxRevision(): string | undefined {
+  const revision =
+    process.env.VERCEL_DEPLOYMENT_ID?.trim() ||
+    process.env.EVE_CODE_REVISION?.trim() ||
+    process.env.WORKFLOW_DEPLOYMENT_ID?.trim();
+  return revision && revision.length > 0 ? revision : undefined;
+}
+
+function deterministicInlineSandboxRevision(input: {
+  readonly agentName: string;
+  readonly deploymentRevision: string;
+  readonly nodeId: string;
+  readonly prepareFn?: unknown;
+  readonly providerName: string;
+  readonly workspaceSourcePaths?: readonly string[];
+}): string {
+  const hash = createHash("sha256");
+  hash.update(`agent:${input.agentName}\0`);
+  hash.update(`node:${input.nodeId}\0`);
+  hash.update(`provider:${input.providerName}\0`);
+  hash.update(`rev:${input.deploymentRevision}\0`);
+  if (typeof input.prepareFn === "function") {
+    hash.update(`prepare:${Function.prototype.toString.call(input.prepareFn)}\0`);
+  }
+  if (input.workspaceSourcePaths !== undefined && input.workspaceSourcePaths.length > 0) {
+    for (const sourcePath of [...input.workspaceSourcePaths].sort()) {
+      hash.update(`ws:${sourcePath}\0`);
+    }
+  }
+  return `inline:${input.agentName}:${hash.digest("hex").slice(0, 32)}`;
+}
+
 export function normalizeInlineSandbox(
   sandbox: InlineSandboxDefinition,
   agentName: string,
@@ -190,6 +222,7 @@ export function normalizeInlineSandbox(
 
   const provider = getSandboxEnvironmentRuntime(environment);
   const hasWorkspaceSources = workspaceSourcePaths !== undefined && workspaceSourcePaths.length > 0;
+  const deploymentRevision = resolveDeploymentSandboxRevision();
   const sourceRevision =
     sourceRevisionOverride !== undefined
       ? sourceRevisionOverride
@@ -197,7 +230,16 @@ export function normalizeInlineSandbox(
         ? `inline:${agentName}:${explicitRevision}`
         : provider.prepare === undefined && !hasWorkspaceSources
           ? `inline:${agentName}:${provider.providerName}:static`
-          : `inline:${agentName}:${crypto.randomUUID()}`;
+          : deploymentRevision !== undefined
+            ? deterministicInlineSandboxRevision({
+                agentName,
+                deploymentRevision,
+                nodeId,
+                prepareFn: provider.prepare,
+                providerName: provider.providerName,
+                workspaceSourcePaths,
+              })
+            : `inline:${agentName}:${crypto.randomUUID()}`;
   const projectRoot = process.cwd();
   let preparedPromise: Promise<SandboxPreparedArtifactsManifest> | undefined;
   const prepare = () => {

@@ -18,6 +18,7 @@ import {
   type QueueMessageHandler,
 } from "#hosts/world/world-actor-io.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
+import { resolveOpenEventsChannel, type OpenEventsChannel } from "#hosts/world/world-resolve.js";
 import {
   createWorldAgentRuntime,
   type WorldAgentOptions,
@@ -104,10 +105,13 @@ export interface VercelStrategyOptions {
    * avoid colliding with `/.well-known/workflow/v1/flow`.
    */
   readonly queueRoute?: string;
+  /** Optional opt-in WebSocket events channel opener for reducing per-write event latency. Off by default unless provided or attached to the configured World. */
+  readonly openEventsChannel?: (runId: string) => (() => void) | undefined;
   /**
-   * Consumer group name for Vercel Queue `experimental_hold` requests when subscribing via `vercel.json`
-   * `experimentalTriggers`. Defaults to the escaped Next.js App Router pattern for `queueRoute`
-   * (for example `"/api/agent/queue"` -> `"app_Sapi_Sagent_Squeue_Sroute_Dts"`).
+   * Consumer group name for Vercel Queue `experimental_hold` requests when subscribing via
+   * `experimentalTriggers`. Defaults to the escaped Next.js App Router pattern when `queueRoute`
+   * is set (for example `"/api/agent/queue"` -> `"app_Sapi_Sagent_Squeue_Sroute_Dts"`), or
+   * `"default"` otherwise to match Build Output API v3 triggers.
    */
   readonly queueConsumerGroup?: string;
   /** Run turns inline inside the calling request instead of enqueue-only dispatch. Defaults to `true`. */
@@ -155,10 +159,28 @@ async function buildWorldRuntime(
   });
 }
 
+const CONSUMER_GROUP_PATTERN = /^[A-Za-z0-9_-]+$/;
+
 function vercelTriggerConsumerGroup(functionPattern: string): string {
   return functionPattern.replace(/[^A-Za-z0-9-]/g, (ch) =>
-    ch === "_" ? "__" : ch === "/" ? "_S" : ch === "." ? "_D" : `_${ch.charCodeAt(0).toString(16)}`,
+    ch === "_"
+      ? "__"
+      : ch === "/"
+        ? "_S"
+        : ch === "."
+          ? "_D"
+          : `_${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`,
   );
+}
+
+function validateQueueConsumerGroup(group: string | undefined): string | undefined {
+  if (group === undefined) return undefined;
+  if (!CONSUMER_GROUP_PATTERN.test(group)) {
+    throw new Error(
+      `vercel({ queueConsumerGroup }) must match ${CONSUMER_GROUP_PATTERN} (received ${JSON.stringify(group)}).`,
+    );
+  }
+  return group;
 }
 
 function validateQueueRoute(queueRoute: string | undefined): string | undefined {
@@ -179,6 +201,11 @@ function validateQueueRoute(queueRoute: string | undefined): string | undefined 
  */
 export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
   const queueRoute = validateQueueRoute(options.queueRoute);
+  const queueConsumerGroup =
+    validateQueueConsumerGroup(options.queueConsumerGroup) ??
+    (queueRoute !== undefined
+      ? vercelTriggerConsumerGroup(`app${queueRoute.replace(/\/+$/, "")}/route.ts`)
+      : "default");
   const encryptionConfig = toWorldEncryptionConfig(options.encryption);
   return registerSessionStrategy({
     createBackend(init: StrategyInit): RuntimeBackend {
@@ -190,6 +217,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             readonly specVersion: number;
             readonly prefix: string;
             readonly io: ReturnType<typeof createRunIo>;
+            readonly openEventsChannel?: OpenEventsChannel;
             readonly queueHandler: (request: Request) => Promise<Response>;
             readonly release?: () => Promise<void>;
           }>
@@ -234,7 +262,19 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             } else {
               registerWorldQueueHandler(resolvedWorld, prefix, handleQueueMessage);
             }
-            return { io, prefix, queueHandler, release, specVersion, world: resolvedWorld };
+            const openEventsChannel = await resolveOpenEventsChannel(
+              resolvedWorld,
+              options.openEventsChannel,
+            );
+            return {
+              io,
+              openEventsChannel,
+              prefix,
+              queueHandler,
+              release,
+              specVersion,
+              world: resolvedWorld,
+            };
           } catch (error) {
             await release?.().catch(() => undefined);
             throw error;
@@ -250,7 +290,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       const rootOf = (sessionId: string) => sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
 
       const cache = createAgentRuntimeCache(init, rootOf, async (resolvedAgent) => {
-        const { world: resolvedWorld } = await ensureWorld();
+        const { openEventsChannel, world: resolvedWorld } = await ensureWorld();
         const baseOptions: WorldAgentOptions = {
           ...encryptionConfig,
           capabilities: init.capabilities,
@@ -258,12 +298,9 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           handoverReserveMs: options.handoverReserveMs,
           maxDurationMs: options.maxDurationMs,
           now: init.now,
+          ...(openEventsChannel !== undefined && { openEventsChannel }),
           onShutdown: options.onShutdown,
-          queueConsumerGroup:
-            options.queueConsumerGroup ??
-            (queueRoute !== undefined
-              ? vercelTriggerConsumerGroup(`app${queueRoute.replace(/\/+$/, "")}/route.ts`)
-              : undefined),
+          queueConsumerGroup,
           queueNamespace: options.queueNamespace,
           runInRequest: options.runInRequest,
           shutdownGraceMs: options.shutdownGraceMs,

@@ -50,8 +50,9 @@ export function createActorSliceDriver(
             codeUpgrade: {
               currentRevision,
               transferCost: "zero",
-              async upgrade() {
+              async upgrade(targetRevision) {
                 upgradeRelease = true;
+                config.onCodeUpgraded?.(drive.record.sessionId, targetRevision);
                 return "upgraded";
               },
             },
@@ -94,9 +95,10 @@ export function createActorSliceDriver(
           input: fromPendingDelivery(drive.taken),
           maxSteps: config.maxStepsPerSlice ?? DEFAULT_MAX_STEPS_PER_SLICE,
           now,
-          ...(drive.taken?.observedRevision !== undefined && {
-            observedRevision: drive.taken.observedRevision,
-          }),
+          ...(() => {
+            const observed = drive.taken?.observedRevision ?? config.observedRevision?.();
+            return observed !== undefined ? { observedRevision: observed } : {};
+          })(),
           onEvent: (publication, messages) => {
             if (open && local.slice === slice) {
               if (Array.isArray(publication)) {
@@ -110,7 +112,10 @@ export function createActorSliceDriver(
           },
           priority,
           resolveModel: config.resolveModel,
-          serializedContext: joinSessionContext(drive.record),
+          serializedContext:
+            drive.taken?.userStatePatch !== undefined
+              ? { ...joinSessionContext(drive.record), ...drive.taken.userStatePatch }
+              : joinSessionContext(drive.record),
           session,
           ...(config.sessionUsageLimit !== undefined && {
             sessionUsageLimit: config.sessionUsageLimit,

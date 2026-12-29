@@ -715,7 +715,7 @@ describe("WorkflowBundleBuilder", () => {
   });
 
   it.each([
-    ["session owner", "src/hosts/workflow/session/entry.ts", "nextTurnDelivery"],
+    ["session owner", "src/hosts/workflow/session/entry.ts", "workflowEntry"],
     ["workflow tool owner", "src/hosts/workflow/tools/workflow.ts", "workflowToolRunWorkflow"],
     ["subscription owner", "src/hosts/workflow/subscriptions/workflow.ts", "subscriptionWorkflow"],
   ])("keeps the %s schemas out of the workflow driver", async (_name, sourcePath, marker) => {

@@ -1004,10 +1004,13 @@ function createServerLoweringHooks(
     readonly resolveModel?: CoreAgentInput["resolveModel"];
     readonly sandboxAppRoot?: string;
     readonly workflowRuns?: boolean;
+    readonly workflowTools?: boolean;
   } = {},
 ): LowerAgentNodeHooks {
   const workflowRuns = options.workflowRuns === true;
   const durableWorkflow = lifecycle === undefined;
+  const workflowTools = options.workflowTools === true;
+  const allowWorkflowTools = workflowRuns || durableWorkflow || workflowTools;
   const modelMetadata = options.modelMetadata ?? loadInlineModelMetadata;
   const sandboxByNode = new Map<string, ParentSandboxRef>();
 
@@ -1058,7 +1061,7 @@ function createServerLoweringHooks(
         (resolvedNodeId.startsWith("inline:") && !resolvedNodeId.includes("/subagent:"));
       const rawTools: Record<string, unknown> = {
         ...(base.sandboxInfo && def.defaultTools !== false ? DEFAULT_SANDBOX_TOOLS : {}),
-        ...(workflowRuns &&
+        ...((workflowRuns || workflowTools) &&
           isRootNode &&
           def.defaultTools !== false &&
           def.tool !== false &&
@@ -1106,7 +1109,7 @@ function createServerLoweringHooks(
         const agentToolModels = readAgentToolModels(entry);
         if (selfAgentTool !== undefined || agentToolModels !== undefined) {
           if (def.tool === false || !isRootNode) continue;
-          if (workflowRuns || durableWorkflow) {
+          if (allowWorkflowTools) {
             const lowered =
               agentToolModels !== undefined
                 ? lowerServerWorkflowTool(toolName, entry, name)
@@ -1121,7 +1124,7 @@ function createServerLoweringHooks(
         }
         const isPortableBuiltin =
           isObject(entry) && Reflect.get(entry, PORTABLE_BUILTIN_TOOL) !== undefined;
-        if (!isPortableBuiltin && (workflowRuns || durableWorkflow)) {
+        if (!isPortableBuiltin && allowWorkflowTools) {
           if (
             isObject(entry) &&
             !isWorkflowToolDefinition(entry) &&
@@ -1160,7 +1163,7 @@ function createServerLoweringHooks(
         ...base.subagents.registry.dynamicResolvers.map((dynamic) => dynamic.name),
       ]);
       const dynamicToolNode: DynamicToolNodeInfo = {
-        allowSelfAgent: def.tool !== false && (workflowRuns || durableWorkflow),
+        allowSelfAgent: def.tool !== false && allowWorkflowTools,
         nodeId: resolvedNodeId,
         reservedWorkflowNames,
         staticToolNames,
@@ -1180,8 +1183,14 @@ function createServerLoweringHooks(
                 for (const [toolName, definition] of extraStaticToolEntries) {
                   entries.set(toolName, { definition, source: "tool" });
                 }
-                return { ...lower, entries };
+                return { ...lower, catalog: undefined, entries };
               },
+              staticTools: new Map(
+                extraStaticToolEntries.map(([toolName, definition]) => [
+                  toolName,
+                  { definition, source: "tool" },
+                ]),
+              ),
             };
 
       const agentId = def.id ?? `inline:${name}:${runtimeInstanceId}`;
@@ -1366,6 +1375,7 @@ export const toServerCoreAgentInput = (
     readonly resolveModel?: CoreAgentInput["resolveModel"];
     readonly sandboxAppRoot?: string;
     readonly workflowRuns?: boolean;
+    readonly workflowTools?: boolean;
   },
 ): CoreAgentInput => {
   if (!isDefinedAgent(agent) && typeof (agent as { model?: unknown })?.model === "undefined") {

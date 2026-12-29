@@ -6,7 +6,7 @@ import { z } from "zod";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { resumeRoutedHook, sessionLineStore } from "#execution/hosts.js";
+import { resumeRoutedHook } from "#execution/hosts.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { attemptIdempotencyKey, type InstrumentationEvent } from "#instrumentation/lifecycle.js";
 import {
@@ -20,8 +20,7 @@ import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { ALICE } from "#testing/core-session.js";
-import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#testing/events.js";
+import { captureSessionEvents } from "#testing/events.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
@@ -176,18 +175,16 @@ describe("instrumentation lifecycle event pairs", () => {
       const local = createLocalRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
-      const { sessionId: runId } = await local.startEntry({
+      const handle = await local.createSession({
+        adapter: { kind: "http" },
+        auth: { ...ALICE },
+        capabilities: { requestInput: true },
+        continuationToken,
         input: { message: "Deploy it." },
-        serializedContext: {
-          ...buildSerializedContext({ auth: { ...ALICE }, channelKind: "http", continuationToken }),
-          "eve.capabilities": { requestInput: true },
-        },
       });
+      const runId = handle.sessionId;
       const commandInbox = sessionInboxHookToken(sessionCommandHookToken(runId));
-      const stream = captureTurnEvents({
-        cancel: () => local.dispose(),
-        readable: sessionLineStore(runId).readable(runId),
-      });
+      const stream = captureSessionEvents(handle.events);
       try {
         events.push(...(await stream.nextTurn()));
         const approval = events.find(

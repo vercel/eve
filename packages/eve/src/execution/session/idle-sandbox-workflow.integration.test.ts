@@ -4,14 +4,12 @@ import { describe, expect, it, vi } from "vitest";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { getWorld } from "#hosts/workflow/runtime/runtime.js";
-import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { createDualHostedRuntime } from "#hosts/world/hosted-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
+import { captureSessionEvents } from "#testing/events.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
-import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#testing/events.js";
-import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { sandboxPrepareWorkflow } from "#testing/workflow-tool-fixtures.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 
@@ -40,12 +38,7 @@ function scriptedAgent(script: (prompt: string) => StreamResult) {
   };
 }
 
-async function stopStepCount(runId: string): Promise<number> {
-  const steps = await (await getWorld()).steps.list({ runId });
-  return steps.data.filter((step) => step.stepName.endsWith("//stopIdleSessionSandboxStep")).length;
-}
-
-describe("idle sandbox stop on the workflow host", () => {
+describe("idle sandbox stop on the hosted WorldActor runtime", () => {
   it("stops a sandbox that only a workflow tool run opened", async () => {
     const runtime = await createTestRuntime({
       agent: {
@@ -60,6 +53,7 @@ describe("idle sandbox stop on the workflow host", () => {
                 },
               ]),
         ),
+        limits: { sessionTimeoutMs: false },
         name: "idle-workflow-tool-workflow",
       },
       sandboxIdle: { idleTimeoutMs: 0 },
@@ -72,36 +66,42 @@ describe("idle sandbox stop on the workflow host", () => {
       },
     });
     await runtime.run(async () => {
-      const run = await startSessionOwner(workflowEntry, [
-        {
-          sessionTimeoutMs: false,
-          input: { message: "Alice asks to prepare the api service." },
-          serializedContext: {
-            ...buildSerializedContext({ auth: ALICE, channelKind: "http" }),
-            "eve.capabilities": { requestInput: true },
-          },
-        },
-      ]);
-      const stream = captureTurnEvents(run);
-      const events = () =>
-        runtime.sandboxEvents
-          .filter((event) => event.endsWith(`:${run.runId}`))
-          .map((event) => event.replace(`:${run.runId}`, ""));
+      const hosted = createDualHostedRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
       try {
-        await stream.nextTurn();
-        await vi.waitFor(() => expect(events()).toEqual(["definition", "start", "idle"]), {
-          timeout: 10_000,
+        const handle = await hosted.createSession({
+          adapter: { kind: "http" },
+          auth: ALICE,
+          capabilities: { requestInput: true },
+          input: { message: "Alice asks to prepare the api service." },
         });
+        const stream = captureSessionEvents(handle.events);
+        const events = () =>
+          runtime.sandboxEvents
+            .filter((event) => event.endsWith(`:${handle.sessionId}`))
+            .map((event) => event.replace(`:${handle.sessionId}`, ""));
+        try {
+          await stream.nextTurn();
+          await vi.waitFor(() => expect(events()).toEqual(["definition", "start", "idle"]), {
+            timeout: 10_000,
+          });
+        } finally {
+          stream.dispose();
+          await hosted.dispatchSession({
+            command: { deliveryId: "reset-1", kind: "reset" },
+            sessionId: handle.sessionId,
+          });
+        }
       } finally {
-        stream.dispose();
-        await run.cancel().catch(() => undefined);
+        await hosted.close();
       }
     });
   }, 60_000);
 
-  it("records stopIdleSessionSandboxStep on the workflow host when an opened sandbox goes idle", async () => {
+  it("stops an opened sandbox once when the turn goes idle", async () => {
     const runtime = await createTestRuntime({
-      agent: { name: "idle-stop-step-count-workflow" },
+      agent: { limits: { sessionTimeoutMs: false }, name: "idle-stop-step-count-workflow" },
       hooks: {
         sandbox: defineHook({
           events: {
@@ -114,30 +114,36 @@ describe("idle sandbox stop on the workflow host", () => {
       sandboxIdle: { idleTimeoutMs: 0 },
     });
     await runtime.run(async () => {
-      const run = await startSessionOwner(workflowEntry, [
-        {
-          sessionTimeoutMs: false,
-          input: { message: "Alice opens the project notes." },
-          serializedContext: {
-            ...buildSerializedContext({ auth: ALICE, channelKind: "http" }),
-            "eve.capabilities": { requestInput: true },
-          },
-        },
-      ]);
-      const stream = captureTurnEvents(run);
-      const events = () =>
-        runtime.sandboxEvents
-          .filter((event) => event.endsWith(`:${run.runId}`))
-          .map((event) => event.replace(`:${run.runId}`, ""));
+      const hosted = createDualHostedRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
       try {
-        await stream.nextTurn();
-        await vi.waitFor(() => expect(events()).toEqual(["definition", "start", "idle"]), {
-          timeout: 10_000,
+        const handle = await hosted.createSession({
+          adapter: { kind: "http" },
+          auth: ALICE,
+          capabilities: { requestInput: true },
+          input: { message: "Alice opens the project notes." },
         });
-        expect(await stopStepCount(run.runId)).toBe(1);
+        const stream = captureSessionEvents(handle.events);
+        const events = () =>
+          runtime.sandboxEvents
+            .filter((event) => event.endsWith(`:${handle.sessionId}`))
+            .map((event) => event.replace(`:${handle.sessionId}`, ""));
+        try {
+          await stream.nextTurn();
+          await vi.waitFor(() => expect(events()).toEqual(["definition", "start", "idle"]), {
+            timeout: 10_000,
+          });
+          expect(events().filter((event) => event === "idle")).toHaveLength(1);
+        } finally {
+          stream.dispose();
+          await hosted.dispatchSession({
+            command: { deliveryId: "reset-1", kind: "reset" },
+            sessionId: handle.sessionId,
+          });
+        }
       } finally {
-        stream.dispose();
-        await run.cancel().catch(() => undefined);
+        await hosted.close();
       }
     });
   }, 60_000);

@@ -15,6 +15,7 @@ import { WORKFLOW_BACKLOG_PATH } from "#shared/postgres-chart.js";
 import { markBuiltInHealthHandler } from "#eve-channel/support.js";
 import { EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH } from "#schedules/internal/consumer-route.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#protocol/routes.js";
+import { EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH } from "#hosts/world/queue-namespace.js";
 
 type TableInput = Parameters<typeof createHostRouteTable>[0];
 
@@ -151,6 +152,7 @@ describe("createHostRouteTable", () => {
       "channel GET /a",
       "channel-preflight OPTIONS /a",
       "connection-event POST /eve/v1/hooks/issues",
+      `world-actor-queue POST ${EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH}`,
       `workflow ALL ${EVE_WORKFLOW_FLOW_ROUTE_PATH}`,
     ]);
     expect(summarize(table({ ...input, mode: "development" }).routes)).toEqual([
@@ -244,6 +246,39 @@ describe("createHostRouteTable", () => {
       'Schedules "daily" (schedules/daily.md) and "daily" (schedules/daily.ts) both get the Vercel schedule name "eve.daily". Rename one of them.',
     );
   });
+
+  it.each([
+    { mode: "development", vercel: false, expected: undefined },
+    {
+      mode: "production",
+      vercel: false,
+      expected: {
+        kind: "world-actor-queue",
+        method: "POST",
+        path: EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH,
+        directQueuePrefix: "__eveactor70726f62652d6167656e74_wkf_workflow_",
+        vercelFunction: "world-actor-queue",
+      },
+    },
+    {
+      mode: "production",
+      vercel: true,
+      expected: {
+        kind: "world-actor-queue",
+        method: "POST",
+        path: EVE_WORLD_ACTOR_QUEUE_ROUTE_PATH,
+        vercelFunction: "world-actor-queue",
+      },
+    },
+  ] as const)(
+    "mounts the WorldActor queue route for $mode (vercel: $vercel)",
+    ({ expected, mode, vercel }) => {
+      const route = table({ mode, vercel }).routes.find(
+        (entry) => entry.kind === "world-actor-queue",
+      );
+      expect(route).toEqual(expected);
+    },
+  );
 
   it.each([
     { mode: "development", vercel: false, world: undefined, direct: false },
