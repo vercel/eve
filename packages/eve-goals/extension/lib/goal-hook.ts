@@ -129,8 +129,7 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
           for (const stored of events) {
             const key =
               typeof stored.event.data?.key === "string" ? stored.event.data.key : undefined;
-            if (!key) continue;
-            if (stored.event.type === "usage_pending") {
+            if (stored.event.type === "usage_pending" && key) {
               const startedAtMs =
                 typeof stored.event.data?.startedAtMs === "number"
                   ? stored.event.data.startedAtMs
@@ -141,7 +140,15 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
                   : undefined;
               pendingCalls.set(key, { sessionId: pendingSid, startedAtMs });
             }
-            if (stored.event.type === "usage_settled") pendingCalls.delete(key);
+            if (stored.event.type === "usage_settled") {
+              if (key) {
+                pendingCalls.delete(key);
+              } else if (typeof stored.event.data?.sessionId === "string") {
+                for (const [k, v] of pendingCalls) {
+                  if (v.sessionId === stored.event.data.sessionId) pendingCalls.delete(k);
+                }
+              }
+            }
           }
           let abandonedCount = 0;
           for (const entry of pendingCalls.values()) {
@@ -186,7 +193,7 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         if (!fencedGoals.has(sessionRow.goalSlug) && enforcement.ledger.appendEvent) {
           await enforcement.ledger.appendEvent(sessionRow.goalSlug, {
             type: "usage_settled",
-            data: { key: callKeyOf(event, sessionId), sessionId },
+            data: { sessionId },
           });
         }
         try {

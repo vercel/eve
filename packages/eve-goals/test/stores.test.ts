@@ -1136,10 +1136,7 @@ describe("createGoalHook", () => {
       const xprocNext = mkCtx("worker-xproc");
       await secondOnModel({ scope: { runId: "run-xproc-2" } } as never, xprocNext.ctx as never);
       assert.deepEqual(xprocNext.cancelled, []);
-      await secondOnSettled(
-        { scope: { runId: "run-xproc-2" }, data: { outcome: "failed" } } as never,
-        xprocNext.ctx as never,
-      );
+      await secondOnSettled({ data: { outcome: "failed" } } as never, xprocNext.ctx as never);
       const xprocAfterNoUsage = mkCtx("worker-xproc");
       await secondOnModel(
         { scope: { runId: "run-xproc-3" } } as never,
@@ -1147,7 +1144,7 @@ describe("createGoalHook", () => {
       );
       assert.deepEqual(xprocAfterNoUsage.cancelled, []);
       await secondOnSettled(
-        { scope: { runId: "run-xproc-3" }, data: { outcome: "completed" } } as never,
+        { data: { outcome: "completed" } } as never,
         xprocAfterNoUsage.ctx as never,
       );
 
