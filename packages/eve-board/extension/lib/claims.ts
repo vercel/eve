@@ -2,7 +2,7 @@ import { defineState } from "eve/context";
 import type { HookDefinition } from "eve/hooks";
 import { createLogger } from "eve/internal/channels";
 
-import { selectSessionBoard } from "./boards.ts";
+import { DEFAULT_BOARD_KEY, selectSessionBoard } from "./boards.ts";
 import {
   boardAllows,
   boardErrorCode,
@@ -22,12 +22,15 @@ export const releasedByLabel = (profile: string): string =>
   `eve-released-by-${boardProfileName(profile)}`;
 export const BOARD_TASK_SETTLEMENT_TAG = "eve.board.task_settlement" as const;
 export const BOARD_TASK_SETTLEMENT_TOOL_META = Symbol.for("eve.board.task-settlement-tool");
+export const BOARD_TASK_CANCEL_TAG = "eve.board.task_cancel" as const;
 const RENEW_EVERY_MS = 30_000;
 const RECENT_RENEWAL_MS = 60_000;
 const SETTLE_ATTEMPTS = 3;
 const SETTLE_BACKOFF_MS = 500;
 const SETTLEMENTS = new Set<WatchSettlementKind>(["completed", "failed", "blocked", "released"]);
+const TERMINAL_TASK_STATES = new Set(["completed", "canceled"]);
 const SETTLE_TOOL = /^(?:.+__)?(?:complete|fail|block|release)_task$/u;
+const CANCEL_TOOL = /^(?:.+__)?cancel_task$/u;
 
 export type WatchSettlementKind = "completed" | "failed" | "blocked" | "released";
 
@@ -129,6 +132,66 @@ export function settlementOf(
     ...(record.reason !== undefined && { reason: record.reason }),
     ...(record.kind !== undefined && { kind: record.kind }),
   };
+}
+
+export interface BoardTaskCancelMeta {
+  readonly tag: typeof BOARD_TASK_CANCEL_TAG;
+  readonly board: string;
+  readonly boardId?: string;
+  readonly task: string;
+}
+
+export function tagBoardTaskCancel<T extends object>(
+  result: T,
+  meta: { readonly board: string; readonly boardId?: string; readonly task: string },
+): T & { readonly _eveBoardTaskCancel: BoardTaskCancelMeta } {
+  return {
+    ...result,
+    _eveBoardTaskCancel: {
+      board: meta.board,
+      ...(meta.boardId !== undefined && { boardId: meta.boardId }),
+      tag: BOARD_TASK_CANCEL_TAG,
+      task: meta.task,
+    },
+  };
+}
+
+function sameBoardRef(
+  heldBoard: string | null | undefined,
+  canceledBoard: string | undefined,
+  canceledBoardId: string | undefined,
+): boolean {
+  if (canceledBoard === undefined) return false;
+  if (heldBoard == null) return canceledBoard === DEFAULT_BOARD_KEY;
+  return (
+    heldBoard === canceledBoard || (canceledBoardId !== undefined && heldBoard === canceledBoardId)
+  );
+}
+
+export function canceledClaimOf(
+  output: unknown,
+  heldBoard: string | null | undefined,
+  taskId: string,
+  capability: { readonly kind: string; readonly name?: string },
+): boolean {
+  if (capability.kind !== "tool") return false;
+  if (capability.name === undefined || !CANCEL_TOOL.test(capability.name)) return false;
+  if (typeof output !== "object" || output === null) return false;
+  const record = output as {
+    readonly _eveBoardTaskCancel?: Partial<BoardTaskCancelMeta>;
+    readonly canceled?: unknown;
+    readonly task?: { readonly id?: unknown; readonly task?: { readonly state?: unknown } | null };
+  };
+  const cancel = record._eveBoardTaskCancel;
+  if (cancel?.tag !== BOARD_TASK_CANCEL_TAG) return false;
+  if (cancel.task !== taskId || record.task?.id !== taskId) return false;
+  if (!sameBoardRef(heldBoard, cancel.board, cancel.boardId)) return false;
+  if (record.canceled === true) return true;
+  return (
+    record.canceled === false &&
+    typeof record.task?.task?.state === "string" &&
+    TERMINAL_TASK_STATES.has(record.task.task.state)
+  );
 }
 
 function temporaryBoardFailure(error: unknown): boolean {

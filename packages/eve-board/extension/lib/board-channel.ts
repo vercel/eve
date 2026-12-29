@@ -95,6 +95,7 @@ import {
   normalizeBoardRouteBase,
 } from "./route.ts";
 import {
+  canceledClaimOf,
   CLAIM_LEASE_SECONDS,
   CLAIM_WATCH_LABEL,
   releasedByLabel,
@@ -634,6 +635,7 @@ export function createBoardChannel(
         await liveTyping.refresh(ctx);
         endRenewal(ctx.channel.state, event.data.callId);
         if (ctx.channel.state.task == null) return;
+        if (clearCanceledChannelClaim(ctx.channel.state, ctx.view, event.data)) return;
         const client = await heldBoardClient(settings(), ctx.channel.state);
         if (client !== null) await settleAfterCall(client, ctx.channel, ctx.view, event.data);
       },
@@ -1498,6 +1500,21 @@ export async function keepBoardClaim(client: BoardClient, state: BoardChannelSta
   await keepClaimInSlot(client, stateSlot(state));
 }
 
+function clearCanceledChannelClaim(
+  state: BoardChannelState,
+  view: SessionView | undefined,
+  call: { readonly callId: string; readonly outcome: string; readonly output?: unknown },
+): boolean {
+  const claim = state.task;
+  if (claim == null || call.outcome !== "completed" || view === undefined) return false;
+  const observed = callOf(view, call.callId);
+  if (observed === undefined) return false;
+  if (!canceledClaimOf(call.output, state.board, claim.taskId, observed)) return false;
+  state.task = null;
+  stopClaimRenewal(claim.token);
+  return true;
+}
+
 export async function settleAfterCall(
   client: BoardClient,
   channel: Pick<BoardEventContext, "board" | "state">,
@@ -1505,6 +1522,7 @@ export async function settleAfterCall(
   call: { readonly callId: string; readonly outcome: string; readonly output?: unknown },
 ): Promise<void> {
   const { state } = channel;
+  if (clearCanceledChannelClaim(state, view, call)) return;
   const claim = state.task;
   const observed = view === undefined ? undefined : callOf(view, call.callId);
   const settlement =
