@@ -141,10 +141,7 @@ export function createLegacyWorkflowDrainRuntime(
       if (command.delivery !== undefined) {
         observedRevision =
           command.delivery.observedRevision ??
-          (!command.delivery.channelKind.startsWith("channel:") &&
-          command.delivery.channelKind !== "subagent"
-            ? resolveServingCodeRevision()
-            : undefined);
+          (command.delivery.channelKind !== "subagent" ? resolveServingCodeRevision() : undefined);
         if (command.delivery.observedRevision === undefined && observedRevision !== undefined) {
           dispatchedCommand = {
             ...command,
