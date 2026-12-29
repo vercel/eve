@@ -165,12 +165,34 @@ export function createGoalHook(getEnforcement: () => GoalEnforcement) {
         if (usage.counts.costUsdMicros <= 0) return;
         const { sessionId, idempotencyKey, counts } = usage;
 
-        const updated = await enforcement.ledger.recordUsage({
-          idempotencyKey,
-          goalSlug,
-          sessionId,
-          ...counts,
-        });
+        let updated;
+        try {
+          updated = await enforcement.ledger.recordUsage({
+            idempotencyKey,
+            goalSlug,
+            sessionId,
+            ...counts,
+          });
+        } catch (error) {
+          log("goal.hook.usage_record_failed", {
+            goalSlug,
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          ctx.cancel("usage_accounting_failed");
+          ctx.end?.("usage_accounting_failed");
+          await enforcement.ledger.settleSession(sessionId, "canceled");
+          void Promise.resolve()
+            .then(() => enforcement.halt(goalSlug, "failed", "usage_accounting_failed", sessionId))
+            .catch((haltErr) => {
+              log("goal.hook.halt_failed", {
+                goalSlug,
+                sessionId,
+                error: haltErr instanceof Error ? haltErr.message : String(haltErr),
+              });
+            });
+          return;
+        }
 
         const alreadyHalted = HALTED_GOAL_STATES.has(updated.state);
         if (alreadyHalted) {

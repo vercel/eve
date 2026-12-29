@@ -51,10 +51,11 @@ export default defineEval({
       satisfies((id: string) => /^sched-\d+$/u.test(id), "valid schedule id"),
     );
 
-    const doneComplete = await completeSession.send(
+    const completeController = await t.session();
+    const doneComplete = await completeController.send(
       `Complete goal ${completeSlug} and cancel its check-in schedule ${armedComplete.id}.`,
     );
-    completeSession.succeeded();
+    completeController.succeeded();
     await t.require(
       doneComplete.toolCalls.map((call) => call.name),
       equals(["goals__goal_complete", "board__cancel_schedule"]),
@@ -82,10 +83,11 @@ export default defineEval({
     await t.require(armedStop.active, equals(true));
     await t.require(armedStop.every, equals("15m"));
 
-    const doneStop = await stopSession.send(
+    const stopController = await t.session();
+    const doneStop = await stopController.send(
       `Stop goal ${stopSlug} and cancel its check-in schedule ${armedStop.id}.`,
     );
-    stopSession.succeeded();
+    stopController.succeeded();
     await t.require(
       doneStop.toolCalls.map((call) => call.name),
       equals(["goals__goal_stop", "board__cancel_schedule"]),

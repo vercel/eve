@@ -27,6 +27,7 @@ export interface LocalGoalsHostOptions {
   readonly ownerHandle?: string;
   readonly ownerUserId?: string;
   readonly transport?: GoalTransport;
+  readonly allowUnmeteredUsage?: boolean;
   readonly now?: () => Date;
 }
 
@@ -41,7 +42,12 @@ function toBudgetMicros(budgetUsd: unknown): number {
   return micros;
 }
 
-function readDefaultUsage(data: unknown, ctx: { readonly session: unknown }, eventId?: string) {
+function readDefaultUsage(
+  data: unknown,
+  ctx: { readonly session: unknown },
+  eventId?: string,
+  allowUnmeteredUsage = false,
+) {
   if (!data || typeof data !== "object") return null;
   const record = data as Record<string, unknown>;
   const sessionObj = ctx.session as { id?: unknown } | null | undefined;
@@ -67,7 +73,7 @@ function readDefaultUsage(data: unknown, ctx: { readonly session: unknown }, eve
     const tokens =
       (typeof usageObj.inputTokens === "number" ? usageObj.inputTokens : 0) +
       (typeof usageObj.outputTokens === "number" ? usageObj.outputTokens : 0);
-    if (tokens > 0) {
+    if (tokens > 0 && !allowUnmeteredUsage) {
       return { sessionId, unmetered: true as const };
     }
   }
@@ -100,6 +106,7 @@ function readDefaultUsage(data: unknown, ctx: { readonly session: unknown }, eve
 /** Create a GoalsHost using Board for coordination/visibility and libSQL/SQLite for atomic spend and stop accounting. */
 export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): GoalsHost {
   const now = options.now ?? (() => new Date());
+  const allowUnmeteredUsage = options.allowUnmeteredUsage === true;
   const store =
     options.store ??
     (options.libsql
@@ -141,7 +148,11 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
     transportFor() {
       return transport;
     },
-    async runOperation(id: GoalOperationId, input: unknown): Promise<Record<string, unknown>> {
+    async runOperation(
+      id: GoalOperationId,
+      input: unknown,
+      ctx?: unknown,
+    ): Promise<Record<string, unknown>> {
       const data = (input ?? {}) as Record<string, unknown>;
       if (id === "goal.create") {
         const slug = typeof data.startKey === "string" ? data.startKey : `goal-${now().getTime()}`;
@@ -177,6 +188,17 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
           if (store.setKickoffThread) {
             await store.setKickoffThread(created.slug, confirmedId);
           }
+        }
+        const ctxSessionId =
+          ctx && typeof ctx === "object"
+            ? typeof (ctx as { sessionId?: unknown }).sessionId === "string"
+              ? (ctx as { sessionId: string }).sessionId
+              : typeof (ctx as { session?: { id?: unknown } }).session?.id === "string"
+                ? (ctx as { session: { id: string } }).session.id
+                : undefined
+            : undefined;
+        if (ctxSessionId) {
+          await store.registerSession(ctxSessionId, created.slug);
         }
         return { slug: created.slug, state: created.state, deadlineAt: created.deadlineAt };
       }
@@ -238,7 +260,9 @@ export function createLocalGoalsHost(options: LocalGoalsHostOptions = {}): Goals
         }
         return halted;
       },
-      readUsage: readDefaultUsage,
+      readUsage(event, ctx, eventId) {
+        return readDefaultUsage(event, ctx, eventId, allowUnmeteredUsage);
+      },
       now,
     },
   };
@@ -256,6 +280,7 @@ export function resolveGoalsHost(): GoalsHost {
       board: extension.config?.board,
       libsql: extension.config?.libsql,
       dir: extension.config?.dir,
+      allowUnmeteredUsage: extension.config?.allowUnmeteredUsage,
     });
   }
   return cachedDefaultHost;

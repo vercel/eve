@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { HALTED_GOAL_STATES } from "../goal-tools-core.ts";
@@ -87,6 +87,65 @@ export function createFileGoalStore(dir: string, now: () => Date = () => new Dat
       throw error;
     }
   }
+
+  runTx(() => {
+    const entries = readdirSync(dir);
+    const insertGoal = db.prepare(`INSERT OR IGNORE INTO goals (
+      slug, goal, state, owner_user_id, team_id, scope_id, kickoff_thread,
+      budget_usd_micros, spent_usd_micros, deadline_at, reason, repo, metric_cmd,
+      created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const insertSession = db.prepare(
+      "INSERT OR IGNORE INTO goal_sessions (session_id, goal_slug, outcome) VALUES (?, ?, ?)",
+    );
+    const ts = now().toISOString();
+    for (const entry of entries) {
+      if (!entry.endsWith(".json")) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(readFileSync(join(dir, entry), "utf8"));
+      } catch {
+        continue;
+      }
+      if (!parsed || typeof parsed !== "object") continue;
+      if (entry === "_sessions.json") {
+        for (const [sid, val] of Object.entries(parsed as Record<string, unknown>)) {
+          if (typeof val === "string") {
+            insertSession.run(sid, val, null);
+          } else if (
+            val &&
+            typeof val === "object" &&
+            typeof (val as { goalSlug?: unknown }).goalSlug === "string"
+          ) {
+            const v = val as { goalSlug: string; outcome?: unknown };
+            insertSession.run(sid, v.goalSlug, typeof v.outcome === "string" ? v.outcome : null);
+          }
+        }
+        continue;
+      }
+      const g = parsed as Record<string, unknown>;
+      if (typeof g.slug !== "string" || typeof g.goal !== "string" || typeof g.state !== "string") {
+        continue;
+      }
+      insertGoal.run(
+        g.slug,
+        g.goal,
+        g.state,
+        typeof g.ownerUserId === "string" ? g.ownerUserId : "local",
+        typeof g.teamId === "string" ? g.teamId : "local",
+        typeof g.scopeId === "string" ? g.scopeId : "local",
+        typeof g.kickoffThread === "string" ? g.kickoffThread : "",
+        typeof g.budgetUsdMicros === "number" ? g.budgetUsdMicros : 0,
+        typeof g.spentUsdMicros === "number" ? g.spentUsdMicros : 0,
+        typeof g.deadlineAt === "string" ? g.deadlineAt : null,
+        typeof g.reason === "string" ? g.reason : null,
+        typeof g.repo === "string" ? g.repo : null,
+        typeof g.metricCmd === "string" ? g.metricCmd : null,
+        typeof g.createdAt === "string" ? g.createdAt : ts,
+        typeof g.updatedAt === "string" ? g.updatedAt : ts,
+      );
+    }
+  });
 
   function getRow(slug: string): GoalRecord | null {
     const row = db.prepare("SELECT * FROM goals WHERE slug = ?").get(slug) as

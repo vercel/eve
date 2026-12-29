@@ -20,24 +20,18 @@ export default defineEval({
 
   async test(t) {
     const slug = `goal-runtime-ctrl-${Date.now().toString(36)}`;
-    const controller = await t.session();
-    const createdTurn = await controller.send(
+    const worker = await t.session();
+    const createdTurn = await worker.send(
       `Start a long-running goal with startKey ${slug}, budget $5, timeout 3600s, following the goals__goal-swarm skill.`,
     );
-    controller.succeeded();
+    worker.succeeded();
     const created = parseOutput<GoalResult>(createdTurn.toolCalls[0]?.output);
     await t.require(created.slug, equals(slug));
     await t.require(created.state, equals("running"));
 
     const armed = parseOutput<{ id: string }>(createdTurn.toolCalls[1]?.output);
 
-    const worker = await t.session();
-    const bindTurn = await controller.send(`Bind worker session ${worker.id} to goal ${slug}.`);
-    controller.succeeded();
-    const bound = parseOutput<{ bound: boolean; slug: string }>(bindTurn.toolCalls[0]?.output);
-    await t.require(bound.bound, equals(true));
-    await t.require(bound.slug, equals(slug));
-
+    const controller = await t.session();
     const stoppedTurn = await controller.send(
       `Stop goal ${slug} and cancel its check-in schedule ${armed.id}.`,
     );

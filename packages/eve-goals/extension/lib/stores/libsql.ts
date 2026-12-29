@@ -89,7 +89,25 @@ export function createLibsqlGoalStore(
           balance_after_micros INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY (goal_slug, idempotency_key)
         )`);
-        await client.execute(`CREATE TRIGGER IF NOT EXISTS goal_usage_keys_after_insert
+        const colsRes = await client.execute("PRAGMA table_info(goal_usage_keys)");
+        const existingCols = new Set(colsRes.rows.map((r) => String(r.name ?? "")));
+        if (!existingCols.has("cost_usd_micros")) {
+          await client.execute(
+            "ALTER TABLE goal_usage_keys ADD COLUMN cost_usd_micros INTEGER NOT NULL DEFAULT 0",
+          );
+        }
+        if (!existingCols.has("recorded_at")) {
+          await client.execute(
+            "ALTER TABLE goal_usage_keys ADD COLUMN recorded_at TEXT NOT NULL DEFAULT ''",
+          );
+        }
+        if (!existingCols.has("balance_after_micros")) {
+          await client.execute(
+            "ALTER TABLE goal_usage_keys ADD COLUMN balance_after_micros INTEGER NOT NULL DEFAULT 0",
+          );
+        }
+        await client.execute("DROP TRIGGER IF EXISTS goal_usage_keys_after_insert");
+        await client.execute(`CREATE TRIGGER goal_usage_keys_after_insert
           AFTER INSERT ON goal_usage_keys
           BEGIN
             UPDATE goals
