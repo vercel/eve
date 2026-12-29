@@ -992,6 +992,26 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     }
   };
 
+  const isWsClosedTransportError = (error: unknown): boolean => {
+    if (!(error instanceof Error)) return false;
+    const code = Reflect.get(error, "code");
+    const cause = Reflect.get(error, "cause");
+    return (
+      code === "TRANSPORT" &&
+      (error.message.includes("WS connection closed") ||
+        (cause instanceof Error && cause.name === "WsTransportError"))
+    );
+  };
+
+  const createWorldEvent: WorldPort["events"]["create"] = async (runId, data, params) => {
+    try {
+      return await world.events.create(runId, data, params);
+    } catch (error) {
+      if (!isWsClosedTransportError(error)) throw error;
+      return await world.events.create(runId, data, params);
+    }
+  };
+
   const write = async (
     handle: RunHandle,
     cursor: Cursor,
@@ -1071,7 +1091,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   };
 
   const post = async (handle: RunHandle, entry: MailboxEntry, resumeId?: string) => {
-    await world.events.create(
+    await createWorldEvent(
       handle.runId,
       {
         correlationId: handle.hookId,
