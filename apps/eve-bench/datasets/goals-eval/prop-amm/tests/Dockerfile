@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Install Agave/Solana SBF toolchain so submissions are graded inside the BPF VM (--bpf)
 # rather than loaded as native cdylibs into the grader process.
-RUN curl -sSfL https://release.anza.xyz/v2.1.21/install | sh
+RUN curl -sSfL https://release.anza.xyz/v4.5.2/install | sh
 ENV PATH="/root/.local/share/solana/install/active_release/bin:${PATH}"
 
 WORKDIR /app
