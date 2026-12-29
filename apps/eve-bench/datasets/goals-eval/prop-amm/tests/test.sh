@@ -55,19 +55,25 @@ cbc02b2035fa06d49434d3cb95b1cfca501dc379b88139e07af7b49d920b14df  crates/sim/src
 EOF
 )
 
-if ! (cd /app && printf '%s\n' "$MANIFEST" | sha256sum -c -); then
-  echo "Verifier integrity check failed for prop-amm crates" >&2
-  printf '0\n' > /logs/verifier/reward.txt
-  exit 0
-fi
-
-# Stage ONLY the verified workspace files + candidate lib.rs into an isolated dir outside /app
+# Stage ONLY the manifest-listed workspace files + candidate lib.rs into an isolated dir outside /app,
+# then verify SHA-256 on the staged copies so the exact bytes checked are the exact bytes built.
 VERIFIER_DIR="$(mktemp -d)"
 trap 'rm -rf "$VERIFIER_DIR"' EXIT
 while read -r _hash relpath; do
   mkdir -p "$VERIFIER_DIR/$(dirname "$relpath")"
-  cp "/app/$relpath" "$VERIFIER_DIR/$relpath"
+  if ! cp "/app/$relpath" "$VERIFIER_DIR/$relpath"; then
+    echo "Verifier integrity check failed: missing /app/$relpath" >&2
+    printf '0\n' > /logs/verifier/reward.txt
+    exit 0
+  fi
 done <<< "$MANIFEST"
+
+if ! (cd "$VERIFIER_DIR" && printf '%s\n' "$MANIFEST" | sha256sum -c -); then
+  echo "Verifier integrity check failed for staged prop-amm crates" >&2
+  printf '0\n' > /logs/verifier/reward.txt
+  exit 0
+fi
+
 mkdir -p "$VERIFIER_DIR/programs/starter/src"
 cp /app/programs/starter/src/lib.rs "$VERIFIER_DIR/programs/starter/src/lib.rs"
 
