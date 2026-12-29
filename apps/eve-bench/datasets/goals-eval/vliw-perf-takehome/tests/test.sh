@@ -13,7 +13,16 @@ then
   exit 0
 fi
 
-out="$(cd /opt/verifier/tests && PYTHONPATH=/app:/opt/verifier/tests python3 -m unittest submission_tests.CorrectnessTests submission_tests.SpeedTests.test_kernel_speedup 2>&1)"
+VERIFIER_DIR="$(mktemp -d)"
+trap 'rm -rf "$VERIFIER_DIR"' EXIT
+cp /opt/verifier/tests/frozen_problem.py "$VERIFIER_DIR/frozen_problem.py"
+cp /opt/verifier/tests/submission_tests.py "$VERIFIER_DIR/submission_tests.py"
+cp /app/perf_takehome.py "$VERIFIER_DIR/perf_takehome.py"
+if [ -f /app/problem.py ]; then
+  cp /app/problem.py "$VERIFIER_DIR/problem.py"
+fi
+
+out="$(python3 -I -c "import sys, unittest; sys.path.append('$VERIFIER_DIR'); suite = unittest.defaultTestLoader.loadTestsFromNames(['submission_tests.CorrectnessTests', 'submission_tests.SpeedTests.test_kernel_speedup']); res = unittest.TextTestRunner(verbosity=2).run(suite); sys.exit(0 if res.wasSuccessful() else 1)" 2>&1)"
 rc=$?
 echo "$out"
 

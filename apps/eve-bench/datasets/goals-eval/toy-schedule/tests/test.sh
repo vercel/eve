@@ -12,7 +12,12 @@ then
   exit 0
 fi
 
-out="$(PYTHONPATH=/app python3 /opt/verifier/eval.py 2>&1)"
+VERIFIER_DIR="$(mktemp -d)"
+trap 'rm -rf "$VERIFIER_DIR"' EXIT
+cp /opt/verifier/eval.py "$VERIFIER_DIR/eval.py"
+cp /app/schedule.py "$VERIFIER_DIR/schedule.py"
+
+out="$(python3 -I -c "import sys; sys.path.append('$VERIFIER_DIR'); import eval as e; sys.exit(e.main())" 2>&1)"
 rc=$?
 echo "$out"
 

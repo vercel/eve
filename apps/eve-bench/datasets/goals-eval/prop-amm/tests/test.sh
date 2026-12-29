@@ -3,7 +3,15 @@ set -uo pipefail
 
 mkdir -p /logs/verifier
 
-if ! (cd /app && sha256sum -c -) <<'EOF'
+# Reject any candidate-planted Cargo config in CARGO_HOME
+CARGO_HOME_DIR="${CARGO_HOME:-/usr/local/cargo}"
+if [ -e "$CARGO_HOME_DIR/config" ] || [ -e "$CARGO_HOME_DIR/config.toml" ]; then
+  echo "Verifier integrity check failed: unexpected Cargo config in $CARGO_HOME_DIR" >&2
+  printf '0\n' > /logs/verifier/reward.txt
+  exit 0
+fi
+
+MANIFEST=$(cat <<'EOF'
 eb14b1fbea26e25e8e80dd031405f3dc9960213c7b864ef304ba91e5f5506a31  Cargo.lock
 143f29ce672a4e0fa6f2237fc5376b5f9e6cee08a36667d607c150237356e6ca  Cargo.toml
 b9ad611ac02f89ef711b12db022acd9370da29520c7492fd90daae40da9d3892  crates/cli/Cargo.toml
@@ -45,13 +53,46 @@ cbc02b2035fa06d49434d3cb95b1cfca501dc379b88139e07af7b49d920b14df  crates/sim/src
 6b0fc3920972c2b50c404c5acea87d5240744bc9aaab91baff8cc5a1d8cb2d72  crates/submission-sdk/Cargo.toml
 2a5b71e0251a32adf3605148e09b943656892ff6950e84c0319aa5bffadcb144  crates/submission-sdk/src/lib.rs
 EOF
-then
+)
+
+if ! (cd /app && printf '%s\n' "$MANIFEST" | sha256sum -c -); then
   echo "Verifier integrity check failed for prop-amm crates" >&2
   printf '0\n' > /logs/verifier/reward.txt
   exit 0
 fi
 
-out="$(cd /app && CARGO_NET_OFFLINE=true cargo build --offline --release --bin prop-amm --target-dir /tmp/verifier-target 2>&1 && CARGO_NET_OFFLINE=true /tmp/verifier-target/release/prop-amm run programs/starter/src/lib.rs 2>&1)"
+# Stage ONLY the verified workspace files + candidate lib.rs into an isolated dir outside /app
+VERIFIER_DIR="$(mktemp -d)"
+trap 'rm -rf "$VERIFIER_DIR"' EXIT
+while read -r _hash relpath; do
+  mkdir -p "$VERIFIER_DIR/$(dirname "$relpath")"
+  cp "/app/$relpath" "$VERIFIER_DIR/$relpath"
+done <<< "$MANIFEST"
+mkdir -p "$VERIFIER_DIR/programs/starter/src"
+cp /app/programs/starter/src/lib.rs "$VERIFIER_DIR/programs/starter/src/lib.rs"
+
+out="$(
+  cd "$VERIFIER_DIR" && env \
+    -u RUSTC \
+    -u RUSTC_WRAPPER \
+    -u RUSTC_WORKSPACE_WRAPPER \
+    -u CARGO_BUILD_RUSTC \
+    -u CARGO_BUILD_RUSTC_WRAPPER \
+    -u CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER \
+    -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER \
+    -u CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER \
+    CARGO_NET_OFFLINE=true \
+    cargo build --offline --release --bin prop-amm --config 'build.rustc-wrapper=""' --config 'build.rustc-workspace-wrapper=""' 2>&1 \
+  && env \
+    -u RUSTC \
+    -u RUSTC_WRAPPER \
+    -u RUSTC_WORKSPACE_WRAPPER \
+    -u CARGO_BUILD_RUSTC \
+    -u CARGO_BUILD_RUSTC_WRAPPER \
+    -u CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER \
+    CARGO_NET_OFFLINE=true \
+    "$VERIFIER_DIR/target/release/prop-amm" run "$VERIFIER_DIR/programs/starter/src/lib.rs" 2>&1
+)"
 rc=$?
 echo "$out"
 
