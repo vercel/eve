@@ -841,37 +841,62 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     const aliasToken = `${ALIAS_TOKEN_PREFIX}${token}`;
     const correlationId = `hook_alias_${(await sha256Hex(utf8.encode(aliasToken))).slice(0, 26)}`;
     const metadata = utf8.encode(JSON.stringify({ sessionId }));
-    try {
-      const result = await world.events.create(
-        handle.runId,
-        {
-          correlationId,
-          eventData: { metadata, token: aliasToken },
-          eventType: "hook_created",
-          specVersion,
-        },
-        { inBand: false },
-      );
-      if (result.event?.eventType === "hook_conflict") {
-        const conflicting = result.event.eventData?.conflictingRunId;
-        if (conflicting === handle.runId) return;
-        throw new ContinuationAliasConflictError(
-          token,
-          typeof conflicting === "string" ? conflicting : undefined,
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const view = await load(handle);
+      try {
+        const result = await createWorldEvent(
+          handle.runId,
+          {
+            correlationId,
+            eventData: { metadata, token: aliasToken },
+            eventType: "hook_created",
+            specVersion,
+          },
+          {
+            eventCount: view.cursor.knownSeq,
+            expectedSeqInBand: view.cursor.seqInBand,
+            inBand: true,
+          },
         );
+        if (result.event?.eventType === "hook_conflict") {
+          const conflicting = result.event.eventData?.conflictingRunId;
+          if (conflicting === handle.runId) return;
+          throw new ContinuationAliasConflictError(
+            token,
+            typeof conflicting === "string" ? conflicting : undefined,
+          );
+        }
+        const slot = result.event === undefined ? view.cursor.knownSeq + 1 : slotOf(result.event);
+        const cached = views.get(handle.runId);
+        if (cached !== undefined && cached.cursor.knownSeq <= slot) {
+          remember(views, handle.runId, {
+            ...cached,
+            cursor: {
+              ...cached.cursor,
+              knownSeq: slot,
+              seqInBand: view.cursor.seqInBand + 1,
+            },
+          });
+        }
+        return;
+      } catch (error) {
+        if (isSuperseded(error)) {
+          views.delete(handle.runId);
+          continue;
+        }
+        if (errorNamed(error, "EntityConflictError")) return;
+        if (errorNamed(error, "HookConflictError")) {
+          const conflicting = (error as { readonly conflictingRunId?: unknown }).conflictingRunId;
+          if (conflicting === handle.runId) return;
+          throw new ContinuationAliasConflictError(
+            token,
+            typeof conflicting === "string" ? conflicting : undefined,
+          );
+        }
+        throw error;
       }
-    } catch (error) {
-      if (errorNamed(error, "EntityConflictError")) return;
-      if (errorNamed(error, "HookConflictError")) {
-        const conflicting = (error as { readonly conflictingRunId?: unknown }).conflictingRunId;
-        if (conflicting === handle.runId) return;
-        throw new ContinuationAliasConflictError(
-          token,
-          typeof conflicting === "string" ? conflicting : undefined,
-        );
-      }
-      throw error;
     }
+    throw new Error(`WorldActor could not bind continuation alias "${token}" after retries.`);
   };
 
   const resolveContinuationAlias = async (token: string): Promise<string | undefined> => {
