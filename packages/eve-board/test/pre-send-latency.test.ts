@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 
+import { SessionStrandedError } from "eve/channels";
 import { SessionNotActiveError } from "eve/sessions";
 import { setLogRecordSubscriber, type LogRecord } from "../../eve/dist/src/context/logging.js";
 
 import {
   createBoardChannel,
   drainMatches,
-  liveTyping,
   type BoardChannelState,
 } from "../extension/lib/board-channel.ts";
 
@@ -108,7 +108,7 @@ test("drainMatches acks leased matches with an error when deployment.me() fails"
   assert.equal(typeof acks[0]!.body.error, "string");
 });
 
-test("wake typing runs concurrently without blocking send(), and typing failure does not fail delivery", async () => {
+test("wake typing overlaps with wakeContext(), finishes before send(), and typing failure does not fail delivery", async () => {
   const { as } = await startBoard();
   await runTool(
     defineBoardWatchTool(settings),
@@ -117,21 +117,23 @@ test("wake typing runs concurrently without blocking send(), and typing failure 
   );
   await as("alice", "/messages", { channel: "work", text: "Ping." });
 
-  let releaseTyping!: () => void;
-  const typingGate = new Promise<void>((resolve) => {
-    releaseTyping = resolve;
-  });
-  let typingStarted = false;
-  let sendCalledBeforeTypingFinished = false;
+  const events: string[] = [];
+  let inFlight = 0;
+  let maxConcurrent = 0;
   let typingFinished = false;
+  let typingFinishedBeforeSend = false;
 
   const inner = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     if (request.url.includes("/typing")) {
-      typingStarted = true;
-      await typingGate;
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      events.push("typing:start");
+      await new Promise((resolve) => setTimeout(resolve, 40));
       typingFinished = true;
+      events.push("typing:end");
+      inFlight -= 1;
       return new Response("{}", { status: 500 });
     }
     return await inner(request);
@@ -140,19 +142,31 @@ test("wake typing runs concurrently without blocking send(), and typing failure 
   const sent: string[] = [];
   const from = fakeFrom((address) => {
     sent.push(address);
-    if (!typingFinished) {
-      sendCalledBeforeTypingFinished = true;
-      releaseTyping();
-    }
+    typingFinishedBeforeSend = typingFinished;
+    events.push("send");
   });
 
-  const dispatched = await drainMatches({ from, settings: settings(), wait: 25 });
+  const dispatched = await drainMatches({
+    from,
+    settings: settings(),
+    wait: 25,
+    wakeContext: async () => {
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      events.push("context:start");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      events.push("context:end");
+      inFlight -= 1;
+      return "extra context";
+    },
+  });
 
   assert.equal(dispatched, 1);
   assert.equal(sent.length, 1);
-  assert.equal(typingStarted, true);
-  assert.equal(sendCalledBeforeTypingFinished, true);
-  assert.equal(typingFinished, true);
+  assert.equal(maxConcurrent, 2);
+  assert.equal(typingFinishedBeforeSend, true);
+  assert.ok(events.indexOf("context:start") < events.indexOf("typing:end"));
+  assert.ok(events.indexOf("typing:end") < events.indexOf("send"));
 });
 
 test("deliver hook skips client.me() on first wake and overlaps client.me() with thread read on resumed wake", async () => {
@@ -326,67 +340,133 @@ test("wake and deliver record distinct pre-send and send OpenTelemetry spans", a
   }
 });
 
-test("fast turn status writes stay ordered after slow wake typing without blocking send()", async () => {
-  const { as } = await startBoard();
-  await runTool(
-    defineBoardWatchTool(settings),
-    { channel: "work", instructions: "Handle it." },
-    { callId: "w1" },
-  );
-  const posted = (await as("alice", "/messages", { channel: "work", text: "Check cache." }))
-    .message;
-
-  const typingWrites: (string | undefined)[] = [];
-  let wakeTypingSettled = false;
-  let sendRanWhileWakeTypingPending = false;
-  const inner = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
-    const request = new Request(input, init);
-    if (request.method === "POST" && request.url.includes("/typing")) {
-      const body = (await request.clone().json()) as { lease?: number; status?: string };
-      if (body.lease === 8) {
-        await new Promise((resolve) => setTimeout(resolve, 80));
-        wakeTypingSettled = true;
-      }
-      typingWrites.push(body.status);
-    }
-    return await inner(request);
-  };
-
-  let turnStatusDone: Promise<void> | undefined;
-  const from = fakeFrom((_address, _message, sendOptions) => {
-    if (!wakeTypingSettled) sendRanWhileWakeTypingPending = true;
-    const state = sendOptions?.state as BoardChannelState;
-    const boardClient = createBoardClient(settings());
-    turnStatusDone = (async () => {
-      const ctx = {
-        channel: {
-          board: {
-            edit: () => Promise.resolve(),
-            handleOf: () => Promise.resolve(undefined),
-            post: () => Promise.reject(new Error("unused")),
-            read: () => Promise.reject(new Error("unused")),
-            reply: () => Promise.reject(new Error("unused")),
-            typing: (status?: string, opts?: { readonly lease?: number }) =>
-              boardClient.typing(posted.id, status, opts),
-          },
-          state,
+test("later pulls trace board.wake.pull and preserve pre-pull preSendMs", async () => {
+  const recorded: string[] = [];
+  const logs: LogRecord[] = [];
+  const tracer = {
+    startActiveSpan(name: string, options: unknown, fn?: unknown) {
+      const callback = (typeof options === "function" ? options : fn) as (span: unknown) => unknown;
+      recorded.push(name);
+      const span = {
+        end() {},
+        setStatus() {
+          return span;
         },
       };
-      await liveTyping.turnStarted(ctx, true);
-      await liveTyping.show(ctx, { text: "Reading the cache" });
-    })();
-  });
-
-  await drainMatches({ from, settings: settings(), wait: 25 });
-  await turnStatusDone;
-
-  assert.equal(sendRanWhileWakeTypingPending, true);
-  assert.deepEqual(typingWrites, ["Thinking...", "Reading the cache"]);
-  const live = (await as("alice", `/messages/${posted.id}/typing`)) as {
-    typing?: readonly { status?: string }[];
+      return callback(span);
+    },
+    startSpan() {
+      throw new Error("unused");
+    },
   };
-  assert.equal(live.typing?.[0]?.status, "Reading the cache");
+  otelApi.trace.setGlobalTracerProvider({ getTracer: () => tracer });
+  const prevLevel = process.env.EVE_LOG_LEVEL;
+  process.env.EVE_LOG_LEVEL = "debug";
+  setLogRecordSubscriber((record) => void logs.push(record));
+
+  try {
+    const { as } = await startBoard();
+    await runTool(
+      defineBoardWatchTool(settings),
+      { channel: "work", instructions: "Handle it." },
+      { callId: "w1" },
+    );
+    await as("alice", "/messages", { channel: "work", text: "First pull." });
+
+    let pullCount = 0;
+    const inner = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const { pathname } = new URL(request.url);
+      if (pathname.endsWith("/watchers/matches")) {
+        pullCount += 1;
+        if (pullCount === 2) {
+          await as("alice", "/messages", { channel: "work", text: "Second pull." });
+          await new Promise((resolve) => setTimeout(resolve, 80));
+        }
+      }
+      return await inner(request);
+    };
+
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const dispatched = await drainMatches({
+      from: fakeFrom(() => undefined),
+      settings: settings(),
+    });
+    assert.equal(dispatched, 2);
+
+    const pullSpans = recorded.filter((name) => name === "board.wake.pull");
+    assert.ok(
+      pullSpans.length >= 2,
+      `expected >= 2 board.wake.pull spans, got ${pullSpans.length}`,
+    );
+
+    const dispatchedLogs = logs.filter((entry) => entry.message === "board.wake.dispatched");
+    assert.equal(dispatchedLogs.length, 2);
+    const secondPreSendMs = dispatchedLogs[1]?.fields?.preSendMs;
+    assert.ok(
+      typeof secondPreSendMs === "number" && secondPreSendMs >= 70,
+      `expected second pull preSendMs >= 70, got ${String(secondPreSendMs)}`,
+    );
+  } finally {
+    setLogRecordSubscriber(undefined);
+    if (prevLevel === undefined) delete process.env.EVE_LOG_LEVEL;
+    else process.env.EVE_LOG_LEVEL = prevLevel;
+    otelApi.trace.disable();
+  }
+});
+
+test("stranded-session recovery records sendStartedAt and sendMs from the successful retry", async () => {
+  const logs: LogRecord[] = [];
+  const prevLevel = process.env.EVE_LOG_LEVEL;
+  process.env.EVE_LOG_LEVEL = "debug";
+  setLogRecordSubscriber((record) => void logs.push(record));
+
+  try {
+    const { as } = await startBoard();
+    await runTool(
+      defineBoardWatchTool(settings),
+      { channel: "work", instructions: "Handle it." },
+      { callId: "w1" },
+    );
+    await as("alice", "/messages", { channel: "work", text: "Recover me." });
+
+    let attempts = 0;
+    let retryStartedAt = 0;
+    const from = fromOf(() => ({
+      end: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      },
+      respond: async () => undefined,
+      send: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          throw new SessionStrandedError({});
+        }
+        retryStartedAt = Date.now();
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      },
+    }));
+
+    const dispatched = await drainMatches({ from, settings: settings(), wait: 25 });
+    assert.equal(dispatched, 1);
+    assert.equal(attempts, 2);
+
+    const record = logs.find((entry) => entry.message === "board.wake.dispatched");
+    assert.ok(record !== undefined);
+    const sendStartedAt = record.fields?.sendStartedAt as number;
+    const sendMs = record.fields?.sendMs as number;
+    assert.ok(
+      Math.abs(sendStartedAt - retryStartedAt) < 25,
+      `expected sendStartedAt (${sendStartedAt}) near retryStartedAt (${retryStartedAt})`,
+    );
+    assert.ok(sendMs >= 20 && sendMs < 60, `expected retry sendMs in [20, 60), got ${sendMs}`);
+  } finally {
+    setLogRecordSubscriber(undefined);
+    if (prevLevel === undefined) delete process.env.EVE_LOG_LEVEL;
+    else process.env.EVE_LOG_LEVEL = prevLevel;
+  }
 });
 
 test("stale interaction answer skips wake typing and records respond and notice spans instead of send", async () => {

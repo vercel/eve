@@ -325,20 +325,16 @@ async function wakeEvents(can?: Record<string, readonly ("read" | "post")[]>) {
   return { events, posted };
 }
 
-test("a wake shows Thinking... for 8 seconds alongside dispatching the turn", async () => {
+test("a wake shows Thinking... for 8 seconds before the turn is dispatched", async () => {
   const { events, posted } = await wakeEvents();
 
   assert.equal(events.length, 2);
-  const typing = events.find((event) => "typing" in (event as object)) as
-    | { typing: unknown; url: string }
-    | undefined;
-  const sent = events.find((event) => "send" in (event as object));
-  assert.deepEqual(typing?.typing, {
+  assert.deepEqual((events[0] as { typing: unknown }).typing, {
     lease: 8,
     status: "Thinking...",
   });
-  assert.match(typing?.url ?? "", new RegExp(posted.id, "u"));
-  assert.ok(sent !== undefined);
+  assert.match((events[0] as { url: string }).url, new RegExp(posted.id, "u"));
+  assert.ok("send" in (events[1] as object));
 });
 
 test("a match that delivers nothing shows no status", async () => {
