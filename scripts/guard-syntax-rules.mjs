@@ -1638,14 +1638,24 @@ export function checkRule90(file, state) {
   }
   if (from.startsWith("cli/dev/tui/")) {
     let tuiOutbound = 0;
+    let tuiSetupCliOutbound = 0;
     for (const imp of imports) {
       const target = aliasOfSpecifier(file.posix, imp.specifier);
       if (target.startsWith("#setup/flows/") || target.startsWith("#internal/")) {
         tuiOutbound++;
+      } else if (
+        target.startsWith("#setup/") ||
+        target.startsWith("#cli/commands/") ||
+        (target.startsWith("#cli/dev/") && !target.startsWith("#cli/dev/tui/"))
+      ) {
+        tuiSetupCliOutbound++;
       }
     }
     if (tuiOutbound > 0) {
       state.tuiOutboundByFile.set(file.posix, tuiOutbound);
+    }
+    if (tuiSetupCliOutbound > 0) {
+      state.tuiSetupCliOutboundByFile.set(file.posix, tuiSetupCliOutbound);
     }
   }
 }
