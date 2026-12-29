@@ -362,12 +362,35 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       serializedContext: serializeCoreContext(ctx),
       session: dropClosedRecords(saveSessionProjection(session, ctx), currentProjection(ctx)),
     });
+    let pendingCheckpoint:
+      | {
+          latest: HarnessSession;
+          readonly promise: Promise<void>;
+        }
+      | undefined;
+    let inflightCheckpoint: Promise<void> = Promise.resolve();
     const runCheckpoint =
       checkpoint === undefined
         ? undefined
-        : async (session: HarnessSession) => {
-            await lifecycleScope?.checkpoint?.(session);
-            await checkpoint(snapshot(session));
+        : (current: HarnessSession): Promise<void> => {
+            if (pendingCheckpoint !== undefined) {
+              pendingCheckpoint.latest = current;
+              return pendingCheckpoint.promise;
+            }
+            const deferred = Promise.withResolvers<void>();
+            const batch = { latest: current, promise: deferred.promise };
+            pendingCheckpoint = batch;
+            queueMicrotask(() => {
+              if (pendingCheckpoint === batch) pendingCheckpoint = undefined;
+              const target = batch.latest;
+              const run = inflightCheckpoint.then(async () => {
+                await lifecycleScope?.checkpoint?.(target);
+                await checkpoint(snapshot(target));
+              });
+              inflightCheckpoint = run.catch(() => undefined);
+              run.then(deferred.resolve, deferred.reject);
+            });
+            return deferred.promise;
           };
 
     const hitl = resolveHitlHandlers({
