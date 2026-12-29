@@ -3,12 +3,7 @@ import {
   parseLegacyV30Handoff,
   type LegacyV30HandoffInput,
 } from "#backcompat/v30-handoff/index.js";
-import type {
-  DeliverHookPayload,
-  DeliverPayload,
-  SessionAuthContext,
-  SessionCommand,
-} from "#channel/types.js";
+import type { DeliverHookPayload, SessionAuthContext } from "#channel/types.js";
 import {
   EVE_DIRECT_REPLY_ATTRIBUTE,
   EVE_STREAM_VERSION_ATTRIBUTE,
@@ -18,15 +13,12 @@ import {
 import { readBundledCompiledArtifacts } from "#execution/session/runtime-artifacts-source.js";
 import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import { isUserModelMessage, type HarnessModelMessage } from "#harness/messages.js";
-import type { HarnessStepInput, SubmittedAnswer } from "#harness/types.js";
 import {
   createInitialSessionRecord,
   splitSessionContext,
-  toPendingDelivery,
   type ChannelBindingRecord,
 } from "#hosts/fenced/session-record.js";
 import { createEveCoreHost } from "#hosts/register-eve-host.js";
-import { userPartsOf } from "#hosts/runtime/delivery.js";
 import { workflowCallbacks } from "#hosts/runtime/workflow-host.js";
 import { deriveEveWorldActorQueueNamespace } from "#hosts/world/queue-namespace.js";
 import {
@@ -35,7 +27,8 @@ import {
   isSuperseded,
   mintWorldRunId,
   requireFencedWorld,
-  type MailboxEntry,
+  translateInboxPayloadsToMailbox,
+  type AddressedMailboxEntry,
   type RunHandle,
   type RunIo,
   type WorldSessionRecord,
@@ -50,6 +43,7 @@ import { normalizeEveAttributes } from "#shared/normalize-attributes.js";
 import { isHookNotFound, isRunNotFound } from "#shared/run-errors.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
+  sessionCommandHookToken,
   sessionInboxHookToken,
 } from "#shared/session-inbox-address.js";
 import { createUlid } from "#shared/ulid.js";
@@ -57,6 +51,7 @@ import { createUlid } from "#shared/ulid.js";
 export const LEGACY_SESSION_ALIAS_PREFIX = "legacy-session:";
 
 const HANDOFF_LEASE_PREFIX = "eve:handoff:lease:";
+const HANDOVER_DRAIN_WAKE_DELAY_SECONDS = 2;
 const utf8 = new TextEncoder();
 
 export function legacySessionAliasToken(oldSessionId: string): string {
@@ -73,11 +68,6 @@ export interface AdoptLegacyV30Options {
 export type AdoptLegacyV30Result =
   | { readonly adopted: true; readonly runId: string; readonly sessionId: string }
   | { readonly adopted: false; readonly reason: "attempt-fenced" | "unsupported-checkpoint" };
-
-interface AddressedMailboxEntry {
-  readonly entry: MailboxEntry;
-  readonly resumeId: string;
-}
 
 type ExtendedWorldEventCreate =
   | WorldEventCreate
@@ -185,109 +175,17 @@ function normalizeAdoptedHistory(
   });
 }
 
-function buildInputEntry(
-  body: DeliverPayload,
-  envelope: Pick<
-    DeliverHookPayload | Extract<SessionCommand, { readonly kind: "send" }>,
-    | "auth"
-    | "idempotencyKey"
-    | "preserveAuthAttributes"
-    | "principalPolicy"
-    | "reply"
-    | "steeredBy"
-    | "turnPolicy"
-  >,
-  fallbackDeliveryId: string,
-): AddressedMailboxEntry {
-  const deliveryId = envelope.idempotencyKey ?? fallbackDeliveryId;
-  const answers: SubmittedAnswer[] | undefined =
-    body.answers !== undefined && body.answers.length > 0
-      ? body.answers.map((answer, answerIndex) => ({
-          deliveryId,
-          interactionId: answer.interactionId,
-          ...(answer.optionId !== undefined && { optionId: answer.optionId }),
-          responder: envelope.auth ?? body.auth ?? null,
-          responseId: `r_${deliveryId}_${answerIndex}`,
-          ...(answer.text !== undefined && { text: answer.text }),
-        }))
-      : undefined;
-  const effectiveAuth = envelope.auth !== undefined ? envelope.auth : body.auth;
-  const parts = body.message !== undefined ? userPartsOf(body.message) : [];
-  const stepInput: HarnessStepInput = {
-    ...(answers !== undefined && { answers }),
-    ...(effectiveAuth !== undefined && { auth: effectiveAuth }),
-    ...(body.context !== undefined && body.context.length > 0 && { context: body.context }),
-    deliveries: [{ deliveryId, parts, ...(envelope.reply === true && { reply: true }) }],
-    ...(body.history !== undefined && body.history.length > 0 && { history: body.history }),
-    ...(body.message !== undefined && { message: body.message }),
-    ...(isObject(body.metadata) && { metadata: body.metadata as JsonObject }),
-    ...(body.outputSchema !== undefined && { outputSchema: body.outputSchema }),
-    ...(envelope.preserveAuthAttributes !== undefined && {
-      preserveAuthAttributes: envelope.preserveAuthAttributes,
-    }),
-    ...(envelope.principalPolicy !== undefined && { principalPolicy: envelope.principalPolicy }),
-    ...(envelope.steeredBy !== undefined &&
-      envelope.steeredBy.length > 0 && { steeredBy: envelope.steeredBy }),
-    ...(envelope.turnPolicy !== undefined && { turnPolicy: envelope.turnPolicy }),
-  };
-  return {
-    entry: { input: toPendingDelivery(stepInput), kind: "input" },
-    resumeId: deliveryId,
-  };
-}
-
 function collectMailboxEntries(
   sessionId: string,
   rawBuffered: unknown,
   delivery: DeliverHookPayload | undefined,
 ): readonly AddressedMailboxEntry[] {
-  const entries: AddressedMailboxEntry[] = [];
-  const nextFallbackId = () => `handover:${sessionId}:${entries.length}`;
-  for (const payload of collectBufferedPayloads(rawBuffered, delivery)) {
-    if (payload.kind === "cancel") {
-      const id = nextFallbackId();
-      entries.push({
-        entry: {
-          kind: "cancel",
-          ...(typeof payload.turnId === "string" && { turnId: payload.turnId }),
-        },
-        resumeId: id,
-      });
-    } else if (payload.kind === "clear") {
-      const controlId = nextFallbackId();
-      entries.push({
-        entry: { control: "clear", controlId, kind: "control" },
-        resumeId: controlId,
-      });
-    } else if (payload.kind === "compact") {
-      const controlId = nextFallbackId();
-      entries.push({
-        entry: { control: "compact", controlId, kind: "control" },
-        resumeId: controlId,
-      });
-    } else if (payload.kind === "reset") {
-      const controlId = nextFallbackId();
-      entries.push({
-        entry: {
-          control: {
-            kind: "end",
-            ...(payload.reason !== undefined && { reason: payload.reason }),
-          },
-          controlId,
-          kind: "control",
-        },
-        resumeId: controlId,
-      });
-    } else if (payload.kind === "send") {
-      const fallbackId = payload.delivery?.deliveryId ?? nextFallbackId();
-      entries.push(buildInputEntry(payload.payload, payload, fallbackId));
-    } else if (payload.kind === "deliver") {
-      for (const body of payload.payloads) {
-        entries.push(buildInputEntry(body, payload, nextFallbackId()));
-      }
-    }
-  }
-  return entries;
+  let index = 0;
+  return translateInboxPayloadsToMailbox(collectBufferedPayloads(rawBuffered, delivery), () => {
+    const id = `handover:${sessionId}:${index}`;
+    index += 1;
+    return id;
+  });
 }
 
 async function resumeActivationHook(
@@ -372,12 +270,15 @@ async function takeoverLegacyInboxHooks(
   sessionId: string,
   hookTokens: readonly string[],
   specVersion: number,
-): Promise<void> {
+): Promise<boolean> {
   const metadata = utf8.encode(
     JSON.stringify({ [SESSION_INBOX_SESSION_ID_METADATA_KEY]: sessionId }),
   );
+  const stableToken = sessionCommandHookToken(sessionId);
   const forceSupported = supportsHookForceClaim(world);
+  let claimedStableHook = false;
   for (const logicalToken of hookTokens) {
+    const isStable = logicalToken === stableToken;
     const physicalToken = sessionInboxHookToken(logicalToken);
     const holder = await world.hooks.getByToken(physicalToken).catch((error: unknown) => {
       if (isHookNotFound(error)) return undefined;
@@ -386,7 +287,11 @@ async function takeoverLegacyInboxHooks(
     if (holder === undefined) continue;
     let hookIdToDispose: string | undefined;
     if (holder.runId === handle.runId) {
-      hookIdToDispose = holder.hookId;
+      if (isStable) {
+        claimedStableHook = true;
+      } else {
+        hookIdToDispose = holder.hookId;
+      }
     } else {
       const correlationId = `hook_${createUlid()}`;
       const claimed = await writeInBandHookEvent(world, io, handle, {
@@ -405,7 +310,11 @@ async function takeoverLegacyInboxHooks(
           `Could not force-claim legacy hook "${physicalToken}" from run "${claimed.conflictRunId ?? holder.runId}".`,
         );
       }
-      hookIdToDispose = correlationId;
+      if (isStable) {
+        claimedStableHook = true;
+      } else {
+        hookIdToDispose = correlationId;
+      }
     }
     if (hookIdToDispose !== undefined) {
       await writeInBandHookEvent(world, io, handle, {
@@ -418,6 +327,7 @@ async function takeoverLegacyInboxHooks(
       });
     }
   }
+  return claimedStableHook;
 }
 
 export async function adoptLegacyV30SessionIntoWorldActorStep(
@@ -639,7 +549,7 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
         ? true
         : await claimHandoffLease(world, io, handle, parsed.attemptKey, specVersion);
     if (leaseOwned) {
-      await takeoverLegacyInboxHooks(
+      const claimedStableHook = await takeoverLegacyInboxHooks(
         world,
         io,
         handle,
@@ -647,6 +557,21 @@ export async function adoptLegacyV30SessionIntoWorldActorStep(
         parsed.hookTokens,
         specVersion,
       );
+      if (claimedStableHook) {
+        await io.enqueue(
+          handle,
+          {
+            ...(agentKey !== undefined && { agentKey }),
+            eve: 1,
+            reason: "handover",
+            sessionId: adoptedRunId,
+          },
+          {
+            delaySeconds: HANDOVER_DRAIN_WAKE_DELAY_SECONDS,
+            idempotencyKey: `handover-drain:${handle.runId}:${parsed.sessionId}`,
+          },
+        );
+      }
     }
 
     return { adopted: true, runId: adoptedRunId, sessionId: adoptedRunId };

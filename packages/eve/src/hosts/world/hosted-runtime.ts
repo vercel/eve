@@ -111,6 +111,7 @@ import { extractSessionIdFromAuthHookToken } from "#hosts/runtime/oauth-callback
 import {
   createRuntimeStepLifecycle,
   DEFERRED_PREWARM_DATA_KEY,
+  DELETED_USER_STATE_KEYS_STATE_KEY,
   resolveInstalledEveVersion,
   type DeferredCustomDataPayload,
   type RuntimeStepLifecycle,
@@ -125,9 +126,14 @@ import { parseSessionCallback } from "#channel/session-callback.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
+import { isLiveProgress } from "#protocol/session-events/envelope.js";
 import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
 import { openInteractions } from "#protocol/session-projection/selectors.js";
-import { failure as turnFailure, replyText } from "#protocol/session-projection/ui-selectors.js";
+import {
+  failure as turnFailure,
+  reply,
+  replyText,
+} from "#protocol/session-projection/ui-selectors.js";
 import { isSubagentAdapterState, SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
 import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
 import { answersDeliveryId } from "#shared/answers-delivery-id.js";
@@ -181,6 +187,7 @@ const INITIAL_HISTORY_STATE_KEY = "eve.runtime.initialHistory";
 const MAX_QUEUE_DELAY_SECONDS = 23 * 60 * 60;
 const RESERVED_LEGACY_SESSION_ALIAS_PREFIX = "legacy-session:";
 const RESET_WAIT_TIMEOUT_MS = 10_000;
+const RETENTION_ATTRIBUTE = "$retention";
 export const MAX_SESSION_OWNER_CACHE = 4_096;
 const NON_EVENT_ADAPTER_KEYS = new Set([
   "kind",
@@ -322,8 +329,27 @@ async function endSessionAndWait(
   }
 }
 
+async function isZeroRetentionEndedRun(world: WorldPort, sessionId: string): Promise<boolean> {
+  const run = await world.runs.get(sessionId, { resolveData: "none" }).catch(() => undefined);
+  if (run === undefined) return false;
+  const status = (run as { readonly status?: string }).status;
+  const attrs = (run as { readonly attributes?: Readonly<Record<string, string | undefined>> })
+    .attributes;
+  return (
+    attrs?.[RETENTION_ATTRIBUTE] === "0" &&
+    (status === "completed" || status === "failed" || status === "cancelled")
+  );
+}
+
+function sessionExpiredError(sessionId: string): Error {
+  return Object.assign(new Error(`Session "${sessionId}" history is no longer available.`), {
+    name: "RunExpiredError",
+  });
+}
+
 async function readLiveSession(
   actor: WorldAgentRuntime,
+  world: WorldPort,
   sessionId: string,
   now: () => number,
 ): Promise<
@@ -347,7 +373,13 @@ async function readLiveSession(
     }
     return { live: true, record };
   } catch (error) {
-    if (isRunTargetGone(error) || isRunInactive(error)) return { live: false };
+    if (
+      isRunTargetGone(error) ||
+      isRunInactive(error) ||
+      (await isZeroRetentionEndedRun(world, sessionId))
+    ) {
+      return { live: false };
+    }
     throw error;
   }
 }
@@ -487,12 +519,17 @@ function createHostedSubagentAdapter(): ChannelAdapter {
         });
         return;
       }
+      const structured = reply(ctx.view, event.data.turnId).find((part) => part.kind === "result");
+      const output =
+        structured !== undefined
+          ? structured.value
+          : (replyText(ctx.view, event.data.turnId) ?? "");
       await workflowCallbacks.notifyTurnCaller({
         caller,
         lifecycle,
         sessionId,
         settled: {
-          output: replyText(ctx.view, event.data.turnId) ?? "",
+          output,
         },
       });
     },
@@ -821,11 +858,68 @@ export function createLazyEventStreamHandle(input: {
 }
 
 interface ChannelDeliverOutcome {
+  readonly deletedUserStateKeys?: readonly string[];
   readonly dropped: boolean;
   readonly payload?: DeliverPayload | RunInput["input"];
   readonly stateChanged: boolean;
   readonly statePatch?: JsonObject;
   readonly userStatePatch?: Readonly<Record<string, unknown>>;
+}
+
+function sessionNotFoundError(sessionId: string): Error {
+  return Object.assign(new Error(`Session "${sessionId}" not found.`), {
+    name: "WorkflowRunNotFoundError",
+  });
+}
+
+function diffUserStateEntries(
+  before: Readonly<Record<string, unknown>>,
+  after: Readonly<Record<string, unknown>>,
+): {
+  readonly deletedUserStateKeys?: readonly string[];
+  readonly userStatePatch?: Readonly<Record<string, unknown>>;
+} {
+  const patch: Record<string, unknown> = {};
+  const deleted: string[] = [];
+  for (const [key, value] of Object.entries(after)) {
+    if (!(key in before) || JSON.stringify(before[key]) !== JSON.stringify(value)) {
+      patch[key] = value;
+    }
+  }
+  for (const key of Object.keys(before)) {
+    if (!(key in after)) {
+      deleted.push(key);
+    }
+  }
+  if (deleted.length > 0) {
+    patch[DELETED_USER_STATE_KEYS_STATE_KEY] = deleted;
+  }
+  return {
+    ...(deleted.length > 0 && { deletedUserStateKeys: deleted }),
+    ...(Object.keys(patch).length > 0 && { userStatePatch: patch }),
+  };
+}
+
+function applyUserStatePatchToMap(
+  base: Readonly<Record<string, unknown>> | undefined,
+  patch: Readonly<Record<string, unknown>> | undefined,
+  deletedKeys: readonly string[] | undefined,
+): Record<string, unknown> | undefined {
+  if (patch === undefined && (deletedKeys === undefined || deletedKeys.length === 0)) {
+    return base === undefined ? undefined : { ...base };
+  }
+  const merged: Record<string, unknown> = { ...base };
+  if (patch !== undefined) {
+    for (const [key, value] of Object.entries(patch)) {
+      if (key === DELETED_USER_STATE_KEYS_STATE_KEY) continue;
+      if (value === undefined) delete merged[key];
+      else merged[key] = value;
+    }
+  }
+  if (deletedKeys !== undefined) {
+    for (const key of deletedKeys) delete merged[key];
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
 async function runChannelDeliver(input: {
@@ -903,9 +997,7 @@ async function runChannelDeliver(input: {
   if (input.record?.userState !== undefined) {
     await deserializeValidatedCoreEntries(input.record.userState, container);
   }
-  const beforeUserStateJson = JSON.stringify(
-    splitSessionContext(serializeCoreEntries(container)).userState ?? {},
-  );
+  const beforeUserState = splitSessionContext(serializeCoreEntries(container)).userState ?? {};
   const existingPayloadAuth = "auth" in payload ? payload.auth : undefined;
   const deliverInput: DeliverPayload =
     input.auth === undefined || existingPayloadAuth !== undefined
@@ -920,21 +1012,29 @@ async function runChannelDeliver(input: {
   const deliveredPayload = await contextStorage.run(container, () =>
     adapter.deliver!(deliverInput, ctx),
   );
-  const afterUserState = splitSessionContext(serializeCoreEntries(container)).userState;
-  const userStatePatch =
-    afterUserState !== undefined && JSON.stringify(afterUserState) !== beforeUserStateJson
-      ? afterUserState
-      : undefined;
-  if (deliveredPayload === undefined) {
-    return { dropped: true, stateChanged: false, userStatePatch };
-  }
+  const afterUserState = splitSessionContext(serializeCoreEntries(container)).userState ?? {};
+  const { deletedUserStateKeys, userStatePatch } = diffUserStateEntries(
+    beforeUserState,
+    afterUserState,
+  );
   const afterStateJson = JSON.stringify(ctx.state);
+  const stateChanged = afterStateJson !== beforeStateJson;
+  if (deliveredPayload === undefined) {
+    return {
+      ...(deletedUserStateKeys !== undefined && { deletedUserStateKeys }),
+      dropped: true,
+      stateChanged,
+      ...(stateChanged && { statePatch: JSON.parse(afterStateJson) as JsonObject }),
+      ...(userStatePatch !== undefined && { userStatePatch }),
+    };
+  }
   return {
+    ...(deletedUserStateKeys !== undefined && { deletedUserStateKeys }),
     dropped: false,
     payload: deliveredPayload,
-    stateChanged: afterStateJson !== beforeStateJson,
+    stateChanged,
     statePatch: JSON.parse(afterStateJson) as JsonObject,
-    userStatePatch,
+    ...(userStatePatch !== undefined && { userStatePatch }),
   };
 }
 
@@ -1016,7 +1116,7 @@ export function createHostedWorldActorRuntimeInternal(
           sessionId: string,
           callback: AuthorizationCallbackInput,
         ): Promise<boolean> => {
-          if (!(await readLiveSession(actor, sessionId, now)).live) return false;
+          if (!(await readLiveSession(actor, world, sessionId, now)).live) return false;
           await actor.deliver(
             sessionId,
             { authorizationCallbacks: [callback] },
@@ -1053,6 +1153,10 @@ export function createHostedWorldActorRuntimeInternal(
             }
           },
           resolveChannelRuntime: () => exposedRuntime,
+          sandbox: {
+            nodeId: runtimeNodeId(agent),
+            resolve: () => agent.sandbox(),
+          },
           ...(options.toolStubHost !== undefined && { toolStubHost: options.toolStubHost }),
         });
 
@@ -1063,15 +1167,17 @@ export function createHostedWorldActorRuntimeInternal(
             await actor.bindContinuationAlias(sessionId, token);
           },
         });
+        const sandboxAppRoot = agent.appRoot ?? agent.hostMetadata?.appRoot;
         const coreInput = toServerCoreAgentInput(
           agentConfig,
           agentName,
           lifecycle,
           options.nodeId ?? agent.nodeId,
           {
-            appRoot: agent.appRoot ?? agent.hostMetadata?.appRoot,
+            appRoot: sandboxAppRoot,
             ...(agent.modelMetadata !== undefined && { modelMetadata: agent.modelMetadata }),
             resolveModel: agent.resolveModel,
+            ...(sandboxAppRoot !== undefined && { sandboxAppRoot }),
             workflowRuns: true,
           },
         );
@@ -1299,10 +1405,10 @@ export function createHostedWorldActorRuntimeInternal(
 
   const resolveActiveSessionId = async (token: string): Promise<string | undefined> => {
     assertAllowedContinuationToken(token);
-    const { actor } = await ensureReady();
+    const { actor, world } = await ensureReady();
     const sessionId = await actor.resolveContinuationAlias(token);
     if (sessionId === undefined) return undefined;
-    return (await readLiveSession(actor, sessionId, now)).live ? sessionId : undefined;
+    return (await readLiveSession(actor, world, sessionId, now)).live ? sessionId : undefined;
   };
 
   const dispatchSessionImpl = async <TCommand extends SessionCommand>(
@@ -1310,8 +1416,8 @@ export function createHostedWorldActorRuntimeInternal(
   ): Promise<SessionCommandResult<TCommand>> => {
     const sessionId = input.sessionId;
     const command = identifyCommand(input.command);
-    const { actor, agent, io, lifecycle, registry } = await ensureReady();
-    const live = await readLiveSession(actor, sessionId, now);
+    const { actor, agent, io, lifecycle, registry, world } = await ensureReady();
+    const live = await readLiveSession(actor, world, sessionId, now);
     if (command.kind !== "send" && !live.live) {
       return inactiveCommandResult(command);
     }
@@ -1509,6 +1615,42 @@ export function createHostedWorldActorRuntimeInternal(
             deliverUserStatePatch = { ...outcome.userStatePatch };
           }
           if (outcome.dropped) {
+            if (
+              outcome.userStatePatch !== undefined ||
+              outcome.deletedUserStateKeys !== undefined ||
+              (outcome.stateChanged && outcome.statePatch !== undefined)
+            ) {
+              const handle = await io.open(sessionId, false);
+              if (handle !== undefined) {
+                await io.cas(handle, (existing) => {
+                  if (existing === undefined || isSessionEnded(existing)) {
+                    return { kind: "done", result: undefined };
+                  }
+                  const nextUserState = applyUserStatePatchToMap(
+                    existing.userState,
+                    outcome.userStatePatch,
+                    outcome.deletedUserStateKeys,
+                  );
+                  const nextChannel =
+                    outcome.stateChanged &&
+                    outcome.statePatch !== undefined &&
+                    existing.channel !== undefined
+                      ? { ...existing.channel, state: outcome.statePatch }
+                      : existing.channel;
+                  const { userState: _prevUserState, ...withoutUserState } = existing;
+                  return {
+                    kind: "write",
+                    record: {
+                      ...withoutUserState,
+                      ...(nextChannel !== undefined && { channel: nextChannel }),
+                      ...(nextUserState !== undefined && { userState: nextUserState }),
+                      updatedAt: now(),
+                    },
+                    result: undefined,
+                  };
+                });
+              }
+            }
             if (actor.settleControl !== undefined) {
               inflight.track(
                 actor.settleControl(sessionId, {
@@ -1700,15 +1842,21 @@ export function createHostedWorldActorRuntimeInternal(
         }
       }
       const deliverySource = deliverySourceFromMeta(sendCommand.delivery);
+      const shouldCancelParentTurn = routed.parentActions.some(
+        (action) => action.kind === "cancel-turn",
+      );
       if (
         (routed.forChildren.length > 0 ||
           withdrawnWorkflowAsks.length > 0 ||
-          supersededWaiting.length > 0) &&
+          supersededWaiting.length > 0 ||
+          shouldCancelParentTurn) &&
         actor.settleRelayed !== undefined
       ) {
         await actor.settleRelayed(sessionId, {
           ...(answeredWorkflowAsks.length > 0 && { answered: answeredWorkflowAsks }),
-          ...((routed.forSelf === undefined || supersededWaiting.length > 0) && {
+          ...((routed.forSelf === undefined ||
+            supersededWaiting.length > 0 ||
+            shouldCancelParentTurn) && {
             delivery: {
               deliveryId,
               ...(responderPrincipal !== undefined && { principal: responderPrincipal }),
@@ -1720,6 +1868,14 @@ export function createHostedWorldActorRuntimeInternal(
           }),
           ...(withdrawnWorkflowAsks.length > 0 && { withdrawn: withdrawnWorkflowAsks }),
         });
+      }
+      if (shouldCancelParentTurn) {
+        await actor.cancel(sessionId);
+        return {
+          deliveryId,
+          sessionId,
+          status: "accepted",
+        } as SessionCommandResult<TCommand>;
       }
       if (routed.forChildren.length > 0 && routed.forSelf === undefined) {
         return {
@@ -1865,7 +2021,7 @@ export function createHostedWorldActorRuntimeInternal(
     sessionId: string,
     auth: SessionAuthContext | null,
   ): void => {
-    const { actor, agent, lifecycle } = ready;
+    const { actor, agent, lifecycle, world } = ready;
     inflight.track(
       lifecycle
         .prewarmSandbox({
@@ -1873,13 +2029,14 @@ export function createHostedWorldActorRuntimeInternal(
           fallbackSandbox: () => agent.sandbox(),
           isSessionIdle: async () => {
             if (closed || actor.stepsRunning(sessionId) > 0) return false;
-            const live = await readLiveSession(actor, sessionId, now);
+            const live = await readLiveSession(actor, world, sessionId, now);
             if (!live.live) return false;
             const record = live.record;
             if (record === undefined) return true;
             return activeTurnOf(record.state) === undefined && record.pendingInputs.length === 0;
           },
-          isSessionLive: async () => !closed && (await readLiveSession(actor, sessionId, now)).live,
+          isSessionLive: async () =>
+            !closed && (await readLiveSession(actor, world, sessionId, now)).live,
           nodeId: options.nodeId ?? agent.nodeId,
           sessionId,
         })
@@ -1937,6 +2094,7 @@ export function createHostedWorldActorRuntimeInternal(
       [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
       [EVE_STREAM_VERSION_ATTRIBUTE]: EVE_MESSAGE_STREAM_VERSION,
       ...(eveVersion !== undefined && { [EVE_VERSION_ATTRIBUTE]: eveVersion }),
+      ...(prepared.entry.retention === 0 && { [RETENTION_ATTRIBUTE]: "0" }),
       [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(preparedInput),
       ...(parentLineage.sessionId === undefined &&
         sessionAddressAttributes(
@@ -2002,42 +2160,54 @@ export function createHostedWorldActorRuntimeInternal(
     }
 
     let channelMeta = resolveChannelMetaForRun(preparedInput, registerAdHocAdapter);
-    if (hasInitialDeliveryContent(preparedInput)) {
-      let effectiveInput = preparedInput;
-      let initialUserStatePatch: Readonly<Record<string, unknown>> | undefined;
-      if (channelMeta !== undefined) {
-        let resolvedAdapter: ChannelAdapter | undefined;
-        try {
-          resolvedAdapter = ready.registry.require(channelMeta.channelKey, sessionId).adapter;
-        } catch {
-          resolvedAdapter = undefined;
+    const initialDeliveryId = preparedInput.delivery?.deliveryId ?? preparedInput.idempotencyKey;
+    let effectiveInput = preparedInput;
+    let initialUserStatePatch: Readonly<Record<string, unknown>> | undefined;
+    let initialDeletedUserStateKeys: readonly string[] | undefined;
+    let initialDropped = false;
+    if (hasInitialDeliveryContent(preparedInput) && channelMeta !== undefined) {
+      let resolvedAdapter: ChannelAdapter | undefined;
+      try {
+        resolvedAdapter = ready.registry.require(channelMeta.channelKey, sessionId).adapter;
+      } catch {
+        resolvedAdapter = undefined;
+      }
+      if (resolvedAdapter !== undefined && typeof resolvedAdapter.deliver === "function") {
+        const outcome = await runChannelDeliver({
+          adapter: resolvedAdapter,
+          auth: preparedInput.auth,
+          continuationToken: preparedInput.continuationToken,
+          initialState: channelMeta.statePatch,
+          initiatorAuth: preparedInput.initiatorAuth,
+          payload: preparedInput.input,
+          sessionId,
+          steeredBy: preparedInput.steeredBy,
+        });
+        initialUserStatePatch = outcome.userStatePatch;
+        initialDeletedUserStateKeys = outcome.deletedUserStateKeys;
+        initialDropped = outcome.dropped;
+        if (outcome.statePatch !== undefined) {
+          channelMeta = {
+            ...channelMeta,
+            statePatch: outcome.statePatch,
+          };
         }
-        if (resolvedAdapter !== undefined && typeof resolvedAdapter.deliver === "function") {
-          const outcome = await runChannelDeliver({
-            adapter: resolvedAdapter,
-            auth: preparedInput.auth,
-            continuationToken: preparedInput.continuationToken,
-            initialState: channelMeta.statePatch,
-            initiatorAuth: preparedInput.initiatorAuth,
-            payload: preparedInput.input,
-            sessionId,
-            steeredBy: preparedInput.steeredBy,
-          });
-          initialUserStatePatch = outcome.userStatePatch;
-          if (!outcome.dropped && outcome.payload !== undefined) {
-            effectiveInput = {
-              ...preparedInput,
-              input: { ...preparedInput.input, ...outcome.payload },
-            };
-          }
-          if (outcome.statePatch !== undefined) {
-            channelMeta = {
-              ...channelMeta,
-              statePatch: outcome.statePatch,
-            };
-          }
+        if (!outcome.dropped && outcome.payload !== undefined) {
+          const replacementInput = attachClientContext(
+            attachInputText(
+              { ...outcome.payload } as RunInput["input"],
+              readInputText(outcome.payload),
+            ),
+            readClientContext(outcome.payload) ?? readClientContext(preparedInput.input),
+          );
+          effectiveInput = {
+            ...preparedInput,
+            input: replacementInput,
+          };
         }
       }
+    }
+    if (!initialDropped && hasInitialDeliveryContent(effectiveInput)) {
       const baseInitialStepInput = buildInitialStepInput(effectiveInput);
       const contextPatch = initialContextPatchOf(serializedContext);
       const mergedPatch =
@@ -2059,6 +2229,11 @@ export function createHostedWorldActorRuntimeInternal(
     } else {
       const ts = now();
       const contextSlice = splitSessionContext(serializedContext);
+      const seededUserState = applyUserStatePatchToMap(
+        contextSlice.userState,
+        initialUserStatePatch,
+        initialDeletedUserStateKeys,
+      );
       const wakeAt = sessionTimeoutMs !== undefined ? ts + sessionTimeoutMs : undefined;
       const seededChannel: ChannelBindingRecord | undefined =
         channelMeta === undefined
@@ -2080,11 +2255,13 @@ export function createHostedWorldActorRuntimeInternal(
             [INITIAL_HISTORY_STATE_KEY]: preparedInput.input.history,
           }
         : contextSlice.harnessState;
+      const { userState: _droppedSeededUserState, ...contextSliceRest } = contextSlice;
       const seededRecord: WorldSessionRecord = {
         ...createInitialSessionRecord(sessionId, ts, {
           ...(rootSessionId !== undefined && { rootSessionId }),
         }),
-        ...contextSlice,
+        ...contextSliceRest,
+        ...(seededUserState !== undefined && { userState: seededUserState }),
         ...(harnessState !== undefined && { harnessState }),
         agentKey: worldAgentKey,
         ...(seededChannel !== undefined && { channel: seededChannel }),
@@ -2093,6 +2270,15 @@ export function createHostedWorldActorRuntimeInternal(
       await actor.seedSession(sessionId, seededRecord, {
         createOptions: createSessionOptions,
       });
+      if (initialDropped && initialDeliveryId !== undefined && actor.settleControl !== undefined) {
+        inflight.track(
+          actor.settleControl(sessionId, {
+            deliveryId: initialDeliveryId,
+            outcome: "ignored",
+            source: preparedInput.delivery?.channelKind ?? preparedInput.adapter.kind,
+          }),
+        );
+      }
       if (wakeAt !== undefined && sessionTimeoutMs !== undefined) {
         const handle = await io.open(sessionId, false);
         if (handle !== undefined) {
@@ -2120,11 +2306,7 @@ export function createHostedWorldActorRuntimeInternal(
       triggerSessionPrewarm(ready, sessionId, preparedInput.auth);
     }
 
-    return sessionHandle(
-      sessionId,
-      preparedInput.delivery?.deliveryId ?? preparedInput.idempotencyKey,
-      hasContinuation ? true : undefined,
-    );
+    return sessionHandle(sessionId, initialDeliveryId, hasContinuation ? true : undefined);
   };
 
   const baseRuntime: Runtime = {
@@ -2138,17 +2320,27 @@ export function createHostedWorldActorRuntimeInternal(
       sessionId: string,
       streamOptions?: SessionStreamOptions,
     ): Promise<ReadableStream<SessionStreamEvent>> {
-      const { actor } = await ensureReady();
+      const { actor, world } = await ensureReady();
       const follow = streamOptions?.follow !== false;
       return toAbortableReadable(
-        (signal) =>
-          actor.stream(sessionId, {
-            follow,
-            signal,
-            ...(streamOptions?.startIndex !== undefined && {
-              startIndex: streamOptions.startIndex,
-            }),
-          }),
+        (signal) => ({
+          async *[Symbol.asyncIterator]() {
+            try {
+              yield* actor.stream(sessionId, {
+                follow,
+                signal,
+                ...(streamOptions?.startIndex !== undefined && {
+                  startIndex: streamOptions.startIndex,
+                }),
+              });
+            } catch (error) {
+              if (await isZeroRetentionEndedRun(world, sessionId)) {
+                throw sessionExpiredError(sessionId);
+              }
+              throw error;
+            }
+          },
+        }),
         streamOptions?.signal,
       );
     },
@@ -2157,22 +2349,34 @@ export function createHostedWorldActorRuntimeInternal(
       sessionId: string,
       streamOptions?: LineStreamOptions,
     ): Promise<ReadableStream<unknown>> {
-      const { actor } = await ensureReady();
+      const { actor, world } = await ensureReady();
+      if ((await actor.runIdOf(sessionId)) === undefined) {
+        throw sessionNotFoundError(sessionId);
+      }
       const follow = streamOptions?.follow !== false;
+      const skipLiveProgress = !follow || streamOptions?.tailIndex !== undefined;
       const tailIndexPromise = follow ? undefined : streamOptions?.tailIndex;
       return toAbortableReadable(
         (signal) => ({
           async *[Symbol.asyncIterator]() {
             const maxSeq = tailIndexPromise === undefined ? undefined : await tailIndexPromise;
-            for await (const entry of actor.lines(sessionId, {
-              follow,
-              signal,
-              ...(streamOptions?.startIndex !== undefined && {
-                startIndex: streamOptions.startIndex,
-              }),
-            })) {
-              if (maxSeq !== undefined && entry.seq > maxSeq) return;
-              yield entry.line;
+            try {
+              for await (const entry of actor.lines(sessionId, {
+                follow,
+                signal,
+                ...(streamOptions?.startIndex !== undefined && {
+                  startIndex: streamOptions.startIndex,
+                }),
+              })) {
+                if (skipLiveProgress && isLiveProgress(entry.line)) continue;
+                if (maxSeq !== undefined && entry.seq > maxSeq) return;
+                yield entry.line;
+              }
+            } catch (error) {
+              if (await isZeroRetentionEndedRun(world, sessionId)) {
+                throw sessionExpiredError(sessionId);
+              }
+              throw error;
             }
           },
         }),
@@ -2181,17 +2385,34 @@ export function createHostedWorldActorRuntimeInternal(
     },
 
     async getStreamTailIndex(sessionId: string): Promise<number> {
-      const { actor } = await ensureReady();
-      return (await actor.getStreamTailInfo(sessionId)).tailIndex;
+      const { actor, world } = await ensureReady();
+      try {
+        const info = await actor.getStreamTailInfo(sessionId);
+        if (info.version === undefined) throw sessionNotFoundError(sessionId);
+        return info.tailIndex;
+      } catch (error) {
+        if (await isZeroRetentionEndedRun(world, sessionId)) {
+          throw sessionExpiredError(sessionId);
+        }
+        throw error;
+      }
     },
 
     async getStreamTailInfo(sessionId: string): Promise<SessionStreamTailInfo> {
-      const { actor } = await ensureReady();
-      const info = await actor.getStreamTailInfo(sessionId);
-      return {
-        ...(info.version !== undefined && { streamVersion: info.version }),
-        tailIndex: info.tailIndex,
-      };
+      const { actor, world } = await ensureReady();
+      try {
+        const info = await actor.getStreamTailInfo(sessionId);
+        if (info.version === undefined) throw sessionNotFoundError(sessionId);
+        return {
+          streamVersion: info.version,
+          tailIndex: info.tailIndex,
+        };
+      } catch (error) {
+        if (await isZeroRetentionEndedRun(world, sessionId)) {
+          throw sessionExpiredError(sessionId);
+        }
+        throw error;
+      }
     },
 
     async getStreamVersion(sessionId: string): Promise<string | undefined> {
@@ -2206,13 +2427,13 @@ export function createHostedWorldActorRuntimeInternal(
     },
 
     async hasRunnableOwner(sessionId: string): Promise<boolean> {
-      const { actor } = await ensureReady();
-      return (await readLiveSession(actor, sessionId, now)).live;
+      const { actor, world } = await ensureReady();
+      return (await readLiveSession(actor, world, sessionId, now)).live;
     },
 
     async prewarmSession(sessionId: string): Promise<PrewarmSessionResult> {
       const ready = await ensureReady();
-      const live = await readLiveSession(ready.actor, sessionId, now);
+      const live = await readLiveSession(ready.actor, ready.world, sessionId, now);
       if (!live.live) return { status: "no_active_session" };
       triggerSessionPrewarm(ready, sessionId, live.record?.auth?.current ?? null);
       return { status: "ready" };

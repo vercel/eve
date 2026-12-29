@@ -1,8 +1,17 @@
+import type { DeliverHookPayload, DeliverPayload, SessionCommand } from "#channel/types.js";
 import type { CoreControl } from "#execution/core/core-step.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import type { StoredLine } from "#protocol/session-events/envelope.js";
+import type { HarnessStepInput, SubmittedAnswer } from "#harness/types.js";
+import type { StoredLine, UserPart } from "#protocol/session-events/envelope.js";
 import { eveGlobal } from "#shared/eve-global.js";
+import { isObject } from "#shared/guards.js";
+import type { JsonObject } from "#shared/json.js";
+import type { MessageContent } from "#shared/message-content.js";
 import { truncateForTag } from "#shared/normalize-attributes.js";
+import {
+  isSessionInboxHookToken,
+  logicalSessionInboxToken,
+} from "#shared/session-inbox-address.js";
 import { createUlid as ulid } from "#shared/ulid.js";
 import {
   concatBytes,
@@ -36,6 +45,7 @@ import {
   HISTORY_CHUNK_SIZE,
   mergeCancelRequested,
   saveHistoryChunks,
+  toPendingDelivery,
   type PendingDelivery,
   type SessionRecord,
 } from "#hosts/fenced/session-record.js";
@@ -517,6 +527,237 @@ function* drainEphemeral(
   }
 }
 
+export interface AddressedMailboxEntry {
+  readonly entry: MailboxEntry;
+  readonly resumeId: string;
+}
+
+type HookDisposeEvent =
+  | WorldEventCreate
+  | {
+      readonly correlationId: string;
+      readonly eventType: "hook_disposed";
+      readonly specVersion: number;
+    };
+
+type HookDisposeEventCreator = (
+  runId: string,
+  data: HookDisposeEvent,
+  params?: Parameters<WorldPort["events"]["create"]>[2],
+) => ReturnType<WorldPort["events"]["create"]>;
+
+type InboxInputEnvelope = Pick<
+  DeliverHookPayload | Extract<SessionCommand, { readonly kind: "send" }>,
+  | "auth"
+  | "idempotencyKey"
+  | "preserveAuthAttributes"
+  | "principalPolicy"
+  | "reply"
+  | "steeredBy"
+  | "turnPolicy"
+>;
+
+interface DecodedMailboxEvent {
+  readonly disposeHookId?: string;
+  readonly entries: readonly MailboxEntry[];
+}
+
+const EXTERNAL_ENCR_PREFIX_BYTES = 4;
+const EXTERNAL_AES_GCM_NONCE_BYTES = 12;
+const EXTERNAL_AES_GCM_TAG_BITS = 128;
+
+function hasAsciiPrefix(bytes: Uint8Array, prefix: string): boolean {
+  if (bytes.byteLength < prefix.length) return false;
+  for (let i = 0; i < prefix.length; i += 1) {
+    if (bytes[i] !== prefix.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+function resolveDevalueNode(table: readonly unknown[], value: unknown, depth = 0): unknown {
+  if (depth > 32 || typeof value !== "number") return value;
+  if (value === -1) return undefined;
+  if (value === -2) return Number.NaN;
+  if (value === -3) return Number.POSITIVE_INFINITY;
+  if (value === -4) return Number.NEGATIVE_INFINITY;
+  if (value === -5) return -0;
+  if (value < 0 || value >= table.length) return undefined;
+  const entry = table[value];
+  if (Array.isArray(entry)) {
+    if (entry.length >= 2 && typeof entry[0] === "string") {
+      if (entry[0] === "Date" && typeof entry[1] === "string") return new Date(entry[1]);
+      if (entry[0] === "NullProto" && typeof entry[1] === "number") {
+        return resolveDevalueNode(table, entry[1], depth + 1);
+      }
+      return undefined;
+    }
+    return entry.map((item) =>
+      typeof item === "number" ? resolveDevalueNode(table, item, depth + 1) : item,
+    );
+  }
+  if (isObject(entry)) {
+    const resolved: Record<string, unknown> = {};
+    for (const [key, ref] of Object.entries(entry)) {
+      const child = typeof ref === "number" ? resolveDevalueNode(table, ref, depth + 1) : ref;
+      if (child !== undefined) resolved[key] = child;
+    }
+    return resolved;
+  }
+  return entry;
+}
+
+function decodeDevalueBytes(bytes: Uint8Array): unknown {
+  if (!hasAsciiPrefix(bytes, "devl") || bytes.byteLength < 5) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(text.decode(bytes.subarray(4)));
+    if (!Array.isArray(parsed) || parsed.length === 0) return undefined;
+    return resolveDevalueNode(parsed, 0);
+  } catch {
+    return undefined;
+  }
+}
+
+function userPartsOfMessage(message: MessageContent): UserPart[] {
+  if (typeof message === "string") return [{ kind: "text", text: message }];
+  const parts: UserPart[] = [];
+  for (const part of message) {
+    if (part.type === "text") {
+      parts.push({ kind: "text", text: part.text });
+    } else {
+      parts.push({
+        kind: "file",
+        mediaType: part.mediaType,
+        ...(part.filename !== undefined && { filename: part.filename }),
+      });
+    }
+  }
+  return parts;
+}
+
+function buildInboxInputEntry(
+  body: DeliverPayload,
+  envelope: InboxInputEnvelope,
+  fallbackDeliveryId: string,
+): AddressedMailboxEntry {
+  const deliveryId = envelope.idempotencyKey ?? fallbackDeliveryId;
+  const answers: SubmittedAnswer[] | undefined =
+    body.answers !== undefined && body.answers.length > 0
+      ? body.answers.map((answer, answerIndex) => ({
+          deliveryId,
+          interactionId: answer.interactionId,
+          ...(answer.optionId !== undefined && { optionId: answer.optionId }),
+          responder: envelope.auth ?? body.auth ?? null,
+          responseId: `r_${deliveryId}_${answerIndex}`,
+          ...(answer.text !== undefined && { text: answer.text }),
+        }))
+      : undefined;
+  const effectiveAuth = envelope.auth !== undefined ? envelope.auth : body.auth;
+  const parts = body.message !== undefined ? userPartsOfMessage(body.message) : [];
+  const stepInput: HarnessStepInput = {
+    ...(answers !== undefined && { answers }),
+    ...(effectiveAuth !== undefined && { auth: effectiveAuth }),
+    ...(body.context !== undefined && body.context.length > 0 && { context: body.context }),
+    deliveries: [{ deliveryId, parts, ...(envelope.reply === true && { reply: true }) }],
+    ...(body.history !== undefined && body.history.length > 0 && { history: body.history }),
+    ...(body.message !== undefined && { message: body.message }),
+    ...(isObject(body.metadata) && { metadata: body.metadata as JsonObject }),
+    ...(body.outputSchema !== undefined && { outputSchema: body.outputSchema }),
+    ...(envelope.preserveAuthAttributes !== undefined && {
+      preserveAuthAttributes: envelope.preserveAuthAttributes,
+    }),
+    ...(envelope.principalPolicy !== undefined && { principalPolicy: envelope.principalPolicy }),
+    ...(envelope.steeredBy !== undefined &&
+      envelope.steeredBy.length > 0 && { steeredBy: envelope.steeredBy }),
+    ...(envelope.turnPolicy !== undefined && { turnPolicy: envelope.turnPolicy }),
+  };
+  return {
+    entry: { input: toPendingDelivery(stepInput), kind: "input" },
+    resumeId: deliveryId,
+  };
+}
+
+export function translateInboxPayloadsToMailbox(
+  payloads: readonly unknown[],
+  nextFallbackId: () => string,
+): readonly AddressedMailboxEntry[] {
+  const entries: AddressedMailboxEntry[] = [];
+  for (const raw of payloads) {
+    if (!isObject(raw) || typeof raw.kind !== "string") continue;
+    if (raw.kind === "cancel") {
+      const id = nextFallbackId();
+      entries.push({
+        entry: {
+          kind: "cancel",
+          ...(typeof raw.turnId === "string" && { turnId: raw.turnId }),
+        },
+        resumeId: id,
+      });
+    } else if (raw.kind === "clear") {
+      const controlId = nextFallbackId();
+      entries.push({
+        entry: { control: "clear", controlId, kind: "control" },
+        resumeId: controlId,
+      });
+    } else if (raw.kind === "compact") {
+      const controlId = nextFallbackId();
+      entries.push({
+        entry: { control: "compact", controlId, kind: "control" },
+        resumeId: controlId,
+      });
+    } else if (raw.kind === "reset") {
+      const controlId = nextFallbackId();
+      entries.push({
+        entry: {
+          control: {
+            kind: "end",
+            ...(typeof raw.reason === "string" && { reason: raw.reason }),
+          },
+          controlId,
+          kind: "control",
+        },
+        resumeId: controlId,
+      });
+    } else if (raw.kind === "send" && isObject(raw.payload)) {
+      const deliveryMeta = isObject(raw.delivery) ? raw.delivery : undefined;
+      const fallbackId =
+        typeof deliveryMeta?.deliveryId === "string" ? deliveryMeta.deliveryId : nextFallbackId();
+      entries.push(
+        buildInboxInputEntry(raw.payload as DeliverPayload, raw as InboxInputEnvelope, fallbackId),
+      );
+    } else if (raw.kind === "deliver" && Array.isArray(raw.payloads)) {
+      const envelope = raw as InboxInputEnvelope;
+      for (const body of raw.payloads) {
+        if (!isObject(body)) continue;
+        entries.push(buildInboxInputEntry(body as DeliverPayload, envelope, nextFallbackId()));
+      }
+    }
+  }
+  return entries;
+}
+
+function extractLegacySessionIdFromEvent(
+  token: unknown,
+  attemptKey: unknown,
+  fallbackSessionId: string,
+): string {
+  if (typeof token === "string") {
+    const logical = logicalSessionInboxToken(token);
+    if (
+      logical !== undefined &&
+      logical.startsWith(TOKEN_PREFIX) &&
+      logical.endsWith(":inbox") &&
+      logical.length > TOKEN_PREFIX.length + ":inbox".length
+    ) {
+      return logical.slice(TOKEN_PREFIX.length, -":inbox".length);
+    }
+  }
+  if (typeof attemptKey === "string") {
+    const colon = attemptKey.lastIndexOf(":");
+    if (colon > 0) return attemptKey.slice(0, colon);
+  }
+  return fallbackSessionId;
+}
+
 function extractAliasSessionId(metadata: unknown): string | undefined {
   if (metadata === undefined || metadata === null) return undefined;
   let value: unknown = metadata;
@@ -542,6 +783,21 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const observedSeeks = new Map<string, StreamSeek>();
   const feeds = new Map<string, LocalLineFeed>();
   const chunkValues = new Map<string, string>();
+  const pendingFinalHooks = new Map<string, Set<string>>();
+  const recordPendingFinalHook = (runId: string, hookId: string): void => {
+    let hooks = pendingFinalHooks.get(runId);
+    if (hooks === undefined) {
+      hooks = new Set<string>();
+      remember(pendingFinalHooks, runId, hooks, WARM_RUNS);
+    }
+    hooks.add(hookId);
+  };
+  const clearPendingFinalHook = (runId: string, hookId: string): void => {
+    const hooks = pendingFinalHooks.get(runId);
+    if (hooks === undefined) return;
+    hooks.delete(hookId);
+    if (hooks.size === 0) pendingFinalHooks.delete(runId);
+  };
   const wakeFeed = (feed: LocalLineFeed) => {
     for (const wake of feed.waiters) wake();
     feed.waiters.clear();
@@ -863,8 +1119,17 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         : [...(result.events ?? [])];
     const foreign: MailboxEntry[] = [];
     for (const event of between) {
-      const entry = await mailboxOf(handle, event);
-      if (entry !== undefined) foreign.push(entry);
+      if (event.eventType === "hook_disposed" && typeof event.correlationId === "string") {
+        clearPendingFinalHook(handle.runId, event.correlationId);
+        continue;
+      }
+      const received = await mailboxOf(handle, event);
+      if (received !== undefined) {
+        foreign.push(...received.entries);
+        if (received.disposeHookId !== undefined) {
+          recordPendingFinalHook(handle.runId, received.disposeHookId);
+        }
+      }
     }
     return foreign;
   };
@@ -1087,20 +1352,151 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const adopt = (sessionId: string, run: WorldRun) =>
     handles.get(sessionId) ?? cache(sessionId, handleFor(sessionId, run.runId, run));
 
+  const decryptExternalEncr = async (
+    handle: RunHandle,
+    bytes: Uint8Array,
+  ): Promise<Uint8Array | undefined> => {
+    if (
+      bytes.byteLength >
+        EXTERNAL_ENCR_PREFIX_BYTES + EXTERNAL_AES_GCM_NONCE_BYTES + EXTERNAL_AES_GCM_TAG_BITS / 8 &&
+      encryption.keyOf !== undefined
+    ) {
+      try {
+        const run = await world.runs
+          .get(handle.runId, { resolveData: "none" })
+          .catch(() => undefined);
+        const rawKey = await encryption.keyOf(
+          handle.runId,
+          run?.deploymentId === undefined ? undefined : { deploymentId: run.deploymentId },
+        );
+        if (rawKey !== undefined && rawKey.byteLength === 32) {
+          const aesKey = await crypto.subtle.importKey(
+            "raw",
+            new Uint8Array(rawKey),
+            "AES-GCM",
+            false,
+            ["decrypt"],
+          );
+          const plain = await crypto.subtle.decrypt(
+            {
+              iv: new Uint8Array(
+                bytes.subarray(
+                  EXTERNAL_ENCR_PREFIX_BYTES,
+                  EXTERNAL_ENCR_PREFIX_BYTES + EXTERNAL_AES_GCM_NONCE_BYTES,
+                ),
+              ),
+              name: "AES-GCM",
+              tagLength: EXTERNAL_AES_GCM_TAG_BITS,
+            },
+            aesKey,
+            new Uint8Array(
+              bytes.subarray(EXTERNAL_ENCR_PREFIX_BYTES + EXTERNAL_AES_GCM_NONCE_BYTES),
+            ),
+          );
+          return new Uint8Array(plain);
+        }
+      } catch {}
+    }
+    try {
+      return await handle.cipher.open(bytes, "mailbox");
+    } catch {
+      return undefined;
+    }
+  };
+
+  const decodeExternalHookPayload = async (
+    handle: RunHandle,
+    payload: unknown,
+  ): Promise<unknown> => {
+    if (payload === undefined || payload === null) return undefined;
+    if (payload instanceof Uint8Array) {
+      const bytes = hasAsciiPrefix(payload, "encr")
+        ? await decryptExternalEncr(handle, payload)
+        : payload;
+      if (bytes === undefined) return undefined;
+      const devl = decodeDevalueBytes(bytes);
+      if (devl !== undefined) return devl;
+      try {
+        return JSON.parse(text.decode(bytes));
+      } catch {
+        return undefined;
+      }
+    }
+    if (typeof payload === "string") {
+      try {
+        return JSON.parse(payload);
+      } catch {
+        return undefined;
+      }
+    }
+    return payload;
+  };
+
   const mailboxOf = async (
     handle: RunHandle,
     event: WorldEvent,
-  ): Promise<MailboxEntry | undefined> => {
-    if (event.eventType !== "hook_received" || event.correlationId !== handle.hookId) {
-      return undefined;
+  ): Promise<DecodedMailboxEvent | undefined> => {
+    if (event.eventType !== "hook_received") return undefined;
+    if (event.correlationId === handle.hookId) {
+      return { entries: [await open<MailboxEntry>(handle, event.eventData?.payload, "mailbox")] };
     }
-    return open<MailboxEntry>(handle, event.eventData?.payload, "mailbox");
+    const decoded = await decodeExternalHookPayload(handle, event.eventData?.payload);
+    if (!isObject(decoded)) return undefined;
+    if (
+      decoded.kind === "handover" &&
+      typeof decoded.index === "number" &&
+      Number.isSafeInteger(decoded.index) &&
+      decoded.index >= 0 &&
+      Array.isArray(decoded.payloads)
+    ) {
+      const sourceSessionId = extractLegacySessionIdFromEvent(
+        event.eventData?.token,
+        decoded.attemptKey,
+        handle.sessionId,
+      );
+      const partIndex = decoded.index;
+      let entryIndex = 0;
+      const entries = translateInboxPayloadsToMailbox(decoded.payloads, () => {
+        const id = `handover:${sourceSessionId}:part:${partIndex}:${entryIndex}`;
+        entryIndex += 1;
+        return id;
+      }).map((item) => item.entry);
+      const disposeHookId =
+        decoded.final === true && typeof event.correlationId === "string"
+          ? event.correlationId
+          : undefined;
+      return {
+        ...(disposeHookId !== undefined && { disposeHookId }),
+        entries,
+      };
+    }
+    if (
+      typeof event.eventData?.token === "string" &&
+      isSessionInboxHookToken(event.eventData.token)
+    ) {
+      const sourceSessionId = extractLegacySessionIdFromEvent(
+        event.eventData.token,
+        undefined,
+        handle.sessionId,
+      );
+      const eventSlot = slotOf(event);
+      let entryIndex = 0;
+      const entries = translateInboxPayloadsToMailbox([decoded], () => {
+        const id = `handover:${sourceSessionId}:slot:${eventSlot}:${entryIndex}`;
+        entryIndex += 1;
+        return id;
+      }).map((item) => item.entry);
+      return entries.length > 0 ? { entries } : undefined;
+    }
+    return undefined;
   };
 
   const load = async (handle: RunHandle): Promise<View> => {
     for (let attempt = 1; attempt <= MAX_CAS_RETRIES; attempt += 1) {
-      const mail: { readonly slot: number; readonly entry: MailboxEntry }[] = [];
+      const mail: { readonly entries: readonly MailboxEntry[]; readonly slot: number }[] = [];
       const deltas: Delta[] = [];
+      const disposedHooks = new Set<string>();
+      const finalHooks = new Set<string>();
       let checkpoint: Checkpoint | undefined;
       let inputsThrough: number | undefined;
       let snapshot: { readonly seq: number; readonly seqInBand: number } | undefined;
@@ -1118,9 +1514,20 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           const slot = slotOf(event);
           knownSeq = Math.max(knownSeq, slot);
           if (checkpoint !== undefined && slot <= checkpoint.inputsThrough) break scan;
-          const entry = await mailboxOf(handle, event);
-          if (entry !== undefined) mail.push({ entry, slot });
-          else if (checkpoint === undefined && event.eventType === "step_started") {
+          if (event.eventType === "hook_disposed" && typeof event.correlationId === "string") {
+            disposedHooks.add(event.correlationId);
+            continue;
+          }
+          const received = await mailboxOf(handle, event);
+          if (received !== undefined) {
+            if (received.entries.length > 0) mail.push({ entries: received.entries, slot });
+            if (
+              received.disposeHookId !== undefined &&
+              !disposedHooks.has(received.disposeHookId)
+            ) {
+              finalHooks.add(received.disposeHookId);
+            }
+          } else if (checkpoint === undefined && event.eventType === "step_started") {
             const { input, stepName } = event.eventData ?? {};
             if (stepName === DELTA_STEP) {
               const delta = await open<Delta>(handle, input, "delta");
@@ -1161,6 +1568,8 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           `Run "${handle.runId}" has ${deltas.length} WorldActor record deltas but no base checkpoint; refusing to rebuild session "${handle.sessionId}" from a partial log.`,
         );
       }
+      for (const hookId of disposedHooks) clearPendingFinalHook(handle.runId, hookId);
+      for (const hookId of finalHooks) recordPendingFinalHook(handle.runId, hookId);
       const stored = deltas.reduceRight<WorldSessionRecord | undefined>(
         (record, { delta }) => applyRecordDelta(record!, delta),
         checkpoint?.record,
@@ -1168,7 +1577,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       const foreign = mail
         .filter(({ slot }) => inputsThrough === undefined || slot > inputsThrough)
         .reverse()
-        .map(({ entry }) => entry);
+        .flatMap(({ entries }) => entries);
       const base =
         stored ??
         (foreign.length > 0 ? createInitialSessionRecord(handle.sessionId, Date.now()) : undefined);
@@ -1313,13 +1722,57 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       }
     }
     const slot = slotOf(result.event!);
-    const foreign = await collectForeignBetween(handle, cursor.knownSeq, slot, result);
-    const next: Cursor = {
+    const foreign: MailboxEntry[] = [
+      ...(await collectForeignBetween(handle, cursor.knownSeq, slot, result)),
+    ];
+    let next: Cursor = {
       chain: full ? 0 : cursor.chain + 1,
       knownSeq: slot,
       seqInBand: cursor.seqInBand + 1,
       stored: record,
     };
+    const hooksToDispose = pendingFinalHooks.get(handle.runId);
+    if (hooksToDispose !== undefined && hooksToDispose.size > 0) {
+      const createDispose = world.events.create as HookDisposeEventCreator;
+      for (const hookId of Array.from(hooksToDispose)) {
+        try {
+          const disposed = await createDispose(
+            handle.runId,
+            {
+              correlationId: hookId,
+              eventType: "hook_disposed",
+              specVersion,
+            },
+            {
+              eventCount: next.knownSeq,
+              expectedSeqInBand: next.seqInBand,
+              inBand: true,
+            },
+          );
+          clearPendingFinalHook(handle.runId, hookId);
+          const disposedSlot = validSlotOf(disposed.event, next.knownSeq + 1);
+          if (disposedSlot !== undefined) {
+            foreign.push(
+              ...(await collectForeignBetween(handle, next.knownSeq, disposedSlot, disposed)),
+            );
+            next = {
+              ...next,
+              knownSeq: disposedSlot,
+              seqInBand: next.seqInBand + 1,
+            };
+          }
+        } catch (disposeError) {
+          if (
+            errorNamed(disposeError, "EntityConflictError") ||
+            errorNamed(disposeError, "HookNotFoundError")
+          ) {
+            clearPendingFinalHook(handle.runId, hookId);
+            continue;
+          }
+          if (isSuperseded(disposeError)) break;
+        }
+      }
+    }
     const cached = views.get(handle.runId);
     if (cached === undefined || cached.cursor.knownSeq <= next.knownSeq) {
       remember(views, handle.runId, { cursor: next, record: absorb(record, foreign) });

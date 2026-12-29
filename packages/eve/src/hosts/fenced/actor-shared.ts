@@ -372,6 +372,7 @@ export function isNonInterruptingControl(control: CoreControl | undefined): bool
 function isCoalescableQueuedMessage(entry: PendingDelivery): boolean {
   return (
     entry.message !== undefined &&
+    entry.outputSchema === undefined &&
     entry.answers === undefined &&
     entry.authorizationCallbacks === undefined &&
     entry.continuationWakes === undefined &&
@@ -395,17 +396,46 @@ function sameAuthenticatedPrincipal(
   );
 }
 
+function mergeChannelMeta(
+  current: ChannelDeliveryMeta | undefined,
+  next: ChannelDeliveryMeta | undefined,
+): ChannelDeliveryMeta | undefined {
+  if (next === undefined) return current;
+  if (current === undefined) return next;
+  const continuationToken = next.continuationToken ?? current.continuationToken;
+  const hasStatePatch = current.statePatch !== undefined || next.statePatch !== undefined;
+  return {
+    channelKey: current.channelKey,
+    ...(continuationToken !== undefined && { continuationToken }),
+    ...(hasStatePatch && {
+      statePatch: {
+        ...current.statePatch,
+        ...next.statePatch,
+      },
+    }),
+  };
+}
+
 function coalesceQueuedBatch(pending: readonly PendingDelivery[]): PendingDelivery | undefined {
   const first = pending[0];
   if (first === undefined || pending.length < 2 || !isCoalescableQueuedMessage(first)) {
     return first;
   }
   const batch: PendingDelivery[] = [first];
+  let channelKey = first.channelMeta?.channelKey;
   for (let i = 1; i < pending.length; i += 1) {
     const next = pending[i]!;
     if (!isCoalescableQueuedMessage(next) || !sameAuthenticatedPrincipal(first.auth, next.auth)) {
       break;
     }
+    if (
+      next.channelMeta !== undefined &&
+      channelKey !== undefined &&
+      next.channelMeta.channelKey !== channelKey
+    ) {
+      break;
+    }
+    channelKey ??= next.channelMeta?.channelKey;
     batch.push(next);
   }
   if (batch.length === 1) return first;
@@ -417,6 +447,18 @@ function coalesceQueuedBatch(pending: readonly PendingDelivery[]): PendingDelive
         : [],
   );
   const context = batch.flatMap((entry) => entry.context ?? []);
+  const clientContext = batch.flatMap((entry) => entry.clientContext ?? []);
+  const inputTexts = batch.flatMap((entry) =>
+    typeof entry.inputText === "string" && entry.inputText.length > 0 ? [entry.inputText] : [],
+  );
+  let mergedUserStatePatch: Record<string, unknown> | undefined;
+  let mergedChannelMeta: ChannelDeliveryMeta | undefined;
+  for (const entry of batch) {
+    if (entry.userStatePatch !== undefined) {
+      mergedUserStatePatch = { ...mergedUserStatePatch, ...entry.userStatePatch };
+    }
+    mergedChannelMeta = mergeChannelMeta(mergedChannelMeta, entry.channelMeta);
+  }
   const allStrings = batch.every((entry) => typeof entry.message === "string");
   const mergedMessage = allStrings
     ? batch.map((entry) => entry.message as string).join("\n\n")
@@ -429,7 +471,11 @@ function coalesceQueuedBatch(pending: readonly PendingDelivery[]): PendingDelive
       );
   return {
     ...first,
+    ...(mergedChannelMeta !== undefined && { channelMeta: mergedChannelMeta }),
+    ...(clientContext.length > 0 && { clientContext }),
     ...(context.length > 0 && { context }),
+    ...(inputTexts.length > 0 && { inputText: inputTexts.join("\n\n") }),
+    ...(mergedUserStatePatch !== undefined && { userStatePatch: mergedUserStatePatch }),
     deliveries,
     message: mergedMessage,
   };
@@ -531,15 +577,21 @@ export function collectSliceAbortSignal(
   );
 }
 
+function takenDeliveryIds(taken: PendingDelivery | undefined): Set<string> {
+  const ids = new Set<string>();
+  if (taken === undefined) return ids;
+  const primary = deliveryIdOf(taken);
+  if (primary !== undefined) ids.add(primary);
+  for (const d of taken.deliveries ?? []) ids.add(d.deliveryId);
+  return ids;
+}
+
 export function withoutTakenDelivery(
   pending: readonly PendingDelivery[],
   taken: PendingDelivery | undefined,
 ): readonly PendingDelivery[] {
   if (taken === undefined) return pending;
-  const ids = new Set<string>();
-  const primary = deliveryIdOf(taken);
-  if (primary !== undefined) ids.add(primary);
-  for (const d of taken.deliveries ?? []) ids.add(d.deliveryId);
+  const ids = takenDeliveryIds(taken);
   if (ids.size === 0) return pending.slice(1);
   return pending.filter((entry) => {
     const id = deliveryIdOf(entry);
@@ -608,12 +660,26 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
   const ended = projection.view.session.status === "ended";
   const id = deliveryIdOf(taken);
   const ik = taken?.idempotencyKey !== undefined ? `ik:${taken.idempotencyKey}` : undefined;
+  const takenIds = takenDeliveryIds(taken);
+  const consumedPending =
+    taken === undefined
+      ? []
+      : takenIds.size === 0
+        ? latest.pendingInputs.slice(0, 1)
+        : latest.pendingInputs.filter((entry) => {
+            const entryId = deliveryIdOf(entry);
+            return entryId !== undefined && takenIds.has(entryId);
+          });
+  const coalescedIdempotencyKeys = consumedPending.flatMap((entry) =>
+    entry.idempotencyKey !== undefined ? [`ik:${entry.idempotencyKey}`] : [],
+  );
   let pendingInputs = ended ? [] : withoutTakenDelivery(latest.pendingInputs, taken);
   const recordedIds = [
     ...new Set([
       ...(id !== undefined ? [id] : []),
       ...(taken?.deliveries ?? []).map((entry) => entry.deliveryId),
       ...(ik !== undefined ? [ik] : []),
+      ...coalescedIdempotencyKeys,
     ]),
   ];
   const deliveredIds =

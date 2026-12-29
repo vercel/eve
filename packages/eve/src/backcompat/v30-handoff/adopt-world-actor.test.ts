@@ -320,7 +320,7 @@ describe("1.30 -> WorldActor handoff adoption", () => {
     ]);
   });
 
-  it("follows the 1.30 takeover protocol: force-claims and disposes legacy inbox hooks in order, and respects an already-fenced attemptKey", async () => {
+  it("follows the 1.30 takeover protocol: force-claims aliases and disposes them while keeping the stable hook claimed for handover parts, and respects an already-fenced attemptKey", async () => {
     const base = createMemoryWorld();
     cleanups.push(() => base.close());
     const oldSessionId = mintWorldRunId(base);
@@ -399,10 +399,12 @@ describe("1.30 -> WorldActor handoff adoption", () => {
     );
 
     expect(adopted.adopted).toBe(true);
+    if (!adopted.adopted) throw new Error("Expected adoption to succeed");
     expect(activationCalls).toEqual([]);
     expect(forceClaims).toEqual([aliasPhysical, stablePhysical]);
-    expect(disposedIds).toHaveLength(2);
-    expect(legacyHooks.size).toBe(0);
+    expect(disposedIds).toHaveLength(1);
+    expect(legacyHooks.has(aliasPhysical)).toBe(false);
+    expect(legacyHooks.get(stablePhysical)?.runId).toBe(adopted.runId);
 
     const fencedSessionId = mintWorldRunId(base);
     const fencedAttemptKey = `${fencedSessionId}:1`;
@@ -748,5 +750,240 @@ describe("1.30 -> WorldActor handoff adoption", () => {
     expect(winnerView.record?.pendingInputs.map((entry) => entry.message)).toEqual([
       "Race delivery",
     ]);
+  });
+
+  it("receives and processes 1.30 post-takeover handover parts on the claimed stable hook with zero loss and disposes it once final is committed", async () => {
+    const base = createMemoryWorld();
+    cleanups.push(() => base.close());
+    const oldSessionId = mintWorldRunId(base);
+    const channelToken = "slack:C900:T950";
+    const stablePhysical = sessionInboxHookToken(sessionCommandHookToken(oldSessionId));
+    const aliasPhysical = sessionInboxHookToken(channelToken);
+    const legacyHooks = new Map<string, { readonly hookId: string; readonly runId: string }>([
+      [stablePhysical, { hookId: "hook_legacy_stable_post", runId: oldSessionId }],
+      [aliasPhysical, { hookId: "hook_legacy_alias_post", runId: oldSessionId }],
+    ]);
+    const disposedIds: string[] = [];
+    const deferredWakes: {
+      readonly message: unknown;
+      readonly options?: WorldQueueOptions;
+      readonly topic: string;
+    }[] = [];
+
+    const world: WorldPort = {
+      ...base,
+      capabilities: {
+        ...base.capabilities,
+        hookForceClaim: true,
+      } as WorldPort["capabilities"],
+      events: {
+        ...base.events,
+        async create(runId, data, params) {
+          const raw = data as {
+            readonly correlationId?: string;
+            readonly eventData?: {
+              readonly force?: boolean;
+              readonly metadata?: Uint8Array;
+              readonly token?: string;
+            };
+            readonly eventType: string;
+            readonly specVersion: number;
+          };
+          if (raw.eventType === "hook_created" && raw.eventData?.force === true) {
+            const token = raw.eventData.token!;
+            const hookId = raw.correlationId!;
+            legacyHooks.set(token, { hookId, runId });
+            return await base.events.create(
+              runId,
+              {
+                correlationId: hookId,
+                eventData: {
+                  ...(raw.eventData.metadata !== undefined && {
+                    metadata: raw.eventData.metadata,
+                  }),
+                  token,
+                },
+                eventType: "hook_created",
+                specVersion: raw.specVersion,
+              },
+              params,
+            );
+          }
+          if (raw.eventType === "hook_disposed") {
+            disposedIds.push(raw.correlationId!);
+            for (const [token, entry] of legacyHooks) {
+              if (entry.hookId === raw.correlationId) legacyHooks.delete(token);
+            }
+            return await base.events.create(runId, data, params);
+          }
+          return await base.events.create(runId, data, params);
+        },
+      },
+      hooks: {
+        async getByToken(token) {
+          const legacy = legacyHooks.get(token);
+          if (legacy !== undefined) return { ...legacy, token };
+          return await base.hooks.getByToken(token);
+        },
+      },
+      async queue(topic, message, options) {
+        if ((options?.delaySeconds ?? 0) > 0) {
+          deferredWakes.push({ message, options, topic });
+          return {};
+        }
+        return await base.queue(topic, message, options);
+      },
+    };
+
+    const agentName = "post-takeover-agent";
+    const attemptKey = `${oldSessionId}:0`;
+    const adopted = await adoptLegacyV30SessionIntoWorldActorStep(
+      {
+        activationToken: `${oldSessionId}:handoff:0`,
+        attemptKey,
+        checkpoint: makeV21Checkpoint(oldSessionId, channelToken),
+        hookTokens: [sessionCommandHookToken(oldSessionId), channelToken],
+        kind: "handoff",
+        reason: "prewarm",
+        sessionId: oldSessionId,
+      },
+      { agentKey: agentName, world },
+    );
+
+    expect(adopted.adopted).toBe(true);
+    if (!adopted.adopted) throw new Error("Expected adoption to succeed");
+    expect(legacyHooks.has(aliasPhysical)).toBe(false);
+    const claimedStable = legacyHooks.get(stablePhysical);
+    expect(claimedStable?.runId).toBe(adopted.runId);
+    expect(deferredWakes).toHaveLength(1);
+    expect(deferredWakes[0]?.options?.idempotencyKey).toBe(
+      `handover-drain:${adopted.runId}:${oldSessionId}`,
+    );
+
+    const utf8 = new TextEncoder();
+    const part0Devl = utf8.encode(
+      `devl${JSON.stringify([
+        { attemptKey: 2, index: 3, kind: 1, payloads: 4 },
+        "handover",
+        attemptKey,
+        0,
+        [5],
+        { auth: 9, kind: 6, payload: 7 },
+        "send",
+        { answers: -1, message: 8 },
+        "Buffered after takeover part 0",
+        { attributes: 13, authenticator: 10, principalId: 11, principalType: 12 },
+        "test",
+        "alice",
+        "user",
+        {},
+      ])}`,
+    );
+    const part1Json = utf8.encode(
+      JSON.stringify({
+        attemptKey,
+        final: true,
+        index: 1,
+        kind: "handover",
+        payloads: [
+          {
+            auth: aliceAuth,
+            kind: "deliver",
+            payloads: [
+              { message: "Buffered after takeover part 1a" },
+              { message: "Buffered after takeover part 1b" },
+            ],
+          },
+          { kind: "compact" },
+        ],
+      }),
+    );
+
+    const resolvedStable = await world.hooks.getByToken(stablePhysical);
+    expect(resolvedStable.runId).toBe(adopted.runId);
+    await world.events.create(
+      resolvedStable.runId,
+      {
+        correlationId: resolvedStable.hookId!,
+        eventData: { payload: part0Devl, token: stablePhysical },
+        eventType: "hook_received",
+        specVersion: 9,
+      },
+      { inBand: false },
+    );
+    await world.events.create(
+      resolvedStable.runId,
+      {
+        correlationId: resolvedStable.hookId!,
+        eventData: { payload: part0Devl, token: stablePhysical },
+        eventType: "hook_received",
+        specVersion: 9,
+      },
+      { inBand: false },
+    );
+    await world.events.create(
+      resolvedStable.runId,
+      {
+        correlationId: resolvedStable.hookId!,
+        eventData: { payload: part1Json, token: stablePhysical },
+        eventType: "hook_received",
+        specVersion: 9,
+      },
+      { inBand: false },
+    );
+
+    const io = createRunIo({ world }, 9);
+    const handle = (await io.open(adopted.runId, false))!;
+    const loaded = await io.load(handle);
+    expect(loaded.record?.pendingInputs.map((entry) => entry.deliveryId)).toEqual([
+      `handover:${oldSessionId}:part:0:0`,
+      `handover:${oldSessionId}:part:1:0`,
+      `handover:${oldSessionId}:part:1:1`,
+    ]);
+    expect(loaded.record?.pendingInputs.map((entry) => entry.message)).toEqual([
+      "Buffered after takeover part 0",
+      "Buffered after takeover part 1a",
+      "Buffered after takeover part 1b",
+    ]);
+    expect(loaded.record?.pendingControls).toEqual([
+      { control: "compact", id: `handover:${oldSessionId}:part:1:2` },
+    ]);
+
+    const seenPrompts: string[] = [];
+    const scripted = createScriptedModel((call) => {
+      const serialized = JSON.stringify(call.prompt);
+      seenPrompts.push(serialized);
+      return `Processed post-takeover batch (${seenPrompts.length}).`;
+    });
+    const source = await createMemoryAgentSource(agentName, scripted.model);
+    const dual = createDualHostedRuntime({ compiledArtifactsSource: source, world });
+    cleanups.push(() => dual.close());
+    await dual.registerQueueHandler();
+
+    const wake = deferredWakes[0]!;
+    await base.queue(wake.topic, wake.message, { delaySeconds: 0 });
+    const events = await waitForSettled(dual, oldSessionId, `handover:${oldSessionId}:part:1:1`);
+
+    expect(
+      events.some(
+        (event) =>
+          event.type === "delivery.settled" &&
+          event.data.deliveryId === `handover:${oldSessionId}:part:0:0`,
+      ),
+    ).toBe(true);
+    expect(
+      events.some(
+        (event) =>
+          event.type === "delivery.settled" &&
+          event.data.deliveryId === `handover:${oldSessionId}:part:1:0`,
+      ),
+    ).toBe(true);
+    expect(seenPrompts.join("\n")).toContain("My secret code is 42.");
+    expect(seenPrompts.join("\n")).toContain("Buffered after takeover part 0");
+    expect(seenPrompts.join("\n")).toContain("Buffered after takeover part 1a");
+    expect(seenPrompts.join("\n")).toContain("Buffered after takeover part 1b");
+    expect(replyTexts(events).length).toBeGreaterThanOrEqual(1);
+    expect(legacyHooks.has(stablePhysical)).toBe(false);
+    expect(disposedIds).toContain(claimedStable!.hookId);
   });
 });

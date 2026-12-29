@@ -513,10 +513,14 @@ export function createActorChannelHost(
         const { line, seq } = item;
         if (!("facts" in line) || seq <= binding.dispatchedSeq) continue;
         const lineItems: AdapterEventDispatchItem[] = [];
+        const foldLineSeq = Math.max(view.position, seq);
         for (const streamEvent of reader.read(line, seq)) {
           const { meta, ...rawEvent } = streamEvent;
           if (rawEvent.type === "content.delta" || rawEvent.type === "call.progress") continue;
-          foldReceivedEvent(view, streamEvent);
+          foldReceivedEvent(view, {
+            ...streamEvent,
+            meta: { ...meta, position: { ...meta.position, line: foldLineSeq } },
+          });
           if (rawEvent.type === "session.ended") sawEnded = true;
           lineItems.push({ event: rawEvent, position: meta.position, progress: false, view });
         }

@@ -4,7 +4,13 @@ import { adoptLegacyV30SessionIntoWorldActorStep } from "#backcompat/v30-handoff
 import { createSession } from "#channel/session.js";
 import type { Runtime, SessionAuthContext } from "#channel/types.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import { defineParentSandbox, defineSandbox } from "#definitions/authoring/sandbox.js";
+import { defineState } from "#definitions/authoring/state.js";
 import { cachedHostedWorldActorRuntime } from "#execution/default-session-runtime.js";
+import { defineSandboxProvider } from "#public/sandbox/provider.js";
+import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { defineTool } from "#tools/definition.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { createDurableSessionState } from "#execution/durable-session-store.js";
 import {
@@ -30,12 +36,20 @@ import {
   createHostedWorldActorRuntime,
 } from "#hosts/world/hosted-runtime.js";
 import { deriveEveWorldActorQueueTopic } from "#hosts/world/queue-namespace.js";
-import { mintWorldRunId, WORKFLOW_NAME } from "#hosts/world/world-actor-io.js";
 import type { WorldPort, WorldQueueOptions } from "#hosts/world/world-port.js";
 import { handleWorldActorQueueRequest } from "#internal/nitro/routes/world-actor-queue.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
-import { isStoredLine } from "#protocol/session-events/envelope.js";
+import { isLiveProgress, isStoredLine } from "#protocol/session-events/envelope.js";
+import { DENY_OPTION_ID } from "#protocol/interaction-options.js";
+import { createInitialSessionRecord } from "#hosts/fenced/session-record.js";
+import { withPublished, withRelays } from "#testing/session-machine.js";
+import {
+  createRunIo,
+  mintWorldRunId,
+  requireFencedWorld,
+  WORKFLOW_NAME,
+} from "#hosts/world/world-actor-io.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import {
@@ -80,6 +94,7 @@ async function createMemorySource(input: {
   readonly id: string;
   readonly name: string;
   readonly model: ReturnType<typeof createScriptedModel>["model"];
+  readonly retention?: 0 | "default";
   readonly runtime?: "workflow" | "world-actor";
 }) {
   const compiled = await compileFromMemory({
@@ -90,6 +105,13 @@ async function createMemorySource(input: {
   });
   const agentConfig = {
     ...compiled.agentConfig,
+    experimental: {
+      ...compiled.agentConfig.experimental,
+      workflow: {
+        ...compiled.agentConfig.experimental?.workflow,
+        retention: input.retention ?? "default",
+      },
+    },
     model: input.model,
     modelContextWindowTokens: 128_000,
   };
@@ -986,5 +1008,480 @@ describe("Hosted WorldActor runtime on @workflow/world-local", () => {
       }));
     }
     expect(closedIds.length).toBeGreaterThanOrEqual(65);
+  });
+
+  it("honors initial channel deliver filtering and context-only payload replacement", async () => {
+    const { world } = openInstalledLocalWorld();
+    const seenPrompts: string[] = [];
+    const scripted = createScriptedModel((call) => {
+      seenPrompts.push(JSON.stringify(call.prompt));
+      return { text: `Reply ${seenPrompts.length}.` };
+    });
+    const compiled = await compileFromMemory({
+      instructions: "Respond concisely.",
+      model: "openai/gpt-5.4",
+      name: "initial-deliver-filter-agent",
+    });
+    const dropChannel = defineChannel({
+      deliver: () => ({}),
+      routes: [],
+    });
+    const contextOnlyChannel = defineChannel({
+      deliver: () => ({ context: ["Replacement context only."] }),
+      routes: [],
+    });
+    const agentConfig = {
+      ...compiled.agentConfig,
+      channels: {
+        contextOnly: contextOnlyChannel,
+        drop: dropChannel,
+      },
+      experimental: { workflow: { retention: "default" as const } },
+      model: scripted.model,
+      modelContextWindowTokens: 128_000,
+    };
+    const source = createMemoryRuntimeCompiledArtifactsSource({
+      agentConfig,
+      appRoot: compiled.hostMetadata.appRoot,
+      hostMetadata: compiled.hostMetadata,
+      id: "initial-deliver-filter-test",
+      metadata: null,
+      modelMetadata: EMPTY_MODEL_METADATA,
+    });
+    const runtime = createHostedWorldActorRuntime({ compiledArtifactsSource: source, world });
+    cleanups.push(() => runtime.close());
+
+    const dropped = await runtime.createSession({
+      adapter: { kind: "channel:drop" },
+      auth: aliceAuth,
+      channelName: "drop",
+      delivery: { channelKind: "drop", channelName: "drop", deliveryId: "drop-init-1" },
+      input: { message: "Secret text that must never reach the model" },
+    });
+    const droppedEvents = await waitForDeliverySettled(runtime, dropped.sessionId, "drop-init-1");
+    expect(
+      droppedEvents.some(
+        (event) =>
+          event.type === "delivery.settled" &&
+          event.data.deliveryId === "drop-init-1" &&
+          event.data.outcome === "ignored",
+      ),
+    ).toBe(true);
+    expect(seenPrompts).toHaveLength(0);
+
+    const replaced = await runtime.createSession({
+      adapter: { kind: "channel:contextOnly" },
+      auth: aliceAuth,
+      channelName: "contextOnly",
+      delivery: {
+        channelKind: "contextOnly",
+        channelName: "contextOnly",
+        deliveryId: "ctx-only-init-1",
+      },
+      input: { message: "Original text that must not be forwarded" },
+    });
+    const replacedEvents = await waitForDeliverySettled(
+      runtime,
+      replaced.sessionId,
+      "ctx-only-init-1",
+    );
+    expect(replyTexts(replacedEvents)).toEqual(["Reply 1."]);
+    expect(seenPrompts).toHaveLength(1);
+    expect(seenPrompts[0]).toContain("Replacement context only.");
+    expect(seenPrompts[0]).not.toContain("Original text that must not be forwarded");
+  });
+
+  it("clears persisted defineState keys when a channel deliver hook updates them to undefined", async () => {
+    const { world } = openInstalledLocalWorld();
+    const noteState = defineState<string | undefined>(
+      `hosted-runtime.clearable-note.${crypto.randomUUID()}`,
+      () => undefined,
+    );
+    const observedNotes: Array<string | undefined> = [];
+    const readNoteTool = defineTool({
+      description: "Read the note state.",
+      execute: async () => {
+        const value = noteState.get();
+        observedNotes.push(value);
+        return { note: value ?? null };
+      },
+      inputSchema: { type: "object", properties: {} },
+    });
+    let callCount = 0;
+    const scripted = createScriptedModel(() => {
+      callCount += 1;
+      if (callCount === 1 || callCount === 3) {
+        return {
+          toolCall: {
+            id: `call-read-${callCount}`,
+            input: {},
+            name: "read_note",
+          },
+        };
+      }
+      return { text: `Done ${callCount}.` };
+    });
+    const statefulChannel = defineChannel({
+      deliver: (delivery) => {
+        if (delivery.message === "set") {
+          noteState.update(() => "persisted-value");
+        } else if (delivery.message === "clear") {
+          noteState.update(() => undefined);
+        }
+        return delivery;
+      },
+      routes: [],
+    });
+    const compiled = await compileFromMemory({
+      instructions: "Use read_note on each turn.",
+      model: "openai/gpt-5.4",
+      name: "deliver-state-delete-agent",
+    });
+    const agentConfig = {
+      ...compiled.agentConfig,
+      channels: { stateful: statefulChannel },
+      experimental: { workflow: { retention: "default" as const } },
+      model: scripted.model,
+      modelContextWindowTokens: 128_000,
+      tools: { read_note: readNoteTool },
+    };
+    const source = createMemoryRuntimeCompiledArtifactsSource({
+      agentConfig,
+      appRoot: compiled.hostMetadata.appRoot,
+      hostMetadata: compiled.hostMetadata,
+      id: "deliver-state-delete-test",
+      metadata: null,
+      modelMetadata: EMPTY_MODEL_METADATA,
+    });
+    const runtime = createHostedWorldActorRuntime({ compiledArtifactsSource: source, world });
+    cleanups.push(() => runtime.close());
+
+    const created = await runtime.createSession({
+      adapter: { kind: "channel:stateful" },
+      auth: aliceAuth,
+      channelName: "stateful",
+      delivery: { channelKind: "stateful", channelName: "stateful", deliveryId: "state-set-1" },
+      input: { message: "set" },
+    });
+    await waitForDeliverySettled(runtime, created.sessionId, "state-set-1");
+    expect(observedNotes).toEqual(["persisted-value"]);
+
+    const cleared = await runtime.dispatchSession({
+      command: {
+        auth: aliceAuth,
+        delivery: { channelKind: "stateful", channelName: "stateful", deliveryId: "state-clear-2" },
+        kind: "send",
+        payload: { message: "clear" },
+      },
+      sessionId: created.sessionId,
+    });
+    expect(cleared.status).toBe("accepted");
+    await waitForDeliverySettled(runtime, created.sessionId, "state-clear-2");
+    expect(observedNotes).toEqual(["persisted-value", undefined]);
+  });
+
+  it("resolves defineParentSandbox() and prebuilt artifacts via agent.sandbox() on subagent runtimes", async () => {
+    const { world } = openInstalledLocalWorld();
+    const prepareSpy = vi.fn(async () => ({ prepared: true }));
+    const startedSessionIds: string[] = [];
+    const provider = defineSandboxProvider({
+      environment: () => ({
+        async onSessionEnd() {},
+        prepare: prepareSpy,
+        async resume(context) {
+          return mockSandbox({ id: context.session.id }).connection;
+        },
+        async start(context) {
+          startedSessionIds.push(context.session.id);
+          return {
+            connection: mockSandbox({ id: context.session.id }).connection,
+            state: { id: context.session.id },
+          };
+        },
+      }),
+      name: "parent-inheritance-test-provider",
+    });
+    const parentEnv = provider.environment();
+    const probeTool = defineTool({
+      description: "Touch the shared sandbox.",
+      execute: async (_input, ctx) => {
+        await ctx.getSandbox();
+        return { ok: true };
+      },
+      inputSchema: { type: "object", properties: {} },
+    });
+    let childStep = 0;
+    const childScripted = createScriptedModel(() => {
+      childStep += 1;
+      if (childStep === 1) {
+        return { toolCall: { id: "probe-1", input: {}, name: "probe" } };
+      }
+      return { text: "Shared sandbox ok." };
+    });
+    const compiled = await compileFromMemory({
+      instructions: "Root.",
+      model: "openai/gpt-5.4",
+      name: "parent-sandbox-root",
+      subagents: {
+        child: {
+          description: "Child sharing parent sandbox.",
+          instructions: "Call probe.",
+          model: "openai/gpt-5.4",
+        },
+      },
+    });
+    const rawChild = compiled.agentConfig.subagents?.child as Record<string, unknown>;
+    const agentConfig = {
+      ...compiled.agentConfig,
+      experimental: { workflow: { retention: "default" as const } },
+      model: createScriptedModel(["Root."]).model,
+      modelContextWindowTokens: 128_000,
+      sandbox: {
+        environment: parentEnv,
+        select: defineSandbox(() => parentEnv.open()),
+      },
+      subagents: {
+        child: {
+          ...rawChild,
+          model: childScripted.model,
+          modelContextWindowTokens: 128_000,
+          sandbox: defineParentSandbox(),
+          tools: { probe: probeTool },
+        },
+      },
+    };
+    const source = createMemoryRuntimeCompiledArtifactsSource({
+      agentConfig,
+      appRoot: compiled.hostMetadata.appRoot,
+      hostMetadata: compiled.hostMetadata,
+      id: "parent-sandbox-inheritance-test",
+      metadata: null,
+      modelMetadata: EMPTY_MODEL_METADATA,
+      sandboxPreparedArtifacts: createSandboxPreparedArtifactsManifest([
+        {
+          artifact: { prepared: true },
+          nodeId: "__root__",
+          providerName: "parent-inheritance-test-provider",
+        },
+      ]),
+    });
+    const childRuntime = createHostedWorldActorRuntime({
+      compiledArtifactsSource: source,
+      nodeId: "subagents/child",
+      world,
+    });
+    cleanups.push(() => childRuntime.close());
+
+    const handle = await childRuntime.createSession({
+      adapter: {
+        kind: "subagent",
+        state: {
+          callId: "call-parent-1",
+          parentContinuationToken: "parent-cont-1",
+          sandboxSessionId: "parent-session-shared-key",
+          subagentName: "child",
+        },
+      },
+      auth: aliceAuth,
+      delivery: { channelKind: "subagent", channelName: "subagent", deliveryId: "child-probe-1" },
+      input: { message: "Probe parent sandbox" },
+    });
+    const events = await waitForDeliverySettled(childRuntime, handle.sessionId, "child-probe-1");
+    expect(replyTexts(events)).toEqual(["Shared sandbox ok."]);
+    expect(startedSessionIds).toEqual(["parent-session-shared-key"]);
+    expect(prepareSpy).not.toHaveBeenCalled();
+  });
+
+  it("omits ephemeral live progress lines on follow=false getLineStream and rejects unknown sessions with WorkflowRunNotFoundError", async () => {
+    const { world } = openInstalledLocalWorld();
+    const { source } = await createMemorySource({
+      id: "hosted-line-stream-progress-test",
+      model: createScriptedModel([
+        { text: "Alpha beta gamma delta epsilon reply." },
+        { text: "Second turn reply." },
+      ]).model,
+      name: "hosted-line-stream-progress-agent",
+    });
+    const runtime = createHostedWorldActorRuntime({ compiledArtifactsSource: source, world });
+    cleanups.push(() => runtime.close());
+
+    expect(await runtime.getStreamVersion!("missing-session-id")).toBeUndefined();
+    await expect(
+      runtime.getLineStream("missing-session-id", { follow: false }),
+    ).rejects.toMatchObject({ name: "WorkflowRunNotFoundError" });
+    await expect(runtime.getStreamTailInfo!("missing-session-id")).rejects.toMatchObject({
+      name: "WorkflowRunNotFoundError",
+    });
+
+    const created = await runtime.createSession({
+      adapter: { kind: "http" },
+      auth: aliceAuth,
+      delivery: { channelKind: "http", channelName: "http", deliveryId: "line-turn-1" },
+      input: { message: "First message" },
+    });
+    await waitForDeliverySettled(runtime, created.sessionId, "line-turn-1");
+
+    const second = await runtime.dispatchSession({
+      command: {
+        auth: aliceAuth,
+        delivery: { channelKind: "http", channelName: "http", deliveryId: "line-turn-2" },
+        kind: "send",
+        payload: { message: "Second message" },
+      },
+      sessionId: created.sessionId,
+    });
+    expect(second.status).toBe("accepted");
+    await waitForDeliverySettled(runtime, created.sessionId, "line-turn-2");
+
+    const tailInfo = await runtime.getStreamTailInfo!(created.sessionId);
+    const stream = await runtime.getLineStream(created.sessionId, {
+      follow: false,
+      startIndex: 0,
+      tailIndex: Promise.resolve(tailInfo.tailIndex),
+    });
+    const reader = stream.getReader();
+    const lines: unknown[] = [];
+    try {
+      while (true) {
+        const next = await reader.read();
+        if (next.done) break;
+        lines.push(next.value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    expect(lines.length).toBe(tailInfo.tailIndex + 1);
+    expect(lines.some((line) => isStoredLine(line) && isLiveProgress(line))).toBe(false);
+    expect(JSON.stringify(lines)).toContain("Second message");
+  });
+
+  it("stamps $retention=0 on zero-retention runs and reports RunExpiredError after ending", async () => {
+    const { world } = openInstalledLocalWorld();
+    const { source } = await createMemorySource({
+      id: "hosted-zero-retention-test",
+      model: createScriptedModel(["Ephemeral reply."]).model,
+      name: "hosted-zero-retention-agent",
+      retention: 0,
+    });
+    const runtime = createHostedWorldActorRuntime({ compiledArtifactsSource: source, world });
+    cleanups.push(() => runtime.close());
+
+    const created = await runtime.createSession({
+      adapter: { kind: "http" },
+      auth: aliceAuth,
+      delivery: { channelKind: "http", channelName: "http", deliveryId: "ret-turn-1" },
+      input: { message: "Hello ephemeral" },
+    });
+    await waitForDeliverySettled(runtime, created.sessionId, "ret-turn-1");
+
+    const run = await world.runs.get(created.sessionId, { resolveData: "none" });
+    expect(run.attributes?.["$retention"]).toBe("0");
+
+    await runtime.endSession(created.sessionId, "user_reset");
+    expect(await runtime.hasRunnableOwner!(created.sessionId)).toBe(false);
+    await expect(runtime.getStreamTailInfo!(created.sessionId)).rejects.toMatchObject({
+      name: "RunExpiredError",
+    });
+    const coldReader = createHostedWorldActorRuntime({ compiledArtifactsSource: source, world });
+    cleanups.push(() => coldReader.close());
+    await expect(
+      (await coldReader.getLineStream(created.sessionId, { follow: false })).getReader().read(),
+    ).rejects.toMatchObject({
+      name: "RunExpiredError",
+    });
+  });
+
+  it("cancels the parent turn when a relayed child budget request is denied", async () => {
+    const { world } = openInstalledLocalWorld();
+    const { source } = await createMemorySource({
+      id: "hosted-budget-deny-cancel-test",
+      model: createScriptedModel(["Should not finish."]).model,
+      name: "hosted-budget-deny-cancel-agent",
+    });
+    const runtime = createHostedWorldActorRuntime({ compiledArtifactsSource: source, world });
+    cleanups.push(() => runtime.close());
+
+    const parentSessionId = mintWorldRunId(world);
+    const turnId = "turn_parent_budget";
+    const interactionId = "int_budget_1";
+    const seededHarnessSession = withRelays(
+      withPublished(
+        {
+          compaction: {},
+          continuationToken: "parent-budget-token",
+          history: [],
+          sessionId: parentSessionId,
+        },
+        [
+          { data: {}, type: "session.started" },
+          { data: { deliveryId: "d_parent_0" }, type: "delivery.admitted" },
+          {
+            data: { cause: { deliveryId: "d_parent_0" }, follows: null, turnId },
+            type: "turn.started",
+          },
+          {
+            data: {
+              deliveryId: "d_parent_0",
+              parts: [{ kind: "text", text: "Run worker" }],
+              turnId,
+            },
+            type: "delivery.consumed",
+          },
+          {
+            data: {
+              interactionId,
+              origin: { interactionId: "child_budget_1", sessionId: "child_sess_1" },
+              request: {
+                kind: "budget",
+                options: [
+                  { id: "approve", label: "Approve" },
+                  { id: DENY_OPTION_ID, label: "Deny" },
+                ],
+                prompt: "Extend session budget?",
+              },
+              subject: { turnId },
+            },
+            scope: { turnId },
+            type: "interaction.opened",
+          },
+        ],
+      ),
+      {
+        [interactionId]: {
+          childContinuationToken: "child-budget-token-missing",
+          childSessionInbox: { sessionId: "child_sess_1" },
+        },
+      },
+    );
+    const specVersion = requireFencedWorld(world);
+    const io = createRunIo(
+      { queueNamespace: "hosted-budget-deny-cancel-agent", world },
+      specVersion,
+    );
+    const seededRecord = {
+      ...createInitialSessionRecord(parentSessionId, Date.now()),
+      agentKey: "hosted-budget-deny-cancel-agent",
+      state: seededHarnessSession.state,
+    };
+    const handle = await io.open(parentSessionId, true, { fresh: true, runId: parentSessionId });
+    await io.cas(handle!, () => ({ kind: "write", record: seededRecord, result: undefined }));
+
+    const denied = await runtime.dispatchSession({
+      command: {
+        auth: aliceAuth,
+        delivery: { channelKind: "http", channelName: "http", deliveryId: "d_budget_deny" },
+        kind: "send",
+        payload: {
+          answers: [{ interactionId, optionId: DENY_OPTION_ID }],
+        },
+      },
+      sessionId: parentSessionId,
+    });
+    expect(denied.status).toBe("accepted");
+
+    await until(async () => {
+      const turnState = await runtime.getTurnState!(parentSessionId);
+      return turnState.status === "idle" ? true : undefined;
+    }, "parent turn to be cancelled after relayed budget denial");
   });
 });

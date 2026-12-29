@@ -14,7 +14,7 @@ import type {
 import { McpToolCatalogAgentScopeKey } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import type { StepLifecyclePort, StepLifecycleScope } from "#context/core-host.js";
-import { ContextKey } from "#context/key.js";
+import { ContextKey, resolveKey } from "#context/key.js";
 import {
   AgentIdentityKey,
   AuthKey,
@@ -111,9 +111,13 @@ import { extractSessionIdFromAuthHookToken } from "./oauth-callback.js";
 
 export const CALLBACK_BASE_URL_STATE_KEY = "eve.runtime.callbackBaseUrl";
 export const DEFERRED_PREWARM_DATA_KEY = "eve.runtime.deferredPrewarmData";
+export const DELETED_USER_STATE_KEYS_STATE_KEY = "eve.runtime.deletedUserStateKeys";
 export type DeferredCustomDataPayload = ReturnType<typeof validateCustomDataPayload>;
 export const DeferredPrewarmDataKey = new ContextKey<readonly DeferredCustomDataPayload[]>(
   DEFERRED_PREWARM_DATA_KEY,
+);
+const DeletedUserStateKeysKey = new ContextKey<readonly string[]>(
+  DELETED_USER_STATE_KEYS_STATE_KEY,
 );
 
 export function resolveInstalledEveVersion(): string | undefined {
@@ -180,6 +184,10 @@ export interface RuntimeStepLifecycleOptions {
     sessionId: string,
   ) => Promise<ChannelAdapter | undefined> | ChannelAdapter | undefined;
   readonly resolveChannelRuntime?: () => Runtime | undefined;
+  readonly sandbox?: {
+    readonly nodeId: string;
+    readonly resolve: () => Promise<AgentSandbox | undefined>;
+  };
   readonly schedule?:
     | RuntimeScheduleContext
     | ((sessionId: string | undefined) => RuntimeScheduleContext | undefined);
@@ -438,6 +446,14 @@ export function createRuntimeStepLifecycle(
     releaseActiveStep: () => void,
   ): Promise<StepLifecycleScope> => {
     const stepNow = now ?? (() => Date.now());
+    const deletedUserStateKeys = ctx.get(DeletedUserStateKeysKey);
+    if (deletedUserStateKeys !== undefined) {
+      ctx.delete(DeletedUserStateKeysKey);
+      for (const keyName of deletedUserStateKeys) {
+        const key = resolveKey(keyName);
+        if (key !== undefined) ctx.delete(key);
+      }
+    }
     const activeSessionId = ctx.get(SessionIdKey);
     const channelMetadata =
       ctx.get(ChannelInstrumentationKey) ??
@@ -698,11 +714,13 @@ export function createRuntimeStepLifecycle(
       ctx.setVirtualContext(ChannelKey, resolvedChannelAdapter);
     }
 
-    const sandboxCreated = await createStepSandboxAccess(
-      ctx,
-      hydratedSession,
-      resources?.sandbox ? { nodeId: resources.nodeId, sandbox: resources.sandbox } : undefined,
-    );
+    const sandboxSource =
+      options.sandbox !== undefined
+        ? { nodeId: options.sandbox.nodeId, sandbox: options.sandbox.resolve }
+        : resources?.sandbox
+          ? { nodeId: resources.nodeId, sandbox: resources.sandbox }
+          : undefined;
+    const sandboxCreated = await createStepSandboxAccess(ctx, hydratedSession, sandboxSource);
     const ensuredSandbox = sandboxCreated?.value;
     let trackedSandboxKey: string | undefined;
     if (sandboxCreated) {
@@ -946,15 +964,27 @@ export function createRuntimeStepLifecycle(
           sessionToolStubs.delete(activeSessionId);
           sessionWorkflowRunActivity.delete(activeSessionId);
         }
+        const runTerminalCleanup = async () => {
+          try {
+            await ctx.get(SandboxTerminalCleanupKey)?.(
+              reason === "failed" ? "failed" : "completed",
+            );
+          } catch (error) {
+            lifecycleLog.warn("failed to clean up terminal session sandbox", {
+              error,
+              reason,
+              sessionId: activeSessionId,
+            });
+          }
+        };
         if (!sandboxCreated) {
-          await ctx.get(SandboxTerminalCleanupKey)?.(reason === "failed" ? "failed" : "completed");
+          await runTerminalCleanup();
           return;
         }
         try {
           const current = await sandboxCreated.value.captureState();
-          if (current.session === null && sandboxCreated.value.wasTouched?.() !== true) return;
           if (current.session !== null && isRetiredSandboxSessionState(current.session)) return;
-          await ctx.get(SandboxTerminalCleanupKey)?.(reason === "failed" ? "failed" : "completed");
+          await runTerminalCleanup();
           await syncSandboxState();
         } finally {
           if (trackedSandboxKey !== undefined) {
@@ -1007,11 +1037,13 @@ export function createRuntimeStepLifecycle(
       (input.nodeId !== undefined ? boundNodeResources.get(input.nodeId) : undefined) ??
       primaryNodeResources;
     const sandboxSource =
-      bound?.sandbox !== undefined
-        ? { nodeId: bound.nodeId, sandbox: bound.sandbox }
-        : input.fallbackSandbox !== undefined
-          ? { nodeId: input.nodeId, sandbox: input.fallbackSandbox }
-          : undefined;
+      options.sandbox !== undefined
+        ? { nodeId: options.sandbox.nodeId, sandbox: options.sandbox.resolve }
+        : bound?.sandbox !== undefined
+          ? { nodeId: bound.nodeId, sandbox: bound.sandbox }
+          : input.fallbackSandbox !== undefined
+            ? { nodeId: input.nodeId, sandbox: input.fallbackSandbox }
+            : undefined;
     if (sandboxSource === undefined) return;
     const stopping = pendingIdleStops.get(input.sessionId);
     if (stopping !== undefined) await stopping;

@@ -1,3 +1,4 @@
+import { buildConversationContext } from "#channel/conversation-context.js";
 import type {
   DeliverHookPayload,
   LineStreamOptions,
@@ -10,6 +11,9 @@ import type {
 } from "#channel/types.js";
 import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
+import { ContextContainer } from "#context/container.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
+import { AuthKey, ChannelInstrumentationKey, ParentTraceContextKey } from "#context/keys.js";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
 import {
   registerHost,
@@ -25,7 +29,11 @@ import type { SessionLineStore } from "#shared/session-line-store.js";
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
 import { scopeContinuationToken } from "#execution/request-agent.js";
 import { identifyCommand, inactiveCommandResult } from "#execution/session-commands.js";
-import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
+import {
+  holdSessionAgent,
+  resolveHeldSessionAgent,
+  type SessionAgent,
+} from "#execution/session/session-agent.js";
 import { readBundledCompiledArtifacts } from "#execution/session/runtime-artifacts-source.js";
 import { createStoredLineStore, type StoredLineStore } from "#hosts/fenced/session-lines.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
@@ -43,6 +51,8 @@ import {
   unwrapSingleFrame,
 } from "#hosts/world/world-actor-io.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
+import { initializeSessionInstrumentation } from "#instrumentation/runtime.js";
+import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { createEventReader } from "#protocol/session-lines.js";
@@ -174,10 +184,48 @@ function readStoredLines<T>(
   });
 }
 
-function wrapWorldWithStorage(
+function streamExpiredError(sessionId: string): Error {
+  return Object.assign(new Error(`Session "${sessionId}" has expired.`), {
+    name: "StreamExpiredError",
+  });
+}
+
+function readHeldAgent(id: string, fallback: SessionAgent): SessionAgent {
+  try {
+    return resolveHeldSessionAgent(id);
+  } catch {
+    return fallback;
+  }
+}
+
+function isZeroRetentionSession(agent: SessionAgent | undefined, input: RunInput): boolean {
+  if (agent?.settings.retention === 0) return true;
+  if (agent?.settings.retention === "default") return false;
+  const ctx = new ContextContainer();
+  ctx.set(AuthKey, input.auth);
+  ctx.set(
+    ConversationContextKey,
+    buildConversationContext(input, resolveInstrumentationEnvironment()),
+  );
+  if (input.channelMetadata !== undefined) {
+    ctx.set(ChannelInstrumentationKey, input.channelMetadata);
+  }
+  if (input.parentTraceContext !== undefined) {
+    ctx.set(ParentTraceContextKey, input.parentTraceContext);
+  }
+  const decision = initializeSessionInstrumentation({
+    agentName: agent?.id ?? "agent",
+    ctx,
+  });
+  return !(decision.action === "record" && decision.recordInputs && decision.recordOutputs);
+}
+
+function wrapLocalWorld(
   baseWorld: MemoryWorld,
-  store: StoredLineStore,
+  store: StoredLineStore | undefined,
   zeroRetentionRuns: Set<string>,
+  expiredRuns: Set<string>,
+  scheduleExpire: (runId: string) => void,
 ): WorldPort {
   const mirroredSeq = new Map<string, number>();
   const mirrorQueue = new Map<string, Promise<void>>();
@@ -192,7 +240,9 @@ function wrapWorldWithStorage(
     return next;
   };
   const mirrorChunks = (runId: string, name: string, chunks: readonly Uint8Array[]) => {
-    if (name !== `strm_${runId.slice("wrun_".length)}_eve`) return Promise.resolve();
+    if (store === undefined || name !== `strm_${runId.slice("wrun_".length)}_eve`) {
+      return Promise.resolve();
+    }
     return serialize(runId, async () => {
       let nextSeq = mirroredSeq.get(runId) ?? 0;
       for (const chunk of chunks) {
@@ -215,14 +265,28 @@ function wrapWorldWithStorage(
       async close(runId, name) {
         await baseWorld.streams.close(runId, name);
         if (name !== `strm_${runId.slice("wrun_".length)}_eve`) return;
-        await serialize(runId, async () => {
-          await store.close(runId);
-          mirroredSeq.delete(runId);
-          if (zeroRetentionRuns.has(runId)) {
-            zeroRetentionRuns.delete(runId);
-            await store.expire(runId);
-          }
-        });
+        const shouldExpire = zeroRetentionRuns.delete(runId);
+        if (store !== undefined) {
+          await serialize(runId, async () => {
+            await store.close(runId);
+            mirroredSeq.delete(runId);
+          });
+        }
+        if (shouldExpire) {
+          scheduleExpire(runId);
+        }
+      },
+      async get(runId, name, opts) {
+        if (expiredRuns.has(runId)) throw streamExpiredError(runId);
+        return await baseWorld.streams.get(runId, name, opts);
+      },
+      async getChunks(runId, name, opts) {
+        if (expiredRuns.has(runId)) throw streamExpiredError(runId);
+        return await baseWorld.streams.getChunks(runId, name, opts);
+      },
+      async getInfo(runId, name) {
+        if (expiredRuns.has(runId)) throw streamExpiredError(runId);
+        return await baseWorld.streams.getInfo(runId, name);
       },
       async write(runId, name, chunk) {
         await baseWorld.streams.write(runId, name, chunk);
@@ -251,6 +315,7 @@ export function createLocalRuntime(
   const sessionOwnerHosted = new Map<string, () => HostedWorldActorRuntime>();
   const sessionOwnerLocal = new Map<string, LocalRuntime>();
   const zeroRetentionRuns = new Set<string>();
+  const expiredRuns = new Set<string>();
   const storedLines =
     options.storage !== undefined ? createStoredLineStore(options.storage) : undefined;
   const instanceId = createUlid().toLowerCase();
@@ -262,6 +327,9 @@ export function createLocalRuntime(
   const baseWorld = createMemoryWorld({
     now,
     onRunCreated: (run) => {
+      if (run.attributes?.["$retention"] === "0") {
+        zeroRetentionRuns.add(run.runId);
+      }
       const createdAt = new Date(now());
       releases.push(
         registerInProcessRun(run.runId, () => {
@@ -280,6 +348,7 @@ export function createLocalRuntime(
   const ownerLocalFor = (sessionId: string) => sessionOwnerLocal.get(sessionId) ?? rootRuntime;
   memoryLineStore = {
     async assertReadable(sessionId) {
+      if (expiredRuns.has(sessionId)) throw streamExpiredError(sessionId);
       if (baseWorld.runStatus(sessionId) !== undefined) return;
       if (storedLines !== undefined && (await storedLines.has(sessionId))) return;
       throw Object.assign(new Error(`Session "${sessionId}" not found.`), {
@@ -324,13 +393,34 @@ export function createLocalRuntime(
       return { tailIndex: await rt.getStreamTailIndex(sessionId) };
     },
   };
-  const world: WorldPort =
-    storedLines !== undefined
-      ? wrapWorldWithStorage(baseWorld, storedLines, zeroRetentionRuns)
-      : baseWorld;
-
   const runMailbox = createActorMailbox({ cross, deliveries: stepHost?.deliveries });
   const runTimers = createActorTimers(now);
+  const expirations = new Map<string, () => Promise<void>>();
+  const expireSoon = (sessionId: string) => {
+    let inFlight: Promise<void> | undefined;
+    const expire = () =>
+      (inFlight ??= Promise.resolve()
+        .then(async () => {
+          expiredRuns.add(sessionId);
+          if (storedLines !== undefined) await storedLines.expire(sessionId);
+        })
+        .then(
+          () => void expirations.delete(sessionId),
+          (error: unknown) => {
+            inFlight = undefined;
+            throw error;
+          },
+        ));
+    expirations.set(sessionId, expire);
+    runTimers.schedule(now() + 50, () => void expire().catch(() => undefined));
+  };
+  const world: WorldPort = wrapLocalWorld(
+    baseWorld,
+    storedLines,
+    zeroRetentionRuns,
+    expiredRuns,
+    expireSoon,
+  );
   const toolStubs = createInProcessToolStubs();
   const runtimes = new Map<string, LocalRuntime>();
   const agentRuntimes = new WeakMap<SessionAgent, LocalRuntime>();
@@ -496,10 +586,14 @@ export function createLocalRuntime(
       await Promise.all([...allHosted].map((rt) => rt.close().catch(() => undefined)));
       await baseWorld.close();
       try {
-        if (storedLines !== undefined && zeroRetentionRuns.size > 0) {
-          await Promise.all([...zeroRetentionRuns].map((id) => storedLines.expire(id)));
+        if (zeroRetentionRuns.size > 0) {
+          for (const id of zeroRetentionRuns) expiredRuns.add(id);
+          if (storedLines !== undefined) {
+            await Promise.all([...zeroRetentionRuns].map((id) => storedLines.expire(id)));
+          }
           zeroRetentionRuns.clear();
         }
+        await Promise.all([...expirations.values()].map((expire) => expire()));
       } finally {
         runTimers.dispose();
         for (const release of releases.splice(0)) release();
@@ -512,7 +606,32 @@ export function createLocalRuntime(
   };
 
   const buildRuntime = (cfg: SessionRuntimeConfig): LocalRuntime => {
-    const usesAgentSource = options.agentSource !== undefined && cfg === config;
+    const heldRevisions = new WeakMap<SessionAgent, string>();
+    let heldRevisionSeq = 0;
+    const heldRevisionOf = (agent: SessionAgent): string => {
+      let rev = heldRevisions.get(agent);
+      if (rev === undefined) {
+        rev = `held:${heldRevisionSeq++}`;
+        heldRevisions.set(agent, rev);
+      }
+      return rev;
+    };
+    const initialRuntimeRef =
+      cfg === config && options.agentSource === undefined && cfg.agent?.reference.kind === "runtime"
+        ? { agent: cfg.agent, id: cfg.agent.reference.id }
+        : undefined;
+    const effectiveAgentSource: (() => LocalAgentRevision) | undefined =
+      cfg !== config
+        ? undefined
+        : options.agentSource !== undefined
+          ? options.agentSource
+          : initialRuntimeRef !== undefined
+            ? () => {
+                const currentAgent = readHeldAgent(initialRuntimeRef.id, initialRuntimeRef.agent);
+                return { agent: currentAgent, revision: heldRevisionOf(currentAgent) };
+              }
+            : undefined;
+    const usesAgentSource = effectiveAgentSource !== undefined;
     if (cfg.agent?.reference.kind === "runtime") releases.push(holdSessionAgent(cfg.agent));
     const agentId = cfg.compiledArtifactsSource?.agentId;
     const queueNamespace = `local-${instanceId}-${namespaceCounter++}`;
@@ -569,7 +688,13 @@ export function createLocalRuntime(
     const ensureRevisionRuntime = (rev: LocalAgentRevision): HostedWorldActorRuntime => {
       let rt = revisionRuntimes.get(rev.revision);
       if (rt === undefined) {
-        if (rev.agent.reference.kind === "runtime") releases.push(holdSessionAgent(rev.agent));
+        const revRef = rev.agent.reference;
+        if (
+          revRef.kind === "runtime" &&
+          (options.agentSource !== undefined || readHeldAgent(revRef.id, rev.agent) === rev.agent)
+        ) {
+          releases.push(holdSessionAgent(rev.agent));
+        }
         rt = createHosted(
           {
             agent: rev.agent,
@@ -583,11 +708,11 @@ export function createLocalRuntime(
           {
             autoRegisterQueueHandler: false,
             codeRevision: rev.revision,
-            observedRevision: () => options.agentSource!().revision,
+            observedRevision: () => effectiveAgentSource!().revision,
             onCodeUpgraded: (sessionId, targetRevision) => {
               sessionRevision.set(sessionId, targetRevision);
               forgetSessionLive(sessionId);
-              ensureRevisionRuntime(options.agentSource!());
+              ensureRevisionRuntime(effectiveAgentSource!());
             },
           },
         );
@@ -604,7 +729,9 @@ export function createLocalRuntime(
         const rev = sessionId !== undefined ? sessionRevision.get(sessionId) : undefined;
         const target =
           (rev !== undefined ? revisionRuntimes.get(rev) : undefined) ??
-          (options.agentSource ? ensureRevisionRuntime(options.agentSource()) : undefined);
+          (effectiveAgentSource !== undefined
+            ? ensureRevisionRuntime(effectiveAgentSource())
+            : undefined);
         if (target === undefined) return undefined;
         return await target.handleQueueMessage(message, meta);
       });
@@ -620,7 +747,7 @@ export function createLocalRuntime(
     };
 
     const defaultHosted = (): HostedWorldActorRuntime => {
-      if (usesAgentSource) return ensureRevisionRuntime(options.agentSource!());
+      if (usesAgentSource) return ensureRevisionRuntime(effectiveAgentSource!());
       if (isBundled) return syncBundledHosted();
       staticHosted ??= createHosted(cfg);
       return staticHosted;
@@ -650,7 +777,7 @@ export function createLocalRuntime(
     const maybeUpgradeBeforeSend = async (sessionId: string): Promise<void> => {
       if (!usesAgentSource) return;
       const pinnedRev = sessionRevision.get(sessionId);
-      const latest = options.agentSource!();
+      const latest = effectiveAgentSource!();
       if (pinnedRev === undefined || pinnedRev === latest.revision) return;
       const pinnedRt = revisionRuntimes.get(pinnedRev);
       if (pinnedRt === undefined || pinnedRt.stepsRunning(sessionId) > 0) return;
@@ -671,7 +798,7 @@ export function createLocalRuntime(
     let exposed!: LocalRuntime;
     const baseRuntime: LocalRuntime = {
       async createSession(input: RunInput): Promise<RunHandle> {
-        const latest = usesAgentSource ? options.agentSource!() : undefined;
+        const latest = usesAgentSource ? effectiveAgentSource!() : undefined;
         const rt = latest !== undefined ? ensureRevisionRuntime(latest) : defaultHosted();
         const handle = await rt.createSession(input);
         if (handle.claimedContinuation !== false) {
@@ -681,7 +808,7 @@ export function createLocalRuntime(
               const rev = sessionRevision.get(handle.sessionId);
               return (
                 (rev !== undefined ? revisionRuntimes.get(rev) : undefined) ??
-                ensureRevisionRuntime(options.agentSource!())
+                ensureRevisionRuntime(effectiveAgentSource!())
               );
             });
           } else if (isBundled) {
@@ -691,7 +818,7 @@ export function createLocalRuntime(
           }
           sessionOwnerLocal.set(handle.sessionId, exposed);
           const effectiveAgent = latest?.agent ?? cfg.agent;
-          if (storedLines !== undefined && effectiveAgent?.settings.retention === 0) {
+          if (isZeroRetentionSession(effectiveAgent, input)) {
             zeroRetentionRuns.add(handle.sessionId);
           }
         }
@@ -755,6 +882,7 @@ export function createLocalRuntime(
       },
 
       async getEventStream(sessionId, streamOptions) {
+        if (expiredRuns.has(sessionId)) throw streamExpiredError(sessionId);
         if (await hasFallbackStored(sessionId)) {
           return readStoredLines<SessionStreamEvent>(storedLines!, sessionId, streamOptions, () => {
             const reader = createEventReader();
@@ -769,6 +897,7 @@ export function createLocalRuntime(
       },
 
       async getLineStream(sessionId, streamOptions) {
+        if (expiredRuns.has(sessionId)) throw streamExpiredError(sessionId);
         if (await hasFallbackStored(sessionId)) {
           return readStoredLines<unknown>(
             storedLines!,
@@ -781,6 +910,7 @@ export function createLocalRuntime(
       },
 
       async getStreamTailIndex(sessionId) {
+        if (expiredRuns.has(sessionId)) throw streamExpiredError(sessionId);
         if (await hasFallbackStored(sessionId)) {
           return await storedLines!.tail(sessionId);
         }
@@ -788,6 +918,7 @@ export function createLocalRuntime(
       },
 
       async getStreamTailInfo(sessionId) {
+        if (expiredRuns.has(sessionId)) throw streamExpiredError(sessionId);
         if (await hasFallbackStored(sessionId)) {
           return { tailIndex: await storedLines!.tail(sessionId) };
         }
