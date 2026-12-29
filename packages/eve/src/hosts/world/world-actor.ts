@@ -1978,6 +1978,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           throw new Error(`WorldActor could not open session "${sessionId}".`);
         }
         const attemptKey = `${handle.runId}:${deliveryId}:${crypto.randomUUID()}`;
+        if (handle.created === true) markVerifiedRun(handle.runId);
         const canSpeculateEnqueue = agentKey === undefined || verifiedRunIds.has(handle.runId);
         let claim: Claim;
         let sent: WorldQueueResult | undefined;

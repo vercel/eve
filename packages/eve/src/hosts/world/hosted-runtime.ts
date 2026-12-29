@@ -819,7 +819,11 @@ export function createHostedWorldActorRuntime(
     }
 
     const sessionId = mintWorldRunId(world);
-    const createSessionOptions: CreateSessionOptions = { attributes, runId: sessionId };
+    const createSessionOptions: CreateSessionOptions = {
+      attributes,
+      fresh: true,
+      runId: sessionId,
+    };
 
     if (hasContinuation) {
       try {

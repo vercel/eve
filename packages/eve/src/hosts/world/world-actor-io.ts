@@ -131,6 +131,7 @@ export interface RunHandle {
   readonly token: string;
   readonly sessionId: string;
   readonly cipher: WorldCipher;
+  readonly created?: true;
   readonly streamName: string;
   readonly chunks: SessionStorage;
 }
@@ -194,6 +195,7 @@ export function mintWorldRunId(world: Pick<WorldPort, "createRunId">): string {
 
 export interface CreateSessionOptions {
   readonly attributes?: Readonly<Record<string, unknown>>;
+  readonly fresh?: true;
   readonly runId?: string;
 }
 
@@ -613,8 +615,8 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
 
   const resolveDeploymentId = async (): Promise<string> =>
     config.deploymentId ??
-    (await world.getDeploymentId?.().catch(() => undefined)) ??
     globalThis.process?.env?.VERCEL_DEPLOYMENT_ID ??
+    (await world.getDeploymentId?.().catch(() => undefined)) ??
     "eve";
 
   const handleFor = async (
@@ -656,13 +658,16 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     createOptions?: CreateSessionOptions,
   ): Promise<RunHandle | undefined> => {
     const token = `${TOKEN_PREFIX}${sessionId}`;
-    const hook = await world.hooks.getByToken(token).catch((error: unknown) => {
-      if (errorNamed(error, "HookNotFoundError")) return undefined;
-      throw error;
-    });
+    const skipLookup = create && createOptions?.fresh === true;
+    const hook = skipLookup
+      ? undefined
+      : await world.hooks.getByToken(token).catch((error: unknown) => {
+          if (errorNamed(error, "HookNotFoundError")) return undefined;
+          throw error;
+        });
     let runId = hook?.runId;
     let existingRun: WorldRun | undefined;
-    if (runId === undefined && isDirectWorldRunId(sessionId)) {
+    if (!skipLookup && runId === undefined && isDirectWorldRunId(sessionId)) {
       const candidate = await world.runs
         .get(sessionId, { resolveData: "none" })
         .catch((error: unknown) => {
@@ -737,7 +742,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         } catch (startError) {
           if (!isSuperseded(startError)) throw startError;
         }
-        return handle;
+        return { ...handle, created: true as const };
       } catch (error) {
         const winner = (error as { conflictingRunId?: unknown }).conflictingRunId;
         if (!errorNamed(error, "HookConflictError") || typeof winner !== "string") throw error;
