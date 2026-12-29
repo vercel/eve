@@ -386,7 +386,7 @@ async function ensureMatchingSignOff(headline, body) {
   const allowedNames = new Set([login]);
   if (viewer.name) allowedNames.add(viewer.name.trim().toLowerCase());
   const matched = trailers.some((trailer) => {
-    if (!allowedNames.has(trailer.name.trim().toLowerCase())) return false;
+    if (!allowedNames.has(trailer.name.toLowerCase())) return false;
     const email = trailer.email.toLowerCase();
     if (allowedEmails.has(email)) return true;
     return !email.endsWith("@users.noreply.github.com");
@@ -417,10 +417,10 @@ function parseSignedOffBy(headline, body) {
   const text = [headline, body].filter(Boolean).join("\n\n");
   if (!text) return [];
   const trailers = [];
-  const pattern = /^Signed-off-by:\s*(.+?)\s*<([^<>\s]+)>\s*$/gim;
+  const pattern = /^Signed-off-by: (.*) <(.*)>\s*$/gim;
   let match;
   while ((match = pattern.exec(text)) !== null) {
-    trailers.push({ name: match[1].trim(), email: match[2].trim() });
+    trailers.push({ name: match[1], email: match[2] });
   }
   return trailers;
 }

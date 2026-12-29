@@ -356,6 +356,43 @@ test("rejects mismatched Signed-off-by trailer after a --- separator", async () 
   await assert.rejects(git(remote, "rev-parse", "--verify", "refs/heads/feature"));
 });
 
+test("preserves DCO whitespace matching rules across single and multiple sign-offs", async () => {
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+
+  // Extra space after colon makes DCO see name " Alice" instead of "Alice"
+  await assert.rejects(
+    publish(work, ["-b", "Signed-off-by:  Alice <alice@example.test>"]),
+    (error: unknown) => {
+      const { code, stderr } = error as { code: number; stderr: string };
+      assert.equal(code, 1);
+      assert.match(stderr, /Signed-off-by trailer does not match/u);
+      return true;
+    },
+  );
+
+  // Missing space before < is ignored by DCO, leaving only the wrong sign-off
+  await assert.rejects(
+    publish(work, [
+      "-b",
+      "Signed-off-by: Wrong <bad@example.test>\nSigned-off-by: Alice<alice@example.test>",
+    ]),
+    (error: unknown) => {
+      const { code, stderr } = error as { code: number; stderr: string };
+      assert.equal(code, 1);
+      assert.match(stderr, /Signed-off-by trailer does not match/u);
+      return true;
+    },
+  );
+
+  // Valid multiple-signature control: DCO accepts when any matching sign-off is present
+  const { stdout } = await publish(work, [
+    "-b",
+    "Signed-off-by: Wrong <bad@example.test>\nSigned-off-by: Alice <alice@example.test>",
+  ]);
+  assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
+});
+
 test("fails closed before writes when viewer identity lookup errors", async () => {
   await writeFile(join(work, "file.txt"), "edited\n");
   await git(work, "add", "file.txt");
