@@ -1,3 +1,4 @@
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import type { Runtime } from "#channel/types.js";
 import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { SESSION_AGENT_ATTRIBUTE, unscopeContinuationToken } from "#execution/request-agent.js";
@@ -33,9 +34,17 @@ export function withLegacyContinuations(
     },
     async dispatchContinuation(input) {
       if (!(await scoped.resolveContinuation(input.continuationToken))) {
-        const owner = await legacy(input.continuationToken);
-        if (owner)
-          return runtime.dispatchSession({ sessionId: owner.sessionId, command: input.command });
+        const { command, successor } = input;
+        const replaceable =
+          command.kind === "send" && successor !== undefined && !command.payload.answers?.length;
+        const owner = await legacy(input.continuationToken, { runnable: replaceable });
+        if (owner) {
+          try {
+            return await runtime.dispatchSession({ sessionId: owner.sessionId, command });
+          } catch (error) {
+            if (!replaceable || !SessionStrandedError.is(error)) throw error;
+          }
+        }
       }
       return scoped.dispatchContinuation(input);
     },

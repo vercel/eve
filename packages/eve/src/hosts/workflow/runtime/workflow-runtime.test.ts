@@ -534,6 +534,57 @@ describe("createWorkflowRuntime#resolveContinuation", () => {
     await expect(beta.resolveContinuation("slack:C1:1700.001")).resolves.toBeUndefined();
   });
 
+  it.each([false, true])(
+    "falls back to scoped delivery for a stranded mapped thread (inbox present: %s)",
+    async (present) => {
+      vi.stubEnv("EVE_LEGACY_SESSION_OWNERS", JSON.stringify({ retired: "route:/sales" }));
+      const runtime = createWorkflowRuntime({
+        compiledArtifactsSource: { kind: "bundled", agentId: "route:/sales" },
+      });
+      const token = "slack:C1:retired";
+      const inbox = sessionInboxHookToken(sessionCommandHookToken("retired"));
+      const deleted = Object.assign(new Error("Deployment not found"), {
+        name: "RunKeyFetchError",
+        status: 404,
+      });
+      getHookByTokenMock.mockImplementation(async (key: string) => {
+        if (key === sessionInboxHookToken(token)) return currentSessionHook(key, "retired");
+        if (key === inbox && present)
+          return {
+            runId: "retired",
+            get metadata() {
+              return Promise.reject(deleted);
+            },
+          };
+        throw new HookNotFoundError(key);
+      });
+      getRunRecordMock.mockResolvedValue({
+        runId: "retired",
+        attributes: { "$eve.version": "1.27.0", "$eve.type": "session" },
+      });
+      resumeHookMock.mockImplementation(async (key: string) => {
+        if (key === inbox) throw deleted;
+        throw new HookNotFoundError(key);
+      });
+      await expect(
+        runtime.dispatchContinuation({
+          continuationToken: token,
+          command: { kind: "send", payload: { message: "hello" } },
+          successor: {
+            adapter: { kind: "slack" },
+            auth: null,
+            input: { message: "hello" },
+            continuationToken: token,
+          },
+        }),
+      ).resolves.toEqual({ status: "session_not_active" });
+      expect(resumeHookMock).toHaveBeenCalledWith(
+        sessionInboxHookToken("slack@route%3A%2Fsales:C1:retired"),
+        expect.anything(),
+      );
+    },
+  );
+
   it("resumes a mapped pre-1.28 thread by verified session id only on a scoped miss", async () => {
     vi.stubEnv("EVE_LEGACY_SESSION_OWNERS", JSON.stringify({ old: "route:/sales" }));
     const scoped = (agentId: string) =>
@@ -541,7 +592,11 @@ describe("createWorkflowRuntime#resolveContinuation", () => {
     const sales = scoped("route:/sales");
     const token = "slack:C1:thread";
     getHookByTokenMock.mockImplementation(async (key: string) => {
-      if (key === sessionInboxHookToken(token)) return currentSessionHook(key, "old");
+      if (
+        key === sessionInboxHookToken(token) ||
+        key === sessionInboxHookToken(sessionCommandHookToken("old"))
+      )
+        return currentSessionHook(key, "old");
       if (key === sessionInboxHookToken("slack:C2:other"))
         return currentSessionHook(key, "unmapped");
       throw new HookNotFoundError(key);
