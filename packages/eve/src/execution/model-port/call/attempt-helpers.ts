@@ -19,6 +19,7 @@ import {
   type CallAttemptMeta,
   type CallAttemptRequest,
   type HarnessStack,
+  type HydrateModelReference,
 } from "#definitions/harness/stack.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
@@ -372,6 +373,7 @@ export async function resolveAttemptModel(
   resolveRuntimeModel: StepRuntime["config"]["resolveModel"],
   modelCredentials: NonNullable<StepRuntime["hostPorts"]["auth"]>["modelCredentials"],
   nativeCompaction?: StepRuntime["hostPorts"]["provider"]["nativeCompaction"],
+  hydrateModelReference?: HydrateModelReference,
 ): Promise<AttemptModelTarget> {
   if (override === undefined || override === base.reference.id || override === base.model)
     return base;
@@ -379,6 +381,16 @@ export async function resolveAttemptModel(
     typeof override === "string" ? await resolveRuntimeModel({ id: override }) : override,
     modelCredentials,
   );
+  const rawReference: RuntimeModelReference = {
+    id: typeof override === "string" ? override : modelIdentity(loaded.model).modelId,
+  };
+  const reference =
+    hydrateModelReference !== undefined
+      ? await hydrateModelReference(
+          rawReference,
+          typeof override === "string" ? undefined : loaded.model,
+        )
+      : rawReference;
   return definedFields<AttemptModelTarget>({
     model: loaded.model,
     profile: resolveBaseModelProfile(
@@ -386,9 +398,7 @@ export async function resolveAttemptModel(
       undefined,
       nativeCompaction?.nativeFor(modelIdentity(loaded.model)),
     ),
-    reference: {
-      id: typeof override === "string" ? override : modelIdentity(loaded.model).modelId,
-    },
+    reference,
     renew: loaded.renew,
     scoped: loaded.scoped,
   });
@@ -439,6 +449,7 @@ export async function resolveModelSwitchTarget(
     runtime.config.resolveModel,
     runtime.hostPorts.auth?.modelCredentials,
     runtime.hostPorts.provider.nativeCompaction,
+    runtime.config.harness.hydrateModelReference,
   );
   const snapshot = snapshotOf(active);
   let { catalog, instructions, tools } = base;

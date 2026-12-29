@@ -6,9 +6,11 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import * as eve from "eve";
+import * as eveChannels from "eve/channels";
 import * as eveChannelsAuth from "eve/channels/auth";
 import * as eveChannelsEve from "eve/channels/eve";
 import * as eveEvals from "eve/evals";
+import * as eveExperimentalHarness from "eve/experimental/harness";
 import { defineInstrumentation } from "eve/instrumentation";
 import { installCompiledArtifactsOverride } from "eve/internal/compiled-artifacts-override";
 import * as eveProgrammaticSourceLoader from "eve/internal/programmatic-source-loader";
@@ -24,9 +26,11 @@ const HOST_SCHEME = "eve-host:";
 
 const hostModules: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
   eve,
+  "eve/channels": eveChannels,
   "eve/channels/auth": eveChannelsAuth,
   "eve/channels/eve": eveChannelsEve,
   "eve/evals": eveEvals,
+  "eve/experimental/harness": eveExperimentalHarness,
   "eve/internal/programmatic-source-loader": eveProgrammaticSourceLoader,
 };
 const hostLoadedSpecifiers = new Set([

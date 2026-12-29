@@ -23,7 +23,7 @@ import type {
 import type { RemoteAgentDefinition } from "#definitions/authoring/remote-agent.js";
 import type { ScheduleDefinition } from "#definitions/authoring/schedule.js";
 import type { DynamicSkillResult, SkillDefinition } from "#definitions/authoring/skill.js";
-import type { HarnessLayer } from "#definitions/harness/stack.js";
+import type { HarnessLayer, HydrateModelReference } from "#definitions/harness/stack.js";
 import { isDynamicSentinel, type DynamicSentinel } from "#dynamic/definition.js";
 import {
   bindCoreAgentStepLifecycle,
@@ -270,6 +270,7 @@ export interface PreparedAgentNode {
   readonly dynamicTools: readonly HarnessLayer[];
   readonly hasConnections: boolean;
   readonly hooks: readonly HarnessLayer[];
+  readonly hydrateModelReference?: HydrateModelReference;
   readonly memory: readonly HarnessLayer[];
   readonly modelLayers: readonly HarnessLayer[];
   readonly parentModelLayer?: HarnessLayer;
@@ -580,6 +581,7 @@ export function lowerAgentConfigNode(
     defaultTools: def.defaultTools,
     eagerToolExecution: def.experimental?.eagerToolExecution === true ? true : undefined,
     harness,
+    hydrateModelReference: prepared.hydrateModelReference,
     id: prepared.agentId,
     instructions: prepared.staticInstructionsSystem.length
       ? prepared.staticInstructionsSystem

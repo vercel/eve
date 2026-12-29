@@ -70,7 +70,12 @@ import {
   coreToolDefinition,
   webSearchHarnessToolDefinition,
 } from "#definitions/harness/context.js";
-import type { HarnessLayer, ModelChoice, ToolEntry } from "#definitions/harness/stack.js";
+import type {
+  HarnessLayer,
+  HydrateModelReference,
+  ModelChoice,
+  ToolEntry,
+} from "#definitions/harness/stack.js";
 import { createSessionAgent } from "#definitions/session-agent.js";
 import { dynamicEvaluate, isDynamicSentinel } from "#dynamic/definition.js";
 import { createCoreAgent, type CoreAgentInput } from "#embed/core-agent.js";
@@ -576,59 +581,72 @@ function collectAgentModelRosterTools(
   return rosterTools;
 }
 
-function hydratedStaticModelLayer(input: {
-  readonly base: RuntimeModelReference;
-  readonly id: string;
-  readonly label: string;
-  readonly modelMetadata: () => Promise<ModelMetadata>;
-  readonly purpose: "compaction" | "turn";
-  readonly target: string | EveLanguageModel;
-}): HarnessLayer {
-  const { base, id, label, modelMetadata, purpose, target } = input;
-  const model = typeof target === "string" ? undefined : toAiSdkLanguageModel(target);
-  let cached: Promise<RuntimeModelReference> | undefined;
-  const hydrate = (): Promise<RuntimeModelReference> => {
-    if (base.contextWindowTokens !== undefined) return Promise.resolve(base);
+function createModelReferenceHydrator(
+  modelMetadata: () => Promise<ModelMetadata>,
+): HydrateModelReference {
+  let cached: Promise<ModelMetadata> | undefined;
+  const load = (): Promise<ModelMetadata> => {
     if (cached !== undefined) return cached;
     const pending = Promise.resolve()
       .then(() => modelMetadata())
       .then(
         (metadata) => {
-          if (metadata.models.length === 0) {
-            if (cached === pending) cached = undefined;
-            return base;
-          }
-          const entry =
-            typeof target === "string"
-              ? lookupCatalogModelBySlug(metadata, target)
-              : target.provider.split(".")[0] === "gateway"
-                ? lookupCatalogModelBySlug(metadata, target.modelId)
-                : lookupCatalogModelByProviderModelId(metadata, target.provider, target.modelId);
-          if (entry === null) return base;
-          return definedFields<RuntimeModelReference>({
-            ...base,
-            contextWindowTokens: entry.contextWindowTokens,
-            maxOutputTokens: base.maxOutputTokens ?? entry.maxOutputTokens,
-          });
+          if (metadata.models.length === 0 && cached === pending) cached = undefined;
+          return metadata;
         },
         () => {
           if (cached === pending) cached = undefined;
-          return base;
+          return EMPTY_MODEL_METADATA;
         },
       );
     cached = pending;
     return pending;
   };
+  return async (reference, model) => {
+    if (reference.contextWindowTokens !== undefined) return reference;
+    const metadata = await load();
+    if (metadata.models.length === 0) return reference;
+    const isRuntimeModel =
+      model !== undefined && !isDefinedModel(model) && isRuntimeLanguageModel(model);
+    const routesThroughGateway = isRuntimeModel && model.provider.split(".")[0] === "gateway";
+    const entry = isRuntimeModel
+      ? routesThroughGateway
+        ? lookupCatalogModelBySlug(metadata, model.modelId)
+        : lookupCatalogModelByProviderModelId(metadata, model.provider, model.modelId)
+      : lookupCatalogModelBySlug(metadata, reference.id);
+    if (entry === null) return reference;
+    const id =
+      isRuntimeModel && !routesThroughGateway && !reference.id.includes("/")
+        ? entry.slug
+        : reference.id;
+    return definedFields<RuntimeModelReference>({
+      ...reference,
+      contextWindowTokens: entry.contextWindowTokens,
+      id,
+      maxOutputTokens: reference.maxOutputTokens ?? entry.maxOutputTokens,
+    });
+  };
+}
+
+function staticModelSlotLayer(input: {
+  readonly base: RuntimeModelReference;
+  readonly id: string;
+  readonly label: string;
+  readonly purpose: "compaction" | "turn";
+  readonly target: string | EveLanguageModel;
+}): HarnessLayer {
+  const { base, id, label, purpose, target } = input;
+  const choice: ModelChoice =
+    typeof target === "string"
+      ? { reference: base }
+      : { model: toAiSdkLanguageModel(target), reference: base };
   return {
     id,
     label,
-    resolveModel: async (run, below) => {
-      if ((purpose === "compaction") !== (run.where.model?.purpose === "compaction")) {
-        return await below();
-      }
-      const reference = await hydrate();
-      return model === undefined ? { reference } : { model, reference };
-    },
+    resolveModel: async (run, below) =>
+      (purpose === "compaction") !== (run.where.model?.purpose === "compaction")
+        ? await below()
+        : choice,
   };
 }
 
@@ -667,11 +685,10 @@ function buildInlineModelLayers(
   const compactionModelRef = resolveCompactionModelReference(def.compaction);
   if (compactionModelRef !== undefined) {
     layers.push(
-      hydratedStaticModelLayer({
+      staticModelSlotLayer({
         base: compactionModelRef,
         id: "eve.model.compaction",
         label: "agent.ts#compaction.model",
-        modelMetadata,
         purpose: "compaction",
         target: def.compaction!.model as string | EveLanguageModel,
       }),
@@ -697,7 +714,7 @@ function buildInlineModelLayers(
     (!isDynamicModelDefinition(def.model) && isRuntimeLanguageModel(def.model))
   ) {
     layers.push(
-      hydratedStaticModelLayer({
+      staticModelSlotLayer({
         base: definedFields<RuntimeModelReference>({
           ...def.modelOptions,
           contextWindowTokens: def.modelContextWindowTokens,
@@ -706,7 +723,6 @@ function buildInlineModelLayers(
         }),
         id: "eve.model",
         label: "agent.ts#model",
-        modelMetadata,
         purpose: "turn",
         target: def.model,
       }),
@@ -1009,6 +1025,7 @@ function createServerLoweringHooks(
   const workflowRuns = options.workflowRuns === true;
   const durableWorkflow = lifecycle === undefined;
   const modelMetadata = options.modelMetadata ?? loadInlineModelMetadata;
+  const hydrateModelReference = createModelReferenceHydrator(modelMetadata);
   const sandboxByNode = new Map<string, ParentSandboxRef>();
 
   const findParentSandbox = (nodeId: string): ParentSandboxRef | undefined => {
@@ -1314,6 +1331,7 @@ function createServerLoweringHooks(
         dynamicTools,
         hasConnections: base.hasConnections,
         hooks: hookLayers,
+        hydrateModelReference,
         memory: [
           ...resolvedMemory.map((e) => memoryLayer(e, memoryOptions)),
           ...resolvedMemory

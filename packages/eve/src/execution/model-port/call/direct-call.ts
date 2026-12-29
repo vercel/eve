@@ -132,10 +132,18 @@ export async function createDirectModelCaller(
     undefined,
     nativeCompaction?.nativeFor(modelIdentity(model)),
   );
+  const rawReference = reference ?? { id: modelIdentity(model).modelId };
+  const hydratedReference =
+    config.harness.hydrateModelReference !== undefined
+      ? await config.harness.hydrateModelReference(
+          rawReference,
+          typeof which === "string" || which === undefined ? undefined : model,
+        )
+      : rawReference;
   const baseTarget = definedFields<AttemptModelTarget>({
     model,
     profile,
-    reference: reference ?? { id: modelIdentity(model).modelId },
+    reference: hydratedReference,
     renew,
     scoped,
   });
@@ -360,6 +368,7 @@ export async function createDirectModelCaller(
             config.resolveModel,
             runtime.hostPorts.auth?.modelCredentials,
             nativeCompaction,
+            config.harness.hydrateModelReference,
           );
           return {
             model: snapshotOf(active),
