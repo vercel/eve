@@ -36,6 +36,7 @@ import {
   readRecordDirect,
   unchargedChildUsage,
   withSubagentTasks,
+  type ChildSessionRecord,
   type ChildSessionRuntimeOverrides,
   type CoreActorRuntime,
   type SubagentTaskRef,
@@ -284,25 +285,49 @@ export function createCoreActorRuntime(
   const tasksOf = async (sid: string): Promise<readonly SubagentTaskRef[]> => {
     if (!canHaveChildren()) return [];
     const out: SubagentTaskRef[] = [];
-    for (const { children, ownerId } of await listChildGroups(options.storage, sid)) {
+    const groups = await listChildGroups(options.storage, sid);
+    const recordsByChildId = new Map<
+      string,
+      { readonly ownerId: string; readonly rec: ChildSessionRecord }
+    >();
+    for (const { children, ownerId } of groups) {
+      for (const rec of Object.values(children)) {
+        recordsByChildId.set(rec.childSessionId, { ownerId, rec });
+      }
+    }
+    for (const { children, ownerId } of groups) {
       const ownerRec = await readRecordDirect(options.storage, ownerId);
       const ownerActiveTurn = ownerRec?.state
         ? activeTurnIdOf(storedProjection(ownerRec.state))
         : undefined;
       for (const [taskId, rec] of Object.entries(children)) {
         if (rec.closed) continue;
-        const route =
-          rec.route.length > baseRoute.length ? rec.route.slice(baseRoute.length) : [rec.target];
-        const childOverrides = childOverridesOf(rec);
-        const child = route.reduce<CoreActorRuntime | undefined>(
-          (c, s, idx) =>
-            c?.subagent?.(
-              s,
-              idx === route.length - 1 ? childOverrides : undefined,
-              idx === route.length - 1 ? rec.childSessionId : undefined,
-            ),
-          self,
-        );
+        const hops: ChildSessionRecord[] = [rec];
+        let cursor = ownerId;
+        while (cursor !== sid) {
+          const parentEntry = recordsByChildId.get(cursor);
+          if (!parentEntry) break;
+          hops.unshift(parentEntry.rec);
+          cursor = parentEntry.ownerId;
+        }
+        const child =
+          cursor === sid
+            ? hops.reduce<CoreActorRuntime | undefined>(
+                (c, hop) => c?.subagent?.(hop.target, childOverridesOf(hop), hop.childSessionId),
+                self,
+              )
+            : (rec.route.length > baseRoute.length
+                ? rec.route.slice(baseRoute.length)
+                : [rec.target]
+              ).reduce<CoreActorRuntime | undefined>(
+                (c, s, idx, arr) =>
+                  c?.subagent?.(
+                    s,
+                    idx === arr.length - 1 ? childOverridesOf(rec) : undefined,
+                    idx === arr.length - 1 ? rec.childSessionId : undefined,
+                  ),
+                self,
+              );
         if (!child) continue;
         const orphanedManual =
           rec.onSettle === "manual" &&

@@ -820,5 +820,122 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
     expect(runtime.subagent?.("agent", dynamicOverride("p0"), p0ChildId)).not.toBe(
       rebuiltAfterStop,
     );
+
+    const stableOverride = (idx: number) => ({
+      model: `openai/gpt-5.4-stable-${idx}`,
+      reasoning: "high" as const,
+    });
+    const stableChildId = "stable-parent-0::sub::task-0";
+    const stableFirst = runtime.subagent?.("agent", stableOverride(0), stableChildId);
+    expect(stableFirst).toBeDefined();
+    for (let i = 1; i <= 40; i++) {
+      runtime.subagent?.("agent", stableOverride(i), `stable-parent-${i}::sub::task-${i}`);
+    }
+    expect(runtime.subagent?.("agent", stableOverride(0), stableChildId)).toBe(stableFirst);
+
+    await runtime.stopTasks("stable-parent-0");
+    expect(runtime.subagent?.("agent", stableOverride(0), stableChildId)).not.toBe(stableFirst);
+    for (let i = 1; i <= 40; i++) {
+      await runtime.stopTasks(`stable-parent-${i}`);
+    }
+  });
+
+  it("keeps inline grandchildren under stable-override children reachable for approvals and teardown after LRU churn", async () => {
+    const storage = memory();
+    const grandchild = {
+      defaultTools: false as const,
+      description: "Inline grandchild requiring approval.",
+      model: createScriptedModel([{ toolCall: { id: "gc-1", input: {}, name: "gate" } }, "gc-ok"])
+        .model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        gate: defineTool({
+          approval: () => "user-approval",
+          description: "Gated action.",
+          execute: async () => "approved",
+          inputSchema: z.object({}),
+        }),
+      },
+    };
+    const harness = defineHarness({
+      tools: {
+        open_override_child: defineTool({
+          description: "Open a child with a stable model override.",
+          execute: async (_input, ctx) => {
+            await ctx.sessions!.open("worker", {
+              agent: "worker",
+              onSettle: "deliver",
+              reasoning: "high",
+              relayApprovals: "human",
+            });
+            await ctx.sessions!.send("worker", "spawn grandchild");
+            return "started";
+          },
+          inputSchema: z.object({}),
+        }),
+        spawn_inline_grandchild: defineTool({
+          description: "Open an inline grandchild.",
+          execute: async (_input, ctx) => {
+            await ctx.sessions!.open("leaf", {
+              agent: grandchild,
+              onSettle: "deliver",
+              relayApprovals: "human",
+            });
+            await ctx.sessions!.send("leaf", "run gated tool");
+            return "spawned";
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness,
+        model: createScriptedModel([
+          { toolCall: { id: "p-1", input: {}, name: "open_override_child" } },
+          "waiting",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          worker: {
+            defaultTools: false,
+            description: "Worker that opens an inline grandchild.",
+            harness,
+            model: createScriptedModel([
+              { toolCall: { id: "w-1", input: {}, name: "spawn_inline_grandchild" } },
+              "worker-waiting",
+            ]).model,
+            modelContextWindowTokens: 128_000,
+          },
+        },
+      },
+      sessionId: "grandchild-parent",
+      storage,
+    });
+
+    await session.send("go");
+    const grandchildId = "grandchild-parent::sub::worker::sub::leaf";
+    await expect
+      .poll(async () => (await session.runtime.pending("grandchild-parent")).length)
+      .toBe(1);
+
+    for (let i = 1; i <= 40; i++) {
+      session.runtime.subagent?.(
+        "worker",
+        { model: `openai/gpt-5.4-stable-${i}`, reasoning: "high" },
+        `churn-${i}::sub::worker`,
+      );
+    }
+
+    const pendingAfterChurn = await session.runtime.pending("grandchild-parent");
+    expect(pendingAfterChurn).toHaveLength(1);
+    expect(pendingAfterChurn[0]?.sessionId).toBe(grandchildId);
+
+    for (let i = 1; i <= 40; i++) {
+      await session.runtime.stopTasks(`churn-${i}`);
+    }
+    await session.runtime.stopTasks("grandchild-parent");
+    expect(await session.runtime.pending("grandchild-parent")).toEqual([]);
   });
 });

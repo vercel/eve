@@ -765,28 +765,27 @@ export function createChildSessionsHost<
         runtimes.get(target)!)
       );
     }
-    if (
+    if (childSessionId !== undefined) {
+      const live = liveChildRuntimes.get(childSessionId);
+      if (live !== undefined) return live;
+    }
+    const isDynamicBinding =
       overrides.model !== undefined &&
       typeof overrides.model !== "string" &&
-      overrides.model.dynamicBinding !== undefined
-    ) {
-      if (childSessionId !== undefined) {
-        const live = liveChildRuntimes.get(childSessionId);
-        if (live !== undefined) return live;
-        const created = adapter.child(target, def, [...baseRoute, target], overrides);
-        liveChildRuntimes.set(childSessionId, created);
-        return created;
-      }
-      return adapter.child(target, def, [...baseRoute, target], overrides);
-    }
-    const key = stableOverrideKey(target, overrides);
-    const cached = overrideRuntimes.get(key);
-    if (cached !== undefined) return cacheBounded(overrideRuntimes, key, cached);
-    return cacheBounded(
-      overrideRuntimes,
-      key,
-      adapter.child(target, def, [...baseRoute, target], overrides),
-    );
+      overrides.model.dynamicBinding !== undefined;
+    const rt = isDynamicBinding
+      ? adapter.child(target, def, [...baseRoute, target], overrides)
+      : (() => {
+          const key = stableOverrideKey(target, overrides);
+          const cached = overrideRuntimes.get(key);
+          return cacheBounded(
+            overrideRuntimes,
+            key,
+            cached ?? adapter.child(target, def, [...baseRoute, target], overrides),
+          );
+        })();
+    if (childSessionId !== undefined) liveChildRuntimes.set(childSessionId, rt);
+    return rt;
   };
   const readMap = async (pid: string, store?: SessionStore) =>
     readChildSessionsState(
@@ -1157,12 +1156,7 @@ export function createChildSessionsHost<
                 ...(toolName !== undefined && { toolName }),
                 turnId: env.store?.position().turnId,
               };
-        if (
-          openOverrides?.model !== undefined &&
-          typeof openOverrides.model !== "string" &&
-          openOverrides.model.dynamicBinding !== undefined &&
-          !liveChildRuntimes.has(rec.childSessionId)
-        ) {
+        if (openOverrides !== undefined && !liveChildRuntimes.has(rec.childSessionId)) {
           liveChildRuntimes.set(rec.childSessionId, child);
         }
         const turnId = env.store?.position().turnId;
