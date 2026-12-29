@@ -313,6 +313,32 @@ function paginate<T>(
   };
 }
 
+const MEDIA_TYPE_BY_EXTENSION: Readonly<Record<string, string>> = {
+  csv: "text/csv",
+  gif: "image/gif",
+  html: "text/html",
+  jpeg: "image/jpeg",
+  jpg: "image/jpeg",
+  json: "application/json",
+  md: "text/markdown",
+  pdf: "application/pdf",
+  png: "image/png",
+  svg: "image/svg+xml",
+  txt: "text/plain",
+  webp: "image/webp",
+  xml: "application/xml",
+  zip: "application/zip",
+};
+
+function inferMediaType(filename: string): string {
+  const dot = filename.lastIndexOf(".");
+  if (dot <= 0 || dot === filename.length - 1) return "application/octet-stream";
+  const ext = filename.slice(dot + 1).toLowerCase();
+  return Object.hasOwn(MEDIA_TYPE_BY_EXTENSION, ext)
+    ? MEDIA_TYPE_BY_EXTENSION[ext]!
+    : "application/octet-stream";
+}
+
 function buildFileUrl(origin: string, id: string, name: string): string {
   return `${origin}/files/${id}/${encodeURIComponent(name)}`;
 }
@@ -699,7 +725,7 @@ export function createSlackSimulator(options: SlackSimulatorOptions = {}): Slack
       bytes,
       ...(input.channelId !== undefined && { channelId: input.channelId }),
       id,
-      mediaType: input.mediaType ?? "application/octet-stream",
+      mediaType: input.mediaType ?? inferMediaType(input.name),
       name: input.name,
       ...(input.threadTs !== undefined && { threadTs: input.threadTs }),
       title: input.title ?? input.name,
