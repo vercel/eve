@@ -920,7 +920,7 @@ export async function drainMatches(
       if (boardErrorCode(error) === "no_registration") return [];
       throw error;
     });
-  const [watchGrants, self] = await Promise.all([
+  const [grantsResult, selfResult] = await Promise.allSettled([
     session !== undefined && resolve === undefined
       ? traceBoardSpan("board.wake.grants", { "board.key": target.key, "board.targets": 1 }, () =>
           sessionFor({ profile: watchProfile, can: target.can }),
@@ -928,6 +928,10 @@ export async function drainMatches(
       : Promise.resolve(undefined),
     deployment.me(),
   ]);
+  if (grantsResult.status === "rejected") throw grantsResult.reason;
+  if (selfResult.status === "rejected") throw selfResult.reason;
+  const watchGrants = grantsResult.value;
+  const self = selfResult.value;
   const firstPull = await traceBoardSpan(
     "board.wake.pull",
     { "board.key": target.key },
@@ -992,6 +996,7 @@ async function mapWithConcurrency<T, R>(
   const results = Array.from<R>({ length: items.length });
   let next = 0;
   let failed = false;
+  let failure: unknown;
   const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
     while (!failed && next < items.length) {
       const index = next;
@@ -999,12 +1004,13 @@ async function mapWithConcurrency<T, R>(
       try {
         results[index] = await fn(items[index]!);
       } catch (error) {
+        if (!failed) failure = error;
         failed = true;
-        throw error;
       }
     }
   });
   await Promise.all(workers);
+  if (failed) throw failure;
   return results;
 }
 

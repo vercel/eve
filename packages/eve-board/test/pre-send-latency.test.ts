@@ -373,6 +373,91 @@ test("multi-tenant resolvedDeliveries bounds concurrent grant checks to 8 while 
   }
 });
 
+test("multi-tenant resolvedDeliveries waits for in-flight grant checks on rejection across multiple matches", async () => {
+  const { as } = await startBoard();
+  await runTool(
+    defineBoardWatchTool(settings),
+    { channel: "work", instructions: "Handle it." },
+    { callId: "w1" },
+  );
+  for (let message = 0; message < 10; message += 1) {
+    await as("alice", "/messages", { channel: "work", text: `Batch ${message}` });
+  }
+
+  const targets = Array.from({ length: 24 }, (_, index) => ({
+    can: "all" as const,
+    profile: `agent-${String(index).padStart(2, "0")}`,
+    sessionAddress: `agent-${String(index).padStart(2, "0")}:t1`,
+  }));
+
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  let started = 0;
+  const sent: string[] = [];
+
+  const dispatched = await drainMatches({
+    from: fakeFrom((address) => void sent.push(address)),
+    resolve: () => targets,
+    session: async ({ profile }) => {
+      started += 1;
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      try {
+        if (profile === "agent-00") {
+          throw new Error("grant check failed");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return { can: "all", profile };
+      } finally {
+        inFlight -= 1;
+      }
+    },
+    settings: settings(),
+    wait: 25,
+  });
+
+  assert.equal(dispatched, 0);
+  assert.equal(sent.length, 0);
+  assert.equal(inFlight, 0);
+  assert.ok(maxConcurrent <= 8, `expected maxConcurrent <= 8, got ${maxConcurrent}`);
+  assert.ok(started <= 80, `expected at most 8 checks started per match, got ${started}`);
+});
+
+test("drainMatches waits for in-flight initial grants to settle when deployment.me() rejects", async () => {
+  await startBoard();
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (new URL(request.url).pathname.endsWith("/me")) {
+      return new Response("{}", { status: 500 });
+    }
+    return await inner(request);
+  };
+
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await assert.rejects(
+      drainMatches({
+        from: fakeFrom(() => undefined),
+        session: async ({ profile }) => {
+          inFlight += 1;
+          maxConcurrent = Math.max(maxConcurrent, inFlight);
+          try {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            return { can: "all", profile };
+          } finally {
+            inFlight -= 1;
+          }
+        },
+        settings: { profile: "me-down-settle" },
+      }),
+    );
+    assert.equal(inFlight, 0);
+  }
+  assert.equal(maxConcurrent, 1);
+});
+
 test("wake and deliver record distinct pre-send and send OpenTelemetry spans", async () => {
   const recorded: { readonly name: string; readonly attributes: Record<string, unknown> }[] = [];
   const tracer = {
