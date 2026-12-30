@@ -192,7 +192,7 @@ describe("resolveNitroCompiledArtifactsSource", () => {
     });
   });
 
-  it("hydrates the deployment hostedAgentId onto legacy bundled session sources without affecting already-scoped or override sources", async () => {
+  it("hydrates hostedAgentId and hostedLegacyAgentNames onto legacy bundled session sources without affecting already-scoped or override sources", async () => {
     await withScopedRuntimeSession(async () => {
       const { agentConfig, hostMetadata } = await compileFromMemory({
         model: "openai/gpt-5.4",
@@ -201,6 +201,7 @@ describe("resolveNitroCompiledArtifactsSource", () => {
       installBundledCompiledArtifacts({
         agentConfig,
         hostedAgentId: "route:/eve/sales",
+        hostedLegacyAgentNames: ["sales-agent"],
         hostMetadata,
       });
 
@@ -210,6 +211,7 @@ describe("resolveNitroCompiledArtifactsSource", () => {
       expect(legacyCtx.get(SessionAgentKey)?.source).toEqual({
         agentId: "route:/eve/sales",
         kind: "bundled",
+        legacyAgentNames: ["sales-agent"],
         sandboxScope: "test-scope",
       });
       expect(resolveSubscriptionTarget(legacyCtx).agentId).toBe("route:/eve/sales");
@@ -218,6 +220,7 @@ describe("resolveNitroCompiledArtifactsSource", () => {
         source: {
           agentId: "route:/eve/sales",
           kind: "bundled",
+          legacyAgentNames: ["sales-agent"],
           sandboxScope: "test-scope",
         },
       });
@@ -226,6 +229,7 @@ describe("resolveNitroCompiledArtifactsSource", () => {
         compiledArtifactsSource: { agentId: "route:/eve/other", kind: "bundled" },
       });
       expect(alreadyScoped.source?.agentId).toBe("route:/eve/other");
+      expect(alreadyScoped.source?.legacyAgentNames).toBeUndefined();
 
       const memoryOverride = await resolveSessionAgentFromSource({
         compiledArtifactsSource: {
@@ -239,6 +243,7 @@ describe("resolveNitroCompiledArtifactsSource", () => {
         },
       });
       expect(memoryOverride.source?.agentId).toBeUndefined();
+      expect(memoryOverride.source?.legacyAgentNames).toBeUndefined();
     });
   });
 });

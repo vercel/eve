@@ -7,7 +7,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildStaticManifest } from "#compiler/build-manifest.js";
 import type { StaticAgentEntry } from "#execution/session/runtime-artifacts-source.js";
 import { getInstrumentationProviders } from "#instrumentation/providers.js";
-import { writeCompiledArtifactsFiles } from "#internal/nitro/host/compiled-artifacts.js";
+import {
+  writeCompiledArtifactsData,
+  writeCompiledArtifactsFiles,
+} from "#internal/nitro/host/compiled-artifacts.js";
 import {
   EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
   EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
@@ -266,7 +269,12 @@ describe("writeCompiledArtifactsFiles", () => {
     await writeCompiledArtifactsFiles({
       compileResult,
       defaultWorkflowWorld: "local",
+      outDir,
+    });
+    await writeCompiledArtifactsData({
+      compileResult,
       hostedAgentId: "workspace:skills-agent",
+      hostedLegacyAgentNames: ["skills-agent"],
       outDir,
     });
     await rm(app.agentRoot, { force: true, recursive: true });
@@ -283,10 +291,11 @@ describe("writeCompiledArtifactsFiles", () => {
     await expect(readFile(stagedChecklist, "utf8")).resolves.toBe(
       "# Checklist\n- Verify sources\n",
     );
-    const { agentEntryData, hostedAgentId } = JSON.parse(
+    const { agentEntryData, hostedAgentId, hostedLegacyAgentNames } = JSON.parse(
       await readFile(join(outDir, "compiled-artifacts-data.json"), "utf8"),
     );
     expect(hostedAgentId).toBe("workspace:skills-agent");
+    expect(hostedLegacyAgentNames).toEqual(["skills-agent"]);
     const agentEntry = (await import(
       pathToFileURL(join(outDir, "compiled-artifacts-agent-entry.mjs")).href
     )) as {

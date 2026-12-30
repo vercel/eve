@@ -244,7 +244,7 @@ export async function buildApplication(
   let preserveWorkspaceForRecovery = false;
   let built: BuiltApplicationOutput;
   try {
-    built = await buildApplicationInWorkspace(workspace, project, options, profiler);
+    built = await buildApplicationInWorkspace(workspace, options, profiler);
   } catch (error) {
     preserveWorkspaceForRecovery = error instanceof RecoverablePublicationError;
     throw error;
@@ -275,15 +275,20 @@ interface BuiltApplicationOutput {
 
 async function buildApplicationInWorkspace(
   workspace: ApplicationBuildWorkspace,
-  project: { readonly agentRoot: string; readonly appRoot: string },
   options: ApplicationBuildOptions,
   profiler: ApplicationBuildProfiler | undefined,
 ): Promise<BuiltApplicationOutput> {
+  const preparedHost = await measureBuildPhase(profiler, "host.prepare", () =>
+    prepareProductionApplicationHost(workspace),
+  );
   const isVercelBuild = isVercelEnvironment();
 
   const servicePrefix = isVercelBuild
     ? await measureBuildPhase(profiler, "vercel.service-prefix.resolve", () =>
-        resolveEveServicePrefixForVercelFunctionOutput(project.appRoot, project.agentRoot),
+        resolveEveServicePrefixForVercelFunctionOutput(
+          preparedHost.appRoot,
+          preparedHost.compileResult.project.agentRoot,
+        ),
       )
     : undefined;
   const normalizedServicePrefix = normalizePublicRoutePrefix(servicePrefix);
@@ -299,12 +304,6 @@ async function buildApplicationInWorkspace(
     );
   }
   const publicRoutePrefix = options.publicRoutePrefix ?? inferredPublicRoutePrefix;
-  const preparedHost = await measureBuildPhase(profiler, "host.prepare", () =>
-    prepareProductionApplicationHost(workspace, {
-      ...(publicRoutePrefix !== undefined && { publicRoutePrefix }),
-      ...(options.workspaceMember !== undefined && { workspaceMember: options.workspaceMember }),
-    }),
-  );
   const vercelService = servicePrefix !== undefined || options.vercelServiceOutput !== undefined;
   if (vercelService) {
     warnUnreachableVercelServiceChannelRoutes(preparedHost.compileResult.hostMetadata);
@@ -347,11 +346,12 @@ async function buildApplicationInWorkspace(
           await prewarmAppSandboxes(prewarmInput);
         }
       });
-      await refreshProductionCompiledArtifacts(
-        preparedHost,
-        workspace.host.artifactsDir,
-        spec.agentId,
-      );
+    }
+    if (compiledArtifactsSource !== undefined || spec.agentId !== undefined) {
+      await refreshProductionCompiledArtifacts(preparedHost, workspace.host.artifactsDir, {
+        hostedAgentId: spec.agentId,
+        hostedLegacyAgentNames: spec.legacyAgentNames,
+      });
     }
     await buildNitroOutput(nitro, profiler, "nitro");
     if (servicePrefix !== undefined) {
