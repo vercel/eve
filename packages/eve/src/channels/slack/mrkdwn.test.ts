@@ -8,14 +8,14 @@ import {
 
 describe("formatPromptMrkdwn", () => {
   it("escapes the label and converts a web URL with parentheses and a title", () => {
-    expect(formatPromptMrkdwn('Use [issue & <!here>](https://example.com/a_(b) "Issue")?')).toBe(
-      "Use <https://example.com/a_(b)|issue &amp; &lt;!here&gt;>?",
-    );
+    expect(
+      formatPromptMrkdwn('Use [issue & <!here>](https://example.com/a_(b)?q=**literal** "Issue")?'),
+    ).toBe("Use <https://example.com/a_(b)?q=**literal**|issue &amp; &lt;!here&gt;>?");
   });
 
   it("leaves code examples, escaped links, and non-web destinations literal", () => {
     const prompt = [
-      "`[example](https://example.com)`",
+      "`[**example**](https://example.com)`",
       "\\[escaped](https://example.com)",
       "[other](ftp://example.com)",
       "[ambiguous|label](https://example.com)",

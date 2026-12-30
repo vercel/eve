@@ -15,8 +15,19 @@ export function linkSlackEntityIds(input: string): string {
 }
 
 export function formatPromptMrkdwn(prompt: string): string {
-  if (!prompt.includes("](")) return formatPromptText(prompt);
-  return rewriteSlackText(prompt, formatPromptText, escapeSlackText, formatPromptLink);
+  if (!prompt.includes("](")) return markdownBoldToSlackMrkdwn(escapeSlackText(prompt));
+  const opaqueSegments: string[] = [];
+  const mask = (escaped: string) => `<${opaqueSegments.push(escaped) - 1}>`;
+  const maskedPrompt = rewriteSlackText(
+    prompt,
+    escapeSlackText,
+    (literal) => mask(escapeSlackText(literal)),
+    (input, start, end) => mask(formatPromptLink(input, start, end)),
+  );
+  return markdownBoldToSlackMrkdwn(maskedPrompt).replace(
+    /<(\d+)>/gu,
+    (placeholder, index: string) => opaqueSegments[Number(index)] ?? placeholder,
+  );
 }
 
 export function truncatePromptMrkdwn(text: string, maxLength: number): string {
@@ -37,10 +48,6 @@ export function truncatePromptMrkdwn(text: string, maxLength: number): string {
     removed += token.length - label.length;
   }
   return truncate(parts.join("") + text.slice(offset), maxLength, ellipsis);
-}
-
-function formatPromptText(text: string): string {
-  return markdownBoldToSlackMrkdwn(escapeSlackText(text));
 }
 
 function rewriteSlackText(
