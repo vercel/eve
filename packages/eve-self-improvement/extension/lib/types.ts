@@ -347,6 +347,7 @@ export interface Hypothesis {
   hypothesis: string;
   change: string;
   regression: string;
+  paths?: string[];
 }
 /** Real comparable quality, failure, correction, latency, and optional cost measurements. */
 export interface Cohort {

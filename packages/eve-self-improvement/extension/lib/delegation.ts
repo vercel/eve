@@ -59,4 +59,5 @@ export async function authorizeAnalyst(
     active.lease.until <= Date.now()
   )
     throw new Error("No authorized analyst delegation");
+  return active.experiment;
 }

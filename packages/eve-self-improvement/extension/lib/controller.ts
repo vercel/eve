@@ -1,7 +1,14 @@
 import type { ToolContext } from "eve/tools";
 import { z } from "zod";
 import extension from "../extension.js";
-import { digest, hmacSecret, namespace, permitted, type Config } from "./config.js";
+import {
+  digest,
+  hmacSecret,
+  isCandidatePath,
+  namespace,
+  permitted,
+  type Config,
+} from "./config.js";
 import { requesterKey } from "./delegation.js";
 import { ensurePseudonymKey, pseudonym } from "./observe.js";
 import {
@@ -73,6 +80,7 @@ const hypothesis = z.object({
   hypothesis: z.string().min(1).max(4000),
   change: z.string().min(1).max(4000),
   regression: z.string().min(1).max(4000),
+  paths: z.array(z.string()).catch([]),
 });
 const reviewDecision = z.object({
   action: z.enum(["fix", "accept", "wait"]),
@@ -625,7 +633,34 @@ export function codingPayload(e: Experiment) {
 }
 export function analysisPayload(e: Experiment): string {
   const { context, queue: _queue, ...experiment } = { ...e, recoveryRounds: undefined };
-  return JSON.stringify({ experiment, ...context });
+  const { repository, policy } = extension.config;
+  return JSON.stringify({
+    experiment,
+    ...context,
+    applicationDirectory: repository.directory,
+    changePolicy: { protectedPaths: policy.protectedPaths, maxFiles: policy.maxFiles },
+  });
+}
+function preflight(c: Config, parsed: unknown) {
+  const plan = hypothesis.parse(parsed);
+  const { findingId, paths } = plan;
+  if (
+    !paths.length ||
+    paths.length > c.policy.maxFiles ||
+    new Set(paths).size !== paths.length ||
+    paths.some((path) => path !== path.trim() || /^[a-z]:\/|[?*]/i.test(path))
+  )
+    return {
+      findingId,
+      reason: `Missing or invalid file plan: specify 1 to ${c.policy.maxFiles} distinct repository-relative file paths`,
+    };
+  if (paths.some((path) => !isCandidatePath(c, path))) {
+    return {
+      findingId,
+      reason: "A planned file is protected or outside the configured change policy",
+    };
+  }
+  return plan;
 }
 export async function acceptAnalysis(lease: Lease, text: string): Promise<Action> {
   const c = extension.config,
@@ -633,16 +668,25 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
     e = active.experiment;
   const parsed = parseJson(text);
   const declined = noAction.safeParse(parsed);
-  if (declined.success) {
-    if (declined.data.findingId !== e.finding.id)
-      throw new Error("Analyst decision names a different finding");
+  if (!declined.success && (parsed as { decision?: unknown } | null)?.decision === "no-action")
+    throw new Error(
+      `Analyst no-action decision needs findingId and a non-empty reason: ${declined.error.issues.map((issue) => `${issue.path.join(".") || "reply"} ${issue.message}`).join("; ")}`,
+    );
+  const plan = declined.success ? declined.data : preflight(c, parsed);
+  if (plan.findingId !== e.finding.id)
+    throw new Error(
+      `Analyst ${declined.success ? "decision" : "hypothesis"} names a different finding`,
+    );
+  if ("reason" in plan) {
     const db = store(c);
     const savedContext = e.context;
     const remainingQueue = e.queue ?? [];
-    const reason = `No change justified by the evidence: ${declined.data.reason.slice(0, 4000)}`;
+    const reason = declined.success
+      ? `No change justified by the evidence: ${plan.reason.slice(0, 4000)}`
+      : plan.reason;
     const triage: TriageEntry[] = [
       ...(e.triage ?? []),
-      { finding: e.finding, outcome: "no-action", reason: declined.data.reason.slice(0, 400) },
+      { finding: e.finding, outcome: "no-action", reason: plan.reason.slice(0, 400) },
     ];
     const { context: _context, queue: _queue, ...withoutTransient } = e;
     const rejectedExperiment: Experiment = {
@@ -704,7 +748,7 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
         });
       }
       try {
-        await recordInvestigation(c, e, "no-action", declined.data.reason);
+        await recordInvestigation(c, e, "no-action", plan.reason);
       } catch (error) {
         console.error("[self-improvement] investigation record write failed:", {
           error: errorSummary(error),
@@ -715,7 +759,7 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
     active.experiment = rejectedExperiment;
     await save(c, active);
     try {
-      await recordInvestigation(c, e, "no-action", declined.data.reason);
+      await recordInvestigation(c, e, "no-action", plan.reason);
     } catch (error) {
       console.error("[self-improvement] investigation record write failed:", {
         error: errorSummary(error),
@@ -723,13 +767,6 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
     }
     return { action: "done", lease };
   }
-  if ((parsed as { decision?: unknown } | null)?.decision === "no-action")
-    throw new Error(
-      `Analyst no-action decision needs findingId and a non-empty reason: ${declined.error.issues.map((issue) => `${issue.path.join(".") || "reply"} ${issue.message}`).join("; ")}`,
-    );
-  const plan = hypothesis.parse(parsed);
-  if (plan.findingId !== e.finding.id)
-    throw new Error("Analyst hypothesis names a different finding");
   e.hypothesis = plan;
   delete e.context;
   delete e.queue;

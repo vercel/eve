@@ -183,7 +183,7 @@ Only fixed labels or an unavailable marker remain. Reports count coverage and po
 
 Set `transcripts.includeFollowUps(caller, conversation)` to return `true` only for consenting private users. The same call can use two prior task and response labels for 30 minutes. **Cycle readers** can see recurring suspected corrections and stated limitations by distinct people, not verified product gaps. See [follow-up safeguards](https://github.com/vercel/eve/tree/main/packages/eve-self-improvement#follow-up-review).
 
-On complete windows, `Report.correctionOutcomes` groups corrections by root outcome, and `FindingEvidence.correctionAttribution` links them to revisions, root tools, failures and transcript labels. Cycles rank up to 10 diversified findings, advance on `no-action`, and cool down rejections across bases (2–7d) unless they spike.
+On complete windows, `Report.correctionOutcomes` groups corrections by root outcome, and `FindingEvidence.correctionAttribution` links them to revisions, root tools, failures and transcript labels. Cycles rank up to 10 findings, skip declined or policy-blocked plans before coding, and cool down rejections across bases (2–7d) unless they spike.
 
 ## Choose who can run it
 
@@ -253,12 +253,10 @@ for a first run, such as "run self-improvement for the last 24 hours". Inspect
 `last completed cycle` stays pending until a cycle runs, then reports how
 long ago the last one completed.
 
-There is no built-in schedule. After an ad-hoc run, the agent asks whether you
-want recurring runs and, in a chat channel such as Slack, where results should
-go. Choose a cadence that fits your traffic; the schedule is yours, created with
-the host agent's scheduling tools, and runs with your authorization. Under the
-default `owner` policy, the schedule must run privately; channel delivery comes
-from the `report` callback.
+After a manual run the agent can offer recurrence once per conversation if it
+confirms you have no matching schedule. Scheduled runs never prompt. You choose
+the cadence and window. The host schedules runs as you. The default `owner`
+policy requires a private schedule; `report` handles channel delivery.
 
 ## Enable automatic shipping
 
