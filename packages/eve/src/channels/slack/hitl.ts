@@ -12,6 +12,7 @@ import {
   unescapeSlackText,
 } from "@chat-adapter/slack/format";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
+import { formatPromptMrkdwn } from "#channels/slack/mrkdwn.js";
 import type { ButtonStyle } from "#channels/slack/cards.js";
 import type { SlackInteractionCard, SlackInteractionCardParts } from "#channels/slack/renderers.js";
 import { type Answer, parseAnswer, type ValidatedAnswer } from "#shared/input.js";
@@ -467,10 +468,6 @@ export function renderInteractionBlocks(
   return [prompt, ...renderInteractionDetailBlocks(request), block];
 }
 
-function formatPromptMrkdwn(prompt: string): string {
-  return markdownBoldToSlackMrkdwn(escapeSlackText(prompt));
-}
-
 function fitsCard(options: readonly SlackInteractionOption[]): boolean {
   return (
     options.length <= CARD_ACTION_LIMIT &&
@@ -587,7 +584,7 @@ function renderInteractionCardBlock(
   buttons: readonly SlackControlButton[],
 ): Record<string, unknown> {
   const escaped = escapeSlackText(request.request.prompt);
-  const formatted = markdownBoldToSlackMrkdwn(escaped);
+  const formatted = formatPromptMrkdwn(request.request.prompt);
   const bodyText = formatted === escaped ? `*${escaped}*` : formatted;
   const card: Record<string, unknown> = {
     type: "card",

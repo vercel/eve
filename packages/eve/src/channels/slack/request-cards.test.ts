@@ -991,6 +991,24 @@ describe("Slack input request cards", () => {
     expect(update?.body).toMatchObject({ channel: "C1", text: "Answered: Saturday" });
   });
 
+  it("renders Markdown links in a question before and after it is answered", async () => {
+    const { answer, ask, blocksOf, calls } = harness();
+    const question = dayQuestion();
+    const prompt =
+      "Review [the issue](https://example.com/issues/42?a=1&b=2) before picking a day.";
+    await ask({ ...question, request: { ...question.request, prompt } });
+    await answer(question.interactionId, { optionId: "Saturday" });
+
+    const expected =
+      "Review <https://example.com/issues/42?a=1&amp;b=2|the issue> before picking a day.";
+    const [posted] = blocksOf(calls("thread.post")[0]);
+    const [answered] = blocksOf(calls("chat.update")[0]);
+    expect(posted).toMatchObject({ text: { text: expected, type: "mrkdwn" } });
+    expect(answered).toMatchObject({
+      text: { text: `${expected}\n:white_check_mark: *Saturday* by <@U_BOB>`, type: "mrkdwn" },
+    });
+  });
+
   it("ignores cards recorded before the upgrade", async () => {
     const { ask, calls, channel, settle } = harness();
     await ask(approval("a_deploy", "deploy"));

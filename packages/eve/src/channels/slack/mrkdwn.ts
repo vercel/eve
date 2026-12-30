@@ -1,10 +1,33 @@
-import { slackMrkdwnToMarkdown } from "@chat-adapter/slack/format";
+import {
+  escapeSlackText,
+  formatSlackLink,
+  markdownBoldToSlackMrkdwn,
+  slackMrkdwnToMarkdown,
+} from "@chat-adapter/slack/format";
 
 const BARE_USER_ID = /(?<![<A-Za-z0-9])@([UW](?=[A-Z0-9]*[0-9])[A-Z0-9]{8,12})(?![A-Za-z0-9])/gu;
 const BARE_CHANNEL_ID = /(?<![<A-Za-z0-9])#([CG](?=[A-Z0-9]*[0-9])[A-Z0-9]{8,12})(?![A-Za-z0-9])/gu;
 
 export function linkSlackEntityIds(input: string): string {
   if (!input.includes("@") && !input.includes("#")) return input;
+  return rewriteSlackText(input, linkPlainSegment);
+}
+
+export function formatPromptMrkdwn(prompt: string): string {
+  if (!prompt.includes("](")) return formatPromptText(prompt);
+  return rewriteSlackText(prompt, formatPromptText, escapeSlackText, formatPromptLink);
+}
+
+function formatPromptText(text: string): string {
+  return markdownBoldToSlackMrkdwn(escapeSlackText(text));
+}
+
+function rewriteSlackText(
+  input: string,
+  plain: (text: string) => string,
+  literal: (text: string) => string = (text) => text,
+  link?: (input: string, start: number, end: number) => string,
+): string {
   const inlineCodeIndex = input.includes("`") ? buildInlineCodeIndex(input) : undefined;
   let result = "";
   let plainStart = 0;
@@ -12,8 +35,8 @@ export function linkSlackEntityIds(input: string): string {
   while (index < input.length) {
     const fencedEnd = matchFencedCodeBlock(input, index);
     if (fencedEnd !== -1) {
-      result += linkPlainSegment(input.slice(plainStart, index));
-      result += input.slice(index, fencedEnd);
+      result += plain(input.slice(plainStart, index));
+      result += literal(input.slice(index, fencedEnd));
       index = fencedEnd;
       plainStart = index;
       continue;
@@ -22,8 +45,8 @@ export function linkSlackEntityIds(input: string): string {
     if (ch === "`" && inlineCodeIndex !== undefined) {
       const spanEnd = matchInlineCodeSpan(input, index, inlineCodeIndex);
       if (spanEnd !== -1) {
-        result += linkPlainSegment(input.slice(plainStart, index));
-        result += input.slice(index, spanEnd);
+        result += plain(input.slice(plainStart, index));
+        result += literal(input.slice(index, spanEnd));
         index = spanEnd;
         plainStart = index;
         continue;
@@ -34,8 +57,8 @@ export function linkSlackEntityIds(input: string): string {
     if (ch === "<") {
       const angleEnd = matchSlackAngleSpan(input, index);
       if (angleEnd !== -1) {
-        result += linkPlainSegment(input.slice(plainStart, index));
-        result += input.slice(index, angleEnd);
+        result += plain(input.slice(plainStart, index));
+        result += literal(input.slice(index, angleEnd));
         index = angleEnd;
         plainStart = index;
         continue;
@@ -46,8 +69,8 @@ export function linkSlackEntityIds(input: string): string {
     if (ch === "[") {
       const linkEnd = matchMarkdownLink(input, index);
       if (linkEnd !== -1) {
-        result += linkPlainSegment(input.slice(plainStart, index));
-        result += input.slice(index, linkEnd);
+        result += plain(input.slice(plainStart, index));
+        result += link?.(input, index, linkEnd) ?? literal(input.slice(index, linkEnd));
         index = linkEnd;
         plainStart = index;
         continue;
@@ -58,8 +81,8 @@ export function linkSlackEntityIds(input: string): string {
     if (ch === "h" && (input.startsWith("https://", index) || input.startsWith("http://", index))) {
       const urlEnd = matchBareUrl(input, index);
       if (urlEnd !== -1) {
-        result += linkPlainSegment(input.slice(plainStart, index));
-        result += input.slice(index, urlEnd);
+        result += plain(input.slice(plainStart, index));
+        result += literal(input.slice(index, urlEnd));
         index = urlEnd;
         plainStart = index;
         continue;
@@ -67,11 +90,29 @@ export function linkSlackEntityIds(input: string): string {
     }
     index += 1;
   }
-  if (plainStart === 0) return linkPlainSegment(input);
-  if (plainStart < input.length) {
-    result += linkPlainSegment(input.slice(plainStart));
+  return result + plain(input.slice(plainStart));
+}
+
+function formatPromptLink(input: string, start: number, end: number): string {
+  const labelEnd = input.indexOf("](", start + 1);
+  const label = input.slice(start + 1, labelEnd);
+  const destinationStart = skipHorizontalWhitespace(input, labelEnd + 2);
+  const destinationEnd = matchLinkDestination(input, destinationStart);
+  const destination = input.slice(destinationStart, destinationEnd);
+  const url = destination.startsWith("<") ? destination.slice(1, -1) : destination;
+  let escapeStart = start;
+  while (input[escapeStart - 1] === "\\") escapeStart -= 1;
+  if (
+    (start - escapeStart) % 2 !== 0 ||
+    input[start - 1] === "!" ||
+    label.includes("|") ||
+    !/^https?:\/\//iu.test(url) ||
+    /[\s<>|\\]/u.test(url) ||
+    !URL.canParse(url)
+  ) {
+    return escapeSlackText(input.slice(start, end));
   }
-  return result;
+  return formatSlackLink(escapeSlackText(url), label);
 }
 
 function linkPlainSegment(segment: string): string {
