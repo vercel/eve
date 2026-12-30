@@ -15,12 +15,10 @@ export function createEmitChannelEventFn(
   return async (event, input, occurrence) => {
     const [
       { checkEventInput, closestEventsHint, readEventCatalog },
-      { resolutionKey },
-      { legacyHostedChannelEventKeys, legacyHostedResolutionKey },
+      { channelEventKey, resolutionKey },
     ] = await Promise.all([
       import("#execution/subscriptions/event-definitions.js"),
       import("#execution/subscriptions/keys.js"),
-      import("#backcompat/pre-1-28-hosted-agent/index.js"),
     ]);
     const events = catalog === undefined ? [] : await readEventCatalog(catalog);
     const definition = events.find((candidate) => candidate.name === event);
@@ -41,7 +39,7 @@ export function createEmitChannelEventFn(
     const { id, data } = occurrence;
     const delivered = await owners.emit(
       channelName,
-      scopes.flatMap((scope) => legacyHostedChannelEventKeys(event, scope, source)),
+      scopes.map((scope) => channelEventKey(event, scope, source?.agentId)),
       { id, data },
       source,
     );
@@ -56,18 +54,7 @@ export function createEmitChannelEventFn(
           { id, data, resolveEvent: event },
           source,
         );
-        if (queued) return true;
-        const legacyKey = legacyHostedResolutionKey(event, group, source);
-        if (legacyKey !== undefined) {
-          const legacyQueued = await owners.emit(
-            channelName,
-            [legacyKey],
-            { id, data, resolveEvent: event },
-            source,
-          );
-          return delivered || legacyQueued;
-        }
-        return delivered;
+        return delivered || queued;
       }
     }
     return delivered;

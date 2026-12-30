@@ -16,10 +16,9 @@ import {
 import { createLogger, logError } from "#context/logging.js";
 import { resolveSessionAgentFromSource } from "#execution/session/runtime-artifacts-source.js";
 import { subscriptionTargetFromAgent } from "#execution/subscriptions/runtime-target.js";
-import { findOwnerHook, resumeKey, resumeOwner } from "#hosts/workflow/subscriptions/hooks.js";
+import { resumeKey, resumeOwner } from "#hosts/workflow/subscriptions/hooks.js";
 import { getSubscriptionKeyIndex } from "#hosts/workflow/subscriptions/key-index.js";
-import { isOwnedLegacyHostedSession } from "#backcompat/pre-1-28-hosted-agent/index.js";
-import { channelEventKey, openIdempotencyKey } from "#execution/subscriptions/keys.js";
+import { openIdempotencyKey } from "#execution/subscriptions/keys.js";
 import { bindingContext, emitSubscriptionEvent } from "#hosts/workflow/subscriptions/owner.js";
 import { resolveChannelScopes } from "#execution/subscriptions/resolve.js";
 import { readFirstPublished } from "#hosts/workflow/subscriptions/published-outcome.js";
@@ -146,48 +145,17 @@ export async function forwardJoinStep(input: {
   await publishTo(joinAckNamespace(input.ackId), { forwardedTo } satisfies JoinAck);
 }
 
-async function isDeliveryOwnedByOrigin(
-  binding: SubscriptionBinding,
-  source: SubscriptionEvent["origin"]["compiledArtifactsSource"],
-): Promise<boolean> {
-  if (binding.source.kind !== "channel" || source?.agentId === undefined) return true;
-  if (
-    binding.source.key ===
-    channelEventKey(binding.source.event, binding.source.input, source.agentId)
-  ) {
-    return true;
-  }
-  return (
-    source.legacyAgentNames !== undefined &&
-    (await isOwnedLegacyHostedSession(binding.sessionId, source.legacyAgentNames))
-  );
-}
-
 export async function fanOutEventStep(input: {
   readonly bindingIds: readonly string[];
   readonly event: SubscriptionEvent;
 }): Promise<readonly string[]> {
   "use step";
-  const originSource = input.event.origin.compiledArtifactsSource;
-  const checkLegacyOwnership = originSource?.agentId !== undefined;
   const gone = await Promise.all(
-    input.bindingIds.map(async (bindingId) => {
-      if (checkLegacyOwnership) {
-        const hook = await findOwnerHook(bindingId);
-        if (hook === undefined) return bindingId;
-        const binding = (await hook.metadata) as Partial<SubscriptionBinding> | undefined;
-        if (
-          binding?.source !== undefined &&
-          typeof binding.sessionId === "string" &&
-          !(await isDeliveryOwnedByOrigin(binding as SubscriptionBinding, originSource))
-        ) {
-          return undefined;
-        }
-      }
-      return (await resumeOwner(bindingId, { kind: "delivery", event: input.event }))
+    input.bindingIds.map(async (bindingId) =>
+      (await resumeOwner(bindingId, { kind: "delivery", event: input.event }))
         ? undefined
-        : bindingId;
-    }),
+        : bindingId,
+    ),
   );
   return gone.filter((bindingId) => bindingId !== undefined);
 }
@@ -267,7 +235,6 @@ export async function dispatchSubscriptionStep(input: SubscriptionDeliveryInput)
       return;
     }
     const { binding } = input;
-    if (!(await isDeliveryOwnedByOrigin(binding, compiledArtifactsSource))) return;
     const ctx = await deserializeContext(await bindingContext(binding, target));
     await contextStorage.run(ctx, () =>
       subscriptionSource(binding.source.kind).deliver({ ctx, binding, event }),

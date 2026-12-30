@@ -1,6 +1,3 @@
-import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
-import { channelEventKey } from "#execution/subscriptions/keys.js";
-import { withSessionLineStream } from "#testing/session-line-stream.js";
 import { beforeEach, expect, it, vi } from "vitest";
 import { SCOPE_RESOLUTION, SubscriptionRetryError } from "#shared/channel-subscriptions.js";
 import { RetryableError } from "#hosts/workflow/retryable-error.js";
@@ -23,7 +20,6 @@ const mocks = vi.hoisted(() => ({
   attachFactory: vi.fn((_runtime: unknown, _defaults: unknown) => mocks.attach),
   hooks: new Set<string>(),
   getHookByToken: vi.fn(),
-  getWorldRun: vi.fn(),
   resumeHook: vi.fn(async (_token: string, _message: unknown) => {}),
   startWorkflow: vi.fn(async (_reference: unknown, _args: unknown) => ({ runId: "run-new" })),
   startWorkflowOnDeployment: vi.fn(),
@@ -97,7 +93,6 @@ vi.mock("#hosts/workflow/runtime/workflow-references.js", () => ({
 }));
 vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   getHookByToken: mocks.getHookByToken,
-  getWorld: async () => ({ runs: { get: mocks.getWorldRun } }),
   resumeHook: (target: string | { token: string }, message: unknown) =>
     mocks.resumeHook(typeof target === "string" ? target : target.token, message),
 }));
@@ -639,95 +634,4 @@ it("removes a key from the subscription key index without failing when the index
 it("does nothing for the key index steps when no index is installed", async () => {
   await expect(indexKeyStep("token-1")).resolves.toBeUndefined();
   await expect(unindexKeyStep("token-1")).resolves.toBeUndefined();
-});
-
-it("filters pre-1.28 unscoped channel subscription fanout and delivery to the owning hosted agent without consuming foreign seen IDs", async () => {
-  const onEvent = vi.fn(async () => "delivered");
-  useSubscriptions(onEvent);
-  const legacyBinding: SubscriptionBinding = {
-    ...binding,
-    id: "binding-legacy-alpha",
-    sessionId: "wrun_pre128_sub_alpha",
-    source: {
-      event: "checks_finished",
-      input: { pull: 7 },
-      key: channelEventKey("checks_finished", { pull: 7 }),
-      kind: "channel",
-      name: "github",
-      ttlMs: null,
-    },
-  };
-  const ownerToken = subscriptionHookToken(legacyBinding.id);
-  mocks.hooks.add(ownerToken);
-  mocks.getHookByToken.mockImplementation(async (token: string) => {
-    if (token === ownerToken) {
-      return { metadata: Promise.resolve(legacyBinding), runId: "run-legacy-owner", token };
-    }
-    throw notFound();
-  });
-  mocks.getWorldRun.mockResolvedValue({
-    attributes: { [EVE_TYPE_ATTRIBUTE]: "session", [EVE_VERSION_ATTRIBUTE]: "1.27.0" },
-    runId: "wrun_pre128_sub_alpha",
-  });
-
-  const betaEvent = {
-    data: {},
-    id: "evt_shared",
-    origin: {
-      compiledArtifactsSource: {
-        agentId: "route:/eve/beta",
-        appRoot: "/virtual",
-        kind: "disk" as const,
-        legacyAgentNames: ["beta"],
-      },
-      deploymentId: "dpl_beta",
-    },
-  };
-  const alphaEvent = {
-    data: {},
-    id: "evt_shared",
-    origin: {
-      compiledArtifactsSource: {
-        agentId: "route:/eve/alpha",
-        appRoot: "/virtual",
-        kind: "disk" as const,
-        legacyAgentNames: ["alpha"],
-      },
-      deploymentId: "dpl_alpha",
-    },
-  };
-
-  await withSessionLineStream(
-    "wrun_pre128_sub_alpha",
-    [
-      {
-        data: { runtime: { agentId: "alpha", agentName: "alpha", eveVersion: "1.27.0" } },
-        type: "session.started",
-      },
-    ],
-    async () => {
-      await expect(
-        fanOutEventStep({ bindingIds: [legacyBinding.id], event: betaEvent }),
-      ).resolves.toEqual([]);
-      expect(mocks.resumeHook).not.toHaveBeenCalled();
-
-      await expect(
-        fanOutEventStep({ bindingIds: [legacyBinding.id], event: alphaEvent }),
-      ).resolves.toEqual([]);
-      expect(mocks.resumeHook).toHaveBeenCalledExactlyOnceWith(ownerToken, {
-        event: alphaEvent,
-        kind: "delivery",
-      });
-
-      await dispatchSubscriptionStep({ binding: legacyBinding, event: betaEvent });
-      expect(onEvent).not.toHaveBeenCalled();
-
-      await dispatchSubscriptionStep({ binding: legacyBinding, event: alphaEvent });
-      expect(onEvent).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          event: expect.objectContaining({ id: "evt_shared" }),
-        }),
-      );
-    },
-  );
 });

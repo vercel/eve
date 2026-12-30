@@ -12,8 +12,6 @@ import {
 } from "#execution/request-agent.js";
 import { inactiveCommandResult } from "#execution/session-commands.js";
 import { streamSessionEvents } from "#execution/session-event-stream.js";
-import { channelEventKey, resolutionKey } from "#execution/subscriptions/keys.js";
-import type { JsonObject } from "#shared/json.js";
 import { workflowRuns, type WorkflowRunRecord } from "#hosts/runtime/workflow-host.js";
 import { readNonEmptyString } from "#shared/guards.js";
 import { isRunExpired, isRunNotFound } from "#shared/run-errors.js";
@@ -30,34 +28,6 @@ interface LegacySessionRuntime {
 }
 
 const legacySessionRuntimeCache = new Map<string, LegacySessionRuntime>();
-
-function hasLegacyHostedFallback(source?: {
-  readonly agentId?: string;
-  readonly legacyAgentNames?: readonly string[];
-}): source is { readonly agentId: string; readonly legacyAgentNames: readonly string[] } {
-  return (
-    source?.agentId !== undefined &&
-    source.legacyAgentNames !== undefined &&
-    source.legacyAgentNames.length > 0
-  );
-}
-
-export function legacyHostedChannelEventKeys(
-  event: string,
-  input: JsonObject,
-  source?: { readonly agentId?: string; readonly legacyAgentNames?: readonly string[] },
-): readonly string[] {
-  const primary = channelEventKey(event, input, source?.agentId);
-  return hasLegacyHostedFallback(source) ? [primary, channelEventKey(event, input)] : [primary];
-}
-
-export function legacyHostedResolutionKey(
-  event: string,
-  group: JsonObject,
-  source?: { readonly agentId?: string; readonly legacyAgentNames?: readonly string[] },
-): string | undefined {
-  return hasLegacyHostedFallback(source) ? resolutionKey(event, group) : undefined;
-}
 
 function isPreHostedAgentVersion(version: string | undefined): boolean {
   if (version === undefined) return false;
