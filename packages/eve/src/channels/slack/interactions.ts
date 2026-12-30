@@ -37,6 +37,7 @@ import {
 import { readSlackTextObject } from "#channels/slack/inbound-content.js";
 import { settleFreeformCard, settleHitlCard } from "#channels/slack/interaction-cards.js";
 import { authorizeAnswer } from "#channels/slack/answers.js";
+import { isSessionLimitContinuationRequestId } from "#kernel/admission.js";
 import type {
   SlackChannelConfig,
   SlackChannelState,
@@ -584,10 +585,12 @@ async function dispatchBlockAnswers(input: {
   if (response.outcome === "delivered" && input.interaction.ephemeral) {
     const [action] = input.submission.actions;
     const rawLabel = action && answerLabelOf(action);
+    const decoded = action ? decodeHitlActionId(action.actionId) : null;
+    const isApproval =
+      decoded !== null &&
+      (decoded.kind === "tool-approval" || isSessionLimitContinuationRequestId(decoded.requestId));
     const label =
-      (action && decodeHitlActionId(action.actionId)?.kind === "tool-approval"
-        ? settledApprovalLabel(action.value, rawLabel)
-        : rawLabel) ?? "Answered";
+      (isApproval ? settledApprovalLabel(action?.value, rawLabel) : rawLabel) ?? "Answered";
     await settleHitlCard(input.interaction, input.deps, { label, text: label }).catch(
       (error: unknown) => log.warn("failed to show the answer on an ephemeral card", { error }),
     );

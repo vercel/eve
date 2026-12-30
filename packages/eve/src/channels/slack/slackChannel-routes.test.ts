@@ -493,6 +493,26 @@ describe("slackChannel ephemeral request press", () => {
       expected: "Denied",
       name: "a denied tool approval",
     },
+    {
+      action: {
+        action_id: `${ANSWER_ACTION_PREFIX}${route}s_1:1:limit:usage:0:button:0`,
+        text: { text: "Approve", type: "plain_text" },
+        type: "button",
+        value: "approve",
+      },
+      expected: "Approved",
+      name: "an approved budget prompt",
+    },
+    {
+      action: {
+        action_id: `${ANSWER_ACTION_PREFIX}${route}s_1:1:limit:usage:0:button:1`,
+        text: { text: "Stop", type: "plain_text" },
+        type: "button",
+        value: "deny",
+      },
+      expected: "Stop",
+      name: "a stopped budget prompt",
+    },
   ])(
     "replaces the card with $name through its response URL once delivered",
     async ({ action, expected }) => {
