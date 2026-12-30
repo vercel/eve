@@ -11,11 +11,12 @@ import {
   SCHEDULE_DISPATCH_PAYLOAD_VERSION,
   scheduleDispatchPayloadSchema,
 } from "#schedules/internal/verify-delivery.js";
-import type {
-  ScheduleExpression,
-  SchedulePage,
-  ScheduleProvider,
-  ScheduleRecord,
+import {
+  ScheduleAlreadyExistsError,
+  type ScheduleExpression,
+  type SchedulePage,
+  type ScheduleProvider,
+  type ScheduleRecord,
 } from "#schedules/subscription.js";
 import type { ScheduleProviderContext } from "#schedules/provider-types.js";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
@@ -59,16 +60,23 @@ export function vercelScheduleProvider(
     validateExpression: validateVercelExpression,
     async create(context, input) {
       const schedules = await client(context.abortSignal);
-      const schedule: VercelSchedule = await schedules.create({
-        expression: toVercelExpression(input.expression),
-        jitter: input.expression.type === "cron" ? input.expression.jitter : undefined,
-        name: input.name,
-        namespace: context.namespace,
-        payload: createDispatchPayload(context, input.payload),
-        target: { topic: deriveEveScheduleQueueTopic(context.target.key) },
-        timezone: input.expression.timezone,
-      });
-      return fromVercelSchedule(schedule);
+      try {
+        const schedule: VercelSchedule = await schedules.create({
+          expression: toVercelExpression(input.expression),
+          jitter: input.expression.type === "cron" ? input.expression.jitter : undefined,
+          name: input.name,
+          namespace: context.namespace,
+          payload: createDispatchPayload(context, input.payload),
+          target: { topic: deriveEveScheduleQueueTopic(context.target.key) },
+          timezone: input.expression.timezone,
+        });
+        return fromVercelSchedule(schedule);
+      } catch (error) {
+        if (isAlreadyExistsError(error)) {
+          throw new ScheduleAlreadyExistsError(input.name, { cause: error });
+        }
+        throw error;
+      }
     },
     async list(context, input): Promise<SchedulePage> {
       const cursor = input.cursor?.trim() || undefined;
@@ -251,6 +259,16 @@ async function getScheduleOrNull(
     if (isNotFoundError(error)) return null;
     throw error;
   }
+}
+
+function isAlreadyExistsError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    Reflect.get(error, "name") === "SchedulesApiError" &&
+    Reflect.get(error, "status") === 409 &&
+    Reflect.get(error, "code") === "schedule_already_exists"
+  );
 }
 
 function isNotFoundError(error: unknown): boolean {

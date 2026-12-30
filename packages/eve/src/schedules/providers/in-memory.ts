@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import type {
-  ScheduleCreate,
-  ScheduleExpression,
-  ScheduleList,
-  SchedulePatch,
-  SchedulePage,
-  ScheduleProvider,
-  ScheduleRecord,
+import {
+  ScheduleAlreadyExistsError,
+  type ScheduleCreate,
+  type ScheduleExpression,
+  type ScheduleList,
+  type SchedulePatch,
+  type SchedulePage,
+  type ScheduleProvider,
+  type ScheduleRecord,
 } from "#schedules/subscription.js";
 import type { ScheduleProviderContext } from "#schedules/provider-types.js";
 import { parseScheduleLocalDateTime } from "#shared/schedule-timezone.js";
@@ -45,7 +46,7 @@ export function inMemoryScheduleProvider(
       return withOperationResult(operationResults, context.operationId, () => {
         const key = scheduleKey(context, schedule.name);
         if (schedules.has(key)) {
-          throw new Error(`Schedule ${JSON.stringify(schedule.name)} already exists.`);
+          throw new ScheduleAlreadyExistsError(schedule.name);
         }
         const timestamp = now().getTime();
         const record: StoredSchedule = {

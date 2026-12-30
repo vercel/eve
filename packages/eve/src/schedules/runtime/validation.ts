@@ -15,6 +15,21 @@ export function validateScheduleName(name: string): string {
 }
 
 export const MAX_SCHEDULE_DELAY_MINUTES = 525_600;
+export const MAX_SCHEDULE_IDEMPOTENCY_KEY_LENGTH = 256;
+
+export function validateScheduleIdempotencyKey(key: unknown): string | undefined {
+  if (key === undefined) return undefined;
+  if (
+    typeof key !== "string" ||
+    key.trim().length === 0 ||
+    key.length > MAX_SCHEDULE_IDEMPOTENCY_KEY_LENGTH
+  ) {
+    throw new Error(
+      `Schedule idempotencyKey must be a nonempty string of at most ${MAX_SCHEDULE_IDEMPOTENCY_KEY_LENGTH} characters.`,
+    );
+  }
+  return key;
+}
 
 export function resolveScheduleTiming(
   timing: ScheduleTiming,

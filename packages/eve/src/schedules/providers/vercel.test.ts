@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { vercelScheduleProvider } from "#schedules/providers/vercel.js";
+import { ScheduleAlreadyExistsError } from "#schedules/subscription.js";
 import type { ScheduleProviderContext } from "#schedules/provider-types.js";
 
 const oidcToken = `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(
@@ -269,6 +270,59 @@ describe("vercelScheduleProvider", () => {
       });
 
       await expect(provider.delete(context, "once")).rejects.toMatchObject({ status: 409 });
+    });
+  });
+
+  describe("create conflict handling", () => {
+    it("maps 409 schedule_already_exists to ScheduleAlreadyExistsError", async () => {
+      vi.stubEnv("VERCEL", "1");
+      vi.stubEnv("VERCEL_ENV", "production");
+      vi.stubEnv("VERCEL_OIDC_TOKEN", oidcToken);
+      const fetchImpl = vi.fn<typeof fetch>(async () =>
+        Response.json(
+          { error: { code: "schedule_already_exists", message: "Already exists" } },
+          { status: 409 },
+        ),
+      );
+      const provider = vercelScheduleProvider({ fetch: fetchImpl });
+
+      await expect(
+        provider.create(context, {
+          name: "once--key-0123456789abcdef0123456789abcdef",
+          expression: { type: "single", at: "2026-10-01T12:00", timezone: "UTC" },
+          payload: {},
+        }),
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof ScheduleAlreadyExistsError &&
+          error.code === "schedule_already_exists" &&
+          error.scheduleName === "once--key-0123456789abcdef0123456789abcdef" &&
+          error.cause !== undefined,
+      );
+    });
+
+    it("propagates other 409 errors unchanged", async () => {
+      vi.stubEnv("VERCEL", "1");
+      vi.stubEnv("VERCEL_ENV", "production");
+      vi.stubEnv("VERCEL_OIDC_TOKEN", oidcToken);
+      const fetchImpl = vi.fn<typeof fetch>(async () =>
+        Response.json(
+          { error: { code: "schedule_limit_exceeded", message: "Limit exceeded" } },
+          { status: 409 },
+        ),
+      );
+      const provider = vercelScheduleProvider({ fetch: fetchImpl });
+
+      const rejection = provider.create(context, {
+        name: "once",
+        expression: { type: "single", at: "2026-10-01T12:00", timezone: "UTC" },
+        payload: {},
+      });
+      await expect(rejection).rejects.toMatchObject({
+        status: 409,
+        code: "schedule_limit_exceeded",
+      });
+      await expect(rejection).rejects.not.toBeInstanceOf(ScheduleAlreadyExistsError);
     });
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
+import { ScheduleAlreadyExistsError } from "#schedules/subscription.js";
 import type { ScheduleProviderContext } from "#schedules/provider-types.js";
 
 const context = (
@@ -109,5 +110,21 @@ describe("inMemoryScheduleProvider", () => {
     });
     await provider.invoke(context("invoke"), "once");
     expect(deliver).toHaveBeenCalledOnce();
+  });
+
+  it("throws ScheduleAlreadyExistsError when creating a duplicate schedule name", async () => {
+    const provider = inMemoryScheduleProvider();
+    const input = {
+      name: "daily--key-0123456789abcdef0123456789abcdef",
+      expression: { type: "cron" as const, cron: "0 9 * * *" },
+      payload: {},
+    };
+    await provider.create(context("create-1"), input);
+    await expect(provider.create(context("create-2"), input)).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ScheduleAlreadyExistsError &&
+        error.code === "schedule_already_exists" &&
+        error.scheduleName === input.name,
+    );
   });
 });

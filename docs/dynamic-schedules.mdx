@@ -228,4 +228,6 @@ await client.update(created.name, {
 });
 ```
 
+Pass `idempotencyKey` to `client.create()` to enforce at-most-one creation for a `name` within the resolved collection and scope across concurrent workers or lost-response retries. Duplicate keys reject with `ScheduleAlreadyExistsError`.
+
 [Schedule Updates, Providers, Retries, Creator Revalidation, and Payloads](./_parts/dynamic-schedules/providers-retries-delivery.mdx "eve:include")

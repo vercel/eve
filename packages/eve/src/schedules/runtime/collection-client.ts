@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from "#shared/standard-schema.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { AlsContext } from "#context/container.js";
 import { ContextKey, type ContextReader } from "#context/key.js";
@@ -40,6 +40,7 @@ import {
 } from "#schedules/runtime/payload.js";
 import {
   resolveScheduleTiming,
+  validateScheduleIdempotencyKey,
   validateScheduleListLimit,
   validateScheduleName,
 } from "#schedules/runtime/validation.js";
@@ -54,6 +55,7 @@ export interface ScheduleBoundCallContext extends ScheduleScopeContext {
 export interface PreparedScheduleCreate<TPrepared = unknown, TInput = unknown> {
   readonly displayName: string;
   readonly expression: import("#schedules/subscription.js").ScheduleTiming;
+  readonly idempotencyKey?: string;
   readonly envelope: ScheduleEnvelope<TPrepared>;
   readonly input?: TInput;
 }
@@ -243,6 +245,7 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
 
   const prepareCreation = async (input: ScheduleClientCreate<unknown>) => {
     const displayName = validateScheduleName(input.name);
+    const idempotencyKey = validateScheduleIdempotencyKey(input.idempotencyKey);
     await validateTiming(input.expression);
     const { scope, provider } = await resolveNamespace("create", displayName);
     const preparedPayload = await prepareEnvelope(
@@ -255,6 +258,7 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
     const prepared = snapshotPreparedWrite({
       displayName,
       expression: input.expression,
+      ...(idempotencyKey !== undefined && { idempotencyKey }),
       envelope: preparedPayload.envelope,
       ...(preparedPayload.input !== undefined && { input: preparedPayload.input }),
     });
@@ -271,7 +275,16 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
         throw new Error(
           "Schedule creation changed after approval. Request a new creation approval; no schedule was written.",
         );
-      const name = `${prepared.displayName.slice(0, 218)}--${randomUUID()}`;
+      const suffix =
+        prepared.idempotencyKey === undefined
+          ? randomUUID()
+          : deriveIdempotentScheduleSuffix({
+              application: callContext.application,
+              collection: callContext.collection,
+              namespace: provider.namespace,
+              idempotencyKey: prepared.idempotencyKey,
+            });
+      const name = `${prepared.displayName.slice(0, 218)}--${suffix}`;
       const expression = resolveScheduleTiming(input.expression);
       const payload = createScheduleCollectionPayload({
         application: callContext.application,
@@ -407,6 +420,27 @@ function principalReference(
   if (auth.issuer !== undefined) reference.issuer = auth.issuer;
   if (auth.subject !== undefined) reference.subject = auth.subject;
   return reference;
+}
+
+function deriveIdempotentScheduleSuffix(input: {
+  readonly application: string;
+  readonly collection: string;
+  readonly namespace: string;
+  readonly idempotencyKey: string;
+}): string {
+  const digest = createHash("sha256")
+    .update(
+      JSON.stringify([
+        "eve-schedule-create-idempotency-v1",
+        input.application,
+        input.collection,
+        input.namespace,
+        input.idempotencyKey,
+      ]),
+    )
+    .digest("hex")
+    .slice(0, 32);
+  return `key-${digest}`;
 }
 
 function validateScope(scope: ScheduleScopeValue): void {
