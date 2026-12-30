@@ -202,6 +202,35 @@ describe("createJsonSchemaValidator", () => {
     const reused = createJsonSchemaValidator(schema);
     expect(reused(firstHalf)).toEqual(expected);
     expect(reused(secondHalf)).toEqual(expected);
+
+    const refLibrary: Record<string, JsonObject> = {};
+    const refProperties: Record<string, JsonObject> = {};
+    for (let i = 0; i < 600; i += 1) {
+      refLibrary[`a${String(i)}`] = { pattern: `^v${String(i)}$`, type: "string" };
+      refProperties[`p${String(i)}`] = { $ref: `#/x-lib/a${String(i)}` };
+    }
+    const refSchema: JsonObject = {
+      properties: refProperties,
+      type: "object",
+      "x-lib": refLibrary,
+    };
+    expect(createJsonSchemaValidator(refSchema)(secondHalf)).toEqual(expected);
+    const reusedRef = createJsonSchemaValidator(refSchema);
+    expect(reusedRef(firstHalf)).toEqual(expected);
+    expect(reusedRef(secondHalf)).toEqual(expected);
+
+    const heavyRefLibrary: Record<string, JsonObject> = {};
+    const heavyRefProperties: Record<string, JsonObject> = {};
+    for (let i = 0; i < 20; i += 1) {
+      heavyRefLibrary[`h${String(i)}`] = { pattern: `(a{2}){3000}x${String(i)}`, type: "string" };
+      heavyRefProperties[`p${String(i)}`] = { $ref: `#/components/schemas/h${String(i)}` };
+    }
+    const heavyRefSchema: JsonObject = {
+      components: { schemas: heavyRefLibrary },
+      properties: heavyRefProperties,
+      type: "object",
+    };
+    expect(createJsonSchemaValidator(heavyRefSchema)({})).toEqual(expected);
   });
 
   it("does not charge failed per-pattern compiles against the retained NFA state budget", () => {

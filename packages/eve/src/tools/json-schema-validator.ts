@@ -75,6 +75,7 @@ export function createJsonSchemaValidator(
 ): (value: unknown) => StandardSchemaV1.Result<unknown> {
   const { applyDefaults: fill = true, failClosed = false, throwOnLimit = false } = options ?? {};
   const compiledPatterns = new Map<string, CachedPattern>();
+  const compileBudget: RegexCompileBudget = [0, 0];
   let schemaChecked = false;
   let schemaError: string | null = null;
   let schemaLimit = false;
@@ -96,7 +97,7 @@ export function createJsonSchemaValidator(
   return (value) => {
     if (!schemaChecked) {
       schemaChecked = true;
-      const result = validateSchema(schema, compiledPatterns);
+      const result = validateSchema(schema, compiledPatterns, compileBudget);
       if (result === SCHEMA_LIMIT) schemaLimit = true;
       else schemaError = result ?? null;
     }
@@ -204,7 +205,7 @@ export function createJsonSchemaValidator(
           return;
         }
         const matchPattern = (source: string, text: string): boolean | undefined => {
-          const compiled = getCompiledPattern(source, compiledPatterns);
+          const compiled = getCompiledPattern(source, compiledPatterns, compileBudget);
           if (compiled === INVALID_PATTERN) throw new Error(compiled);
           if (compiled === "unsupported") {
             if (failClosed || throwOnLimit) {
@@ -556,10 +557,10 @@ export function createJsonSchemaValidator(
 function validateSchema(
   root: JsonObject,
   compiledPatterns: Map<string, CachedPattern>,
+  compileBudget: RegexCompileBudget,
 ): string | typeof SCHEMA_LIMIT | undefined {
   const invalid = (what: string): string => `invalid ${what}`;
   const isJsonType = (value: unknown): boolean => isStr(value) && JSON_TYPES.has(value);
-  const compileBudget: RegexCompileBudget = [0, 0];
   const seen = new Set<object>();
   const stack: Array<readonly [schema: unknown, resource: JsonObject]> = [[root, root]];
 
@@ -572,15 +573,18 @@ function validateSchema(
 
     const activeResource = schemaResourceOf(schema, resource);
     const { $dynamicRef: dynamicRef, $ref: ref, enum: values, pattern, required, type } = schema;
-    if (ref !== undefined && resolveLocalRefWithResource(root, ref, activeResource) === undefined) {
-      return "unresolvable $ref";
+    if (ref !== undefined) {
+      const resolved = resolveLocalRefWithResource(root, ref, activeResource);
+      if (resolved === undefined) return "unresolvable $ref";
+      if (typeof resolved.node !== "boolean") stack.push([resolved.node, resolved.resource]);
     }
-    if (
-      dynamicRef !== undefined &&
-      resolveDynamicRefWithResource(root, dynamicRef, activeResource, [root, activeResource]) ===
-        undefined
-    ) {
-      return "unresolvable $dynamicRef";
+    if (dynamicRef !== undefined) {
+      const resolved = resolveDynamicRefWithResource(root, dynamicRef, activeResource, [
+        root,
+        activeResource,
+      ]);
+      if (resolved === undefined) return "unresolvable $dynamicRef";
+      if (typeof resolved.node !== "boolean") stack.push([resolved.node, resolved.resource]);
     }
     if (type !== undefined && !(isArr(type) ? type.every(isJsonType) : isJsonType(type))) {
       return "unsupported type";
