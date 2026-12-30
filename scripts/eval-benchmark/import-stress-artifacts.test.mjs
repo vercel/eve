@@ -99,7 +99,10 @@ test("combines workflow and production stress archives per release PR across re-
   ]);
   assert.deepEqual(
     plan.legs.map((leg) => leg.leg_id),
-    ["mock__agent-workflow-stress__mock__vercel__1", "mock__agent-production-stress__mock__vercel__1"],
+    [
+      "mock__agent-workflow-stress__mock__vercel__1",
+      "mock__agent-production-stress__mock__vercel__1",
+    ],
   );
 });
 

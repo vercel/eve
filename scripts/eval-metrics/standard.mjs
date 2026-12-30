@@ -281,9 +281,7 @@ function productionStressPhases(evalArtifact) {
   let logged;
   try {
     logged = JSON.parse(
-      line.slice(
-        line.indexOf(PRODUCTION_STRESS_LOG_PREFIX) + PRODUCTION_STRESS_LOG_PREFIX.length,
-      ),
+      line.slice(line.indexOf(PRODUCTION_STRESS_LOG_PREFIX) + PRODUCTION_STRESS_LOG_PREFIX.length),
     );
   } catch {
     return all(unavailable("invalid-production-stress-log"));

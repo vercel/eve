@@ -95,9 +95,7 @@ export function selectReleaseBuilds(mirrored, mergedByHead) {
       );
       return { pull, metadata: primary, archives };
     })
-    .sort((a, b) =>
-      a.metadata.artifact.created_at.localeCompare(b.metadata.artifact.created_at),
-    );
+    .sort((a, b) => a.metadata.artifact.created_at.localeCompare(b.metadata.artifact.created_at));
 }
 
 function fixtureOfMetadata(metadata) {
