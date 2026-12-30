@@ -411,7 +411,9 @@ function parseNamespaceQuery(query: string) {
   while (start < end && !isWordChar(first.charCodeAt(start))) start++;
   while (end > start && !isWordChar(first.charCodeAt(end - 1))) end--;
   const word = first.slice(start, end);
-  const namespace = word.slice(0, Math.max(0, word.lastIndexOf("__"))).replace(/_+$/u, "");
+  let namespaceEnd = Math.max(0, word.lastIndexOf("__"));
+  while (namespaceEnd > 0 && word.charCodeAt(namespaceEnd - 1) === 95) namespaceEnd--;
+  const namespace = word.slice(0, namespaceEnd);
   return { namespace: namespace === "" ? undefined : namespace, remainder: rest.join(" "), word };
 }
 
