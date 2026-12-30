@@ -1,6 +1,7 @@
 import { getToken } from "@vercel/connect";
 import type { SyncFn } from "@vercel/board/sync";
 import type { GitHubEvent, GitHubRepo } from "@vercel/board/sync-github";
+import { repoConfig, type RepoConfig, type RepoEntry } from "./channels.ts";
 
 type Side = { repo?: { full_name?: string } | null } | undefined;
 type PR = { user?: { login?: string }; head?: Side; base?: Side };
@@ -10,29 +11,36 @@ const fromFork = (pr: PR) =>
   !pr.base?.repo?.full_name || pr.head?.repo?.full_name !== pr.base.repo.full_name;
 
 /**
- * `repos()`'s map, but two kinds of PR start no thread. A fork's, because reviewing it runs its code
- * where the agent's GitHub token is. The factory's own, opened as `factory`'s login (its app's bot,
- * like `factory[bot]`), because the agent follows those itself, from the thread it built them for.
- * Comments, edits, and reactions only join threads that exist, so neither one's land either.
+ * `repos()`'s map, but two kinds of PR start no thread: forks (reviewing them would run fork code
+ * alongside the agent's GitHub token) and the factory's own PRs (it follows those from the thread
+ * that opened them). Per-repo `RepoConfig` options control PR routing (`prs`). Issue roots keep
+ * Board's concise title + link format; public-repo gating fetches the body directly from GitHub.
  */
 export function withoutForksOrOwn(
-  map: Record<string, string>,
+  map: Record<string, RepoEntry>,
   factory: () => Promise<string | null>,
 ): Record<string, GitHubRepo> {
   return Object.fromEntries(
-    Object.entries(map).map(([repo, channel]) => [repo, intoUnless(channel, factory)]),
+    Object.entries(map).map(([repo, entry]) => [repo, intoUnless(repoConfig(entry), factory)]),
   );
 }
 
 /** Like `into()` from `@vercel/board/sync`, which imports everything. */
-function intoUnless(channel: string, factory: () => Promise<string | null>): SyncFn<GitHubEvent> {
+function intoUnless(
+  config: RepoConfig,
+  factory: () => Promise<string | null>,
+): SyncFn<GitHubEvent> {
+  const { channel, prs = "all" } = config;
+  const prChannel = prs === "board-only" ? `${channel}-prs` : channel;
   return async (sync) => {
     if (sync.direction !== "in") return;
+    const isPrEvent = /^(pr|review)\./.test(sync.event.type);
+    if (isPrEvent && prs === "ignore") return;
     const pr = (sync.event.raw as { pull_request?: PR } | undefined)?.pull_request;
     const starts =
       /^(pr|issue|review)\./.test(sync.event.type) &&
       !(pr && (fromFork(pr) || pr.user?.login === (await factory())));
-    await sync.import(starts ? channel : undefined);
+    await sync.import(starts ? (isPrEvent ? prChannel : channel) : undefined);
   };
 }
 

@@ -152,21 +152,22 @@ A board ([`@vercel/board`](https://www.npmjs.com/package/@vercel/board)) and an 
 ([eve](https://www.npmjs.com/package/eve)) in one Next.js app. The board reaches the agent only
 through its watcher, so another agent swaps in by giving the board a watcher of its own.
 
-| Path                                                    | What it is                                                                                                                                             |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `app/page.tsx`, `lib/setup.ts`                          | The launcher, and its tasks. `app/index.md` is the same steps as markdown, which `/` answers to an agent                                               |
-| `app/api/board/[[...path]]/factory.ts`                  | The board: its sync and its watcher, over the channels `channels.ts` names. `route.ts` beside it answers Vercel's wake-ups and the platforms' webhooks |
-| `app/board/[[...path]]/route.ts`                        | The board in your browser, at `/board`: the inspector `npx @vercel/board inspect` opens, served by this deployment once it turns strangers away        |
-| `agent/`                                                | The agent, mounted at `/eve/v1`                                                                                                                        |
-| `agent/lib/wake.ts`                                     | All the board sees of the agent: `wakeAgent`, which the board's watcher runs on every message                                                          |
-| `agent/channels/eve.ts`                                 | Where wake-ups reach the agent, from this deployment only: one eve session per board thread                                                            |
-| `agent/extensions/board/`                               | Native `@eve/board` mount (`profile: null`, pinned board, scoped `can`, `authorizeTool` thread confinement, watch/channel routes disabled)             |
-| `agent/tools/board_typing.ts`                           | Narrow factory adapter for live Slack thread status                                                                                                    |
-| `agent/lib/credentials.ts`                              | A GitHub token per thread, in the sandbox's network policy and never in the sandbox                                                                    |
-| `agent/lib/services.ts`                                 | The services besides GitHub the agent reaches, each with a key from the project's env, in the channels `channels.ts` gives it                          |
-| `agent/lib/git/`                                        | The sandbox's `git`: pushes go through GitHub's API, which signs the agent's commits                                                                   |
-| `agent/extensions/browser.ts`, `agent/tools/narrate.ts` | A browser in the sandbox, and the voice for the narrated videos of the `ui-demo` skill                                                                 |
-| `agent/instrumentation/otel.ts`                         | Traces each session with its content, for the project's Agent Runs. Needs a 100% sampling rule: `vercel traces config set 100 --environment any`       |
+| Path                                                            | What it is                                                                                                                                             |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `app/page.tsx`, `lib/setup.ts`                                  | The launcher, and its tasks. `app/index.md` is the same steps as markdown, which `/` answers to an agent                                               |
+| `app/api/board/[[...path]]/factory.ts`                          | The board: its sync and its watcher, over the channels `channels.ts` names. `route.ts` beside it answers Vercel's wake-ups and the platforms' webhooks |
+| `app/board/[[...path]]/route.ts`                                | The board in your browser, at `/board`: the inspector `npx @vercel/board inspect` opens, served by this deployment once it turns strangers away        |
+| `agent/`                                                        | The agent, mounted at `/eve/v1`                                                                                                                        |
+| `agent/lib/wake.ts`                                             | All the board sees of the agent: `wakeAgent`, which the board's watcher runs on every message                                                          |
+| `agent/channels/eve.ts`                                         | Where wake-ups reach the agent, from this deployment only: one eve session per board thread                                                            |
+| `agent/extensions/board/`                                       | Native `@eve/board` mount (`profile: null`, pinned board, scoped `can`, `authorizeTool` thread confinement, watch/channel routes disabled)             |
+| `agent/tools/board_typing.ts`                                   | Narrow factory adapter for live Slack thread status                                                                                                    |
+| `agent/lib/untrusted-gate.ts`, `agent/tools/open_autofix_pr.ts` | Opt-in public-repo issue triage (`{ channel, public: true }` in `repoChannels`), isolated `public-issue` sessions, and host-reviewed PR publishing     |
+| `agent/lib/credentials.ts`                                      | A GitHub token per thread, in the sandbox's network policy and never in the sandbox                                                                    |
+| `agent/lib/services.ts`                                         | The services besides GitHub the agent reaches, each with a key from the project's env, in the channels `channels.ts` gives it                          |
+| `agent/lib/git/`                                                | The sandbox's `git`: pushes go through GitHub's API, which signs the agent's commits                                                                   |
+| `agent/extensions/browser.ts`, `agent/tools/narrate.ts`         | A browser in the sandbox, and the voice for the narrated videos of the `ui-demo` skill                                                                 |
+| `agent/instrumentation/otel.ts`                                 | Traces each session with its content, for the project's Agent Runs. Needs a 100% sampling rule: `vercel traces config set 100 --environment any`       |
 
 ## Run it locally
 

@@ -93,7 +93,7 @@ type Env = Record<string, string | undefined>;
 /** What the board syncs, as its route configures it: the checks look for these. */
 export type Synced = {
   connectors: { github: string; slack: string };
-  repoChannels: Record<string, string>;
+  repoChannels: Record<string, string | { channel: string }>;
   slackChannels: Record<string, string>;
   /** The board's name, or null for the team's default board. */
   board: string | null;
@@ -676,11 +676,14 @@ export const reposOf = ({
   repoChannels,
   slackChannels,
 }: Pick<Synced, "repoChannels" | "slackChannels">): Listed[] =>
-  Object.entries(repoChannels).map(([repo, channel]) => ({
-    repo,
-    channel,
-    slack: mirrorOf(slackChannels, channel),
-  }));
+  Object.entries(repoChannels).map(([repo, entry]) => {
+    const channel = typeof entry === "string" ? entry : entry.channel;
+    return {
+      repo,
+      channel,
+      slack: mirrorOf(slackChannels, channel),
+    };
+  });
 
 /**
  * Whether the GitHub app is on a repo no channel brings in yet, as far as the checks read: its name

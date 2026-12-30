@@ -14,6 +14,7 @@ import {
 } from "../agent/lib/board.ts";
 import {
   authorizeFactoryBoardTool,
+  PUBLIC_ISSUE_TOOLS,
   TRUSTED_BOARD_TOOLS,
   type BoardPolicyDeps,
 } from "../agent/lib/board-policy.ts";
@@ -57,6 +58,19 @@ test("factoryBoardName pins production to General, preview/dev to factory-dev, a
   assert.equal(factoryBoardName({}), "factory-dev");
   assert.equal(factoryBoardName({ VERCEL_ENV: "production", BOARD_NAME: "Staging" }), "Staging");
   assert.deepEqual(Object.values(AGENT_CAN), [["read", "post", "react", "label"]]);
+});
+
+test("public-issue turn only allows reply and react, thread-scoped with attachments disabled", async () => {
+  const auth = authOf({ boardThread: "42", boardMode: "public-issue" });
+  const deps = makeDeps();
+  for (const tool of BOARD_TOOL_NAMES) {
+    const decision = await authorizeFactoryBoardTool({ tool, auth }, deps);
+    if (PUBLIC_ISSUE_TOOLS.has(tool)) {
+      assert.deepEqual(decision, { thread: "42", attachments: false }, tool);
+    } else {
+      assert.equal(decision, false, `${tool} must be denied on public-issue turn`);
+    }
+  }
 });
 
 test("untrusted GitHub turn confines reply/react and only allows read when thread has no internal messages", async () => {

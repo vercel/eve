@@ -49,8 +49,12 @@ pnpm build
   eve's own channel (`agent/channels/eve.ts`, at `/eve/v1`), opening the session with the
   thread's ID as its `operationId` and delivering under the event's cursor as the
   `idempotencyKey`: eve keeps one session per thread and drops a repeat, so there's no store of
-  sessions here. A wake-up names only its thread; what the agent may reach on GitHub comes from
-  the board's config (`agent/lib/credentials.ts`).
+  sessions here. For repos configured with `public: true` in `repoChannels`
+  (`app/api/board/[[...path]]/channels.ts`), strangers' issues go through `agent/lib/untrusted-gate.ts`
+  (rate limit + toolless LLM triage) and bugs wake an isolated `public-issue-<thread>` session with
+  read-only GitHub credentials, confined board tools (`reply`/`react` only), and the host-reviewed
+  `agent/tools/open_autofix_pr.ts` tool (mounted only on those turns). A wake-up names only its
+  thread; what the agent may reach on GitHub comes from the board's config (`agent/lib/credentials.ts`).
 - **The agent is this deployment, writing as itself** through the native `@eve/board` extension
   (`agent/extensions/board/extension.ts`), pinned to `factoryBoardName()` (`"General"` in
   production, `"factory-dev"` in preview/dev, or `BOARD_NAME`), with `profile: null`,

@@ -92,3 +92,37 @@ test("a comment only lands in a thread the board already has", async () => {
 test("nothing goes back to GitHub", async () => {
   assert.deepEqual(await imported({ type: "pr.opened", raw: pr("acme/web") }, "out"), []);
 });
+
+test("RepoConfig supports prs: board-only, prs: ignore, and keeps issue roots concise", async () => {
+  const routes = withoutForksOrOwn(
+    {
+      "acme/web": { channel: "web", public: true, prs: "board-only" },
+      "acme/oss": { channel: "oss", public: true, prs: "ignore" },
+    },
+    async () => "factory[bot]",
+  );
+  const web = routes["acme/web"] as (sync: unknown) => Promise<void>;
+  const oss = routes["acme/oss"] as (sync: unknown) => Promise<void>;
+  const calls: { channel: string | undefined; text?: string }[] = [];
+  const makeSync = (event: unknown) => ({
+    direction: "in",
+    event,
+    import: async (channel?: string, opts?: { text?: string }) => {
+      calls.push({ channel, text: opts?.text });
+    },
+  });
+  await web(makeSync({ type: "pr.opened", raw: pr("acme/web") }));
+  await web(
+    makeSync({
+      type: "issue.opened",
+      title: "Bug title",
+      url: "https://github.com/acme/web/issues/7",
+      raw: { issue: { body: "Huge repro steps that should not pollute the thread root" } },
+    }),
+  );
+  await oss(makeSync({ type: "pr.opened", raw: pr("acme/oss") }));
+  assert.deepEqual(calls, [
+    { channel: "web-prs", text: undefined },
+    { channel: "web", text: undefined },
+  ]);
+});
