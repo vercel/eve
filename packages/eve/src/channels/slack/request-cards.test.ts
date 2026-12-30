@@ -397,7 +397,7 @@ describe("Slack input request cards", () => {
     const [update, ...more] = calls("chat.update");
     expect(more).toEqual([]);
     const [answered, neighbor] = blocksOf(update);
-    expect(JSON.stringify(answered)).toContain("Approve");
+    expect(JSON.stringify(answered)).toContain("Approved");
     expect(JSON.stringify(answered)).toContain("<@U_BOB>");
     expect(eveActionIds(answered)).toEqual([]);
     expect(neighbor).toEqual(blocksOf(posted)[1]);
@@ -418,7 +418,7 @@ describe("Slack input request cards", () => {
     expect(answered.child_blocks.map((child) => child.type)).toEqual(["rich_text", "context"]);
     expect(JSON.stringify(answered)).toContain("prod");
     expect(JSON.stringify(answered.child_blocks[1])).toContain(
-      ":white_check_mark: *Approve* by <@U_BOB>",
+      ":white_check_mark: *Approved* by <@U_BOB>",
     );
     expect(eveActionIds(answered)).toEqual([]);
   });
@@ -470,8 +470,8 @@ describe("Slack input request cards", () => {
 
     expect(approvalChannel).toHaveBeenCalledOnce();
     expect(calls("chat.update").map((update) => [update.body.channel, update.body.text])).toEqual([
-      ["D_ALICE", "Answered: Approve"],
-      ["C1", "Answered: Approve by <@U_BOB>."],
+      ["D_ALICE", "Answered: Approved"],
+      ["C1", "Answered: Approved by <@U_BOB>."],
     ]);
   });
 
@@ -718,7 +718,7 @@ describe("Slack input request cards", () => {
 
   it.each([
     { name: "a withdrawn question", asked: dayQuestion(), shows: "No longer needed" },
-    { name: "a settled budget prompt", asked: budgetPrompt, shows: "Approve" },
+    { name: "a settled budget prompt", asked: budgetPrompt, shows: "Approved" },
   ])("retires $name's buttons", async ({ asked, shows }) => {
     const { answer, ask, blocksOf, calls, settle } = harness();
     await ask(asked);
@@ -933,7 +933,7 @@ describe("Slack input request cards", () => {
     await answer("a_deploy", { optionId: "approve" }, "p_unmapped");
 
     const [update] = calls("chat.update");
-    expect(update?.body.text).toBe("Answered: Approve");
+    expect(update?.body.text).toBe("Answered: Approved");
     expect(JSON.stringify(update?.body)).not.toContain("<@");
   });
 
@@ -947,6 +947,40 @@ describe("Slack input request cards", () => {
       "Declined",
       "Declined.",
     ]);
+  });
+
+  it("shows Denied when a user denies an approval and preserves custom approval labels", async () => {
+    const { answer, ask, blocksOf, calls, settle } = harness({
+      approvalChannel: () => "direct-message",
+    });
+    await ask(approval("a_deny", "deploy", { env: "prod" }));
+    await answer("a_deny", { optionId: "deny" });
+    await settle("a_deny", "declined", { optionId: "deny" });
+
+    const denyUpdates = calls("chat.update");
+    expect(denyUpdates.map((update) => [update.body.channel, update.body.text])).toEqual([
+      ["D_ALICE", "Answered: Denied"],
+      ["C1", "Answered: Denied by <@U_BOB>."],
+    ]);
+    expect(JSON.stringify(blocksOf(denyUpdates[0]))).toContain(
+      ":white_check_mark: *Denied* by <@U_BOB>",
+    );
+
+    const custom = harness();
+    await custom.ask({
+      call: { name: "run_cmd" },
+      interactionId: "a_allow",
+      request: {
+        kind: "approval",
+        options: [
+          { id: "allow", label: "Allow" },
+          { id: "deny", label: "Hold" },
+        ],
+        prompt: "Run command?",
+      },
+    });
+    await custom.answer("a_allow", { optionId: "allow" });
+    expect(custom.calls("chat.update")[0]?.body.text).toBe("Answered: Allow");
   });
 
   it.each<{ asked: Asked; name: string; shown: string; value: Record<string, string> }>([

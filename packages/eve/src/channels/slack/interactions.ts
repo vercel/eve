@@ -23,12 +23,14 @@ import {
   answerLabelOf,
   buildFreeformModalView,
   decodeFreeformHitlActionId,
+  decodeHitlActionId,
   decodeHitlResponse,
   HITL_FREEFORM_MODAL_ACTION_ID,
   HITL_FREEFORM_MODAL_BLOCK_ID,
   HITL_FREEFORM_MODAL_CALLBACK_ID,
   isFreeformAction,
   isHitlAction,
+  settledApprovalLabel,
   type HitlFreeformModalMetadata,
   type SlackHitlRoute,
 } from "#channels/slack/hitl.js";
@@ -581,7 +583,11 @@ async function dispatchBlockAnswers(input: {
   );
   if (response.outcome === "delivered" && input.interaction.ephemeral) {
     const [action] = input.submission.actions;
-    const label = (action && answerLabelOf(action)) ?? "Answered";
+    const rawLabel = action && answerLabelOf(action);
+    const label =
+      (action && decodeHitlActionId(action.actionId)?.kind === "tool-approval"
+        ? settledApprovalLabel(action.value, rawLabel)
+        : rawLabel) ?? "Answered";
     await settleHitlCard(input.interaction, input.deps, { label, text: label }).catch(
       (error: unknown) => log.warn("failed to show the answer on an ephemeral card", { error }),
     );
